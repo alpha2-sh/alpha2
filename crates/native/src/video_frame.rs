@@ -29,6 +29,12 @@ use alpha2_native_gpu::SharedVulkanContext;
 ))]
 use rsmpeg::{avutil::AVFrame, ffi};
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+use crate::alpha::RawFrame;
+
 /// Why a video source is decoded in software instead of on the GPU, recorded per source.
 #[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum HardwareDecodeFallback {
@@ -767,6 +773,12 @@ impl NativeExportDecoder {
         self.decoder().dropped_layer()
     }
 
+    /// Whether the session decodes an alpha stream on the CPU beside its pictures (VP9 alpha).
+    #[must_use]
+    pub const fn decodes_alpha_stream(&self) -> bool {
+        self.decoder().decodes_alpha_stream()
+    }
+
     /// Effective end of the selected video source.
     #[must_use]
     pub fn video_duration(&self) -> Option<MediaTime> {
@@ -965,7 +977,7 @@ impl NativeExportDecoder {
                 generation,
             } => {
                 let frame = decoder.seek_raw(request.time, cancel)?;
-                hardware_frame(decoder, frame.into_parts().0.into_frame(), *generation)
+                hardware_frame(decoder, frame, *generation)
             }
             #[cfg(all(target_os = "macos", feature = "hwdecode"))]
             ExportDecoderBackend::VideoToolbox {
@@ -977,12 +989,7 @@ impl NativeExportDecoder {
                 let frame = decoder
                     .seek_raw(request.time, cancel)
                     .map_err(|error| with_videotoolbox_log(error, mark))?;
-                videotoolbox_frame(
-                    decoder,
-                    frame.into_parts().0.into_frame(),
-                    *generation,
-                    *device_identity,
-                )
+                videotoolbox_frame(decoder, frame, *generation, *device_identity)
             }
             #[cfg(all(target_os = "windows", feature = "hwdecode"))]
             ExportDecoderBackend::D3D12 {
@@ -993,7 +1000,7 @@ impl NativeExportDecoder {
                 let frame = decoder.seek_raw(request.time, cancel)?;
                 d3d12_frame(
                     decoder,
-                    frame.into_parts().0.into_frame(),
+                    frame,
                     *generation,
                     *device_identity,
                     &mut self.hardware_failure,
@@ -1020,9 +1027,7 @@ impl NativeExportDecoder {
                 generation,
             } => decoder
                 .decode_raw_next(cancel)?
-                .map(|frame| {
-                    hardware_frame(decoder, frame.into_parts().0.into_frame(), *generation)
-                })
+                .map(|frame| hardware_frame(decoder, frame, *generation))
                 .transpose(),
             #[cfg(all(target_os = "macos", feature = "hwdecode"))]
             ExportDecoderBackend::VideoToolbox {
@@ -1034,14 +1039,7 @@ impl NativeExportDecoder {
                 decoder
                     .decode_raw_next(cancel)
                     .map_err(|error| with_videotoolbox_log(error, mark))?
-                    .map(|frame| {
-                        videotoolbox_frame(
-                            decoder,
-                            frame.into_parts().0.into_frame(),
-                            *generation,
-                            *device_identity,
-                        )
-                    })
+                    .map(|frame| videotoolbox_frame(decoder, frame, *generation, *device_identity))
                     .transpose()
             }
             #[cfg(all(target_os = "windows", feature = "hwdecode"))]
@@ -1054,7 +1052,7 @@ impl NativeExportDecoder {
                 .map(|frame| {
                     d3d12_frame(
                         decoder,
-                        frame.into_parts().0.into_frame(),
+                        frame,
                         *generation,
                         *device_identity,
                         &mut self.hardware_failure,
@@ -1071,11 +1069,13 @@ impl NativeExportDecoder {
 #[cfg(all(target_os = "windows", feature = "hwdecode"))]
 fn d3d12_frame(
     decoder: &NativeDecoder,
-    frame: AVFrame,
+    frame: RawFrame,
     generation: u64,
     device_identity: u64,
     failure: &mut Option<HardwareDecodeFallback>,
 ) -> Result<NativeVideoFrame, DecodeError> {
+    let (frame, alpha) = frame.into_parts();
+    let frame = frame.into_frame();
     let info = alpha2_ffmpeg_bridge::d3d12_frame_info(&frame)
         .map_err(|error| DecodeError::Adapter(error.to_string()))?;
     let plane_layout = surface_plane_layout(info.software_format).ok_or_else(|| {
@@ -1101,6 +1101,7 @@ fn d3d12_frame(
             frame.crop_left, frame.crop_top, info.surface_width, info.surface_height
         )));
     };
+    let alpha = surface_alpha_plane(alpha.as_ref(), &frame, plane_layout)?;
     let raw_pts = if frame.best_effort_timestamp == ffi::AV_NOPTS_VALUE {
         frame.pts
     } else {
@@ -1123,12 +1124,12 @@ fn d3d12_frame(
         picture_identity: info.resource
             ^ info.fence_value
             ^ u64::from_ne_bytes(pts.ticks().to_ne_bytes()),
-        alpha_plane: false,
+        alpha_plane: alpha.is_some(),
     };
     Ok(NativeVideoFrame::Hardware {
         metadata,
         surface: Arc::new(alpha2_ffmpeg_bridge::D3D12FrameLease::new(frame)),
-        alpha: None,
+        alpha,
     })
 }
 
@@ -1169,10 +1170,12 @@ fn with_videotoolbox_log(error: DecodeError, mark: alpha2_ffmpeg_bridge::LogMark
 #[cfg(all(target_os = "macos", feature = "hwdecode"))]
 fn videotoolbox_frame(
     decoder: &NativeDecoder,
-    frame: AVFrame,
+    frame: RawFrame,
     generation: u64,
     device_identity: u64,
 ) -> Result<NativeVideoFrame, DecodeError> {
+    let (frame, alpha) = frame.into_parts();
+    let frame = frame.into_frame();
     let info = alpha2_ffmpeg_bridge::videotoolbox_frame_info(&frame)
         .map_err(|error| DecodeError::Adapter(error.to_string()))?;
     let plane_layout = surface_plane_layout(info.software_format).ok_or_else(|| {
@@ -1183,6 +1186,7 @@ fn videotoolbox_frame(
     })?;
     let width = u32::try_from(info.width).map_err(|_| DecodeError::OutOfRange)?;
     let height = u32::try_from(info.height).map_err(|_| DecodeError::OutOfRange)?;
+    let alpha = surface_alpha_plane(alpha.as_ref(), &frame, plane_layout)?;
     let raw_pts = if frame.best_effort_timestamp == ffi::AV_NOPTS_VALUE {
         frame.pts
     } else {
@@ -1212,21 +1216,23 @@ fn videotoolbox_frame(
         device_identity,
         decoder_generation: generation,
         picture_identity: info.pixel_buffer ^ u64::from_ne_bytes(pts.ticks().to_ne_bytes()),
-        alpha_plane: false,
+        alpha_plane: alpha.is_some(),
     };
     Ok(NativeVideoFrame::Hardware {
         metadata,
         surface: Arc::new(alpha2_ffmpeg_bridge::VideoToolboxFrameLease::new(frame)),
-        alpha: None,
+        alpha,
     })
 }
 
 #[cfg(all(target_os = "linux", feature = "hwdecode"))]
 fn hardware_frame(
     decoder: &NativeDecoder,
-    frame: AVFrame,
+    frame: RawFrame,
     generation: u64,
 ) -> Result<NativeVideoFrame, DecodeError> {
+    let (frame, alpha) = frame.into_parts();
+    let frame = frame.into_frame();
     let info = alpha2_ffmpeg_bridge::vulkan_frame_info(&frame)
         .map_err(|error| DecodeError::Adapter(error.to_string()))?;
     let plane_layout = surface_plane_layout(info.software_format).ok_or_else(|| {
@@ -1246,6 +1252,7 @@ fn hardware_frame(
             "Vulkan frame is larger than its allocated surface".into(),
         ));
     }
+    let alpha = surface_alpha_plane(alpha.as_ref(), &frame, plane_layout)?;
     let raw_pts = if frame.best_effort_timestamp == ffi::AV_NOPTS_VALUE {
         frame.pts
     } else {
@@ -1275,13 +1282,38 @@ fn hardware_frame(
         device_identity: info.device,
         decoder_generation: generation,
         picture_identity: info.images[0] ^ u64::from_ne_bytes(pts.ticks().to_ne_bytes()),
-        alpha_plane: false,
+        alpha_plane: alpha.is_some(),
     };
     Ok(NativeVideoFrame::Hardware {
         metadata,
         surface: Arc::new(alpha2_ffmpeg_bridge::VulkanFrameLease::new(frame)),
-        alpha: None,
+        alpha,
     })
+}
+
+/// The alpha plane of a decoder surface of `layout` holding `picture`, from its alpha frame.
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn surface_alpha_plane(
+    alpha: Option<&alpha2_ffmpeg_bridge::DecodedFrame>,
+    picture: &AVFrame,
+    layout: NativePlaneLayout,
+) -> Result<Option<alpha2_media::Plane>, DecodeError> {
+    let size = (
+        u32::try_from(picture.width).map_err(|_| DecodeError::OutOfRange)?,
+        u32::try_from(picture.height).map_err(|_| DecodeError::OutOfRange)?,
+    );
+    alpha
+        .map(|alpha| {
+            crate::alpha::FrameAlpha::Decoded(alpha).plane(
+                size,
+                layout.bit_depth(),
+                layout == NativePlaneLayout::GpuP010,
+            )
+        })
+        .transpose()
 }
 
 fn metadata_from_cpu(frame: &DecodedVideoFrame) -> NativeVideoFrameMetadata {

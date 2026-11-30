@@ -356,7 +356,7 @@ fn alpha_fits(picture: &AVFrame, alpha: &AVFrame) -> Result<(), String> {
     let picture_depth =
         alpha2_ffmpeg_bridge::sample_profile(picture.format).map(|profile| profile.bit_depth);
     match (depth(alpha.format), picture_depth) {
-        (Some(8), Some(_)) => Ok(()),
+        (Some(8), _) | (Some(_), None) => Ok(()),
         (Some(alpha), Some(picture)) if u32::from(alpha) == u32::from(picture) => Ok(()),
         (alpha, picture) => Err(format!(
             "the alpha frame's depth {alpha:?} does not fit the picture's {picture:?}"
@@ -365,8 +365,8 @@ fn alpha_fits(picture: &AVFrame, alpha: &AVFrame) -> Result<(), String> {
 }
 
 /// The alpha plane of a picture `depth` bits deep from `alpha`'s luma: shared when the depths
-/// match, else each 8-bit value widened to `round(v * (2^depth - 1) / 255)` and placed in the
-/// sample's high bits when `msb_aligned`.
+/// and alignments match, else each 8-bit value widened to `round(v * (2^depth - 1) / 255)`, and
+/// placed in the sample's high bits when `msb_aligned`.
 ///
 /// # Errors
 /// When `alpha` has no luma plane alpha2 reads.
@@ -389,18 +389,25 @@ fn alpha_plane(
             height: luma.height,
         });
     }
-    if source_depth != 8 {
-        return Err(DecodeError::Unsupported(format!(
-            "a {source_depth}-bit alpha plane cannot go with {depth}-bit colour"
-        )));
-    }
-    let table = widened_alpha(depth, msb_aligned);
+    let rescale = match source_depth {
+        8 => Rescale::Widen(Box::new(widened_alpha(depth, msb_aligned))),
+        _ if source_depth == depth && msb_aligned && !planes.layout.msb_aligned => {
+            Rescale::ToHighBits(16 - u32::from(depth))
+        }
+        _ => {
+            return Err(DecodeError::Unsupported(format!(
+                "a {source_depth}-bit alpha plane cannot go with {depth}-bit colour"
+            )));
+        }
+    };
+    let sample_bytes = usize::from(source_depth.div_ceil(8));
     let width = usize::try_from(luma.width).map_err(|_| DecodeError::OutOfRange)?;
     let stride = usize::try_from(luma.stride).map_err(|_| DecodeError::OutOfRange)?;
-    let mut bytes = Vec::with_capacity(width * 2 * luma.height as usize);
-    for row in luma.bytes.chunks(stride).take(luma.height as usize) {
-        for &value in &row[..width] {
-            bytes.extend_from_slice(&table[usize::from(value)].to_le_bytes());
+    let rows = usize::try_from(luma.height).map_err(|_| DecodeError::OutOfRange)?;
+    let mut bytes = Vec::with_capacity(width * 2 * rows);
+    for row in luma.bytes.chunks(stride).take(rows) {
+        for sample in row[..width * sample_bytes].chunks(sample_bytes) {
+            bytes.extend_from_slice(&rescale.sample(sample).to_le_bytes());
         }
     }
     Ok(alpha2_media::Plane {
@@ -409,6 +416,20 @@ fn alpha_plane(
         width: luma.width,
         height: luma.height,
     })
+}
+
+enum Rescale {
+    Widen(Box<[u16; 256]>),
+    ToHighBits(u32),
+}
+
+impl Rescale {
+    fn sample(&self, bytes: &[u8]) -> u16 {
+        match self {
+            Self::Widen(table) => table[usize::from(bytes[0])],
+            Self::ToHighBits(shift) => u16::from_le_bytes([bytes[0], bytes[1]]) << shift,
+        }
+    }
 }
 
 fn widened_alpha(depth: u8, msb_aligned: bool) -> [u16; 256] {

@@ -76,7 +76,7 @@ fn gop_frame(frame: &DecodedVideoFrame) -> (usize, u8, u8) {
     (
         usize::try_from(index).expect("a frame index"),
         sample(&frame.planes[0]),
-        sample(&frame.planes[3]),
+        sample(frame.planes.last().expect("an alpha plane")),
     )
 }
 
@@ -479,12 +479,11 @@ fn an_hevc_alpha_source_opens_a_hardware_session_and_reports_alpha_dropped() {
     feature = "hwdecode"
 ))]
 #[test]
-fn a_source_whose_alpha_software_keeps_opens_no_hardware_session() {
-    crate::require_pinned_ffmpeg_for_tests();
+fn a_source_whose_own_format_carries_alpha_opens_no_hardware_session() {
     let Some(context) = hardware_decode_context() else {
         return;
     };
-    let refused = open_hardware_decoder(corpus("vp9-alpha.webm"), &context)
+    let refused = open_hardware_decoder(corpus("webp-lossy-alpha-250x100.webp"), &context)
         .err()
         .expect("a hardware session opened");
     assert_eq!(
@@ -492,6 +491,96 @@ fn a_source_whose_alpha_software_keeps_opens_no_hardware_session() {
         HardwareDecodeFallback::AlphaChannel,
         "{refused}"
     );
+}
+
+/// The frame index, luma and alpha at the centre of a hardware frame of `vp9-alpha-gop.webm`,
+/// read from its CPU download, whose alpha must be the plane it carries.
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn hardware_gop_frame(frame: &NativeVideoFrame) -> (usize, u8, u8) {
+    let NativeVideoFrame::Hardware {
+        metadata,
+        alpha: Some(alpha),
+        ..
+    } = frame
+    else {
+        panic!("{frame:?} is not a hardware frame with alpha");
+    };
+    assert!(metadata.alpha_plane);
+    assert_eq!((alpha.width, alpha.height), (192, 128));
+    let downloaded = frame.to_cpu().expect("a download");
+    let (index, luma, downloaded_alpha) = gop_frame(&downloaded);
+    assert_eq!(metadata.bit_depth, 8, "{:?}", metadata.plane_layout);
+    assert_eq!(
+        alpha.bytes[64 * alpha.stride as usize + 96],
+        downloaded_alpha
+    );
+    (index, luma, downloaded_alpha)
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_vp9_alpha_source_decodes_its_colour_in_hardware_and_keeps_its_alpha() {
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let mut decoder = match open_hardware_decoder(corpus("vp9-alpha-gop.webm"), &context) {
+        Ok(decoder) => decoder,
+        Err(refused) => {
+            assert_eq!(
+                refused.reason,
+                HardwareDecodeFallback::NoHardwareConfig,
+                "{refused}"
+            );
+            eprintln!("skipping: no VP9 hardware decode here ({refused})");
+            return;
+        }
+    };
+    assert_eq!(decoder.dropped_layer(), None);
+    assert!(decoder.decodes_alpha_stream());
+    let cancel = CancelToken::default();
+    for index in 0..GOP_FRAMES {
+        let frame = match decoder.decode_video_next(&cancel) {
+            Ok(frame) => frame.expect("a frame"),
+            Err(DecodeError::Unsupported(reason)) if index == 0 => {
+                eprintln!("skipping: the hardware decoder refuses this stream ({reason})");
+                return;
+            }
+            Err(error) => panic!("frame {index}: {error:?}"),
+        };
+        let (luma, alpha) = gop_samples(index);
+        assert_eq!(hardware_gop_frame(&frame), (index, luma, alpha));
+    }
+    assert!(
+        decoder
+            .decode_video_next(&cancel)
+            .expect("decodes")
+            .is_none()
+    );
+    for index in [17, 3, 25] {
+        let time = alpha2_time::FrameRate::new(30, 1)
+            .expect("rate")
+            .frame_start(i64::try_from(index).expect("index"))
+            .expect("time");
+        let frame = decoder
+            .seek_video(
+                DecodeRequest {
+                    source: alpha2_media::SourceId::new("alpha").expect("source ID"),
+                    time,
+                    kind: alpha2_media::DecodeRequestKind::Seek,
+                    generation: 1,
+                },
+                &cancel,
+            )
+            .expect("seeks");
+        let (luma, alpha) = gop_samples(index);
+        assert_eq!(hardware_gop_frame(&frame), (index, luma, alpha));
+    }
 }
 
 /// Lossy WebP with an alpha chunk decodes to `yuva420p`; the fixtures' alpha is 200 everywhere.

@@ -30,52 +30,49 @@ fn export_over_magenta(
     policy: VideoDecodePolicy,
     directory: &Path,
 ) -> (Value, Value, Vec<u8>) {
+    let (result, diagnostics, mut frames) = export_frames_over_magenta(name, policy, directory)
+        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    (result, diagnostics, frames.swap_remove(0).swap_remove(0))
+}
+
+/// The result, its `decodeDiagnostics` and every plane of every frame.
+type MagentaExport = (Value, Value, Vec<Vec<Vec<u8>>>);
+
+/// [`export_over_magenta`] with every plane of every frame, or the export's failure. No source
+/// is refused a hardware session for its alpha.
+fn export_frames_over_magenta(
+    name: &str,
+    policy: VideoDecodePolicy,
+    directory: &Path,
+) -> Result<MagentaExport, String> {
     let mut host = create_host(policy).expect("host");
     let output = directory.join(format!("{name}-{}.mp4", policy.as_str()));
-    let result = host
-        .export(
-            &over_magenta().to_string(),
-            &crate::tests::sources([("video".to_owned(), corpus(name))]),
-            &HashMap::new(),
-            Vec::new(),
-            0,
-            12_000,
-            RateRequest { num: 30, den: 1 },
-            false,
-            crate::protocol::ResolvedFormat {
-                container: alpha2_media::Container::Mp4,
-                video: NativeVideoCodec::Mpeg4Part2,
-                audio: NativeAudioCodec::Aac,
-                pixels: alpha2_media::PixelLayout::YUV420P,
-            },
-            None,
-            VideoQualityRequest::Level(QualityLevel::VeryHigh),
-            AudioQualityRequest::Level(QualityLevel::High),
-            None,
-            &output,
-            &mut |_| Ok(()),
-        )
-        .unwrap_or_else(|error| panic!("{name}: {error}"));
+    let result = host.export(
+        &over_magenta().to_string(),
+        &crate::tests::sources([("video".to_owned(), corpus(name))]),
+        &HashMap::new(),
+        Vec::new(),
+        0,
+        12_000,
+        RateRequest { num: 30, den: 1 },
+        false,
+        crate::protocol::ResolvedFormat {
+            container: alpha2_media::Container::Mp4,
+            video: NativeVideoCodec::Mpeg4Part2,
+            audio: NativeAudioCodec::Aac,
+            pixels: alpha2_media::PixelLayout::YUV420P,
+        },
+        None,
+        VideoQualityRequest::Level(QualityLevel::VeryHigh),
+        AudioQualityRequest::Level(QualityLevel::High),
+        None,
+        &output,
+        &mut |_| Ok(()),
+    )?;
     let diagnostics = host.failure.decode_diagnostics();
     let reasons = &result["performance"]["hardwareFallbackReasons"];
-    if name.starts_with("vp9") {
-        if host.hardware_decode_ready() {
-            assert_eq!(reasons["alphaChannel"], json!(1), "{name}: {result}");
-        }
-        assert_eq!(
-            result["performance"]["hardwareDecodedFrames"],
-            json!(0),
-            "{result}"
-        );
-    } else {
-        assert_eq!(reasons.get("alphaChannel"), None, "{name}: {result}");
-    }
-    let luma = decoded_planes(&output)
-        .into_iter()
-        .next()
-        .expect("a frame")
-        .swap_remove(0);
-    (result, diagnostics, luma)
+    assert_eq!(reasons.get("alphaChannel"), None, "{name}: {result}");
+    Ok((result, diagnostics, decoded_planes(&output)))
 }
 
 fn luma_at(luma: &[u8], from: usize, to: usize) -> u8 {
@@ -179,4 +176,252 @@ fn capabilities_list_the_codecs_whose_alpha_decodes() {
     alpha2_native::require_pinned_ffmpeg_for_tests();
     let decode = crate::protocol::decode_capabilities_json("software", false, false, None);
     assert_eq!(decode["alpha"], json!(["prores", "vp9"]));
+}
+
+/// Whether the hardware decoder of `host` decodes VP9, or `None` where only an export can say.
+#[cfg(all(target_os = "linux", feature = "hwdecode"))]
+fn decodes_vp9_in_hardware(host: &Host) -> Option<bool> {
+    host.decode_vulkan()
+        .map(|context| context.decode_codecs().contains(&"vp9"))
+}
+
+#[cfg(all(target_os = "macos", feature = "hwdecode"))]
+fn decodes_vp9_in_hardware(host: &Host) -> Option<bool> {
+    host.decode_metal()
+        .map(|context| context.decode_codecs().contains(&"vp9"))
+}
+
+#[cfg(all(target_os = "windows", feature = "hwdecode"))]
+const fn decodes_vp9_in_hardware(_host: &Host) -> Option<bool> {
+    None
+}
+
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+)))]
+const fn decodes_vp9_in_hardware(_host: &Host) -> Option<bool> {
+    Some(false)
+}
+
+/// The colour of a VP9 alpha source decodes in hardware where the device decodes VP9, its alpha
+/// on the CPU, and the export matches the software decode's within the hardware import class.
+#[test]
+fn a_vp9_alpha_export_decodes_its_colour_in_hardware_as_software_does() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("vp9-alpha-gop-over-magenta");
+    let name = "vp9-alpha-gop.webm";
+    let (auto, diagnostics, imported) =
+        export_frames_over_magenta(name, VideoDecodePolicy::Auto, &directory).expect("auto");
+    assert_eq!(diagnostics, json!([]));
+    let (software, _, decoded) =
+        export_frames_over_magenta(name, VideoDecodePolicy::Software, &directory)
+            .expect("software");
+    assert_eq!(
+        software["performance"]["hardwareDecodedFrames"],
+        json!(0),
+        "{software}"
+    );
+    let host = create_host(VideoDecodePolicy::Auto).expect("host");
+    if decodes_vp9_in_hardware(&host) == Some(true) {
+        assert!(
+            auto["performance"]["hardwareDecodedFrames"]
+                .as_u64()
+                .is_some_and(|frames| frames > 0),
+            "{auto}"
+        );
+    }
+    assert_eq!(imported.len(), decoded.len());
+    for (index, (imported, decoded)) in imported.iter().zip(&decoded).enumerate() {
+        for (plane, (imported, decoded)) in imported.iter().zip(decoded).enumerate() {
+            let worst = imported
+                .iter()
+                .zip(decoded)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max();
+            assert!(
+                worst <= Some(1),
+                "frame {index} plane {plane}: auto and software differ by up to {worst:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hardware_required_refuses_a_vp9_alpha_source_whose_alpha_decodes_on_the_cpu() {
+    let _gpu = gpu_test_lock();
+    let Ok(host) = create_host(VideoDecodePolicy::HardwareRequired) else {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::HardwareDecodeImport,
+            "this host has no hardware decode"
+        );
+        return;
+    };
+    let vp9 = decodes_vp9_in_hardware(&host);
+    drop(host);
+    let directory = scratch_directory("vp9-alpha-hardware-required");
+    let error = export_frames_over_magenta(
+        "vp9-alpha-gop.webm",
+        VideoDecodePolicy::HardwareRequired,
+        &directory,
+    )
+    .expect_err("hardware-required exports a VP9 alpha source");
+    assert!(error.contains("hardware decode is required"), "{error}");
+    if vp9 != Some(false) && !error.contains("no hardware decoder for vp9") {
+        assert!(
+            error.contains("whose alpha plane decodes on the CPU"),
+            "{error}"
+        );
+    }
+}
+
+/// A decode state reading `vp9-alpha-gop.webm` as `video-source` with the hardware decoder of a
+/// host and reverse windows of decoder surfaces, or `None` where it has none or the device does
+/// not decode VP9.
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn hardware_alpha_gop_state() -> Option<ExportDecodeState> {
+    let host = create_gpu_media_host(VideoDecodePolicy::Auto).expect("host");
+    if decodes_vp9_in_hardware(&host) == Some(false) || !host.hardware_decode_ready() {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::HardwareDecodeImport,
+            "this host decodes no VP9 in hardware"
+        );
+        return None;
+    }
+    let project: Project = serde_json::from_str(include_str!(
+        "../../../../tests/cases/host-video-export-project.json"
+    ))
+    .expect("video export project");
+    let assets = HashMap::from([("video-source".to_owned(), corpus("vp9-alpha-gop.webm"))]);
+    let mut state = ExportDecodeState::new_with_limits_and_vulkan(
+        &project,
+        &crate::tests::locations(&assets),
+        1,
+        usize::MAX,
+        128 << 20,
+        #[cfg(target_os = "linux")]
+        host.decode_vulkan(),
+        #[cfg(target_os = "macos")]
+        host.decode_metal(),
+        #[cfg(target_os = "windows")]
+        host.decode_d3d12(),
+        false,
+    )
+    .expect("decode state");
+    state.reverse_hardware_surfaces = 32;
+    Some(state)
+}
+
+/// Which frame of `vp9-alpha-gop.webm` `frame` is, whether it is a decoder surface, and its alpha
+/// at the centre.
+fn gop_alpha(frame: &alpha2_native::NativeVideoFrame) -> (i64, bool, u8) {
+    let index = (frame.pts().ticks() + 2_000) / 4_000;
+    let (hardware, plane) = match frame {
+        alpha2_native::NativeVideoFrame::Hardware {
+            alpha: Some(alpha), ..
+        } => (true, alpha),
+        alpha2_native::NativeVideoFrame::Cpu(frame) => {
+            (false, frame.planes.last().expect("an alpha plane"))
+        }
+        alpha2_native::NativeVideoFrame::Hardware { alpha: None, .. } => {
+            panic!("a surface without its alpha")
+        }
+    };
+    (
+        index,
+        hardware,
+        plane.bytes[64 * plane.stride as usize + 96],
+    )
+}
+
+fn gop_frame_alpha(index: i64) -> u8 {
+    u8::try_from(250 - 8 * index).expect("an alpha")
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn decoded_gop_alpha(state: &mut ExportDecodeState, ticks: i64) -> (i64, bool, u8) {
+    let (source, clip, _) = cursor_of("reverse");
+    let decoded = state
+        .decode_need(
+            &FrameNeed {
+                reader: None,
+                clip_id: clip,
+                source_id: source,
+                media_time: MediaTime::from_ticks(ticks),
+            },
+            &CancelToken::default(),
+        )
+        .expect("decodes")
+        .expect("a video frame");
+    gop_alpha(&decoded.frame)
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_vp9_alpha_clip_played_backward_in_a_hardware_window_keeps_each_frame_s_alpha() {
+    let _gpu = gpu_test_lock();
+    let Some(mut state) = hardware_alpha_gop_state() else {
+        return;
+    };
+    let times = (0..30).rev().map(|frame| frame * 4_000).collect::<Vec<_>>();
+    let first = state
+        .decode_job(run_job("reverse", &times), &CancelToken::default())
+        .expect("the run's first frame decodes");
+    assert_eq!(
+        gop_alpha(&first.frames[0].frame),
+        (29, true, gop_frame_alpha(29))
+    );
+    for &time in &times[1..] {
+        let index = time / 4_000;
+        assert_eq!(
+            decoded_gop_alpha(&mut state, time),
+            (index, true, gop_frame_alpha(index))
+        );
+    }
+    assert!(state.reverse_windows_built > 0);
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_vp9_alpha_source_whose_hardware_fails_after_a_frame_keeps_its_alpha_in_software() {
+    let _gpu = gpu_test_lock();
+    let Some(mut state) = hardware_alpha_gop_state() else {
+        return;
+    };
+    state.reverse_window_unsupported_after = Some(1);
+    let times = (0..12).rev().map(|frame| frame * 4_000).collect::<Vec<_>>();
+    let first = state
+        .decode_job(run_job("reverse", &times), &CancelToken::default())
+        .expect("the run continues in software");
+    assert_eq!(
+        gop_alpha(&first.frames[0].frame),
+        (11, false, gop_frame_alpha(11))
+    );
+    assert_eq!(
+        first
+            .hardware_fallbacks
+            .entries()
+            .find(|(reason, _)| *reason == "unsupportedSurfaceFormat")
+            .map(|(_, count)| count),
+        Some(1)
+    );
+    for &time in &times[1..] {
+        let index = time / 4_000;
+        assert_eq!(
+            decoded_gop_alpha(&mut state, time),
+            (index, false, gop_frame_alpha(index))
+        );
+    }
 }

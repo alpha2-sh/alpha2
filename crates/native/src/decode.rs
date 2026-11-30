@@ -1416,10 +1416,8 @@ impl NativeDecoder {
             let stream = &input.streams()[video_index];
             let parameters = stream.codecpar();
             let dropped_layer = session_dropped_layer(&parameters, selected.alpha);
-            // FFmpeg's hwaccels decode only the base picture.
-            if let Some(alpha) = selected.alpha
-                && dropped_layer.is_none()
-            {
+            // FFmpeg's hwaccels output no plane of a format's own alpha.
+            if let Some(alpha @ SourceAlpha::Planar) = selected.alpha {
                 return Err(HardwareOpenError::new(
                     crate::video_frame::HardwareDecodeFallback::AlphaChannel,
                     DecodeError::Unsupported(format!(
@@ -1500,6 +1498,9 @@ impl NativeDecoder {
             (stream.time_base, decoder, dropped_layer)
         };
         let (prefetched, slack) = read_presentation_slack(&mut input, video_index, time_base);
+        let (alpha, alpha_dropped) =
+            alpha_companion(selected.alpha, &prefetched, video_index, threads, time_base)
+                .map_err(|error| HardwareOpenError::new(DecoderOpenFailed, error))?;
         Ok(Self {
             time_base,
             input,
@@ -1520,9 +1521,15 @@ impl NativeDecoder {
             recovery: Recovery::hardware(crate::recovery::time_base(time_base)),
             slack,
             prefetched,
-            dropped_layer,
-            alpha: None,
+            dropped_layer: alpha_dropped.or(dropped_layer),
+            alpha,
         })
+    }
+
+    /// Whether this decoder decodes an alpha stream beside its pictures (VP9 alpha).
+    #[must_use]
+    pub const fn decodes_alpha_stream(&self) -> bool {
+        self.alpha.is_some()
     }
 
     /// What this decoder leaves out (unreadable alpha, extra HEVC layers), or `None`.

@@ -1354,17 +1354,7 @@ impl ExportDecodeState {
                 opened
             });
             match attempt {
-                Some(Ok(decoder)) => {
-                    if let Some(dropped) = decoder.dropped_layer() {
-                        self.decoding.note_dropped_layer(source, dropped);
-                    }
-                    return Ok(crate::recovery::export(
-                        decoder,
-                        source,
-                        &path,
-                        &self.decoding,
-                    ));
-                }
+                Some(Ok(decoder)) => return self.hardware_session(source, &path, decoder),
                 Some(Err(error)) => {
                     if self.hardware_required {
                         return Err(format!("hardware decode is required: {error}"));
@@ -1387,6 +1377,35 @@ impl ExportDecodeState {
             self.open_software(source, &path)?,
             source,
             &path,
+            &self.decoding,
+        ))
+    }
+
+    /// Under `hardware-required`, a session that decodes a VP9 alpha stream on the CPU is refused.
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos", target_os = "windows"),
+        feature = "hwdecode"
+    ))]
+    fn hardware_session(
+        &self,
+        source: &SourceId,
+        path: &alpha2_host_core::remote::SourceLocation,
+        decoder: NativeExportDecoder,
+    ) -> Result<NativeExportDecoder, String> {
+        if self.hardware_required && decoder.decodes_alpha_stream() {
+            return Err(format!(
+                "hardware decode is required: source {} carries VP9 alpha, whose alpha plane \
+                 decodes on the CPU",
+                source.as_str()
+            ));
+        }
+        if let Some(dropped) = decoder.dropped_layer() {
+            self.decoding.note_dropped_layer(source, dropped);
+        }
+        Ok(crate::recovery::export(
+            decoder,
+            source,
+            path,
             &self.decoding,
         ))
     }

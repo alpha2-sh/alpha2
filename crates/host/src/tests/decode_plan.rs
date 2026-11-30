@@ -727,25 +727,6 @@ fn long_gop_state(frames: u64) -> ExportDecodeState {
     state
 }
 
-fn run_job(clip: &str, times: &[i64]) -> DecodeJob {
-    let (source, clip_id, _) = cursor_of(clip);
-    DecodeJob {
-        generation: 0,
-        index: 0,
-        time: MediaTime::ZERO,
-        needs: vec![FrameNeed {
-            reader: None,
-            clip_id,
-            source_id: source,
-            media_time: MediaTime::from_ticks(times[0]),
-        }],
-        reverse_runs: HashMap::from([(
-            cursor_of(clip),
-            times.iter().copied().map(MediaTime::from_ticks).collect(),
-        )]),
-    }
-}
-
 #[test]
 fn a_backward_run_is_decoded_a_window_at_a_time() {
     let mut state = long_gop_state(10);
