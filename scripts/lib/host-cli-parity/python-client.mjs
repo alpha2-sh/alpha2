@@ -38,6 +38,7 @@ import { recordSkip } from "../capabilities.mjs";
 function pythonForCheck() {
   const venv = join(
     root,
+    "packages",
     "python",
     "alpha2",
     ".venv",
