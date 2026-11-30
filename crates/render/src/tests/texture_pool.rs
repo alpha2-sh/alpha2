@@ -376,6 +376,7 @@ fn clip_frame(renderer: &Renderer, tint: &crate::EffectId, size: RenderSize, eff
             plane(&pixels, stride),
             size,
             SourcePresentation::identity(size),
+            crate::SourceAlpha::Straight,
         )
         .expect("source presents")
         .into_parts();

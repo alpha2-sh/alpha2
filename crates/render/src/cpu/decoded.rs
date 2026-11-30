@@ -153,17 +153,32 @@ pub fn present_decoded(
             }
             Ok(source)
         }
-        PixelFormat::Rgba8 | PixelFormat::LinearRgbaF16 => {
+        format @ (PixelFormat::Rgba8
+        | PixelFormat::Rgba8Premultiplied
+        | PixelFormat::LinearRgbaF16) => {
             if frame.planes.len() != 1 {
                 return Err("an RGBA frame must contain one plane".into());
             }
             let stride = frame.planes[0].stride;
-            let linear = frame.pixel_format == PixelFormat::LinearRgbaF16;
             let pixels = Arc::new(LentRgba(frame));
-            if linear {
-                renderer.present_linear_rgba16f(pixels, coded, stride, presentation)
-            } else {
-                renderer.present_rgba8(pixels, coded, stride, presentation, SourceAlpha::Straight)
+            match format {
+                PixelFormat::LinearRgbaF16 => {
+                    renderer.present_linear_rgba16f(pixels, coded, stride, presentation)
+                }
+                PixelFormat::Rgba8Premultiplied => renderer.present_rgba8(
+                    pixels,
+                    coded,
+                    stride,
+                    presentation,
+                    SourceAlpha::Premultiplied,
+                ),
+                _ => renderer.present_rgba8(
+                    pixels,
+                    coded,
+                    stride,
+                    presentation,
+                    SourceAlpha::Straight,
+                ),
             }
             .map_err(|error| error.to_string())
         }

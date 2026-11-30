@@ -368,12 +368,11 @@ impl ProviderMedia {
         let frame = rendered.map_err(|error| self.refused(source, &error))?;
         self.record(source, &frame.diagnostics);
         let (pixel_format, bytes, bytes_per_pixel) = match frame.pixels {
-            FramePixels::Rgba8(pixels) => {
-                // The source may keep these pixels, so the straight copy is a separate buffer.
-                let mut pixels = pixels.to_vec();
-                unpremultiply(&mut pixels);
-                (PixelFormat::Rgba8, pixels.into(), 4)
-            }
+            FramePixels::Rgba8(pixels) => (
+                PixelFormat::Rgba8Premultiplied,
+                bytes::Bytes::from_owner(pixels),
+                4,
+            ),
             FramePixels::LinearF16(halves) => (PixelFormat::LinearRgbaF16, half_bytes(halves), 8),
             other => {
                 return Err(
@@ -790,23 +789,5 @@ struct LittleEndianHalves(Arc<[u16]>);
 impl AsRef<[u8]> for LittleEndianHalves {
     fn as_ref(&self) -> &[u8] {
         bytemuck::cast_slice(&self.0)
-    }
-}
-
-/// Rounds to nearest, so the renderer's premultiply returns the same values.
-fn unpremultiply(pixels: &mut [u8]) {
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        let alpha = u16::from(pixel[3]);
-        if alpha == 255 {
-            continue;
-        }
-        if alpha == 0 {
-            *pixel = [0, 0, 0, 0];
-            continue;
-        }
-        for channel in &mut pixel[..3] {
-            *channel = u8::try_from(((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255))
-                .unwrap_or(255);
-        }
     }
 }

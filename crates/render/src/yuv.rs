@@ -605,7 +605,7 @@ impl Renderer {
         )
     }
 
-    /// Uploads a straight-alpha RGBA8 plane and prepares it like [`Self::prepare_rgba_presented`].
+    /// Uploads an sRGB-encoded RGBA8 plane and prepares it like [`Self::prepare_rgba_presented`].
     ///
     /// # Errors
     /// Returns an image-data error for a short plane or invalid presentation metadata.
@@ -614,9 +614,10 @@ impl Renderer {
         pixels: SourcePlane<'_>,
         size: RenderSize,
         presentation: SourcePresentation,
+        alpha: SourceAlpha,
     ) -> Result<PreparedSourceTexture, RenderError> {
         let texture = self.write_rgba8(size, pixels)?;
-        self.prepare_rgba_presented(texture, size, presentation, SourceAlpha::Straight)
+        self.prepare_rgba_presented(texture, size, presentation, alpha)
     }
 
     pub(crate) fn prepare_rgba_presented_inner(

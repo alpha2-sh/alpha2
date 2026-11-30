@@ -1516,12 +1516,17 @@ pub fn upload_frame(
             }
             (prepared, true)
         }
-        PixelFormat::Rgba8 => {
+        format @ (PixelFormat::Rgba8 | PixelFormat::Rgba8Premultiplied) => {
             if frame.planes.len() != 1 {
                 return Err("native RGBA decoder frame must contain one plane".to_owned());
             }
+            let alpha = if format == PixelFormat::Rgba8Premultiplied {
+                alpha2_render::SourceAlpha::Premultiplied
+            } else {
+                alpha2_render::SourceAlpha::Straight
+            };
             let prepared = renderer
-                .prepare_rgba8_presented(plane(0), coded_size, presentation)
+                .prepare_rgba8_presented(plane(0), coded_size, presentation, alpha)
                 .map_err(error_message)?;
             (prepared, false)
         }

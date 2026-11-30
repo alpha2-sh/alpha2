@@ -144,7 +144,7 @@ pub(crate) struct HardwareDecoderSpec<'a> {
 pub enum NativePlaneLayout {
     /// Owned CPU YCbCr planes.
     CpuYuv(alpha2_media::YuvFormat),
-    /// Owned CPU straight-alpha 8-bit RGBA ([`PixelFormat::Rgba8`]).
+    /// Owned CPU 8-bit RGBA, straight or premultiplied ([`PixelFormat`]).
     CpuRgba8,
     /// Owned CPU premultiplied linear-light half-float RGBA ([`PixelFormat::LinearRgbaF16`]).
     CpuLinearRgbaF16,

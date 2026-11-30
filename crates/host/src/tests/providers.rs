@@ -532,6 +532,46 @@ fn an_exr_frame_is_handed_over_without_copying_its_halves() {
     assert_eq!(plane.bytes, again.bytes);
 }
 
+#[test]
+#[cfg(feature = "extensions")]
+fn a_sequence_frame_is_handed_over_premultiplied_without_copying_its_pixels() {
+    let project = Project::from_json(&extension_project().to_string()).expect("project");
+    let media = alpha2_host_core::providers::ProviderMedia::new(
+        &project,
+        alpha2_host_core::providers::ProviderFiles {
+            frames: HashMap::from([(
+                "seq".to_owned(),
+                (7..=10)
+                    .map(|number| Some(extension_corpus(&format!("sequence_{number:04}.png"))))
+                    .collect(),
+            )]),
+            ..Default::default()
+        },
+        (96, 64),
+        u64::MAX,
+    );
+    let seq = provider_reader("seq", "a");
+    let first = media.frame(&seq, MediaTime::ZERO, 0).expect("frame 0");
+    let held = media
+        .frame(&seq, MediaTime::from_ticks(4_000), 1)
+        .expect("frame 1");
+    assert_eq!(first.pixel_format, PixelFormat::Rgba8Premultiplied);
+    let (plane, again) = (&first.planes[0], &held.planes[0]);
+    assert_eq!(
+        plane.bytes.len(),
+        plane.stride as usize * plane.height as usize
+    );
+    assert_eq!(
+        plane.bytes.as_ptr(),
+        again.bytes.as_ptr(),
+        "the held picture was copied"
+    );
+    let reference = std::fs::read(extension_corpus("animation.png.ref.rgba")).expect("reference");
+    let mut premultiplied = reference[..plane.bytes.len()].to_vec();
+    alpha2_extensions::premultiply(&mut premultiplied);
+    assert_eq!(plane.bytes, premultiplied);
+}
+
 /// NTFS reserves the clusters of a file extended past its end unless it is marked sparse first.
 #[cfg(feature = "extensions")]
 fn sparse_tebibyte(path: &Path, head: &[u8]) {

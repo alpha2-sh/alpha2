@@ -265,6 +265,9 @@ pub enum PixelFormat {
     Yuv(YuvFormat),
     /// Straight-alpha 8-bit red, green, blue, alpha in one plane.
     Rgba8,
+    /// Premultiplied, sRGB-encoded 8-bit red, green, blue, alpha in one plane, as an extension
+    /// provider renders it. Decoders deliver [`Self::Rgba8`].
+    Rgba8Premultiplied,
     /// Premultiplied linear RGBA in one plane of little-endian half floats, BT.709 primaries,
     /// `1.0` at SDR white. Values outside `0..=1` are allowed, and the frame's color metadata
     /// does not apply.

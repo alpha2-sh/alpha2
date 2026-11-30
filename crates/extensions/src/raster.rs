@@ -35,13 +35,21 @@ pub(crate) fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), ExtensionE
     let output = reader
         .next_frame(&mut buffer)
         .map_err(|error| ExtensionError::Malformed(error.to_string()))?;
-    let pixels = to_rgba8(
-        &buffer[..output.buffer_size()],
-        output.color_type,
-        output.width,
-        output.height,
-        output.line_size,
-    )?;
+    let packed_rgba = output.color_type == png::ColorType::Rgba
+        && output.bit_depth == png::BitDepth::Eight
+        && output.line_size == output.width as usize * 4;
+    let pixels = if packed_rgba {
+        buffer.truncate(output.buffer_size());
+        buffer
+    } else {
+        to_rgba8(
+            &buffer[..output.buffer_size()],
+            output.color_type,
+            output.width,
+            output.height,
+            output.line_size,
+        )?
+    };
     Ok((output.width, output.height, pixels))
 }
 
@@ -77,4 +85,39 @@ pub(crate) fn to_rgba8(
         }
     }
     Ok(pixels)
+}
+
+#[cfg(all(test, any(feature = "image-sequence", feature = "lottie")))]
+mod tests {
+    fn encoded(color: png::ColorType, samples: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+        encoder.set_color(color);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("header");
+        writer.write_image_data(samples).expect("pixels");
+        writer.finish().expect("png");
+        bytes
+    }
+
+    #[test]
+    fn every_eight_bit_png_decodes_to_packed_straight_rgba() {
+        let rgba = [10, 20, 30, 40, 50, 60, 70, 255];
+        for (color, samples, expected) in [
+            (png::ColorType::Rgba, &rgba[..], rgba),
+            (
+                png::ColorType::Rgb,
+                &[10, 20, 30, 50, 60, 70][..],
+                [10, 20, 30, 255, 50, 60, 70, 255],
+            ),
+            (
+                png::ColorType::GrayscaleAlpha,
+                &[10, 40, 60, 255][..],
+                [10, 10, 10, 40, 60, 60, 60, 255],
+            ),
+        ] {
+            let decoded = super::decode_png(&encoded(color, samples)).expect("decoded");
+            assert_eq!(decoded, (2, 1, expected.to_vec()), "{color:?}");
+        }
+    }
 }

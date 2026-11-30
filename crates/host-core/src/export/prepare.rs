@@ -84,12 +84,17 @@ pub fn prepare_gpu(
             }
             prepared
         }
-        PixelFormat::Rgba8 => {
+        format @ (PixelFormat::Rgba8 | PixelFormat::Rgba8Premultiplied) => {
             if frame.planes.len() != 1 {
                 return Err("an RGBA frame must contain one plane".into());
             }
+            let alpha = if format == PixelFormat::Rgba8Premultiplied {
+                alpha2_render::SourceAlpha::Premultiplied
+            } else {
+                alpha2_render::SourceAlpha::Straight
+            };
             renderer
-                .prepare_rgba8_presented(plane(frame, 0), coded, presentation)
+                .prepare_rgba8_presented(plane(frame, 0), coded, presentation, alpha)
                 .map_err(|error| error.to_string())?
         }
         PixelFormat::LinearRgbaF16 => {
