@@ -216,7 +216,7 @@ A ledger entry names the lane (as the job's test report names it, for example `m
 
 A release runs both workflows and requires both. No job or test is retried automatically; a rerun is a person's decision, and the flake report counts its result.
 
-Every job writes a test report: the summary lists its failed tests, and the `test-report-*` artifact holds `test-report.jsonl` (lane, suite, test, outcome, seconds), `provenance.json` (runner image, toolchains, browsers, drivers, devices) and the skip log. The nightly schedule writes the flake report of the active branch (`node scripts/ci-flake-report.mjs --branch <branch>`): green rates, lane pass rates, and the jobs and tests whose result changed at one commit with the provenance that differed. It also runs `observe` `OBSERVE_NIGHTLY_RUNS` times (3 unless that repository variable is set) to measure the observe lanes on one commit.
+Every job writes a test report: the summary lists its failed tests, and the `test-report-*` artifact holds `test-report.jsonl` (lane, suite, test, outcome, seconds), `provenance.json` (runner image, toolchains, browsers, drivers, devices) and the skip log. The nightly schedule writes the flake report of the active branch (`node scripts/ci-flake-report.mjs --branch <branch>`): green rates, lane pass rates, and the jobs and tests whose result changed at one commit with the provenance that differed. It also runs `observe` `OBSERVE_NIGHTLY_RUNS` times (once unless that repository variable is set); more runs measure the observe lanes on one commit.
 
 A lane moves between the workflows by its measured record:
 
