@@ -1164,7 +1164,7 @@ jobs:
         working-directory: packages/python/alpha2
     env:
       ALPHA2_REQUIRE: native-test-hooks
-      PYTEST_ADDOPTS: --junitxml=../../target/test-results/pytest.xml
+      PYTEST_ADDOPTS: --junitxml=../../../target/test-results/pytest.xml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
@@ -1183,7 +1183,7 @@ jobs:
       - name: Lint and type checks
         id: lint
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Linux' && matrix.python == '3.11' }}
-        run: ../../scripts/preflight.sh python-lint
+        run: ../../../scripts/preflight.sh python-lint
       - id: pytest
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: '"$PY/pytest"'
