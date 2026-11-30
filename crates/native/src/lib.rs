@@ -78,6 +78,7 @@ pub use convert::packed_frame;
 pub use convert::{
     CodecThreadAllocation, CodecThreadRequest, HARDWARE_DECODER_THREADS, codec_thread_allocation,
     codec_thread_budget, codec_thread_override, configured_codec_thread_override,
+    decode_concurrency_ceiling, decode_concurrency_ceiling_for,
 };
 pub use decode::{
     DecodeStageTimings, DroppedLayer, NativeAudioDecoder, NativeDecoder, ProbeResult,

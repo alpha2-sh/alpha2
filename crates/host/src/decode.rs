@@ -363,6 +363,7 @@ pub struct DecodeWorkerConfig {
     pub depth: usize,
     pub byte_budget: crate::memory::ByteBudget,
     pub concurrency: usize,
+    pub decoder_shards: usize,
     pub decoder_threads: i64,
     /// Workers a hardware session opens with; `decoder_threads` is a software one's.
     pub hardware_decoder_threads: i64,
@@ -388,7 +389,7 @@ pub struct DecodeWorkerConfig {
 
 impl DecodeWorker {
     /// Starts the pool thread, which starts one shard per `config.concurrency` and splits the
-    /// session and reverse cache limits between them.
+    /// session and reverse cache limits between the first `config.decoder_shards`.
     ///
     /// # Errors
     /// A source without an uploaded asset, or an OS refusal of the pool thread.
@@ -400,19 +401,28 @@ impl DecodeWorker {
         failure: PipelineFailure,
     ) -> Result<Self, String> {
         let concurrency = config.concurrency.max(1);
+        debug_assert!(config.decoder_shards <= concurrency);
+        let decoder_shards = config.decoder_shards.clamp(1, concurrency);
         #[cfg(test)]
         let slow_jobs = SLOW_DECODE_JOBS.with(std::cell::Cell::take);
         let mut states = Vec::with_capacity(concurrency);
-        let max_sessions = config.max_sessions.max(concurrency);
+        let max_sessions = config.max_sessions.max(decoder_shards);
         for shard in 0..concurrency {
-            let shard_sessions =
-                max_sessions / concurrency + usize::from(shard < max_sessions % concurrency);
+            let (shard_sessions, shard_reverse_cache_bytes) = if shard < decoder_shards {
+                (
+                    max_sessions / decoder_shards
+                        + usize::from(shard < max_sessions % decoder_shards),
+                    config.reverse_cache_bytes / u64::try_from(decoder_shards).unwrap_or(1),
+                )
+            } else {
+                (0, 0)
+            };
             states.push(ExportDecodeState::new_with_limits_and_vulkan(
                 project,
                 assets,
                 config.decoder_threads,
                 shard_sessions,
-                config.reverse_cache_bytes / u64::try_from(concurrency).unwrap_or(1),
+                shard_reverse_cache_bytes,
                 #[cfg(all(target_os = "linux", feature = "hwdecode"))]
                 config.shared_vulkan.clone(),
                 #[cfg(all(target_os = "macos", feature = "hwdecode"))]
@@ -1983,6 +1993,14 @@ pub fn decode_pool_loop(
             .map(|state| state.max_sessions)
             .collect(),
     );
+    let providers = decode_states
+        .first()
+        .map(|state| Arc::clone(&state.providers));
+    let provider_source = |cursor: &DecodeCursorKey| {
+        providers
+            .as_ref()
+            .and_then(|providers| providers.open_source_of(cursor))
+    };
     let (result_sender, result_receiver) = mpsc::channel::<DecodeShardResult>();
     let mut shards = DecodeShards::with_capacity(decode_states.len());
     for (shard, mut state) in decode_states.into_iter().enumerate() {
@@ -2061,13 +2079,16 @@ pub fn decode_pool_loop(
                 previous_stills = Some((job.generation, stills.clone()));
                 let runs = job.reverse_runs.into_iter().collect::<Vec<_>>();
                 let run_cursors = runs.iter().map(|(cursor, _)| cursor).collect::<Vec<_>>();
-                let (need_shards, run_shards) = placement.place(&job_needs, &run_cursors, &kinds);
+                let (need_shards, run_shards) =
+                    placement.place(&job_needs, &run_cursors, &kinds, provider_source);
                 for (need, shard) in job_needs.into_iter().zip(need_shards) {
                     needs[shard].push(need);
                 }
                 let mut reverse = (0..shard_count).map(|_| HashMap::new()).collect::<Vec<_>>();
                 for ((cursor, run), shard) in runs.into_iter().zip(run_shards) {
-                    reverse[shard].insert(cursor, run);
+                    if let Some(shard) = shard {
+                        reverse[shard].insert(cursor, run);
+                    }
                 }
                 let mut active = Vec::new();
                 for shard in 0..shard_count {
@@ -2283,7 +2304,7 @@ pub(crate) fn still_needs_for_job(
 /// cursors that frame reads, preferring one with a session to spare. Cursors that read together
 /// then decode in parallel within each shard's session share. A hash would put two clips on one
 /// shard half the time and could exceed a shard's sessions. A still holds no session after it is
-/// decoded, so it goes to the shard with the least to do in its frame.
+/// decoded, so it goes to the shard with sessions that has the least to do in its frame.
 pub(crate) struct ShardPlacement {
     shares: Vec<usize>,
     placed: HashMap<DecodeCursorKey, usize>,
@@ -2301,19 +2322,29 @@ impl ShardPlacement {
         }
     }
 
-    /// Returns each need's shard and each run's, in order.
-    pub(crate) fn place(
+    /// Returns each need's shard and each run's, in order; `None` for a provider cursor's run.
+    pub(crate) fn place<K: Eq + std::hash::Hash>(
         &mut self,
         needs: &[FrameNeed],
         runs: &[&DecodeCursorKey],
         kinds: &HashMap<SourceId, MediaKind>,
-    ) -> (Vec<usize>, Vec<usize>) {
+        provider_source: impl Fn(&DecodeCursorKey) -> Option<K>,
+    ) -> (Vec<usize>, Vec<Option<usize>>) {
+        let providers = needs
+            .iter()
+            .map(|need| provider_source(&decode_cursor_key(need)))
+            .collect::<Vec<_>>();
         let is_still = |need: &FrameNeed| kinds.get(&need.source_id) == Some(&MediaKind::Image);
         let mut cursors = needs
             .iter()
-            .filter(|need| !is_still(need))
-            .map(decode_cursor_key)
-            .chain(runs.iter().map(|&cursor| cursor.clone()))
+            .zip(&providers)
+            .filter(|(need, provider)| provider.is_none() && !is_still(need))
+            .map(|(need, _)| decode_cursor_key(need))
+            .chain(
+                runs.iter()
+                    .filter(|cursor| provider_source(cursor).is_none())
+                    .map(|&cursor| cursor.clone()),
+            )
             .collect::<Vec<_>>();
         cursors.sort_unstable();
         cursors.dedup();
@@ -2333,39 +2364,75 @@ impl ShardPlacement {
             self.placed.insert(cursor, shard);
         }
         let mut stills = HashMap::<&SourceId, usize>::new();
-        let need_shards = needs
+        let mut need_shards = needs
             .iter()
-            .map(|need| {
-                if is_still(need) {
-                    *stills.entry(&need.source_id).or_insert_with(|| {
+            .zip(&providers)
+            .map(|(need, provider)| {
+                if provider.is_some() {
+                    None
+                } else if is_still(need) {
+                    Some(*stills.entry(&need.source_id).or_insert_with(|| {
                         let shard = self.least_loaded(&load);
                         load[shard] += 1;
                         shard
-                    })
+                    }))
                 } else {
-                    self.placed
-                        .get(&decode_cursor_key(need))
-                        .copied()
-                        .unwrap_or(0)
+                    Some(
+                        self.placed
+                            .get(&decode_cursor_key(need))
+                            .copied()
+                            .unwrap_or(0),
+                    )
                 }
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let mut groups = Vec::<(&K, Vec<usize>)>::new();
+        for (position, provider) in providers.iter().enumerate() {
+            let Some(provider) = provider else {
+                continue;
+            };
+            match groups.iter_mut().find(|(key, _)| *key == provider) {
+                Some((_, members)) => members.push(position),
+                None => groups.push((provider, vec![position])),
+            }
+        }
+        groups.sort_by_key(|(_, members)| std::cmp::Reverse(members.len()));
+        for (_, members) in groups {
+            let shard = (0..load.len())
+                .min_by_key(|&shard| (load[shard], shard))
+                .unwrap_or(0);
+            load[shard] += members.len();
+            for position in members {
+                need_shards[position] = Some(shard);
+            }
+        }
         let run_shards = runs
             .iter()
-            .map(|cursor| self.placed.get(*cursor).copied().unwrap_or(0))
+            .map(|cursor| self.placed.get(*cursor).copied())
             .collect();
-        (need_shards, run_shards)
+        (
+            need_shards
+                .into_iter()
+                .map(|shard| shard.unwrap_or(0))
+                .collect(),
+            run_shards,
+        )
     }
 
-    /// A shard with a session to spare, then the fewest read, then the fewest ever placed, then
-    /// the first.
+    /// Among shards with sessions: one with a session to spare, then the fewest read, then the
+    /// fewest ever placed, then the first.
     fn least_loaded(&self, load: &[usize]) -> usize {
         (0..load.len())
+            .filter(|&shard| self.share(shard) > 0)
             .min_by_key(|&shard| {
-                let full = load[shard] >= self.shares.get(shard).copied().unwrap_or(1);
+                let full = load[shard] >= self.share(shard);
                 (full, load[shard], self.placed_on[shard], shard)
             })
             .unwrap_or(0)
+    }
+
+    fn share(&self, shard: usize) -> usize {
+        self.shares.get(shard).copied().unwrap_or(1)
     }
 
     #[cfg(test)]

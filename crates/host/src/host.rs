@@ -1175,7 +1175,7 @@ impl Host {
             .largest_video_frames
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(largest);
-        let (videos, _) = alpha2_host_core::cursor::visual_decode_reads(project, range);
+        let videos = alpha2_host_core::cursor::visual_decode_reads(project, range).decoder_peak;
         // The threads a software session runs once fitted to its budget.
         let mut threads =
             alpha2_native::codec_thread_allocation(alpha2_native::CodecThreadRequest {
@@ -2655,7 +2655,8 @@ impl Host {
             video_pipeline: VideoPipeline::Readback,
             pipeline_enabled,
             decode_lookahead,
-            decode_concurrency: codec_threads.decode_concurrency,
+            decode_concurrency: plan.decode_shards,
+            decode_read_peak: Some(plan.frame_peak),
             decoder_sessions: Some(plan.decoder_sessions),
             decoder_threads: codec_threads.decoder_threads,
             hardware_decoder_threads: codec_threads.hardware_decoder_threads,

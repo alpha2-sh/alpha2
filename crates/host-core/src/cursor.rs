@@ -79,29 +79,76 @@ pub fn decode_cursor_key(need: &FrameNeed) -> DecodeCursorKey {
     )
 }
 
-/// The peak number of decoder cursors reading at once
-/// ([`alpha2_eval::ActiveIndex::peak_source_reads`]) over `export_range`, at least 1, and when each
-/// reads. Provider sources and stills open no decoder.
+/// What an export reads at once over its range, from one [`alpha2_eval::ActiveIndex`].
+#[derive(Debug)]
+pub struct VisualDecodeReads {
+    /// Peak decoder cursors reading at once, at least 1. Provider sources and stills open none.
+    pub decoder_peak: usize,
+    /// Peak cursors of `video` sources reading at once, providers included; at least `decoder_peak`.
+    pub frame_peak: usize,
+    /// Peak cursors of `video` provider sources reading at once; may be 0.
+    pub provider_peak: usize,
+    /// Peak cursors of image sequences reading at once; may be 0.
+    pub sequence_peak: usize,
+    /// When each decoder cursor reads.
+    pub reads: CursorReads,
+}
+
+/// [`VisualDecodeReads`] over `export_range`.
 #[must_use]
 pub fn visual_decode_reads(
     project: &alpha2_model::Project,
     export_range: TimeRange,
-) -> (usize, CursorReads) {
-    let decoded = project
+) -> VisualDecodeReads {
+    let frame_by_frame = |provider: Option<bool>| {
+        project
+            .sources
+            .iter()
+            .filter(|source| {
+                source.kind == alpha2_model::MediaKind::Video
+                    && provider.is_none_or(|provider| source.provider.is_some() == provider)
+            })
+            .map(|source| &source.id)
+            .collect::<std::collections::HashSet<_>>()
+    };
+    let decoded = frame_by_frame(Some(false));
+    let provided = frame_by_frame(Some(true));
+    let framed = frame_by_frame(None);
+    let sequences = project
         .sources
         .iter()
-        .filter(|source| source.kind == alpha2_model::MediaKind::Video && source.provider.is_none())
+        .filter(|source| {
+            matches!(
+                source.provider,
+                Some(alpha2_model::ProviderSource::ImageSequence { .. })
+            )
+        })
         .map(|source| &source.id)
         .collect::<std::collections::HashSet<_>>();
     // An export validated the project already; an index it cannot build reads nothing.
     let Ok(index) = alpha2_eval::ActiveIndex::build(project) else {
-        return (1, CursorReads::default());
+        return VisualDecodeReads {
+            decoder_peak: 1,
+            frame_peak: 1,
+            provider_peak: 0,
+            sequence_peak: 0,
+            reads: CursorReads::default(),
+        };
     };
-    let counted = |source: &SourceId| decoded.contains(source);
-    (
-        index.peak_source_reads(export_range, counted).max(1),
-        CursorReads::new(index.source_reads(export_range, counted)),
-    )
+    let decoder_peak = index
+        .peak_source_reads(export_range, |source| decoded.contains(source))
+        .max(1);
+    VisualDecodeReads {
+        decoder_peak,
+        frame_peak: index
+            .peak_source_reads(export_range, |source| framed.contains(source))
+            .max(decoder_peak),
+        provider_peak: index.peak_source_reads(export_range, |source| provided.contains(source)),
+        sequence_peak: index.peak_source_reads(export_range, |source| sequences.contains(source)),
+        reads: CursorReads::new(
+            index.source_reads(export_range, |source| decoded.contains(source)),
+        ),
+    }
 }
 
 /// Where each cursor may read ([`alpha2_eval::ActiveIndex::source_reads`]), which tells a shard
@@ -192,11 +239,104 @@ mod tests {
             "id": "c", "source_id": "a", "composition": {"id": "quad"},
             "timeline_range": span(0, 120_000), "source_range": span(0, 120_000)
         }));
-        assert_eq!(visual_decode_reads(&composed, range(0, 120_000)).0, 4);
+        assert_eq!(
+            visual_decode_reads(&composed, range(0, 120_000)).decoder_peak,
+            4
+        );
         let source = project(json!({
             "id": "c", "source_id": "split",
             "timeline_range": span(0, 120_000), "source_range": span(0, 120_000)
         }));
-        assert_eq!(visual_decode_reads(&source, range(0, 120_000)).0, 4);
+        assert_eq!(
+            visual_decode_reads(&source, range(0, 120_000)).decoder_peak,
+            4
+        );
+    }
+
+    #[test]
+    fn peaks_count_the_provider_sources_that_play_frame_by_frame() {
+        use serde_json::json;
+        let span = |start, end| json!({"start": start, "end": end});
+        let sequence = |id: &str| {
+            json!({"id": id, "kind": "video", "locator": format!("sequence://{id}"),
+                "provider": {"format": "image_sequence", "frames": ["f1", "f2"],
+                    "frame_rate": {"num": 10, "den": 1}, "start_number": 1}})
+        };
+        let clip = |id: &str, source: &str, start: i64, end: i64| {
+            json!({"id": id, "source_id": source,
+                "timeline_range": span(start, end), "source_range": span(0, end - start)})
+        };
+        let track = |id: &str, clips: Vec<serde_json::Value>| json!({"id": id, "name": id, "kind": "video", "clips": clips});
+        let project = |tracks: Vec<serde_json::Value>| {
+            alpha2_model::Project::from_json(
+                &json!({
+                    "schema_version": 1, "id": "p", "name": "p",
+                    "settings": {"width": 64, "height": 36, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48_000},
+                    "sources": [
+                        {"id": "video", "kind": "video", "locator": "video.mp4"},
+                        sequence("s1"), sequence("s2"), sequence("s3"), sequence("s4"),
+                        {"id": "anim", "kind": "video", "locator": "asset://anim",
+                            "provider": {"format": "animated_image"}},
+                        {"id": "logo", "kind": "image", "locator": "asset://logo",
+                            "provider": {"format": "svg"}},
+                        {"id": "layered", "kind": "composition", "composition": "over"}
+                    ],
+                    "compositions": [{"id": "over", "nodes": [
+                        {"id": "m", "op": {"type": "media", "source_id": "s4"}}
+                    ], "output": "m"}],
+                    "timeline": {"tracks": tracks}
+                })
+                .to_string(),
+            )
+            .expect("valid")
+        };
+        let overlapping = project(vec![
+            track("v", vec![clip("a", "video", 0, 120_000)]),
+            track("s1", vec![clip("b", "s1", 0, 120_000)]),
+            track("s2", vec![clip("c", "s2", 0, 120_000)]),
+            track("s3", vec![clip("d", "s3", 0, 120_000)]),
+            track("svg", vec![clip("e", "logo", 0, 120_000)]),
+        ]);
+        let reads = visual_decode_reads(&overlapping, range(0, 120_000));
+        assert_eq!(
+            (reads.decoder_peak, reads.frame_peak, reads.provider_peak),
+            (1, 4, 3)
+        );
+        assert_eq!(reads.sequence_peak, 3);
+        let composed = project(vec![
+            track("v", vec![clip("a", "video", 0, 120_000)]),
+            track("c", vec![clip("b", "layered", 0, 120_000)]),
+        ]);
+        let reads = visual_decode_reads(&composed, range(0, 120_000));
+        assert_eq!(
+            (reads.decoder_peak, reads.frame_peak, reads.provider_peak),
+            (1, 2, 1)
+        );
+        assert_eq!(reads.sequence_peak, 1);
+        let following = project(vec![track(
+            "s",
+            vec![
+                clip("a", "s1", 0, 40_000),
+                clip("b", "s2", 40_000, 80_000),
+                clip("c", "s3", 80_000, 120_000),
+            ],
+        )]);
+        let reads = visual_decode_reads(&following, range(0, 120_000));
+        assert_eq!(
+            (reads.decoder_peak, reads.frame_peak, reads.provider_peak),
+            (1, 1, 1)
+        );
+        assert_eq!(reads.sequence_peak, 1);
+        let beside_an_animation = project(vec![
+            track("s", vec![clip("a", "s1", 0, 120_000)]),
+            track("g", vec![clip("b", "anim", 0, 120_000)]),
+        ]);
+        let reads = visual_decode_reads(&beside_an_animation, range(0, 120_000));
+        assert_eq!((reads.provider_peak, reads.sequence_peak), (2, 1));
+        let none = project(vec![track("v", vec![clip("a", "video", 0, 120_000)])]);
+        assert_eq!(
+            visual_decode_reads(&none, range(0, 120_000)).sequence_peak,
+            0
+        );
     }
 }

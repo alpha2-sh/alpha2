@@ -123,22 +123,32 @@ pub fn present_frame(
             }
             Ok(source)
         }
-        PixelFormat::Rgba8 | PixelFormat::LinearRgbaF16 => {
+        format @ (PixelFormat::Rgba8
+        | PixelFormat::Rgba8Premultiplied
+        | PixelFormat::LinearRgbaF16) => {
             if decoded.planes.len() != 1 {
                 return Err("a native RGBA frame must contain one plane".to_owned());
             }
             let pixels = Arc::new(DecodedRgba(Arc::clone(frame)));
             let stride = coded.stride;
-            if decoded.pixel_format == PixelFormat::Rgba8 {
-                renderer.present_rgba8(
+            match format {
+                PixelFormat::LinearRgbaF16 => {
+                    renderer.present_linear_rgba16f(pixels, coded_size, stride, presentation)
+                }
+                PixelFormat::Rgba8Premultiplied => renderer.present_rgba8(
+                    pixels,
+                    coded_size,
+                    stride,
+                    presentation,
+                    SourceAlpha::Premultiplied,
+                ),
+                _ => renderer.present_rgba8(
                     pixels,
                     coded_size,
                     stride,
                     presentation,
                     SourceAlpha::Straight,
-                )
-            } else {
-                renderer.present_linear_rgba16f(pixels, coded_size, stride, presentation)
+                ),
             }
             .map_err(error_message)
         }

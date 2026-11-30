@@ -94,6 +94,7 @@ pub struct ExportMetrics {
     pub decode_backpressure: u64,
     pub ready_readback_dispatches: u64,
     pub decode_concurrency: usize,
+    pub decode_read_peak: Option<usize>,
     pub decoder_sessions: Option<crate::config::DecoderSessionCount>,
     /// Sessions opened again for a cursor that had one before.
     pub decoder_session_reopens: u64,
@@ -791,6 +792,7 @@ pub fn export_metrics_json(
     add_decode_path_metrics(&mut value, metrics);
     add_stage_split_metrics(&mut value, metrics);
     value["decodeConcurrency"] = json!(metrics.decode_concurrency);
+    value["decodeReadPeak"] = json!(metrics.decode_read_peak);
     value["decoderSessions"] = json!(metrics.decoder_sessions.map(|count| count.sessions));
     value["decoderSessionLimit"] =
         json!(metrics.decoder_sessions.map(|count| count.limit.as_str()));

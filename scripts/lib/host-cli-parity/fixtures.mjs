@@ -100,6 +100,35 @@ export const extensionsProjectPath = join(
 );
 export const extensionCorpus = (name) =>
   join(root, "tests", "corpus", "extensions", name);
+export const extensionsArguments = [
+  "--asset",
+  `gif=${extensionCorpus("animation.gif")}`,
+  "--asset",
+  `webp=${extensionCorpus("animation.webp")}`,
+  "--asset",
+  `apng=${extensionCorpus("animation.png")}`,
+  "--asset",
+  `logo=${extensionCorpus("shapes.svg")}`,
+  "--asset",
+  `label=${extensionCorpus("label.svg")}`,
+  // The page registers the same font with the provider module.
+  "--font",
+  join(root, "tests", "fonts", "Alpha2Fixture.ttf"),
+  "--asset",
+  `lottie=${extensionCorpus("moving.json")}`,
+  "--asset",
+  `dot=${extensionCorpus("pair.lottie")}`,
+  "--asset",
+  `exr=${extensionCorpus("window.exr")}`,
+  "--frames",
+  `seq=${[7, 8, 9, 10]
+    .map((n) => extensionCorpus(`sequence_${String(n).padStart(4, "0")}.png`))
+    .join(",")}`,
+  "--frames",
+  `exrseq=${[1, 2]
+    .map((n) => extensionCorpus(`sequence_${String(n).padStart(4, "0")}.exr`))
+    .join(",")}`,
+];
 
 export const orientationProjectPath = join(
   root,

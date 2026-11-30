@@ -1061,7 +1061,7 @@ fn sources(
         session.preference,
     ));
     let peak = session.snapshot.timeline_range().map_or(1, |range| {
-        alpha2_host_core::cursor::visual_decode_reads(&session.project, range).0
+        alpha2_host_core::cursor::visual_decode_reads(&session.project, range).decoder_peak
     });
     let sources = StreamSources::new(open)
         .with_providers(providers)

@@ -410,7 +410,11 @@ fn attempt(
         |frames| Arc::clone(&frames.decoders),
     );
     // The limit sits above the peak of cursors reading at once, so it only catches a leak.
-    let (peak, reads) = alpha2_host_core::cursor::visual_decode_reads(&project, range);
+    let alpha2_host_core::cursor::VisualDecodeReads {
+        decoder_peak: peak,
+        reads,
+        ..
+    } = alpha2_host_core::cursor::visual_decode_reads(&project, range);
     let mut sources = StreamSources::new(source_opener(
         &project,
         assets.clone(),

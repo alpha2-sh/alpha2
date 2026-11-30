@@ -701,6 +701,8 @@ export interface ExportPerformance {
     "workload" | "memory" | "override" | "cap" | null;
   /** The most videos the export reads at once. */
   readonly decoderSessionPeak?: number | null;
+  /** The most frame-by-frame sources the export reads at once, provider sources included. */
+  readonly decodeReadPeak?: number | null;
   /** Decoder reopens caused by running short of sessions. */
   readonly decoderSessionReopens?: number;
   readonly [counter: string]: PerformanceValue | undefined;

@@ -26,6 +26,7 @@ fn frame(renderer: &Renderer, tint: &crate::EffectId, size: RenderSize, frame: u
                 plane(bytes, stride),
                 size,
                 SourcePresentation::identity(size),
+                crate::SourceAlpha::Straight,
             )
             .expect("source presents")
             .into_parts();

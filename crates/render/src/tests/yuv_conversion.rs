@@ -649,7 +649,12 @@ fn malformed_planes_and_presentations_are_refused_before_they_reach_the_gpu() {
     }
     let presented = |pixels| {
         renderer
-            .prepare_rgba8_presented(pixels, size, SourcePresentation::identity(size))
+            .prepare_rgba8_presented(
+                pixels,
+                size,
+                SourcePresentation::identity(size),
+                crate::SourceAlpha::Straight,
+            )
             .map(drop)
     };
     presented(plane(&padded, 20)).expect("padded rows");
@@ -794,7 +799,12 @@ fn malformed_planes_and_presentations_are_refused_before_they_reach_the_gpu() {
         refused(
             &format!("RGBA, {what}"),
             renderer
-                .prepare_rgba8_presented(plane(&rgba, 16), size, geometry)
+                .prepare_rgba8_presented(
+                    plane(&rgba, 16),
+                    size,
+                    geometry,
+                    crate::SourceAlpha::Straight,
+                )
                 .map(drop),
         );
     }

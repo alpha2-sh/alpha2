@@ -506,22 +506,17 @@ fn stream_spans(path: &Path) -> ((i64, i64), (i64, i64)) {
     (video, audio)
 }
 
-fn decode_worker_over(
-    asset: PathBuf,
+fn decode_worker_config(
+    providers: Arc<alpha2_host_core::providers::ProviderMedia>,
     concurrency: usize,
-    configure: impl FnOnce(&mut crate::decode::DecodeWorkerConfig),
-) -> crate::decode::DecodeWorker {
-    let project: Project = serde_json::from_str(include_str!(
-        "../../../../tests/cases/host-video-export-project.json"
-    ))
-    .expect("video export project");
-    let assets = HashMap::from([("video-source".to_owned(), asset)]);
-    let mut config = crate::decode::DecodeWorkerConfig {
-        providers: alpha2_host_core::providers::ProviderMedia::none(),
+) -> crate::decode::DecodeWorkerConfig {
+    crate::decode::DecodeWorkerConfig {
+        providers,
         decoding: std::sync::Arc::default(),
         depth: 2,
         byte_budget: crate::memory::ByteBudget::exact(256 << 20),
         concurrency,
+        decoder_shards: concurrency,
         decoder_threads: 1,
         hardware_decoder_threads: 1,
         max_sessions: concurrency,
@@ -541,7 +536,23 @@ fn decode_worker_over(
         ))]
         hardware_required: false,
         stall: None,
-    };
+    }
+}
+
+fn decode_worker_over(
+    asset: PathBuf,
+    concurrency: usize,
+    configure: impl FnOnce(&mut crate::decode::DecodeWorkerConfig),
+) -> crate::decode::DecodeWorker {
+    let project: Project = serde_json::from_str(include_str!(
+        "../../../../tests/cases/host-video-export-project.json"
+    ))
+    .expect("video export project");
+    let assets = HashMap::from([("video-source".to_owned(), asset)]);
+    let mut config = decode_worker_config(
+        alpha2_host_core::providers::ProviderMedia::none(),
+        concurrency,
+    );
     configure(&mut config);
     crate::decode::DecodeWorker::spawn(
         &project,

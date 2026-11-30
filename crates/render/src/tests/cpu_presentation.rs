@@ -396,6 +396,89 @@ fn rgba_sources_present_alike() {
 }
 
 #[test]
+fn a_premultiplied_rgba_source_presents_as_its_straight_picture() {
+    let parity = Parity::new();
+    let size = sized(16, 16);
+    let straight = (0..256_u16)
+        .flat_map(|alpha| {
+            let code = |factor: u16| ((alpha * factor + 29) % 256) as u8;
+            [code(37), code(91), 255 - alpha as u8, alpha as u8]
+        })
+        .collect::<Vec<u8>>();
+    let premultiplied = straight
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[red, green, blue, alpha]| {
+            let times = |code: u8| ((u16::from(code) * u16::from(alpha) + 127) / 255) as u8;
+            [times(red), times(green), times(blue), alpha]
+        })
+        .collect::<Vec<u8>>();
+    let drawn = |pixels: &[u8], alpha: SourceAlpha| {
+        let presentation = presentation(size, size);
+        let (texture, pending) = parity
+            .gpu
+            .prepare_rgba8_presented(
+                SourcePlane {
+                    bytes: pixels,
+                    stride: 64,
+                },
+                size,
+                presentation,
+                alpha,
+            )
+            .expect("GPU presents")
+            .into_parts();
+        if let Some(pending) = &pending {
+            assert!(parity.gpu.submit_pending_source(pending));
+        }
+        let gpu = parity
+            .gpu
+            .read_rgba8(
+                &parity
+                    .gpu
+                    .execute_graph(&identity_graph(SourceView::from(&texture), size))
+                    .expect("GPU draws"),
+            )
+            .expect("readback");
+        let source = parity
+            .cpu
+            .present_rgba8(Arc::new(pixels.to_vec()), size, 0, presentation, alpha)
+            .expect("CPU presents");
+        let cpu = parity
+            .cpu
+            .execute_graph(&identity_graph(SourceView::cpu(&source), size))
+            .expect("CPU draws")
+            .read_rgba8();
+        [gpu, cpu]
+    };
+    let [gpu_straight, cpu_straight] = drawn(&straight, SourceAlpha::Straight);
+    let [gpu_premultiplied, cpu_premultiplied] = drawn(&premultiplied, SourceAlpha::Premultiplied);
+    for (renderer, from_straight, from_premultiplied) in [
+        ("GPU", gpu_straight, gpu_premultiplied),
+        ("CPU", cpu_straight, cpu_premultiplied),
+    ] {
+        for (index, (expected, got)) in from_straight
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(from_premultiplied.as_chunks::<4>().0)
+            .enumerate()
+        {
+            let alpha = straight[index * 4 + 3];
+            let allowed = u8::from(alpha != 0 && alpha != 255);
+            assert!(
+                expected
+                    .iter()
+                    .zip(got)
+                    .all(|(a, b)| a.abs_diff(*b) <= allowed),
+                "{renderer} alpha {alpha}: straight {expected:?}, premultiplied {got:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_table_path_equals_the_per_pixel_path() {
     use crate::RenderControls;
 

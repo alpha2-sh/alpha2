@@ -18,12 +18,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use alpha2_extensions::{
-    Diagnostic, ExtensionError, FramePixels, Registry, ResourceResolver, SharedResolver,
-    VisualSource, check_document_size, document_limit,
+    DEFAULT_FRAME_BUDGET, Diagnostic, ExtensionError, FramePixels, Registry, ResourceResolver,
+    SharedResolver, VisualSource, check_document_size, document_limit,
 };
 use alpha2_media::{
     ChromaLocation, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect, SampleAspectRatio,
@@ -109,6 +109,7 @@ pub struct ProviderMedia {
     /// Vector sources are rasterized to fit the output.
     fit: (u32, u32),
     budget: u64,
+    sequence_frames: AtomicUsize,
     open: Mutex<OpenSources>,
     diagnostics: Mutex<Diagnostics>,
     remote_failure: RemoteFailure,
@@ -127,7 +128,7 @@ struct Diagnostics {
 
 /// A provider source, and for one decoded in order, the reader it is open for.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct OpenKey {
+pub struct OpenKey {
     source: SourceId,
     reader: Option<(ClipId, Option<NodeId>)>,
 }
@@ -189,6 +190,7 @@ impl ProviderMedia {
             files,
             fit,
             budget,
+            sequence_frames: AtomicUsize::new(DEFAULT_FRAME_BUDGET),
             open: Mutex::new(OpenSources::default()),
             diagnostics: Mutex::default(),
             remote_failure: RemoteFailure::default(),
@@ -204,10 +206,23 @@ impl ProviderMedia {
             files: ProviderFiles::default(),
             fit: (0, 0),
             budget: u64::MAX,
+            sequence_frames: AtomicUsize::new(DEFAULT_FRAME_BUDGET),
             open: Mutex::new(OpenSources::default()),
             diagnostics: Mutex::default(),
             remote_failure: RemoteFailure::default(),
         })
+    }
+
+    /// Lets each image sequence opened from now on keep an equal share of the budget in decoded
+    /// frames, for `shown_at_once` of them, and never more than a sequence keeps by default.
+    pub fn share_budget_between_sequences(&self, shown_at_once: usize) {
+        let share = self.budget / u64::try_from(shown_at_once.max(1)).unwrap_or(u64::MAX);
+        self.sequence_frames.store(
+            usize::try_from(share)
+                .unwrap_or(usize::MAX)
+                .min(DEFAULT_FRAME_BUDGET),
+            Ordering::Release,
+        );
     }
 
     /// The most bytes the open sources held at once.
@@ -290,6 +305,12 @@ impl ProviderMedia {
         self.specs.contains_key(source)
     }
 
+    /// The open source `cursor` renders through, or `None` when `cursor` reads no provider source.
+    #[must_use]
+    pub fn open_source_of(&self, cursor: &DecodeCursorKey) -> Option<OpenKey> {
+        self.open_key(cursor).ok()
+    }
+
     /// # Errors
     /// Why the source cannot be opened or the frame produced.
     pub fn frame(
@@ -362,12 +383,11 @@ impl ProviderMedia {
         let frame = rendered.map_err(|error| self.refused(source, &error))?;
         self.record(source, &frame.diagnostics);
         let (pixel_format, bytes, bytes_per_pixel) = match frame.pixels {
-            FramePixels::Rgba8(pixels) => {
-                // The source may keep these pixels, so the straight copy is a separate buffer.
-                let mut pixels = pixels.to_vec();
-                unpremultiply(&mut pixels);
-                (PixelFormat::Rgba8, pixels.into(), 4)
-            }
+            FramePixels::Rgba8(pixels) => (
+                PixelFormat::Rgba8Premultiplied,
+                bytes::Bytes::from_owner(pixels),
+                4,
+            ),
             FramePixels::LinearF16(halves) => (PixelFormat::LinearRgbaF16, half_bytes(halves), 8),
             other => {
                 return Err(
@@ -474,7 +494,12 @@ impl ProviderMedia {
             &self.files.fonts,
             Arc::clone(&self.remote_failure),
         )?);
-        self.registry.open(spec, own, resolver)
+        self.registry.open_within(
+            spec,
+            own,
+            resolver,
+            self.sequence_frames.load(Ordering::Acquire),
+        )
     }
 }
 
@@ -784,23 +809,5 @@ struct LittleEndianHalves(Arc<[u16]>);
 impl AsRef<[u8]> for LittleEndianHalves {
     fn as_ref(&self) -> &[u8] {
         bytemuck::cast_slice(&self.0)
-    }
-}
-
-/// Rounds to nearest, so the renderer's premultiply returns the same values.
-fn unpremultiply(pixels: &mut [u8]) {
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        let alpha = u16::from(pixel[3]);
-        if alpha == 255 {
-            continue;
-        }
-        if alpha == 0 {
-            *pixel = [0, 0, 0, 0];
-            continue;
-        }
-        for channel in &mut pixel[..3] {
-            *channel = u8::try_from(((u16::from(*channel) * 255 + alpha / 2) / alpha).min(255))
-                .unwrap_or(255);
-        }
     }
 }

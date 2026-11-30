@@ -532,6 +532,46 @@ fn an_exr_frame_is_handed_over_without_copying_its_halves() {
     assert_eq!(plane.bytes, again.bytes);
 }
 
+#[test]
+#[cfg(feature = "extensions")]
+fn a_sequence_frame_is_handed_over_premultiplied_without_copying_its_pixels() {
+    let project = Project::from_json(&extension_project().to_string()).expect("project");
+    let media = alpha2_host_core::providers::ProviderMedia::new(
+        &project,
+        alpha2_host_core::providers::ProviderFiles {
+            frames: HashMap::from([(
+                "seq".to_owned(),
+                (7..=10)
+                    .map(|number| Some(extension_corpus(&format!("sequence_{number:04}.png"))))
+                    .collect(),
+            )]),
+            ..Default::default()
+        },
+        (96, 64),
+        u64::MAX,
+    );
+    let seq = provider_reader("seq", "a");
+    let first = media.frame(&seq, MediaTime::ZERO, 0).expect("frame 0");
+    let held = media
+        .frame(&seq, MediaTime::from_ticks(4_000), 1)
+        .expect("frame 1");
+    assert_eq!(first.pixel_format, PixelFormat::Rgba8Premultiplied);
+    let (plane, again) = (&first.planes[0], &held.planes[0]);
+    assert_eq!(
+        plane.bytes.len(),
+        plane.stride as usize * plane.height as usize
+    );
+    assert_eq!(
+        plane.bytes.as_ptr(),
+        again.bytes.as_ptr(),
+        "the held picture was copied"
+    );
+    let reference = std::fs::read(extension_corpus("animation.png.ref.rgba")).expect("reference");
+    let mut premultiplied = reference[..plane.bytes.len()].to_vec();
+    alpha2_extensions::premultiply(&mut premultiplied);
+    assert_eq!(plane.bytes, premultiplied);
+}
+
 /// NTFS reserves the clusters of a file extended past its end unless it is marked sparse first.
 #[cfg(feature = "extensions")]
 fn sparse_tebibyte(path: &Path, head: &[u8]) {
@@ -1444,5 +1484,296 @@ fn a_latex_source_needs_no_file_and_a_formula_that_does_not_typeset_fails_confor
         .handle(still(r"\frac{1}"), &mut |_| Ok(()))
         .expect_err("a formula that does not typeset");
     assert_eq!(error.code, "CONFORM_FAILED", "{}", error.message);
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+#[cfg(all(unix, feature = "extensions"))]
+fn feed_once_all_open(
+    fifos: &[PathBuf],
+    bytes: &[u8],
+    within: Duration,
+) -> Vec<std::thread::JoinHandle<bool>> {
+    use std::io::Write as _;
+    let all = fifos.len();
+    let opened = Arc::new((Mutex::new(0_usize), Condvar::new()));
+    fifos
+        .iter()
+        .map(|fifo| {
+            let (fifo, bytes, opened) = (fifo.clone(), bytes.to_vec(), Arc::clone(&opened));
+            std::thread::spawn(move || {
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&fifo)
+                    .expect("open the FIFO");
+                let (count, changed) = &*opened;
+                let mut count = count.lock().expect("count");
+                *count += 1;
+                changed.notify_all();
+                let (count, waited) = changed
+                    .wait_timeout_while(count, within, |count| *count < all)
+                    .expect("count");
+                drop(count);
+                file.write_all(&bytes).expect("write the frame");
+                !waited.timed_out()
+            })
+        })
+        .collect()
+}
+
+/// POSIX: opening a FIFO for reading blocks until a writer opens it.
+#[cfg(all(unix, feature = "extensions"))]
+#[test]
+fn a_provider_only_shard_decodes_beside_the_decoder_shard() {
+    const BOTH_OPEN_WITHIN: Duration = Duration::from_secs(30);
+    let directory = scratch_directory("provider-shards");
+    let png = std::fs::read(extension_corpus("sequence_0007.png")).expect("frame");
+    let sources = ["one", "two"];
+    let fifos = sources
+        .iter()
+        .map(|source| {
+            let path = directory.join(format!("{source}.png"));
+            let made = std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .expect("mkfifo");
+            assert!(made.success());
+            path
+        })
+        .collect::<Vec<_>>();
+    let sequence = |id: &str| {
+        json!({"id": id, "locator": format!("sequence://{id}"), "kind": "video", "provider": {
+            "format": "image_sequence", "frames": ["f1"], "frame_rate": {"num": 10, "den": 1}}})
+    };
+    let clip = |id: &str, source: &str| {
+        json!({"id": id, "source_id": source,
+               "timeline_range": {"start": 0, "end": 12_000},
+               "source_range": {"start": 0, "end": 12_000}})
+    };
+    let project: Project = serde_json::from_value(json!({
+        "schema_version": 1, "id": "provider-shards", "name": "Provider shards",
+        "settings": {"width": 96, "height": 64, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+        "sources": [sequence("one"), sequence("two")],
+        "timeline": {"tracks": [
+            {"id": "v1", "name": "V1", "kind": "video", "clips": [clip("a", "one")]},
+            {"id": "v2", "name": "V2", "kind": "video", "clips": [clip("b", "two")]}
+        ]}
+    }))
+    .expect("project");
+    let providers = Arc::new(alpha2_host_core::providers::ProviderMedia::new(
+        &project,
+        alpha2_host_core::providers::ProviderFiles {
+            frames: sources
+                .iter()
+                .zip(&fifos)
+                .map(|(source, fifo)| ((*source).to_owned(), vec![Some(fifo.clone())]))
+                .collect(),
+            ..Default::default()
+        },
+        (96, 64),
+        u64::MAX,
+    ));
+    let writers = feed_once_all_open(&fifos, &png, BOTH_OPEN_WITHIN);
+    let config = crate::decode::DecodeWorkerConfig {
+        decoder_shards: 1,
+        ..decode_worker_config(providers, 2)
+    };
+    let worker = crate::decode::DecodeWorker::spawn(
+        &project,
+        &HashMap::new(),
+        &config,
+        CancelToken::default(),
+        PipelineFailure::default(),
+    )
+    .expect("decode worker");
+    let need = |clip: &str, source: &str| FrameNeed {
+        reader: None,
+        clip_id: ClipId::new(clip).expect("clip ID"),
+        source_id: SourceId::new(source).expect("source ID"),
+        media_time: MediaTime::ZERO,
+    };
+    worker
+        .send(DecodeJob {
+            generation: 0,
+            index: 0,
+            time: MediaTime::ZERO,
+            needs: vec![need("a", "one"), need("b", "two")],
+            reverse_runs: HashMap::new(),
+        })
+        .expect("the pool takes the job");
+    let decoded = worker
+        .result_timeout(BOTH_OPEN_WITHIN * 3)
+        .expect("decoded")
+        .expect("a frame set");
+    assert_eq!(decoded.frames.len(), 2);
+    let together = writers
+        .into_iter()
+        .map(|writer| writer.join().expect("writer"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        together,
+        [true, true],
+        "one shard read both sequences in turn"
+    );
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+#[cfg(feature = "extensions")]
+const FOUR_SEQUENCES: [&str; 4] = ["s1", "s2", "s3", "s4"];
+
+#[cfg(feature = "extensions")]
+fn four_sequences_project() -> Value {
+    json!({
+        "schema_version": 1, "id": "sequences", "name": "Sequences",
+        "settings": {"width": 96, "height": 64, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+        "sources": FOUR_SEQUENCES.iter().map(|id| json!({
+            "id": id, "locator": format!("sequence://{id}"), "kind": "video", "provider": {
+                "format": "image_sequence", "frames": ["f7", "f8", "f9", "f10"],
+                "frame_rate": {"num": 10, "den": 1}, "start_number": 7}
+        })).collect::<Vec<_>>(),
+        "timeline": {"tracks": FOUR_SEQUENCES.iter().map(|id| json!({
+            "id": format!("t-{id}"), "name": id, "kind": "video", "clips": [{
+                "id": format!("c-{id}"), "source_id": id,
+                "timeline_range": {"start": 0, "end": 48_000},
+                "source_range": {"start": 0, "end": 48_000}}]
+        })).collect::<Vec<_>>()}
+    })
+}
+
+#[cfg(feature = "extensions")]
+fn export_four_sequences(host: &mut Host, directory: &Path, name: &str, memory: &Value) -> Value {
+    let request = json!({
+        "protocolVersion": 2, "requestId": name, "operation": "export",
+        "project": four_sequences_project(), "assets": {},
+        "frames": FOUR_SEQUENCES.iter().map(|id| ((*id).to_owned(), sequence_paths()))
+            .collect::<serde_json::Map<_, _>>(),
+        "startTicks": 0, "endTicks": 48_000,
+        "frameRate": {"num": 10, "den": 1},
+        "videoCodec": "mpeg4-part2",
+        "memory": memory,
+        "output": directory.join(format!("{name}.mp4"))
+    });
+    host.handle(
+        parse_request(&request.to_string()).expect("request"),
+        &mut |_| Ok(()),
+    )
+    .expect("export")
+}
+
+#[cfg(feature = "extensions")]
+#[test]
+fn overlapping_sequences_decode_on_shards_without_decoder_sessions() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("overlapping-sequences");
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let mut export =
+        |name: &str, memory: Value| export_four_sequences(&mut host, &directory, name, &memory);
+    let shards = 4.min(alpha2_native::decode_concurrency_ceiling(true));
+    let result = export("roomy", json!({}));
+    let performance = &result["performance"];
+    assert_eq!(performance["decodeConcurrency"], shards, "{performance}");
+    assert_eq!(performance["decodeReadPeak"], 4);
+    assert_eq!(performance["decoderSessionPeak"], 1);
+    let result = export("one-session", json!({"decoderSessionBytes": 1}));
+    let performance = &result["performance"];
+    assert_eq!(performance["decoderSessions"], 1, "{performance}");
+    assert_eq!(performance["decodeConcurrency"], shards);
+    assert_eq!(
+        std::fs::read(directory.join("roomy.mp4")).expect("roomy"),
+        std::fs::read(directory.join("one-session.mp4")).expect("one session"),
+    );
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+#[cfg(feature = "extensions")]
+const SEQUENCE_FRAME_BYTES: u64 = 48 * 32 * 4;
+
+#[cfg(feature = "extensions")]
+#[test]
+fn sequences_shown_together_keep_their_share_of_the_provider_budget() {
+    use alpha2_host_core::providers::{ProviderFiles, ProviderMedia};
+    let project = Project::from_json(&four_sequences_project().to_string()).expect("project");
+    let media = |budget: u64| {
+        let frames = FOUR_SEQUENCES
+            .iter()
+            .map(|id| {
+                let paths = (7..=10)
+                    .map(|number| Some(extension_corpus(&format!("sequence_{number:04}.png"))))
+                    .collect();
+                ((*id).to_owned(), paths)
+            })
+            .collect();
+        ProviderMedia::new(
+            &project,
+            ProviderFiles {
+                frames,
+                ..Default::default()
+            },
+            (96, 64),
+            budget,
+        )
+    };
+    let at = |frame: u64| MediaTime::from_ticks(i64::try_from(frame).expect("frame") * 12_000);
+    let reader = |id: &str| provider_reader(id, &format!("c-{id}"));
+    let peak_after_playing = |media: &ProviderMedia, ids: &[&str]| {
+        for frame in 0..4 {
+            for id in ids {
+                media.frame(&reader(id), at(frame), frame).expect("frame");
+            }
+        }
+        media.peak_bytes() / SEQUENCE_FRAME_BYTES
+    };
+    let budget = 8 * SEQUENCE_FRAME_BYTES;
+
+    let unshared = media(budget);
+    assert_eq!(peak_after_playing(&unshared, &FOUR_SEQUENCES), 16);
+    let shared = media(budget);
+    shared.share_budget_between_sequences(4);
+    assert_eq!(peak_after_playing(&shared, &FOUR_SEQUENCES), 8);
+
+    let alone = media(budget);
+    alone.share_budget_between_sequences(1);
+    assert_eq!(peak_after_playing(&alone, &["s1"]), 4);
+
+    let tight = media(1);
+    tight.share_budget_between_sequences(4);
+    assert_eq!(peak_after_playing(&tight, &FOUR_SEQUENCES), 4);
+    let held = tight.frame(&reader("s1"), at(3), 4).expect("held");
+    let again = tight.frame(&reader("s1"), at(3), 5).expect("held again");
+    assert_eq!(
+        held.planes[0].bytes.as_ptr(),
+        again.planes[0].bytes.as_ptr(),
+        "the frame last shown was decoded again"
+    );
+}
+
+#[cfg(feature = "extensions")]
+#[test]
+fn an_export_fits_the_sequences_it_shows_together_in_the_provider_budget() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("sequence-budget");
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let roomy = export_four_sequences(&mut host, &directory, "roomy", &json!({}));
+    assert_eq!(
+        roomy["performance"]["peakProviderSourceBytes"],
+        16 * SEQUENCE_FRAME_BYTES,
+        "{}",
+        roomy["performance"]
+    );
+    let budget = 8 * SEQUENCE_FRAME_BYTES;
+    let tight = export_four_sequences(
+        &mut host,
+        &directory,
+        "tight",
+        &json!({"providerSourceBytes": budget}),
+    );
+    assert_eq!(
+        tight["performance"]["peakProviderSourceBytes"], budget,
+        "{}",
+        tight["performance"]
+    );
+    assert_eq!(
+        std::fs::read(directory.join("roomy.mp4")).expect("roomy"),
+        std::fs::read(directory.join("tight.mp4")).expect("tight"),
+    );
     std::fs::remove_dir_all(&directory).ok();
 }
