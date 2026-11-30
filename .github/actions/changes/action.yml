@@ -91,13 +91,18 @@ runs:
         done
         [ "$native" = true ] && js=true && e2e=true
         if [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] && [ "$STANDALONE" = true ]; then
-          runs="$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?head_sha=$SHA&status=success" \
+          checked=$SHA
+          tree="$(git rev-parse "$SHA^{tree}")"
+          for parent in $(git rev-list --parents -n 1 "$SHA" | cut -d ' ' -f 2-); do
+            [ "$(git rev-parse "$parent^{tree}")" = "$tree" ] && checked=$parent && break
+          done
+          runs="$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?head_sha=$checked&status=success" \
             --jq '.workflow_runs[] | select(.head_branch != "main" and .event == "push") | .id')"
           for run in $runs; do
             unfinished="$(gh api "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
               --jq '[.jobs[] | select(.conclusion != "success")] | length')"
             if [ "$unfinished" -eq 0 ]; then
-              echo "$WORKFLOW already passed every job at $SHA in run $run"
+              echo "$WORKFLOW already passed every job at $checked, the tree of $SHA, in run $run"
               native=false js=false e2e=false packaging=false
               break
             fi
