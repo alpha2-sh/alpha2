@@ -75,14 +75,14 @@ check_clippy() { ffmpeg_env && npm run lint:rust; }
 check_clippy_native() { ffmpeg_env && cargo clippy -p alpha2-native --all-targets -- -D warnings; }
 check_fuzz_clippy() { cargo clippy --manifest-path fuzz/Cargo.toml --locked --bins -- -D warnings; }
 check_plugins_clippy() {
-  cargo clippy --manifest-path plugins/Cargo.toml --locked --all-targets -- -D warnings
+  (cd plugins && cargo clippy --locked --all-targets -- -D warnings)
 }
 check_plugins_clippy_wasm() {
-  cargo clippy --manifest-path plugins/Cargo.toml --locked --target wasm32-unknown-unknown \
+  (cd plugins && cargo clippy --locked --target wasm32-unknown-unknown \
     -p alpha2-plugin-sdk -p alpha2-plugin-fixture-digest -p alpha2-plugin-fixture-scripted \
     -p alpha2-plugin-fixture-supplied -p alpha2-plugin-beats -p alpha2-plugin-scenes \
     -p alpha2-plugin-track \
-    -- -D warnings
+    -- -D warnings)
 }
 check_wasm_clippy() {
   cargo clippy -p alpha2-wasm -p alpha2-audio-worklet --target wasm32-unknown-unknown -- -D warnings
@@ -152,7 +152,7 @@ check_rust_tests_no_default_features() {
   ffmpeg_env && gpu_env && plugin_fixtures
   cargo test --workspace --no-default-features --no-fail-fast
 }
-check_plugins_test() { cargo test --manifest-path plugins/Cargo.toml --locked; }
+check_plugins_test() { (cd plugins && cargo test --locked); }
 check_determinism() {
   cargo test -p alpha2-audio -p alpha2-audio-determinism -p alpha2-eval -p alpha2-text --no-fail-fast
   cargo test -p alpha2-render --lib cpu_determinism --no-fail-fast
