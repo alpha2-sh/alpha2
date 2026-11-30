@@ -208,6 +208,11 @@ jobs:
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/gradle-8.11/bin" >> "$GITHUB_PATH"
           cargo install cargo-ndk --version 4.1.2 --locked
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.instrumentation
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: gradle-${{ hashFiles('packages/android/**/*.gradle.kts', 'packages/android/gradle.properties') }}
       - name: Build the library's instrumentation tests
         if: matrix.instrumentation
         run: |
