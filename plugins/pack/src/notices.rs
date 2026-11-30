@@ -226,26 +226,57 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_notices_carry_the_licence_of_the_c_sources_a_crate_builds() {
-        let (metadata, root) = metadata("first-party/transcribe");
-        let text = third_party_notices(&metadata, &root).expect("notices");
-        let at = text.find("\nwhisper-rs-sys ").expect("whisper-rs-sys");
-        let licence = text[at..]
-            .find("--- whisper.cpp/LICENSE")
-            .expect("its licence")
-            + at;
-        assert!(text[licence..].contains("The ggml authors"), "{text}");
+    fn scratch(name: &str, files: &[&str]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("alpha2-pack-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for file in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("scratch dir");
+            std::fs::write(&path, format!("text of {file}")).expect("scratch file");
+        }
+        dir
     }
 
     #[test]
-    fn the_silence_model_licence_is_copied() {
-        let out = std::env::temp_dir().join(format!("alpha2-pack-licences-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&out);
-        let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../first-party/silence");
+    fn the_licence_files_of_a_source_directory_and_the_directories_directly_below_are_found() {
+        let dir = scratch(
+            "below",
+            &[
+                "LICENSE",
+                "README.md",
+                "vendored/LICENSE",
+                "vendored/main.c",
+                "vendored/deeper/LICENSE",
+            ],
+        );
+        let found: Vec<String> = licence_files_below(&dir)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(found, ["LICENSE", "vendored/LICENSE"]);
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    #[test]
+    fn the_licences_of_a_plugin_and_of_its_model_are_copied() {
+        let plugin = scratch(
+            "licences",
+            &[
+                "LICENSE",
+                "src/LICENSE",
+                "model/LICENSE",
+                "model/weights.bin",
+            ],
+        );
+        let out = plugin.join("out");
         copy_plugin_licences(&plugin, &out).expect("copied");
-        let copied = std::fs::read_to_string(out.join("licenses/model/LICENSE")).expect("licence");
-        assert!(copied.starts_with("MIT License"), "{copied}");
-        std::fs::remove_dir_all(&out).expect("cleanup");
+        let read = |path: &str| std::fs::read_to_string(out.join(path)).expect("licence");
+        assert_eq!(read("licenses/LICENSE"), "text of LICENSE");
+        assert_eq!(read("licenses/model/LICENSE"), "text of model/LICENSE");
+        let copied = std::fs::read_dir(out.join("licenses"))
+            .expect("licenses")
+            .count();
+        assert_eq!(copied, 2, "LICENSE and model/");
+        std::fs::remove_dir_all(&plugin).expect("cleanup");
     }
 }

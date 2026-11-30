@@ -354,3 +354,14 @@ fn the_packed_manifest_names_the_plugin_and_its_output_for_interfaces() {
     let threshold = &manifest.descriptor.params_schema["properties"]["threshold"];
     assert_eq!(threshold["x-alpha2-display"], "percent");
 }
+
+#[test]
+fn the_packed_plugin_carries_the_model_licence() {
+    let model = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/first-party/silence/model/LICENSE");
+    let licence = std::fs::read_to_string(model).expect("model licence");
+    let packed = std::fs::read_to_string(packed("silence").join("licenses/model/LICENSE"))
+        .expect("packed licence");
+    assert!(packed.starts_with("MIT License"), "{packed}");
+    assert_eq!(packed, licence);
+}

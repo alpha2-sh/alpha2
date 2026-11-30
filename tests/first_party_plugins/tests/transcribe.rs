@@ -269,3 +269,15 @@ fn the_packed_manifest_offers_native_artifacts_only_which_need_native_code_allow
         Some("Words")
     );
 }
+
+#[test]
+fn the_packed_notices_carry_the_licence_of_the_whisper_cpp_sources() {
+    let text = std::fs::read_to_string(packed("transcribe").join("THIRD_PARTY_NOTICES.txt"))
+        .expect("notices");
+    let at = text.find("\nwhisper-rs-sys ").expect("whisper-rs-sys");
+    let licence = text[at..]
+        .find("--- whisper.cpp/LICENSE")
+        .expect("its licence")
+        + at;
+    assert!(text[licence..].contains("The ggml authors"), "{text}");
+}
