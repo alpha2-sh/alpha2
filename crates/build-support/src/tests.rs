@@ -395,8 +395,7 @@ fn guard_compiles(include: &std::path::Path) -> Option<bool> {
     let source =
         std::env::temp_dir().join(format!("alpha2-version-guard-{}.c", std::process::id()));
     std::fs::write(&source, "#include \"alpha2_ffmpeg_version.h\"\n").expect("source");
-    let guard =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../alpha2-ffmpeg-bridge/include");
+    let guard = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ffmpeg-bridge/include");
     let compiler = std::env::var("CC").unwrap_or_else(|_| "cc".to_owned());
     let status = std::process::Command::new(compiler)
         .arg("-fsyntax-only")

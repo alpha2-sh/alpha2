@@ -96,7 +96,7 @@ def serve_release(tmp_path: Path) -> Iterator[object]:
 
 
 # The Node client's test CA and its 127.0.0.1 server certificate.
-TLS_FIXTURES = Path(__file__).resolve().parents[3] / "packages/alpha2-node/test/fixtures/tls"
+TLS_FIXTURES = Path(__file__).resolve().parents[4] / "packages/js/node/test/fixtures/tls"
 
 
 def _serve(

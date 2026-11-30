@@ -580,7 +580,7 @@ test("graphIssues finds what the engine's planner refuses, for all four reasons"
   const corpus = JSON.parse(
     readFileSync(
       new URL(
-        "../../../tests/cases/composition-issues-corpus.json",
+        "../../../../tests/cases/composition-issues-corpus.json",
         import.meta.url,
       ),
       "utf8",

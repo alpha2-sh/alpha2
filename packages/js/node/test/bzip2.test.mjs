@@ -8,7 +8,7 @@ import test from "node:test";
 import {
   missingCapability,
   suiteOf,
-} from "../../../scripts/lib/capabilities.mjs";
+} from "../../../../scripts/lib/capabilities.mjs";
 import { bunzip2 } from "../dist/bzip2.js";
 import { OPENH264_TARGETS } from "../dist/install.js";
 

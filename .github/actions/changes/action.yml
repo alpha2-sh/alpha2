@@ -62,28 +62,29 @@ runs:
           known=false
           case $path in
             Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/* | clippy.toml | deny.toml | \
-              crates/* | bindings/* | extensions/* | fuzz/* | plugins/* | tests/* | schema/* | \
+              crates/* | fuzz/* | plugins/* | tests/* | schema/* | \
               release/ffmpeg-lgpl/* | release/ffmpeg-tools/* | release/openh264/* | release/dxc/* | \
               scripts/*.sh | scripts/test-gpu-validation.mjs | scripts/lib/gpu-validation-summary.mjs | \
               scripts/test-audio-determinism.mjs | scripts/lib/cargo-target.mjs | scripts/run-node-tests.mjs | \
-              packages/alpha2-android/* | packages/alpha2-swift/*)
+              packages/android/* | packages/swift/*)
               native=true known=true ;;
           esac
           case $path in
+            packages/python/*) ;;
             packages/* | scripts/* | package.json | package-lock.json | eslint.config.mjs | \
               tsconfig*.json | .prettierrc.json | .prettierignore | release/test-browsers/*)
               js=true known=true ;;
           esac
           case $path in
-            python/* | packages/alpha2-node/* | scripts/run-node-e2e.mjs) e2e=true known=true ;;
+            packages/python/* | packages/js/node/* | scripts/run-node-e2e.mjs) e2e=true known=true ;;
           esac
           case $path in
             release/* | scripts/build-native-release.sh | scripts/fetch-ffmpeg-sdk.sh | \
               scripts/fetch-ffmpeg-tools.sh | scripts/lib/pinned-download.sh | \
-              scripts/packaging/* | scripts/release/* | python/alpha2-host/* | \
-              python/alpha2/pyproject.toml | python/alpha2/src/alpha2/install.py | \
-              packages/alpha2-node/src/install.ts | packages/alpha2-node/src/archive.ts | \
-              packages/alpha2-node/src/http.ts | Cargo.lock | rust-toolchain.toml)
+              scripts/packaging/* | scripts/release/* | packages/python/host/* | \
+              packages/python/alpha2/pyproject.toml | packages/python/alpha2/src/alpha2/install.py | \
+              packages/js/node/src/install.ts | packages/js/node/src/archive.ts | \
+              packages/js/node/src/http.ts | Cargo.lock | rust-toolchain.toml)
               packaging=true known=true ;;
           esac
           [ "$known" = true ] || everything

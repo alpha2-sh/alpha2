@@ -88,7 +88,7 @@ globalThis.VideoDecoder = {
 registerDecoder(StandInDecoder);
 
 const corpus = (name) =>
-  readFile(new URL(`../../../tests/corpus/${name}`, import.meta.url));
+  readFile(new URL(`../../../../tests/corpus/${name}`, import.meta.url));
 
 function reset(changes = {}) {
   Object.assign(browser, {

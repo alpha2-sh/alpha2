@@ -45,7 +45,7 @@ import { createServer } from "node:http";
 import { failureOf } from "alpha2/export-failure";
 import { hostTarget, installOpenH264 } from "../dist/index.js";
 import { OPENH264_TARGETS } from "../dist/install.js";
-import { assertScalesBelow } from "../../../scripts/lib/timing.mjs";
+import { assertScalesBelow } from "../../../../scripts/lib/timing.mjs";
 import { decideRetry, RETRY_PROFILES } from "alpha2/export-retry";
 
 const scratchDirectories = [];
@@ -89,7 +89,7 @@ test("shared Rust and Node protocol corpus agrees", async () => {
   const fixtures = JSON.parse(
     await readFile(
       new URL(
-        "../../../tests/cases/host-protocol-corpus.json",
+        "../../../../tests/cases/host-protocol-corpus.json",
         import.meta.url,
       ),
       "utf8",
@@ -155,7 +155,7 @@ test("the client refuses every invalid export request of the corpus before a hos
   const fixtures = JSON.parse(
     await readFile(
       new URL(
-        "../../../tests/cases/host-protocol-corpus.json",
+        "../../../../tests/cases/host-protocol-corpus.json",
         import.meta.url,
       ),
       "utf8",
@@ -463,14 +463,14 @@ test("binary resolution does not look in a cargo target directory, and its not-f
   // realpath: the module loader resolves symlinks (macOS /var is /private/var).
   const root = await realpath(await scratch("alpha2-node-checkout-"));
   const name = hostExecutableName();
-  const packageDirectory = join(root, "packages", "node");
+  const packageDirectory = join(root, "packages", "js", "node");
   await cp(
     resolve(import.meta.dirname, "..", "dist"),
     join(packageDirectory, "dist"),
     { recursive: true },
   );
   await symlink(
-    resolve(import.meta.dirname, "..", "..", "..", "node_modules"),
+    resolve(import.meta.dirname, "..", "..", "..", "..", "node_modules"),
     join(root, "node_modules"),
     "junction",
   );
@@ -2572,7 +2572,7 @@ test(
 test("every code the client makes is classified in the shared table", async () => {
   const table = JSON.parse(
     await readFile(
-      new URL("../../../tests/cases/failure-classes.json", import.meta.url),
+      new URL("../../../../tests/cases/failure-classes.json", import.meta.url),
       "utf8",
     ),
   );
@@ -3355,7 +3355,7 @@ const CLIENT_VERSION = JSON.parse(
 const CLIENT_SCENARIOS = JSON.parse(
   await readFile(
     new URL(
-      "../../../tests/cases/client-behavior-corpus.json",
+      "../../../../tests/cases/client-behavior-corpus.json",
       import.meta.url,
     ),
     "utf8",
@@ -4015,7 +4015,7 @@ test("extract sends the render inputs, and only a timeline input needs every eff
   const project = JSON.parse(
     await readFile(
       new URL(
-        "../../../tests/cases/host-parity-effects-project.json",
+        "../../../../tests/cases/host-parity-effects-project.json",
         import.meta.url,
       ),
       "utf8",
@@ -4076,7 +4076,7 @@ test("an extractor's params are refused alike with and without interface annotat
   const corpus = JSON.parse(
     readFileSync(
       new URL(
-        "../../../tests/cases/params-schema-corpus.json",
+        "../../../../tests/cases/params-schema-corpus.json",
         import.meta.url,
       ),
       "utf8",

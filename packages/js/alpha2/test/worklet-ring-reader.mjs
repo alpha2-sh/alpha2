@@ -3,14 +3,14 @@ import { existsSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-import { recordSkip, suiteOf } from "../../../scripts/lib/capabilities.mjs";
+import { recordSkip, suiteOf } from "../../../../scripts/lib/capabilities.mjs";
 
-const root = resolve(import.meta.dirname, "..", "..", "..");
+const root = resolve(import.meta.dirname, "..", "..", "..", "..");
 
 /** The newer of the packaged module and the plain cargo build, so a stale package is never used. */
 export async function workletWasm() {
   const newest = [
-    join(root, "packages", "alpha2", "wasm", "alpha2_audio_worklet.wasm"),
+    join(root, "packages", "js", "alpha2", "wasm", "alpha2_audio_worklet.wasm"),
     join(
       root,
       "target",

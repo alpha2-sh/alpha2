@@ -137,7 +137,7 @@
   },
   "wasm": {
     "description": "The packaged wasm builds.",
-    "probe": "packages/alpha2/wasm/alpha2_wasm_bg.wasm (and the extensions wasm a file needs) is built"
+    "probe": "packages/js/alpha2/wasm/alpha2_wasm_bg.wasm (and the extensions wasm a file needs) is built"
   },
   "browser": {
     "description": "The browser a harness was asked for.",

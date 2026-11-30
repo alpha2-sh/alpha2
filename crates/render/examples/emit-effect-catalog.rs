@@ -11,7 +11,7 @@ fn main() -> std::io::Result<()> {
         .next()
         .map_or_else(|| PathBuf::from("schema"), PathBuf::from);
     let copy = args.next().map_or_else(
-        || PathBuf::from("crates/alpha2-model/src/builtin-effects.json"),
+        || PathBuf::from("crates/model/src/builtin-effects.json"),
         PathBuf::from,
     );
     std::fs::create_dir_all(&dir)?;

@@ -34,7 +34,7 @@ function job(backend, options = noWait) {
 
 const corpus = JSON.parse(
   await readFile(
-    new URL("../../../tests/cases/retry-decisions.json", import.meta.url),
+    new URL("../../../../tests/cases/retry-decisions.json", import.meta.url),
     "utf8",
   ),
 );
@@ -377,7 +377,7 @@ test("every editor error code is classified as the shared table says", async () 
   const { readFile, readdir } = await import("node:fs/promises");
   const table = JSON.parse(
     await readFile(
-      new URL("../../../tests/cases/failure-classes.json", import.meta.url),
+      new URL("../../../../tests/cases/failure-classes.json", import.meta.url),
       "utf8",
     ),
   ).editor;
@@ -417,7 +417,7 @@ test("the staging an export frame holds is the renderer's, canary included", asy
   const corpus = JSON.parse(
     await readFile(
       new URL(
-        "../../../tests/cases/staging-bytes-corpus.json",
+        "../../../../tests/cases/staging-bytes-corpus.json",
         import.meta.url,
       ),
       "utf8",

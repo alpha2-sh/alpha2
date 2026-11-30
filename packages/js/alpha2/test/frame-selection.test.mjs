@@ -26,11 +26,11 @@ import {
 } from "../dist/media.js";
 import { MediabunnyVideoDecoder } from "../dist/mediabunny.js";
 
-const corpusUrl = new URL("../../../tests/corpus/", import.meta.url);
+const corpusUrl = new URL("../../../../tests/corpus/", import.meta.url);
 const table = JSON.parse(
   await readFile(
     new URL(
-      "../../../tests/golden/frame-selection-corpus.json",
+      "../../../../tests/golden/frame-selection-corpus.json",
       import.meta.url,
     ),
     "utf8",

@@ -15,7 +15,7 @@ import pytest
 
 from alpha2 import _native
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[4]
 
 CAPABILITIES: dict[str, Any] = json.loads(
     (ROOT / "tests" / "capabilities.json").read_text(encoding="utf-8")

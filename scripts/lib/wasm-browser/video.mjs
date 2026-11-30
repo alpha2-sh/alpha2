@@ -1,7 +1,7 @@
 // An anamorphic frame's planes fill its display size; square pixels would leave it half as wide.
 export function yuvAnamorphic() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await gpuEngine(WebEffectRegistry);
 engine.loadProject(JSON.stringify({
@@ -33,7 +33,7 @@ report({ ok: white === 64, white });
 // A converted frame must not survive a reload that changes the color pipeline or declared color.
 export function presentationCacheColor() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(16, 16));
 const pq = { primaries: "bt2020", transfer: "pq", matrix: "bt2020_ncl", range: "limited", dynamic_range: "hdr" };
@@ -91,7 +91,7 @@ report({
 // A same-size edit keeps uploads; a resize waits for the video frame to be uploaded again.
 export function presentationCacheResize() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await gpuEngine(WebEffectRegistry);
 const project = await fetch("/tests/cases/host-video-export-project.json").then(r => r.json());
@@ -140,7 +140,7 @@ report({
 export function webcodecsDecodeOrder() {
   return `
 if (typeof VideoDecoder === "undefined") skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");
-const { WebCodecsVideoDecoder } = await import("/packages/alpha2/dist/media.js");
+const { WebCodecsVideoDecoder } = await import("/packages/js/alpha2/dist/media.js");
 const mb = await import("mediabunny");
 const bytes = new Uint8Array(await (await fetch("/tests/corpus/h264-long-gop.mp4")).arrayBuffer());
 const input = new mb.Input({ source: new mb.BufferSource(bytes), formats: mb.ALL_FORMATS });
@@ -195,7 +195,7 @@ await new Promise((resolve) => (video.readyState >= 2 ? resolve() : (video.oncan
 
 export function videoColorContract() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 ${COLOR_FIXTURE_FIRST_FRAME}const width = video.videoWidth;
 const height = video.videoHeight;
@@ -236,7 +236,7 @@ const frame = decoderFrame ? source : new VideoFrame(raw, {
   layout: planes,
   colorSpace: source.colorSpace.toJSON(),
 });
-const { FrameSupply } = await import("/packages/alpha2/dist/frame-supply.js");
+const { FrameSupply } = await import("/packages/js/alpha2/dist/frame-supply.js");
 // Chroma resampling only matters where chroma changes, so flat samples (3x3 neighbourhood within 2
 // codes) get the worst-code bound and edges a mean bound. Edge means measure 3.7 to 4.0 codes in
 // every browser, so 6 allows rounding but fails a conversion that moves whole edges.
@@ -336,8 +336,8 @@ report({ ok: contract.ok, source: decoderFrame ? "decoder" : "cpu", ...contract,
 // sites it elsewhere and is measured to show the case can tell them apart.
 export function sdrChromaSiting() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
-const { FrameSupply } = await import("/packages/alpha2/dist/frame-supply.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+const { FrameSupply } = await import("/packages/js/alpha2/dist/frame-supply.js");
 await init();
 const width = 64, height = 16;
 const cw = width / 2, ch = height / 2;
@@ -519,7 +519,7 @@ globalThis.VideoDecoder = class extends Native {
     }
   }
 };
-const { MediabunnyVideoDecoder } = await import("/packages/alpha2/dist/mediabunny.js");
+const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
 const bytes = new Uint8Array(await (await fetch("/tests/corpus/h264-long-gop.mp4")).arrayBuffer());
 const decoder = await MediabunnyVideoDecoder.open("clip", bytes);
 let decoded;
@@ -545,7 +545,7 @@ report({
 export function reverseWindowPixels() {
   return `
 if (globalThis.VideoDecoder === undefined) skip("webcodecs-video", "this browser has no WebCodecs VideoDecoder");
-const { MediabunnyVideoDecoder } = await import("/packages/alpha2/dist/mediabunny.js");
+const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
 const bytes = new Uint8Array(await (await fetch("/tests/corpus/h264-long-gop.mp4")).arrayBuffer());
 const FRAMES = 24;
 const read = async (frame) => {
@@ -658,11 +658,11 @@ globalThis.VideoDecoder = class extends Native {
     return super.close();
   }
 };
-const { canEncodeVideoTrack, MediabunnySink, MediabunnyVideoDecoder } = await import("/packages/alpha2/dist/mediabunny.js");
-const { DecoderRefillCoordinator } = await import("/packages/alpha2/dist/media.js");
+const { canEncodeVideoTrack, MediabunnySink, MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { DecoderRefillCoordinator } = await import("/packages/js/alpha2/dist/media.js");
 // A 4 s 1080p file made here, so a clip of its first frames never reaches the end of its stream.
 const frameRate = { num: 30, den: 1 };
-/** @type {import("/packages/alpha2/dist/rate-control.js").VideoRateControl} */
+/** @type {import("/packages/js/alpha2/dist/rate-control.js").VideoRateControl} */
 const rate = { bitrate: 4_000_000, bitrateMode: "variable" };
 const encoding = await canEncodeVideoTrack("avc", { width: 1920, height: 1080, frameRate, rate });
 if (encoding === null) skip("webcodecs-video", "this browser has no H.264 encoder");
@@ -732,7 +732,7 @@ const T = 120000;
 const FPS = 30;
 const TICKS_PER_FRAME = T / FPS;
 const FRAMES = 3;
-/** @type {import("/packages/alpha2/dist/project.js").ColorMetadata} */
+/** @type {import("/packages/js/alpha2/dist/project.js").ColorMetadata} */
 const HLG = { primaries: "bt2020", transfer: "hlg", matrix: "bt2020_ncl", range: "limited", dynamic_range: "hdr" };
 const FILES = [
   { path: "/tests/corpus/hevc-main10-hlg.mp4", hdr: true, subject: true },
@@ -741,16 +741,16 @@ const FILES = [
   { path: "/tests/corpus/hevc-main10-padded.mp4", hdr: false },
 ];
 const REFUSALS = new Set(["PLANAR_DECODE_UNAVAILABLE", "DECODE_UNAVAILABLE"]);
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
-const { probePlanarDecode, MediabunnyVideoDecoder } = await import("/packages/alpha2/dist/mediabunny.js");
-const { createWasmRenderWorkerHost } = await import("/packages/alpha2/dist/worker.js");
-const { DecoderRefillCoordinator } = await import("/packages/alpha2/dist/media.js");
-const { Alpha2Exporter, exportToSink } = await import("/packages/alpha2/dist/exporter.js");
-const { classifyBrowserFailure } = await import("/packages/alpha2/dist/export-failure.js");
-const { isRetryableFailure } = await import("/packages/alpha2/dist/export-retry.js");
-const { AssetLibrary } = await import("/packages/alpha2-editor/dist/browser/runtime/assets.js");
-const { FrameSupply } = await import("/packages/alpha2/dist/frame-supply.js");
+const { probePlanarDecode, MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { createWasmRenderWorkerHost } = await import("/packages/js/alpha2/dist/worker.js");
+const { DecoderRefillCoordinator } = await import("/packages/js/alpha2/dist/media.js");
+const { Alpha2Exporter, exportToSink } = await import("/packages/js/alpha2/dist/exporter.js");
+const { classifyBrowserFailure } = await import("/packages/js/alpha2/dist/export-failure.js");
+const { isRetryableFailure } = await import("/packages/js/alpha2/dist/export-retry.js");
+const { AssetLibrary } = await import("/packages/js/editor/dist/browser/runtime/assets.js");
+const { FrameSupply } = await import("/packages/js/alpha2/dist/frame-supply.js");
 if (!(await navigator.gpu?.requestAdapter())) skip("webgpu", "no WebGPU adapter");
 const STEP_MS = 30000;
 const within = (what, work) => {
@@ -811,7 +811,7 @@ const render = async (file, id, color) => {
     probe.close();
   }
   const host = await createWasmRenderWorkerHost(
-    /** @type {import("/packages/alpha2/dist/effects.js").WasmEffectRegistryBinding} */ (WebEffectRegistry),
+    /** @type {import("/packages/js/alpha2/dist/effects.js").WasmEffectRegistryBinding} */ (WebEffectRegistry),
     JSON.stringify(projectFor(id, size, color)),
     { renderer: "gpu" },
   )(

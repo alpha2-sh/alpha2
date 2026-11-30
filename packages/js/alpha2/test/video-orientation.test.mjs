@@ -7,7 +7,7 @@ import { ALL_FORMATS, BufferSource, Input } from "mediabunny";
 
 import { readVideoOrientation, UPRIGHT } from "../dist/media.js";
 
-const corpus = join(import.meta.dirname, "../../../tests/corpus");
+const corpus = join(import.meta.dirname, "../../../../tests/corpus");
 
 async function orientationOf(name, asBlob) {
   const bytes = readFileSync(join(corpus, name));

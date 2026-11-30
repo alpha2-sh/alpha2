@@ -37,7 +37,7 @@ registerDecoder(CentreOnlyDecoder);
 test("a waveform peak is the loudest sample in any channel", async () => {
   const file = new Blob([
     await readFile(
-      new URL("../../../tests/corpus/audio-aac-5.1.mp4", import.meta.url),
+      new URL("../../../../tests/corpus/audio-aac-5.1.mp4", import.meta.url),
     ),
   ]);
   const peaks = await streamPeaks(file, { bucketsPerSecond: 10 });

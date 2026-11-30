@@ -1,8 +1,8 @@
 /target/
 /test-results/
 /node_modules/
-/packages/*/dist/
-/packages/*/wasm/
+/packages/js/*/dist/
+/packages/js/*/wasm/
 *.wasm
 *.wasm.map
 .DS_Store

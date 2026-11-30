@@ -13,7 +13,7 @@ import {
   serializeDocument,
 } from "../dist/index.js";
 import { MAX_CAPTION_FILE_BYTES, MAX_CAPTION_FILE_CUES } from "alpha2/project";
-import { assertScalesBelow } from "../../../scripts/lib/timing.mjs";
+import { assertScalesBelow } from "../../../../scripts/lib/timing.mjs";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
 const cue = (start, end, text) => ({

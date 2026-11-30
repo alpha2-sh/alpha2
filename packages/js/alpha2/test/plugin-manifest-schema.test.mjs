@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import Ajv2020 from "ajv/dist/2020.js";
 
-const repo = new URL("../../../", import.meta.url);
+const repo = new URL("../../../../", import.meta.url);
 const readJson = async (path) =>
   JSON.parse(await readFile(new URL(path, repo), "utf8"));
 

@@ -26,7 +26,7 @@ const { createBrowserBridge } = skip
 
 const video = new Uint8Array(
   readFileSync(
-    join(import.meta.dirname, "../../../tests/corpus/h264-bt709-copy.mp4"),
+    join(import.meta.dirname, "../../../../tests/corpus/h264-bt709-copy.mp4"),
   ),
 );
 
@@ -195,7 +195,7 @@ test(
   async () => {
     const wav = new Uint8Array(
       readFileSync(
-        join(import.meta.dirname, "../../../tests/corpus/audio-3.0.wav"),
+        join(import.meta.dirname, "../../../../tests/corpus/audio-3.0.wav"),
       ),
     );
     const server = await serve({ "/a.wav": wav });

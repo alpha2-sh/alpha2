@@ -12,8 +12,8 @@
     "jsx": "react-jsx"
   },
   "include": [
-    "packages/*/src/**/*.ts",
-    "packages/*/src/**/*.tsx",
-    "packages/alpha2/test/*.check.ts"
+    "packages/js/*/src/**/*.ts",
+    "packages/js/*/src/**/*.tsx",
+    "packages/js/alpha2/test/*.check.ts"
   ]
 }

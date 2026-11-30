@@ -6,7 +6,7 @@ import {
   createNativeClient,
   nativeArtifactStatus,
 } from "../dist/native-client/index.js";
-import { assertScalesBelow } from "../../../scripts/lib/timing.mjs";
+import { assertScalesBelow } from "../../../../scripts/lib/timing.mjs";
 
 test("native cancellation waits for acknowledged cleanup, including allocation race", async () => {
   let allocate,

@@ -45,7 +45,7 @@ def build(call: dict[str, Any]) -> Any:
 
 
 def test_the_builder_writes_the_shared_cases_documents_as_the_ts_builder_does() -> None:
-    # packages/alpha2/test/layout.test.mjs asserts the same cases with alpha2/layout.
+    # packages/js/alpha2/test/layout.test.mjs asserts the same cases with alpha2/layout.
     for case in corpus("layout-builder-cases.json")["cases"]:
         generator = layout(build(case["root"]))
         assert generator == case["document"], case["name"]

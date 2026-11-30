@@ -55,7 +55,7 @@ test("params are checked alike with and without interface annotations", async ()
   const corpus = JSON.parse(
     await readFile(
       new URL(
-        "../../../tests/cases/params-schema-corpus.json",
+        "../../../../tests/cases/params-schema-corpus.json",
         import.meta.url,
       ),
       "utf8",

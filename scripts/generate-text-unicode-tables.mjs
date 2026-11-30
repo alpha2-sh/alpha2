@@ -1,11 +1,11 @@
-// Writes bindings/alpha2-text/src/unicode_tables.rs from this Node's Unicode data, for properties
+// Writes crates/text/src/unicode_tables.rs from this Node's Unicode data, for properties
 // no crate in alpha2-text's graph exposes.
 
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
-const out = join(root, "bindings", "alpha2-text", "src", "unicode_tables.rs");
+const out = join(root, "crates", "text", "src", "unicode_tables.rs");
 
 function ranges(pattern) {
   const found = [];

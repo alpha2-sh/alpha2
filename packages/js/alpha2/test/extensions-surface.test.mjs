@@ -9,10 +9,10 @@ import ts from "typescript";
 import {
   missingCapability,
   suiteOf,
-} from "../../../scripts/lib/capabilities.mjs";
+} from "../../../../scripts/lib/capabilities.mjs";
 
-const root = resolve(import.meta.dirname, "../../..");
-const packageDirectory = join(root, "packages/alpha2");
+const root = resolve(import.meta.dirname, "../../../..");
+const packageDirectory = join(root, "packages/js/alpha2");
 const wasmDirectory = join(packageDirectory, "wasm");
 const corpus = join(root, "tests/corpus/extensions");
 const packaged = existsSync(join(wasmDirectory, "alpha2_extensions_bg.wasm"));

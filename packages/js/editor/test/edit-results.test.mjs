@@ -29,7 +29,10 @@ async function engine() {
 
 const corpus = JSON.parse(
   readFileSync(
-    new URL("../../../tests/cases/surface-conformance.json", import.meta.url),
+    new URL(
+      "../../../../tests/cases/surface-conformance.json",
+      import.meta.url,
+    ),
     "utf8",
   ),
 );

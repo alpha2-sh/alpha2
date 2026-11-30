@@ -1610,7 +1610,7 @@ fn replace_takes_each_emoji_whole_and_nothing_else() {
     }
 }
 
-/// Shared emoji corpus; `packages/alpha2/test/text-raster.test.mjs` checks the same graphemes.
+/// Shared emoji corpus; `packages/js/alpha2/test/text-raster.test.mjs` checks the same graphemes.
 #[test]
 fn replace_follows_the_shared_emoji_corpus() {
     let path = concat!(

@@ -1,4 +1,4 @@
-// The native equivalent in `bindings/alpha2-native/src/tests.rs` reads the same files.
+// The native equivalent in `crates/native/src/tests.rs` reads the same files.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
@@ -74,7 +74,7 @@ class PacketNamingDecoder extends CustomAudioDecoder {
 registerDecoder(PacketNamingDecoder);
 
 const corpus = (name) =>
-  readFile(new URL(`../../../tests/corpus/${name}`, import.meta.url)).then(
+  readFile(new URL(`../../../../tests/corpus/${name}`, import.meta.url)).then(
     (bytes) => new Uint8Array(bytes),
   );
 

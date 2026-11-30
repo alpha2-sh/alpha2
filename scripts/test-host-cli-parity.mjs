@@ -19,7 +19,7 @@ async function main() {
   const browser = browserForRun({ argv: process.argv.slice(2) });
   if (browser !== null)
     await probeRun("host-parity", browser, {
-      engineModule: "/packages/alpha2/wasm/alpha2_wasm.js",
+      engineModule: "/packages/js/alpha2/wasm/alpha2_wasm.js",
     });
   const scratch = await mkdtemp(join(tmpdir(), "alpha2-host-parity-"));
   const project = JSON.parse(await readFile(projectPath, "utf8"));
@@ -34,7 +34,7 @@ async function main() {
   }
   if (!pythonChecked)
     process.stderr.write(
-      "skipped the Python client's parity: no Python imports alpha2; build python/alpha2 with maturin, or set ALPHA2_PARITY_PYTHON\n",
+      "skipped the Python client's parity: no Python imports alpha2; build packages/python/alpha2 with maturin, or set ALPHA2_PARITY_PYTHON\n",
     );
   if (browser === null)
     reportSkippedBrowser(

@@ -4,7 +4,7 @@
 export function heavyEffectSplit() {
   return `
 if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
 const adapter = webgpuAdapter(engine);
@@ -54,7 +54,7 @@ GPUAdapter.prototype.requestDevice = async function (...args) {
   device = await requestDevice.apply(this, args);
   return device;
 };
-const { default: init, WebEffectRegistry, setGpuWatchdogMs } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry, setGpuWatchdogMs } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
 GPUAdapter.prototype.requestDevice = requestDevice;

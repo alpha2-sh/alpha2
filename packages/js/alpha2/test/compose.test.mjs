@@ -15,7 +15,7 @@ import {
 import {
   missingCapability,
   suiteOf,
-} from "../../../scripts/lib/capabilities.mjs";
+} from "../../../../scripts/lib/capabilities.mjs";
 
 const wasmDirectory = join(resolve(import.meta.dirname, ".."), "wasm");
 const packaged = existsSync(join(wasmDirectory, "alpha2_compose_bg.wasm"));
@@ -113,7 +113,7 @@ test(
     const golden = JSON.parse(
       readFileSync(
         new URL(
-          "../../../crates/alpha2-compose/tests/old-specs.golden.json",
+          "../../../../crates/compose/tests/old-specs.golden.json",
           import.meta.url,
         ),
         "utf8",

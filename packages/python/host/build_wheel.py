@@ -1,6 +1,6 @@
 """Repackages a bundled native release archive as the ``alpha2-host`` platform wheel.
 
-    python python/alpha2-host/build_wheel.py <alpha2-VERSION-TARGET-bundled.tar.gz|.zip> <out-dir>
+    python packages/python/host/build_wheel.py <alpha2-VERSION-TARGET-bundled.tar.gz|.zip> <out-dir>
 
 The archive goes into the ``alpha2_host`` package unchanged except for Windows debug symbols
 (``.pdb``), which stay in the archive; FFmpeg stays shared so it remains replaceable under the
@@ -283,7 +283,7 @@ def build(archive: str, out_dir: str) -> str:
     entries[f"{dist_info}/WHEEL"] = (
         (
             "Wheel-Version: 1.0\n"
-            "Generator: alpha2 python/alpha2-host/build_wheel.py\n"
+            "Generator: alpha2 packages/python/host/build_wheel.py\n"
             "Root-Is-Purelib: false\n"
             f"Tag: py3-none-{tag}\n"
         ).encode(),

@@ -30,8 +30,8 @@ import {
 } from "../dist/project.js";
 import { trim } from "../dist/edit.js";
 import { layout } from "../dist/layout.js";
-import { readValidationCorpus } from "../../../scripts/lib/validation-corpus.mjs";
-import { assertScalesBelow } from "../../../scripts/lib/timing.mjs";
+import { readValidationCorpus } from "../../../../scripts/lib/validation-corpus.mjs";
+import { assertScalesBelow } from "../../../../scripts/lib/timing.mjs";
 
 function withEffect(document, effect) {
   document.compositions = [

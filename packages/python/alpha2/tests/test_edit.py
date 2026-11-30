@@ -9,7 +9,7 @@ import pytest
 import alpha2
 
 CORPUS = json.loads(
-    (Path(__file__).parents[3] / "tests" / "cases" / "surface-conformance.json").read_text("utf-8")
+    (Path(__file__).parents[4] / "tests" / "cases" / "surface-conformance.json").read_text("utf-8")
 )
 
 

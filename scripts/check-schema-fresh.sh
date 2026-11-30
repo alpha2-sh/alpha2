@@ -21,8 +21,8 @@ for name in project.v1.schema.json project-limits.v1.json compose.v1.schema.json
     status=1
   fi
 done
-if ! diff -u "$root/crates/alpha2-model/src/builtin-effects.json" "$fresh/builtin-effects.json"; then
-  echo "crates/alpha2-model/src/builtin-effects.json is stale; run \`npm run generate:schema\`" >&2
+if ! diff -u "$root/crates/model/src/builtin-effects.json" "$fresh/builtin-effects.json"; then
+  echo "crates/model/src/builtin-effects.json is stale; run \`npm run generate:schema\`" >&2
   status=1
 fi
 node "$root/scripts/generate-project-types.mjs" --check || status=1

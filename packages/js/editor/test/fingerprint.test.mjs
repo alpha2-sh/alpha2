@@ -36,7 +36,10 @@ test("a measure no project holds records no rate", () => {
 
 const evidence = JSON.parse(
   readFileSync(
-    new URL("../../../tests/cases/media-evidence-corpus.json", import.meta.url),
+    new URL(
+      "../../../../tests/cases/media-evidence-corpus.json",
+      import.meta.url,
+    ),
     "utf8",
   ),
 );
@@ -47,10 +50,10 @@ test("a measured rate rounds as the engine rounds it", () => {
 });
 
 test("the evidence recorded of the same bytes is what every host records", async () => {
-  // The native host is checked against the same file (bindings/alpha2-host/src/tests.rs).
+  // The native host is checked against the same file (crates/host/src/tests.rs).
   for (const { file, size, frame_rate, duration_ticks } of evidence.files) {
     const bytes = readFileSync(
-      new URL(`../../../tests/corpus/${file}`, import.meta.url),
+      new URL(`../../../../tests/corpus/${file}`, import.meta.url),
     );
     const found = await probeEvidence(new File([bytes], file));
     const rate = found.streams?.video?.frame_rate ?? null;

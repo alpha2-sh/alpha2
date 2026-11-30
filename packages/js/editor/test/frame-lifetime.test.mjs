@@ -13,7 +13,7 @@ const TICKS_PER_SECOND = 120_000n;
 const PRESENTED_4K_BYTES = 3840 * 2160 * 8 + 3840 * 2160 * 4;
 
 /**
- * Keeps uploads as `bindings/alpha2-wasm/src/frame_store.rs` does: each upload is a new
+ * Keeps uploads as `crates/wasm/src/frame_store.rs` does: each upload is a new
  * generation, the oldest goes first past the byte budget, and releasing a generation drops it even
  * while live. Export follows the engine's schedule of one frame per second, and a frame waits until
  * every source it needs is uploaded.

@@ -6,7 +6,7 @@ fn every_built_module_is_listed_for_the_browser_compile() {
         .map(|(label, _)| label)
         .collect::<Vec<_>>();
     let directory =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../alpha2-shaders/shaders/build");
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../shaders/shaders/build");
     for entry in std::fs::read_dir(&directory).expect("shader build directory") {
         let path = entry.expect("shader entry").path();
         let name = path

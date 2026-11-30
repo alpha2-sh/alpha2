@@ -1,6 +1,6 @@
 dist/
-packages/*/dist/
-packages/*/wasm/
+packages/js/*/dist/
+packages/js/*/wasm/
 target/
 fuzz/target/
 node_modules/

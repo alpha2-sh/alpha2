@@ -1,5 +1,5 @@
 {
-  "description": "The engine's level-to-rate table, pinned. crates/alpha2-model reads this in its unit tests; test:package resolves every case through the built wasm binding and compares.",
+  "description": "The engine's level-to-rate table, pinned. crates/model reads this in its unit tests; test:package resolves every case through the built wasm binding and compares.",
   "cases": [
     {
       "codec": "h264",

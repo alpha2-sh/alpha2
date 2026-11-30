@@ -7,7 +7,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/alpha2-sh/alpha2.git",
-    "directory": "packages/alpha2-editor"
+    "directory": "packages/js/editor"
   },
   "homepage": "https://github.com/alpha2-sh/alpha2#readme",
   "bugs": {

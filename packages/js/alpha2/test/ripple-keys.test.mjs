@@ -10,7 +10,7 @@ import { validateProject } from "../dist/project.js";
 import {
   missingCapability,
   suiteOf,
-} from "../../../scripts/lib/capabilities.mjs";
+} from "../../../../scripts/lib/capabilities.mjs";
 
 const wasmDirectory = join(resolve(import.meta.dirname, ".."), "wasm");
 const packaged = existsSync(join(wasmDirectory, "alpha2_wasm_bg.wasm"));

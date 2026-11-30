@@ -201,7 +201,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 fn a_page_whose_form_stream_does_not_inflate_to_its_end_is_refused() {
     let file = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../tests/corpus/hostile/extension_pdf/form-stream-invalid-distance.pdf"),
+            .join("../../tests/corpus/hostile/extension_pdf/form-stream-invalid-distance.pdf"),
     )
     .expect("the hostile page");
     match open(file.into(), &pdf_source(1, WHITE)) {

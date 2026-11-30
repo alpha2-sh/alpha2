@@ -1,7 +1,7 @@
 import package::fullscreen::{VertexOutput, fullscreen_vertex_flipped};
 
 // Layers per pass, each with its own texture binding; with the backdrop that is nine, within
-// WebGL2's 16. Must match `COMPOSITE_BATCH_LAYERS` in crates/alpha2-render/src/composite.rs.
+// WebGL2's 16. Must match `COMPOSITE_BATCH_LAYERS` in crates/render/src/composite.rs.
 const BATCH_LAYERS: u32 = 8u;
 
 // Intermediate storage format (0 as is, 1 half float, 2 8-bit unorm), fixed per pipeline.
@@ -87,7 +87,7 @@ fn straight(encoded: vec4f, linear_light: bool) -> vec3f {
 }
 
 // W3C Compositing and Blending Level 1, section 9: B(Cb, Cs) on straight
-// colors. `crates/alpha2-render/src/tests/blend_reference.rs` is the CPU
+// colors. `crates/render/src/tests/blend_reference.rs` is the CPU
 // reference every mode is tested against.
 
 // Color dodge and burn branch on 0 and 1. White can come back from a linear-light round trip

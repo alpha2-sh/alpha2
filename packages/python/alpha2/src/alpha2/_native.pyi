@@ -1,4 +1,4 @@
-"""The compiled part of the package (bindings/alpha2-python): the engine's own answers."""
+"""The compiled part of the package (crates/python): the engine's own answers."""
 
 __version__: str
 SCHEMA_VERSION: int

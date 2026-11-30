@@ -68,7 +68,7 @@ Each of these refuses past its limit with a typed error, before or while it does
 
 - Protocol frames: a request header of 128 MiB, a project of 64 MiB, attachments of 256 MiB ([Messages](host-protocol.md#messages)).
 - Project documents: count limits on every list (stated as `maxItems` in [`schema/project.v1.schema.json`](../schema/project.v1.schema.json); the constants are in `schema/project-limits.v1.json`), bounded layout and text values, and a validator whose work is bounded by those counts.
-- Extension sources (SVG, PDF, Lottie, OpenEXR, LaTeX, animated images, image sequences): the cost budgets in [`extensions/README.md`](../extensions/README.md#source-limits), the same in native hosts and the browser module.
+- Extension sources (SVG, PDF, Lottie, OpenEXR, LaTeX, animated images, image sequences): the cost budgets in [`crates/extensions/README.md`](../crates/extensions/README.md#source-limits), the same in native hosts and the browser module.
 - Fonts are untrusted input: a font is checked when it is registered (at most 256 faces in a collection, glyphs that expand past a budget or form a ring, color glyph paint graphs past a budget) and the outline, painting and bitmap sinks stop at fixed budgets.
 - Caption files: cue and word counts, and a file no larger than a project.
 - Runtime effects: the definition's size and code rules, its calls and a cost model.

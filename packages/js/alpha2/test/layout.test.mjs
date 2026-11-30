@@ -107,11 +107,11 @@ test("props become the document, CSS value strings as written", () => {
 });
 
 test("the builder writes the shared cases' documents, as the Python builder does", async () => {
-  // Shared with python/alpha2/tests/test_layout.py.
+  // Shared with packages/python/alpha2/tests/test_layout.py.
   const { cases } = JSON.parse(
     await readFile(
       new URL(
-        "../../../tests/cases/layout-builder-cases.json",
+        "../../../../tests/cases/layout-builder-cases.json",
         import.meta.url,
       ),
       "utf8",

@@ -66,7 +66,7 @@ class StandInEac3Decoder extends CustomAudioDecoder {
 registerDecoder(StandInEac3Decoder);
 
 const corpus = (name) =>
-  readFile(new URL(`../../../tests/corpus/${name}`, import.meta.url)).then(
+  readFile(new URL(`../../../../tests/corpus/${name}`, import.meta.url)).then(
     (bytes) => new Uint8Array(bytes),
   );
 

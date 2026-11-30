@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createDocument, createEditor } from "../dist/index.js";
-import { assertScalesBelow } from "../../../scripts/lib/timing.mjs";
+import { assertScalesBelow } from "../../../../scripts/lib/timing.mjs";
 
 const S = 120000;
 const document = () =>

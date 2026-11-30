@@ -7,7 +7,7 @@ import { SourcePixels } from "../dist/browser/runtime/sources.js";
 import {
   missingCapability,
   suiteOf,
-} from "../../../scripts/lib/capabilities.mjs";
+} from "../../../../scripts/lib/capabilities.mjs";
 
 const wasmDirectory = join(
   resolve(import.meta.dirname, "..", ".."),
@@ -106,7 +106,7 @@ test(
     const { loadExtensions } = await import("alpha2/extensions");
     const extensions = await loadExtensions();
     const corpus = join(
-      resolve(import.meta.dirname, "..", "..", ".."),
+      resolve(import.meta.dirname, "..", "..", "..", ".."),
       "tests/corpus/extensions",
     );
     const reads = [];
@@ -169,7 +169,7 @@ test(
       module: readFileSync(join(wasmDirectory, "alpha2_extensions_bg.wasm")),
     });
     const corpus = join(
-      resolve(import.meta.dirname, "..", "..", ".."),
+      resolve(import.meta.dirname, "..", "..", "..", ".."),
       "tests/corpus/extensions",
     );
     const png = readFileSync(join(corpus, "sequence_0007.png"));
@@ -321,7 +321,7 @@ test(
       bytes: new Uint8Array(
         readFileSync(
           join(
-            resolve(import.meta.dirname, "..", "..", ".."),
+            resolve(import.meta.dirname, "..", "..", "..", ".."),
             "tests/fonts/Alpha2Fixture.ttf",
           ),
         ),
@@ -487,7 +487,7 @@ test(
       module: readFileSync(join(wasmDirectory, "alpha2_extensions_bg.wasm")),
     });
     const corpus = join(
-      resolve(import.meta.dirname, "..", "..", ".."),
+      resolve(import.meta.dirname, "..", "..", "..", ".."),
       "tests/corpus/extensions",
     );
     const opened = [];
@@ -583,7 +583,7 @@ test(
       module: readFileSync(join(wasmDirectory, "alpha2_extensions_bg.wasm")),
     });
     const corpus = join(
-      resolve(import.meta.dirname, "..", "..", ".."),
+      resolve(import.meta.dirname, "..", "..", "..", ".."),
       "tests/corpus/extensions",
     );
     let opens = 0;

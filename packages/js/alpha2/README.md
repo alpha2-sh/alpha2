@@ -2,7 +2,7 @@
 
 The alpha2 media engine for the browser: a WebAssembly build of the engine and the TypeScript that drives it. It renders a timeline project on the GPU for preview and export, from frames and audio the application decodes, and hands back the rendered frames and the mixed audio for the application to encode.
 
-For an editor with documents, undo, and a ready preview and export bridge, see [`@alpha2-sh/editor`](https://github.com/alpha2-sh/alpha2/blob/main/packages/alpha2-editor/README.md), which is built on this package. The [alpha2 README](https://github.com/alpha2-sh/alpha2#readme) explains the project document and the other packages.
+For an editor with documents, undo, and a ready preview and export bridge, see [`@alpha2-sh/editor`](https://github.com/alpha2-sh/alpha2/blob/main/packages/js/editor/README.md), which is built on this package. The [alpha2 README](https://github.com/alpha2-sh/alpha2#readme) explains the project document and the other packages.
 
 ## Install
 

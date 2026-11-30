@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import {
   missingCapability,
   suiteOf,
-} from "../../../../scripts/lib/capabilities.mjs";
+} from "../../../../../scripts/lib/capabilities.mjs";
 
 export const wasmDirectory = join(
   resolve(import.meta.dirname, "..", "..", ".."),

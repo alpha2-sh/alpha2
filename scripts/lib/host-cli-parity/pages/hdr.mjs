@@ -4,8 +4,8 @@ export function hdrPage() {
 <html><head><title>pending</title>
 <script type="importmap">{"imports":{"mediabunny":"/node_modules/mediabunny/dist/bundles/mediabunny.mjs"}}</script>
 </head><body><script type="module">
-import init, { WebEffectRegistry } from "/packages/alpha2/wasm/alpha2_wasm.js";
-import { chromaSitingForStream, copyPlanarYuvFrame, uploadPlanarYuvFrame } from "/packages/alpha2/dist/hdr-frames.js";
+import init, { WebEffectRegistry } from "/packages/js/alpha2/wasm/alpha2_wasm.js";
+import { chromaSitingForStream, copyPlanarYuvFrame, uploadPlanarYuvFrame } from "/packages/js/alpha2/dist/hdr-frames.js";
 import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input, VideoSampleSink } from "mediabunny";
 const done = (value) => { document.title = encodeURIComponent(JSON.stringify(value)); };
 const PROJECT_TICKS_PER_FRAME = 4_000n; // 30 fps

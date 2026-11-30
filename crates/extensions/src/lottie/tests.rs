@@ -4,7 +4,7 @@ use crate::api::NoResources;
 fn corpus(name: &str) -> Vec<u8> {
     std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../tests/corpus/extensions")
+            .join("../../tests/corpus/extensions")
             .join(name),
     )
     .expect("corpus file")

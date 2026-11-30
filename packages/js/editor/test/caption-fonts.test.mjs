@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { registerCaptionFonts } from "../dist/browser/runtime/caption-fonts.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
-const root = resolve(import.meta.dirname, "..", "..", "..");
+const root = resolve(import.meta.dirname, "..", "..", "..", "..");
 const skip = wasmSkip(import.meta.url);
 const { createMediaAdapter } = skip
   ? {}

@@ -84,7 +84,7 @@ function addAsyncReset(glue, types) {
 }
 
 const packageRoot = resolve(import.meta.dirname, "..");
-const workspace = resolve(packageRoot, "../..");
+const workspace = resolve(packageRoot, "../../..");
 const out = join(packageRoot, "wasm");
 
 const run = (command, args, options = {}) =>

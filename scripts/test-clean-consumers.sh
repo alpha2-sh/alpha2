@@ -68,7 +68,7 @@ mkdir "$scratch/rust-consumer"
 cd "$scratch/rust-consumer"
 cargo init --lib --name alpha2_consumer --quiet
 cat >> Cargo.toml <<EOF
-alpha2-engine = { path = "$workspace/crates/alpha2-engine" }
-alpha2-native = { path = "$workspace/bindings/alpha2-native" }
+alpha2-engine = { path = "$workspace/crates/engine" }
+alpha2-native = { path = "$workspace/crates/native" }
 EOF
 cargo check --quiet

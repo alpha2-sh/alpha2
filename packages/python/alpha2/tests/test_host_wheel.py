@@ -23,7 +23,7 @@ from alpha2.client import resolve_host_binary
 from alpha2.install import host_executable_name
 
 spec = importlib.util.spec_from_file_location(
-    "build_wheel", ROOT / "python" / "alpha2-host" / "build_wheel.py"
+    "build_wheel", ROOT / "packages" / "python" / "host" / "build_wheel.py"
 )
 assert spec is not None and spec.loader is not None
 build_wheel: Any = importlib.util.module_from_spec(spec)

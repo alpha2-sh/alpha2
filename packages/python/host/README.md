@@ -5,7 +5,7 @@ writes and the release job uploads) as the `alpha2-host` platform wheel the `alp
 depends on:
 
 ```sh
-python python/alpha2-host/build_wheel.py alpha2-0.4.2-linux-x64-bundled.tar.gz dist/
+python packages/python/host/build_wheel.py alpha2-0.4.2-linux-x64-bundled.tar.gz dist/
 # dist/alpha2_host-0.4.2-py3-none-manylinux_2_35_x86_64.whl
 ```
 
@@ -27,4 +27,4 @@ python python/alpha2-host/build_wheel.py alpha2-0.4.2-linux-x64-bundled.tar.gz d
 - A wheel over 5/6 of PyPI's 100 MB file limit fails the build, so the release stops before
   anything is published.
 
-Its tests are `python/alpha2/tests/test_host_wheel.py`.
+Its tests are `packages/python/alpha2/tests/test_host_wheel.py`.

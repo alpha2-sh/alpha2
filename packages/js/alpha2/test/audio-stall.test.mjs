@@ -64,7 +64,7 @@ async function stalledDecoder(t, options = {}) {
   decoders.stalled = false;
   const bytes = new Uint8Array(
     await readFile(
-      new URL("../../../tests/corpus/audio-seek-aac.mp4", import.meta.url),
+      new URL("../../../../tests/corpus/audio-seek-aac.mp4", import.meta.url),
     ),
   );
   const decoder = await MediabunnyAudioDecoder.open(

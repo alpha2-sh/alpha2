@@ -1,4 +1,4 @@
-// Shared corpus with `crates/alpha2-engine/tests/time_rules.rs`.
+// Shared corpus with `crates/engine/tests/time_rules.rs`.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -14,7 +14,7 @@ import {
 
 const corpus = JSON.parse(
   await readFile(
-    new URL("../../../tests/golden/time-rules-corpus.json", import.meta.url),
+    new URL("../../../../tests/golden/time-rules-corpus.json", import.meta.url),
     "utf8",
   ),
 );

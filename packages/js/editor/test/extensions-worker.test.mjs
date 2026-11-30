@@ -4,14 +4,14 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-import { refusedProviderFiles } from "../../../scripts/lib/extension-import-fixtures.mjs";
+import { refusedProviderFiles } from "../../../../scripts/lib/extension-import-fixtures.mjs";
 import {
   missingCapability,
   suiteOf,
-} from "../../../scripts/lib/capabilities.mjs";
+} from "../../../../scripts/lib/capabilities.mjs";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
-const root = resolve(import.meta.dirname, "..", "..", "..");
+const root = resolve(import.meta.dirname, "..", "..", "..", "..");
 const corpus = join(root, "tests", "corpus", "extensions");
 const skip =
   wasmSkip(import.meta.url) ||

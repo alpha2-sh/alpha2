@@ -212,7 +212,7 @@ test("replace follows the emoji corpus both text hosts read", async () => {
   const corpus = JSON.parse(
     await readFile(
       new URL(
-        "../../../tests/cases/emoji-replace-corpus.json",
+        "../../../../tests/cases/emoji-replace-corpus.json",
         import.meta.url,
       ),
       "utf8",

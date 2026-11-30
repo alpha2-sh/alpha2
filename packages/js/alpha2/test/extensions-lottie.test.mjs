@@ -7,10 +7,10 @@ import { pathToFileURL } from "node:url";
 import {
   missingCapability,
   suiteOf,
-} from "../../../scripts/lib/capabilities.mjs";
+} from "../../../../scripts/lib/capabilities.mjs";
 
-const root = resolve(import.meta.dirname, "../../..");
-const wasmDirectory = join(root, "packages/alpha2/wasm");
+const root = resolve(import.meta.dirname, "../../../..");
+const wasmDirectory = join(root, "packages/js/alpha2/wasm");
 const corpus = join(root, "tests/corpus/extensions");
 const packaged = existsSync(join(wasmDirectory, "alpha2_extensions_bg.wasm"));
 // Skipped before `npm run build`; ALPHA2_REQUIRE=wasm makes that a failure.

@@ -12,7 +12,7 @@ import {
   registerDecoder,
 } from "mediabunny";
 
-const corpus = new URL("../../../tests/corpus/", import.meta.url);
+const corpus = new URL("../../../../tests/corpus/", import.meta.url);
 
 let element = { duration: Infinity, videoWidth: 0, videoHeight: 0 };
 

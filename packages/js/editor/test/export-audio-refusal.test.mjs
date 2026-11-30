@@ -55,7 +55,7 @@ const voice = async () =>
     [
       await readFile(
         new URL(
-          "../../../tests/corpus/audio-only-aac-priming.m4a",
+          "../../../../tests/corpus/audio-only-aac-priming.m4a",
           import.meta.url,
         ),
       ),

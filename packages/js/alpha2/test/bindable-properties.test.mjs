@@ -210,7 +210,7 @@ test("a composition node's bindable properties are its effect's data parameters"
   const corpus = JSON.parse(
     await readFile(
       new URL(
-        "../../../tests/cases/project-validation-corpus.json",
+        "../../../../tests/cases/project-validation-corpus.json",
         import.meta.url,
       ),
       "utf8",

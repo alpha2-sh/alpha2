@@ -36,15 +36,15 @@ const PROJECT = (width, height) => `{
 // The render host run in the page: I420 frames previewed, exported, encoded and decoded back.
 export function cpuWorkerHost(renderer, width, height) {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
-const { createWasmRenderWorkerHost } = await import("/packages/alpha2/dist/worker.js");
-const { detectBrowserCapabilities } = await import("/packages/alpha2/dist/robustness.js");
+const { createWasmRenderWorkerHost } = await import("/packages/js/alpha2/dist/worker.js");
+const { detectBrowserCapabilities } = await import("/packages/js/alpha2/dist/robustness.js");
 const capabilities = await detectBrowserCapabilities();
 const [width, height] = [${width}, ${height}];
 const project = ${PROJECT(width, height)};
 const canvas = new OffscreenCanvas(width / 2, height / 2);
-const host = await createWasmRenderWorkerHost(/** @type {import("/packages/alpha2/dist/effects.js").WasmEffectRegistryBinding} */ (WebEffectRegistry), JSON.stringify(project), {
+const host = await createWasmRenderWorkerHost(/** @type {import("/packages/js/alpha2/dist/effects.js").WasmEffectRegistryBinding} */ (WebEffectRegistry), JSON.stringify(project), {
   renderer: ${JSON.stringify(renderer)},
 })(canvas);
 const choice = host.rendererChoice;
@@ -127,7 +127,7 @@ if (choice?.renderer === "cpu") {
     return 16 + (219 * (0.2126 * pixels[at] + 0.7152 * pixels[at + 1] + 0.0722 * pixels[at + 2])) / 255;
   });
 }
-/** @type {{ codec: string, engine: import("/packages/alpha2/dist/rate-control.js").EngineVideoCodec, avc?: AvcEncoderConfig }[]} */
+/** @type {{ codec: string, engine: import("/packages/js/alpha2/dist/rate-control.js").EngineVideoCodec, avc?: AvcEncoderConfig }[]} */
 const codecs = [
   { codec: "avc1.640028", engine: "h264", avc: { format: "annexb" } },
   { codec: "vp09.00.10.08", engine: "vp9" },
@@ -233,13 +233,13 @@ report({
 // The render worker on a transferred page canvas; reports which renderer it made.
 export function rendererWorker(renderer) {
   return `
-const { WorkerRenderBackend } = await import("/packages/alpha2/dist/worker.js");
-const { detectBrowserCapabilities } = await import("/packages/alpha2/dist/robustness.js");
+const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
+const { detectBrowserCapabilities } = await import("/packages/js/alpha2/dist/robustness.js");
 const capabilities = await detectBrowserCapabilities();
 const origin = location.origin;
 const source = \`
-import init, { WebEffectRegistry } from "\${origin}/packages/alpha2/wasm/alpha2_wasm.js";
-import { createWasmRenderWorkerHost, installRenderWorker } from "\${origin}/packages/alpha2/dist/worker.js";
+import init, { WebEffectRegistry } from "\${origin}/packages/js/alpha2/wasm/alpha2_wasm.js";
+import { createWasmRenderWorkerHost, installRenderWorker } from "\${origin}/packages/js/alpha2/dist/worker.js";
 await init();
 installRenderWorker(self, createWasmRenderWorkerHost(WebEffectRegistry, \${JSON.stringify(JSON.stringify({
   schema_version: 1, id: "w", name: "W",
@@ -309,11 +309,11 @@ report({
 `;
 }
 
-// Matches the native bench (crates/alpha2-render/benches/cpu_frame.rs): four 1080p I420 sources,
+// Matches the native bench (crates/render/benches/cpu_frame.rs): four 1080p I420 sources,
 // new every frame, one per quadrant. Plane uploads are timed separately.
 export function cpuGrid() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const [width, height, frames] = [1920, 1080, 10];
 const canvas = new OffscreenCanvas(width / 2, height / 2);
@@ -385,7 +385,7 @@ report({
 
 export function cpuRuntimeEffectRefusedWhenDrawn() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = WebEffectRegistry.createCpu();
 const capability = JSON.parse(engine.capabilityReport());
@@ -452,20 +452,20 @@ report({
 // `auto` refuses a software adapter and draws on the CPU, naming the adapter; `gpu` uses it.
 export function rendererFallbackAdapter() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
-const { createWasmRenderWorkerHost } = await import("/packages/alpha2/dist/worker.js");
-const { detectBrowserCapabilities } = await import("/packages/alpha2/dist/robustness.js");
+const { createWasmRenderWorkerHost } = await import("/packages/js/alpha2/dist/worker.js");
+const { detectBrowserCapabilities } = await import("/packages/js/alpha2/dist/robustness.js");
 const capabilities = await detectBrowserCapabilities();
 const project = JSON.stringify({
   schema_version: 1, id: "f", name: "F",
   settings: { width: 64, height: 48, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
   sources: [], timeline: { tracks: [] },
 });
-/** @returns {Promise<Partial<import("/packages/alpha2/dist/renderer-choice.js").RendererChoice> & { error?: string, code?: unknown }>} */
+/** @returns {Promise<Partial<import("/packages/js/alpha2/dist/renderer-choice.js").RendererChoice> & { error?: string, code?: unknown }>} */
 const make = async (renderer) => {
   try {
-    const host = await createWasmRenderWorkerHost(/** @type {import("/packages/alpha2/dist/effects.js").WasmEffectRegistryBinding} */ (WebEffectRegistry), project, { renderer })(new OffscreenCanvas(64, 48));
+    const host = await createWasmRenderWorkerHost(/** @type {import("/packages/js/alpha2/dist/effects.js").WasmEffectRegistryBinding} */ (WebEffectRegistry), project, { renderer })(new OffscreenCanvas(64, 48));
     const choice = host.rendererChoice;
     host.dispose();
     return choice;
@@ -492,7 +492,7 @@ report({ ok, software, ...details });
 // since its 2D canvas read would show the browser's tone mapping.
 export function cpuHdrFrameRefused() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = WebEffectRegistry.createCpu(new OffscreenCanvas(16, 16));
 engine.loadProject(JSON.stringify({

@@ -8,20 +8,20 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createDocument, createEditor } from "../dist/index.js";
-import { executable } from "../../../scripts/lib/cargo-target.mjs";
+import { executable } from "../../../../scripts/lib/cargo-target.mjs";
 import {
   dataHash,
   digestValues,
-} from "../../../scripts/lib/surface-conformance.mjs";
+} from "../../../../scripts/lib/surface-conformance.mjs";
 import {
   missingCapability,
   suiteOf,
-} from "../../../scripts/lib/capabilities.mjs";
+} from "../../../../scripts/lib/capabilities.mjs";
 
-const root = resolve(import.meta.dirname, "..", "..", "..");
+const root = resolve(import.meta.dirname, "..", "..", "..", "..");
 const hostPath =
   process.env.ALPHA2_HOST_BINARY ?? executable("alpha2-host", "debug");
-const clientModule = resolve(root, "packages/alpha2-node/dist/index.js");
+const clientModule = resolve(root, "packages/js/node/dist/index.js");
 // Skipped until `cargo build -p alpha2-host` and the Node client build; ALPHA2_REQUIRE=host fails.
 const skip =
   !(existsSync(hostPath) && existsSync(clientModule)) &&

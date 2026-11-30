@@ -7,7 +7,7 @@ import { sha256Blob } from "alpha2/assets";
 
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
-const root = resolve(import.meta.dirname, "..", "..", "..");
+const root = resolve(import.meta.dirname, "..", "..", "..", "..");
 const skip = wasmSkip(import.meta.url);
 const { createMediaAdapter, hashInWorker, installHashWorker } = skip
   ? {}

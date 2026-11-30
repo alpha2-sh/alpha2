@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const cli = join(root, "packages/alpha2-node/dist/cli.js");
+const cli = join(root, "packages/js/node/dist/cli.js");
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -57,7 +57,7 @@ for (const [label, name] of caches) {
     [
       "--input-type=module",
       "-e",
-      `import { Alpha2NodeClient } from ${JSON.stringify(new URL("../../packages/alpha2-node/dist/index.js", import.meta.url).href)};\n` +
+      `import { Alpha2NodeClient } from ${JSON.stringify(new URL("../../packages/js/node/dist/index.js", import.meta.url).href)};\n` +
         "const client = new Alpha2NodeClient({ renderer: 'cpu' });\n" +
         "const report = await client.getCapabilities();\n" +
         "console.log(JSON.stringify(Object.keys(report)));",

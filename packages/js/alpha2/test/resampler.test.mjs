@@ -6,8 +6,8 @@ import { pathToFileURL } from "node:url";
 import {
   missingCapability,
   suiteOf,
-} from "../../../scripts/lib/capabilities.mjs";
-import { minOf } from "../../../scripts/lib/timing.mjs";
+} from "../../../../scripts/lib/capabilities.mjs";
+import { minOf } from "../../../../scripts/lib/timing.mjs";
 
 const wasmDirectory = join(resolve(import.meta.dirname, ".."), "wasm");
 

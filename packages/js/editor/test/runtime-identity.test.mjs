@@ -623,7 +623,7 @@ for (const where of ["the page's thread", "an extensions worker"])
       const font = new Uint8Array(
         readFileSync(
           join(
-            resolve(import.meta.dirname, "..", "..", ".."),
+            resolve(import.meta.dirname, "..", "..", "..", ".."),
             "tests/fonts/Alpha2Fixture.ttf",
           ),
         ),

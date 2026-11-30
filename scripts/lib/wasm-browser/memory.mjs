@@ -1,7 +1,7 @@
 // The result cache keys a frame by source and upload generation.
 export function resultCacheRevisit() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(16, 16));
 engine.loadProject(JSON.stringify({
@@ -46,7 +46,7 @@ report({
 
 export function planBudget() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await gpuEngine(WebEffectRegistry);
 // Two compositions of about 170 MiB of compiled steps each: within the 256 MiB plan budget alone,
@@ -111,7 +111,7 @@ for (const [type, key] of /** @type {[{ prototype: { destroy(): undefined } }, s
     return destroy.apply(this, args);
   };
 }
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await gpuEngine(WebEffectRegistry);
 const project = await fetch("/tests/cases/host-parity-project.json").then((response) => response.json());
@@ -157,7 +157,7 @@ GPUBuffer.prototype.destroy = function (...args) {
   if (canaryLabel.test(this.label ?? "")) destroyed.push(this.label);
   return destroy.apply(this, args);
 };
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await gpuEngine(WebEffectRegistry);
 const project = await fetch("/tests/cases/host-parity-project.json").then((response) => response.json());
@@ -188,7 +188,7 @@ report({
 
 export function frameCacheBound() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await gpuEngine(WebEffectRegistry);
 const pixels = new Uint8Array(256 * 256 * 4).fill(255);
@@ -211,7 +211,7 @@ report({ ok: peak <= budget && engine.uploadedFrameBytes === 0n, peak, budget })
 // cached still is gone. `releaseSourceFrames` drops one source's uploads only.
 export function stillResidency() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await gpuEngine(WebEffectRegistry);
 const pixels = new Uint8Array(4 * 4 * 4).fill(255);
@@ -240,7 +240,7 @@ report({
 // memory stays near the engine's 512 MiB shared budget.
 export function wasmMemoryBound(rolling = false) {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 const wasm = await init();
 const engine = await gpuEngine(WebEffectRegistry);
 const sources = Array.from({ length: 60 }, (_, index) => ({ id: "s" + index, locator: "fixture://" + index, kind: "audio" }));

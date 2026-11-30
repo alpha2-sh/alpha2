@@ -1,6 +1,6 @@
 # @alpha2-sh/react
 
-A React canvas for the [`alpha2`](https://github.com/alpha2-sh/alpha2/blob/main/packages/alpha2/README.md) browser player.
+A React canvas for the [`alpha2`](https://github.com/alpha2-sh/alpha2/blob/main/packages/js/alpha2/README.md) browser player.
 
 ## Install
 

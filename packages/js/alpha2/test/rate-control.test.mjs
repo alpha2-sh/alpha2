@@ -10,7 +10,7 @@ import {
   resolveAudioBitrate,
   resolveVideoRateControl,
 } from "../dist/rate-control.js";
-import { recordSkip, suiteOf } from "../../../scripts/lib/capabilities.mjs";
+import { recordSkip, suiteOf } from "../../../../scripts/lib/capabilities.mjs";
 
 const packageRoot = resolve(import.meta.dirname, "..");
 const wasmDirectory = join(packageRoot, "wasm");
@@ -91,7 +91,7 @@ test("a level resolves through the engine to the pinned table", async (t) => {
   ]);
   const table = JSON.parse(
     readFileSync(
-      resolve(packageRoot, "../../tests/cases/video-rate-table.json"),
+      resolve(packageRoot, "../../../tests/cases/video-rate-table.json"),
       "utf8",
     ),
   );

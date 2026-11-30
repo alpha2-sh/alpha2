@@ -19,7 +19,7 @@ const { exportAudioWriter } = skip
 
 const corpus = JSON.parse(
   await readFile(
-    new URL("../../../tests/golden/time-rules-corpus.json", import.meta.url),
+    new URL("../../../../tests/golden/time-rules-corpus.json", import.meta.url),
     "utf8",
   ),
 );

@@ -410,7 +410,7 @@ test("cached images evict least-recently-used inactive textures by bytes", async
 });
 
 /**
- * Models `bindings/alpha2-wasm/src/frame_store.rs`: each upload is a new generation and the oldest
+ * Models `crates/wasm/src/frame_store.rs`: each upload is a new generation and the oldest
  * goes first, even if shown.
  */
 function frameStoreEngine({ needsAt, maxImages = 128, budget = Infinity }) {

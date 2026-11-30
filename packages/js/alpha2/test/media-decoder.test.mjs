@@ -18,7 +18,7 @@ import { MediabunnyAudioDecoder } from "../dist/mediabunny.js";
 import {
   missingCapability,
   suiteOf,
-} from "../../../scripts/lib/capabilities.mjs";
+} from "../../../../scripts/lib/capabilities.mjs";
 
 const wasmDirectory = join(resolve(import.meta.dirname, ".."), "wasm");
 
@@ -464,7 +464,7 @@ test(
       new Uint8Array(
         await readFile(
           new URL(
-            "../../../tests/corpus/audio-surround-offset.mov",
+            "../../../../tests/corpus/audio-surround-offset.mov",
             import.meta.url,
           ),
         ),
@@ -503,7 +503,7 @@ test(
       "gap",
       new Uint8Array(
         await readFile(
-          new URL("../../../tests/corpus/audio-gap.mkv", import.meta.url),
+          new URL("../../../../tests/corpus/audio-gap.mkv", import.meta.url),
         ),
       ),
       binding,

@@ -8,7 +8,7 @@ import {
   validateProjectJson,
 } from "../dist/project.js";
 import * as edit from "../dist/edit.js";
-import { readValidationCorpus } from "../../../scripts/lib/validation-corpus.mjs";
+import { readValidationCorpus } from "../../../../scripts/lib/validation-corpus.mjs";
 
 function deepFreeze(value) {
   const pending = [value];

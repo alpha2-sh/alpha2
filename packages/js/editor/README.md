@@ -1,6 +1,6 @@
 # @alpha2-sh/editor
 
-An editing SDK for alpha2: editing sessions over the engine's project document, with typed commands, validation and undo, and a browser bridge that previews, plays and exports the document with the [`alpha2`](https://github.com/alpha2-sh/alpha2/blob/main/packages/alpha2/README.md) engine.
+An editing SDK for alpha2: editing sessions over the engine's project document, with typed commands, validation and undo, and a browser bridge that previews, plays and exports the document with the [`alpha2`](https://github.com/alpha2-sh/alpha2/blob/main/packages/js/alpha2/README.md) engine.
 
 ## Install
 
@@ -160,7 +160,7 @@ The application owns the session: unmounting the provider does not dispose it.
 
 ## Native export
 
-`@alpha2-sh/editor/native-client` (`createNativeClient({ baseUrl })`) exports a document on an HTTP export service that the application runs, for example on top of [`@alpha2-sh/node`](https://github.com/alpha2-sh/alpha2/blob/main/packages/alpha2-node/README.md). It uploads the document's media (`bridge.nativeAssets`) and follows the job to a downloadable file. Media imported from a reference with a `path` is not uploaded: the render request carries it in `paths` (`{ [kind]: { [id]: path } }`, the kinds and ids of the upload URLs), for a service on the same machine to read in place of an upload. A service that takes `paths` should accept them only from pages it trusts and only under directories it allows. A job the service no longer has (an expired lease, a restarted service) is allocated and uploaded again by the next attempt, and an error status is classified by `failureClassOfHttpStatus` from `alpha2/export-failure`: a body past the service's limit (413) fails at once as `RESOURCE_LIMIT`, and 429 or 503 retries as `RESOURCE_BUSY` after `Retry-After`.
+`@alpha2-sh/editor/native-client` (`createNativeClient({ baseUrl })`) exports a document on an HTTP export service that the application runs, for example on top of [`@alpha2-sh/node`](https://github.com/alpha2-sh/alpha2/blob/main/packages/js/node/README.md). It uploads the document's media (`bridge.nativeAssets`) and follows the job to a downloadable file. Media imported from a reference with a `path` is not uploaded: the render request carries it in `paths` (`{ [kind]: { [id]: path } }`, the kinds and ids of the upload URLs), for a service on the same machine to read in place of an upload. A service that takes `paths` should accept them only from pages it trusts and only under directories it allows. A job the service no longer has (an expired lease, a restarted service) is allocated and uploaded again by the next attempt, and an error status is classified by `failureClassOfHttpStatus` from `alpha2/export-failure`: a body past the service's limit (413) fails at once as `RESOURCE_LIMIT`, and 429 or 503 retries as `RESOURCE_BUSY` after `Retry-After`.
 
 ## Releases
 

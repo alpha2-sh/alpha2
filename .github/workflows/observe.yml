@@ -79,8 +79,8 @@ jobs:
           name: alpha2-build-observe
           if-no-files-found: error
           path: |
-            packages/*/dist
-            packages/*/wasm
+            packages/js/*/dist
+            packages/js/*/wasm
 
   browser-platforms:
     if: >-
@@ -214,8 +214,8 @@ jobs:
           export JAVA_HOME="${JAVA_HOME_17_X64:?}"
           ALPHA2_ANDROID_ABIS=x86_64 scripts/build-android.sh :lib:assembleDebugAndroidTest \
             :consumer:assembleRelease :consumer:assembleReleaseAndroidTest
-          echo "ALPHA2_TEST_APK=$PWD/packages/alpha2-android/lib/build/outputs/apk/androidTest/debug/lib-debug-androidTest.apk" >> "$GITHUB_ENV"
-          echo "ALPHA2_CONSUMER_APKS=$PWD/packages/alpha2-android/consumer/build/outputs/apk" >> "$GITHUB_ENV"
+          echo "ALPHA2_TEST_APK=$PWD/packages/android/lib/build/outputs/apk/androidTest/debug/lib-debug-androidTest.apk" >> "$GITHUB_ENV"
+          echo "ALPHA2_CONSUMER_APKS=$PWD/packages/android/consumer/build/outputs/apk" >> "$GITHUB_ENV"
       - name: Let the emulator use KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
@@ -289,7 +289,7 @@ jobs:
         continue-on-error: true
         run: |
           scripts/build-ios.sh
-          cd packages/alpha2-swift
+          cd packages/swift
           xcodebuild test -scheme Alpha2 -destination "platform=iOS Simulator,id=$SIMULATOR" 2>&1 |
             tee "$GITHUB_WORKSPACE/target/test-logs/swift.log"
       - if: always()

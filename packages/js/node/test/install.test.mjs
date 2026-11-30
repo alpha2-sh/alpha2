@@ -20,7 +20,7 @@ import test, { after } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
-import { startForwardProxy } from "../../../scripts/packaging/forward-proxy.mjs";
+import { startForwardProxy } from "../../../../scripts/packaging/forward-proxy.mjs";
 
 import {
   hostCacheDirectory,
@@ -241,7 +241,7 @@ test(
 
 test("the glibc floor is the minimum_os the FFmpeg lock file names for the Linux archives", async () => {
   const manifest = await readFile(
-    new URL("../../../release/ffmpeg-lgpl/manifest.toml", import.meta.url),
+    new URL("../../../../release/ffmpeg-lgpl/manifest.toml", import.meta.url),
     "utf8",
   );
   const floors = Object.fromEntries(
@@ -259,7 +259,7 @@ test("the glibc floor is the minimum_os the FFmpeg lock file names for the Linux
 
 test("the OpenH264 pins are the ones release/openh264/manifest.toml names", async () => {
   const manifest = await readFile(
-    new URL("../../../release/openh264/manifest.toml", import.meta.url),
+    new URL("../../../../release/openh264/manifest.toml", import.meta.url),
     "utf8",
   );
   // `key = "value"` lines by [section], the top level as "".

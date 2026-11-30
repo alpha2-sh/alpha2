@@ -17,7 +17,7 @@ import {
   sequenceEnd,
 } from "../dist/index.js";
 import { validateProject } from "alpha2/project";
-import { assertScalesBelow, minOf } from "../../../scripts/lib/timing.mjs";
+import { assertScalesBelow, minOf } from "../../../../scripts/lib/timing.mjs";
 const fixture = async (name) =>
   JSON.parse(
     await readFile(new URL(`./fixtures/${name}.json`, import.meta.url), "utf8"),
@@ -637,7 +637,7 @@ test("composition clocks map time as the engine does, by the shared corpus", asy
   const corpus = JSON.parse(
     await readFile(
       new URL(
-        "../../../tests/cases/composition-time-corpus.json",
+        "../../../../tests/cases/composition-time-corpus.json",
         import.meta.url,
       ),
       "utf8",

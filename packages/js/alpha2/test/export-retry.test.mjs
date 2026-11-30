@@ -31,7 +31,7 @@ const failed = (code, profile = DEFAULT, extra = {}, attempt = {}) => ({
 
 const corpus = JSON.parse(
   await readFile(
-    new URL("../../../tests/cases/retry-decisions.json", import.meta.url),
+    new URL("../../../../tests/cases/retry-decisions.json", import.meta.url),
     "utf8",
   ),
 );

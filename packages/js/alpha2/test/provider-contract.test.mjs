@@ -11,7 +11,7 @@ import { MediabunnyAudioDecoder } from "../dist/mediabunny.js";
 import {
   missingCapability,
   suiteOf,
-} from "../../../scripts/lib/capabilities.mjs";
+} from "../../../../scripts/lib/capabilities.mjs";
 
 const wasmDirectory = join(resolve(import.meta.dirname, ".."), "wasm");
 // Skipped before `npm run build`; ALPHA2_REQUIRE=wasm makes that a failure.
@@ -23,7 +23,7 @@ binding?.initSync({
 });
 
 // The Rust providers run the same fixture in `tests/provider_contract`.
-const tests = new URL("../../../tests/", import.meta.url);
+const tests = new URL("../../../../tests/", import.meta.url);
 const contract = JSON.parse(
   await readFile(new URL("cases/audio-provider-contract.json", tests), "utf8"),
 );

@@ -1,12 +1,12 @@
 // The editor's browser runtime running engine edits and extractions on the page.
 
 const prelude = `
-const { createDocument, createEditor } = await import("/packages/alpha2-editor/dist/index.js");
-const { createBrowserBridge } = await import("/packages/alpha2-editor/dist/browser/index.js");
-const extractWorker = "/worker-modules/packages/alpha2-editor/dist/browser/extract-worker-entry.js";
+const { createDocument, createEditor } = await import("/packages/js/editor/dist/index.js");
+const { createBrowserBridge } = await import("/packages/js/editor/dist/browser/index.js");
+const extractWorker = "/worker-modules/packages/js/editor/dist/browser/extract-worker-entry.js";
 let workerMessages = 0;
 const runtimeAssets = {
-  wasmUrl: "/packages/alpha2/wasm/alpha2_wasm_bg.wasm",
+  wasmUrl: "/packages/js/alpha2/wasm/alpha2_wasm_bg.wasm",
   extractWorkerFactory: () => {
     const worker = new Worker(extractWorker, { type: "module" });
     worker.addEventListener("message", () => (workerMessages += 1));
@@ -132,9 +132,9 @@ const id = await importVideo(bridge, await (await fetch("/tests/corpus/h264-bt70
 editor.dispatch({ type: "clip.insert", trackId: "t", clip: { id: "c", source_id: id,
   timeline_range: { start: 0, end: 40000 }, source_range: { start: 0, end: 40000 } } });
 const video = await bridge.extract(fixture.request, { plugin });
-const set = /** @type {Extract<import("/packages/alpha2/dist/project.js").DataSet, { kind: "scalars" }>} */ (video.result.dataSets[0]);
+const set = /** @type {Extract<import("/packages/js/alpha2/dist/project.js").DataSet, { kind: "scalars" }>} */ (video.result.dataSets[0]);
 const distinct = new Set(set.values.map(String)).size;
-/** @type {import("/packages/alpha2/dist/extractor.js").ExtractRun} */
+/** @type {import("/packages/js/alpha2/dist/extractor.js").ExtractRun} */
 const audioRun = { extractor: "com.example.level", version: 1,
   input: { from: "timeline", range: { start: 0, end: 40000 } }, outputs: { level: "level" } };
 const audio = await codeOf(bridge.extract(audioRun, { extractor: {
@@ -169,11 +169,11 @@ const supplied = {
 };
 const editor = createEditor({ document: createDocument(table.projects[fixture.project]) });
 const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
-/** @type {import("/packages/alpha2/dist/extractor.js").ExtractRun} */
+/** @type {import("/packages/js/alpha2/dist/extractor.js").ExtractRun} */
 const run = { ...fixture.request, extractor: "alpha2.test.supplied", outputs: { files: "files" },
   params: { read: ["model", "extra/a.txt", "extra/.cache/b"], context: true } };
 const { result } = await bridge.extract(run, { plugin: { manifest, sha256: sha, supplied } });
-const set = /** @type {Extract<import("/packages/alpha2/dist/project.js").DataSet, { kind: "words" }>} */ (result.dataSets[0]);
+const set = /** @type {Extract<import("/packages/js/alpha2/dist/project.js").DataSet, { kind: "words" }>} */ (result.dataSets[0]);
 const words = set.words.map((word) => word.text);
 const context = JSON.parse(words.at(-1).slice("context ".length));
 const recorded = set.made_by.plugin?.supplied?.map((file) => file.name);
@@ -208,7 +208,7 @@ const editor = createEditor({ document: createDocument({
     interpolation: "linear", times: [0, 80000], values: [0, 1] }],
 }) });
 const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
-/** @type {import("/packages/alpha2/dist/apply-edit.js").EditRequest} */
+/** @type {import("/packages/js/alpha2/dist/apply-edit.js").EditRequest} */
 const request = { op: "bake", targets: [{ clip: "c", property: "visual.opacity" }] };
 const { report: made } = await bridge.applyEdit(request, {
   then: [{ type: "data.remove", id: "level" }],
@@ -289,7 +289,7 @@ const editor = createEditor();
 const bridge = createBrowserBridge({ editor, runtimeAssets, mediaAdapter, onError: (error) => errors.push(error) });
 await bridge.importFiles([new File([""], "tone"), new File([twoStreams], "mics")]);
 const span = { start: 0, end: 240000 };
-/** @type {import("/packages/alpha2/dist/project.js").MediaSource} */
+/** @type {import("/packages/js/alpha2/dist/project.js").MediaSource} */
 const color = { id: "color", kind: "generated", generator: { type: "fill",
   paint: { type: "solid", color: { red: 0.2, green: 0.4, blue: 0.8, alpha: 1 } } } };
 const result = editor.dispatch({ type: "transaction", commands: [

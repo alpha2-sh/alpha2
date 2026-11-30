@@ -23,7 +23,7 @@ export function run(command, args, environment = {}) {
 }
 
 export async function packagedWasm() {
-  const directory = join(root, "packages", "alpha2", "wasm");
+  const directory = join(root, "packages", "js", "alpha2", "wasm");
   if (!existsSync(join(directory, "alpha2_wasm_bg.wasm"))) {
     throw new Error("the packaged wasm is missing; run `npm run build` first");
   }

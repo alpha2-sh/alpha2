@@ -6,7 +6,7 @@ use std::{hint::black_box, time::Instant};
 use alpha2_engine::{EngineProject, Exporter, QualityProfile};
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 
-#[path = "../../alpha2-eval/benches/support/timeline.rs"]
+#[path = "../../eval/benches/support/timeline.rs"]
 #[allow(dead_code)]
 mod timeline;
 

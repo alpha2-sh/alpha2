@@ -20,7 +20,7 @@ default = ["pdf"]
 pdf = ["alpha2-extensions-web/pdf"]
 
 [dependencies]
-alpha2-extensions-web = { path = "../web", default-features = false }
+alpha2-extensions-web = { path = "../extensions-web", default-features = false }
 
 [lints]
 workspace = true

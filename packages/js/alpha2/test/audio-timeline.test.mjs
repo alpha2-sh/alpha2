@@ -460,7 +460,7 @@ test("a keyframed master gain is refused, not played at unity", () => {
 });
 
 test("every node kind keeps its layout", () => {
-  // Same bytes as `EVERY_NODE_RECORD` in bindings/alpha2-audio-worklet/src/tests.rs.
+  // Same bytes as `EVERY_NODE_RECORD` in crates/audio-worklet/src/tests.rs.
   const bytes = encodeMasterAudio({
     gain: { mode: "constant", value: 0.75 },
     limiter: { threshold: 0.875, release_ms: 80 },

@@ -5,8 +5,8 @@
 
 export function pluginSilenceLongTasks() {
   return `
-const { createEditor } = await import("/packages/alpha2-editor/dist/index.js");
-const { createBrowserBridge } = await import("/packages/alpha2-editor/dist/browser/index.js");
+const { createEditor } = await import("/packages/js/editor/dist/index.js");
+const { createBrowserBridge } = await import("/packages/js/editor/dist/browser/index.js");
 const parameters = new URL(location.href).searchParams;
 const seconds = Number(parameters.get("seconds") ?? 600);
 const inWorker = parameters.get("worker") !== "0";
@@ -32,9 +32,9 @@ const sha256 = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
 const editor = createEditor();
 const bridge = createBrowserBridge({
   editor, audio: false, runtimeAssets: {
-    wasmUrl: "/packages/alpha2/wasm/alpha2_wasm_bg.wasm",
+    wasmUrl: "/packages/js/alpha2/wasm/alpha2_wasm_bg.wasm",
     ...(inWorker ? { extractWorkerFactory: () => new Worker(
-      "/worker-modules/packages/alpha2-editor/dist/browser/extract-worker-entry.js", { type: "module" }) } : {}),
+      "/worker-modules/packages/js/editor/dist/browser/extract-worker-entry.js", { type: "module" }) } : {}),
   },
 });
 const { assetIds } = await bridge.importFiles([new File([wav.buffer], "long.wav", { type: "audio/wav" })]);
@@ -56,7 +56,7 @@ await new Promise((resolve) => setTimeout(resolve, 100));
 observer.disconnect();
 await bridge.dispose();
 const durations = tasks.map((task) => task.duration);
-const set = /** @type {Extract<import("/packages/alpha2/dist/project.js").DataSet, { kind: "intervals" }>} */ (result.dataSets[0]);
+const set = /** @type {Extract<import("/packages/js/alpha2/dist/project.js").DataSet, { kind: "intervals" }>} */ (result.dataSets[0]);
 report({
   ok: set.intervals.length > 0,
   seconds, inWorker, loadMs: Math.round((loadedAt ?? ended) - started), extractMs: Math.round(ended - (loadedAt ?? started)),

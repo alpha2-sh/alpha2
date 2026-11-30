@@ -6,7 +6,7 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/alpha2-sh/alpha2.git",
-    "directory": "packages/alpha2"
+    "directory": "packages/js/alpha2"
   },
   "homepage": "https://github.com/alpha2-sh/alpha2#readme",
   "bugs": {

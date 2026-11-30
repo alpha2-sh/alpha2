@@ -30,11 +30,11 @@ import {
   missingCapability,
   required,
   suiteOf,
-} from "../../../../scripts/lib/capabilities.mjs";
-import { executable } from "../../../../scripts/lib/cargo-target.mjs";
-import { encodeFrame } from "../../../../scripts/lib/host-frames.mjs";
+} from "../../../../../scripts/lib/capabilities.mjs";
+import { executable } from "../../../../../scripts/lib/cargo-target.mjs";
+import { encodeFrame } from "../../../../../scripts/lib/host-frames.mjs";
 
-const root = resolve(import.meta.dirname, "..", "..", "..", "..");
+const root = resolve(import.meta.dirname, "..", "..", "..", "..", "..");
 const hostPath =
   process.env.ALPHA2_HOST_BINARY ?? executable("alpha2-host", "debug");
 const projectPath = join(root, "tests", "cases", "host-parity-project.json");

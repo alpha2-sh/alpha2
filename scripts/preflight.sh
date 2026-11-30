@@ -58,13 +58,13 @@ target_installed() {
 }
 
 packages_built() {
-  [ -d packages/alpha2/wasm ] && [ -d packages/alpha2/dist ] ||
+  [ -d packages/js/alpha2/wasm ] && [ -d packages/js/alpha2/dist ] ||
     skip "needs the npm packages built: npm run build (or preflight.sh full)"
 }
 
 python_env() {
-  [ -x python/alpha2/.venv/bin/pytest ] ||
-    skip "needs python/alpha2/.venv: cd python/alpha2 && uv venv -p 3.11 .venv && uv pip install --group dev && uv pip install --no-deps -e ."
+  [ -x packages/python/alpha2/.venv/bin/pytest ] ||
+    skip "needs packages/python/alpha2/.venv: cd packages/python/alpha2 && uv venv -p 3.11 .venv && uv pip install --group dev && uv pip install --no-deps -e ."
 }
 
 check_fmt() { cargo fmt --check; }
@@ -137,9 +137,9 @@ check_js_typecheck() { packages_built && npm run typecheck; }
 check_npm_package() { packages_built && npm run test:package; }
 check_python_lint() {
   python_env
-  cd python/alpha2
-  .venv/bin/ruff check src tests ../alpha2-host
-  .venv/bin/ruff format --check src tests ../alpha2-host
+  cd packages/python/alpha2
+  .venv/bin/ruff check src tests ../host
+  .venv/bin/ruff format --check src tests ../host
   .venv/bin/mypy
   .venv/bin/mypy --platform win32
   .venv/bin/mypy --platform darwin
@@ -163,7 +163,7 @@ check_js_tests() { packages_built && npm run test:js; }
 check_pytest() {
   python_env
   ffmpeg_env
-  cd python/alpha2
+  cd packages/python/alpha2
   .venv/bin/pytest
 }
 check_browser_chrome() {

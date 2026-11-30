@@ -3,7 +3,7 @@ import { PEAK_CODES } from "../../parity-tolerance.mjs";
 export function parityPage() {
   return `<!doctype html>
 <html><head><title>pending</title></head><body><script type="module">
-import init, { WebEffectRegistry } from "/packages/alpha2/wasm/alpha2_wasm.js";
+import init, { WebEffectRegistry } from "/packages/js/alpha2/wasm/alpha2_wasm.js";
 const PEAK_CODES = ${PEAK_CODES};
 const done = (value) => { document.title = encodeURIComponent(JSON.stringify(value)); };
 try {
@@ -82,7 +82,7 @@ function planeDifferences(actual, expected, width, height) {
     v: difference(actual.subarray(luma + chroma), expected.subarray(luma + chroma)),
   };
 }
-// Mirrors crates/alpha2-shaders/shaders/build/rgb-to-yuv420.wesl for BT.709 limited range.
+// Mirrors crates/shaders/shaders/build/rgb-to-yuv420.wesl for BT.709 limited range.
 function goldenI420(rgba, width, height) {
   if (width % 2 !== 0 || height % 2 !== 0) {
     throw new Error(\`parity golden must have even dimensions, got \${width}x\${height}\`);

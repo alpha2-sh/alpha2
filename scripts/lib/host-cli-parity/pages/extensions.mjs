@@ -1,8 +1,8 @@
 export function extensionsPage() {
   return `<!doctype html>
 <html><head><title>pending</title></head><body><script type="module">
-import init, { WebEffectRegistry } from "/packages/alpha2/wasm/alpha2_wasm.js";
-import initExtensions, { ExtensionRegistry } from "/packages/alpha2/wasm/alpha2_extensions.js";
+import init, { WebEffectRegistry } from "/packages/js/alpha2/wasm/alpha2_wasm.js";
+import initExtensions, { ExtensionRegistry } from "/packages/js/alpha2/wasm/alpha2_extensions.js";
 const done = (value) => { document.title = encodeURIComponent(JSON.stringify(value)); };
 const PROJECT_TICKS_PER_FRAME = 12_000n; // 10 fps
 const bytes = async (name) => new Uint8Array(await (await fetch(\`/tests/corpus/extensions/\${name}\`)).arrayBuffer());

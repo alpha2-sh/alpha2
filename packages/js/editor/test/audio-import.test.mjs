@@ -12,7 +12,7 @@ const { AudioWindowSupplier } = skip
   ? {}
   : await import("../dist/browser/runtime/audio.js");
 
-const corpus = new URL("../../../tests/corpus/", import.meta.url);
+const corpus = new URL("../../../../tests/corpus/", import.meta.url);
 
 test("a video's audio stream is recorded whether or not this browser decodes it", async () => {
   assert.equal(typeof AudioDecoder, "undefined", "Node has no AudioDecoder");

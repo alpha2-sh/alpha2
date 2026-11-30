@@ -178,7 +178,7 @@ def test_the_native_module_is_the_packages_version_and_the_engines_constants() -
     assert _native.SCHEMA_VERSION == 1
     assert _native.TICKS_PER_SECOND == 120_000
     limits = json.loads(
-        (Path(__file__).resolve().parents[3] / "schema" / "project-limits.v1.json").read_text()
+        (Path(__file__).resolve().parents[4] / "schema" / "project-limits.v1.json").read_text()
     )
     assert limits["MAX_PROJECT_JSON_BYTES"] == _native.MAX_PROJECT_JSON_BYTES
 

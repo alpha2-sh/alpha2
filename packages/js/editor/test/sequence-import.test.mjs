@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import * as runtime from "../dist/browser/runtime/extension-import.js";
 
 const corpus = join(
-  resolve(import.meta.dirname, "..", "..", ".."),
+  resolve(import.meta.dirname, "..", "..", "..", ".."),
   "tests/corpus/extensions",
 );
 const png = (name) =>

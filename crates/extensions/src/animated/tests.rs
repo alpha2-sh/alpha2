@@ -3,7 +3,7 @@ use super::*;
 fn corpus(name: &str) -> Arc<[u8]> {
     std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../tests/corpus/extensions")
+            .join("../../tests/corpus/extensions")
             .join(name),
     )
     .expect("corpus file")

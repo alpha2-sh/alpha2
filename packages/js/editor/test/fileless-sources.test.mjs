@@ -9,7 +9,7 @@ import { SourcePixels } from "../dist/browser/runtime/sources.js";
 import {
   missingCapability,
   suiteOf,
-} from "../../../scripts/lib/capabilities.mjs";
+} from "../../../../scripts/lib/capabilities.mjs";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
 const skip =

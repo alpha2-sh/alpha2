@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const root = resolve(import.meta.dirname, "../packages/alpha2");
+const root = resolve(import.meta.dirname, "../packages/js/alpha2");
 const manifest = JSON.parse(
   readFileSync(resolve(root, "package.json"), "utf8"),
 );
@@ -38,7 +38,7 @@ for (const requiredPath of [
 }
 
 const workspaceNotices = readFileSync(
-  resolve(root, "../../THIRD_PARTY_NOTICES.md"),
+  resolve(root, "../../../THIRD_PARTY_NOTICES.md"),
   "utf8",
 );
 const packageNotices = readFileSync(
@@ -148,13 +148,13 @@ function targetFeatures(module) {
   return features;
 }
 
-const wasm = await import("../packages/alpha2/wasm/alpha2_wasm.js");
+const wasm = await import("../packages/js/alpha2/wasm/alpha2_wasm.js");
 wasm.initSync({
   module: readFileSync(resolve(root, "wasm", "alpha2_wasm_bg.wasm")),
 });
 const rateTable = JSON.parse(
   readFileSync(
-    resolve(root, "../../tests/cases/video-rate-table.json"),
+    resolve(root, "../../../tests/cases/video-rate-table.json"),
     "utf8",
   ),
 );
@@ -183,7 +183,7 @@ const cargoVersion = (relativeManifest) => {
   const cargo = readFileSync(resolve(root, relativeManifest), "utf8");
   const direct = cargo.match(/^version = "([^"]+)"$/m)?.[1];
   const workspace = cargo.includes("version.workspace = true")
-    ? readFileSync(resolve(root, "../../Cargo.toml"), "utf8").match(
+    ? readFileSync(resolve(root, "../../../Cargo.toml"), "utf8").match(
         /^version = "([^"]+)"$/m,
       )?.[1]
     : undefined;
@@ -193,8 +193,8 @@ const cargoVersion = (relativeManifest) => {
   return version;
 };
 for (const cargoManifest of [
-  "../../bindings/alpha2-wasm/Cargo.toml",
-  "../../bindings/alpha2-audio-worklet/Cargo.toml",
+  "../../../crates/wasm/Cargo.toml",
+  "../../../crates/audio-worklet/Cargo.toml",
 ]) {
   const version = cargoVersion(cargoManifest);
   if (version !== manifest.version) {
@@ -207,7 +207,7 @@ console.log(
   `validated ${Object.keys(manifest.exports).length} alpha2 npm exports and wasm assets`,
 );
 
-const nodeRoot = resolve(root, "../alpha2-node");
+const nodeRoot = resolve(root, "../node");
 const nodeManifest = JSON.parse(
   readFileSync(resolve(nodeRoot, "package.json"), "utf8"),
 );
@@ -241,7 +241,7 @@ console.log(
   `validated ${Object.keys(nodeManifest.exports).length} @alpha2-sh/node npm export and package metadata`,
 );
 
-const reactRoot = resolve(root, "../alpha2-react");
+const reactRoot = resolve(root, "../react");
 const reactManifest = JSON.parse(
   readFileSync(resolve(reactRoot, "package.json"), "utf8"),
 );
@@ -275,7 +275,7 @@ console.log(
   `validated ${Object.keys(reactManifest.exports).length} @alpha2-sh/react npm export and package metadata`,
 );
 
-const editorRoot = resolve(root, "../alpha2-editor");
+const editorRoot = resolve(root, "../editor");
 const editorManifest = JSON.parse(
   readFileSync(resolve(editorRoot, "package.json"), "utf8"),
 );

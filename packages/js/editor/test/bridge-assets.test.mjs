@@ -572,7 +572,7 @@ test(
       audio: false,
       assetDecisions: await engineWasm(),
     });
-    const repository = new URL("../../../", import.meta.url);
+    const repository = new URL("../../../../", import.meta.url);
     const font = new File(
       [readFileSync(new URL("tests/fonts/Alpha2Fixture.ttf", repository))],
       "Alpha2Fixture.ttf",

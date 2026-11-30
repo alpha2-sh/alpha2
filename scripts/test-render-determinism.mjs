@@ -1,5 +1,5 @@
 // The CPU renderer must draw the same bytes natively, as wasm under Node, and through the packaged
-// binding. Hashes are pinned in crates/alpha2-render/src/tests/cpu_determinism.rs and
+// binding. Hashes are pinned in crates/render/src/tests/cpu_determinism.rs and
 // tests/render_determinism. Run `npm run build` first.
 
 import assert from "node:assert/strict";
@@ -180,8 +180,8 @@ console.log(
   `verified ${drifts.length} extension rasters within their tolerance of their references as wasm`,
 );
 
-const packageRoot = join(root, "packages", "alpha2");
-const wasm = await import("../packages/alpha2/wasm/alpha2_wasm.js");
+const packageRoot = join(root, "packages", "js", "alpha2");
+const wasm = await import("../packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default({
   module_or_path: await readFile(
     join(packageRoot, "wasm", "alpha2_wasm_bg.wasm"),

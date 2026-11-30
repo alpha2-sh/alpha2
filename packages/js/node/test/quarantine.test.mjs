@@ -6,12 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 
-import { missingCapability } from "../../../scripts/lib/capabilities.mjs";
+import { missingCapability } from "../../../../scripts/lib/capabilities.mjs";
 import { Alpha2NodeClient } from "../dist/index.js";
 import { quarantineRefusal } from "../dist/quarantine.js";
 import { failureOf } from "alpha2/export-failure";
 
-const SUITE = "packages/alpha2-node/test/quarantine.test.mjs";
+const SUITE = "packages/js/node/test/quarantine.test.mjs";
 
 const scratchDirectories = [];
 

@@ -26,18 +26,18 @@ export async function crashGpuOnSignal(cdp, sessionId) {
 // CPU renderer on a fresh canvas with no further GPU attempt.
 export function gpuResetLadder() {
   return `
-const { WorkerRenderBackend } = await import("/packages/alpha2/dist/worker.js");
-const { Alpha2Player } = await import("/packages/alpha2/dist/player.js");
-const { pageGpuLosses } = await import("/packages/alpha2/dist/gpu-recovery.js");
-const { detectBrowserCapabilities } = await import("/packages/alpha2/dist/robustness.js");
+const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
+const { Alpha2Player } = await import("/packages/js/alpha2/dist/player.js");
+const { pageGpuLosses } = await import("/packages/js/alpha2/dist/gpu-recovery.js");
+const { detectBrowserCapabilities } = await import("/packages/js/alpha2/dist/robustness.js");
 const capabilities = await detectBrowserCapabilities();
 if (!capabilities.webgpu && !capabilities.webgl2) skip("webgpu", "the browser offers no GPU to lose", { capabilities });
 // Mode gpu draws on a software adapter (SwiftShader) too.
 const mode = capabilities.renderer === "gpu" ? "auto" : "gpu";
 const origin = location.origin;
 const source = \`
-import init, { WebEffectRegistry } from "\${origin}/packages/alpha2/wasm/alpha2_wasm.js";
-import { createWasmRenderWorkerHost, installRenderWorker } from "\${origin}/packages/alpha2/dist/worker.js";
+import init, { WebEffectRegistry } from "\${origin}/packages/js/alpha2/wasm/alpha2_wasm.js";
+import { createWasmRenderWorkerHost, installRenderWorker } from "\${origin}/packages/js/alpha2/dist/worker.js";
 await init();
 installRenderWorker(self, createWasmRenderWorkerHost(WebEffectRegistry, \${JSON.stringify(JSON.stringify({
   schema_version: 1, id: "ladder", name: "Ladder",
@@ -120,7 +120,7 @@ const recoverAfter = async (recoveries) => {
 };
 // Live page decoders through the resets: which errors they report, and whether a device-recovery
 // request decodes again. Recorded, not required.
-const { MediabunnyVideoDecoder } = await import("/packages/alpha2/dist/mediabunny.js");
+const { MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
 const liveDecoders = [];
 for (const file of ["h264-bt709-copy.mp4", "hevc-hvc1.mp4"]) {
   try {

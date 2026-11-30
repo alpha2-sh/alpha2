@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { createEditor } from "../dist/index.js";
 import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
 
-const root = resolve(import.meta.dirname, "..", "..", "..");
+const root = resolve(import.meta.dirname, "..", "..", "..", "..");
 const wasmFile = join(wasmDirectory, "alpha2_wasm_bg.wasm");
 const skip = wasmSkip(import.meta.url);
 const { createBrowserBridge } = skip

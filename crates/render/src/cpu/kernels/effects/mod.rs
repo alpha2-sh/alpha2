@@ -1,4 +1,4 @@
-//! CPU ports of the public built-in effects from `crates/alpha2-shaders/shaders/runtime/effects`,
+//! CPU ports of the public built-in effects from `crates/shaders/shaders/runtime/effects`,
 //! one module per catalog group, plus the shared effect helpers (`helpers.wgsl`).
 
 use super::{CpuKernel, KernelContext, fwidth_fine, pixel_uv};

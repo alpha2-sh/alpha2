@@ -251,7 +251,7 @@ with alpha2.HostClient() as client:
   `EXTRACTOR_TIMEOUT`. `cancel=` and `on_progress=` work as for `export`. An extraction's
   progress (`alpha2.extract.ExtractProgress`) has `stage` (`begin`, `pass` or `end`),
   `pass_index`, `completed`, `total` (`None` for source frames) and `covered` of `span` ticks.
-- A [plugin](../../docs/plugin-abi.md) runs inside the host instead: pass
+- A [plugin](../../../docs/plugin-abi.md) runs inside the host instead: pass
   `plugin={"manifest": ..., "sha256": ...}` and no extractor. The host fetches the manifest (an
   `https:` URL or a path), checks every file against its pinned SHA-256 and runs the wasm artifact
   sandboxed. A plugin that is refused, does not load, traps or runs past its limits fails with a
@@ -300,7 +300,7 @@ timeline-anchored data and track and master automation; a matte or a binding rea
 or the edit is refused (`matte_source`, `read_through`). The host protocol lists what is not exact
 in this release. `project_json` is the same bytes on every surface.
 A refusal raises `alpha2.Alpha2EditError`, whose `refusal` names why (`unknown_data`,
-`empty_target`, ...). [The host protocol](../../docs/host-protocol.md#edit) lists the fields.
+`empty_target`, ...). [The host protocol](../../../docs/host-protocol.md#edit) lists the fields.
 
 ## Renderer and video decode
 
@@ -467,10 +467,10 @@ Set `ALPHA2_OPENH264=0` to keep `alpha2-host` from using it.
 
 ## Development
 
-The extension module is the Rust crate `bindings/alpha2-python`; maturin builds it into the package.
+The extension module is the Rust crate `crates/python`; maturin builds it into the package.
 
 ```sh
-cd python/alpha2
+cd packages/python/alpha2
 uv venv -p 3.11 && uv pip install --group dev
 uv pip install --no-deps -e .         # rebuild after changing the Rust crate
 .venv/bin/pytest                       # end-to-end tests use ALPHA2_HOST_BINARY or target/debug/alpha2-host
@@ -481,4 +481,4 @@ uv pip install --no-deps -e .         # rebuild after changing the Rust crate
 tests find a host through `ALPHA2_HOST_BINARY`, `ALPHA2_HOST_PATH` or the cache instead.
 `src/alpha2/types.py` and `src/alpha2/compose_types.py` are generated from the project and compose
 schemas by `npm run generate:schema`.
-`python/alpha2-host` builds the `alpha2-host` wheel from a release archive.
+`packages/python/host` builds the `alpha2-host` wheel from a release archive.

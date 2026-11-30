@@ -28,11 +28,11 @@ import { applyEdit } from "../dist/apply-edit.js";
 import {
   missingCapability,
   suiteOf,
-} from "../../../scripts/lib/capabilities.mjs";
+} from "../../../../scripts/lib/capabilities.mjs";
 
 const corpus = JSON.parse(
   await readFile(
-    new URL("../../../tests/cases/edit-corpus.json", import.meta.url),
+    new URL("../../../../tests/cases/edit-corpus.json", import.meta.url),
     "utf8",
   ),
 );

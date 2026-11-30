@@ -14,7 +14,7 @@ test("the builder writes the minimal one-second tutorial project", async () => {
   const expected = JSON.parse(
     await readFile(
       new URL(
-        "../../../tests/cases/builder-tutorial-project.json",
+        "../../../../tests/cases/builder-tutorial-project.json",
         import.meta.url,
       ),
       "utf8",

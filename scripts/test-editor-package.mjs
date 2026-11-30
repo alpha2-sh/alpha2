@@ -53,11 +53,11 @@ const npm = (args, options) =>
 let server;
 try {
   const tarballs = [];
-  for (const name of ["alpha2", "alpha2-editor"]) {
+  for (const name of ["alpha2", "editor"]) {
     const packed = JSON.parse(
       npm([
         "pack",
-        resolve("packages", name),
+        resolve("packages", "js", name),
         "--json",
         "--pack-destination",
         dir,

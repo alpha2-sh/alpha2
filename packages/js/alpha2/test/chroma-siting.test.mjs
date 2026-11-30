@@ -25,7 +25,7 @@ import { WebCodecsVideoDecoder } from "../dist/media.js";
 import { MediabunnyVideoDecoder } from "../dist/mediabunny.js";
 
 const corpus = join(
-  resolve(import.meta.dirname, "..", "..", ".."),
+  resolve(import.meta.dirname, "..", "..", "..", ".."),
   "tests",
   "corpus",
 );

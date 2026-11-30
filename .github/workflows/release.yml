@@ -132,7 +132,7 @@ jobs:
           ALPHA2_NOTICES="$RUNNER_TEMP/rust-crate-licenses.md" scripts/build-android.sh
       - name: Check and name the library
         run: |
-          library=packages/alpha2-android/lib
+          library=packages/android/lib
           out=target/alpha2-mobile
           mkdir -p "$out" "$RUNNER_TEMP/aar"
           aar="$out/alpha2-android-$VERSION.aar"
@@ -192,7 +192,7 @@ jobs:
         run: |
           out="$PWD/target/alpha2-mobile"
           mkdir -p "$out"
-          cd packages/alpha2-swift
+          cd packages/swift
           for framework in Alpha2FFI.xcframework/*/*.framework; do
             for notice in LICENSE.md THIRD_PARTY_NOTICES.md rust-crate-licenses.md; do
               test -f "$framework/$notice"
@@ -409,7 +409,7 @@ jobs:
         with:
           sparse-checkout: |
             package.json
-            packages/*/package.json
+            packages/js/*/package.json
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

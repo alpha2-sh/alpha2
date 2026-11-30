@@ -286,7 +286,7 @@ jobs:
         run: scripts/fetch-test-browsers.sh "$RUNNER_TEMP/test-browsers" | tee -a "$GITHUB_ENV"
       - name: Build the Python package the parity and end-to-end checks run
         id: ready
-        working-directory: python/alpha2
+        working-directory: packages/python/alpha2
         # --no-deps: the pinned alpha2-host wheel is not published yet; these checks use the host
         # built here.
         run: |
@@ -391,7 +391,7 @@ jobs:
           npm run build:js --workspace alpha2
           npm run build --workspace @alpha2-sh/node
           ALPHA2_TEST_OPENH264_ARCHIVE="$(ls "$RUNNER_TEMP"/openh264/*.bz2)" \
-            node scripts/run-node-tests.mjs node-bzip2 packages/alpha2-node/test/bzip2.test.mjs
+            node scripts/run-node-tests.mjs node-bzip2 packages/js/node/test/bzip2.test.mjs
       - name: A GPU without an H.264 encoder exports H.264 through OpenH264, the same bytes twice
         id: export-twice
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -432,9 +432,9 @@ jobs:
           archive="$(ls "$RUNNER_TEMP"/openh264/*.bz2)"
           ALPHA2_HOST_BINARY="$PWD/target/release/alpha2-host" ALPHA2_TEST_OPENH264_ARCHIVE="$archive" \
             node scripts/run-node-tests.mjs node-openh264 --test-name-pattern 'OpenH264 installed' \
-            packages/alpha2-node/test/e2e/host-export.test.mjs
+            packages/js/node/test/e2e/host-export.test.mjs
           pipx install uv==0.13.3
-          cd python/alpha2
+          cd packages/python/alpha2
           uv venv -q -p 3.11 .venv
           uv pip install -q --group dev
           uv pip install -q --no-deps -e .
@@ -1119,7 +1119,7 @@ jobs:
       - name: Build the host and the Python package
         run: |
           cargo build -p alpha2-host
-          cd python/alpha2
+          cd packages/python/alpha2
           pipx install uv==0.9.17
           uv venv -p 3.11 .venv
           uv pip install --group dev
@@ -1137,7 +1137,7 @@ jobs:
         env:
           ALPHA2_HOST_BINARY: ${{ github.workspace }}/target/debug/alpha2-host${{ runner.os == 'Windows' && '.exe' || '' }}
           PYTEST_ADDOPTS: --junitxml=target/test-results/pytest-e2e.xml
-        run: '"$PY/pytest" python/alpha2/tests/e2e'
+        run: '"$PY/pytest" packages/python/alpha2/tests/e2e'
       - if: always()
         uses: ./.github/actions/test-report
         with:
@@ -1161,7 +1161,7 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: python/alpha2
+        working-directory: packages/python/alpha2
     env:
       ALPHA2_REQUIRE: native-test-hooks
       PYTEST_ADDOPTS: --junitxml=../../target/test-results/pytest.xml
@@ -1322,8 +1322,8 @@ jobs:
           name: alpha2-build
           if-no-files-found: error
           path: |
-            packages/*/dist
-            packages/*/wasm
+            packages/js/*/dist
+            packages/js/*/wasm
       - if: always()
         uses: ./.github/actions/test-report
         with:

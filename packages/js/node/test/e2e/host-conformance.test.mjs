@@ -9,13 +9,13 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 
 import { Alpha2NodeClient } from "../../dist/index.js";
-import { executable } from "../../../../scripts/lib/cargo-target.mjs";
+import { executable } from "../../../../../scripts/lib/cargo-target.mjs";
 import {
   dataHash,
   digestValues,
-} from "../../../../scripts/lib/surface-conformance.mjs";
+} from "../../../../../scripts/lib/surface-conformance.mjs";
 
-const root = resolve(import.meta.dirname, "..", "..", "..", "..");
+const root = resolve(import.meta.dirname, "..", "..", "..", "..", "..");
 const hostPath =
   process.env.ALPHA2_HOST_BINARY ?? executable("alpha2-host", "debug");
 const client = new Alpha2NodeClient({ hostPath, renderer: "cpu" });

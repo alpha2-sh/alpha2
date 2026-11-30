@@ -48,7 +48,7 @@ mod svg_documents;
 
 fn corpus(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../tests/corpus/extensions")
+        .join("../../tests/corpus/extensions")
         .join(name)
 }
 

@@ -19,7 +19,7 @@ const corpus = JSON.parse(
   readFileSync(
     resolve(
       import.meta.dirname,
-      "../../../tests/cases/export-container-corpus.json",
+      "../../../../tests/cases/export-container-corpus.json",
     ),
     "utf8",
   ),

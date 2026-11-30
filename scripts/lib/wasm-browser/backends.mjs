@@ -7,7 +7,7 @@ const getContext = OffscreenCanvas.prototype.getContext;
 OffscreenCanvas.prototype.getContext = function (type, ...rest) {
   return type === "webgl" || type === "webgl2" ? null : getContext.call(this, type, ...rest);
 };
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const canvas = document.createElement("canvas");
 canvas.width = 16;
@@ -66,7 +66,7 @@ for (const name of ["texImage2D", "texSubImage2D"]) {
     return upload.apply(this, args);
   };
 }
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(32, 32));
 engine.loadProject(JSON.stringify({
@@ -121,7 +121,7 @@ GPUQueue.prototype.copyExternalImageToTexture = function (source, ...rest) {
 };`
     : ""
 }
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
 const adapter = ${webgl} ? undefined : webgpuAdapter(engine);
@@ -215,8 +215,8 @@ OffscreenCanvasRenderingContext2D.prototype.drawImage = function (...args) {
   draws += 1;
   return drawImage.apply(this, args);
 };
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
-const { uploadPresentedFrame } = await import("/packages/alpha2/dist/presented-frames.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+const { uploadPresentedFrame } = await import("/packages/js/alpha2/dist/presented-frames.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
 const adapter = ${webgl} ? undefined : webgpuAdapter(engine);
@@ -280,7 +280,7 @@ report({
 export function layers(webgl) {
   return `
 ${webgl ? 'Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });' : 'if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");'}
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
 const adapter = ${webgl} ? undefined : webgpuAdapter(engine);
@@ -344,7 +344,7 @@ report({
 export function webgl2EffectBackendCompile() {
   return `
 Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(16, 16));
 const effect = (id, body) => JSON.stringify({ id, version: 1, kind: "effect", params: [], wgslBody: body });
@@ -370,7 +370,7 @@ report({
 export function webgl2ElseIfChain() {
   return `
 Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(16, 16));
 const effect = (id, body) => JSON.stringify({ id, version: 1, kind: "effect", params: [], wgslBody: body });
@@ -400,7 +400,7 @@ const supported = WebGL2RenderingContext.prototype.getSupportedExtensions;
 WebGL2RenderingContext.prototype.getSupportedExtensions = function () { return (supported.call(this) ?? []).filter((name) => !hidden.has(name)); };
 const extension = WebGL2RenderingContext.prototype.getExtension;
 WebGL2RenderingContext.prototype.getExtension = function (name) { return hidden.has(name) ? null : extension.call(this, name); };
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(16, 16));
 const load = (kind) => engine.loadProject(JSON.stringify({
@@ -447,7 +447,7 @@ report({
 export function webgpuUnconfiguredSurface() {
   return `
 if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const probe = new OffscreenCanvas(64, 48).getContext("2d");
 const control = await presentationControl((surface) => {
@@ -496,7 +496,7 @@ report({ ok: running && shown, adapter, frames, control });
 export function webgpuAdapterInfo() {
   return `
 if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
 webgpuAdapter(engine);
@@ -515,7 +515,7 @@ report({ ok: keys && same && named, adapter, info: Object.fromEntries(texts.map(
 export function smoke(webgl) {
   return `
 ${webgl ? '// Hide WebGPU so the engine takes its WebGL2 backend.\nObject.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });' : 'if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");'}
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 // Capture in the presenting task (the next may find the buffer cleared), then read after the
 // browser has had time to clear it.
@@ -601,7 +601,7 @@ Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });
 const pageErrors = [];
 addEventListener("error", (event) => pageErrors.push(String(event.message)));
 addEventListener("unhandledrejection", (event) => pageErrors.push(String(event.reason?.message ?? event.reason)));
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const canvas = document.createElement("canvas");
 canvas.width = 64;
@@ -701,8 +701,8 @@ export function webglWorkerRecovery() {
 const origin = location.origin;
 const source = \`
 Object.defineProperty(WorkerNavigator.prototype, "gpu", { get: () => undefined });
-const { installRenderWorker, createWasmRenderWorkerHost } = await import("\${origin}/packages/alpha2/dist/worker.js");
-const wasm = await import("\${origin}/packages/alpha2/wasm/alpha2_wasm.js");
+const { installRenderWorker, createWasmRenderWorkerHost } = await import("\${origin}/packages/js/alpha2/dist/worker.js");
+const wasm = await import("\${origin}/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
 const project = await fetch("\${origin}/tests/cases/host-parity-project.json").then((response) => response.text());
 let canvas;
@@ -735,7 +735,7 @@ await new Promise((resolve, reject) => {
   });
   worker.addEventListener("error", (event) => reject(new Error(event.message)), { once: true });
 });
-const { WorkerRenderBackend } = await import("/packages/alpha2/dist/worker.js");
+const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
 const backend = new WorkerRenderBackend(worker);
 const canvas = document.createElement("canvas");
 canvas.width = 64;
@@ -805,7 +805,7 @@ report({
 export function webgpuDroppedWork() {
   return `
 if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
-const { default: init, WebEffectRegistry, setGpuWatchdogMs } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry, setGpuWatchdogMs } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 // A slow first frame (a virtual machine's) must not read as hung: this case is about the canary.
 setGpuWatchdogMs(600_000);
@@ -852,7 +852,7 @@ GPUAdapter.prototype.requestDevice = async function (...args) {
   device = await requestDevice.apply(this, args);
   return device;
 };
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await gpuEngine(WebEffectRegistry);
 GPUAdapter.prototype.requestDevice = requestDevice;
@@ -898,7 +898,7 @@ report({
 export function namedInputs(webgl) {
   return `
 ${webgl ? 'Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });' : 'if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");'}
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
 const adapter = ${webgl} ? undefined : webgpuAdapter(engine);
@@ -961,7 +961,7 @@ report({
 export function webgl2EffectTextureBudget() {
   return `
 Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(16, 16));
 const range = (count) => Array.from({ length: count }, (_, index) => index);
@@ -998,7 +998,7 @@ report({
 export function shapes(webgl) {
   return `
 ${webgl ? 'Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });' : 'if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");'}
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
 const adapter = ${webgl} ? undefined : webgpuAdapter(engine);
@@ -1063,7 +1063,7 @@ report({
 export function layout(webgl) {
   return `
 ${webgl ? 'Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });' : 'if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");'}
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(160, 90));
 const adapter = ${webgl} ? undefined : webgpuAdapter(engine);
@@ -1121,7 +1121,7 @@ report({
 export function layoutGrid(webgl) {
   return `
 ${webgl ? 'Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });' : 'if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");'}
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(160, 90));
 const adapter = ${webgl} ? undefined : webgpuAdapter(engine);
@@ -1175,7 +1175,7 @@ export function webglWorkerLostCalls() {
 const origin = location.origin;
 const source = \`
 Object.defineProperty(WorkerNavigator.prototype, "gpu", { get: () => undefined });
-const wasm = await import("\${origin}/packages/alpha2/wasm/alpha2_wasm.js");
+const wasm = await import("\${origin}/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
 const project = await fetch("\${origin}/tests/cases/host-parity-project.json").then((response) => response.text());
 const outcome = (work) => {
@@ -1246,7 +1246,7 @@ report({
 export function bindingBrowserExceptions() {
   return `
 Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const project = await fetch("/tests/cases/host-parity-project.json").then((response) => response.text());
 const describe = (error) => ({ name: error?.name ?? null, code: error?.code ?? null, failure: error?.failure?.code ?? null,

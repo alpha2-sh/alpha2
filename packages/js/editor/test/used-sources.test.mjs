@@ -5,7 +5,10 @@ import { shownSources } from "../dist/index.js";
 
 const corpus = JSON.parse(
   await readFile(
-    new URL("../../../tests/cases/used-sources-corpus.json", import.meta.url),
+    new URL(
+      "../../../../tests/cases/used-sources-corpus.json",
+      import.meta.url,
+    ),
     "utf8",
   ),
 );

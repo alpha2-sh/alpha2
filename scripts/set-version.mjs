@@ -58,14 +58,22 @@ writeCargoVersions("Cargo.toml", workspaceSections(version), 2);
 writeCargoVersions("plugins/Cargo.toml", pluginsSections(version), 1);
 
 // The Python package's own version comes from Cargo; only its `alpha2-host` pin is written here.
-const pyprojectPath = join(root, "python", "alpha2", "pyproject.toml");
+const pyprojectPath = join(
+  root,
+  "packages",
+  "python",
+  "alpha2",
+  "pyproject.toml",
+);
 const pyproject = readFileSync(pyprojectPath, "utf8");
 const pinned = pyproject.replace(
   /"alpha2-host==[^;"]+;/g,
   `"alpha2-host==${version};`,
 );
 if (pinned === pyproject && !pyproject.includes(`"alpha2-host==${version};`))
-  throw new Error("python/alpha2/pyproject.toml: no alpha2-host pin to set");
+  throw new Error(
+    "packages/python/alpha2/pyproject.toml: no alpha2-host pin to set",
+  );
 writeFileSync(pyprojectPath, pinned);
 console.log(`alpha2 (Python) depends on alpha2-host==${version}`);
 

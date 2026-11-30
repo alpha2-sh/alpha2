@@ -401,8 +401,8 @@ test("a static server sends the repository's files on Windows as on POSIX, and n
     const inside = (...parts) => [root, ...parts].join(sep);
     for (const [pathname, expected] of [
       [
-        "/packages/alpha2/wasm/alpha2_wasm.js",
-        inside("packages", "alpha2", "wasm", "alpha2_wasm.js"),
+        "/packages/js/alpha2/wasm/alpha2_wasm.js",
+        inside("packages", "js", "alpha2", "wasm", "alpha2_wasm.js"),
       ],
       [
         "/tests/cases/host-parity-complex-project.json",

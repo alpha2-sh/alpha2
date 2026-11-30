@@ -61,7 +61,7 @@ def test_an_emit_the_wire_cannot_carry_raises_naming_it(emit: Any, message: str)
 
 
 def test_params_are_checked_alike_with_and_without_interface_annotations() -> None:
-    corpus_path = Path(__file__).parents[3] / "tests/cases/params-schema-corpus.json"
+    corpus_path = Path(__file__).parents[4] / "tests/cases/params-schema-corpus.json"
     corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
     for case in corpus["cases"]:
         for schema in (corpus["schema"], corpus["annotated"]):

@@ -9,7 +9,7 @@ import { applyEdit } from "../dist/apply-edit.js";
 import {
   missingCapability,
   suiteOf,
-} from "../../../scripts/lib/capabilities.mjs";
+} from "../../../../scripts/lib/capabilities.mjs";
 
 const wasmDirectory = join(resolve(import.meta.dirname, ".."), "wasm");
 const packaged = existsSync(join(wasmDirectory, "alpha2_wasm_bg.wasm"));
@@ -24,7 +24,10 @@ const skip =
 
 const corpus = JSON.parse(
   readFileSync(
-    new URL("../../../tests/cases/surface-conformance.json", import.meta.url),
+    new URL(
+      "../../../../tests/cases/surface-conformance.json",
+      import.meta.url,
+    ),
     "utf8",
   ),
 );

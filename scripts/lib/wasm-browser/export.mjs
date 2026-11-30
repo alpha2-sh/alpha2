@@ -2,10 +2,10 @@
 // also runs on an explicit Opus rate.
 export function exportEveryProjectRate() {
   return `
-const wasm = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
-const { audioEncoderSampleRate, MediabunnySink } = await import("/packages/alpha2/dist/mediabunny.js");
-const { renderOfflineAudio } = await import("/packages/alpha2/dist/audio.js");
+const { audioEncoderSampleRate, MediabunnySink } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { renderOfflineAudio } = await import("/packages/js/alpha2/dist/audio.js");
 const mb = await import("mediabunny");
 if (typeof AudioEncoder === "undefined" || typeof AudioDecoder === "undefined") {
   report({ skipped: "this browser has no WebCodecs AudioEncoder and AudioDecoder", capability: "webcodecs-audio" });
@@ -77,10 +77,10 @@ if (typeof AudioEncoder === "undefined" || typeof AudioDecoder === "undefined") 
 // the sink must refuse Opus.
 export function exportEveryContainer() {
   return `
-const wasm = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
-const { audioEncoderSampleRate, canEncodeVideoTrack, MediabunnySink } = await import("/packages/alpha2/dist/mediabunny.js");
-const { renderOfflineAudio } = await import("/packages/alpha2/dist/audio.js");
+const { audioEncoderSampleRate, canEncodeVideoTrack, MediabunnySink } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { renderOfflineAudio } = await import("/packages/js/alpha2/dist/audio.js");
 const mb = await import("mediabunny");
 if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") {
   report(typeof VideoEncoder === "undefined"
@@ -91,7 +91,7 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
   const HEIGHT = 240;
   const FRAMES = 30;
   const FRAME_RATE = { num: 30, den: 1 };
-  /** @type {import("/packages/alpha2/dist/rate-control.js").VideoRateControl} */
+  /** @type {import("/packages/js/alpha2/dist/rate-control.js").VideoRateControl} */
   const videoRateControl = { bitrate: 1000000, bitrateMode: "variable" };
   const formats = { mp4: "MP4", mov: "QuickTime File Format", mkv: "Matroska", webm: "WebM" };
   const exportOne = async (container, videoCodec, audioCodecs) => {
@@ -192,8 +192,8 @@ if (typeof VideoEncoder === "undefined" || typeof AudioEncoder === "undefined") 
 // it before zero, where edit lists or negative Matroska block times hide it.
 export function exportAacPriming() {
   return `
-const { aacEncoderPrimingProbe, audioEncoderSampleRate, MediabunnySink } = await import("/packages/alpha2/dist/mediabunny.js");
-const { renderOfflineAudio } = await import("/packages/alpha2/dist/audio.js");
+const { aacEncoderPrimingProbe, audioEncoderSampleRate, MediabunnySink } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { renderOfflineAudio } = await import("/packages/js/alpha2/dist/audio.js");
 const mb = await import("mediabunny");
 const config = { sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 };
 const rate = typeof AudioEncoder === "undefined" ? null : await audioEncoderSampleRate("aac", config);
@@ -243,7 +243,7 @@ if (rate === null) {
 // The range, frame count and audio samples must match tests/golden/time-rules-corpus.json.
 export function exportSchedule() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await gpuEngine(WebEffectRegistry);
 const corpus = await (await fetch("/tests/golden/time-rules-corpus.json")).json();
@@ -271,7 +271,7 @@ report({ ok: checked === corpus.exports.length && mismatches.length === 0, check
 
 export function exportWaitingFrames() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(16, 16));
 engine.loadProject(JSON.stringify({
@@ -307,7 +307,7 @@ report({
 
 export function exportWorkingSet() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
 const pixels = new Uint8Array(64 * 48 * 4).fill(255);
@@ -365,9 +365,9 @@ report({
 // Alpha is offered only where a real one-frame encode keeps it.
 export function exportPixels() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
-const { canEncodePixels, MediabunnySink } = await import("/packages/alpha2/dist/mediabunny.js");
+const { canEncodePixels, MediabunnySink } = await import("/packages/js/alpha2/dist/mediabunny.js");
 const mb = await import("mediabunny");
 const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 32));
 engine.loadProject(JSON.stringify({
@@ -465,19 +465,19 @@ const project = {
   }] }] },
 };
 const source = await (await fetch("/tests/corpus/h264-bt709-copy.mp4")).blob();
-const { WorkerRenderBackend, WorkerExportBackend } = await import("/packages/alpha2/dist/worker.js");
-const { Alpha2Exporter, exportToSink } = await import("/packages/alpha2/dist/exporter.js");
-const { classifyBrowserFailure } = await import("/packages/alpha2/dist/export-failure.js");
-const { canEncodeVideoTrack, MediabunnySink, MediabunnyVideoDecoder } = await import("/packages/alpha2/dist/mediabunny.js");
-const { decoderConsumerId } = await import("/packages/alpha2/dist/media.js");
-/** @type {import("/packages/alpha2/dist/rate-control.js").VideoRateControl} */
+const { WorkerRenderBackend, WorkerExportBackend } = await import("/packages/js/alpha2/dist/worker.js");
+const { Alpha2Exporter, exportToSink } = await import("/packages/js/alpha2/dist/exporter.js");
+const { classifyBrowserFailure } = await import("/packages/js/alpha2/dist/export-failure.js");
+const { canEncodeVideoTrack, MediabunnySink, MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { decoderConsumerId } = await import("/packages/js/alpha2/dist/media.js");
+/** @type {import("/packages/js/alpha2/dist/rate-control.js").VideoRateControl} */
 const rateControl = { bitrate: 1_000_000, bitrateMode: "variable" };
 const encoding = await canEncodeVideoTrack("avc", { width: 128, height: 96, frameRate: project.settings.frame_rate, rate: rateControl });
 if (encoding === null) skip("webcodecs-video", "this browser has no H.264 encoder");
 const origin = location.origin;
 const worker = new Worker(URL.createObjectURL(new Blob([\`
-import init, { WebEffectRegistry } from "\${origin}/packages/alpha2/wasm/alpha2_wasm.js";
-import { createWasmRenderWorkerHost, installRenderWorker } from "\${origin}/packages/alpha2/dist/worker.js";
+import init, { WebEffectRegistry } from "\${origin}/packages/js/alpha2/wasm/alpha2_wasm.js";
+import { createWasmRenderWorkerHost, installRenderWorker } from "\${origin}/packages/js/alpha2/dist/worker.js";
 await init();
 installRenderWorker(self, createWasmRenderWorkerHost(WebEffectRegistry, \${JSON.stringify(JSON.stringify(project))}, { renderer: "gpu" }));
 self.postMessage({ type: "test-ready" });
@@ -547,10 +547,10 @@ report({
 // A cancel that lands while `finish` is pending commits nothing to the OPFS file.
 export function exportCancelDuringFinish() {
   return `
-const { Alpha2Exporter, exportToSink } = await import("/packages/alpha2/dist/exporter.js");
-const { WritableFileDestination } = await import("/packages/alpha2/dist/export-destination.js");
-const { canEncodeVideoTrack, MediabunnySink } = await import("/packages/alpha2/dist/mediabunny.js");
-/** @type {import("/packages/alpha2/dist/rate-control.js").VideoRateControl} */
+const { Alpha2Exporter, exportToSink } = await import("/packages/js/alpha2/dist/exporter.js");
+const { WritableFileDestination } = await import("/packages/js/alpha2/dist/export-destination.js");
+const { canEncodeVideoTrack, MediabunnySink } = await import("/packages/js/alpha2/dist/mediabunny.js");
+/** @type {import("/packages/js/alpha2/dist/rate-control.js").VideoRateControl} */
 const rate = { bitrate: 1_000_000, bitrateMode: "variable" };
 const frameRate = { num: 30, den: 1 };
 const encoding = await canEncodeVideoTrack("avc", { width: 128, height: 96, frameRate, rate });
@@ -568,11 +568,11 @@ const exportOnce = async (name, cancel) => {
     ...(encoding.codecString === undefined ? {} : { videoCodecString: encoding.codecString }),
     frameRate,
     destination: { kind: "stream", writable: new WritableFileDestination(
-      /** @type {import("/packages/alpha2/dist/export-destination.js").PositionalFile} */ (await handle.createWritable()),
+      /** @type {import("/packages/js/alpha2/dist/export-destination.js").PositionalFile} */ (await handle.createWritable()),
     ).writable },
   });
   let index = 0;
-  /** @type {import("/packages/alpha2/dist/exporter.js").ExportBackend} */
+  /** @type {import("/packages/js/alpha2/dist/exporter.js").ExportBackend} */
   const backend = {
     begin: async () => {
       // Memory-backed frames: some GPU processes restart while encoding canvas-backed ones.

@@ -17,7 +17,7 @@ import {
   wavSpeakers,
 } from "../dist/audio-layout.js";
 
-const corpus = join(import.meta.dirname, "../../../tests/corpus");
+const corpus = join(import.meta.dirname, "../../../../tests/corpus");
 
 class BitWriter {
   bits = [];

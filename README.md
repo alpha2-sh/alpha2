@@ -8,14 +8,14 @@ Every target runs the same rendering code, so a project renders the same in a br
 
 | You are building | Use |
 | --- | --- |
-| A browser app that previews and exports, decoding and encoding the media itself | [`alpha2`](packages/alpha2/README.md) (npm) |
-| A browser editor: documents, commands, undo, and a preview and export bridge | [`@alpha2-sh/editor`](packages/alpha2-editor/README.md) (npm) |
-| A React canvas over the `alpha2` browser player | [`@alpha2-sh/react`](packages/alpha2-react/README.md) (npm) |
-| MP4, MOV, MKV or WebM export from Node.js or Electron | [`@alpha2-sh/node`](packages/alpha2-node/README.md) (npm) and `alpha2-host` |
+| A browser app that previews and exports, decoding and encoding the media itself | [`alpha2`](packages/js/alpha2/README.md) (npm) |
+| A browser editor: documents, commands, undo, and a preview and export bridge | [`@alpha2-sh/editor`](packages/js/editor/README.md) (npm) |
+| A React canvas over the `alpha2` browser player | [`@alpha2-sh/react`](packages/js/react/README.md) (npm) |
+| MP4, MOV, MKV or WebM export from Node.js or Electron | [`@alpha2-sh/node`](packages/js/node/README.md) (npm) and `alpha2-host` |
 | MP4, MOV, MKV or WebM export from any other language | `alpha2-host serve` and its [stdio protocol](docs/host-protocol.md) |
-| Building, validating and exporting projects from Python | [`alpha2`](python/alpha2/README.md) (PyPI) and `alpha2-host` |
+| Building, validating and exporting projects from Python | [`alpha2`](packages/python/alpha2/README.md) (PyPI) and `alpha2-host` |
 | A Rust program | [`alpha2`](crates/alpha2/README.md) (crate) |
-| An iOS or Android app (preview) | the mobile library, built from source: [Android](packages/alpha2-android/README.md), [Swift](packages/alpha2-swift/README.md); no package is published |
+| An iOS or Android app (preview) | the mobile library, built from source: [Android](packages/android/README.md), [Swift](packages/swift/README.md); no package is published |
 
 ## Quick start
 

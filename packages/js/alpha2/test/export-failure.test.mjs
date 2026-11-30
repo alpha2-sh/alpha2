@@ -203,7 +203,7 @@ test("a classified failure passes through, and later events are secondary", () =
 test("a code classifies as the shared table says, the host's own table included (S13f D6)", async () => {
   const table = JSON.parse(
     await readFile(
-      new URL("../../../tests/cases/failure-classes.json", import.meta.url),
+      new URL("../../../../tests/cases/failure-classes.json", import.meta.url),
       "utf8",
     ),
   );

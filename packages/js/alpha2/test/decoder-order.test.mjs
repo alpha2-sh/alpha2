@@ -133,7 +133,7 @@ for (const [name, key, planes] of CORPUS)
     async () => {
       const bytes = new Uint8Array(
         await readFile(
-          new URL(`../../../tests/corpus/${name}`, import.meta.url),
+          new URL(`../../../../tests/corpus/${name}`, import.meta.url),
         ),
       );
       await assertSpeakersOrder(bytes, FIXTURES[key], planes, 4_800);
