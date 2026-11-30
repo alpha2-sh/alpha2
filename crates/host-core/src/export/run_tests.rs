@@ -828,7 +828,11 @@ fn export_counted_with(
     });
     if managed {
         let range = snapshot.timeline_range().expect("range");
-        let (peak, reads) = crate::cursor::visual_decode_reads(snapshot.project(), range);
+        let crate::cursor::VisualDecodeReads {
+            decoder_peak: peak,
+            reads,
+            ..
+        } = crate::cursor::visual_decode_reads(snapshot.project(), range);
         sources = sources.with_reads(reads).with_session_limit(peak + 2);
     }
     if let Some(import) = import {

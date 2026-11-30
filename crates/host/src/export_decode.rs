@@ -163,8 +163,11 @@ impl Host {
         // The synchronous comparison path decodes in software on the coordinator.
         let hardware_decode = pipeline_enabled && self.hardware_decode_ready();
         let decode_lookahead = configured_decode_lookahead(pipeline_enabled);
-        let (workload_parallelism, reads) =
-            alpha2_host_core::cursor::visual_decode_reads(project, range);
+        let alpha2_host_core::cursor::VisualDecodeReads {
+            decoder_peak: workload_parallelism,
+            reads,
+            ..
+        } = alpha2_host_core::cursor::visual_decode_reads(project, range);
         let probe_started = Instant::now();
         let admitted = *self
             .largest_video_frames
