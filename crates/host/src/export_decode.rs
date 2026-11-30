@@ -42,6 +42,7 @@ impl ExportDecodePlan {
         split: ExportCodecSplit,
         providers: Arc<alpha2_host_core::providers::ProviderMedia>,
     ) -> Self {
+        providers.share_budget_between_sequences(split.sequence_peak);
         Self {
             hardware_decode: split.hardware_decode,
             decode_lookahead: split.decode_lookahead,
@@ -66,6 +67,7 @@ pub struct ExportCodecSplit {
     pub codec_threads: CodecThreadAllocation,
     pub decode_shards: usize,
     pub frame_peak: usize,
+    pub sequence_peak: usize,
     pub source_frame_pixels: u64,
     pub source_probe: Duration,
 }
@@ -173,6 +175,7 @@ impl Host {
             decoder_peak: workload_parallelism,
             frame_peak,
             provider_peak,
+            sequence_peak,
             reads,
         } = alpha2_host_core::cursor::visual_decode_reads(project, range);
         let probe_started = Instant::now();
@@ -256,6 +259,7 @@ impl Host {
             codec_threads,
             decode_shards,
             frame_peak,
+            sequence_peak,
             source_frame_pixels,
             source_probe,
         }

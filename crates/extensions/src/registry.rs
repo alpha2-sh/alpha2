@@ -110,12 +110,30 @@ impl Registry {
     /// # Errors
     /// [`ExtensionError::Unsupported`] without a provider, [`ExtensionError::Mismatch`] for
     /// another format, or the provider's error ([`ExtensionError::Malformed`] if it panicked).
-    #[cfg_attr(not(feature = "image-sequence"), allow(clippy::needless_pass_by_value))]
     pub fn open(
         &self,
         source: &ProviderSource,
         bytes: Option<Arc<[u8]>>,
         resolver: SharedResolver,
+    ) -> Result<Box<dyn VisualSource>, ExtensionError> {
+        self.open_within(source, bytes, resolver, crate::DEFAULT_FRAME_BUDGET)
+    }
+
+    /// [`Self::open`], with an image sequence keeping at most `sequence_frames` decoded bytes, or
+    /// the frame it last showed alone when that is larger.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    #[cfg_attr(
+        not(feature = "image-sequence"),
+        allow(clippy::needless_pass_by_value, unused_variables)
+    )]
+    pub fn open_within(
+        &self,
+        source: &ProviderSource,
+        bytes: Option<Arc<[u8]>>,
+        resolver: SharedResolver,
+        sequence_frames: usize,
     ) -> Result<Box<dyn VisualSource>, ExtensionError> {
         let name = provider_name(source);
         let opened = match source {
@@ -127,7 +145,14 @@ impl Registry {
                 primaries,
                 ..
             } => contained(name, || {
-                crate::open_sequence(frames, *frame_rate, *missing, *primaries, resolver)
+                crate::sequence::open_within(
+                    frames,
+                    *frame_rate,
+                    *missing,
+                    *primaries,
+                    resolver,
+                    sequence_frames,
+                )
             })?,
             #[cfg(feature = "latex")]
             ProviderSource::Latex {

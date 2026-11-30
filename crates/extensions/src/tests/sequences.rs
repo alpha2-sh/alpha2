@@ -204,3 +204,34 @@ fn a_sequence_reads_a_frame_when_it_shows_it() {
     tight.render(ms(0), (0, 0)).expect("frame 0");
     assert_eq!(counted.taken(), ["sequence_0008.png", "sequence_0007.png"]);
 }
+
+#[test]
+#[cfg(feature = "image-sequence")]
+fn a_registry_opens_a_sequence_within_the_frames_it_is_given() {
+    const FRAME: usize = 48 * 32 * 4;
+    let whole = sequence(
+        &[
+            Some("sequence_0007.png"),
+            Some("sequence_0008.png"),
+            Some("sequence_0009.png"),
+            Some("sequence_0010.png"),
+        ],
+        MissingFrames::Reject,
+    );
+    let registry = Registry::with_defaults();
+    let kept_after_playing = |frames: Option<usize>| {
+        let files = Arc::new(sequence_files());
+        let mut source = match frames {
+            Some(frames) => registry.open_within(&whole, None, files, frames * FRAME),
+            None => registry.open(&whole, None, files),
+        }
+        .expect("open");
+        for frame in 0..4 {
+            source.render(ms(frame * 100), (0, 0)).expect("frame");
+        }
+        source.resident_bytes() / FRAME
+    };
+    assert_eq!(kept_after_playing(None), 4);
+    assert_eq!(kept_after_playing(Some(2)), 2);
+    assert_eq!(kept_after_playing(Some(0)), 1, "the frame last shown stays");
+}
