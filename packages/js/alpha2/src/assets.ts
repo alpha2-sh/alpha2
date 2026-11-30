@@ -58,7 +58,7 @@ export interface AssetEntry {
   readonly proxies?: readonly ProxyVariant[];
   /**
    * Why the host drops the original's alpha, when it cannot decode it (for example HEVC auxiliary
-   * alpha, or VP9 alpha without `libvpx`).
+   * alpha).
    */
   readonly alpha_dropped?: string;
   /**

@@ -449,13 +449,9 @@ pub fn decode_capabilities_json(
     })
 }
 
-/// VP9 alpha needs libvpx's VP9 decoder; HEVC's auxiliary alpha layer is not decoded.
-fn alpha_decode_codecs() -> Vec<&'static str> {
-    let mut codecs = vec!["prores"];
-    if alpha2_native::decodes_vp9_alpha() {
-        codecs.push("vp9");
-    }
-    codecs
+/// HEVC's auxiliary alpha layer is not decoded.
+const fn alpha_decode_codecs() -> [&'static str; 2] {
+    ["prores", "vp9"]
 }
 
 /// Status (`available`, `not-installed`, `disabled`, `unusable`), what loaded, why not, and the

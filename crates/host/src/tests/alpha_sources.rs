@@ -170,10 +170,8 @@ fn a_conform_warns_of_alpha_it_will_not_decode() {
     }
 }
 
-/// VP9 alpha needs libvpx's VP9 decoder, which the pinned runtime has.
 #[test]
 fn capabilities_list_the_codecs_whose_alpha_decodes() {
-    alpha2_native::require_pinned_ffmpeg_for_tests();
     let decode = crate::protocol::decode_capabilities_json("software", false, false, None);
     assert_eq!(decode["alpha"], json!(["prores", "vp9"]));
 }

@@ -2053,12 +2053,6 @@ pub(crate) fn software_video_decoder(
 const HEVC_ALPHA_NOT_DECODED: &str = "alpha in an HEVC auxiliary layer is not decoded";
 const NO_ALPHA_STREAM: &str = "its blocks carry no alpha data";
 
-/// Whether this runtime decodes VP9's alpha: it has `FFmpeg`'s VP9 decoder for its alpha stream.
-#[must_use]
-pub fn decodes_vp9_alpha() -> bool {
-    AVCodec::find_decoder_by_name(c"vp9").is_some()
-}
-
 /// Why a software session would decode `stream` without its alpha, for conform reports.
 #[must_use]
 pub fn alpha_dropped_reason(stream: &StreamInfo) -> Option<&'static str> {
