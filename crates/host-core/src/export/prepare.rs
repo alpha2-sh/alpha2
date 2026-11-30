@@ -148,7 +148,7 @@ pub fn prepare_gpu_planes(
         chroma_siting: facts.chroma_location,
     };
     let (prepared, diagnostics) = renderer
-        .prepare_gpu_yuv_presented(planes, presentation, color, lease)
+        .prepare_gpu_yuv_presented(planes, presentation, color, lease, None)
         .map_err(|error| error.to_string())?;
     if skipped_hdr(&diagnostics) {
         return Err("the project skips HDR sources".into());

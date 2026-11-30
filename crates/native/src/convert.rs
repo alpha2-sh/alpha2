@@ -17,7 +17,7 @@ use rsmpeg::ffi;
 #[allow(clippy::too_many_lines)]
 pub(crate) fn convert_video_frame(
     frame: &DecodedFrame,
-    alpha: Option<&DecodedFrame>,
+    alpha: Option<crate::alpha::FrameAlpha<'_>>,
     codec: ffi::AVCodecID,
     time_base: AVRational,
     color: ColorMetadata,
@@ -46,7 +46,13 @@ pub(crate) fn convert_video_frame(
     if let Some(planes) = frame.yuv_planes().map_err(adapter_error)? {
         let layout = planes.layout;
         let alpha = alpha
-            .map(|alpha| crate::alpha::alpha_plane(alpha, layout.bit_depth, layout.msb_aligned))
+            .map(|alpha| {
+                alpha.plane(
+                    (planes.width, planes.height),
+                    layout.bit_depth,
+                    layout.msb_aligned,
+                )
+            })
             .transpose()?;
         return Ok(DecodedVideoFrame {
             pts: timestamp(pts, time_base).ok_or(DecodeError::OutOfRange)?,

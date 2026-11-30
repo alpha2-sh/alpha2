@@ -247,9 +247,16 @@ impl FrameInstallMetrics {
     fn record_upload(
         &mut self,
         upload: NativeUpload,
-        hardware: bool,
-        retained_bytes: u64,
+        frame: &NativeVideoFrame,
+        imported: bool,
     ) -> UploadedTexture {
+        let hardware = frame.is_hardware() && imported;
+        let alpha_bytes = if hardware {
+            frame.hardware_alpha_bytes()
+        } else {
+            0
+        };
+        let retained_bytes = frame.retained_bytes().saturating_sub(alpha_bytes);
         if upload.surface_budget_stalled {
             self.surface_budget_stalls = self.surface_budget_stalls.saturating_add(1);
         }
@@ -271,6 +278,7 @@ impl FrameInstallMetrics {
         if !hardware {
             self.source_upload_bytes = self.source_upload_bytes.saturating_add(retained_bytes);
         }
+        self.source_upload_bytes = self.source_upload_bytes.saturating_add(alpha_bytes);
         upload.texture
     }
 }
@@ -541,21 +549,17 @@ impl NativeGpuFrames {
                 if self.images.contains_key(&decoded.source) {
                     continue;
                 }
-                let hardware = matches!(&*decoded.frame, NativeVideoFrame::Hardware { .. });
-                let retained_bytes = decoded.frame.retained_bytes();
                 let (upload, imported) =
                     self.upload_or_download(renderer, &decoded.frame, &mut metrics)?;
-                let uploaded = metrics.record_upload(upload, hardware && imported, retained_bytes);
+                let uploaded = metrics.record_upload(upload, &decoded.frame, imported);
                 self.images.insert(decoded.source, uploaded);
             } else {
                 self.install_video(renderer, generation, &decoded, &mut metrics)?;
             }
         }
         for (source, frame) in std::mem::take(&mut self.waiting_images) {
-            let hardware = matches!(&*frame, NativeVideoFrame::Hardware { .. });
-            let retained_bytes = frame.retained_bytes();
             let (upload, imported) = self.upload_or_download(renderer, &frame, &mut metrics)?;
-            let uploaded = metrics.record_upload(upload, hardware && imported, retained_bytes);
+            let uploaded = metrics.record_upload(upload, &frame, imported);
             self.images.insert(source, uploaded);
         }
         if let Some(missing) = stills
@@ -598,11 +602,8 @@ impl NativeGpuFrames {
             metrics.physical_reuses = metrics.physical_reuses.saturating_add(1);
             Arc::clone(uploaded)
         } else {
-            let hardware = matches!(&*decoded.frame, NativeVideoFrame::Hardware { .. });
-            let retained_bytes = decoded.frame.retained_bytes();
             let (upload, imported) = self.upload_or_download(renderer, &decoded.frame, metrics)?;
-            let uploaded =
-                Arc::new(metrics.record_upload(upload, hardware && imported, retained_bytes));
+            let uploaded = Arc::new(metrics.record_upload(upload, &decoded.frame, imported));
             self.physical_frames
                 .insert(picture.clone(), Arc::clone(&uploaded));
             uploaded
@@ -1038,6 +1039,43 @@ fn gpu_plane_format(layout: alpha2_native_gpu::NativePlaneLayout) -> alpha2_medi
     }
 }
 
+/// The imported planes' format, with an alpha plane when `alpha` uploads one beside them.
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn imported_plane_format(
+    layout: alpha2_native_gpu::NativePlaneLayout,
+    alpha: Option<&alpha2_media::Plane>,
+) -> alpha2_media::YuvFormat {
+    let format = gpu_plane_format(layout);
+    if alpha.is_some() {
+        format.with_alpha()
+    } else {
+        format
+    }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+fn cpu_alpha_plane(
+    alpha: Option<&alpha2_media::Plane>,
+) -> Result<Option<alpha2_render::CpuAlphaPlane<'_>>, String> {
+    alpha
+        .map(|plane| {
+            Ok(alpha2_render::CpuAlphaPlane {
+                plane: SourcePlane {
+                    bytes: &plane.bytes,
+                    stride: plane.stride,
+                },
+                size: RenderSize::new(plane.width, plane.height).map_err(error_message)?,
+            })
+        })
+        .transpose()
+}
+
 /// Running out of budget is backpressure: surfaces handed to the GPU are released when their
 /// submission completes, so waiting and retrying keeps going. A budget too small for one frame's
 /// surfaces, or a reclaim the device did not complete in time, is [`SurfaceError::Device`].
@@ -1095,7 +1133,11 @@ pub fn upload_native_frame(
     refuse_hdr(color, frame_color)?;
     match frame {
         NativeVideoFrame::Cpu(frame) => Ok(upload_frame(renderer, size, color, frame)?),
-        NativeVideoFrame::Hardware { metadata, surface } => {
+        NativeVideoFrame::Hardware {
+            metadata,
+            surface,
+            alpha,
+        } => {
             #[cfg(all(target_os = "linux", feature = "hwdecode"))]
             {
                 let context = vulkan
@@ -1134,7 +1176,7 @@ pub fn upload_native_frame(
                             y: &imported.y,
                             chroma: &imported.uv,
                             v: None,
-                            format: gpu_plane_format(imported.layout),
+                            format: imported_plane_format(imported.layout, alpha.as_ref()),
                             size: coded,
                             alpha: 1.0,
                             color: metadata.color,
@@ -1142,6 +1184,7 @@ pub fn upload_native_frame(
                         presentation,
                         color,
                         external,
+                        cpu_alpha_plane(alpha.as_ref())?,
                     )
                     .map_err(error_message)?;
                 if diagnostics
@@ -1171,7 +1214,7 @@ pub fn upload_native_frame(
             #[cfg(not(all(target_os = "macos", feature = "hwdecode")))]
             #[cfg(not(all(target_os = "windows", feature = "hwdecode")))]
             {
-                let _ = (metadata, surface);
+                let _ = (metadata, surface, alpha);
                 Err("hardware frame import is unavailable".into())
             }
             #[cfg(all(target_os = "macos", feature = "hwdecode"))]
@@ -1205,7 +1248,7 @@ pub fn upload_native_frame(
                             y: &imported.y,
                             chroma: &imported.uv,
                             v: None,
-                            format: gpu_plane_format(imported.layout),
+                            format: imported_plane_format(imported.layout, alpha.as_ref()),
                             size: coded,
                             alpha: 1.0,
                             color: Some(surface_color),
@@ -1213,6 +1256,7 @@ pub fn upload_native_frame(
                         presentation,
                         color,
                         external,
+                        cpu_alpha_plane(alpha.as_ref())?,
                     )
                     .map_err(error_message)?;
                 if diagnostics
@@ -1278,7 +1322,7 @@ pub fn upload_native_frame(
                             y: &imported.y,
                             chroma: &imported.uv,
                             v: None,
-                            format: gpu_plane_format(imported.layout),
+                            format: imported_plane_format(imported.layout, alpha.as_ref()),
                             size: coded,
                             alpha: 1.0,
                             color: metadata.color,
@@ -1286,6 +1330,7 @@ pub fn upload_native_frame(
                         presentation,
                         color,
                         external,
+                        cpu_alpha_plane(alpha.as_ref())?,
                     )
                     .map_err(error_message)?;
                 if diagnostics
@@ -1664,6 +1709,9 @@ pub(crate) fn check_repackable(
 ) -> Result<(), String> {
     use alpha2_media::{ColorMetadata, YuvFormat};
     use alpha2_native::NativePlaneLayout;
+    if metadata.alpha_plane {
+        return Err("a decoded picture has an alpha plane".to_owned());
+    }
     let visible = metadata.visible_rect;
     if (visible.width, visible.height) != (size.width, size.height) {
         return Err(format!(
@@ -1798,7 +1846,9 @@ impl NativeGpuFrames {
             NativeVideoFrame::Cpu(frame) => {
                 return Ok(repack_cpu(renderer, frame, targets, timings)?);
             }
-            NativeVideoFrame::Hardware { metadata, surface } => (metadata, surface),
+            NativeVideoFrame::Hardware {
+                metadata, surface, ..
+            } => (metadata, surface),
         };
         #[cfg(all(target_os = "linux", feature = "hwdecode"))]
         {

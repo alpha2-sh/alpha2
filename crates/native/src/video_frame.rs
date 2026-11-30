@@ -272,6 +272,8 @@ pub struct NativeVideoFrameMetadata {
     pub decoder_generation: u64,
     /// Physical picture identity within the generation.
     pub picture_identity: u64,
+    /// Whether a straight alpha plane comes with the picture.
+    pub alpha_plane: bool,
 }
 
 /// Opaque decoder surface retained until GPU completion.
@@ -372,6 +374,9 @@ pub enum NativeVideoFrame {
         metadata: NativeVideoFrameMetadata,
         /// Ref-counted decoder-surface ownership.
         surface: Arc<dyn HardwareFrameLease>,
+        /// The straight alpha plane, decoded on the CPU, at the surface's luma size, depth and
+        /// alignment ([`NativeVideoFrameMetadata::alpha_plane`]).
+        alpha: Option<alpha2_media::Plane>,
     },
 }
 
@@ -426,9 +431,13 @@ impl NativeVideoFrame {
     /// # Errors
     /// Returns a native decode error when the surface cannot be downloaded or converted.
     pub fn to_cpu(&self) -> Result<DecodedVideoFrame, DecodeError> {
-        let (metadata, surface) = match self {
+        let (metadata, surface, alpha) = match self {
             Self::Cpu(frame) => return Ok(frame.clone()),
-            Self::Hardware { metadata, surface } => (metadata, surface),
+            Self::Hardware {
+                metadata,
+                surface,
+                alpha,
+            } => (metadata, surface, alpha),
         };
         let mut software = download_surface(surface.as_ref())?;
         // In tick units so the timestamp cannot overflow; the metadata replaces it below.
@@ -437,7 +446,7 @@ impl NativeVideoFrame {
         // The surface's own siting replaces the conversion's below.
         let mut frame = crate::convert::convert_video_frame(
             &software,
-            None,
+            alpha.as_ref().map(crate::alpha::FrameAlpha::Plane),
             rsmpeg::ffi::AV_CODEC_ID_NONE,
             crate::convert::tick_base(),
             metadata.color.unwrap_or_default(),
@@ -456,14 +465,29 @@ impl NativeVideoFrame {
         Ok(frame)
     }
 
-    /// Approximate retained bytes for separate CPU and surface budgets.
+    /// Approximate retained bytes for separate CPU and surface budgets: a hardware frame's
+    /// surface and its alpha plane.
     #[must_use]
     pub fn retained_bytes(&self) -> u64 {
         match self {
             Self::Cpu(frame) => frame.planes.iter().fold(0_u64, |total, plane| {
                 total.saturating_add(u64::try_from(plane.bytes.len()).unwrap_or(u64::MAX))
             }),
-            Self::Hardware { surface, .. } => surface.retained_bytes(),
+            Self::Hardware { surface, .. } => surface
+                .retained_bytes()
+                .saturating_add(self.hardware_alpha_bytes()),
+        }
+    }
+
+    /// The bytes of a hardware frame's alpha plane, which is uploaded rather than imported; zero
+    /// for other frames.
+    #[must_use]
+    pub fn hardware_alpha_bytes(&self) -> u64 {
+        match self {
+            Self::Hardware {
+                alpha: Some(alpha), ..
+            } => u64::try_from(alpha.bytes.len()).unwrap_or(u64::MAX),
+            _ => 0,
         }
     }
 }
@@ -1099,10 +1123,12 @@ fn d3d12_frame(
         picture_identity: info.resource
             ^ info.fence_value
             ^ u64::from_ne_bytes(pts.ticks().to_ne_bytes()),
+        alpha_plane: false,
     };
     Ok(NativeVideoFrame::Hardware {
         metadata,
         surface: Arc::new(alpha2_ffmpeg_bridge::D3D12FrameLease::new(frame)),
+        alpha: None,
     })
 }
 
@@ -1186,10 +1212,12 @@ fn videotoolbox_frame(
         device_identity,
         decoder_generation: generation,
         picture_identity: info.pixel_buffer ^ u64::from_ne_bytes(pts.ticks().to_ne_bytes()),
+        alpha_plane: false,
     };
     Ok(NativeVideoFrame::Hardware {
         metadata,
         surface: Arc::new(alpha2_ffmpeg_bridge::VideoToolboxFrameLease::new(frame)),
+        alpha: None,
     })
 }
 
@@ -1247,10 +1275,12 @@ fn hardware_frame(
         device_identity: info.device,
         decoder_generation: generation,
         picture_identity: info.images[0] ^ u64::from_ne_bytes(pts.ticks().to_ne_bytes()),
+        alpha_plane: false,
     };
     Ok(NativeVideoFrame::Hardware {
         metadata,
         surface: Arc::new(alpha2_ffmpeg_bridge::VulkanFrameLease::new(frame)),
+        alpha: None,
     })
 }
 
@@ -1274,5 +1304,6 @@ fn metadata_from_cpu(frame: &DecodedVideoFrame) -> NativeVideoFrameMetadata {
         device_identity: 0,
         decoder_generation: 0,
         picture_identity: u64::from_ne_bytes(frame.pts.ticks().to_ne_bytes()),
+        alpha_plane: matches!(frame.pixel_format, PixelFormat::Yuv(format) if format.alpha),
     }
 }

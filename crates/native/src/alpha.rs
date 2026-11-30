@@ -52,6 +52,37 @@ impl std::ops::Deref for RawFrame {
     }
 }
 
+/// A picture's alpha for conversion: the alpha frame decoded beside it, or a plane already at its
+/// luma's depth and alignment.
+#[derive(Clone, Copy)]
+pub(crate) enum FrameAlpha<'a> {
+    Decoded(&'a DecodedFrame),
+    Plane(&'a alpha2_media::Plane),
+}
+
+impl FrameAlpha<'_> {
+    /// The alpha plane of a picture `width` by `height` samples of `depth` bits.
+    pub(crate) fn plane(
+        self,
+        (width, height): (u32, u32),
+        depth: u8,
+        msb_aligned: bool,
+    ) -> Result<alpha2_media::Plane, DecodeError> {
+        let plane = match self {
+            Self::Decoded(frame) => alpha_plane(frame, depth, msb_aligned)?,
+            Self::Plane(plane) => plane.clone(),
+        };
+        if (plane.width, plane.height) == (width, height) {
+            Ok(plane)
+        } else {
+            Err(DecodeError::Adapter(format!(
+                "a {}x{} alpha plane does not fit a {width}x{height} picture",
+                plane.width, plane.height
+            )))
+        }
+    }
+}
+
 /// Whether `packet`, a stream's first, carries VP9 alpha in its block addition.
 pub(crate) fn carries_alpha_stream(packet: &AVPacket) -> bool {
     alpha2_ffmpeg_bridge::packet_block_addition(packet, ALPHA_BLOCK_ADDITION).is_some()
@@ -339,7 +370,7 @@ fn alpha_fits(picture: &AVFrame, alpha: &AVFrame) -> Result<(), String> {
 ///
 /// # Errors
 /// When `alpha` has no luma plane alpha2 reads.
-pub(crate) fn alpha_plane(
+fn alpha_plane(
     alpha: &DecodedFrame,
     depth: u8,
     msb_aligned: bool,

@@ -110,6 +110,7 @@ fn a_lease_parked_on_another_thread_is_reclaimed_by_the_reclaim_that_waited_for_
             SourcePresentation::identity(size),
             ColorPolicy::RejectHdr,
             lease,
+            None,
         )
         .expect("NV12 source prepares");
     let (_texture, pending) = prepared.into_parts();

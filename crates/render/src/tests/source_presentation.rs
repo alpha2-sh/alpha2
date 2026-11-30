@@ -29,6 +29,7 @@ fn gpu_nv12_presentation_retains_its_surface_until_queue_completion() {
             SourcePresentation::identity(size),
             ColorPolicy::RejectHdr,
             rejected.clone(),
+            None,
         ),
         Err(RenderError::InvalidImageData)
     ));
@@ -53,6 +54,7 @@ fn gpu_nv12_presentation_retains_its_surface_until_queue_completion() {
             SourcePresentation::identity(size),
             ColorPolicy::RejectHdr,
             lease.clone(),
+            None,
         )
         .expect("NV12 source prepares");
     assert_eq!(diagnostics, [] as [crate::ColorDiagnostic; 0]);
@@ -800,6 +802,7 @@ fn gpu_plane_presentation_samples_only_the_visible_rect_of_a_padded_image() {
             presentation,
             ColorPolicy::RejectHdr,
             Arc::new(TestExternalLease::new(&submitted)),
+            None,
         )
         .expect("padded NV12 source prepares");
     assert_eq!(diagnostics, [] as [crate::ColorDiagnostic; 0]);
@@ -815,4 +818,163 @@ fn gpu_plane_presentation_samples_only_the_visible_rect_of_a_padded_image() {
             .all(|pixel| *pixel == [0, 0, 0, 255]),
         "padding leaked into the presented image: {pixels:?}"
     );
+}
+
+/// Imported NV12 planes with an alpha plane uploaded beside them show what the same samples show
+/// uploaded from the CPU, the alpha plane covering only the picture of a padded image. Alpha
+/// codes sit away from the ties an 8-bit store rounds either way.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn gpu_planes_with_an_uploaded_alpha_plane_match_a_cpu_upload_with_alpha() {
+    let _lock = gpu_test_lock();
+    let renderer = Renderer::new(gpu());
+    let (width, height, coded_height) = (8_u32, 4_u32, 6_u32);
+    let luma = (0..width * coded_height)
+        .map(|index| u8::try_from(40 + (index * 7) % 180).expect("a code"))
+        .collect::<Vec<_>>();
+    let chroma = (0..width * coded_height / 2)
+        .map(|index| u8::try_from(90 + (index * 11) % 80).expect("a code"))
+        .collect::<Vec<_>>();
+    let alpha = (0..width * height)
+        .map(|index| [0_u8, 37, 101, 163, 222, 255][usize::try_from(index % 6).expect("index")])
+        .collect::<Vec<_>>();
+    let (y, uv) = nv12_test_planes(&renderer, width, coded_height, &luma, &chroma);
+    let y_view = y.create_view(&wgpu::TextureViewDescriptor::default());
+    let uv_view = uv.create_view(&wgpu::TextureViewDescriptor::default());
+    let picture = RenderSize::new(width, height).expect("size");
+    let coded = RenderSize::new(width, coded_height).expect("size");
+    let format = alpha2_media::YuvFormat::NV12.with_alpha();
+    let color = Some(full_range_bt709());
+    for output in [picture, RenderSize::new(19, 9).expect("size")] {
+        let presentation = SourcePresentation {
+            visible_rect: Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            ..SourcePresentation::identity(output)
+        };
+        let scope = renderer
+            .gpu
+            .device()
+            .push_error_scope(wgpu::ErrorFilter::Validation);
+        let read = |prepared: crate::PreparedSourceTexture| {
+            let (texture, pending) = prepared.into_parts();
+            assert!(renderer.submit_pending_source(&pending.expect("pending conversion")));
+            read_rgba8(&renderer, &texture)
+        };
+        let submitted = Arc::new(AtomicBool::new(false));
+        let (imported, _) = renderer
+            .prepare_gpu_yuv_presented(
+                GpuVideoPlanes {
+                    y: &y_view,
+                    chroma: &uv_view,
+                    v: None,
+                    format,
+                    size: coded,
+                    alpha: 1.0,
+                    color,
+                },
+                presentation,
+                ColorPolicy::RejectHdr,
+                Arc::new(TestExternalLease::new(&submitted)),
+                Some(crate::CpuAlphaPlane {
+                    plane: plane(&alpha, 8),
+                    size: picture,
+                }),
+            )
+            .expect("imported planes with alpha");
+        let imported = read(imported);
+        let rows = usize::try_from(height).expect("rows");
+        let (uploaded, _) = renderer
+            .prepare_yuv_presented(
+                crate::YuvFrame {
+                    format,
+                    planes: [
+                        plane(&luma[..8 * rows], 8),
+                        plane(&chroma[..8 * rows / 2], 8),
+                        plane(&chroma[..8 * rows / 2], 8),
+                    ],
+                    alpha_plane: Some(plane(&alpha, 8)),
+                    size: picture,
+                    alpha: 1.0,
+                    color,
+                },
+                presentation,
+                ColorPolicy::RejectHdr,
+            )
+            .expect("uploaded planes with alpha");
+        let uploaded = read(uploaded);
+        assert!(pollster::block_on(scope.pop()).is_none(), "validation");
+        assert!(
+            imported.iter().any(|value| *value > 0 && *value < 255),
+            "{imported:?}"
+        );
+        for (index, (imported, uploaded)) in imported.iter().zip(&uploaded).enumerate() {
+            assert!(
+                imported.abs_diff(*uploaded) <= 1,
+                "{output:?} byte {index}: imported {imported}, uploaded {uploaded}"
+            );
+        }
+    }
+    let refused = |format: alpha2_media::YuvFormat, alpha_plane| {
+        let submitted = Arc::new(AtomicBool::new(false));
+        renderer
+            .prepare_gpu_yuv_presented(
+                GpuVideoPlanes {
+                    y: &y_view,
+                    chroma: &uv_view,
+                    v: None,
+                    format,
+                    size: coded,
+                    alpha: 1.0,
+                    color,
+                },
+                SourcePresentation::identity(picture),
+                ColorPolicy::RejectHdr,
+                Arc::new(TestExternalLease::new(&submitted)),
+                alpha_plane,
+            )
+            .map(drop)
+    };
+    let tall = vec![255_u8; 8 * 7];
+    for (what, result) in [
+        (
+            "an alpha plane for a format without one",
+            refused(
+                alpha2_media::YuvFormat::NV12,
+                Some(crate::CpuAlphaPlane {
+                    plane: plane(&alpha, 8),
+                    size: picture,
+                }),
+            ),
+        ),
+        ("a format with alpha and no plane", refused(format, None)),
+        (
+            "an alpha plane past the coded size",
+            refused(
+                format,
+                Some(crate::CpuAlphaPlane {
+                    plane: plane(&tall, 8),
+                    size: RenderSize::new(8, 7).expect("size"),
+                }),
+            ),
+        ),
+        (
+            "an alpha plane shorter than its size",
+            refused(
+                format,
+                Some(crate::CpuAlphaPlane {
+                    plane: plane(&alpha[..24], 8),
+                    size: picture,
+                }),
+            ),
+        ),
+    ] {
+        assert!(
+            matches!(result, Err(RenderError::InvalidImageData)),
+            "{what}: {result:?}"
+        );
+    }
 }

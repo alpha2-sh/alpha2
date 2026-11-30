@@ -752,6 +752,7 @@ fn malformed_planes_and_presentations_are_refused_before_they_reach_the_gpu() {
                 presentation,
                 ColorPolicy::RejectHdr,
                 Arc::new(TestExternalLease::new(&submitted)),
+                None,
             )
             .map(drop)
     };

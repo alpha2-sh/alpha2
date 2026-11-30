@@ -417,6 +417,7 @@ fn export_submission_stages_external_source_synchronization() {
             SourcePresentation::identity(size),
             ColorPolicy::RejectHdr,
             lease,
+            None,
         )
         .expect("NV12 source prepares");
     assert_eq!(diagnostics, [] as [alpha2_render::ColorDiagnostic; 0]);
@@ -505,6 +506,7 @@ fn a_failed_source_synchronization_fails_the_frame_with_what_the_device_said() {
                 SourcePresentation::identity(size),
                 ColorPolicy::RejectHdr,
                 Arc::new(lease),
+                None,
             )
             .expect("NV12 source prepares");
         let (texture, pending) = prepared.into_parts();

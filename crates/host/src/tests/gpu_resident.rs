@@ -906,6 +906,7 @@ fn a_decoded_picture_is_transcoded_only_when_a_render_would_not_change_it() {
         device_identity: 0,
         decoder_generation: 0,
         picture_identity: 0,
+        alpha_plane: false,
     };
     for layout in [
         NativePlaneLayout::CpuYuv(YuvFormat::I420),
@@ -936,7 +937,7 @@ fn a_decoded_picture_is_transcoded_only_when_a_render_would_not_change_it() {
         crate::frames::check_repackable(&undeclared, size, encoding),
         Ok(())
     );
-    let refused: [(&str, NativeVideoFrameMetadata, &str); 8] = [
+    let refused: [(&str, NativeVideoFrameMetadata, &str); 9] = [
         (
             "cropped",
             NativeVideoFrameMetadata {
@@ -1015,6 +1016,15 @@ fn a_decoded_picture_is_transcoded_only_when_a_render_would_not_change_it() {
                 ..shown.clone()
             },
             "not 8-bit 4:2:0",
+        ),
+        (
+            "imported with an alpha plane",
+            NativeVideoFrameMetadata {
+                plane_layout: NativePlaneLayout::GpuNv12,
+                alpha_plane: true,
+                ..shown.clone()
+            },
+            "has an alpha plane",
         ),
     ];
     for (label, picture, reason) in refused {

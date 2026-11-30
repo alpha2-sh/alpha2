@@ -1625,7 +1625,7 @@ impl NativeDecoder {
         let started = Instant::now();
         let converted = convert_video_frame(
             frame,
-            frame.alpha(),
+            frame.alpha().map(crate::alpha::FrameAlpha::Decoded),
             self.decoder.codec_id,
             self.time_base,
             declared.unwrap_or(ColorMetadata::UNDECLARED),
