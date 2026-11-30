@@ -1,13 +1,18 @@
+//! The packed scenes plugin finds cuts and black spans, as wasm and native.
+
+use std::collections::BTreeMap;
+
 use alpha2_engine::extract::{
-    Direction, DriveError, ExtractRequest, ExtractSession, FrameFrom, Need, SuppliedAudio,
-    SuppliedFrame, Supplier, drive,
+    Direction, DriveError, ExtractRequest, ExtractSession, FrameFrom, Need, PluginManifest,
+    SuppliedAudio, SuppliedFrame, Supplier, drive,
 };
 use alpha2_eval::edit::{DataRef, EditRequest, Target, Times, apply};
+use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, packed};
+use alpha2_host_core::plugins::{LoadRequest, Policy, load, parse_manifest};
+use alpha2_media::CancelToken;
 use alpha2_model::{DataSet, DataValues, Project};
+use alpha2_time::MediaTime;
 use serde_json::{Value, json};
-
-use super::tests::{MANIFEST_SHA256, Packed, packed};
-use super::*;
 
 const WIDTH: u32 = 160;
 const HEIGHT: u32 = 90;

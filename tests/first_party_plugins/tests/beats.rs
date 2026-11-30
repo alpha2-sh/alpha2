@@ -1,12 +1,16 @@
+//! The packed beats plugin finds a click track's beats, as wasm and native.
+
+use std::collections::BTreeMap;
+
 use alpha2_engine::extract::{
     ExtractRequest, ExtractSession, Need, SuppliedAudio, SuppliedFrame, Supplier, drive,
 };
 use alpha2_eval::edit::{DataRef, EditRequest, Target, Times, apply};
+use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, packed};
+use alpha2_host_core::plugins::{LoadRequest, Policy, load, parse_manifest};
+use alpha2_media::CancelToken;
 use alpha2_model::{DataSet, DataValues, Project};
 use serde_json::json;
-
-use super::tests::{MANIFEST_SHA256, Packed, packed};
-use super::*;
 
 const RATE: i64 = 22_050;
 const BPM: f64 = 120.0;

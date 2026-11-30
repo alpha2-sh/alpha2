@@ -364,6 +364,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "alpha2-first-party-plugins"
+version = "0.8.1"
+dependencies = [
+ "alpha2-engine",
+ "alpha2-eval",
+ "alpha2-host-core",
+ "alpha2-media",
+ "alpha2-model",
+ "alpha2-time",
+ "serde_json",
+]
+
+[[package]]
 name = "alpha2-geometry"
 version = "0.8.1"
 dependencies = [

@@ -40,6 +40,7 @@ members = [
     "tests/backend_conformance",
     "tests/extension_raster_pins",
     "tests/facade_without_wgpu",
+    "tests/first_party_plugins",
     "tests/golden_support",
     "tests/provider_contract",
     "tests/reader_conformance",

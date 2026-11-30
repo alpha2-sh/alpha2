@@ -1,0 +1,103 @@
+//! Packs the first-party plugins under `plugins/first-party` and runs them through the host's
+//! plugin loader, as an embedder would.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Mutex, PoisonError};
+
+use alpha2_host_core::plugins::{
+    Fetch, Fetched, FramePath, Isolation, PluginError, Policy, WorkerCommand, worker,
+};
+
+/// The manifest hash the tests pass as the caller's check; the loaded plugin's data records it.
+pub const MANIFEST_SHA256: &str =
+    "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+/// The ignored test a test binary that uses [`isolated`] defines, calling [`run_as_worker`].
+pub const WORKER_TEST: &str = "run_as_worker";
+
+const WORKER_ENV: &str = "ALPHA2_TEST_PLUGIN_WORKER";
+
+/// The directory `plugins/first-party/<name>` packs to, packed once per test process.
+///
+/// # Panics
+/// When pack fails.
+pub fn packed(name: &'static str) -> PathBuf {
+    static PACKED: Mutex<BTreeMap<&str, PathBuf>> = Mutex::new(BTreeMap::new());
+    let mut packed = PACKED.lock().unwrap_or_else(PoisonError::into_inner);
+    packed
+        .entry(name)
+        .or_insert_with(|| {
+            let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+            let out = plugins.join(format!("target/tmp/{name}-packed"));
+            let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+                .args(["run", "--manifest-path"])
+                .arg(plugins.join("Cargo.toml"))
+                .arg("--target-dir")
+                .arg(plugins.join("target"))
+                .args(["-p", "alpha2-plugin-pack", "--"])
+                .arg(plugins.join("first-party").join(name))
+                .arg("--out")
+                .arg(&out)
+                .env_remove("CARGO_TARGET_DIR")
+                .status()
+                .expect("cargo runs");
+            assert!(status.success(), "plugins/first-party/{name} packs");
+            out
+        })
+        .clone()
+}
+
+/// Fetches the files of the packed first-party plugin it names.
+pub struct Packed(pub &'static str);
+
+impl Fetch for Packed {
+    fn fetch(&mut self, url: &str, _sha256: &str, _bytes: u64) -> Result<Fetched, PluginError> {
+        Ok(Fetched {
+            path: packed(self.0).join(url),
+            local: true,
+        })
+    }
+}
+
+/// The default policy with native artifacts allowed, run in this process.
+#[must_use]
+pub fn native_allowed() -> Policy {
+    Policy {
+        allow_native: true,
+        ..Policy::default()
+    }
+}
+
+/// [`native_allowed`] with each run in a worker: this test binary running [`WORKER_TEST`].
+///
+/// # Panics
+/// When the test binary's path is unknown.
+#[must_use]
+pub fn isolated() -> Policy {
+    Policy {
+        isolation: Isolation::Child(WorkerCommand {
+            program: std::env::current_exe().expect("test binary"),
+            args: [
+                "--exact",
+                WORKER_TEST,
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ]
+            .map(Into::into)
+            .to_vec(),
+            envs: vec![(WORKER_ENV.into(), "1".into())],
+            frames: FramePath::Shared,
+        }),
+        ..native_allowed()
+    }
+}
+
+/// Serves as the plugin worker when [`isolated`] started this process; otherwise returns.
+pub fn run_as_worker() {
+    if std::env::var_os(WORKER_ENV).is_some() {
+        worker::main();
+    }
+}

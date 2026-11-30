@@ -1,14 +1,19 @@
+//! The packed transcribe plugin, in process and in a worker; needs `ALPHA2_TEST_WHISPER_MODEL`.
+
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use alpha2_engine::extract::{
-    ExtractRequest, ExtractSession, Need, SuppliedAudio, SuppliedFrame, Supplier, drive,
+    ExtractRequest, ExtractSession, Need, PluginManifest, SuppliedAudio, SuppliedFrame, Supplier,
+    WASM_TARGET, drive,
 };
-use alpha2_model::{DataSet, DataValues, Project};
+use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, isolated, native_allowed, packed};
+use alpha2_host_core::plugins::{
+    LoadRequest, Policy, ResourceRoot, TARGET, codes, load, parse_manifest, sha256_hex,
+};
+use alpha2_media::CancelToken;
+use alpha2_model::{DataSet, DataValues, DataWord, Project, SuppliedFile};
 use serde_json::{Value, json};
-
-use super::process_tests::isolated;
-use super::tests::{MANIFEST_SHA256, Packed, native_allowed, packed};
-use super::*;
 
 const RATE: i64 = 16_000;
 const GAPS_MS: [i64; 7] = [500, 300, 450, 600, 900, 1500, 700];
@@ -177,6 +182,12 @@ fn transcribe(
         panic!("words");
     };
     (words, plugin.made_by().supplied)
+}
+
+#[test]
+#[ignore = "the plugin worker the isolation tests start"]
+fn run_as_worker() {
+    alpha2_first_party_plugins::run_as_worker();
 }
 
 #[test]

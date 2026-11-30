@@ -1,3 +1,4 @@
+//! The packed track plugin follows a patch alike as wasm and native.
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
@@ -5,14 +6,18 @@
     clippy::cast_sign_loss
 )]
 
-use alpha2_engine::extract::{
-    Direction, ExtractSession, FrameFrom, Need, SuppliedAudio, SuppliedFrame, Supplier, drive,
-};
-use alpha2_model::{DataSet, DataValues, Project};
-use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
-use super::tests::{MANIFEST_SHA256, Packed, packed};
-use super::*;
+use alpha2_engine::extract::{
+    Descriptor, Direction, ExtractSession, FrameFrom, Need, SuppliedAudio, SuppliedFrame, Supplier,
+    drive,
+};
+use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, packed};
+use alpha2_host_core::plugins::{LoadRequest, Policy, load, parse_manifest};
+use alpha2_media::CancelToken;
+use alpha2_model::{DataSet, DataValues, Project};
+use alpha2_time::MediaTime;
+use serde_json::{Value, json};
 
 const WIDTH: u32 = 320;
 const HEIGHT: u32 = 180;
