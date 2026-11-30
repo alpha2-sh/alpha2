@@ -197,6 +197,10 @@ const fn decodes_vp9_in_hardware(_host: &Host) -> Option<bool> {
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
     feature = "hwdecode"
 )))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "hardware decode builds answer per device"
+)]
 const fn decodes_vp9_in_hardware(_host: &Host) -> Option<bool> {
     Some(false)
 }
@@ -310,6 +314,10 @@ fn hardware_alpha_gop_state() -> Option<ExportDecodeState> {
     Some(state)
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
 /// Which frame of `vp9-alpha-gop.webm` `frame` is, whether it is a decoder surface, and its alpha
 /// at the centre.
 fn gop_alpha(frame: &alpha2_native::NativeVideoFrame) -> (i64, bool, u8) {
@@ -332,6 +340,10 @@ fn gop_alpha(frame: &alpha2_native::NativeVideoFrame) -> (i64, bool, u8) {
     )
 }
 
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
 fn gop_frame_alpha(index: i64) -> u8 {
     u8::try_from(250 - 8 * index).expect("an alpha")
 }
