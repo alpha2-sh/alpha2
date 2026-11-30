@@ -6,6 +6,7 @@
 // Diagnostics go through `alpha2_os::diagnostic!` so a closed stderr cannot panic the process.
 #![cfg_attr(not(test), warn(clippy::print_stderr))]
 
+mod alpha;
 mod audio_input;
 pub use audio_input::AudioStreamConfig;
 mod bitstream;

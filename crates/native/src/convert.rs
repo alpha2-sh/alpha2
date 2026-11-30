@@ -17,6 +17,7 @@ use rsmpeg::ffi;
 #[allow(clippy::too_many_lines)]
 pub(crate) fn convert_video_frame(
     frame: &DecodedFrame,
+    alpha: Option<&DecodedFrame>,
     codec: ffi::AVCodecID,
     time_base: AVRational,
     color: ColorMetadata,
@@ -44,6 +45,9 @@ pub(crate) fn convert_video_frame(
     // GPU applies subsampling, depth, crop, rotation and aspect ratio.
     if let Some(planes) = frame.yuv_planes().map_err(adapter_error)? {
         let layout = planes.layout;
+        let alpha = alpha
+            .map(|alpha| crate::alpha::alpha_plane(alpha, layout.bit_depth, layout.msb_aligned))
+            .transpose()?;
         return Ok(DecodedVideoFrame {
             pts: timestamp(pts, time_base).ok_or(DecodeError::OutOfRange)?,
             dts: None,
@@ -57,7 +61,7 @@ pub(crate) fn convert_video_frame(
                 bit_depth: layout.bit_depth,
                 interleaved_chroma: layout.interleaved_chroma,
                 msb_aligned: layout.msb_aligned,
-                alpha: false,
+                alpha: alpha.is_some(),
             }),
             chroma_location: decoded_chroma_location(codec, frame.chroma_location),
             color: Some(color),
@@ -70,8 +74,16 @@ pub(crate) fn convert_video_frame(
                     width: plane.width,
                     height: plane.height,
                 })
+                .chain(alpha)
                 .collect(),
         });
+    }
+    if alpha.is_some() {
+        return Err(DecodeError::Unsupported(format!(
+            "an alpha stream beside {} colour is not decoded",
+            alpha2_ffmpeg_bridge::pixel_format_name(frame.format)
+                .unwrap_or_else(|| "unknown".to_owned())
+        )));
     }
     let (pixel_format, planes, color) = if converts_like_rgba8(color) {
         (

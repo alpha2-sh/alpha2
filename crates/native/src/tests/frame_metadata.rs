@@ -122,6 +122,7 @@ fn a_planar_frame_wider_than_alpha2_renders_is_refused() {
     let picture = alpha2_ffmpeg_bridge::DecodedFrame::receive(&mut decoder).expect("frame");
     let converted = crate::convert::convert_video_frame(
         &picture,
+        None,
         ffi::AV_CODEC_ID_RAWVIDEO,
         ra(1, 30),
         alpha2_media::ColorMetadata::EXPORT,

@@ -437,6 +437,7 @@ impl NativeVideoFrame {
         // The surface's own siting replaces the conversion's below.
         let mut frame = crate::convert::convert_video_frame(
             &software,
+            None,
             rsmpeg::ffi::AV_CODEC_ID_NONE,
             crate::convert::tick_base(),
             metadata.color.unwrap_or_default(),
@@ -940,7 +941,7 @@ impl NativeExportDecoder {
                 generation,
             } => {
                 let frame = decoder.seek_raw(request.time, cancel)?;
-                hardware_frame(decoder, frame.into_frame(), *generation)
+                hardware_frame(decoder, frame.into_parts().0.into_frame(), *generation)
             }
             #[cfg(all(target_os = "macos", feature = "hwdecode"))]
             ExportDecoderBackend::VideoToolbox {
@@ -952,7 +953,12 @@ impl NativeExportDecoder {
                 let frame = decoder
                     .seek_raw(request.time, cancel)
                     .map_err(|error| with_videotoolbox_log(error, mark))?;
-                videotoolbox_frame(decoder, frame.into_frame(), *generation, *device_identity)
+                videotoolbox_frame(
+                    decoder,
+                    frame.into_parts().0.into_frame(),
+                    *generation,
+                    *device_identity,
+                )
             }
             #[cfg(all(target_os = "windows", feature = "hwdecode"))]
             ExportDecoderBackend::D3D12 {
@@ -963,7 +969,7 @@ impl NativeExportDecoder {
                 let frame = decoder.seek_raw(request.time, cancel)?;
                 d3d12_frame(
                     decoder,
-                    frame.into_frame(),
+                    frame.into_parts().0.into_frame(),
                     *generation,
                     *device_identity,
                     &mut self.hardware_failure,
@@ -990,7 +996,9 @@ impl NativeExportDecoder {
                 generation,
             } => decoder
                 .decode_raw_next(cancel)?
-                .map(|frame| hardware_frame(decoder, frame.into_frame(), *generation))
+                .map(|frame| {
+                    hardware_frame(decoder, frame.into_parts().0.into_frame(), *generation)
+                })
                 .transpose(),
             #[cfg(all(target_os = "macos", feature = "hwdecode"))]
             ExportDecoderBackend::VideoToolbox {
@@ -1005,7 +1013,7 @@ impl NativeExportDecoder {
                     .map(|frame| {
                         videotoolbox_frame(
                             decoder,
-                            frame.into_frame(),
+                            frame.into_parts().0.into_frame(),
                             *generation,
                             *device_identity,
                         )
@@ -1022,7 +1030,7 @@ impl NativeExportDecoder {
                 .map(|frame| {
                     d3d12_frame(
                         decoder,
-                        frame.into_frame(),
+                        frame.into_parts().0.into_frame(),
                         *generation,
                         *device_identity,
                         &mut self.hardware_failure,

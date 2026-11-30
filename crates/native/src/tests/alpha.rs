@@ -1,10 +1,10 @@
-//! Sources with alpha: VP9's block additions through libvpx, HEVC's auxiliary layer reported
+//! Sources with alpha: VP9's alpha stream on a companion decoder, HEVC's auxiliary layer reported
 //! dropped on software and hardware sessions alike.
 
 use super::*;
 
 /// The alpha of `frame` at column `x` of its tenth row: an 8-bit RGBA frame's fourth byte, or a
-/// YCbCr frame's 4:4:4 alpha plane.
+/// YCbCr frame's alpha plane.
 fn alpha_at(frame: &DecodedVideoFrame, x: usize) -> u8 {
     match frame.pixel_format {
         PixelFormat::Rgba8 => {
@@ -13,7 +13,7 @@ fn alpha_at(frame: &DecodedVideoFrame, x: usize) -> u8 {
         }
         PixelFormat::Yuv(format) => {
             assert!(format.alpha, "{format:?} has no alpha plane");
-            let alpha = &frame.planes[3];
+            let alpha = frame.planes.last().expect("an alpha plane");
             alpha.bytes[10 * alpha.stride as usize + x]
         }
         other => panic!("{other:?} has no alpha"),
@@ -44,32 +44,367 @@ fn vp9_alpha_decodes_its_alpha_plane() {
     );
     let (frame, dropped) = first_software_frame("vp9-alpha.webm");
     assert_eq!(dropped, None);
-    // The fixture's alpha is 0, 128 and 255 in three bands, losslessly coded.
+    assert_eq!(
+        frame.pixel_format,
+        PixelFormat::Yuv(alpha2_media::YuvFormat::I420.with_alpha())
+    );
+    assert_eq!(frame.planes.len(), 4);
+    let alpha = &frame.planes[3];
+    assert_eq!((alpha.width, alpha.height), (64, 48));
     for (x, expected) in [(4, 0), (20, 128), (40, 255)] {
-        let alpha = alpha_at(&frame, x);
-        assert!(alpha.abs_diff(expected) <= 1, "alpha at {x}: {alpha}");
+        assert_eq!(alpha_at(&frame, x), expected, "alpha at {x}");
+    }
+}
+
+const GOP_FRAMES: usize = 30;
+
+/// Frame `index` of `vp9-alpha-gop.webm`'s luma and alpha.
+fn gop_samples(index: usize) -> (u8, u8) {
+    let index = u8::try_from(index).expect("a frame index");
+    (40 + 6 * index, 250 - 8 * index)
+}
+
+/// The frame `frame` is of a 30 fps source, and its luma and alpha at the centre.
+fn gop_frame(frame: &DecodedVideoFrame) -> (usize, u8, u8) {
+    let PixelFormat::Yuv(format) = frame.pixel_format else {
+        panic!("{:?}", frame.pixel_format);
+    };
+    assert!(format.alpha, "{format:?}");
+    let sample = |plane: &alpha2_media::Plane| plane.bytes[64 * plane.stride as usize + 96];
+    let index = (frame.pts.ticks() * 30 + alpha2_time::TICKS_PER_SECOND / 2)
+        / alpha2_time::TICKS_PER_SECOND;
+    (
+        usize::try_from(index).expect("a frame index"),
+        sample(&frame.planes[0]),
+        sample(&frame.planes[3]),
+    )
+}
+
+fn assert_gop_frame(frame: &DecodedVideoFrame, index: usize) {
+    let (luma, alpha) = gop_samples(index);
+    assert_eq!(gop_frame(frame), (index, luma, alpha));
+}
+
+fn next_video(decoder: &mut NativeDecoder) -> Result<Option<DecodedVideoFrame>, DecodeError> {
+    match decoder.decode_next(&CancelToken::default())? {
+        DecodeEvent::Video(frame) => Ok(Some(frame)),
+        DecodeEvent::EndOfStream => Ok(None),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn seek_video_frame(decoder: &mut NativeDecoder, index: usize) -> DecodedVideoFrame {
+    let time = alpha2_time::FrameRate::new(30, 1)
+        .expect("rate")
+        .frame_start(i64::try_from(index).expect("index"))
+        .expect("time");
+    let result = decoder
+        .seek(
+            DecodeRequest {
+                source: alpha2_media::SourceId::new("alpha").expect("source ID"),
+                time,
+                kind: alpha2_media::DecodeRequestKind::Seek,
+                generation: 1,
+            },
+            &CancelToken::default(),
+        )
+        .unwrap_or_else(|error| panic!("seek to {index}: {error:?}"));
+    let DecodeEvent::Video(frame) = result.event else {
+        panic!("video");
+    };
+    frame
+}
+
+#[test]
+fn every_frame_of_a_vp9_alpha_source_has_its_own_alpha() {
+    for threads in [1, 4] {
+        let mut decoder =
+            NativeDecoder::open_with_threads(corpus("vp9-alpha-gop.webm"), threads).expect("open");
+        assert_eq!(decoder.dropped_layer(), None);
+        for index in 0..GOP_FRAMES {
+            let frame = next_video(&mut decoder)
+                .expect("decodes")
+                .unwrap_or_else(|| panic!("{threads} threads: frame {index} is missing"));
+            assert_gop_frame(&frame, index);
+        }
+        assert!(next_video(&mut decoder).expect("decodes").is_none());
     }
 }
 
 #[test]
-fn vp9_alpha_without_libvpx_reports_alpha_dropped() {
-    crate::require_pinned_ffmpeg_for_tests();
-    crate::decode::WITHOUT_LIBVPX_VP9.with(|without| without.set(true));
-    let (frame, dropped) = first_software_frame("vp9-alpha.webm");
-    crate::decode::WITHOUT_LIBVPX_VP9.with(|without| without.set(false));
+fn a_seek_into_a_vp9_alpha_source_pairs_each_frame_with_its_alpha() {
+    let mut decoder =
+        NativeDecoder::open_with_threads(corpus("vp9-alpha-gop.webm"), 4).expect("open");
+    for index in (0..GOP_FRAMES).rev().chain([12, 3, 27, 10, 9]) {
+        assert_gop_frame(&seek_video_frame(&mut decoder, index), index);
+    }
+    assert_gop_frame(&seek_video_frame(&mut decoder, 4), 4);
+    for index in 5..15 {
+        assert_gop_frame(
+            &next_video(&mut decoder).expect("decodes").expect("a frame"),
+            index,
+        );
+    }
+    decoder.flush().expect("flush");
+    assert_gop_frame(&seek_video_frame(&mut decoder, 21), 21);
+    for index in 22..GOP_FRAMES {
+        assert_gop_frame(
+            &next_video(&mut decoder).expect("decodes").expect("a frame"),
+            index,
+        );
+    }
+    assert!(next_video(&mut decoder).expect("decodes").is_none());
+}
+
+/// `vp9-alpha-gop.webm`'s first `frames` colour packets, each with the alpha payload `payload`
+/// picks from the fixture's (`None` leaves the block without one), in a `WebM` still tagged
+/// `alpha_mode` 1.
+fn rewritten_gop(
+    label: &str,
+    frames: usize,
+    payload: impl Fn(usize, &[Vec<u8>]) -> Option<Vec<u8>>,
+) -> PathBuf {
+    let path = output_path(label).with_extension("webm");
+    let name = |path: &Path| std::ffi::CString::new(path.to_str().expect("UTF-8")).expect("no NUL");
+    let mut input =
+        rsmpeg::avformat::AVFormatContextInput::open(&name(&corpus("vp9-alpha-gop.webm")))
+            .expect("source");
+    let mut output = rsmpeg::avformat::AVFormatContextOutput::create(&name(&path)).expect("output");
+    let from = input.streams()[0].time_base;
+    {
+        let mut stream = output.new_stream();
+        stream.set_codecpar(input.streams()[0].codecpar().clone());
+        stream.set_time_base(from);
+        stream.set_metadata(Some(AVDictionary::new(c"alpha_mode", c"1", 0)));
+        alpha2_ffmpeg_bridge::set_stream_codec_tag(&mut stream, 0);
+    }
+    output.write_header(&mut None).expect("header");
+    let to = output.streams()[0].time_base;
+    let mut packets = Vec::new();
+    let mut payloads = Vec::new();
+    while let Some(mut packet) = input.read_packet().expect("packet") {
+        payloads.push(
+            alpha2_ffmpeg_bridge::packet_block_addition(&packet, 1)
+                .expect("an alpha payload")
+                .to_vec(),
+        );
+        let _ = alpha2_ffmpeg_bridge::take_packet_side_data(
+            &mut packet,
+            ffi::AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL,
+        );
+        packets.push(packet);
+    }
+    for (index, mut packet) in packets.into_iter().take(frames).enumerate() {
+        if let Some(alpha) = payload(index, &payloads) {
+            let addition = [&1_u64.to_be_bytes()[..], &alpha].concat();
+            alpha2_ffmpeg_bridge::set_packet_side_data(
+                &mut packet,
+                ffi::AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL,
+                &addition,
+            )
+            .expect("side data");
+        }
+        packet.rescale_ts(from, to);
+        packet.set_pos(-1);
+        output.interleaved_write_frame(&mut packet).expect("write");
+    }
+    output.write_trailer().expect("trailer");
+    path
+}
+
+#[test]
+fn a_rewritten_vp9_alpha_source_keeps_its_alpha() {
+    let path = rewritten_gop("alpha-gop-copy", GOP_FRAMES, |index, payloads| {
+        Some(payloads[index].clone())
+    });
+    let mut decoder = NativeDecoder::open_with_threads(&path, 1).expect("open");
+    for index in 0..GOP_FRAMES {
+        assert_gop_frame(
+            &next_video(&mut decoder).expect("decodes").expect("a frame"),
+            index,
+        );
+    }
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn a_vp9_alpha_block_without_its_alpha_is_damage_to_that_packet() {
+    let path = rewritten_gop("alpha-gop-missing", GOP_FRAMES, |index, payloads| {
+        (index != 13).then(|| payloads[index].clone())
+    });
+    let mut strict = NativeDecoder::open_with_threads(&path, 1).expect("open");
+    for index in 0..13 {
+        assert_gop_frame(
+            &next_video(&mut strict).expect("decodes").expect("a frame"),
+            index,
+        );
+    }
+    let error = next_video(&mut strict).expect_err("strict decoding stops at the damage");
+    assert!(error.to_string().contains("video alpha"), "{error}");
+    for threads in [1, 4] {
+        let mut tolerant = NativeDecoder::open_with_threads(&path, threads).expect("open");
+        tolerant.set_decode_policy(DecodePolicy::Tolerant);
+        let mut decoded = Vec::new();
+        while let Some(frame) = next_video(&mut tolerant).expect("decodes") {
+            let (index, ..) = gop_frame(&frame);
+            assert_gop_frame(&frame, index);
+            decoded.push(index);
+        }
+        let expected = (0..GOP_FRAMES)
+            .filter(|index| *index != 13)
+            .collect::<Vec<_>>();
+        assert_eq!(decoded, expected, "{threads} threads");
+        let damage = &tolerant.decode_diagnostics().corrupt_packets;
+        assert_eq!(damage.len(), 1, "{damage:?}");
+        assert_eq!(damage[0].stage, "video alpha");
+        assert_eq!(damage[0].pts, Some(433));
+        assert_eq!(
+            damage[0].detail.as_deref(),
+            Some("the block carries no alpha data")
+        );
+    }
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn a_vp9_source_tagged_with_alpha_whose_blocks_carry_none_decodes_opaque() {
+    let path = rewritten_gop("alpha-gop-none", 5, |_, _| None);
+    let probed = crate::probe(&path).expect("probe");
     assert_eq!(
-        dropped,
-        Some(crate::DroppedLayer {
+        probed
+            .selected_video_stream()
+            .and_then(|stream| stream.alpha),
+        Some(alpha2_media::SourceAlpha::Vp9SideData)
+    );
+    let mut decoder = NativeDecoder::open_with_threads(&path, 1).expect("open");
+    assert_eq!(
+        decoder.dropped_layer(),
+        Some(&crate::DroppedLayer {
             code: "alpha-dropped",
-            reason: "this FFmpeg runtime has no libvpx-vp9 decoder".to_owned(),
+            reason: "its blocks carry no alpha data".to_owned(),
         })
     );
-    // `FFmpeg`'s own `vp9` decodes it opaque.
-    assert!(
-        matches!(frame.pixel_format, PixelFormat::Yuv(format) if !format.alpha),
-        "{:?}",
-        frame.pixel_format
+    let frame = next_video(&mut decoder).expect("decodes").expect("a frame");
+    assert_eq!(
+        frame.pixel_format,
+        PixelFormat::Yuv(alpha2_media::YuvFormat::I420)
     );
+    let _ = fs::remove_file(path);
+}
+
+/// Output frame `index`'s alpha in [`misplaced_alpha_keys`].
+fn misplaced_alpha(index: usize) -> u8 {
+    gop_samples(if index < 5 { index } else { index + 5 }).1
+}
+
+/// The colour of `vp9-alpha-gop.webm`'s first 20 frames (key frames 0 and 10) with the alpha
+/// payloads of its frames 0-4 and 10-24 (key frames at 0, 5 and 15).
+fn misplaced_alpha_keys() -> PathBuf {
+    rewritten_gop("alpha-gop-keys", 20, |index, payloads| {
+        Some(payloads[if index < 5 { index } else { index + 5 }].clone())
+    })
+}
+
+#[test]
+fn a_seek_whose_alpha_lands_between_key_frames_starts_from_an_earlier_one() {
+    let path = misplaced_alpha_keys();
+    let check = |frame: &DecodedVideoFrame, index: usize| {
+        assert_eq!(
+            gop_frame(frame),
+            (index, gop_samples(index).0, misplaced_alpha(index))
+        );
+    };
+    let mut decoder = NativeDecoder::open_with_threads(&path, 1).expect("open");
+    for index in 0..20 {
+        check(
+            &next_video(&mut decoder).expect("decodes").expect("a frame"),
+            index,
+        );
+    }
+    for index in [12, 17, 10, 3, 19] {
+        check(&seek_video_frame(&mut decoder, index), index);
+    }
+    check(&seek_video_frame(&mut decoder, 4), 4);
+    for index in 5..20 {
+        check(
+            &next_video(&mut decoder).expect("decodes").expect("a frame"),
+            index,
+        );
+    }
+    let damage = &decoder.decode_diagnostics().corrupt_packets;
+    assert_eq!(damage.len(), 0, "{damage:?}");
+    let _ = fs::remove_file(path);
+}
+
+/// A rawvideo round trip of `planes`, so the frame comes from a decoder as alpha frames do.
+fn decoded_frame(
+    format: ffi::AVPixelFormat,
+    planes: &[(&[u8], u32)],
+    width: u32,
+    height: u32,
+) -> alpha2_ffmpeg_bridge::DecodedFrame {
+    let frame = alpha2_ffmpeg_bridge::planar_frame(format, planes, width, height).expect("frame");
+    let configure = |context: &mut AVCodecContext| {
+        context.set_width(i32::try_from(width).expect("width"));
+        context.set_height(i32::try_from(height).expect("height"));
+        context.set_pix_fmt(format);
+        context.set_time_base(ra(1, 30));
+    };
+    let mut encoder =
+        AVCodecContext::new(&AVCodec::find_encoder(ffi::AV_CODEC_ID_RAWVIDEO).expect("encoder"));
+    configure(&mut encoder);
+    encoder.open(None).expect("open encoder");
+    encoder.send_frame(Some(&frame)).expect("send frame");
+    let packet = encoder.receive_packet().expect("packet");
+    let mut decoder =
+        AVCodecContext::new(&AVCodec::find_decoder(ffi::AV_CODEC_ID_RAWVIDEO).expect("decoder"));
+    configure(&mut decoder);
+    decoder.open(None).expect("open decoder");
+    decoder.send_packet(Some(&packet)).expect("send packet");
+    alpha2_ffmpeg_bridge::DecodedFrame::receive(&mut decoder).expect("frame")
+}
+
+#[test]
+fn ten_bit_colour_takes_its_alpha_widened_to_ten_bits() {
+    let (width, height) = (8_u32, 2_u32);
+    let luma = [512_u16.to_le_bytes(); 16].concat();
+    let chroma = [512_u16.to_le_bytes(); 4].concat();
+    let mut picture = decoded_frame(
+        ffi::AV_PIX_FMT_YUV420P10LE,
+        &[(&luma, 16), (&chroma, 8), (&chroma, 8)],
+        width,
+        height,
+    );
+    picture.set_pts(0);
+    let values = [0_u8, 1, 64, 127, 128, 200, 254, 255];
+    let alpha_luma = [values, values].concat();
+    let alpha_chroma = [128_u8; 4];
+    let alpha = decoded_frame(
+        ffi::AV_PIX_FMT_YUV420P,
+        &[(&alpha_luma, 8), (&alpha_chroma, 4), (&alpha_chroma, 4)],
+        width,
+        height,
+    );
+    let converted = crate::convert::convert_video_frame(
+        &picture,
+        Some(&alpha),
+        ffi::AV_CODEC_ID_VP9,
+        ra(1, 30),
+        alpha2_media::ColorMetadata::EXPORT,
+        &mut crate::convert::FrameScaler::default(),
+    )
+    .expect("converts");
+    assert_eq!(
+        converted.pixel_format,
+        PixelFormat::Yuv(alpha2_media::YuvFormat::planar(1, 1, 10).with_alpha())
+    );
+    let plane = &converted.planes[3];
+    assert_eq!((plane.width, plane.height, plane.stride), (8, 2, 16));
+    let samples = plane.bytes[..16]
+        .chunks(2)
+        .map(|sample| u16::from_le_bytes([sample[0], sample[1]]))
+        .collect::<Vec<_>>();
+    assert_eq!(samples, [0, 4, 257, 509, 514, 802, 1019, 1023]);
 }
 
 #[test]

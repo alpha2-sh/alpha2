@@ -6,6 +6,7 @@ use std::ffi::{CStr, CString};
 use std::io::Read;
 use std::time::{Duration, Instant};
 
+use crate::alpha::{AlphaCompanion, RawFrame};
 use crate::recovery::{
     DecodeDiagnostics, DecodePolicy, FfmpegRecovery, Recovery, WorkBudget,
     audio_timestamp_in_range, submit_packet,
@@ -170,7 +171,7 @@ pub struct NativeDecoder {
     /// The project's declared color, which overrides every tag ([`Self::declare_color`]).
     pub(crate) declared_color: Option<ColorMetadata>,
     pub(crate) video_scaler: crate::convert::FrameScaler,
-    pub(crate) pending: VecDeque<DecodedFrame>,
+    pub(crate) pending: VecDeque<RawFrame>,
     pub(crate) demux_eof: bool,
     pub(crate) decoder_flushed: bool,
     pub(crate) stages: DecodeStageTimings,
@@ -184,6 +185,8 @@ pub struct NativeDecoder {
     prefetched: Prefetched,
     /// What this decoder does not decode of its stream (an alpha channel, extra layers).
     dropped_layer: Option<DroppedLayer>,
+    /// The decoder of VP9's alpha stream, for a source that carries one.
+    alpha: Option<AlphaCompanion>,
 }
 
 /// Something a decoder leaves out of its stream (the frames still decode), for reports.
@@ -201,8 +204,6 @@ thread_local! {
     /// clock (`recovery::VIRTUAL_CLOCK`) when set.
     pub(crate) static READ_DELAY: std::cell::Cell<std::time::Duration> =
         const { std::cell::Cell::new(std::time::Duration::ZERO) };
-    /// Forces software VP9 opens on this thread onto `FFmpeg`'s own `vp9`, as without libvpx.
-    pub(crate) static WITHOUT_LIBVPX_VP9: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Takes [`READ_DELAY`] once.
@@ -1233,9 +1234,9 @@ const STREAM_START_SEEK: i64 = i64::MIN / 2;
 
 enum Landing {
     /// The frame presented at the time.
-    Presented(DecodedFrame),
+    Presented(RawFrame),
     /// The first frame decoded was already later than the time.
-    Late(DecodedFrame),
+    Late(RawFrame),
     /// No frame before the end of the stream.
     Empty,
 }
@@ -1320,12 +1321,12 @@ impl NativeDecoder {
         let sample_aspect_ratio = selected.sample_aspect_ratio;
         // HDR decodes like any 10-bit stream; the renderer tone-maps it or the project refuses it.
         let color = selected.color;
-        let dropped_layer;
-        let (time_base, decoder) = {
+        let alpha = selected.alpha;
+        let (time_base, decoder, dropped_layer) = {
             let stream = &input.streams()[video_index];
             let parameters = stream.codecpar();
-            let (codec, dropped) = software_decoder_for(&parameters, selected.alpha)?;
-            dropped_layer = dropped;
+            let codec = software_video_decoder(parameters.codec_id)?;
+            let dropped_layer = session_dropped_layer(&parameters, alpha);
             let mut decoder = AVCodecContext::new(&codec);
             decoder.apply_codecpar(&parameters).map_err(adapter_error)?;
             decoder.set_pkt_timebase(stream.time_base);
@@ -1335,9 +1336,11 @@ impl NativeDecoder {
             )
             .map_err(adapter_error)?;
             reject_unused_decode_options(unused)?;
-            (stream.time_base, decoder)
+            (stream.time_base, decoder, dropped_layer)
         };
         let (prefetched, slack) = read_presentation_slack(&mut input, video_index, time_base);
+        let (alpha, alpha_dropped) =
+            alpha_companion(alpha, &prefetched, video_index, threads, time_base)?;
         Ok(Self {
             time_base,
             input,
@@ -1358,7 +1361,8 @@ impl NativeDecoder {
             recovery: Recovery::new(crate::recovery::time_base(time_base)),
             slack,
             prefetched,
-            dropped_layer,
+            dropped_layer: alpha_dropped.or(dropped_layer),
+            alpha,
         })
     }
 
@@ -1517,6 +1521,7 @@ impl NativeDecoder {
             slack,
             prefetched,
             dropped_layer,
+            alpha: None,
         })
     }
 
@@ -1546,7 +1551,30 @@ impl NativeDecoder {
         std::mem::take(&mut self.stages)
     }
 
+    /// The next frame decoded, with its alpha frame when the source has an alpha stream.
     pub(crate) fn receive_available_raw(
+        &mut self,
+        cancel: &CancelToken,
+    ) -> Result<Option<RawFrame>, DecodeError> {
+        if self.alpha.is_none() {
+            return Ok(self.receive_picture(cancel)?.map(RawFrame::opaque));
+        }
+        loop {
+            let companion = self.alpha.as_mut().expect("an alpha companion");
+            if let Some(pair) = companion.next_pair(&mut self.recovery)? {
+                return Ok(Some(pair));
+            }
+            let Some(picture) = self.receive_picture(cancel)? else {
+                return Ok(None);
+            };
+            self.alpha
+                .as_mut()
+                .expect("an alpha companion")
+                .hold_picture(picture);
+        }
+    }
+
+    fn receive_picture(
         &mut self,
         cancel: &CancelToken,
     ) -> Result<Option<DecodedFrame>, DecodeError> {
@@ -1590,13 +1618,14 @@ impl NativeDecoder {
 
     pub(crate) fn convert_received(
         &mut self,
-        frame: &DecodedFrame,
+        frame: &RawFrame,
     ) -> Result<DecodedVideoFrame, DecodeError> {
         // HDR frames keep their components and color for the renderer to tone-map or refuse.
         let declared = self.picture_color(frame);
         let started = Instant::now();
         let converted = convert_video_frame(
             frame,
+            frame.alpha(),
             self.decoder.codec_id,
             self.time_base,
             declared.unwrap_or(ColorMetadata::UNDECLARED),
@@ -1638,6 +1667,9 @@ impl NativeDecoder {
         let started = Instant::now();
         self.recovery.reset_progress();
         self.decoder.flush_buffers();
+        if let Some(companion) = &mut self.alpha {
+            companion.flush();
+        }
         self.stages.seek = self.stages.seek.saturating_add(started.elapsed());
         self.pending.clear();
         self.prefetched.clear();
@@ -1662,7 +1694,7 @@ impl NativeDecoder {
         &mut self,
         target: MediaTime,
         cancel: &CancelToken,
-    ) -> Result<DecodedFrame, DecodeError> {
+    ) -> Result<RawFrame, DecodeError> {
         if cancel.is_cancelled() {
             return Err(DecodeError::Cancelled);
         }
@@ -1695,6 +1727,9 @@ impl NativeDecoder {
                     start_time
                 };
                 self.seek_video_to(start, cancel)?;
+            }
+            if let Some(companion) = &mut self.alpha {
+                companion.restarted_from_stream_start(from_start);
             }
             let mut first = None;
             let landing = self.present_after_seek(target, &mut first, cancel)?;
@@ -1741,7 +1776,7 @@ impl NativeDecoder {
         cancel: &CancelToken,
     ) -> Result<Landing, DecodeError> {
         let deadline = self.presentation_deadline(target);
-        let mut presented: Option<DecodedFrame> = None;
+        let mut presented: Option<RawFrame> = None;
         let mut budget = WorkBudget::new();
         loop {
             budget.step(cancel)?;
@@ -1812,7 +1847,7 @@ impl NativeDecoder {
     pub(crate) fn decode_raw_next(
         &mut self,
         cancel: &CancelToken,
-    ) -> Result<Option<DecodedFrame>, DecodeError> {
+    ) -> Result<Option<RawFrame>, DecodeError> {
         if cancel.is_cancelled() {
             return Err(DecodeError::Cancelled);
         }
@@ -1846,6 +1881,9 @@ impl NativeDecoder {
                             self.recovery.error(error, "flush", None)?;
                             continue;
                         }
+                    }
+                    if let Some(companion) = &mut self.alpha {
+                        companion.send_end(&mut self.recovery)?;
                     }
                     self.decoder_flushed = true;
                     continue;
@@ -1886,12 +1924,7 @@ impl NativeDecoder {
             submit_packet(
                 |drain| {
                     if drain {
-                        let corrupt_before = self.recovery.diagnostics.corrupt_packets.len();
-                        if let Some(frame) = self.receive_available_raw(cancel)? {
-                            self.pending.push_back(frame);
-                            return Ok(true);
-                        }
-                        return Ok(self.recovery.diagnostics.corrupt_packets.len() > corrupt_before);
+                        return self.drain_into_pending(cancel);
                     }
                     let started = Instant::now();
                     let sent = self.decoder.send_packet(Some(&packet));
@@ -1908,7 +1941,27 @@ impl NativeDecoder {
                 &mut budget,
                 cancel,
             )?;
+            if let Some(companion) = &mut self.alpha {
+                companion.send(&packet, &mut self.recovery)?;
+            }
         }
+    }
+}
+
+impl NativeDecoder {
+    /// Receives what the decoder has ready into `pending` for a send it refused, returning whether
+    /// that made progress: a frame, a picture held for its alpha frame, or reported damage.
+    fn drain_into_pending(&mut self, cancel: &CancelToken) -> Result<bool, DecodeError> {
+        let corrupt_before = self.recovery.diagnostics.corrupt_packets.len();
+        let taken_before = self.alpha.as_ref().map(AlphaCompanion::pictures_taken);
+        if let Some(frame) = self.receive_available_raw(cancel)? {
+            self.pending.push_back(frame);
+            return Ok(true);
+        }
+        Ok(
+            self.recovery.diagnostics.corrupt_packets.len() > corrupt_before
+                || self.alpha.as_ref().map(AlphaCompanion::pictures_taken) != taken_before,
+        )
     }
 }
 
@@ -1990,50 +2043,57 @@ pub(crate) fn software_video_decoder(
         .ok_or_else(|| DecodeError::Unsupported(hardware_only_reason(&preferred)))
 }
 
-const NO_LIBVPX_VP9: &str = "this FFmpeg runtime has no libvpx-vp9 decoder";
 const HEVC_ALPHA_NOT_DECODED: &str = "alpha in an HEVC auxiliary layer is not decoded";
+const NO_ALPHA_STREAM: &str = "its blocks carry no alpha data";
 
-/// libvpx's VP9 decoder (the one that reads alpha), when present.
-fn libvpx_vp9() -> Option<AVCodecRef<'static>> {
-    #[cfg(test)]
-    if WITHOUT_LIBVPX_VP9.with(std::cell::Cell::get) {
-        return None;
-    }
-    AVCodec::find_decoder_by_name(c"libvpx-vp9")
-}
-
-/// Whether this runtime decodes VP9's alpha: it has libvpx's VP9 decoder.
+/// Whether this runtime decodes VP9's alpha: it has `FFmpeg`'s VP9 decoder for its alpha stream.
 #[must_use]
 pub fn decodes_vp9_alpha() -> bool {
-    libvpx_vp9().is_some()
+    AVCodec::find_decoder_by_name(c"vp9").is_some()
 }
 
 /// Why a software session would decode `stream` without its alpha, for conform reports.
 #[must_use]
 pub fn alpha_dropped_reason(stream: &StreamInfo) -> Option<&'static str> {
     match stream.alpha? {
-        SourceAlpha::Vp9SideData => libvpx_vp9().is_none().then_some(NO_LIBVPX_VP9),
         SourceAlpha::HevcAuxiliaryLayer => Some(HEVC_ALPHA_NOT_DECODED),
-        SourceAlpha::Planar => None,
+        SourceAlpha::Vp9SideData | SourceAlpha::Planar => None,
     }
 }
 
-/// The software decoder for `parameters` carrying `alpha`, and what it leaves out
-/// ([`session_dropped_layer`]). VP9 alpha in block additions needs libvpx's decoder.
-fn software_decoder_for(
-    parameters: &rsmpeg::avcodec::AVCodecParameters,
+/// The alpha stream's decoder for a VP9 alpha stream whose first packet in `prefetched` carries
+/// one, or the alpha dropped for one whose packets carry none.
+fn alpha_companion(
     alpha: Option<SourceAlpha>,
-) -> Result<(AVCodecRef<'static>, Option<DroppedLayer>), DecodeError> {
-    let codec = match (alpha, libvpx_vp9()) {
-        (Some(SourceAlpha::Vp9SideData), Some(libvpx)) => libvpx,
-        _ => software_video_decoder(parameters.codec_id)?,
-    };
-    Ok((codec, session_dropped_layer(parameters, alpha)))
+    prefetched: &Prefetched,
+    video_index: usize,
+    threads: i64,
+    time_base: AVRational,
+) -> Result<(Option<AlphaCompanion>, Option<DroppedLayer>), DecodeError> {
+    if alpha != Some(SourceAlpha::Vp9SideData) {
+        return Ok((None, None));
+    }
+    let first = prefetched.iter().find_map(|packet| match packet {
+        Ok(Some(packet)) if usize::try_from(packet.stream_index).ok() == Some(video_index) => {
+            Some(packet)
+        }
+        _ => None,
+    });
+    if !first.is_some_and(crate::alpha::carries_alpha_stream) {
+        return Ok((
+            None,
+            Some(DroppedLayer {
+                code: "alpha-dropped",
+                reason: NO_ALPHA_STREAM.to_owned(),
+            }),
+        ));
+    }
+    Ok((Some(AlphaCompanion::open(threads, time_base)?), None))
 }
 
 /// What a software session of `parameters` carrying `alpha` leaves out, and so what a hardware
-/// session leaves out without losing more: HEVC's auxiliary alpha layer and MV-HEVC views have no
-/// decoder here, and VP9 alpha none without libvpx's.
+/// session leaves out without losing more: `FFmpeg` decodes no HEVC auxiliary alpha layer or
+/// MV-HEVC view.
 fn session_dropped_layer(
     parameters: &rsmpeg::avcodec::AVCodecParameters,
     alpha: Option<SourceAlpha>,
@@ -2045,9 +2105,6 @@ fn session_dropped_layer(
         })
     };
     match alpha {
-        Some(SourceAlpha::Vp9SideData) if libvpx_vp9().is_none() => {
-            dropped("alpha-dropped", NO_LIBVPX_VP9)
-        }
         Some(SourceAlpha::HevcAuxiliaryLayer) => dropped("alpha-dropped", HEVC_ALPHA_NOT_DECODED),
         None if parameters.codec_id == ffi::AV_CODEC_ID_HEVC
             && alpha2_host_core::parameter_sets::hevc_layers(
@@ -2234,7 +2291,6 @@ pub const SOURCE_DECODERS: &[&str] = &[
     "hevc",
     "vp8",
     "vp9",
-    "libvpx-vp9",
     "av1",
     "libdav1d",
     "mpeg4",

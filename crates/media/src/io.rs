@@ -989,8 +989,8 @@ pub struct StreamInfo {
 /// How a video stream carries an alpha channel.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum SourceAlpha {
-    /// VP9 in Matroska or `WebM` with `alpha_mode` 1: the alpha plane is a second VP9 stream in
-    /// block additions, readable only by libvpx's decoder.
+    /// VP9 in Matroska or `WebM` with `alpha_mode` 1: the alpha plane is the luma of a second VP9
+    /// stream in each block's addition 1.
     Vp9SideData,
     /// HEVC with an auxiliary alpha layer (Apple's HEVC with alpha). No supported decoder reads
     /// it, so the base layer decodes opaque.
