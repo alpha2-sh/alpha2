@@ -363,6 +363,9 @@ pub struct DecodeWorkerConfig {
     pub depth: usize,
     pub byte_budget: crate::memory::ByteBudget,
     pub concurrency: usize,
+    /// The first shards, which share the sessions and the reverse cache; the others hold neither
+    /// and decode provider frames only. At most `concurrency`.
+    pub decoder_shards: usize,
     pub decoder_threads: i64,
     /// Workers a hardware session opens with; `decoder_threads` is a software one's.
     pub hardware_decoder_threads: i64,
@@ -388,7 +391,7 @@ pub struct DecodeWorkerConfig {
 
 impl DecodeWorker {
     /// Starts the pool thread, which starts one shard per `config.concurrency` and splits the
-    /// session and reverse cache limits between them.
+    /// session and reverse cache limits between the first `config.decoder_shards`.
     ///
     /// # Errors
     /// A source without an uploaded asset, or an OS refusal of the pool thread.
@@ -400,19 +403,27 @@ impl DecodeWorker {
         failure: PipelineFailure,
     ) -> Result<Self, String> {
         let concurrency = config.concurrency.max(1);
+        let decoder_shards = config.decoder_shards.clamp(1, concurrency);
         #[cfg(test)]
         let slow_jobs = SLOW_DECODE_JOBS.with(std::cell::Cell::take);
         let mut states = Vec::with_capacity(concurrency);
-        let max_sessions = config.max_sessions.max(concurrency);
+        let max_sessions = config.max_sessions.max(decoder_shards);
         for shard in 0..concurrency {
-            let shard_sessions =
-                max_sessions / concurrency + usize::from(shard < max_sessions % concurrency);
+            let (shard_sessions, shard_reverse_cache_bytes) = if shard < decoder_shards {
+                (
+                    max_sessions / decoder_shards
+                        + usize::from(shard < max_sessions % decoder_shards),
+                    config.reverse_cache_bytes / u64::try_from(decoder_shards).unwrap_or(1),
+                )
+            } else {
+                (0, 0)
+            };
             states.push(ExportDecodeState::new_with_limits_and_vulkan(
                 project,
                 assets,
                 config.decoder_threads,
                 shard_sessions,
-                config.reverse_cache_bytes / u64::try_from(concurrency).unwrap_or(1),
+                shard_reverse_cache_bytes,
                 #[cfg(all(target_os = "linux", feature = "hwdecode"))]
                 config.shared_vulkan.clone(),
                 #[cfg(all(target_os = "macos", feature = "hwdecode"))]
@@ -2357,15 +2368,20 @@ impl ShardPlacement {
         (need_shards, run_shards)
     }
 
-    /// A shard with a session to spare, then the fewest read, then the fewest ever placed, then
-    /// the first.
+    /// Among shards with sessions: one with a session to spare, then the fewest read, then the
+    /// fewest ever placed, then the first.
     fn least_loaded(&self, load: &[usize]) -> usize {
         (0..load.len())
+            .filter(|&shard| self.share(shard) > 0)
             .min_by_key(|&shard| {
-                let full = load[shard] >= self.shares.get(shard).copied().unwrap_or(1);
+                let full = load[shard] >= self.share(shard);
                 (full, load[shard], self.placed_on[shard], shard)
             })
             .unwrap_or(0)
+    }
+
+    fn share(&self, shard: usize) -> usize {
+        self.shares.get(shard).copied().unwrap_or(1)
     }
 
     #[cfg(test)]

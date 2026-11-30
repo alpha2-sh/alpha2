@@ -1040,6 +1040,21 @@ pub fn codec_thread_allocation(request: CodecThreadRequest) -> CodecThreadAlloca
     codec_thread_allocation_within(request, configured_codec_thread_budget())
 }
 
+/// The most decode contexts [`codec_thread_allocation`] runs at once: the codec thread budget less
+/// the software video encoder's slot, at least one.
+#[must_use]
+pub fn decode_concurrency_ceiling(software_video_encoder: bool) -> usize {
+    decode_concurrency_ceiling_for(configured_codec_thread_budget(), software_video_encoder)
+}
+
+/// [`decode_concurrency_ceiling`] for a budget of `configured` workers.
+#[must_use]
+pub fn decode_concurrency_ceiling_for(configured: usize, software_video_encoder: bool) -> usize {
+    configured
+        .saturating_sub(usize::from(software_video_encoder))
+        .max(1)
+}
+
 /// [`codec_thread_allocation`] out of a budget of `configured` workers.
 pub(crate) fn codec_thread_allocation_within(
     request: CodecThreadRequest,
@@ -1049,7 +1064,10 @@ pub(crate) fn codec_thread_allocation_within(
     let decode_concurrency = request
         .decode_concurrency
         .max(1)
-        .min(configured.saturating_sub(encoder_slots).max(1));
+        .min(decode_concurrency_ceiling_for(
+            configured,
+            request.software_video_encoder,
+        ));
     let total_threads = configured.max(decode_concurrency.saturating_add(encoder_slots));
     // Reserve the encoder floor before sizing decode, so a small budget
     // starves the stage with slack.

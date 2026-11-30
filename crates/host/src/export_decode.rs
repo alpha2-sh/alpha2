@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use crate::config::{
     DecoderSessionCount, configured_decode_concurrency, configured_decode_lookahead,
-    configured_decoder_session_override, configured_reverse_hardware_surfaces,
-    decoder_session_bytes, decoder_session_count,
+    configured_decode_shards, configured_decoder_session_override,
+    configured_reverse_hardware_surfaces, decoder_session_bytes, decoder_session_count,
 };
 use crate::decode::{CursorReads, DecodeWorkerConfig};
 use crate::frames::NativeGpuFrames;
@@ -28,6 +28,8 @@ pub struct ExportDecodePlan {
     pub decoder_sessions: DecoderSessionCount,
     pub reads: Arc<CursorReads>,
     pub codec_threads: CodecThreadAllocation,
+    pub decode_shards: usize,
+    pub frame_peak: usize,
     /// Luma samples in the largest video source when a software decoder shares the CPU with a
     /// software encoder; zero otherwise.
     pub source_frame_pixels: u64,
@@ -46,6 +48,8 @@ impl ExportDecodePlan {
             decoder_sessions: split.decoder_sessions,
             reads: split.reads,
             codec_threads: split.codec_threads,
+            decode_shards: split.decode_shards,
+            frame_peak: split.frame_peak,
             source_frame_pixels: split.source_frame_pixels,
             source_probe: split.source_probe,
             providers,
@@ -60,6 +64,8 @@ pub struct ExportCodecSplit {
     pub decoder_sessions: DecoderSessionCount,
     pub reads: Arc<CursorReads>,
     pub codec_threads: CodecThreadAllocation,
+    pub decode_shards: usize,
+    pub frame_peak: usize,
     pub source_frame_pixels: u64,
     pub source_probe: Duration,
 }
@@ -165,8 +171,9 @@ impl Host {
         let decode_lookahead = configured_decode_lookahead(pipeline_enabled);
         let alpha2_host_core::cursor::VisualDecodeReads {
             decoder_peak: workload_parallelism,
+            frame_peak,
+            provider_peak,
             reads,
-            ..
         } = alpha2_host_core::cursor::visual_decode_reads(project, range);
         let probe_started = Instant::now();
         let admitted = *self
@@ -234,12 +241,21 @@ impl Host {
             codec_threads.allocated_threads =
                 decode_assigned.saturating_add(usize::try_from(encoder_threads).unwrap_or(0));
         }
+        let decode_shards = configured_decode_shards(
+            pipeline_enabled,
+            codec_threads.decode_concurrency,
+            (frame_peak, provider_peak),
+            software_video_encoder,
+        );
+        debug_assert!(decode_shards >= codec_threads.decode_concurrency);
         ExportCodecSplit {
             hardware_decode,
             decode_lookahead,
             decoder_sessions,
             reads: Arc::new(reads),
             codec_threads,
+            decode_shards,
+            frame_peak,
             source_frame_pixels,
             source_probe,
         }
@@ -275,7 +291,8 @@ impl Host {
             decoding: self.failure.decoding(),
             depth: plan.decode_lookahead,
             byte_budget: self.memory.decode_queue.byte_budget(),
-            concurrency: plan.codec_threads.decode_concurrency,
+            concurrency: plan.decode_shards,
+            decoder_shards: plan.codec_threads.decode_concurrency,
             decoder_threads: plan.codec_threads.decoder_threads,
             hardware_decoder_threads: plan.codec_threads.hardware_decoder_threads,
             max_sessions: plan.decoder_sessions.sessions,

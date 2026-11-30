@@ -1163,6 +1163,13 @@ fn decode_shards_share_the_cursors_that_read_together() {
     assert_eq!(placement.shard_of(&cursor_of("c1")), Some(shards[0]));
 }
 
+#[test]
+fn decoder_cursors_and_file_stills_stay_on_the_shards_that_hold_sessions() {
+    let mut placement = crate::decode::ShardPlacement::new(vec![2, 1, 0, 0]);
+    let shards = placed(&mut placement, &["c1", "c2", "c3", "c4", "c5"], &["still"]);
+    assert!(shards.iter().all(|&shard| shard < 2), "{shards:?}");
+}
+
 /// The stall watch does not see this wait, so a missing wake would hang the export silently.
 #[test]
 fn a_full_decode_budget_waits_for_a_release_or_a_cancellation() {

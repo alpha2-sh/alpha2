@@ -296,30 +296,9 @@ fn a_long_provider_open_that_keeps_decoding_is_not_a_stall() {
         u64::MAX,
     ));
     let config = crate::decode::DecodeWorkerConfig {
-        providers,
-        decoding: std::sync::Arc::default(),
-        depth: 2,
-        byte_budget: crate::memory::ByteBudget::exact(256 << 20),
-        concurrency: 2,
-        decoder_threads: 1,
-        hardware_decoder_threads: 1,
-        max_sessions: 2,
-        reads: Arc::default(),
-        reverse_cache_bytes: 0,
-        reverse_hardware_surfaces: 0,
         stall_timeout: LIMIT,
-        #[cfg(all(target_os = "linux", feature = "hwdecode"))]
-        shared_vulkan: None,
-        #[cfg(all(target_os = "macos", feature = "hwdecode"))]
-        shared_metal: None,
-        #[cfg(all(target_os = "windows", feature = "hwdecode"))]
-        shared_d3d12: None,
-        #[cfg(all(
-            any(target_os = "linux", target_os = "macos", target_os = "windows"),
-            feature = "hwdecode"
-        ))]
-        hardware_required: false,
         stall: Some(crate::decode::InjectedStall::SlowProgress(STEP)),
+        ..decode_worker_config(providers, 2)
     };
     let worker = crate::decode::DecodeWorker::spawn(
         &project,
@@ -394,30 +373,11 @@ fn a_shard_stuck_inside_an_extension_provider_is_reported_there() {
         u64::MAX,
     ));
     let config = crate::decode::DecodeWorkerConfig {
-        providers,
-        decoding: std::sync::Arc::default(),
         depth: 1,
         byte_budget: crate::memory::ByteBudget::exact(64 << 20),
-        concurrency: 1,
-        decoder_threads: 1,
-        hardware_decoder_threads: 1,
-        max_sessions: 1,
-        reads: Arc::default(),
-        reverse_cache_bytes: 0,
-        reverse_hardware_surfaces: 0,
         stall_timeout: Duration::from_millis(200),
-        #[cfg(all(target_os = "linux", feature = "hwdecode"))]
-        shared_vulkan: None,
-        #[cfg(all(target_os = "macos", feature = "hwdecode"))]
-        shared_metal: None,
-        #[cfg(all(target_os = "windows", feature = "hwdecode"))]
-        shared_d3d12: None,
-        #[cfg(all(
-            any(target_os = "linux", target_os = "macos", target_os = "windows"),
-            feature = "hwdecode"
-        ))]
-        hardware_required: false,
         stall: Some(crate::decode::InjectedStall::AfterOperations(1)),
+        ..decode_worker_config(providers, 1)
     };
     let worker = crate::decode::DecodeWorker::spawn(
         &project,

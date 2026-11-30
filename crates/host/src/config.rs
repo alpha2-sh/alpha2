@@ -261,12 +261,56 @@ pub fn configured_decode_concurrency(
         return 1;
     }
     let (default, maximum) = decode_concurrency_policy(hardware_decode);
-    env::var("ALPHA2_DECODE_CONCURRENCY")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
+    requested_decode_concurrency()
         .unwrap_or(default)
         .clamp(1, maximum)
         .min(workload_parallelism.max(1))
+}
+
+fn requested_decode_concurrency() -> Option<usize> {
+    env::var("ALPHA2_DECODE_CONCURRENCY")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+}
+
+pub fn configured_decode_shards(
+    pipeline_enabled: bool,
+    decoder_shards: usize,
+    (frame_peak, provider_peak): (usize, usize),
+    software_video_encoder: bool,
+) -> usize {
+    decode_shards(DecodeShardRequest {
+        pipeline_enabled,
+        requested: requested_decode_concurrency(),
+        frame_peak,
+        provider_peak,
+        cpu_ceiling: alpha2_native::decode_concurrency_ceiling(software_video_encoder),
+        decoder_shards,
+    })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DecodeShardRequest {
+    pub pipeline_enabled: bool,
+    pub requested: Option<usize>,
+    pub frame_peak: usize,
+    pub provider_peak: usize,
+    pub cpu_ceiling: usize,
+    pub decoder_shards: usize,
+}
+
+pub fn decode_shards(request: DecodeShardRequest) -> usize {
+    if !request.pipeline_enabled {
+        return 1;
+    }
+    request
+        .requested
+        .unwrap_or(MAX_DECODE_CONCURRENCY)
+        .clamp(1, MAX_DECODE_CONCURRENCY)
+        .min(request.frame_peak.max(1))
+        .min(request.decoder_shards.saturating_add(request.provider_peak))
+        .min(request.cpu_ceiling.max(1))
+        .max(request.decoder_shards)
 }
 
 const fn decode_concurrency_policy(hardware_decode: bool) -> (usize, usize) {
@@ -681,6 +725,75 @@ pub fn decoder_thread_policy(hardware_decode: bool, software_video_encoder: bool
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_work_raises_the_decode_shards_within_the_cpu_and_the_requested_count() {
+        use super::{DecodeShardRequest, decode_shards};
+        let request = |requested: Option<usize>,
+                       (frame_peak, provider_peak): (usize, usize),
+                       codec_thread_budget: usize,
+                       software_video_encoder: bool,
+                       decoder_shards: usize| DecodeShardRequest {
+            pipeline_enabled: true,
+            requested,
+            frame_peak,
+            provider_peak,
+            cpu_ceiling: alpha2_native::decode_concurrency_ceiling_for(
+                codec_thread_budget,
+                software_video_encoder,
+            ),
+            decoder_shards,
+        };
+        let rows = [
+            (request(None, (7, 6), 16, true, 1), 4),
+            (request(None, (3, 2), 16, true, 1), 3),
+            (request(None, (1, 0), 16, true, 1), 1),
+            (request(None, (2, 0), 16, false, 2), 2),
+            (request(None, (9, 0), 16, true, 1), 1),
+            (request(None, (10, 1), 16, true, 1), 2),
+            (request(None, (4, 2), 16, true, 2), 4),
+            (request(Some(2), (7, 6), 16, true, 1), 2),
+            (request(Some(1), (7, 6), 16, true, 1), 1),
+            (request(Some(9), (7, 6), 16, true, 2), 4),
+            (request(Some(0), (7, 6), 16, true, 1), 1),
+            (request(None, (7, 6), 2, true, 1), 1),
+            (request(None, (7, 6), 2, false, 1), 2),
+            (request(None, (7, 6), 4, true, 1), 3),
+            (request(None, (7, 4), 3, true, 3), 3),
+            (
+                DecodeShardRequest {
+                    pipeline_enabled: false,
+                    ..request(None, (7, 6), 16, true, 1)
+                },
+                1,
+            ),
+        ];
+        for (request, shards) in rows {
+            assert_eq!(decode_shards(request), shards, "{request:?}");
+        }
+    }
+
+    #[test]
+    fn without_provider_work_the_decode_shards_are_the_decoder_shards() {
+        for decoder_peak in 1..=9 {
+            for decoder_shards in 1..=decoder_peak.min(4) {
+                for software_video_encoder in [false, true] {
+                    let request = super::DecodeShardRequest {
+                        pipeline_enabled: true,
+                        requested: None,
+                        frame_peak: decoder_peak,
+                        provider_peak: 0,
+                        cpu_ceiling: alpha2_native::decode_concurrency_ceiling_for(
+                            16,
+                            software_video_encoder,
+                        ),
+                        decoder_shards,
+                    };
+                    assert_eq!(super::decode_shards(request), decoder_shards, "{request:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn an_ignored_thread_setting_is_not_reported_as_explicit() {
         use std::ffi::OsStr;
