@@ -404,9 +404,38 @@ jobs:
           steps: ${{ toJSON(steps) }}
           ledger: ${{ env.LEDGER }}
 
+  advisories:
+    if: >-
+      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',advisories,')) &&
+      needs.changes.outputs.native == 'true' }}
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        id: deny
+        with:
+          command: check
+          command-arguments: advisories
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        id: deny-plugins
+        if: ${{ !cancelled() }}
+        with:
+          manifest-path: plugins/Cargo.toml
+          command: check
+          command-arguments: advisories
+      - if: always()
+        uses: ./.github/actions/test-report
+        with:
+          lane: advisories
+          group: observe
+          steps: ${{ toJSON(steps) }}
+          ledger: ${{ env.LEDGER }}
+
   test-reports:
     if: always()
-    needs: [browser-platforms, mobile-test, mobile-test-ios, gpu-validation]
+    needs: [browser-platforms, mobile-test, mobile-test-ios, gpu-validation, advisories]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

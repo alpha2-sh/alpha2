@@ -1258,12 +1258,14 @@ jobs:
         id: deny
         with:
           command: check
+          command-arguments: bans licenses sources
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         id: deny-plugins
         if: ${{ !cancelled() }}
         with:
           manifest-path: plugins/Cargo.toml
           command: check
+          command-arguments: bans licenses sources
       - if: always()
         uses: ./.github/actions/test-report
         with:
