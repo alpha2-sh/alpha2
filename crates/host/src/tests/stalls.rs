@@ -297,6 +297,7 @@ fn a_long_provider_open_that_keeps_decoding_is_not_a_stall() {
     ));
     let config = crate::decode::DecodeWorkerConfig {
         stall_timeout: LIMIT,
+        decoder_shards: 1,
         stall: Some(crate::decode::InjectedStall::SlowProgress(STEP)),
         ..decode_worker_config(providers, 2)
     };
@@ -359,6 +360,11 @@ fn a_shard_stuck_inside_an_extension_provider_is_reported_there() {
                 {"id": "a", "source_id": "animation",
                  "timeline_range": {"start": 0, "end": 120_000},
                  "source_range": {"start": 0, "end": 120_000}}
+            ]},
+            {"id": "v2", "name": "V2", "kind": "video", "clips": [
+                {"id": "b", "source_id": "animation",
+                 "timeline_range": {"start": 0, "end": 120_000},
+                 "source_range": {"start": 0, "end": 120_000}}
             ]}
         ]}
     }))
@@ -377,7 +383,14 @@ fn a_shard_stuck_inside_an_extension_provider_is_reported_there() {
         byte_budget: crate::memory::ByteBudget::exact(64 << 20),
         stall_timeout: Duration::from_millis(200),
         stall: Some(crate::decode::InjectedStall::AfterOperations(1)),
-        ..decode_worker_config(providers, 1)
+        decoder_shards: 1,
+        ..decode_worker_config(providers, 2)
+    };
+    let need = |clip: &str| FrameNeed {
+        reader: None,
+        clip_id: ClipId::new(clip).expect("clip ID"),
+        source_id: SourceId::new("animation").expect("source ID"),
+        media_time: MediaTime::ZERO,
     };
     let worker = crate::decode::DecodeWorker::spawn(
         &project,
@@ -392,12 +405,7 @@ fn a_shard_stuck_inside_an_extension_provider_is_reported_there() {
             generation: 0,
             index: 0,
             time: MediaTime::ZERO,
-            needs: vec![FrameNeed {
-                reader: None,
-                clip_id: ClipId::new("a").expect("clip ID"),
-                source_id: SourceId::new("animation").expect("source ID"),
-                media_time: MediaTime::ZERO,
-            }],
+            needs: vec![need("a"), need("b")],
             reverse_runs: HashMap::new(),
         })
         .expect("the pool takes the job");

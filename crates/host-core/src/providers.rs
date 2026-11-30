@@ -127,7 +127,7 @@ struct Diagnostics {
 
 /// A provider source, and for one decoded in order, the reader it is open for.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct OpenKey {
+pub struct OpenKey {
     source: SourceId,
     reader: Option<(ClipId, Option<NodeId>)>,
 }
@@ -288,6 +288,12 @@ impl ProviderMedia {
     #[must_use]
     pub fn supplies(&self, source: &SourceId) -> bool {
         self.specs.contains_key(source)
+    }
+
+    /// The open source `cursor` renders through, or `None` when `cursor` reads no provider source.
+    #[must_use]
+    pub fn open_source_of(&self, cursor: &DecodeCursorKey) -> Option<OpenKey> {
+        self.open_key(cursor).ok()
     }
 
     /// # Errors

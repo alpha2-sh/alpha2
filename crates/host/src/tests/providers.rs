@@ -1446,3 +1446,190 @@ fn a_latex_source_needs_no_file_and_a_formula_that_does_not_typeset_fails_confor
     assert_eq!(error.code, "CONFORM_FAILED", "{}", error.message);
     std::fs::remove_dir_all(&directory).ok();
 }
+
+#[cfg(all(unix, feature = "extensions"))]
+fn feed_once_all_open(
+    fifos: &[PathBuf],
+    bytes: &[u8],
+    within: Duration,
+) -> Vec<std::thread::JoinHandle<bool>> {
+    use std::io::Write as _;
+    let all = fifos.len();
+    let opened = Arc::new((Mutex::new(0_usize), Condvar::new()));
+    fifos
+        .iter()
+        .map(|fifo| {
+            let (fifo, bytes, opened) = (fifo.clone(), bytes.to_vec(), Arc::clone(&opened));
+            std::thread::spawn(move || {
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&fifo)
+                    .expect("open the FIFO");
+                let (count, changed) = &*opened;
+                let mut count = count.lock().expect("count");
+                *count += 1;
+                changed.notify_all();
+                let (count, waited) = changed
+                    .wait_timeout_while(count, within, |count| *count < all)
+                    .expect("count");
+                drop(count);
+                file.write_all(&bytes).expect("write the frame");
+                !waited.timed_out()
+            })
+        })
+        .collect()
+}
+
+/// POSIX: opening a FIFO for reading blocks until a writer opens it.
+#[cfg(all(unix, feature = "extensions"))]
+#[test]
+fn a_provider_only_shard_decodes_beside_the_decoder_shard() {
+    const BOTH_OPEN_WITHIN: Duration = Duration::from_secs(30);
+    let directory = scratch_directory("provider-shards");
+    let png = std::fs::read(extension_corpus("sequence_0007.png")).expect("frame");
+    let sources = ["one", "two"];
+    let fifos = sources
+        .iter()
+        .map(|source| {
+            let path = directory.join(format!("{source}.png"));
+            let made = std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .expect("mkfifo");
+            assert!(made.success());
+            path
+        })
+        .collect::<Vec<_>>();
+    let sequence = |id: &str| {
+        json!({"id": id, "locator": format!("sequence://{id}"), "kind": "video", "provider": {
+            "format": "image_sequence", "frames": ["f1"], "frame_rate": {"num": 10, "den": 1}}})
+    };
+    let clip = |id: &str, source: &str| {
+        json!({"id": id, "source_id": source,
+               "timeline_range": {"start": 0, "end": 12_000},
+               "source_range": {"start": 0, "end": 12_000}})
+    };
+    let project: Project = serde_json::from_value(json!({
+        "schema_version": 1, "id": "provider-shards", "name": "Provider shards",
+        "settings": {"width": 96, "height": 64, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+        "sources": [sequence("one"), sequence("two")],
+        "timeline": {"tracks": [
+            {"id": "v1", "name": "V1", "kind": "video", "clips": [clip("a", "one")]},
+            {"id": "v2", "name": "V2", "kind": "video", "clips": [clip("b", "two")]}
+        ]}
+    }))
+    .expect("project");
+    let providers = Arc::new(alpha2_host_core::providers::ProviderMedia::new(
+        &project,
+        alpha2_host_core::providers::ProviderFiles {
+            frames: sources
+                .iter()
+                .zip(&fifos)
+                .map(|(source, fifo)| ((*source).to_owned(), vec![Some(fifo.clone())]))
+                .collect(),
+            ..Default::default()
+        },
+        (96, 64),
+        u64::MAX,
+    ));
+    let writers = feed_once_all_open(&fifos, &png, BOTH_OPEN_WITHIN);
+    let config = crate::decode::DecodeWorkerConfig {
+        decoder_shards: 1,
+        ..decode_worker_config(providers, 2)
+    };
+    let worker = crate::decode::DecodeWorker::spawn(
+        &project,
+        &HashMap::new(),
+        &config,
+        CancelToken::default(),
+        PipelineFailure::default(),
+    )
+    .expect("decode worker");
+    let need = |clip: &str, source: &str| FrameNeed {
+        reader: None,
+        clip_id: ClipId::new(clip).expect("clip ID"),
+        source_id: SourceId::new(source).expect("source ID"),
+        media_time: MediaTime::ZERO,
+    };
+    worker
+        .send(DecodeJob {
+            generation: 0,
+            index: 0,
+            time: MediaTime::ZERO,
+            needs: vec![need("a", "one"), need("b", "two")],
+            reverse_runs: HashMap::new(),
+        })
+        .expect("the pool takes the job");
+    let decoded = worker
+        .result_timeout(BOTH_OPEN_WITHIN * 3)
+        .expect("decoded")
+        .expect("a frame set");
+    assert_eq!(decoded.frames.len(), 2);
+    let together = writers
+        .into_iter()
+        .map(|writer| writer.join().expect("writer"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        together,
+        [true, true],
+        "one shard read both sequences in turn"
+    );
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+#[cfg(feature = "extensions")]
+#[test]
+fn overlapping_sequences_decode_on_shards_without_decoder_sessions() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("overlapping-sequences");
+    let mut host = create_gpu_test_host(VideoDecodePolicy::Software).expect("host");
+    let ids = ["s1", "s2", "s3", "s4"];
+    let project = json!({
+        "schema_version": 1, "id": "sequences", "name": "Sequences",
+        "settings": {"width": 96, "height": 64, "frame_rate": {"num": 10, "den": 1}, "sample_rate": 48_000},
+        "sources": ids.iter().map(|id| json!({
+            "id": id, "locator": format!("sequence://{id}"), "kind": "video", "provider": {
+                "format": "image_sequence", "frames": ["f7", "f8", "f9", "f10"],
+                "frame_rate": {"num": 10, "den": 1}, "start_number": 7}
+        })).collect::<Vec<_>>(),
+        "timeline": {"tracks": ids.iter().map(|id| json!({
+            "id": format!("t-{id}"), "name": id, "kind": "video", "clips": [{
+                "id": format!("c-{id}"), "source_id": id,
+                "timeline_range": {"start": 0, "end": 48_000},
+                "source_range": {"start": 0, "end": 48_000}}]
+        })).collect::<Vec<_>>()}
+    });
+    let mut export = |name: &str, memory: Value| {
+        let request = json!({
+            "protocolVersion": 2, "requestId": name, "operation": "export",
+            "project": project, "assets": {},
+            "frames": ids.iter().map(|id| ((*id).to_owned(), sequence_paths()))
+                .collect::<serde_json::Map<_, _>>(),
+            "startTicks": 0, "endTicks": 48_000,
+            "frameRate": {"num": 10, "den": 1},
+            "videoCodec": "mpeg4-part2",
+            "memory": memory,
+            "output": directory.join(format!("{name}.mp4"))
+        });
+        host.handle(
+            parse_request(&request.to_string()).expect("request"),
+            &mut |_| Ok(()),
+        )
+        .expect("export")
+    };
+    let shards = 4.min(alpha2_native::decode_concurrency_ceiling(true));
+    let result = export("roomy", json!({}));
+    let performance = &result["performance"];
+    assert_eq!(performance["decodeConcurrency"], shards, "{performance}");
+    assert_eq!(performance["decodeReadPeak"], 4);
+    assert_eq!(performance["decoderSessionPeak"], 1);
+    let result = export("one-session", json!({"decoderSessionBytes": 1}));
+    let performance = &result["performance"];
+    assert_eq!(performance["decoderSessions"], 1, "{performance}");
+    assert_eq!(performance["decodeConcurrency"], shards);
+    assert_eq!(
+        std::fs::read(directory.join("roomy.mp4")).expect("roomy"),
+        std::fs::read(directory.join("one-session.mp4")).expect("one session"),
+    );
+    std::fs::remove_dir_all(&directory).ok();
+}

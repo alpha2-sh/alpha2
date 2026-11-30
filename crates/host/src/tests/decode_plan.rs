@@ -1131,7 +1131,7 @@ fn placed(
             media_time: MediaTime::ZERO,
         })
         .collect::<Vec<_>>();
-    placement.place(&needs, &[], &kinds).0
+    placement.place(&needs, &[], &kinds, |_| None::<()>).0
 }
 
 /// Placed by a hash, two clips could share a shard and leave the other idle, or a shard could get
@@ -1168,6 +1168,98 @@ fn decoder_cursors_and_file_stills_stay_on_the_shards_that_hold_sessions() {
     let mut placement = crate::decode::ShardPlacement::new(vec![2, 1, 0, 0]);
     let shards = placed(&mut placement, &["c1", "c2", "c3", "c4", "c5"], &["still"]);
     assert!(shards.iter().all(|&shard| shard < 2), "{shards:?}");
+}
+
+fn placed_with_providers(
+    placement: &mut crate::decode::ShardPlacement,
+    needs: &[(&str, &str)],
+) -> Vec<usize> {
+    let kinds = needs
+        .iter()
+        .map(|(source, _)| {
+            let kind = if source.starts_with("still") {
+                MediaKind::Image
+            } else {
+                MediaKind::Video
+            };
+            (SourceId::new(*source).expect("source ID"), kind)
+        })
+        .collect::<HashMap<_, _>>();
+    let needs = needs
+        .iter()
+        .map(|(source, clip)| FrameNeed {
+            reader: None,
+            clip_id: ClipId::new(*clip).expect("clip ID"),
+            source_id: SourceId::new(*source).expect("source ID"),
+            media_time: MediaTime::ZERO,
+        })
+        .collect::<Vec<_>>();
+    let provider_source = |(source, clip, _): &crate::decode::DecodeCursorKey| {
+        if source.as_str().starts_with("seq") {
+            Some((source.clone(), None))
+        } else if source.as_str().starts_with("anim") {
+            Some((source.clone(), Some(clip.clone())))
+        } else {
+            None
+        }
+    };
+    placement.place(&needs, &[], &kinds, provider_source).0
+}
+
+fn per_shard(shards: &[usize], count: usize) -> Vec<usize> {
+    let mut per_shard = vec![0; count];
+    for &shard in shards {
+        per_shard[shard] += 1;
+    }
+    per_shard
+}
+
+#[test]
+fn provider_needs_spread_over_every_shard_each_frame() {
+    let mut placement = crate::decode::ShardPlacement::new(vec![1, 0, 0, 0]);
+    let six = [
+        ("seq1", "a"),
+        ("seq2", "b"),
+        ("seq3", "c"),
+        ("seq4", "d"),
+        ("seq5", "e"),
+        ("seq6", "f"),
+    ];
+    let shards = placed_with_providers(&mut placement, &six);
+    assert_eq!(per_shard(&shards, 4), [2, 2, 1, 1]);
+    let shards = placed_with_providers(&mut placement, &six[2..]);
+    assert_eq!(per_shard(&shards, 4), [1, 1, 1, 1]);
+
+    let shards = placed_with_providers(
+        &mut placement,
+        &[("video", "v"), ("seq1", "a"), ("seq2", "b"), ("seq3", "c")],
+    );
+    assert_eq!(shards[0], 0);
+    assert_eq!(per_shard(&shards, 4), [1, 1, 1, 1]);
+}
+
+#[test]
+fn provider_needs_of_one_open_source_share_a_shard() {
+    let mut placement = crate::decode::ShardPlacement::new(vec![2, 0]);
+    let shards = placed_with_providers(
+        &mut placement,
+        &[("seq1", "a"), ("seq2", "c"), ("seq1", "b")],
+    );
+    assert_eq!(shards[0], shards[2]);
+    assert_ne!(shards[0], shards[1]);
+    let shards = placed_with_providers(&mut placement, &[("anim1", "a"), ("anim1", "b")]);
+    assert_ne!(shards[0], shards[1]);
+}
+
+#[test]
+fn a_file_still_goes_to_a_shard_with_sessions_whatever_the_provider_work() {
+    let mut placement = crate::decode::ShardPlacement::new(vec![1, 0, 0]);
+    let shards = placed_with_providers(
+        &mut placement,
+        &[("seq1", "a"), ("seq2", "b"), ("seq3", "c"), ("still", "s")],
+    );
+    assert_eq!(shards[3], 0);
+    assert_eq!(per_shard(&shards, 3), [2, 1, 1]);
 }
 
 /// The stall watch does not see this wait, so a missing wake would hang the export silently.
