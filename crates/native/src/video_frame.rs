@@ -736,19 +736,10 @@ impl NativeExportDecoder {
         }
     }
 
-    /// What the decoder leaves out ([`crate::NativeDecoder::dropped_layer`]); hardware sessions
-    /// never open for alpha streams, so they drop nothing.
+    /// What the decoder leaves out ([`crate::NativeDecoder::dropped_layer`]).
     #[must_use]
     pub fn dropped_layer(&self) -> Option<&crate::DroppedLayer> {
-        match &self.backend {
-            ExportDecoderBackend::Software(decoder) => decoder.dropped_layer(),
-            #[cfg(all(target_os = "linux", feature = "hwdecode"))]
-            ExportDecoderBackend::Vulkan { .. } => None,
-            #[cfg(all(target_os = "macos", feature = "hwdecode"))]
-            ExportDecoderBackend::VideoToolbox { .. } => None,
-            #[cfg(all(target_os = "windows", feature = "hwdecode"))]
-            ExportDecoderBackend::D3D12 { .. } => None,
-        }
+        self.decoder().dropped_layer()
     }
 
     /// Effective end of the selected video source.
@@ -862,6 +853,10 @@ impl NativeExportDecoder {
     /// ([`NativeDecoder::presentation_deadline`]).
     #[must_use]
     pub fn presentation_deadline(&self, time: MediaTime) -> MediaTime {
+        self.decoder().presentation_deadline(time)
+    }
+
+    const fn decoder(&self) -> &NativeDecoder {
         match &self.backend {
             ExportDecoderBackend::Software(decoder) => decoder,
             #[cfg(all(target_os = "linux", feature = "hwdecode"))]
@@ -871,7 +866,6 @@ impl NativeExportDecoder {
             #[cfg(all(target_os = "windows", feature = "hwdecode"))]
             ExportDecoderBackend::D3D12 { decoder, .. } => decoder,
         }
-        .presentation_deadline(time)
     }
 
     fn native_decoder(&mut self) -> &mut NativeDecoder {

@@ -1408,21 +1408,23 @@ impl NativeDecoder {
                 DecodeError::Unsupported("hardware export currently supports SDR only".into()),
             ));
         }
-        // A hardware session decodes only the base picture, so it would drop alpha
-        // a software decoder keeps.
-        if let Some(alpha) = selected.alpha {
-            return Err(HardwareOpenError::new(
-                crate::video_frame::HardwareDecodeFallback::AlphaChannel,
-                DecodeError::Unsupported(format!(
-                    "the stream carries alpha ({}), which {} decode drops",
-                    alpha.as_str(),
-                    spec.backend
-                )),
-            ));
-        }
-        let (time_base, decoder) = {
+        let (time_base, decoder, dropped_layer) = {
             let stream = &input.streams()[video_index];
             let parameters = stream.codecpar();
+            let dropped_layer = session_dropped_layer(&parameters, selected.alpha);
+            // FFmpeg's hwaccels decode only the base picture.
+            if let Some(alpha) = selected.alpha
+                && dropped_layer.is_none()
+            {
+                return Err(HardwareOpenError::new(
+                    crate::video_frame::HardwareDecodeFallback::AlphaChannel,
+                    DecodeError::Unsupported(format!(
+                        "the stream carries alpha ({}), which {} decode drops",
+                        alpha.as_str(),
+                        spec.backend
+                    )),
+                ));
+            }
             let preferred = AVCodec::find_decoder(parameters.codec_id).ok_or_else(|| {
                 HardwareOpenError::new(
                     NoHardwareConfig,
@@ -1491,7 +1493,7 @@ impl NativeDecoder {
             .map_err(adapter_error)
             .map_err(open_failed)?;
             reject_unused_decode_options(unused).map_err(open_failed)?;
-            (stream.time_base, decoder)
+            (stream.time_base, decoder, dropped_layer)
         };
         let (prefetched, slack) = read_presentation_slack(&mut input, video_index, time_base);
         Ok(Self {
@@ -1514,7 +1516,7 @@ impl NativeDecoder {
             recovery: Recovery::hardware(crate::recovery::time_base(time_base)),
             slack,
             prefetched,
-            dropped_layer: None,
+            dropped_layer,
         })
     }
 
@@ -2016,15 +2018,26 @@ pub fn alpha_dropped_reason(stream: &StreamInfo) -> Option<&'static str> {
     }
 }
 
-/// The software decoder for `parameters` carrying `alpha`, and what it leaves out.
-///
-/// VP9 alpha in block additions needs libvpx's decoder; HEVC's auxiliary alpha layer and MV-HEVC
-/// views have no decoder here, so the base layer decodes and the loss is reported.
+/// The software decoder for `parameters` carrying `alpha`, and what it leaves out
+/// ([`session_dropped_layer`]). VP9 alpha in block additions needs libvpx's decoder.
 fn software_decoder_for(
     parameters: &rsmpeg::avcodec::AVCodecParameters,
     alpha: Option<SourceAlpha>,
 ) -> Result<(AVCodecRef<'static>, Option<DroppedLayer>), DecodeError> {
-    let codec = software_video_decoder(parameters.codec_id)?;
+    let codec = match (alpha, libvpx_vp9()) {
+        (Some(SourceAlpha::Vp9SideData), Some(libvpx)) => libvpx,
+        _ => software_video_decoder(parameters.codec_id)?,
+    };
+    Ok((codec, session_dropped_layer(parameters, alpha)))
+}
+
+/// What a software session of `parameters` carrying `alpha` leaves out, and so what a hardware
+/// session leaves out without losing more: HEVC's auxiliary alpha layer and MV-HEVC views have no
+/// decoder here, and VP9 alpha none without libvpx's.
+fn session_dropped_layer(
+    parameters: &rsmpeg::avcodec::AVCodecParameters,
+    alpha: Option<SourceAlpha>,
+) -> Option<DroppedLayer> {
     let dropped = |code, reason: &str| {
         Some(DroppedLayer {
             code,
@@ -2032,27 +2045,21 @@ fn software_decoder_for(
         })
     };
     match alpha {
-        Some(SourceAlpha::Vp9SideData) => Ok(match libvpx_vp9() {
-            Some(libvpx) => (libvpx, None),
-            None => (codec, dropped("alpha-dropped", NO_LIBVPX_VP9)),
-        }),
-        Some(SourceAlpha::HevcAuxiliaryLayer) => {
-            Ok((codec, dropped("alpha-dropped", HEVC_ALPHA_NOT_DECODED)))
+        Some(SourceAlpha::Vp9SideData) if libvpx_vp9().is_none() => {
+            dropped("alpha-dropped", NO_LIBVPX_VP9)
         }
-        _ if parameters.codec_id == ffi::AV_CODEC_ID_HEVC
+        Some(SourceAlpha::HevcAuxiliaryLayer) => dropped("alpha-dropped", HEVC_ALPHA_NOT_DECODED),
+        None if parameters.codec_id == ffi::AV_CODEC_ID_HEVC
             && alpha2_host_core::parameter_sets::hevc_layers(
                 &alpha2_ffmpeg_bridge::codec_parameters_extradata(parameters),
             ) == Some(alpha2_host_core::parameter_sets::HevcLayers::Extra) =>
         {
-            Ok((
-                codec,
-                dropped(
-                    "extra-layers-dropped",
-                    "the HEVC layers besides the base layer are not decoded",
-                ),
-            ))
+            dropped(
+                "extra-layers-dropped",
+                "the HEVC layers besides the base layer are not decoded",
+            )
         }
-        _ => Ok((codec, None)),
+        _ => None,
     }
 }
 

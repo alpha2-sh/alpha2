@@ -1355,6 +1355,9 @@ impl ExportDecodeState {
             });
             match attempt {
                 Some(Ok(decoder)) => {
+                    if let Some(dropped) = decoder.dropped_layer() {
+                        self.decoding.note_dropped_layer(source, dropped);
+                    }
                     return Ok(crate::recovery::export(
                         decoder,
                         source,

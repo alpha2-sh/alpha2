@@ -1,5 +1,5 @@
 //! Sources with alpha: VP9's block additions through libvpx, HEVC's auxiliary layer reported
-//! dropped, and no hardware session for either.
+//! dropped on software and hardware sessions alike.
 
 use super::*;
 
@@ -102,20 +102,61 @@ fn an_hevc_alpha_source_decodes_its_base_layer_and_reports_alpha_dropped() {
     feature = "hwdecode"
 ))]
 #[test]
-fn an_alpha_source_never_opens_a_hardware_session() {
+fn an_hevc_alpha_source_opens_a_hardware_session_and_reports_alpha_dropped() {
     let Some(context) = hardware_decode_context() else {
         return;
     };
-    for name in ["vp9-alpha.webm", "hevc-alpha.mov"] {
-        let refused = open_hardware_decoder(corpus(name), &context)
-            .err()
-            .unwrap_or_else(|| panic!("{name} opened a hardware session"));
-        assert_eq!(
-            refused.reason,
-            HardwareDecodeFallback::AlphaChannel,
-            "{name}: {refused}"
-        );
+    let mut decoder = match open_hardware_decoder(corpus("hevc-alpha.mov"), &context) {
+        Ok(decoder) => decoder,
+        Err(refused) => {
+            assert_eq!(
+                refused.reason,
+                HardwareDecodeFallback::NoHardwareConfig,
+                "{refused}"
+            );
+            eprintln!("skipping: no HEVC hardware decode here ({refused})");
+            return;
+        }
+    };
+    assert_eq!(
+        decoder.dropped_layer(),
+        Some(&crate::DroppedLayer {
+            code: "alpha-dropped",
+            reason: "alpha in an HEVC auxiliary layer is not decoded".to_owned(),
+        })
+    );
+    match decoder.decode_video_next(&CancelToken::default()) {
+        Ok(frame) => assert!(frame.expect("a frame").is_hardware()),
+        Err(DecodeError::Unsupported(reason)) => {
+            assert_eq!(
+                decoder.hardware_failure(),
+                Some(HardwareDecodeFallback::DecoderOpenFailed),
+                "{reason}"
+            );
+            eprintln!("skipping: the hardware decoder refuses this 128x96 picture ({reason})");
+        }
+        Err(error) => panic!("{error:?}"),
     }
+}
+
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[test]
+fn a_source_whose_alpha_software_keeps_opens_no_hardware_session() {
+    crate::require_pinned_ffmpeg_for_tests();
+    let Some(context) = hardware_decode_context() else {
+        return;
+    };
+    let refused = open_hardware_decoder(corpus("vp9-alpha.webm"), &context)
+        .err()
+        .expect("a hardware session opened");
+    assert_eq!(
+        refused.reason,
+        HardwareDecodeFallback::AlphaChannel,
+        "{refused}"
+    );
 }
 
 /// Lossy WebP with an alpha chunk decodes to `yuva420p`; the fixtures' alpha is 200 everywhere.

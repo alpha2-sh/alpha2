@@ -57,16 +57,19 @@ fn export_over_magenta(
         )
         .unwrap_or_else(|error| panic!("{name}: {error}"));
     let diagnostics = host.failure.decode_diagnostics();
-    // A hardware decoder would drop the alpha, so none may be opened.
     let reasons = &result["performance"]["hardwareFallbackReasons"];
-    if host.hardware_decode_ready() {
-        assert_eq!(reasons["alphaChannel"], json!(1), "{name}: {result}");
+    if name.starts_with("vp9") {
+        if host.hardware_decode_ready() {
+            assert_eq!(reasons["alphaChannel"], json!(1), "{name}: {result}");
+        }
+        assert_eq!(
+            result["performance"]["hardwareDecodedFrames"],
+            json!(0),
+            "{result}"
+        );
+    } else {
+        assert_eq!(reasons.get("alphaChannel"), None, "{name}: {result}");
     }
-    assert_eq!(
-        result["performance"]["hardwareDecodedFrames"],
-        json!(0),
-        "{result}"
-    );
     let luma = decoded_planes(&output)
         .into_iter()
         .next()
@@ -122,8 +125,6 @@ fn an_hevc_alpha_source_reports_alpha_dropped() {
         let sample = luma_at(&luma, from, to);
         assert!(sample.abs_diff(173) <= 6, "columns {from}-{to}: {sample}");
     }
-    // The base layer decodes in software under every decode mode, so no hardware decoder's
-    // converted copy (VideoToolbox's is about 15 codes off) reaches the picture.
     let (_, _, software) =
         export_over_magenta("hevc-alpha.mov", VideoDecodePolicy::Software, &directory);
     let worst = luma
