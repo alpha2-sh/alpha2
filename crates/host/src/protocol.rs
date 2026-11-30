@@ -449,7 +449,6 @@ pub fn decode_capabilities_json(
     })
 }
 
-/// HEVC's auxiliary alpha layer is not decoded.
 const fn alpha_decode_codecs() -> [&'static str; 2] {
     ["prores", "vp9"]
 }

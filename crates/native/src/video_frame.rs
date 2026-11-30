@@ -452,7 +452,7 @@ impl NativeVideoFrame {
         // The surface's own siting replaces the conversion's below.
         let mut frame = crate::convert::convert_video_frame(
             &software,
-            alpha.as_ref().map(crate::alpha::FrameAlpha::Plane),
+            alpha.as_ref().map(crate::alpha::FrameAlpha::AtLumaLayout),
             rsmpeg::ffi::AV_CODEC_ID_NONE,
             crate::convert::tick_base(),
             metadata.color.unwrap_or_default(),
@@ -485,8 +485,7 @@ impl NativeVideoFrame {
         }
     }
 
-    /// The bytes of a hardware frame's alpha plane, which is uploaded rather than imported; zero
-    /// for other frames.
+    /// The bytes of a hardware frame's alpha plane; zero for other frames.
     #[must_use]
     pub fn hardware_alpha_bytes(&self) -> u64 {
         match self {
@@ -1291,7 +1290,6 @@ fn hardware_frame(
     })
 }
 
-/// The alpha plane of a decoder surface of `layout` holding `picture`, from its alpha frame.
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
     feature = "hwdecode"

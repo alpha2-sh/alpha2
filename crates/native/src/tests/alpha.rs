@@ -1,5 +1,4 @@
-//! Sources with alpha: VP9's alpha stream on a companion decoder, HEVC's auxiliary layer reported
-//! dropped on software and hardware sessions alike.
+//! Sources with alpha: VP9's alpha stream, HEVC's auxiliary layer, alpha in a format's planes.
 
 use super::*;
 
@@ -58,7 +57,6 @@ fn vp9_alpha_decodes_its_alpha_plane() {
 
 const GOP_FRAMES: usize = 30;
 
-/// Frame `index` of `vp9-alpha-gop.webm`'s luma and alpha.
 fn gop_samples(index: usize) -> (u8, u8) {
     let index = u8::try_from(index).expect("a frame index");
     (40 + 6 * index, 250 - 8 * index)
@@ -267,6 +265,74 @@ fn a_vp9_alpha_block_without_its_alpha_is_damage_to_that_packet() {
 }
 
 #[test]
+fn an_undecodable_alpha_payload_is_damage_to_its_own_packet_once() {
+    let path = rewritten_gop("alpha-gop-garbage", GOP_FRAMES, |index, payloads| {
+        Some(if index == 13 {
+            vec![0x00; 40]
+        } else {
+            payloads[index].clone()
+        })
+    });
+    for threads in [1, 4] {
+        let mut decoder = NativeDecoder::open_with_threads(&path, threads).expect("open");
+        decoder.set_decode_policy(DecodePolicy::Tolerant);
+        let mut indices = Vec::new();
+        while let Some(frame) = next_video(&mut decoder).expect("decodes") {
+            let (index, ..) = gop_frame(&frame);
+            if !(14..20).contains(&index) {
+                assert_gop_frame(&frame, index);
+            }
+            indices.push(index);
+        }
+        let expected = (0..GOP_FRAMES)
+            .filter(|index| *index != 13)
+            .collect::<Vec<_>>();
+        assert_eq!(indices, expected, "{threads} threads");
+        let damage = decoder
+            .decode_diagnostics()
+            .corrupt_packets
+            .iter()
+            .map(|packet| (packet.stage, packet.pts, packet.detail.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            damage,
+            [(
+                "video alpha",
+                Some(433),
+                Some("the alpha frame is missing".to_owned())
+            )],
+            "{threads} threads"
+        );
+    }
+    let _ = fs::remove_file(path);
+}
+
+#[test]
+fn pictures_dropped_for_their_alpha_are_one_gap_between_healthy_frames() {
+    let path = rewritten_gop("alpha-gop-gap", GOP_FRAMES, |index, payloads| {
+        [0, GOP_FRAMES - 1]
+            .contains(&index)
+            .then(|| payloads[index].clone())
+    });
+    let mut decoder = NativeDecoder::open_with_threads(&path, 1).expect("open");
+    decoder.set_decode_policy(DecodePolicy::Tolerant);
+    let mut indices = Vec::new();
+    while let Some(frame) = next_video(&mut decoder).expect("decodes") {
+        indices.push(gop_frame(&frame).0);
+    }
+    assert_eq!(indices, [0, GOP_FRAMES - 1]);
+    let diagnostics = decoder.decode_diagnostics();
+    assert_eq!(diagnostics.corrupt_packets.len(), GOP_FRAMES - 2);
+    let gaps = diagnostics
+        .video_gaps
+        .iter()
+        .map(|gap| (gap.previous_pts, gap.recovered_pts))
+        .collect::<Vec<_>>();
+    assert_eq!(gaps, [(Some(0), Some(967))]);
+    let _ = fs::remove_file(path);
+}
+
+#[test]
 fn a_vp9_source_tagged_with_alpha_whose_blocks_carry_none_decodes_opaque() {
     let path = rewritten_gop("alpha-gop-none", 5, |_, _| None);
     let probed = crate::probe(&path).expect("probe");
@@ -292,7 +358,6 @@ fn a_vp9_source_tagged_with_alpha_whose_blocks_carry_none_decodes_opaque() {
     let _ = fs::remove_file(path);
 }
 
-/// Output frame `index`'s alpha in [`misplaced_alpha_keys`].
 fn misplaced_alpha(index: usize) -> u8 {
     gop_samples(if index < 5 { index } else { index + 5 }).1
 }

@@ -1173,8 +1173,8 @@ export interface HostDecodeCapabilities {
   readonly deviceCodecs: readonly string[] | null;
   readonly codecs: readonly DecodeCodecCapability[];
   /**
-   * Codecs whose alpha the host decodes: `prores` (4444) and `vp9`. HEVC auxiliary alpha decodes
-   * opaque.
+   * Codecs whose alpha the host decodes, `prores` (4444) and `vp9`; HEVC auxiliary alpha decodes
+   * without it.
    */
   readonly alpha: readonly string[];
   /**

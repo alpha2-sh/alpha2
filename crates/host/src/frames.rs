@@ -1039,7 +1039,6 @@ fn gpu_plane_format(layout: alpha2_native_gpu::NativePlaneLayout) -> alpha2_medi
     }
 }
 
-/// The imported planes' format, with an alpha plane when `alpha` uploads one beside them.
 #[cfg(all(
     any(target_os = "linux", target_os = "macos", target_os = "windows"),
     feature = "hwdecode"

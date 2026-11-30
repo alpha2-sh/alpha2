@@ -1381,7 +1381,6 @@ impl ExportDecodeState {
         ))
     }
 
-    /// Under `hardware-required`, a session that decodes a VP9 alpha stream on the CPU is refused.
     #[cfg(all(
         any(target_os = "linux", target_os = "macos", target_os = "windows"),
         feature = "hwdecode"

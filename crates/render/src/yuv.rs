@@ -1165,7 +1165,6 @@ pub(crate) fn upload_plane(
     upload_plane_region(renderer, label, plane, size, size, texture_format)
 }
 
-/// Uploads `plane`, `width` by `height` samples, to the top left of a `texture_size` texture.
 pub(crate) fn upload_plane_region(
     renderer: &Renderer,
     label: &'static str,

@@ -200,7 +200,6 @@ fn cursor_of(clip: &str) -> crate::decode::DecodeCursorKey {
     )
 }
 
-/// One frame need for `clip` at the run's first time, the run of `times` planned behind it.
 fn run_job(clip: &str, times: &[i64]) -> DecodeJob {
     let (source, clip_id, _) = cursor_of(clip);
     DecodeJob {

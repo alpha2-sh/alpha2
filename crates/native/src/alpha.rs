@@ -15,7 +15,6 @@ use crate::recovery::{FfmpegRecovery, Recovery};
 /// The Matroska `BlockAddID` of VP9's alpha stream (`WebM`'s `alpha_mode` 1).
 const ALPHA_BLOCK_ADDITION: u64 = 1;
 
-/// A decoded picture and, for a source with an alpha stream, the alpha frame shown with it.
 #[derive(Debug)]
 pub(crate) struct RawFrame {
     picture: DecodedFrame,
@@ -30,7 +29,6 @@ impl RawFrame {
         }
     }
 
-    /// The alpha frame, whose luma is the picture's alpha plane.
     pub(crate) const fn alpha(&self) -> Option<&DecodedFrame> {
         self.alpha.as_ref()
     }
@@ -52,16 +50,13 @@ impl std::ops::Deref for RawFrame {
     }
 }
 
-/// A picture's alpha for conversion: the alpha frame decoded beside it, or a plane already at its
-/// luma's depth and alignment.
 #[derive(Clone, Copy)]
 pub(crate) enum FrameAlpha<'a> {
     Decoded(&'a DecodedFrame),
-    Plane(&'a alpha2_media::Plane),
+    AtLumaLayout(&'a alpha2_media::Plane),
 }
 
 impl FrameAlpha<'_> {
-    /// The alpha plane of a picture `width` by `height` samples of `depth` bits.
     pub(crate) fn plane(
         self,
         (width, height): (u32, u32),
@@ -70,7 +65,7 @@ impl FrameAlpha<'_> {
     ) -> Result<alpha2_media::Plane, DecodeError> {
         let plane = match self {
             Self::Decoded(frame) => alpha_plane(frame, depth, msb_aligned)?,
-            Self::Plane(plane) => plane.clone(),
+            Self::AtLumaLayout(plane) => plane.clone(),
         };
         if (plane.width, plane.height) == (width, height) {
             Ok(plane)
@@ -83,12 +78,10 @@ impl FrameAlpha<'_> {
     }
 }
 
-/// Whether `packet`, a stream's first, carries VP9 alpha in its block addition.
 pub(crate) fn carries_alpha_stream(packet: &AVPacket) -> bool {
     alpha2_ffmpeg_bridge::packet_block_addition(packet, ALPHA_BLOCK_ADDITION).is_some()
 }
 
-/// The timestamp a picture and its alpha frame share: both decoders see the packet's.
 fn pairing_pts(frame: &AVFrame) -> i64 {
     if frame.pts == ffi::AV_NOPTS_VALUE {
         frame.best_effort_timestamp
@@ -104,7 +97,6 @@ enum StreamEnd {
     Drained,
 }
 
-/// The second decoder of a VP9 alpha session and the frames waiting for their other half.
 pub(crate) struct AlphaCompanion {
     decoder: AVCodecContext,
     pictures: VecDeque<DecodedFrame>,
@@ -114,13 +106,10 @@ pub(crate) struct AlphaCompanion {
     from_stream_start: bool,
     end: StreamEnd,
     pictures_taken: u64,
+    alphas_received: u64,
 }
 
 impl AlphaCompanion {
-    /// Opens `FFmpeg`'s `vp9` for the alpha stream with `threads`, as the colour context.
-    ///
-    /// # Errors
-    /// When the decoder is missing, not allowed, or does not open.
     pub(crate) fn open(threads: i64, time_base: AVRational) -> Result<Self, DecodeError> {
         let codec = AVCodec::find_decoder_by_name(c"vp9").ok_or_else(|| {
             DecodeError::Unsupported("this FFmpeg runtime has no vp9 decoder".into())
@@ -141,6 +130,7 @@ impl AlphaCompanion {
             from_stream_start: true,
             end: StreamEnd::Open,
             pictures_taken: 0,
+            alphas_received: 0,
         })
     }
 
@@ -167,11 +157,6 @@ impl AlphaCompanion {
         self.pictures.push_back(picture);
     }
 
-    /// Sends `packet`'s alpha stream payload. A packet without one, or with one the alpha
-    /// decoder refuses, is damage to that packet.
-    ///
-    /// # Errors
-    /// What `recovery` returns for the damage, and allocation failures.
     pub(crate) fn send(
         &mut self,
         packet: &AVPacket,
@@ -205,17 +190,17 @@ impl AlphaCompanion {
             match self.decoder.send_packet(Some(&alpha)) {
                 Ok(()) => return Ok(()),
                 Err(RsmpegError::DecoderFullError) => {
-                    let held = self.alphas.len();
+                    let received = self.alphas_received;
                     self.receive_ready_alphas(recovery)?;
-                    if self.alphas.len() == held {
+                    if self.alphas_received == received {
                         return Err(DecodeError::Adapter(
                             "the alpha decoder takes no packet and returns no frame".into(),
                         ));
                     }
                 }
                 Err(error) => {
-                    recovery.error(error, "video alpha send", Some(pts))?;
-                    self.pictures_dropped_unreported.insert(pts);
+                    // FFmpeg's frame threads return an error with a later packet; pairing pins it.
+                    recovery.unless_damage(error)?;
                     return Ok(());
                 }
             }
@@ -233,9 +218,9 @@ impl AlphaCompanion {
             match self.decoder.send_packet(None) {
                 Ok(()) | Err(RsmpegError::DecoderFlushedError) => break,
                 Err(RsmpegError::DecoderFullError) => {
-                    let held = self.alphas.len();
+                    let received = self.alphas_received;
                     self.receive_ready_alphas(recovery)?;
-                    if self.alphas.len() == held {
+                    if self.alphas_received == received {
                         break;
                     }
                 }
@@ -249,7 +234,6 @@ impl AlphaCompanion {
         Ok(())
     }
 
-    /// Reports damage to the packet at `pts` and drops its picture when it comes.
     fn damaged(
         &mut self,
         pts: i64,
@@ -264,6 +248,7 @@ impl AlphaCompanion {
         loop {
             match DecodedFrame::receive(&mut self.decoder) {
                 Ok(frame) => {
+                    self.alphas_received = self.alphas_received.wrapping_add(1);
                     if frame.flags
                         & i32::try_from(ffi::AV_FRAME_FLAG_CORRUPT).expect("flag fits i32")
                         != 0
@@ -280,16 +265,11 @@ impl AlphaCompanion {
                     self.end = StreamEnd::Drained;
                     return Ok(());
                 }
-                Err(error) => recovery.error(error, "video alpha receive", None)?,
+                Err(error) => recovery.unless_damage(error)?,
             }
         }
     }
 
-    /// The next picture with its alpha frame, or `None` until more packets decode. A picture
-    /// whose alpha frame never comes, or does not fit it, is dropped as damage.
-    ///
-    /// # Errors
-    /// What `recovery` returns for the damage.
     pub(crate) fn next_pair(
         &mut self,
         recovery: &mut Recovery,
@@ -343,8 +323,6 @@ fn report_damage(pts: i64, detail: &str, recovery: &mut Recovery) -> Result<(), 
     )
 }
 
-/// Whether `alpha` can be `picture`'s alpha plane: the same size, and luma of eight bits or of
-/// the picture's depth.
 fn alpha_fits(picture: &AVFrame, alpha: &AVFrame) -> Result<(), String> {
     if (alpha.width, alpha.height) != (picture.width, picture.height) {
         return Err(format!(
@@ -356,7 +334,7 @@ fn alpha_fits(picture: &AVFrame, alpha: &AVFrame) -> Result<(), String> {
     let picture_depth =
         alpha2_ffmpeg_bridge::sample_profile(picture.format).map(|profile| profile.bit_depth);
     match (depth(alpha.format), picture_depth) {
-        (Some(8), _) | (Some(_), None) => Ok(()),
+        (Some(8), _) => Ok(()),
         (Some(alpha), Some(picture)) if u32::from(alpha) == u32::from(picture) => Ok(()),
         (alpha, picture) => Err(format!(
             "the alpha frame's depth {alpha:?} does not fit the picture's {picture:?}"
@@ -364,12 +342,6 @@ fn alpha_fits(picture: &AVFrame, alpha: &AVFrame) -> Result<(), String> {
     }
 }
 
-/// The alpha plane of a picture `depth` bits deep from `alpha`'s luma: shared when the depths
-/// and alignments match, else each 8-bit value widened to `round(v * (2^depth - 1) / 255)`, and
-/// placed in the sample's high bits when `msb_aligned`.
-///
-/// # Errors
-/// When `alpha` has no luma plane alpha2 reads.
 fn alpha_plane(
     alpha: &DecodedFrame,
     depth: u8,

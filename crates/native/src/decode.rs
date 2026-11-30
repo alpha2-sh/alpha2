@@ -185,7 +185,6 @@ pub struct NativeDecoder {
     prefetched: Prefetched,
     /// What this decoder does not decode of its stream (an alpha channel, extra layers).
     dropped_layer: Option<DroppedLayer>,
-    /// The decoder of VP9's alpha stream, for a source that carries one.
     alpha: Option<AlphaCompanion>,
 }
 
@@ -1558,17 +1557,21 @@ impl NativeDecoder {
         std::mem::take(&mut self.stages)
     }
 
-    /// The next frame decoded, with its alpha frame when the source has an alpha stream.
     pub(crate) fn receive_available_raw(
         &mut self,
         cancel: &CancelToken,
     ) -> Result<Option<RawFrame>, DecodeError> {
         if self.alpha.is_none() {
-            return Ok(self.receive_picture(cancel)?.map(RawFrame::opaque));
+            let Some(picture) = self.receive_picture(cancel)? else {
+                return Ok(None);
+            };
+            self.recovery.progress(shown_pts(&picture))?;
+            return Ok(Some(RawFrame::opaque(picture)));
         }
         loop {
             let companion = self.alpha.as_mut().expect("an alpha companion");
             if let Some(pair) = companion.next_pair(&mut self.recovery)? {
+                self.recovery.progress(shown_pts(&pair))?;
                 return Ok(Some(pair));
             }
             let Some(picture) = self.receive_picture(cancel)? else {
@@ -1604,13 +1607,6 @@ impl NativeDecoder {
                     }
                     #[cfg(test)]
                     VIDEO_FRAMES_DECODED.with(|decoded| decoded.set(decoded.get() + 1));
-                    self.recovery.progress(crate::recovery::pts(
-                        if frame.best_effort_timestamp == ffi::AV_NOPTS_VALUE {
-                            frame.pts
-                        } else {
-                            frame.best_effort_timestamp
-                        },
-                    ))?;
                     return Ok(Some(frame));
                 }
                 Err(RsmpegError::DecoderDrainError | RsmpegError::DecoderFlushedError) => {
@@ -1956,8 +1952,6 @@ impl NativeDecoder {
 }
 
 impl NativeDecoder {
-    /// Receives what the decoder has ready into `pending` for a send it refused, returning whether
-    /// that made progress: a frame, a picture held for its alpha frame, or reported damage.
     fn drain_into_pending(&mut self, cancel: &CancelToken) -> Result<bool, DecodeError> {
         let corrupt_before = self.recovery.diagnostics.corrupt_packets.len();
         let taken_before = self.alpha.as_ref().map(AlphaCompanion::pictures_taken);
@@ -2062,8 +2056,14 @@ pub fn alpha_dropped_reason(stream: &StreamInfo) -> Option<&'static str> {
     }
 }
 
-/// The alpha stream's decoder for a VP9 alpha stream whose first packet in `prefetched` carries
-/// one, or the alpha dropped for one whose packets carry none.
+fn shown_pts(frame: &AVFrame) -> Option<i64> {
+    crate::recovery::pts(if frame.best_effort_timestamp == ffi::AV_NOPTS_VALUE {
+        frame.pts
+    } else {
+        frame.best_effort_timestamp
+    })
+}
+
 fn alpha_companion(
     alpha: Option<SourceAlpha>,
     prefetched: &Prefetched,
@@ -2092,9 +2092,7 @@ fn alpha_companion(
     Ok((Some(AlphaCompanion::open(threads, time_base)?), None))
 }
 
-/// What a software session of `parameters` carrying `alpha` leaves out, and so what a hardware
-/// session leaves out without losing more: `FFmpeg` decodes no HEVC auxiliary alpha layer or
-/// MV-HEVC view.
+/// `FFmpeg` decodes no HEVC auxiliary alpha layer or MV-HEVC view.
 fn session_dropped_layer(
     parameters: &rsmpeg::avcodec::AVCodecParameters,
     alpha: Option<SourceAlpha>,

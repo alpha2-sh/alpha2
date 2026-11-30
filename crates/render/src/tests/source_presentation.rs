@@ -820,11 +820,8 @@ fn gpu_plane_presentation_samples_only_the_visible_rect_of_a_padded_image() {
     );
 }
 
-/// Imported NV12 planes with an alpha plane uploaded beside them show what the same samples show
-/// uploaded from the CPU, the alpha plane covering only the picture of a padded image. Alpha
-/// codes sit away from the ties an 8-bit store rounds either way.
 #[test]
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "two presentations and four refusals")]
 fn gpu_planes_with_an_uploaded_alpha_plane_match_a_cpu_upload_with_alpha() {
     let _lock = gpu_test_lock();
     let renderer = Renderer::new(gpu());
@@ -835,6 +832,7 @@ fn gpu_planes_with_an_uploaded_alpha_plane_match_a_cpu_upload_with_alpha() {
     let chroma = (0..width * coded_height / 2)
         .map(|index| u8::try_from(90 + (index * 11) % 80).expect("a code"))
         .collect::<Vec<_>>();
+    // Away from the ties an 8-bit store rounds either way on some GPUs.
     let alpha = (0..width * height)
         .map(|index| [0_u8, 37, 101, 163, 222, 255][usize::try_from(index % 6).expect("index")])
         .collect::<Vec<_>>();

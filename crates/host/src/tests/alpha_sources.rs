@@ -38,8 +38,7 @@ fn export_over_magenta(
 /// The result, its `decodeDiagnostics` and every plane of every frame.
 type MagentaExport = (Value, Value, Vec<Vec<Vec<u8>>>);
 
-/// [`export_over_magenta`] with every plane of every frame, or the export's failure. No source
-/// is refused a hardware session for its alpha.
+/// [`export_over_magenta`] with every plane of every frame, or the export's failure.
 fn export_frames_over_magenta(
     name: &str,
     policy: VideoDecodePolicy,
@@ -202,8 +201,6 @@ const fn decodes_vp9_in_hardware(_host: &Host) -> Option<bool> {
     Some(false)
 }
 
-/// The colour of a VP9 alpha source decodes in hardware where the device decodes VP9, its alpha
-/// on the CPU, and the export matches the software decode's within the hardware import class.
 #[test]
 fn a_vp9_alpha_export_decodes_its_colour_in_hardware_as_software_does() {
     let _gpu = gpu_test_lock();
