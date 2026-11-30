@@ -126,7 +126,7 @@ fn decode(
             format: Format::ExrSequence,
             width: image.width,
             height: image.height,
-            pixels: FramePixels::LinearF16(image.pixels.into()),
+            pixels: FramePixels::LinearF16(image.pixels),
             color: Some(image.color),
             diagnostics: image.diagnostics,
         });

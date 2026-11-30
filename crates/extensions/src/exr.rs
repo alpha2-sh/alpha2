@@ -17,6 +17,7 @@ use exr::block::reader::ChunksReader as _;
 use exr::meta::BlockDescription;
 use exr::meta::attribute::{ChannelDescription, ChannelList, SampleType};
 use half::f16;
+use half::slice::{HalfBitsSliceExt as _, HalfFloatSliceExt as _};
 
 use crate::api::{
     ColorOrigin, Diagnostic, ExtensionError, Format, FramePixels, LinearColor, ProbeReport,
@@ -65,7 +66,7 @@ impl VisualProvider for ExrProvider {
             frame: VisualFrame {
                 width: image.width,
                 height: image.height,
-                pixels: FramePixels::LinearF16(image.pixels.into()),
+                pixels: FramePixels::LinearF16(image.pixels),
                 index: 0,
                 start: MediaTime::from_ticks(i64::MIN),
                 end: None,
@@ -116,7 +117,7 @@ pub(crate) struct ExrImage {
     pub(crate) width: u32,
     pub(crate) height: u32,
     /// Premultiplied linear BT.709 RGBA half floats.
-    pub(crate) pixels: Vec<u16>,
+    pub(crate) pixels: Arc<[u16]>,
     pub(crate) color: LinearColor,
     pub(crate) diagnostics: Vec<Diagnostic>,
 }
@@ -209,18 +210,7 @@ pub(crate) fn decode_exr(
     }
 
     let matrix = to_bt709(color.chromaticities);
-    let mut canvas = Canvas::new(&header, display, (width, height), shown, matrix);
-    reader
-        .filter_chunks(false, |_, tile, block| {
-            block.layer == part && tile.is_largest_resolution_level()
-        })
-        .map_err(exr_error)?
-        .decompress_sequential(false, |_, block| {
-            canvas.place_block(&block, &header.channels);
-            Ok(())
-        })
-        .map_err(exr_error)?;
-    let Canvas { pixels, counts, .. } = canvas;
+    let (pixels, counts) = read_part(reader, part, &header, shown, matrix)?;
     if counts.non_finite > 0 {
         diagnostics.push(Diagnostic::NonFiniteSamples {
             count: counts.non_finite,
@@ -238,6 +228,30 @@ pub(crate) fn decode_exr(
         color,
         diagnostics,
     })
+}
+
+fn read_part(
+    reader: exr::block::reader::Reader<Cursor<&[u8]>>,
+    part: usize,
+    header: &exr::meta::header::Header,
+    shown: [Option<usize>; 4],
+    matrix: Option<[[f32; 3]; 3]>,
+) -> Result<(Arc<[u16]>, Counts), ExtensionError> {
+    let display = header.shared_attributes.display_window;
+    let mut pixels: Arc<[u16]> = std::iter::repeat_n(0, display.size.area() * 4).collect();
+    let mut canvas = Canvas::new(header, shown, matrix, Arc::make_mut(&mut pixels));
+    reader
+        .filter_chunks(false, |_, tile, block| {
+            block.layer == part && tile.is_largest_resolution_level()
+        })
+        .map_err(exr_error)?
+        .decompress_sequential(false, |_, block| {
+            canvas.place_block(&block, &header.channels);
+            Ok(())
+        })
+        .map_err(exr_error)?;
+    let Canvas { counts, .. } = canvas;
+    Ok((pixels, counts))
 }
 
 /// Refuses a channel list stored under a name other than `channels`. The exr reader checks such
@@ -389,116 +403,276 @@ fn place(offset: i64, at: usize, size: usize) -> Option<usize> {
         .filter(|position| *position < size)
 }
 
+struct Displayed {
+    samples_before: usize,
+    positions: std::ops::Range<usize>,
+}
+
+fn displayed(offset: i64, start: usize, count: usize, size: usize) -> Option<Displayed> {
+    let first = offset.checked_add(i64::try_from(start).ok()?)?;
+    let end = first.checked_add(i64::try_from(count).ok()?)?;
+    let samples_before = usize::try_from(first.checked_neg()?.max(0)).ok()?;
+    let positions = usize::try_from(first.max(0)).ok()?..usize::try_from(end).ok()?.min(size);
+    (positions.start < positions.end).then_some(Displayed {
+        samples_before,
+        positions,
+    })
+}
+
 /// The display-window canvas, filled row by row as blocks decompress.
-struct Canvas {
+struct Canvas<'a> {
     width: usize,
     height: usize,
     /// Data window offset in the display window; both are within `i32`.
     offset: (i64, i64),
     /// Channel indices for red, green, blue, and alpha.
     shown: [Option<usize>; 4],
-    matrix: Option<[[f32; 3]; 3]>,
-    /// One block row per channel, until the last channel is read.
-    row: Vec<Vec<f32>>,
-    pixels: Vec<u16>,
+    rows: Rows,
+    pixels: &'a mut [u16],
     counts: Counts,
 }
 
-impl Canvas {
+enum Rows {
+    HalfBits,
+    Floats(FloatRows),
+}
+
+impl<'a> Canvas<'a> {
     fn new(
         header: &exr::meta::header::Header,
-        display: exr::meta::attribute::IntegerBounds,
-        (width, height): (u32, u32),
         shown: [Option<usize>; 4],
         matrix: Option<[[f32; 3]; 3]>,
+        pixels: &'a mut [u16],
     ) -> Self {
+        let display = header.shared_attributes.display_window;
         let position = header.own_attributes.layer_position;
+        let sample_types =
+            shown.map(|slot| slot.map(|index| header.channels.list[index].sample_type));
+        let shown_as_stored = matrix.is_none()
+            && sample_types
+                .iter()
+                .flatten()
+                .all(|sample_type| *sample_type == SampleType::F16);
         let mut canvas = Self {
-            width: width as usize,
-            height: height as usize,
+            width: display.size.x(),
+            height: display.size.y(),
             offset: (
                 i64::from(position.x()) - i64::from(display.position.x()),
                 i64::from(position.y()) - i64::from(display.position.y()),
             ),
             shown,
-            matrix,
-            row: vec![Vec::new(); header.channels.list.len()],
-            pixels: vec![0; width as usize * height as usize * 4],
+            rows: if shown_as_stored {
+                Rows::HalfBits
+            } else {
+                Rows::Floats(FloatRows {
+                    stored_as_half: sample_types
+                        .map(|sample_type| sample_type == Some(SampleType::F16)),
+                    matrix,
+                    samples: Default::default(),
+                    halves: Vec::new(),
+                    row: Vec::new(),
+                })
+            },
+            pixels,
             counts: Counts::default(),
         };
-        // Pixels a block leaves unwritten show as zero samples.
-        let blank = canvas.pixel(|_| Some(0.0));
-        let size = header.layer_size;
-        for data_y in 0..size.y() {
-            let Some(y) = place(canvas.offset.1, data_y, canvas.height) else {
-                continue;
-            };
-            for data_x in 0..size.x() {
-                if let Some(x) = place(canvas.offset.0, data_x, canvas.width) {
-                    canvas.pixels[(y * canvas.width + x) * 4..][..4].copy_from_slice(&blank);
-                }
-            }
-        }
+        canvas.fill_with_zero_samples(header.layer_size);
         canvas
     }
 
-    /// One pixel from its channel samples (`None` if absent), counting replaced samples.
-    fn pixel(&mut self, mut sample: impl FnMut(usize) -> Option<f32>) -> [u16; 4] {
-        let shown = self.shown;
-        let counts = &mut self.counts;
-        let mut value = |slot: usize, missing: f32| {
-            shown[slot].and_then(&mut sample).map_or(missing, |value| {
-                if value.is_finite() {
-                    value
-                } else {
-                    counts.non_finite += 1;
-                    0.0
-                }
-            })
+    fn fill_with_zero_samples(&mut self, size: exr::math::Vec2<usize>) {
+        let alpha = if self.shown[3].is_some() { 0.0 } else { 1.0 };
+        let rgb = match &self.rows {
+            Rows::Floats(FloatRows {
+                matrix: Some(matrix),
+                ..
+            }) => multiply(matrix, [0.0; 3]),
+            _ => [0.0; 3],
         };
-        let alpha = value(3, 1.0).clamp(0.0, 1.0);
-        let mut rgb = [value(0, 0.0), value(1, 0.0), value(2, 0.0)];
-        if let Some(matrix) = &self.matrix {
-            rgb = multiply(matrix, rgb);
+        let zero_samples =
+            [rgb[0], rgb[1], rgb[2], alpha].map(|value| f16::from_f32(value).to_bits());
+        if zero_samples == [0; 4] {
+            return;
         }
-        [rgb[0], rgb[1], rgb[2], alpha].map(|value| to_half(value, counts))
+        let (Some(rows), Some(columns)) = (
+            displayed(self.offset.1, 0, size.y(), self.height),
+            displayed(self.offset.0, 0, size.x(), self.width),
+        ) else {
+            return;
+        };
+        let columns = columns.positions;
+        for y in rows.positions {
+            let row = &mut self.pixels[(y * self.width + columns.start) * 4..][..columns.len() * 4];
+            for pixel in row.as_chunks_mut::<4>().0 {
+                *pixel = zero_samples;
+            }
+        }
     }
 
     /// Places a decompressed block; each row is placed once its last channel is read.
     fn place_block(&mut self, block: &exr::block::UncompressedBlock, channels: &ChannelList) {
         let last = channels.list.len() - 1;
+        let mut lines = [None::<&[u8]>; 4];
         for line in block.lines(channels) {
-            let channel = line.location.channel;
-            if self.shown.contains(&Some(channel)) {
-                let row = &mut self.row[channel];
-                row.clear();
-                match channels.list[channel].sample_type {
-                    SampleType::F16 => row.extend(
-                        line.read_samples::<f16>()
-                            .map(|sample| sample.map_or(f32::NAN, f16::to_f32)),
-                    ),
-                    _ => row.extend(
-                        line.read_samples::<f32>()
-                            .map(|sample| sample.unwrap_or(f32::NAN)),
-                    ),
+            let location = line.location;
+            for (slot, shown) in self.shown.iter().enumerate() {
+                if *shown == Some(location.channel) {
+                    lines[slot] = Some(line.value);
                 }
             }
-            if channel != last {
+            if location.channel != last {
                 continue;
             }
-            let Some(y) = place(self.offset.1, line.location.position.y(), self.height) else {
+            let row = std::mem::take(&mut lines);
+            let Some(y) = place(self.offset.1, location.position.y(), self.height) else {
                 continue;
             };
-            for at in 0..line.location.sample_count {
-                let data_x = line.location.position.x() + at;
-                let Some(x) = place(self.offset.0, data_x, self.width) else {
-                    continue;
-                };
-                let row = std::mem::take(&mut self.row);
-                let pixel = self.pixel(|channel| row[channel].get(at).copied());
-                self.row = row;
-                self.pixels[(y * self.width + x) * 4..][..4].copy_from_slice(&pixel);
+            let Some(Displayed {
+                samples_before,
+                positions,
+            }) = displayed(
+                self.offset.0,
+                location.position.x(),
+                location.sample_count,
+                self.width,
+            )
+            else {
+                continue;
+            };
+            let target =
+                &mut self.pixels[(y * self.width + positions.start) * 4..][..positions.len() * 4];
+            match &mut self.rows {
+                Rows::HalfBits => {
+                    place_half_bits(&row, samples_before, target, &mut self.counts);
+                }
+                Rows::Floats(floats) => {
+                    floats.place(&row, samples_before, target, &mut self.counts);
+                }
             }
+        }
+    }
+}
+
+const HALF_NON_FINITE: u16 = f16::INFINITY.to_bits();
+const HALF_ONE: u16 = f16::ONE.to_bits();
+const HALF_NEGATIVE_ZERO: u16 = f16::NEG_ZERO.to_bits();
+
+fn place_half_bits(
+    lines: &[Option<&[u8]>; 4],
+    samples_before: usize,
+    target: &mut [u16],
+    counts: &mut Counts,
+) {
+    for (slot, line) in lines.iter().enumerate() {
+        let pixels = target.as_chunks_mut::<4>().0;
+        let Some(line) = line else {
+            let missing = if slot == 3 { HALF_ONE } else { 0 };
+            for pixel in pixels {
+                pixel[slot] = missing;
+            }
+            continue;
+        };
+        let samples = line
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .skip(samples_before)
+            .map(|sample| u16::from_ne_bytes(*sample));
+        for (pixel, bits) in pixels.iter_mut().zip(samples) {
+            pixel[slot] = if bits & HALF_NON_FINITE == HALF_NON_FINITE {
+                counts.non_finite += 1;
+                0
+            } else if slot == 3 && bits > HALF_NEGATIVE_ZERO {
+                0
+            } else if slot == 3 && bits > HALF_ONE && bits < HALF_NEGATIVE_ZERO {
+                HALF_ONE
+            } else {
+                bits
+            };
+        }
+    }
+}
+
+struct FloatRows {
+    stored_as_half: [bool; 4],
+    matrix: Option<[[f32; 3]; 3]>,
+    samples: [Vec<f32>; 4],
+    halves: Vec<u16>,
+    row: Vec<f32>,
+}
+
+impl FloatRows {
+    fn place(
+        &mut self,
+        lines: &[Option<&[u8]>; 4],
+        samples_before: usize,
+        target: &mut [u16],
+        counts: &mut Counts,
+    ) {
+        let count = target.len() / 4;
+        for (slot, samples) in self.samples.iter_mut().enumerate() {
+            samples.clear();
+            if let Some(line) = lines[slot] {
+                if self.stored_as_half[slot] {
+                    self.halves.clear();
+                    self.halves.extend(
+                        line.as_chunks::<2>()
+                            .0
+                            .iter()
+                            .skip(samples_before)
+                            .take(count)
+                            .map(|sample| u16::from_ne_bytes(*sample)),
+                    );
+                    samples.resize(self.halves.len(), 0.0);
+                    self.halves
+                        .reinterpret_cast::<f16>()
+                        .convert_to_f32_slice(samples);
+                } else {
+                    samples.extend(
+                        line.as_chunks::<4>()
+                            .0
+                            .iter()
+                            .skip(samples_before)
+                            .take(count)
+                            .map(|sample| f32::from_ne_bytes(*sample)),
+                    );
+                }
+                for sample in samples.iter_mut() {
+                    if !sample.is_finite() {
+                        counts.non_finite += 1;
+                        *sample = 0.0;
+                    }
+                }
+            }
+            samples.resize(count, if slot == 3 { 1.0 } else { 0.0 });
+        }
+        let [red, green, blue, alpha] = &self.samples;
+        self.row.clear();
+        self.row.resize(count * 4, 0.0);
+        let channels = red.iter().zip(green).zip(blue).zip(alpha);
+        for (pixel, (((red, green), blue), alpha)) in
+            self.row.as_chunks_mut::<4>().0.iter_mut().zip(channels)
+        {
+            let mut rgb = [*red, *green, *blue];
+            if let Some(matrix) = &self.matrix {
+                rgb = multiply(matrix, rgb);
+            }
+            *pixel = [rgb[0], rgb[1], rgb[2], alpha.clamp(0.0, 1.0)];
+        }
+        target
+            .reinterpret_cast_mut::<f16>()
+            .convert_from_f32_slice(&self.row);
+        for (bits, value) in target.iter_mut().zip(&self.row) {
+            if *bits & HALF_NON_FINITE != HALF_NON_FINITE {
+                continue;
+            }
+            *bits = if value.is_nan() {
+                counts.non_finite += 1;
+                0
+            } else {
+                counts.out_of_range += 1;
+                if *value > 0.0 { f16::MAX } else { f16::MIN }.to_bits()
+            };
         }
     }
 }
@@ -508,21 +682,6 @@ impl Canvas {
 struct Counts {
     non_finite: usize,
     out_of_range: usize,
-}
-
-/// A value as half-float bits, clamping and counting out-of-range values; NaN becomes `0` and is
-/// counted as non-finite.
-fn to_half(value: f32, counts: &mut Counts) -> u16 {
-    if value.is_nan() {
-        counts.non_finite += 1;
-        return 0;
-    }
-    let half = f16::from_f32(value);
-    if half.is_infinite() {
-        counts.out_of_range += 1;
-        return if value > 0.0 { f16::MAX } else { f16::MIN }.to_bits();
-    }
-    half.to_bits()
 }
 
 /// Channel indices shown as RGBA: R, G, B or Y for all three, plus A. `None` with neither.

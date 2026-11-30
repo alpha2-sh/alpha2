@@ -760,3 +760,373 @@ fn a_b44_block_whose_deltas_wrap_decodes_without_a_panic() {
         opened.err()
     );
 }
+
+#[cfg(feature = "exr")]
+#[derive(Clone)]
+struct Stored {
+    name: &'static str,
+    values: Vec<f32>,
+    float: bool,
+}
+
+#[cfg(feature = "exr")]
+#[derive(Clone, Copy)]
+struct Windows {
+    layer: (i32, i32),
+    display: (i32, i32, usize, usize),
+}
+
+#[cfg(feature = "exr")]
+fn exr_with(
+    width: usize,
+    channels: &[Stored],
+    windows: Windows,
+    compression: exr::prelude::Compression,
+    blocks: exr::prelude::Blocks,
+) -> Arc<[u8]> {
+    use exr::prelude::{
+        AnyChannel, AnyChannels, Blocks, FlatSamples, Image, IntegerBounds, LineOrder, Vec2,
+        WritableImage as _,
+    };
+    let list = channels
+        .iter()
+        .map(|channel| {
+            let samples = if channel.float {
+                FlatSamples::F32(channel.values.clone())
+            } else {
+                FlatSamples::F16(
+                    channel
+                        .values
+                        .iter()
+                        .map(|value| half::f16::from_f32(*value))
+                        .collect(),
+                )
+            };
+            AnyChannel::new(channel.name, samples)
+        })
+        .collect();
+    let height = channels[0].values.len() / width;
+    let mut image = Image::from_channels((width, height), AnyChannels::sort(list));
+    image.layer_data.encoding.compression = compression;
+    image.layer_data.encoding.blocks = blocks;
+    if blocks == Blocks::ScanLines {
+        image.layer_data.encoding.line_order = LineOrder::Increasing;
+    }
+    image.layer_data.attributes.layer_position = Vec2(windows.layer.0, windows.layer.1);
+    image.attributes.display_window = IntegerBounds::new(
+        Vec2(windows.display.0, windows.display.1),
+        Vec2(windows.display.2, windows.display.3),
+    );
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    image
+        .write()
+        .non_parallel()
+        .to_buffered(&mut buffer)
+        .expect("write");
+    buffer.into_inner().into()
+}
+
+#[cfg(feature = "exr")]
+fn pixel_alone(
+    samples: [Option<f32>; 4],
+    matrix: Option<&[[f32; 3]; 3]>,
+    replaced: &mut [usize; 2],
+) -> [u16; 4] {
+    let mut value = |slot: usize, missing: f32| {
+        samples[slot].map_or(missing, |value| {
+            if value.is_finite() {
+                value
+            } else {
+                replaced[0] += 1;
+                0.0
+            }
+        })
+    };
+    let alpha = value(3, 1.0).clamp(0.0, 1.0);
+    let mut rgb = [value(0, 0.0), value(1, 0.0), value(2, 0.0)];
+    if let Some(matrix) = matrix {
+        rgb = matrix.map(|row| row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2]);
+    }
+    [rgb[0], rgb[1], rgb[2], alpha].map(|value| {
+        if value.is_nan() {
+            replaced[0] += 1;
+            return 0;
+        }
+        let half = half::f16::from_f32(value);
+        if half.is_infinite() {
+            replaced[1] += 1;
+            return if value > 0.0 {
+                half::f16::MAX
+            } else {
+                half::f16::MIN
+            }
+            .to_bits();
+        }
+        half.to_bits()
+    })
+}
+
+#[cfg(feature = "exr")]
+fn pixel_by_pixel(
+    width: usize,
+    channels: &[Stored],
+    windows: Windows,
+    matrix: Option<&[[f32; 3]; 3]>,
+) -> (Vec<u16>, [usize; 2]) {
+    let find = |name: &str| channels.iter().position(|channel| channel.name == name);
+    let color = match (find("R"), find("G"), find("B"), find("Y")) {
+        (Some(red), Some(green), Some(blue), _) => [red, green, blue],
+        (_, _, _, Some(luma)) => [luma; 3],
+        _ => panic!("no color channels"),
+    };
+    let shown = [Some(color[0]), Some(color[1]), Some(color[2]), find("A")];
+    let height = channels[0].values.len() / width;
+    let (left, top, display_width, display_height) = windows.display;
+    let mut pixels = vec![0_u16; display_width * display_height * 4];
+    let mut replaced = [0; 2];
+    let shown_at = |layer: i32, origin: i32, at: usize, size: usize| {
+        let position = i64::from(layer) - i64::from(origin) + i64::try_from(at).ok()?;
+        usize::try_from(position).ok().filter(|at| *at < size)
+    };
+    for data_y in 0..height {
+        for data_x in 0..width {
+            let (Some(x), Some(y)) = (
+                shown_at(windows.layer.0, left, data_x, display_width),
+                shown_at(windows.layer.1, top, data_y, display_height),
+            ) else {
+                continue;
+            };
+            let samples = shown.map(|channel| {
+                channel.map(|channel| {
+                    let stored = &channels[channel];
+                    let value = stored.values[data_y * width + data_x];
+                    if stored.float {
+                        value
+                    } else {
+                        half::f16::from_f32(value).to_f32()
+                    }
+                })
+            });
+            let at = (y * display_width + x) * 4;
+            pixels[at..at + 4].copy_from_slice(&pixel_alone(samples, matrix, &mut replaced));
+        }
+    }
+    (pixels, replaced)
+}
+
+#[cfg(feature = "exr")]
+fn assert_decodes_pixel_by_pixel(
+    what: &str,
+    file: Arc<[u8]>,
+    primaries: Option<alpha2_model::LinearPrimaries>,
+    expected: &(Vec<u16>, [usize; 2]),
+) {
+    let mut source = Registry::with_defaults()
+        .open(
+            &ProviderSource::Exr { primaries },
+            Some(file),
+            Arc::new(NoResources),
+        )
+        .expect("open");
+    let replaced = source
+        .report()
+        .diagnostics
+        .iter()
+        .fold([0; 2], |mut replaced, diagnostic| {
+            match diagnostic {
+                Diagnostic::NonFiniteSamples { count } => replaced[0] = *count,
+                Diagnostic::OutOfHalfRange { count } => replaced[1] = *count,
+                _ => {}
+            }
+            replaced
+        });
+    assert_eq!(replaced, expected.1, "{what}: samples replaced");
+    let frame = source.render(ms(0), (0, 0)).expect("frame");
+    let FramePixels::LinearF16(halves) = &frame.pixels else {
+        panic!("{what}: an OpenEXR frame is linear half floats");
+    };
+    assert_eq!(halves.len(), expected.0.len(), "{what}");
+    let differs = halves
+        .iter()
+        .zip(&expected.0)
+        .position(|(decoded, expected)| decoded != expected);
+    assert_eq!(
+        differs.map(|at| (at / 4, at % 4, halves[at], expected.0[at])),
+        None,
+        "{what}: (pixel, channel, decoded, expected)"
+    );
+}
+
+#[cfg(feature = "exr")]
+struct Conversion {
+    primaries: Option<alpha2_model::LinearPrimaries>,
+    matrix: Option<[[f32; 3]; 3]>,
+}
+
+#[cfg(feature = "exr")]
+fn exr_conversions() -> [Conversion; 2] {
+    let ap1 = alpha2_model::LinearPrimaries::AcesAp1;
+    [
+        Conversion {
+            primaries: None,
+            matrix: None,
+        },
+        Conversion {
+            primaries: Some(ap1),
+            matrix: crate::exr::matrix_to_bt709(ap1),
+        },
+    ]
+}
+
+#[cfg(feature = "exr")]
+#[test]
+fn every_half_float_decodes_to_what_its_pixel_alone_becomes() {
+    use exr::prelude::{Blocks, Compression};
+    let whole = Windows {
+        layer: (0, 0),
+        display: (0, 0, 256, 256),
+    };
+    let halves = |name, step: u16, offset: u16| Stored {
+        name,
+        values: (0..=u16::MAX)
+            .map(|at| half::f16::from_bits(at.wrapping_mul(step).wrapping_add(offset)).to_f32())
+            .collect(),
+        float: false,
+    };
+    let sets = [
+        (
+            "RGBA",
+            vec![
+                halves("R", 1, 0),
+                halves("G", 3, 7),
+                halves("B", 5, 11),
+                halves("A", 40_503, 0),
+            ],
+        ),
+        (
+            "RGB",
+            vec![halves("R", 1, 0), halves("G", 3, 7), halves("B", 5, 11)],
+        ),
+        ("Y", vec![halves("Y", 1, 0)]),
+        ("YA", vec![halves("Y", 1, 0), halves("A", 40_503, 0)]),
+    ];
+    for (names, channels) in &sets {
+        for Conversion { primaries, matrix } in exr_conversions() {
+            assert_decodes_pixel_by_pixel(
+                &format!("{names}, {primaries:?}"),
+                exr_with(256, channels, whole, Compression::ZIP16, Blocks::ScanLines),
+                primaries,
+                &pixel_by_pixel(256, channels, whole, matrix.as_ref()),
+            );
+        }
+    }
+}
+
+#[cfg(feature = "exr")]
+fn exr_samples_at_the_edges_of_each_rule() -> Vec<(&'static str, Vec<Stored>)> {
+    let edges = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        0.5,
+        1.5,
+        -0.25,
+        1.0e-10,
+        6.0e-5,
+        65_504.0,
+        65_519.0,
+        65_520.0,
+        -65_520.0,
+        1.0e6,
+        -1.0e6,
+        f32::MAX,
+        f32::MIN,
+        f32::MIN_POSITIVE,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        0.333_333_34,
+        2.718_281_7,
+    ];
+    let cycled = |name, phase: usize, float| Stored {
+        name,
+        values: (0..48)
+            .map(|at| edges[(at * (phase * 2 + 1) + phase) % edges.len()])
+            .collect(),
+        float,
+    };
+    let color = |float| {
+        vec![
+            cycled("R", 0, float),
+            cycled("G", 1, float),
+            cycled("B", 2, float),
+        ]
+    };
+    let with = |mut channels: Vec<Stored>, more: Stored| {
+        channels.push(more);
+        channels
+    };
+    vec![
+        ("float RGBA", with(color(true), cycled("A", 3, true))),
+        ("float RGB", color(true)),
+        ("half RGB", color(false)),
+        (
+            "half RGB, float A",
+            with(color(false), cycled("A", 3, true)),
+        ),
+        (
+            "float Y, half A",
+            vec![cycled("Y", 4, true), cycled("A", 3, false)],
+        ),
+        (
+            "half RGBA beside a float channel",
+            with(
+                with(color(false), cycled("A", 3, false)),
+                cycled("Z", 5, true),
+            ),
+        ),
+    ]
+}
+
+#[cfg(feature = "exr")]
+#[test]
+fn exr_rows_in_any_window_and_layout_decode_to_what_each_pixel_alone_becomes() {
+    use exr::prelude::{Blocks, Compression, Vec2};
+    let windows = [
+        ("the data window", (0, 0), (0, 0, 8, 6)),
+        ("a display window inside the data", (0, 0), (2, 1, 5, 4)),
+        ("a display window around the data", (0, 0), (-2, -3, 12, 10)),
+        ("data across the left and top edges", (-3, -2), (0, 0, 8, 6)),
+        (
+            "data across the right and bottom edges",
+            (5, 3),
+            (0, 0, 8, 6),
+        ),
+        ("data outside the display window", (100, 100), (0, 0, 8, 6)),
+    ];
+    let layouts = [
+        (Compression::Uncompressed, Blocks::ScanLines),
+        (Compression::ZIP1, Blocks::ScanLines),
+        (Compression::ZIP16, Blocks::ScanLines),
+        (Compression::PIZ, Blocks::ScanLines),
+        (Compression::ZIP16, Blocks::Tiles(Vec2(4, 4))),
+        (Compression::PIZ, Blocks::Tiles(Vec2(3, 5))),
+    ];
+    for (names, channels) in &exr_samples_at_the_edges_of_each_rule() {
+        for (place, layer, display) in windows {
+            let windows = Windows { layer, display };
+            for Conversion { primaries, matrix } in exr_conversions() {
+                let expected = pixel_by_pixel(8, channels, windows, matrix.as_ref());
+                for (compression, blocks) in layouts {
+                    assert_decodes_pixel_by_pixel(
+                        &format!("{names}, {place}, {primaries:?}, {compression:?} {blocks:?}"),
+                        exr_with(8, channels, windows, compression, blocks),
+                        primaries,
+                        &expected,
+                    );
+                }
+            }
+        }
+    }
+}
