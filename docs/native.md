@@ -22,6 +22,8 @@ alpha2-<version>-<target>-bundled/
 
 Keep `bin/` and `lib/` together when the archive is moved or packaged into an application: the programs find the libraries relative to themselves.
 
+On macOS a browser download is quarantined, and as the archive is signed ad hoc and not notarized, the clients refuse its host (`HOST_QUARANTINED`) until `xattr -dr com.apple.quarantine <unpacked dir>` clears it. An archive downloaded with `curl -LO`, or fetched by `npx @alpha2-sh/node install` or `python -m alpha2 install`, is not quarantined.
+
 Every archive (and every Python wheel) of a release has a build provenance attestation from the release workflow. Check a downloaded archive with the GitHub CLI before unpacking it:
 
 ```sh
