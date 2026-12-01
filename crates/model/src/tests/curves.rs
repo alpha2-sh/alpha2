@@ -224,7 +224,14 @@ where
     let crate::Animated::Keyframes { keyframes, .. } = keyed(value, value_curve()) else {
         unreachable!("keyed");
     };
-    assert!(!crate::animation::valid_keyframes(&keyframes), "{name}");
+    assert!(
+        !crate::animation::valid_keyframes(
+            &keyframes,
+            crate::Extrapolation::Hold,
+            crate::Extrapolation::Hold
+        ),
+        "{name}"
+    );
     let text = serde_json::to_string(&crate::Animated::keyed(keyframes)).expect("JSON");
     let error = serde_json::from_str::<crate::Animated<T>>(&text).expect_err(name);
     assert!(
@@ -415,4 +422,467 @@ fn a_value_curve_between_silent_keys_is_audible() {
         )))
         .is_audible()
     );
+}
+
+const EXTRAPOLATIONS: [crate::Extrapolation; 5] = [
+    crate::Extrapolation::Hold,
+    crate::Extrapolation::Linear,
+    crate::Extrapolation::Repeat,
+    crate::Extrapolation::RepeatOffset,
+    crate::Extrapolation::PingPong,
+];
+
+fn extrapolated<T: Clone>(
+    value: &T,
+    interpolation: crate::Interpolation,
+    before: crate::Extrapolation,
+    after: crate::Extrapolation,
+) -> crate::Animated<T> {
+    let crate::Animated::Keyframes { keyframes, .. } = keyed(value, interpolation) else {
+        unreachable!("keyed");
+    };
+    crate::Animated::Keyframes {
+        keyframes,
+        before,
+        after,
+    }
+}
+
+#[test]
+fn extrapolation_words_round_trip_and_hold_is_not_written() {
+    use crate::{Animated, AnimatedPoint, Extrapolation, Interpolation};
+
+    let words = ["hold", "linear", "repeat", "repeat_offset", "ping_pong"];
+    for (extrapolation, word) in EXTRAPOLATIONS.into_iter().zip(words) {
+        assert_eq!(
+            serde_json::to_string(&extrapolation).expect("JSON"),
+            format!("\"{word}\"")
+        );
+        let number = extrapolated(
+            &0.5_f32,
+            Interpolation::Linear,
+            extrapolation,
+            extrapolation,
+        );
+        let text = serde_json::to_string(&number).expect("JSON");
+        assert_eq!(
+            text.contains("before") && text.contains("after"),
+            extrapolation != Extrapolation::Hold,
+            "{text}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Animated<f32>>(&text).expect("reads back"),
+            number
+        );
+        let position = AnimatedPoint::from(extrapolated(
+            &crate::Vec2::new(0.5, 0.5),
+            Interpolation::Linear,
+            extrapolation,
+            Extrapolation::Hold,
+        ));
+        let text = serde_json::to_string(&position).expect("JSON");
+        assert_eq!(
+            text.contains("before"),
+            extrapolation != Extrapolation::Hold
+        );
+        assert!(!text.contains("after"), "{text}");
+        assert_eq!(
+            serde_json::from_str::<AnimatedPoint>(&text).expect("reads back"),
+            position
+        );
+    }
+    assert_eq!(
+        serde_json::to_string(&keyed(&0.5_f32, Interpolation::Linear)).expect("JSON"),
+        r#"{"mode":"keyframes","keyframes":[{"time":0,"value":0.5,"interpolation":{"type":"linear"}},{"time":60000,"value":0.5,"interpolation":{"type":"hold"}}]}"#
+    );
+    for refused in [
+        r#"{"mode":"keyframes","keyframes":[],"before":"loop"}"#,
+        r#"{"mode":"keyframes","keyframes":[],"after":null}"#,
+        r#"{"mode":"keyframes","keyframes":[],"during":"hold"}"#,
+        r#"{"mode":"constant","value":1,"after":"repeat"}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<Animated<f32>>(refused).is_err(),
+            "{refused}"
+        );
+    }
+}
+
+fn takes_extrapolation<T>(value: &T, interpolation: &crate::Interpolation, taken: [bool; 5])
+where
+    T: Clone
+        + std::fmt::Debug
+        + PartialEq
+        + serde::Serialize
+        + serde::de::DeserializeOwned
+        + crate::AnimatedValue,
+{
+    let name = std::any::type_name::<T>();
+    for (extrapolation, taken) in EXTRAPOLATIONS.into_iter().zip(taken) {
+        let taken = &taken;
+        for (before, after) in [
+            (extrapolation, crate::Extrapolation::Hold),
+            (crate::Extrapolation::Hold, extrapolation),
+        ] {
+            let animation = extrapolated(value, interpolation.clone(), before, after);
+            let crate::Animated::Keyframes { keyframes, .. } = &animation else {
+                unreachable!("keyed");
+            };
+            assert_eq!(
+                crate::animation::valid_keyframes(keyframes, before, after),
+                *taken,
+                "{name} {extrapolation:?}"
+            );
+            let text = serde_json::to_string(&animation).expect("JSON");
+            match serde_json::from_str::<crate::Animated<T>>(&text) {
+                Ok(read) => {
+                    assert!(*taken, "{name} read {extrapolation:?}");
+                    assert_eq!(read, animation);
+                }
+                Err(error) => {
+                    assert!(!*taken, "{name} refused {extrapolation:?}: {error}");
+                    assert!(error.to_string().contains("extrapolation"), "{error}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn extrapolation_is_refused_where_the_type_cannot_do_it() {
+    use crate::{EffectValue, Interpolation};
+
+    let (linear, hold) = (Interpolation::Linear, Interpolation::Hold);
+    let every = [true; 5];
+    let no_offset = [true, true, true, false, true];
+    let holding = [true, false, true, false, true];
+    takes_extrapolation(&0.5_f32, &linear, every);
+    takes_extrapolation(&crate::Vec2::new(0.5, 0.5), &linear, every);
+    takes_extrapolation(&EffectValue::Float(0.5), &linear, every);
+    takes_extrapolation(&EffectValue::Vec2([0.5, 0.5]), &linear, every);
+    takes_extrapolation(&EffectValue::Vec4([0.5; 4]), &linear, every);
+    takes_extrapolation(&EffectValue::Color([0.5; 4]), &linear, no_offset);
+    takes_extrapolation(&EffectValue::Enum(1), &hold, holding);
+    takes_extrapolation(&EffectValue::Bool(true), &hold, holding);
+    takes_extrapolation(
+        &crate::Paint::Solid {
+            color: crate::Rgba::new(1.0, 0.0, 0.0, 1.0),
+        },
+        &linear,
+        no_offset,
+    );
+    takes_extrapolation(&crate::Rgba::new(1.0, 0.0, 0.0, 1.0), &linear, no_offset);
+    takes_extrapolation(&crate::Path::default(), &linear, no_offset);
+    takes_extrapolation(&crate::LayoutLength::Fraction(0.25), &linear, no_offset);
+    takes_extrapolation(&crate::LayoutSize::Fraction(0.25), &linear, no_offset);
+    takes_extrapolation(&crate::LayoutOffset::default(), &linear, no_offset);
+    takes_extrapolation(&crate::Insets::default(), &linear, no_offset);
+    takes_extrapolation(&crate::TextContent::from("text"), &hold, holding);
+    takes_extrapolation(&String::from("text"), &hold, holding);
+
+    let mut project = project();
+    project.timeline.tracks[0].clips[0].visual.rotation_degrees = extrapolated(
+        &90.0,
+        linear.clone(),
+        crate::Extrapolation::PingPong,
+        crate::Extrapolation::RepeatOffset,
+    );
+    project.timeline.tracks[0].clips[0].visual.position = crate::AnimatedPoint::from(extrapolated(
+        &crate::Vec2::new(0.5, 0.5),
+        linear,
+        crate::Extrapolation::Linear,
+        crate::Extrapolation::RepeatOffset,
+    ));
+    project
+        .validate()
+        .expect("numbers and positions extrapolate every way");
+    let reloaded = crate::Project::from_json(&project.to_json().expect("JSON")).expect("reloads");
+    assert_eq!(reloaded, project);
+}
+
+#[test]
+fn documents_without_extrapolation_serialize_as_before() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/cases/project-validation-corpus.json");
+    let corpus: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("the validation corpus"))
+            .expect("corpus JSON");
+    let mut keyed = 0;
+    for case in corpus.as_array().expect("cases") {
+        if case["valid"] != true || case.get("project").is_none() {
+            continue;
+        }
+        let text = case["project"].to_string();
+        if !text.contains(r#""mode":"keyframes""#)
+            || text.contains(r#""before":"#)
+            || text.contains(r#""after":"#)
+        {
+            continue;
+        }
+        let Ok(project) = crate::Project::from_json(&text) else {
+            continue;
+        };
+        keyed += 1;
+        let written = project.to_json().expect("JSON");
+        assert!(
+            !written.contains(r#""before":"#) && !written.contains(r#""after":"#),
+            "{}",
+            case["name"]
+        );
+    }
+    assert!(keyed >= 10, "{keyed} keyed documents");
+}
+
+#[test]
+fn the_lint_counts_a_repeating_values_keys_as_reached() {
+    use crate::{Extrapolation, Interpolation, LintIssue};
+
+    let unreached = |before, after, times: [i64; 3]| {
+        let mut project = project();
+        project.timeline.tracks[0].clips[0].visual.rotation_degrees = crate::Animated::Keyframes {
+            keyframes: times
+                .into_iter()
+                .map(|time| crate::Keyframe {
+                    time: MediaTime(time),
+                    value: 0.0,
+                    interpolation: Interpolation::Linear,
+                })
+                .collect(),
+            before,
+            after,
+        };
+        project
+            .lint()
+            .into_iter()
+            .filter_map(|issue| match issue {
+                LintIssue::UnreachedKeyframe { time, .. } => Some(time.ticks()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let later = [150_000, 200_000, 300_000];
+    let earlier = [-300_000, -200_000, -150_000];
+    let hold = Extrapolation::Hold;
+    assert_eq!(unreached(hold, hold, later), [200_000, 300_000]);
+    assert_eq!(unreached(hold, hold, earlier), [-300_000, -200_000]);
+    for repeating in [
+        Extrapolation::Repeat,
+        Extrapolation::RepeatOffset,
+        Extrapolation::PingPong,
+    ] {
+        assert_eq!(unreached(repeating, hold, later), [0_i64; 0]);
+        assert_eq!(unreached(hold, repeating, earlier), [0_i64; 0]);
+        assert_eq!(unreached(hold, repeating, later), [200_000, 300_000]);
+        assert_eq!(unreached(repeating, hold, earlier), [-300_000, -200_000]);
+    }
+    assert_eq!(unreached(Extrapolation::Linear, hold, later), [300_000]);
+    assert_eq!(unreached(hold, Extrapolation::Linear, earlier), [-300_000]);
+    assert_eq!(
+        unreached(hold, Extrapolation::Linear, later),
+        [200_000, 300_000]
+    );
+    let inside = [30_000, 60_000, 90_000];
+    assert_eq!(
+        unreached(Extrapolation::Repeat, Extrapolation::Repeat, inside),
+        [0_i64; 0]
+    );
+}
+
+#[test]
+fn a_split_clip_keeps_every_key_of_a_value_that_repeats_into_it() {
+    use crate::{Animated, Extrapolation, Interpolation, TimelineValue};
+
+    let times = |animation: &Animated<f32>| {
+        let Animated::Keyframes { keyframes, .. } = animation else {
+            unreachable!("keyed");
+        };
+        keyframes
+            .iter()
+            .map(|keyframe| keyframe.time.ticks())
+            .collect::<Vec<_>>()
+    };
+    let windowed = |before, after, window| {
+        let mut animation = Animated::Keyframes {
+            keyframes: [100, 200, 300, 400, 500]
+                .into_iter()
+                .map(|time| crate::Keyframe {
+                    time: MediaTime(time),
+                    value: 0.0_f32,
+                    interpolation: Interpolation::Linear,
+                })
+                .collect(),
+            before,
+            after,
+        };
+        animation.keep_window(window);
+        times(&animation)
+    };
+    let hold = Extrapolation::Hold;
+    let all = [100, 200, 300, 400, 500];
+    assert_eq!(windowed(hold, hold, (0, 150)), [100, 200]);
+    assert_eq!(windowed(hold, hold, (450, 900)), [400, 500]);
+    for extrapolation in [
+        Extrapolation::Linear,
+        Extrapolation::Repeat,
+        Extrapolation::RepeatOffset,
+        Extrapolation::PingPong,
+    ] {
+        assert_eq!(windowed(extrapolation, hold, (0, 150)), all);
+        assert_eq!(windowed(hold, extrapolation, (450, 900)), all);
+        assert_eq!(windowed(hold, extrapolation, (450, 501)), all);
+        assert_eq!(windowed(hold, extrapolation, (0, 150)), [100, 200]);
+        assert_eq!(windowed(extrapolation, hold, (450, 900)), [400, 500]);
+        assert_eq!(windowed(extrapolation, extrapolation, (100, 500)), all);
+        assert_eq!(
+            windowed(extrapolation, extrapolation, (150, 350)),
+            [100, 200, 300, 400]
+        );
+    }
+
+    let mut position = crate::AnimatedPoint::from(Animated::Keyframes {
+        keyframes: all
+            .into_iter()
+            .map(|time| crate::Keyframe {
+                time: MediaTime(time),
+                value: crate::Vec2::default(),
+                interpolation: Interpolation::Linear,
+            })
+            .collect(),
+        before: Extrapolation::Repeat,
+        after: hold,
+    });
+    position.keep_window((0, 150));
+    let crate::AnimatedPoint::Keyframes { keyframes, .. } = &position else {
+        unreachable!("keyed");
+    };
+    assert_eq!(keyframes.len(), 5);
+}
+
+#[test]
+fn a_gain_that_continues_past_silent_keys_is_audible() {
+    use crate::{AudioProperties, Extrapolation, Interpolation};
+
+    let gain = |before, after| AudioProperties {
+        gain: extrapolated(&0.0, Interpolation::Linear, before, after),
+        ..AudioProperties::default()
+    };
+    assert!(!gain(Extrapolation::Repeat, Extrapolation::PingPong).is_audible());
+    assert!(!gain(Extrapolation::RepeatOffset, Extrapolation::Hold).is_audible());
+    assert!(gain(Extrapolation::Linear, Extrapolation::Hold).is_audible());
+    assert!(gain(Extrapolation::Hold, Extrapolation::Linear).is_audible());
+}
+
+#[test]
+fn an_interpolations_end_slope_is_its_amounts() {
+    use crate::{CubicBezier, Interpolation, ValueBezier};
+
+    for at_end in [false, true] {
+        assert_eq!(Interpolation::Hold.end_slope(at_end), Some(0.0));
+        assert_eq!(Interpolation::Linear.end_slope(at_end), Some(1.0));
+        assert_eq!(
+            Interpolation::ValueBezier(ValueBezier::unweighted(1.0, 1.0)).end_slope(at_end),
+            None
+        );
+    }
+    let curve = CubicBezier::new(0.25, 0.5, 0.5, 0.75);
+    assert_eq!(
+        Interpolation::CubicBezier(curve).end_slope(false),
+        Some(curve.end_slope(false))
+    );
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn the_schema_offers_each_type_the_extrapolation_it_takes() {
+    use crate::{AnimatedValue, Extrapolation};
+
+    let schema = crate::project_json_schema();
+    let defs = schema["$defs"].as_object().expect("definitions");
+    let words = |name: &str| -> Vec<&str> {
+        defs[name]["oneOf"]
+            .as_array()
+            .expect("an enumeration")
+            .iter()
+            .map(|variant| variant["const"].as_str().expect("a word"))
+            .collect()
+    };
+    let taken = |takes: &dyn Fn(Extrapolation) -> bool| -> Vec<String> {
+        EXTRAPOLATIONS
+            .into_iter()
+            .filter(|extrapolation| takes(*extrapolation))
+            .map(|extrapolation| {
+                serde_json::to_value(extrapolation)
+                    .expect("a word")
+                    .as_str()
+                    .expect("a word")
+                    .to_owned()
+            })
+            .collect()
+    };
+    let paint = crate::Paint::Solid {
+        color: crate::Rgba::new(0.0, 0.0, 0.0, 0.0),
+    };
+    let cases: [(&str, Vec<String>); 12] = [
+        ("Animated_float", taken(&|word| 0.0_f32.extrapolates(word))),
+        (
+            "Animated_Vec2",
+            taken(&|word| crate::Vec2::default().extrapolates(word)),
+        ),
+        (
+            "Animated_EffectValue",
+            taken(&|word| crate::EffectValue::Float(0.0).extrapolates(word)),
+        ),
+        ("AnimatedPoint", taken(&|_| true)),
+        (
+            "Keyframed_Rgba",
+            taken(&|word| crate::Rgba::new(0.0, 0.0, 0.0, 0.0).extrapolates(word)),
+        ),
+        ("Keyframed_Paint", taken(&|word| paint.extrapolates(word))),
+        (
+            "Keyframed_Path",
+            taken(&|word| crate::Path::default().extrapolates(word)),
+        ),
+        (
+            "Keyframed_LayoutLength",
+            taken(&|word| crate::LayoutLength::default().extrapolates(word)),
+        ),
+        (
+            "Keyframed_LayoutSize",
+            taken(&|word| crate::LayoutSize::Fraction(0.0).extrapolates(word)),
+        ),
+        (
+            "Keyframed_LayoutOffset",
+            taken(&|word| crate::LayoutOffset::default().extrapolates(word)),
+        ),
+        (
+            "Keyframed_Insets",
+            taken(&|word| crate::Insets::default().extrapolates(word)),
+        ),
+        (
+            "Keyframed_TextContent",
+            taken(&|word| crate::TextContent::from("text").extrapolates(word)),
+        ),
+    ];
+    let listed: Vec<&str> = cases.iter().map(|(name, _)| *name).collect();
+    for name in defs.keys().filter(|name| {
+        name.starts_with("Animated_") || name.starts_with("Keyframed_") || *name == "AnimatedPoint"
+    }) {
+        assert!(listed.contains(&name.as_str()), "{name} is not checked");
+    }
+    for (name, taken) in cases {
+        let keyframes = defs[name]["oneOf"]
+            .as_array()
+            .expect("modes")
+            .iter()
+            .find(|mode| mode["properties"]["mode"]["const"] == "keyframes")
+            .expect("the keyframes mode");
+        for side in ["before", "after"] {
+            let reference = keyframes["properties"][side]["$ref"]
+                .as_str()
+                .expect("a reference");
+            let offered = words(reference.trim_start_matches("#/$defs/"));
+            assert_eq!(offered, taken, "{name}.{side}");
+            assert!(keyframes["properties"][side].get("default").is_none());
+        }
+    }
 }

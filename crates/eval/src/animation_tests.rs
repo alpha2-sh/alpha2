@@ -1,5 +1,5 @@
 use super::*;
-use alpha2_model::{CubicBezier, Interpolation};
+use alpha2_model::{CubicBezier, Interpolation, PointKeyframe, ValueBezier};
 
 const NONE: SampleContext<'static> = SampleContext::NONE;
 
@@ -257,4 +257,602 @@ fn a_value_curve_where_no_number_is_reads_as_a_straight_line() {
         sample_point(&position, MediaTime(25), 1.0, &NONE),
         Vec2::new(0.25, 2.5)
     );
+}
+
+use crate::keyed::{Placed, placed};
+use alpha2_model::Extrapolation;
+
+const EXTRAPOLATIONS: [Extrapolation; 5] = [
+    Extrapolation::Hold,
+    Extrapolation::Linear,
+    Extrapolation::Repeat,
+    Extrapolation::RepeatOffset,
+    Extrapolation::PingPong,
+];
+
+fn extrapolated<T: Clone>(
+    points: &[(i64, T, Interpolation)],
+    before: Extrapolation,
+    after: Extrapolation,
+) -> Animated<T> {
+    Animated::Keyframes {
+        keyframes: keys(points),
+        before,
+        after,
+    }
+}
+
+const FIRST: i64 = 1_000;
+const PERIOD: i64 = 600;
+const LAST: i64 = FIRST + PERIOD;
+
+fn mixed_curve() -> Vec<(i64, f32, Interpolation)> {
+    vec![
+        (FIRST, 0.25, Interpolation::Linear),
+        (
+            FIRST + 100,
+            1.5,
+            Interpolation::CubicBezier(CubicBezier::new(0.25, 0.1, 0.25, 1.0)),
+        ),
+        (
+            FIRST + 250,
+            -0.75,
+            value_curve(ValueBezier::weighted(0.4, 0.5, 0.8, 0.25)),
+        ),
+        (FIRST + 400, 2.0, Interpolation::Hold),
+        (
+            FIRST + 450,
+            0.5,
+            value_curve(ValueBezier::unweighted(-1.0, 2.0)),
+        ),
+        (LAST, 3.0, Interpolation::Hold),
+    ]
+}
+
+struct Seeded(u64);
+
+impl Seeded {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 16
+    }
+
+    fn time(&mut self, low: i64, high: i64) -> i64 {
+        let span = u64::try_from(high - low).expect("an ascending range");
+        low + i64::try_from(self.next() % span).expect("inside the range")
+    }
+}
+
+#[test]
+fn a_repeating_value_has_its_keyed_range_as_period() {
+    let animation = extrapolated(&mixed_curve(), Extrapolation::Repeat, Extrapolation::Repeat);
+    let mut seeded = Seeded(7);
+    for _ in 0..10_000 {
+        let time = seeded.time(FIRST - 50 * PERIOD, FIRST + 50 * PERIOD);
+        assert_eq!(
+            scalar(&animation, time).to_bits(),
+            scalar(&animation, time + PERIOD).to_bits(),
+            "{time}"
+        );
+    }
+    assert_eq!(
+        scalar(&animation, LAST).to_bits(),
+        scalar(&animation, FIRST).to_bits()
+    );
+    assert_eq!(scalar(&animation, LAST).to_bits(), 0.25_f32.to_bits());
+}
+
+#[test]
+fn repeat_before_the_first_key_mirrors_repeat_after_the_last() {
+    let held = keyed(&mixed_curve());
+    let before = extrapolated(&mixed_curve(), Extrapolation::Repeat, Extrapolation::Hold);
+    let after = extrapolated(&mixed_curve(), Extrapolation::Hold, Extrapolation::Repeat);
+    for distance in 1..=3 * PERIOD {
+        let back = PERIOD - 1 - (distance - 1) % PERIOD;
+        assert_eq!(
+            scalar(&before, FIRST - distance).to_bits(),
+            scalar(&held, FIRST + back).to_bits(),
+            "{distance} before"
+        );
+        assert_eq!(
+            scalar(&after, LAST + distance).to_bits(),
+            scalar(&held, FIRST + distance % PERIOD).to_bits(),
+            "{distance} after"
+        );
+    }
+    assert_eq!(scalar(&before, LAST + 5).to_bits(), 3.0_f32.to_bits());
+    assert_eq!(scalar(&before, LAST).to_bits(), 3.0_f32.to_bits());
+    assert_eq!(scalar(&after, FIRST - 5).to_bits(), 0.25_f32.to_bits());
+}
+
+#[test]
+fn ping_pong_is_continuous_and_has_twice_the_period() {
+    let held = keyed(&mixed_curve());
+    let animation = extrapolated(
+        &mixed_curve(),
+        Extrapolation::PingPong,
+        Extrapolation::PingPong,
+    );
+    for distance in 0..=PERIOD {
+        let inside = scalar(&held, LAST - distance).to_bits();
+        assert_eq!(scalar(&animation, LAST + distance).to_bits(), inside);
+        assert_eq!(
+            scalar(&animation, FIRST - PERIOD + distance).to_bits(),
+            inside
+        );
+    }
+    let mut seeded = Seeded(11);
+    for _ in 0..2_000 {
+        let time = seeded.time(FIRST - 20 * PERIOD, FIRST + 20 * PERIOD);
+        assert_eq!(
+            scalar(&animation, time).to_bits(),
+            scalar(&animation, time + 2 * PERIOD).to_bits(),
+            "{time}"
+        );
+    }
+    assert_eq!(scalar(&animation, LAST).to_bits(), 3.0_f32.to_bits());
+    assert_eq!(scalar(&animation, FIRST).to_bits(), 0.25_f32.to_bits());
+}
+
+#[test]
+fn repeat_offset_continues_where_the_last_pass_ended() {
+    let turn = [
+        (FIRST, 0.0, Interpolation::Linear),
+        (LAST, 360.0, Interpolation::Hold),
+    ];
+    let animation = extrapolated(
+        &turn,
+        Extrapolation::RepeatOffset,
+        Extrapolation::RepeatOffset,
+    );
+    for pass in -4..=4_i16 {
+        let start = FIRST + i64::from(pass) * PERIOD;
+        assert_eq!(scalar(&animation, start), 360.0 * f32::from(pass));
+        assert_eq!(
+            scalar(&animation, start + PERIOD / 2),
+            360.0 * f32::from(pass) + 180.0
+        );
+        #[expect(clippy::cast_possible_truncation, reason = "a few turns")]
+        let before_the_wrap = (360.0 * 599.0 / 600.0 + 360.0 * f64::from(pass)) as f32;
+        assert_eq!(scalar(&animation, start + PERIOD - 1), before_the_wrap);
+    }
+    let uneven = extrapolated(
+        &mixed_curve(),
+        Extrapolation::RepeatOffset,
+        Extrapolation::RepeatOffset,
+    );
+    let held = keyed(&mixed_curve());
+    for pass in [-3_i16, -1, 1, 2] {
+        for offset in [0, 1, 99, 250, 451, PERIOD - 1] {
+            let wide = f64::from(scalar(&held, FIRST + offset))
+                + f64::from(pass) * (f64::from(3.0_f32) - f64::from(0.25_f32));
+            #[expect(clippy::cast_possible_truncation, reason = "a small value")]
+            let expected = wide as f32;
+            let time = FIRST + i64::from(pass) * PERIOD + offset;
+            assert!(
+                (scalar(&uneven, time) - expected).abs() <= f32::EPSILON * 16.0,
+                "pass {pass} offset {offset}"
+            );
+        }
+    }
+}
+
+#[test]
+fn linear_extrapolation_continues_at_the_end_slope() {
+    let ends = |first: Interpolation, last: Interpolation| {
+        extrapolated(
+            &[
+                (FIRST, 1.0, first),
+                (FIRST + 100, 3.0, Interpolation::Linear),
+                (FIRST + 300, 2.0, last),
+                (FIRST + 400, 6.0, Interpolation::Hold),
+            ],
+            Extrapolation::Linear,
+            Extrapolation::Linear,
+        )
+    };
+    let near = |value: f32, expected: f32| (value - expected).abs() < 1e-5;
+
+    let straight = ends(Interpolation::Linear, Interpolation::Linear);
+    assert!(near(scalar(&straight, FIRST - 50), 0.0));
+    assert!(near(scalar(&straight, FIRST + 450), 8.0));
+
+    let eased = Interpolation::CubicBezier(CubicBezier::new(0.25, 0.5, 0.5, 0.75));
+    let curved = ends(eased.clone(), eased);
+    assert!(near(scalar(&curved, FIRST - 50), 1.0 - 2.0 * 2.0 * 0.5));
+    assert!(near(scalar(&curved, FIRST + 450), 6.0 + 4.0 * 0.5 * 0.5));
+
+    let vertical = Interpolation::CubicBezier(CubicBezier::new(0.0, 0.5, 1.0, 0.25));
+    let steep = ends(vertical.clone(), vertical);
+    assert!(near(scalar(&steep, FIRST - 50), 1.0 - 2.0 * 0.25 * 0.5));
+    assert!(near(scalar(&steep, FIRST + 450), 6.0 + 4.0 * 0.5 * 0.5));
+
+    let both = Interpolation::CubicBezier(CubicBezier::new(0.0, 0.5, 0.0, 0.25));
+    let chord = ends(
+        both,
+        Interpolation::CubicBezier(CubicBezier::new(1.0, 0.5, 1.0, 0.25)),
+    );
+    assert!(near(scalar(&chord, FIRST - 50), 0.0));
+    assert!(near(scalar(&chord, FIRST + 450), 8.0));
+
+    let held = ends(Interpolation::Hold, Interpolation::Hold);
+    assert_eq!(scalar(&held, FIRST - 50).to_bits(), 1.0_f32.to_bits());
+    assert_eq!(scalar(&held, FIRST + 450).to_bits(), 6.0_f32.to_bits());
+
+    let weighted = value_curve(ValueBezier::weighted(0.25, 1.5, 0.5, -3.0));
+    let valued = ends(weighted.clone(), weighted);
+    assert!(near(scalar(&valued, FIRST - 50), 1.0 - (1.5 / 0.25) * 0.5));
+    assert!(near(scalar(&valued, FIRST + 450), 6.0 + (3.0 / 0.5) * 0.5));
+
+    let hermite = value_curve(ValueBezier::unweighted(1.5, -3.0));
+    let thirds = ends(hermite.clone(), hermite);
+    assert!(near(scalar(&thirds, FIRST - 50), 1.0 - 4.5 * 0.5));
+    assert!(near(scalar(&thirds, FIRST + 450), 6.0 + 9.0 * 0.5));
+
+    let upright = value_curve(ValueBezier::weighted(0.0, 1.5, 1.0, -3.0));
+    let legs = ends(upright.clone(), upright);
+    assert!(near(scalar(&legs, FIRST - 50), 1.0 - (2.0 - 3.0) * 0.5));
+    assert!(near(scalar(&legs, FIRST + 450), 6.0 + (4.0 - 1.5) * 0.5));
+
+    for animation in [&straight, &curved, &valued, &thirds] {
+        for (edge, value) in [(FIRST, 1.0_f32), (FIRST + 400, 6.0)] {
+            assert_eq!(scalar(animation, edge).to_bits(), value.to_bits());
+            assert!((scalar(animation, edge - 1) - value).abs() < 0.2);
+            assert!((scalar(animation, edge + 1) - value).abs() < 0.2);
+        }
+    }
+}
+
+fn point_key(time: i64, value: Vec2, out_tangent: Vec2, in_tangent: Vec2) -> PointKeyframe {
+    PointKeyframe {
+        time: MediaTime(time),
+        value,
+        interpolation: Interpolation::Linear,
+        out_tangent,
+        in_tangent,
+    }
+}
+
+#[test]
+fn a_position_extrapolates_along_its_path_and_offsets_by_its_travel() {
+    let path = |before, after| AnimatedPoint::Keyframes {
+        keyframes: vec![
+            point_key(
+                FIRST,
+                Vec2::new(0.0, 0.0),
+                Vec2::new(0.0, 0.5),
+                Vec2::default(),
+            ),
+            point_key(
+                LAST,
+                Vec2::new(1.0, 1.0),
+                Vec2::default(),
+                Vec2::new(-0.5, 0.0),
+            ),
+        ],
+        before,
+        after,
+    };
+    let at =
+        |animation: &AnimatedPoint, time: i64| sample_point(animation, MediaTime(time), 1.0, &NONE);
+    let held = path(Extrapolation::Hold, Extrapolation::Hold);
+
+    let continued = path(Extrapolation::Linear, Extrapolation::Linear);
+    let after = at(&continued, LAST + PERIOD / 2);
+    assert!(after.x > 1.2 && (after.y - 1.0).abs() < 1e-6, "{after:?}");
+    let before = at(&continued, FIRST - PERIOD / 2);
+    assert!(before.y < -0.2 && before.x.abs() < 1e-6, "{before:?}");
+
+    let offset = path(Extrapolation::RepeatOffset, Extrapolation::RepeatOffset);
+    for pass in [-2_i16, -1, 1, 3] {
+        for step in [0, 150, 599] {
+            let inside = at(&held, FIRST + step);
+            let moved = at(&offset, FIRST + i64::from(pass) * PERIOD + step);
+            assert!(
+                (moved.x - (inside.x + f32::from(pass))).abs() < 1e-5
+                    && (moved.y - (inside.y + f32::from(pass))).abs() < 1e-5,
+                "pass {pass} step {step}: {moved:?} {inside:?}"
+            );
+        }
+    }
+
+    let repeated = path(Extrapolation::Repeat, Extrapolation::PingPong);
+    assert_eq!(at(&repeated, FIRST - 450), at(&held, FIRST + 150));
+    assert_eq!(at(&repeated, LAST + 450), at(&held, FIRST + 150));
+    assert_eq!(at(&held, LAST + 450), Vec2::new(1.0, 1.0));
+}
+
+#[test]
+fn a_single_key_holds_whatever_its_extrapolation() {
+    for before in EXTRAPOLATIONS {
+        for after in EXTRAPOLATIONS {
+            let number = extrapolated(&[(FIRST, 0.75, Interpolation::Linear)], before, after);
+            let position = AnimatedPoint::Keyframes {
+                keyframes: vec![point_key(
+                    FIRST,
+                    Vec2::new(0.25, 0.5),
+                    Vec2::new(1.0, 1.0),
+                    Vec2::new(1.0, 1.0),
+                )],
+                before,
+                after,
+            };
+            for time in [i64::MIN, FIRST - 1, FIRST, FIRST + 1, i64::MAX] {
+                assert_eq!(scalar(&number, time).to_bits(), 0.75_f32.to_bits());
+                assert_eq!(
+                    sample_point(&position, MediaTime(time), 1.0, &NONE),
+                    Vec2::new(0.25, 0.5)
+                );
+            }
+        }
+    }
+    let none = extrapolated::<f32>(&[], Extrapolation::Repeat, Extrapolation::Linear);
+    assert_eq!(scalar(&none, FIRST).to_bits(), 0.0_f32.to_bits());
+}
+
+#[test]
+fn mapping_a_time_never_overflows() {
+    let spans = [
+        (0, 1),
+        (i64::MIN, i64::MAX),
+        (0, i64::MAX),
+        (i64::MIN, 0),
+        (i64::MAX - 1, i64::MAX),
+        (i64::MIN, i64::MIN + 1),
+    ];
+    let times = [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX];
+    for (first, last) in spans {
+        for before in EXTRAPOLATIONS {
+            for after in EXTRAPOLATIONS {
+                for time in times {
+                    match placed(
+                        MediaTime(first),
+                        MediaTime(last),
+                        MediaTime(time),
+                        before,
+                        after,
+                    ) {
+                        Placed::Inside { time: mapped, .. } => {
+                            assert!((first..=last).contains(&mapped.ticks()));
+                        }
+                        Placed::Beyond { ticks } => assert!(ticks != 0),
+                    }
+                    let animation = extrapolated(
+                        &[
+                            (first, 1.0, Interpolation::Linear),
+                            (last, 2.0, Interpolation::Hold),
+                        ],
+                        before,
+                        after,
+                    );
+                    assert!(scalar(&animation, time).is_finite());
+                }
+            }
+        }
+    }
+    assert_eq!(
+        placed(
+            MediaTime(i64::MIN),
+            MediaTime(i64::MIN + 1),
+            MediaTime(i64::MAX),
+            Extrapolation::Hold,
+            Extrapolation::RepeatOffset,
+        ),
+        Placed::Inside {
+            time: MediaTime(i64::MIN),
+            passes: i64::MAX
+        }
+    );
+}
+
+#[test]
+fn extrapolated_values_equal_the_keyed_range_at_the_mapped_time() {
+    let held = keyed(&mixed_curve());
+    let (first, last, period) = (i128::from(FIRST), i128::from(LAST), i128::from(PERIOD));
+    let inside = |offset: i128| {
+        scalar(
+            &held,
+            i64::try_from(first + offset).expect("inside the keys"),
+        )
+    };
+    for mode in [
+        Extrapolation::Hold,
+        Extrapolation::Repeat,
+        Extrapolation::RepeatOffset,
+        Extrapolation::PingPong,
+    ] {
+        let animation = extrapolated(&mixed_curve(), mode, mode);
+        let mut seeded = Seeded(u64::from(mode as u8) + 1);
+        for _ in 0..10_000 {
+            let time = seeded.time(FIRST - 40 * PERIOD, FIRST + 40 * PERIOD);
+            let at = i128::from(time);
+            let outside =
+                at < first || at > last || (at == last && mode != Extrapolation::PingPong);
+            let expected = if !outside || mode == Extrapolation::Hold {
+                inside((at - first).clamp(0, period))
+            } else if mode == Extrapolation::PingPong {
+                let offset = (at - first).rem_euclid(2 * period);
+                inside(if offset <= period {
+                    offset
+                } else {
+                    2 * period - offset
+                })
+            } else {
+                let value = f64::from(inside((at - first).rem_euclid(period)));
+                let passes = (at - first).div_euclid(period);
+                #[expect(
+                    clippy::cast_precision_loss,
+                    clippy::cast_possible_truncation,
+                    reason = "at most forty passes of a small value"
+                )]
+                if mode == Extrapolation::RepeatOffset {
+                    (value + passes as f64 * (3.0 - 0.25)) as f32
+                } else {
+                    value as f32
+                }
+            };
+            let sampled = scalar(&animation, time);
+            if mode == Extrapolation::RepeatOffset {
+                assert!((sampled - expected).abs() <= 1e-4, "{mode:?} at {time}");
+            } else {
+                assert_eq!(sampled.to_bits(), expected.to_bits(), "{mode:?} at {time}");
+            }
+        }
+    }
+}
+
+fn stepped_and_eased() -> Vec<(i64, f32, Interpolation)> {
+    vec![
+        (FIRST, 0.125, Interpolation::Linear),
+        (FIRST + 100, 0.25, Interpolation::Hold),
+        (
+            FIRST + 350,
+            0.5,
+            Interpolation::CubicBezier(CubicBezier::new(0.25, 0.1, 0.25, 1.0)),
+        ),
+        (LAST, 0.75, Interpolation::Hold),
+    ]
+}
+
+fn typed<T>(
+    numbers: &[(i64, f32, Interpolation)],
+    make: impl Fn(f32) -> T,
+    before: Extrapolation,
+    after: Extrapolation,
+) -> Animated<T> {
+    Animated::Keyframes {
+        keyframes: numbers
+            .iter()
+            .map(|(time, value, interpolation)| Keyframe {
+                time: MediaTime(*time),
+                value: make(*value),
+                interpolation: interpolation.clone(),
+            })
+            .collect(),
+        before,
+        after,
+    }
+}
+
+fn one_vertex(x: f32) -> Path {
+    Path {
+        subpaths: vec![alpha2_model::Subpath {
+            closed: false,
+            vertices: vec![alpha2_model::PathVertex {
+                point: Vec2::new(x, 0.0),
+                ..alpha2_model::PathVertex::default()
+            }],
+        }],
+    }
+}
+
+#[test]
+fn every_sampler_extrapolates_alike() {
+    use alpha2_model::Rgba;
+
+    let numbers = stepped_and_eased();
+    let modes = [
+        Extrapolation::Hold,
+        Extrapolation::Linear,
+        Extrapolation::Repeat,
+        Extrapolation::PingPong,
+    ];
+    for (before, after) in modes
+        .into_iter()
+        .flat_map(|before| modes.map(|after| (before, after)))
+    {
+        let number = extrapolated(&numbers, before, after);
+        let vector = typed(&numbers, |x| Vec2::new(x, x), before, after);
+        let position = AnimatedPoint::from(vector.clone());
+        let effect = typed(&numbers, EffectValue::Float, before, after);
+        let color = typed(&numbers, |x| Rgba::new(x, 0.0, 0.0, 1.0), before, after);
+        let solid = |x| Paint::Solid {
+            color: Rgba::new(x, 0.0, 0.0, 1.0),
+        };
+        let paint = typed(&numbers, solid, before, after);
+        let path = typed(&numbers, one_vertex, before, after);
+        let size = typed(&numbers, LayoutSize::Fraction, before, after);
+        let length = typed(&numbers, LayoutLength::Fraction, before, after);
+        let offset = typed(
+            &numbers,
+            |x| LayoutOffset {
+                x: LayoutSize::Fraction(x),
+                y: LayoutSize::Fraction(x),
+            },
+            before,
+            after,
+        );
+        let mut seeded = Seeded(3);
+        for _ in 0..400 {
+            let ticks = seeded.time(FIRST - 4 * PERIOD, FIRST + 5 * PERIOD);
+            let time = MediaTime(ticks);
+            let expected = scalar(&number, ticks);
+            let label = format!("{before:?} {after:?} at {ticks}");
+            let same = |value: f32| (value - expected).abs() <= 1e-6;
+            assert!(same(sample_vec2(&vector, time, &NONE).x), "vec2 {label}");
+            assert!(
+                same(sample_point(&position, time, 1.0, &NONE).y),
+                "point {label}"
+            );
+            let EffectValue::Float(float) = sample_effect_param(&effect, time, &NONE).value else {
+                panic!("a float");
+            };
+            assert!(same(float), "effect {label}");
+            assert!(same(sample_size(&size, time)), "size {label}");
+            assert!(same(sample_length(&length, time).value()), "length {label}");
+            assert!(same(sample_offset(&offset, time).x), "offset {label}");
+            #[expect(clippy::cast_possible_truncation, reason = "a small coordinate")]
+            let vertex = sample_path(&path, time).subpaths[0].vertices[0].point.x as f32;
+            assert!(same(vertex), "path {label}");
+            let clamped = expected.clamp(0.0, 1.0);
+            assert!(
+                (sample_rgba(&color, time).red - clamped).abs() <= 1e-6,
+                "color {label}"
+            );
+            let Paint::Solid { color: painted } = sample_paint(&paint, time) else {
+                panic!("a solid paint");
+            };
+            assert!((painted.red - clamped).abs() <= 1e-6, "paint {label}");
+        }
+    }
+}
+
+#[test]
+fn a_value_that_only_holds_repeats_like_a_held_number() {
+    let held: Vec<_> = stepped_and_eased()
+        .into_iter()
+        .map(|(time, value, _)| (time, value, Interpolation::Hold))
+        .collect();
+    let modes = [
+        Extrapolation::Hold,
+        Extrapolation::Repeat,
+        Extrapolation::PingPong,
+    ];
+    for (before, after) in modes
+        .into_iter()
+        .flat_map(|before| modes.map(|after| (before, after)))
+    {
+        let text = typed(&held, |x| x.to_string(), before, after);
+        let number = extrapolated(&held, before, after);
+        let mut seeded = Seeded(5);
+        for _ in 0..400 {
+            let ticks = seeded.time(FIRST - 4 * PERIOD, FIRST + 5 * PERIOD);
+            assert_eq!(
+                sample_hold(&text, MediaTime(ticks)),
+                scalar(&number, ticks).to_string(),
+                "{before:?} {after:?} at {ticks}"
+            );
+        }
+    }
+    let continued = typed(
+        &held,
+        |x| x.to_string(),
+        Extrapolation::Linear,
+        Extrapolation::Linear,
+    );
+    assert_eq!(sample_hold(&continued, MediaTime(FIRST - 50)), "0.125");
+    assert_eq!(sample_hold(&continued, MediaTime(LAST + 50)), "0.75");
 }

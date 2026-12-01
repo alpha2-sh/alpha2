@@ -1261,6 +1261,41 @@ const TIME_RANGE_SHAPE = (shapeRoot.$defs as Record<string, ShapeNode>)
   .TimeRange;
 const EFFECT_KEYFRAME_SHAPE = (shapeRoot.$defs as Record<string, ShapeNode>)
   .Keyframe_EffectValue;
+const EFFECT_ANIMATION_SHAPE = (shapeRoot.$defs as Record<string, ShapeNode>)
+  .Animated_EffectValue;
+
+// Mirrors `AnimatedValue::extrapolates` for effect values.
+function effectExtrapolationProblem(
+  value: unknown,
+  path: string,
+  problems: string[],
+): void {
+  if (!isRecord(value) || value.mode !== "keyframes") return;
+  const types = (value.keyframes as readonly Record<string, ShapeNode>[]).map(
+    (keyframe) => keyframe.value.type,
+  );
+  for (const side of ["before", "after"]) {
+    const word = value[side];
+    if (
+      word === "linear" &&
+      types.some((type) => type === "enum" || type === "bool")
+    ) {
+      problems.push(
+        `${path}.${side} must not be "linear" for values that only hold`,
+      );
+      return;
+    }
+    if (
+      word === "repeat_offset" &&
+      types.some((type) => !["float", "vec2", "vec4"].includes(type as string))
+    ) {
+      problems.push(
+        `${path}.${side} must not be "repeat_offset" for values without a difference to add`,
+      );
+      return;
+    }
+  }
+}
 
 function resolveShape(node: ShapeNode): ShapeNode {
   let current = node;
@@ -1931,7 +1966,18 @@ function walkShape(
   if (reader !== undefined) return reader(value, path, problems, spelling);
   const variants = (schema.oneOf ?? schema.anyOf) as ShapeNode[] | undefined;
   if (variants !== undefined) {
-    return checkVariants(variants, value, path, problems, spelling, texts);
+    const before = problems.length;
+    const read = checkVariants(
+      variants,
+      value,
+      path,
+      problems,
+      spelling,
+      texts,
+    );
+    if (schema === EFFECT_ANIMATION_SHAPE && problems.length === before)
+      effectExtrapolationProblem(value, path, problems);
+    return read;
   }
   if ("const" in schema && value !== schema.const) {
     problems.push(`${path} must be ${describeValue(schema.const)}`);

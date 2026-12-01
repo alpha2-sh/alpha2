@@ -15,7 +15,7 @@ export const EASINGS = {
   ease_in_out: { type: "cubic_bezier", x1: 0.42, y1: 0, x2: 0.58, y2: 1 },
 } as const satisfies Record<string, Interpolation>;
 
-function keyframesOf<T>(value: Animated<T>): Keyframe<T>[] {
+function keyed<T>(value: Animated<T>): Keyframes<T> {
   if (value.mode === "data")
     throw new EditorError(
       "data_bound",
@@ -24,7 +24,11 @@ function keyframesOf<T>(value: Animated<T>): Keyframe<T>[] {
       value.data,
     );
   if (value.mode !== "keyframes") throw new Error("the value has no keyframes");
-  return [...value.keyframes];
+  return value;
+}
+
+function keyframesOf<T>(value: Animated<T>): Keyframe<T>[] {
+  return [...keyed(value).keyframes];
 }
 
 function indexAt<T>(keys: readonly Keyframe<T>[], time: number): number {
@@ -35,7 +39,8 @@ function indexAt<T>(keys: readonly Keyframe<T>[], time: number): number {
 
 /**
  * The keyframe at `from` moved to `to`, clamped a tick inside its neighbours so keyframe order
- * never changes. Returns the value and where the keyframe landed.
+ * never changes. Returns the value and where the keyframe landed. Like the other
+ * keyframe-editing functions below, it keeps the value's `before` and `after`.
  *
  * Throws when `value` is not keyframed or has no keyframe at `from`, an `EditorError`
  * (`data_bound`) when it follows a data set; the other keyframe-editing functions below throw in
@@ -52,7 +57,7 @@ export function moveKeyframe<T>(
   const high = index + 1 < keys.length ? keys[index + 1].time - 1 : Infinity;
   const time = Math.round(Math.min(high, Math.max(low, to)));
   keys[index] = { ...keys[index], time };
-  return { value: { mode: "keyframes", keyframes: keys }, time };
+  return { value: { ...keyed(value), keyframes: keys }, time };
 }
 
 /** The keyframe at `time` removed; removing the last one leaves its value as a constant. */
@@ -63,7 +68,7 @@ export function removeKeyframe<T>(
   const keys = keyframesOf(value);
   const [removed] = keys.splice(indexAt(keys, time), 1);
   return keys.length
-    ? { mode: "keyframes", keyframes: keys }
+    ? { ...keyed(value), keyframes: keys }
     : { mode: "constant", value: removed.value };
 }
 
@@ -76,7 +81,7 @@ export function setInterpolation<T>(
   const keys = keyframesOf(value);
   const index = indexAt(keys, time);
   keys[index] = { ...keys[index], interpolation };
-  return { mode: "keyframes", keyframes: keys };
+  return { ...keyed(value), keyframes: keys };
 }
 
 /**
@@ -107,7 +112,7 @@ export function setKeyframeValue<T>(
   const keys = keyframesOf(value);
   const index = indexAt(keys, time);
   keys[index] = { ...keys[index], value: next };
-  return { mode: "keyframes", keyframes: keys };
+  return { ...keyed(value), keyframes: keys };
 }
 
 /**

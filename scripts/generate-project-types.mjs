@@ -40,7 +40,11 @@ const pythonComposePath = join(
 
 /** schemars names an instance `Name_Arg`; each becomes one TypeScript generic `Name<T>`. */
 const GENERICS = new Set(["Animated", "Keyframed", "Keyframe"]);
-const WIDENED_IN_GENERICS = new Map([["TimingInterpolation", "Interpolation"]]);
+const WIDENED_IN_GENERICS = new Map([
+  ["TimingInterpolation", "Interpolation"],
+  ["ExtrapolationWithoutOffset", "Extrapolation"],
+  ["HoldExtrapolation", "Extrapolation"],
+]);
 
 const PRIMITIVE_ARGUMENTS = new Map([
   ["float", "number"],

@@ -65,6 +65,18 @@ pub(crate) fn drop_variant(schema: &mut schemars::Schema, tag: &str, name: &str)
     }
 }
 
+pub(crate) fn drop_word(schema: &mut schemars::Schema, word: &str) {
+    let named = |variant: &Value| variant.get("const").and_then(Value::as_str) == Some(word);
+    for union in ["oneOf", "anyOf"] {
+        if let Some(variants) = schema.get_mut(union).and_then(Value::as_array_mut) {
+            variants.retain(|variant| !named(variant));
+        }
+    }
+    if let Some(words) = schema.get_mut("enum").and_then(Value::as_array_mut) {
+        words.retain(|other| other.as_str() != Some(word));
+    }
+}
+
 /// What a CSS hex color string looks like.
 const HEX_COLOR_PATTERN: &str = "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$";
 

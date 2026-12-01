@@ -44,8 +44,8 @@ mod timeline;
 mod timeline_values;
 
 pub use animation::{
-    Animated, AnimatedPoint, AnimatedValue, Interpolation, Keyframe, MAX_KEYFRAMES, PointKeyframe,
-    SegmentShape, Vec2, VisualProperties,
+    Animated, AnimatedPoint, AnimatedValue, Extrapolation, Interpolation, Keyframe, MAX_KEYFRAMES,
+    PointKeyframe, SegmentShape, Vec2, VisualProperties,
 };
 pub use audio::{
     AUDIO_EFFECT_STATE_MARGIN_MS, AudioEffect, AudioProperties, Ducking, EQ_FREQUENCY_RANGE_HZ,

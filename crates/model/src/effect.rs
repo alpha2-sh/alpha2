@@ -152,11 +152,15 @@ pub(crate) fn valid_param(animation: &Animated<EffectValue>) -> bool {
     match animation {
         Animated::Data(_) => true,
         Animated::Constant { value } => value.is_valid(),
-        Animated::Keyframes { keyframes, .. } => {
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => {
             let Some(first) = keyframes.first() else {
                 return false;
             };
-            crate::animation::valid_keyframes(keyframes)
+            crate::animation::valid_keyframes(keyframes, *before, *after)
                 && keyframes.iter().all(|keyframe| {
                     keyframe.value.is_valid()
                         && keyframe.value.same_type(&first.value)

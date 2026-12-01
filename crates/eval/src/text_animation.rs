@@ -2,8 +2,8 @@
 
 use alpha2_geometry::StableHash;
 use alpha2_model::{
-    Animated, Interpolation, Keyframe, RangeShape, RangeUnits, RunState, TextAnimator, TextRun,
-    TextSelector, TextUnit,
+    Animated, Extrapolation, Interpolation, Keyframe, RangeShape, RangeUnits, RunState,
+    TextAnimator, TextRun, TextSelector, TextUnit,
 };
 use alpha2_time::MediaTime;
 
@@ -277,6 +277,16 @@ const ANIMATOR_SCALE: std::ops::RangeInclusive<f32> = alpha2_model::ANIMATOR_SCA
 fn largest<T>(animated: &Animated<T>, component: impl Fn(&T) -> f32, bound: f32) -> f64 {
     match animated {
         Animated::Constant { value } => f64::from(component(value)),
+        Animated::Keyframes { before, after, .. }
+            if [*before, *after].iter().any(|extrapolation| {
+                matches!(
+                    extrapolation,
+                    Extrapolation::Linear | Extrapolation::RepeatOffset
+                )
+            }) =>
+        {
+            f64::from(bound)
+        }
         Animated::Keyframes { keyframes, .. } => keyframes
             .iter()
             .zip(keyframes.iter().skip(1).map(Some).chain([None]))

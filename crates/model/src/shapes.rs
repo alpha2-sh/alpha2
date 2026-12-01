@@ -661,8 +661,12 @@ fn validate_path(path: &Animated<Path>, at: &str) -> Checked {
     match path {
         Animated::Data(_) => Err(ShapeIssue::new(at, ShapeProblem::OutOfRange)),
         Animated::Constant { value } => check_one(value),
-        Animated::Keyframes { keyframes, .. } => {
-            if !valid_keyframes(keyframes) {
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => {
+            if !valid_keyframes(keyframes, *before, *after) {
                 return Err(ShapeIssue::new(at, ShapeProblem::InvalidKeyframes));
             }
             for keyframe in keyframes {

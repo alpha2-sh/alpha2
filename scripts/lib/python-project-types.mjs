@@ -61,7 +61,11 @@ const PRIMITIVE_ARGUMENTS = new Map([
 ]);
 
 const GENERICS = new Set(["Animated", "Keyframed", "Keyframe"]);
-const WIDENED_IN_GENERICS = new Map([["TimingInterpolation", "Interpolation"]]);
+const WIDENED_IN_GENERICS = new Map([
+  ["TimingInterpolation", "Interpolation"],
+  ["ExtrapolationWithoutOffset", "Extrapolation"],
+  ["HoldExtrapolation", "Extrapolation"],
+]);
 
 function pascal(text) {
   return text

@@ -37,6 +37,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/Extrapolation" },
+            before: { $ref: "#/$defs/Extrapolation" },
             keyframes: {
               items: { $ref: "#/$defs/PointKeyframe" },
               maxItems: 100000,
@@ -82,6 +84,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/Extrapolation" },
+            before: { $ref: "#/$defs/Extrapolation" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_EffectValue" },
               maxItems: 100000,
@@ -127,6 +131,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/Extrapolation" },
+            before: { $ref: "#/$defs/Extrapolation" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_Vec2" },
               maxItems: 100000,
@@ -172,6 +178,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/Extrapolation" },
+            before: { $ref: "#/$defs/Extrapolation" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_float" },
               maxItems: 100000,
@@ -1058,6 +1066,23 @@ export const PROJECT_SHAPE: unknown = {
         { const: "high_pass", type: "string" },
       ],
     },
+    Extrapolation: {
+      oneOf: [
+        { const: "hold", type: "string" },
+        { const: "linear", type: "string" },
+        { const: "repeat", type: "string" },
+        { const: "repeat_offset", type: "string" },
+        { const: "ping_pong", type: "string" },
+      ],
+    },
+    ExtrapolationWithoutOffset: {
+      oneOf: [
+        { const: "hold", type: "string" },
+        { const: "linear", type: "string" },
+        { const: "repeat", type: "string" },
+        { const: "ping_pong", type: "string" },
+      ],
+    },
     FadeShape: {
       oneOf: [
         { const: "linear", type: "string" },
@@ -1214,6 +1239,13 @@ export const PROJECT_SHAPE: unknown = {
       oneOf: [
         { const: "hold", type: "string" },
         { const: "hide", type: "string" },
+      ],
+    },
+    HoldExtrapolation: {
+      oneOf: [
+        { const: "hold", type: "string" },
+        { const: "repeat", type: "string" },
+        { const: "ping_pong", type: "string" },
       ],
     },
     Insets: {
@@ -1410,6 +1442,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_Insets" },
               maxItems: 100000,
@@ -1436,6 +1470,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_LayoutLength" },
               maxItems: 100000,
@@ -1462,6 +1498,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_LayoutOffset" },
               maxItems: 100000,
@@ -1488,6 +1526,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_LayoutSize" },
               maxItems: 100000,
@@ -1514,6 +1554,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_Paint" },
               maxItems: 100000,
@@ -1540,6 +1582,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_Path" },
               maxItems: 100000,
@@ -1566,6 +1610,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_Rgba" },
               maxItems: 100000,
@@ -1592,6 +1638,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/HoldExtrapolation" },
+            before: { $ref: "#/$defs/HoldExtrapolation" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_TextContent" },
               maxItems: 100000,

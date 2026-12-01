@@ -647,8 +647,12 @@ impl TextAnimatorProperties {
     fn is_valid(&self) -> bool {
         let vec2 = |animation: &Animated<Vec2>, check: &dyn Fn(f32) -> bool| match animation {
             Animated::Constant { value } => check(value.x) && check(value.y),
-            Animated::Keyframes { keyframes, .. } => {
-                valid_keyframes(keyframes)
+            Animated::Keyframes {
+                keyframes,
+                before,
+                after,
+            } => {
+                valid_keyframes(keyframes, *before, *after)
                     && keyframes
                         .iter()
                         .all(|keyframe| check(keyframe.value.x) && check(keyframe.value.y))
@@ -657,8 +661,13 @@ impl TextAnimatorProperties {
         };
         let color = |animation: &Animated<Rgba>| match animation {
             Animated::Constant { value } => value.is_valid(),
-            Animated::Keyframes { keyframes, .. } => {
-                valid_keyframes(keyframes) && keyframes.iter().all(|key| key.value.is_valid())
+            Animated::Keyframes {
+                keyframes,
+                before,
+                after,
+            } => {
+                valid_keyframes(keyframes, *before, *after)
+                    && keyframes.iter().all(|key| key.value.is_valid())
             }
             Animated::Data(_) => false,
         };

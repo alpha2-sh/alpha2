@@ -111,9 +111,29 @@ impl CubicBezier {
         curve.is_valid().then_some(curve)
     }
 
+    /// The slope of the output where the curve starts (`at_end` false) or ends: that of the
+    /// control polygon's first leg from that end that has a time extent, 1 when none has.
+    #[must_use]
+    pub fn end_slope(self, at_end: bool) -> f64 {
+        let (x1, y1) = (f64::from(self.x1), f64::from(self.y1));
+        let (x2, y2) = (f64::from(self.x2), f64::from(self.y2));
+        let legs = if at_end {
+            [(1.0 - x2, 1.0 - y2), (1.0 - x1, 1.0 - y1)]
+        } else {
+            [(x1, y1), (x2, y2)]
+        };
+        first_leg_slope(legs).unwrap_or(1.0)
+    }
+
     fn time(self) -> TimeCurve {
         TimeCurve::new(self.x1, self.x2)
     }
+}
+
+fn first_leg_slope(legs: [(f64, f64); 2]) -> Option<f64> {
+    legs.into_iter()
+        .find(|(run, _)| *run > 0.0)
+        .map(|(run, rise)| rise / run)
 }
 
 /// Whether a cubic from time 0 to 1 with inner time coordinates `x1`, `x2` never runs backwards.
@@ -367,6 +387,24 @@ impl ValueBezier {
             .fold([from.min(to), from.max(to)], |[low, high], value| {
                 [low.min(value), high.max(value)]
             })
+    }
+
+    /// The slope where the segment from `from` to `to` starts (`at_end` false) or ends, in value
+    /// per segment length: that of the control polygon's first leg from that end that has a
+    /// time extent, the chord's when none has.
+    #[must_use]
+    pub fn end_slope(self, from: f32, to: f32, at_end: bool) -> f64 {
+        let (x1, x2) = self.weights().map_or((1.0 / 3.0, 2.0 / 3.0), |(x1, x2)| {
+            (f64::from(x1), f64::from(x2))
+        });
+        let change = f64::from(to) - f64::from(from);
+        let (leave, arrive) = (f64::from(self.leave), f64::from(self.arrive));
+        let legs = if at_end {
+            [(1.0 - x2, -arrive), (1.0 - x1, change - leave)]
+        } else {
+            [(x1, leave), (x2, change + arrive)]
+        };
+        first_leg_slope(legs).unwrap_or(change)
     }
 
     fn polynomial(self, from: f64, to: f64) -> [f64; 3] {
@@ -723,6 +761,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_end_slope_is_the_first_control_leg_with_a_time_extent() {
+        let near = |slope: f64, expected: f64| (slope - expected).abs() < 1e-12;
+        let timing = CubicBezier::new(0.25, 0.5, 0.5, 0.75);
+        assert!(near(timing.end_slope(false), 2.0));
+        assert!(near(timing.end_slope(true), 0.5));
+        let upright = CubicBezier::new(0.0, 0.5, 1.0, 0.25);
+        assert!(near(upright.end_slope(false), 0.25));
+        assert!(near(upright.end_slope(true), 0.5));
+        assert!(near(
+            CubicBezier::new(0.0, 0.5, 0.0, 0.25).end_slope(false),
+            1.0
+        ));
+        assert!(near(
+            CubicBezier::new(1.0, 0.5, 1.0, 0.25).end_slope(true),
+            1.0
+        ));
+        assert!(near(
+            CubicBezier::new(0.0, 0.0, 1.0, 1.0).end_slope(false),
+            1.0
+        ));
+
+        let value = ValueBezier::weighted(0.25, 1.5, 0.5, -3.0);
+        assert!(near(value.end_slope(1.0, 3.0, false), 6.0));
+        assert!(near(value.end_slope(1.0, 3.0, true), 6.0));
+        let thirds = ValueBezier::unweighted(1.5, -3.0);
+        assert!((thirds.end_slope(1.0, 3.0, false) - 4.5).abs() < 1e-9);
+        assert!((thirds.end_slope(1.0, 3.0, true) - 9.0).abs() < 1e-9);
+        assert!((thirds.end_slope(1.0, 3.0, false) - thirds.slope(1.0, 3.0, 0.0)).abs() < 1e-9);
+        assert!((thirds.end_slope(1.0, 3.0, true) - thirds.slope(1.0, 3.0, 1.0)).abs() < 1e-9);
+        let upright = ValueBezier::weighted(0.0, 1.5, 1.0, -3.0);
+        assert!(near(upright.end_slope(1.0, 3.0, false), 2.0 - 3.0));
+        assert!(near(upright.end_slope(1.0, 3.0, true), 2.0 - 1.5));
+        let chord = ValueBezier::weighted(0.0, 1.5, 0.0, -3.0);
+        assert!(near(chord.end_slope(1.0, 3.0, false), 2.0));
+        assert!(near(
+            ValueBezier::weighted(1.0, 1.5, 1.0, -3.0).end_slope(1.0, 3.0, true),
+            2.0
+        ));
     }
 
     #[test]

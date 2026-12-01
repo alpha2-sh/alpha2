@@ -484,6 +484,19 @@ export const EQ_BAND_KIND_VALUES: readonly EqBandKind[] = [
   "high_pass",
 ];
 
+/** Every {@link Extrapolation}, in the model's order. */
+export const EXTRAPOLATION_VALUES: readonly Extrapolation[] = [
+  "hold",
+  "linear",
+  "repeat",
+  "repeat_offset",
+  "ping_pong",
+];
+
+/** Every {@link ExtrapolationWithoutOffset}, in the model's order. */
+export const EXTRAPOLATION_WITHOUT_OFFSET_VALUES: readonly ExtrapolationWithoutOffset[] =
+  ["hold", "linear", "repeat", "ping_pong"];
+
 /** Every {@link FadeShape}, in the model's order. */
 export const FADE_SHAPE_VALUES: readonly FadeShape[] = [
   "linear",
@@ -524,6 +537,13 @@ export const HDR_SOURCES_VALUES: readonly HdrSources[] = ["tone_map", "reject"];
 
 /** Every {@link HighlightGap}, in the model's order. */
 export const HIGHLIGHT_GAP_VALUES: readonly HighlightGap[] = ["hold", "hide"];
+
+/** Every {@link HoldExtrapolation}, in the model's order. */
+export const HOLD_EXTRAPOLATION_VALUES: readonly HoldExtrapolation[] = [
+  "hold",
+  "repeat",
+  "ping_pong",
+];
 
 /** Every {@link JustifyContent}, in the model's order. */
 export const JUSTIFY_CONTENT_VALUES: readonly JustifyContent[] = [
@@ -762,7 +782,15 @@ export type Animated<T> =
     }
   | {
       /**
-       * Strictly ascending keyframes. The evaluator clamps outside the sequence.
+       * What the value does after the last keyframe.
+       */
+      readonly after?: Extrapolation;
+      /**
+       * What the value does before the first keyframe.
+       */
+      readonly before?: Extrapolation;
+      /**
+       * Strictly ascending keyframes.
        */
       readonly keyframes: readonly Keyframe<T>[];
       /**
@@ -823,7 +851,17 @@ export type AnimatedPoint =
     }
   | {
       /**
-       * Strictly ascending keyframes. The evaluator clamps outside the sequence.
+       * What the value does after the last keyframe. `linear` continues along the path's end
+       * tangent.
+       */
+      readonly after?: Extrapolation;
+      /**
+       * What the value does before the first keyframe. `linear` continues along the path's
+       * start tangent.
+       */
+      readonly before?: Extrapolation;
+      /**
+       * Strictly ascending keyframes.
        */
       readonly keyframes: readonly PointKeyframe[];
       /**
@@ -1926,6 +1964,21 @@ export interface EqBand {
 export type EqBandKind = "peaking" | "low_pass" | "high_pass";
 
 /**
+ * What a keyframed value does before its first keyframe or after its last.
+ *
+ * With one keyframe every choice holds its value.
+ */
+export type Extrapolation =
+  "hold" | "linear" | "repeat" | "repeat_offset" | "ping_pong";
+
+/**
+ * What a keyframed value that has no difference to add does before its first keyframe or after its
+ * last: every choice but `repeat_offset`.
+ */
+export type ExtrapolationWithoutOffset =
+  "hold" | "linear" | "repeat" | "ping_pong";
+
+/**
  * Curve applied by a clip's fade in and fade out.
  */
 export type FadeShape = "linear" | "equal_power";
@@ -2078,6 +2131,12 @@ export type HdrSources = "tone_map" | "reject";
 export type HighlightGap = "hold" | "hide";
 
 /**
+ * What a keyframed value that only holds does before its first keyframe or after its last: `hold`,
+ * `repeat` or `ping_pong`.
+ */
+export type HoldExtrapolation = "hold" | "repeat" | "ping_pong";
+
+/**
  * A length on each side of a box: one length for every side, the CSS shorthand of one to four lengths ("8px 16px": top first, clockwise), or the sides object, missing sides 0.
  */
 export type Insets =
@@ -2203,7 +2262,15 @@ export type Keyframed<T> =
     }
   | {
       /**
-       * Strictly ascending keyframes. The evaluator clamps outside the sequence.
+       * What the value does after the last keyframe.
+       */
+      readonly after?: Extrapolation;
+      /**
+       * What the value does before the first keyframe.
+       */
+      readonly before?: Extrapolation;
+      /**
+       * Strictly ascending keyframes.
        */
       readonly keyframes: readonly Keyframe<T>[];
       /**

@@ -52,8 +52,12 @@ pub(crate) fn animated<T: crate::AnimatedValue>(
 ) -> Checked {
     let values_valid = match animation {
         Animated::Constant { value } => check(value),
-        Animated::Keyframes { keyframes, .. } => {
-            if !valid_keyframes(keyframes) {
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => {
+            if !valid_keyframes(keyframes, *before, *after) {
                 return Err(ValueIssue::new(at, ValueProblem::InvalidKeyframes));
             }
             keyframes.iter().all(|keyframe| check(&keyframe.value))

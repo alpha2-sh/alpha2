@@ -431,6 +431,12 @@ EFFECT_RESOURCE_KIND_VALUES: tuple[EffectResourceKind, ...] = ("lut3d",)
 EQ_BAND_KIND_VALUES: tuple[EqBandKind, ...] = ("peaking", "low_pass", "high_pass")
 """Every `EqBandKind`, in the model's order."""
 
+EXTRAPOLATION_VALUES: tuple[Extrapolation, ...] = ("hold", "linear", "repeat", "repeat_offset", "ping_pong")
+"""Every `Extrapolation`, in the model's order."""
+
+EXTRAPOLATION_WITHOUT_OFFSET_VALUES: tuple[ExtrapolationWithoutOffset, ...] = ("hold", "linear", "repeat", "ping_pong")
+"""Every `ExtrapolationWithoutOffset`, in the model's order."""
+
 FADE_SHAPE_VALUES: tuple[FadeShape, ...] = ("linear", "equal_power")
 """Every `FadeShape`, in the model's order."""
 
@@ -454,6 +460,9 @@ HDR_SOURCES_VALUES: tuple[HdrSources, ...] = ("tone_map", "reject")
 
 HIGHLIGHT_GAP_VALUES: tuple[HighlightGap, ...] = ("hold", "hide")
 """Every `HighlightGap`, in the model's order."""
+
+HOLD_EXTRAPOLATION_VALUES: tuple[HoldExtrapolation, ...] = ("hold", "repeat", "ping_pong")
+"""Every `HoldExtrapolation`, in the model's order."""
 
 JUSTIFY_CONTENT_VALUES: tuple[JustifyContent, ...] = ("start", "center", "end", "space_between", "space_around", "space_evenly")
 """Every `JustifyContent`, in the model's order."""
@@ -560,8 +569,12 @@ class AnimatedConstant(TypedDict, Generic[T]):
 class AnimatedKeyframes(TypedDict, Generic[T]):
     """Values evaluated from their keyframe sequence."""
 
+    after: NotRequired[Extrapolation]
+    """What the value does after the last keyframe."""
+    before: NotRequired[Extrapolation]
+    """What the value does before the first keyframe."""
     keyframes: list[Keyframe[T]]
-    """Strictly ascending keyframes. The evaluator clamps outside the sequence."""
+    """Strictly ascending keyframes."""
     mode: Literal["keyframes"]
 
 
@@ -600,8 +613,16 @@ class AnimatedPointConstant(TypedDict):
 class AnimatedPointKeyframes(TypedDict):
     """Values evaluated from their keyframe sequence."""
 
+    after: NotRequired[Extrapolation]
+    """What the value does after the last keyframe. `linear` continues along the path's end
+    tangent.
+    """
+    before: NotRequired[Extrapolation]
+    """What the value does before the first keyframe. `linear` continues along the path's
+    start tangent.
+    """
     keyframes: list[PointKeyframe]
-    """Strictly ascending keyframes. The evaluator clamps outside the sequence."""
+    """Strictly ascending keyframes."""
     mode: Literal["keyframes"]
 
 
@@ -1432,6 +1453,19 @@ EqBandKind: TypeAlias = Literal["peaking", "low_pass", "high_pass"]
 """The filter shape of one equalizer band."""
 
 
+Extrapolation: TypeAlias = Literal["hold", "linear", "repeat", "repeat_offset", "ping_pong"]
+"""What a keyframed value does before its first keyframe or after its last.
+
+With one keyframe every choice holds its value.
+"""
+
+
+ExtrapolationWithoutOffset: TypeAlias = Literal["hold", "linear", "repeat", "ping_pong"]
+"""What a keyframed value that has no difference to add does before its first keyframe or after its
+last: every choice but `repeat_offset`.
+"""
+
+
 FadeShape: TypeAlias = Literal["linear", "equal_power"]
 """Curve applied by a clip's fade in and fade out."""
 
@@ -1557,6 +1591,12 @@ HighlightGap: TypeAlias = Literal["hold", "hide"]
 """What a highlight does after its run ends, before the next starts."""
 
 
+HoldExtrapolation: TypeAlias = Literal["hold", "repeat", "ping_pong"]
+"""What a keyframed value that only holds does before its first keyframe or after its last: `hold`,
+`repeat` or `ping_pong`.
+"""
+
+
 class InsetsVariant3(TypedDict):
     bottom: NotRequired[LayoutSize]
     left: NotRequired[LayoutSize]
@@ -1650,8 +1690,12 @@ class KeyframedConstant(TypedDict, Generic[T]):
 class KeyframedKeyframes(TypedDict, Generic[T]):
     """Values evaluated from their keyframe sequence."""
 
+    after: NotRequired[Extrapolation]
+    """What the value does after the last keyframe."""
+    before: NotRequired[Extrapolation]
+    """What the value does before the first keyframe."""
     keyframes: list[Keyframe[T]]
-    """Strictly ascending keyframes. The evaluator clamps outside the sequence."""
+    """Strictly ascending keyframes."""
     mode: Literal["keyframes"]
 
 
