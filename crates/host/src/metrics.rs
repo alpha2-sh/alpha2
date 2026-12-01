@@ -431,8 +431,7 @@ impl GpuEncodeBudget {
 ///
 /// The budget pays for the plane ring, then for surfaces. Two surfaces are never in the channel
 /// (being handed a frame, being encoded), so the depth is capped by what is left after those and
-/// the handoff's retention. Unpinned, the channel is a rendezvous; a pinned depth is clamped to
-/// that cap.
+/// the handoff's retention. Unpinned, the channel is a rendezvous; the cap clamps a pinned depth.
 ///
 /// # Errors
 /// A budget that cannot hold the ring and the minimum refuses before anything opens, so the export
