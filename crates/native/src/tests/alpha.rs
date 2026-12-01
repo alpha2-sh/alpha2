@@ -507,7 +507,16 @@ fn an_hevc_alpha_source_opens_a_hardware_session_and_reports_alpha_dropped() {
         return;
     };
     let mut decoder = match open_hardware_decoder(corpus("hevc-alpha.mov"), &context) {
+        Ok(_) if cfg!(target_os = "macos") => panic!("VideoToolbox decoded HEVC alpha"),
         Ok(decoder) => decoder,
+        Err(refused) if cfg!(target_os = "macos") => {
+            assert_eq!(
+                refused.reason,
+                HardwareDecodeFallback::AlphaChannel,
+                "{refused}"
+            );
+            return;
+        }
         Err(refused) => {
             assert_eq!(
                 refused.reason,

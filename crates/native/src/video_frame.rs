@@ -134,6 +134,8 @@ pub(crate) struct HardwareDecoderSpec<'a> {
     /// crop as long as surfaces are the coded size (`alpha2_d3d12_get_format`), since `FFmpeg`
     /// 8.1.3 would size them to the visible size.
     pub keeps_leading_crop: bool,
+    /// How this backend returns the base layer of an HEVC stream with an alpha layer.
+    pub hevc_alpha_base_layer: HevcAlphaBaseLayer,
     /// The codecs the device decodes in hardware, by `FFmpeg` name, when it lists them; others are
     /// refused before a session opens. Needed for `VideoToolbox`, where `FFmpeg`'s HEVC request
     /// lets a Mac without the hardware decoder run in software.
@@ -143,6 +145,20 @@ pub(crate) struct HardwareDecoderSpec<'a> {
         *mut ffi::AVCodecContext,
         *const ffi::AVPixelFormat,
     ) -> ffi::AVPixelFormat,
+}
+
+/// What a hardware decoder returns for the base layer of an HEVC stream with an alpha layer.
+#[cfg(all(
+    any(target_os = "linux", target_os = "macos", target_os = "windows"),
+    feature = "hwdecode"
+))]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum HevcAlphaBaseLayer {
+    /// Its samples as coded, as a software decoder returns them.
+    AsCoded,
+    /// Its samples mapped as if full range into video range (`VideoToolbox`).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    RangeConverted,
 }
 
 /// Plane organization of a native export frame.
@@ -644,6 +660,7 @@ impl NativeExportDecoder {
             require_device_context: true,
             ten_bit: context.supports_ten_bit(),
             keeps_leading_crop: true,
+            hevc_alpha_base_layer: HevcAlphaBaseLayer::AsCoded,
             // The device has decode extensions only for these codecs; `FFmpeg` would open a session
             // for any other and fail on its first packet.
             hardware_codecs: Some(context.decode_codecs()),
@@ -698,6 +715,7 @@ impl NativeExportDecoder {
             require_device_context: false,
             ten_bit: context.supports_ten_bit(),
             keeps_leading_crop: false,
+            hevc_alpha_base_layer: HevcAlphaBaseLayer::RangeConverted,
             hardware_codecs: Some(context.decode_codecs()),
             get_format: alpha2_ffmpeg_bridge::videotoolbox_get_format_callback(),
         };
@@ -736,6 +754,7 @@ impl NativeExportDecoder {
             require_device_context: true,
             ten_bit: context.supports_ten_bit(),
             keeps_leading_crop: true,
+            hevc_alpha_base_layer: HevcAlphaBaseLayer::AsCoded,
             hardware_codecs: None,
             get_format: alpha2_ffmpeg_bridge::d3d12_get_format_callback(),
         };

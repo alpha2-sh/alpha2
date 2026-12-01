@@ -1415,6 +1415,17 @@ impl NativeDecoder {
             let stream = &input.streams()[video_index];
             let parameters = stream.codecpar();
             let dropped_layer = session_dropped_layer(&parameters, selected.alpha);
+            if selected.alpha == Some(SourceAlpha::HevcAuxiliaryLayer)
+                && spec.hevc_alpha_base_layer != crate::video_frame::HevcAlphaBaseLayer::AsCoded
+            {
+                return Err(HardwareOpenError::new(
+                    crate::video_frame::HardwareDecodeFallback::AlphaChannel,
+                    DecodeError::Unsupported(format!(
+                        "{} decode changes the range of an HEVC stream with an alpha layer",
+                        spec.backend
+                    )),
+                ));
+            }
             // FFmpeg's hwaccels output no plane of a format's own alpha.
             if let Some(alpha @ SourceAlpha::Planar) = selected.alpha {
                 return Err(HardwareOpenError::new(

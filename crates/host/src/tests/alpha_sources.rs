@@ -70,7 +70,12 @@ fn export_frames_over_magenta(
     )?;
     let diagnostics = host.failure.decode_diagnostics();
     let reasons = &result["performance"]["hardwareFallbackReasons"];
-    assert_eq!(reasons.get("alphaChannel"), None, "{name}: {result}");
+    let refused = reasons.get("alphaChannel");
+    if name.starts_with("hevc") && cfg!(target_os = "macos") && host.hardware_decode_ready() {
+        assert_eq!(refused, Some(&json!(1)), "{name}: {result}");
+    } else {
+        assert_eq!(refused, None, "{name}: {result}");
+    }
     Ok((result, diagnostics, decoded_planes(&output)))
 }
 

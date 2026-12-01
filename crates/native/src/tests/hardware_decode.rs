@@ -100,6 +100,7 @@ fn a_codec_the_device_does_not_list_opens_in_software_without_a_session() {
         require_device_context: true,
         ten_bit: context.supports_ten_bit(),
         keeps_leading_crop: true,
+        hevc_alpha_base_layer: crate::video_frame::HevcAlphaBaseLayer::AsCoded,
         hardware_codecs: Some(&["h264"]),
         get_format: alpha2_ffmpeg_bridge::vulkan_get_format_callback(),
     };
