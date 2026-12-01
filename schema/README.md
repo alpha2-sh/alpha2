@@ -17,4 +17,4 @@ npm run generate:schema
 
 `scripts/check-schema-fresh.sh` (run in CI) fails when any of them differs from what the Rust crates generate.
 
-The project schema describes shape: JSON types, required fields, enumerated and tagged values, the rejection of unknown fields, and the count limit of every list (`maxItems`, and `maxProperties` for an effect node's `inputs`). A document it rejects is never a valid project. One it accepts may still be invalid: value ranges, references between items, keyframe order, and transition coverage are checked by `Project::validate` and by `validateProject` in `alpha2/project`.
+The project schema describes shape: JSON types, required fields, enumerated and tagged values, the rejection of unknown fields, and the count limit of every list (`maxItems`, and `maxProperties` for an effect node's `inputs`). A document it rejects is never a valid project. One it accepts may still be invalid: value ranges, references between items, keyframe order, transition coverage, and what a composition's `time_offset` nodes may read and draw again are checked by `Project::validate` and by `validateProject` in `alpha2/project`.

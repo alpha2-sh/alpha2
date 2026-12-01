@@ -525,3 +525,123 @@ fn a_shift_in_composition_time_moves_timeline_time_as_the_shared_corpus_pins() {
         None
     );
 }
+
+fn lint_of(compositions: &str) -> Vec<crate::LintIssue> {
+    Project::from_json(&document(compositions, "picture"))
+        .expect("a valid project")
+        .lint()
+}
+
+fn echo_of_the_clip(taps: usize, merged: usize, extra: &str) -> String {
+    let mut nodes = vec![node_json("clip", r#"{ "type": "clip" }"#)];
+    let mut layers = vec![r#"{ "input": "clip" }"#.to_owned()];
+    for tap in 1..=taps {
+        nodes.push(node_json(
+            &format!("tap{tap}"),
+            &format!(
+                r#"{{ "type": "time_offset", "input": "clip", "offset": {} }}"#,
+                -4_000 * i64::try_from(tap).expect("small")
+            ),
+        ));
+        if tap <= merged {
+            layers.push(format!(r#"{{ "input": "tap{tap}" }}"#));
+        }
+    }
+    format!(
+        r#"{{ "id": "look", "nodes": [{} {extra},
+             {{ "id": "all", "op": {{ "type": "merge", "layers": [{}] }} }} ], "output": "all" }}"#,
+        nodes.join(","),
+        layers.join(",")
+    )
+}
+
+#[test]
+fn more_than_four_reads_of_one_video_at_other_times_are_reported() {
+    let reported = |compositions: &str| {
+        lint_of(compositions)
+            .into_iter()
+            .filter(|issue| matches!(issue, crate::LintIssue::ManyShiftedReads { .. }))
+            .collect::<Vec<_>>()
+    };
+    let many = |count: u64| crate::LintIssue::ManyShiftedReads {
+        clip: clip_id("picture"),
+        source: alpha2_media::SourceId::new("video").expect("non-empty"),
+        count,
+    };
+    assert_eq!(reported(&echo_of_the_clip(4, 4, "")), []);
+    assert_eq!(reported(&echo_of_the_clip(5, 5, "")), [many(5)]);
+    assert_eq!(reported(&echo_of_the_clip(6, 4, "")), []);
+    let bypassed = echo_of_the_clip(5, 5, "").replace(
+        r#"{ "id": "tap3", "op""#,
+        r#"{ "id": "tap3", "bypass": true, "op""#,
+    );
+    assert_eq!(reported(&bypassed), []);
+
+    let through_a_media_node = r#", { "id": "same", "op": { "type": "media", "source_id": "video" } },
+        { "id": "same-earlier", "op": { "type": "time_offset", "input": "same", "offset": -4000 } },
+        { "id": "chained", "op": { "type": "time_offset", "input": "same-earlier", "offset": -4000 } },
+        { "id": "seen", "op": { "type": "merge", "layers": [ { "input": "same-earlier" }, { "input": "chained" } ] } }"#;
+    let mixed = echo_of_the_clip(3, 3, through_a_media_node).replace(
+        r#"{ "input": "clip" }"#,
+        r#"{ "input": "clip" }, { "input": "seen" }"#,
+    );
+    assert_eq!(reported(&mixed), [many(5)]);
+}
+
+#[test]
+fn a_keyframe_only_an_offset_reaches_is_reached() {
+    let fade = r#"{ "opacity": { "mode": "keyframes", "keyframes": [
+        { "time": -48000, "value": 0.0, "interpolation": { "type": "linear" } },
+        { "time": 0, "value": 1.0, "interpolation": { "type": "hold" } } ] } }"#;
+    let look = format!(
+        r#"{{ "id": "look", "nodes": [
+             {{ "id": "clip", "op": {{ "type": "clip" }} }},
+             {{ "id": "moved", "op": {{ "type": "transform", "input": "clip", "transform": {fade} }} }},
+             {{ "id": "earlier", "op": {{ "type": "time_offset", "input": "moved", "offset": -60000 }} }},
+             {{ "id": "plain", "op": {{ "type": "transform", "input": "clip", "transform": {fade} }} }},
+             {{ "id": "all", "op": {{ "type": "merge", "layers": [ {{ "input": "earlier" }}, {{ "input": "plain" }} ] }} }}
+           ], "output": "all" }}"#
+    );
+    let unreached = |compositions: &str| {
+        lint_of(compositions)
+            .into_iter()
+            .filter_map(|issue| match issue {
+                crate::LintIssue::UnreachedKeyframe { owner, time, .. } => Some((owner, time)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let early_key_of = |composition: &str, node: &str| {
+        (
+            crate::LintOwner::CompositionNode {
+                composition: composition_id(composition),
+                node: node_id(node),
+            },
+            MediaTime(-48_000),
+        )
+    };
+    assert_eq!(unreached(&look), [early_key_of("look", "plain")]);
+
+    let fading = |id: &str| {
+        format!(
+            r#"{{ "id": "{id}", "nodes": [
+                 {{ "id": "still", "op": {{ "type": "media", "source_id": "video" }} }},
+                 {{ "id": "moved", "op": {{ "type": "transform", "input": "still", "transform": {fade} }} }}
+               ], "output": "moved" }}"#
+        )
+    };
+    let through_groups = format!(
+        r#"{{ "id": "look", "nodes": [
+             {{ "id": "shifted", "op": {{ "type": "group", "composition": "read-earlier" }} }},
+             {{ "id": "earlier", "op": {{ "type": "time_offset", "input": "shifted", "offset": -60000 }} }},
+             {{ "id": "unshifted", "op": {{ "type": "group", "composition": "read-now" }} }},
+             {{ "id": "all", "op": {{ "type": "merge", "layers": [ {{ "input": "earlier" }}, {{ "input": "unshifted" }} ] }} }}
+           ], "output": "all" }}, {}, {}"#,
+        fading("read-earlier"),
+        fading("read-now")
+    );
+    assert_eq!(
+        unreached(&through_groups),
+        [early_key_of("read-now", "moved")]
+    );
+}

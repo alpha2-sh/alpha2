@@ -328,3 +328,50 @@ test("a faster clip can keep its pitch", () => {
   });
   assert.deepEqual(validateProject(project), []);
 });
+
+test("a composition graph echoes its clip through time offset nodes", () => {
+  const builder = new ProjectBuilder({
+    name: "Echo",
+    width: 64,
+    height: 64,
+    frameRate: 30,
+  });
+  const video = builder.source("video", "asset://a.mp4");
+  const taps = [1, 2, 3].map((tap) => ({
+    id: `tap-${tap}`,
+    op: { type: "time_offset", input: "clip", offset: -4000 * tap },
+  }));
+  const echo = builder.composition(
+    [
+      { id: "clip", op: { type: "clip" } },
+      ...taps,
+      {
+        id: "all",
+        op: {
+          type: "merge",
+          layers: [
+            ...taps.toReversed().map((tap, index) => ({
+              input: tap.id,
+              opacity: { mode: "constant", value: 0.25 * (index + 1) },
+            })),
+            { input: "clip" },
+          ],
+        },
+      },
+    ],
+    "all",
+  );
+  builder.videoTrack().clip({
+    source: video,
+    at: 0,
+    duration: 2,
+    with: { composition: { id: echo } },
+  });
+  const project = builder.build();
+  assert.deepEqual(validateProject(project), []);
+  assert.deepEqual(project.compositions[0].nodes[1].op, {
+    type: "time_offset",
+    input: "clip",
+    offset: -4000,
+  });
+});

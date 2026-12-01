@@ -134,6 +134,11 @@ the content box for a shape inside a layout box), so it has no default.
 | A composition's settings (a clip's `effects`) | Composition time, from the clip's start | The composition moves with the clip that shows it. |
 | Shapes and layout generators | Picture time: the source time a clip selects | A generated picture is a source, trimmed and placed by its clips as a video file is. |
 
+A composition's `time_offset` node shows its input as it is `offset` ticks of composition time
+later (earlier when negative): what the input is drawn from is sampled at that time, and a `clip`
+node under it shows the clip at the matching timeline time, transparent outside the clip. An echo
+is offsets merged with falling opacity.
+
 A keyframe in the wrong base usually falls outside the time its owner is shown.
 `alpha2.lint_project(document)` reports each keyframe no frame reaches as `unreached_keyframe`,
 with its owner, property and time.

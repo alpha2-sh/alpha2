@@ -1,5 +1,5 @@
 {
-  "description": "Composition time at a timeline tick for a clip's composition reference (offset, scale, clip start): `time` pairs a timeline tick with the composition time the engine evaluates there (ClipComposition::local_time, offset + floor((tick - start) * num / den)); `first` pairs a composition time with the first timeline tick that shows it; `shifted` lists a timeline tick, a shift in composition time and the timeline tick a time offset node reads the clip at there (TimeScale::shifted_time, tick + trunc(shift * den / num)). alpha2-model and @alpha2-sh/editor (compositionTime, timelineTime) both read this file.",
+  "description": "Composition time at a timeline tick for a clip's composition reference (offset, scale, clip start): `time` pairs a timeline tick with the composition time the engine evaluates there (ClipComposition::local_time, offset + floor((tick - start) * num / den)); `first` pairs a composition time with the first timeline tick that shows it; `shifted` lists a timeline tick, a shift in composition time and the timeline tick a time offset node reads the clip at there (TimeScale::shifted_time, tick + trunc(shift * den / num)). alpha2-model and @alpha2-sh/editor (compositionTime, timelineTime, shiftedTimelineTime) both read this file.",
   "cases": [
     {
       "name": "the engine's own example: offset 1000 at 2/3",

@@ -5913,6 +5913,17 @@ export type LintIssue =
       readonly track: string;
       readonly style: string;
     }
+  /**
+   * A clip whose composition reads one host-supplied video at more than four other times through
+   * `time_offset` nodes. Each such read keeps a decoder of its own.
+   */
+  | {
+      readonly kind: "many_shifted_reads";
+      readonly clip: string;
+      readonly source: string;
+      /** The reads at other times. */
+      readonly count: number;
+    }
   /** A text animator that sets no property, which changes nothing. */
   | {
       readonly kind: "empty_text_animator";
