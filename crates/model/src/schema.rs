@@ -229,6 +229,8 @@ pub fn project_limits_json() -> Value {
         ),
         ("MAX_COMPRESSOR_RATIO", json!(crate::MAX_COMPRESSOR_RATIO)),
         ("MAX_CHAIN_EFFECTS", json!(crate::MAX_CHAIN_EFFECTS)),
+        ("MAX_AUDIO_BUSES", json!(crate::MAX_AUDIO_BUSES)),
+        ("MAX_AUDIO_SENDS", json!(crate::MAX_AUDIO_SENDS)),
         ("MAX_EQ_BANDS", json!(crate::MAX_EQ_BANDS)),
         ("MIN_LEVEL_DB", json!(crate::MIN_LEVEL_DB)),
         ("MAX_LOOKAHEAD_MS", json!(crate::MAX_LOOKAHEAD_MS)),

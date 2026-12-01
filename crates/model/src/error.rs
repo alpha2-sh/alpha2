@@ -1,4 +1,7 @@
-use crate::{ClipId, CompositionId, DataSetId, EffectProblem, EffectResourceId, NodeId, TrackId};
+use crate::{
+    AudioNodeRef, BusId, ClipId, CompositionId, DataSetId, EffectProblem, EffectResourceId, NodeId,
+    TrackId,
+};
 use alpha2_media::SourceId;
 use std::fmt;
 
@@ -40,6 +43,8 @@ pub enum DataOwner {
     Track(TrackId),
     /// The master bus.
     Master,
+    /// A bus.
+    Bus(BusId),
     /// A timeline transition's effect.
     Transition {
         /// Its track.
@@ -66,6 +71,7 @@ impl fmt::Display for DataOwner {
             Self::Clip(clip) => write!(formatter, "clip {clip}"),
             Self::Track(track) => write!(formatter, "track {track}"),
             Self::Master => formatter.write_str("the master bus"),
+            Self::Bus(bus) => write!(formatter, "bus {bus}"),
             Self::Transition { track, from, to } => {
                 write!(formatter, "track {track} transition {from} to {to}")
             }
@@ -303,6 +309,42 @@ pub enum ModelError {
     },
     /// The project master bus has an invalid gain, effect, or limiter parameter.
     InvalidMasterAudio,
+    /// A bus has an invalid gain, pan or effect parameter, or too many sends.
+    InvalidAudioBus {
+        /// Bus containing the invalid data.
+        bus: BusId,
+    },
+    /// A send has an invalid gain.
+    InvalidAudioSend {
+        /// Track or bus the send is on.
+        from: AudioNodeRef,
+        /// Bus the send names.
+        to: BusId,
+    },
+    /// An output or send names a bus the project does not have.
+    UnknownAudioBus {
+        /// Track or bus whose output or send it is.
+        from: AudioNodeRef,
+        /// The missing bus.
+        bus: BusId,
+    },
+    /// Two buses share an id.
+    DuplicateAudioBus {
+        /// The repeated id.
+        bus: BusId,
+    },
+    /// Outputs and sends lead from a track or bus back to itself.
+    AudioRoutingCycle {
+        /// The first track or bus, in document order, on a cycle.
+        node: AudioNodeRef,
+    },
+    /// The project holds more buses than [`crate::MAX_AUDIO_BUSES`].
+    TooManyAudioBuses {
+        /// Number supplied by the document.
+        found: usize,
+        /// Largest supported count.
+        maximum: usize,
+    },
     /// A ducking sidechain names a missing track, itself, or forms a cycle.
     InvalidDuckingSidechain {
         /// Track whose ducking reference is unusable.
@@ -688,6 +730,8 @@ pub enum ErrorSubject<'a> {
     DataSet(&'a DataSetId),
     /// An effect resource.
     EffectResource(&'a EffectResourceId),
+    /// An audio bus.
+    Bus(&'a BusId),
 }
 
 impl ModelError {
@@ -695,8 +739,9 @@ impl ModelError {
     ///
     /// An overlap names its second clip, a duplicate transition its track.
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "one arm per subject")]
     pub const fn subject(&self) -> Option<ErrorSubject<'_>> {
-        use ErrorSubject::{Clip, Composition, DataSet, EffectResource, Source, Track};
+        use ErrorSubject::{Bus, Clip, Composition, DataSet, EffectResource, Source, Track};
         Some(match self {
             Self::UnsupportedSchemaVersion { .. }
             | Self::TooManyDataSets { .. }
@@ -711,6 +756,7 @@ impl ModelError {
             | Self::TooManyClips { .. }
             | Self::TooManyAudioEffects { .. }
             | Self::TooMuchAudioDelay { .. }
+            | Self::TooManyAudioBuses { .. }
             | Self::ZeroCanvasDimension
             | Self::CanvasDimensionTooLarge { .. }
             | Self::CanvasPixelBudgetExceeded { .. }
@@ -722,6 +768,7 @@ impl ModelError {
                 DataOwner::Clip(clip) | DataOwner::Transition { from: clip, .. } => Clip(clip),
                 DataOwner::Track(track) => Track(track),
                 DataOwner::Master => return None,
+                DataOwner::Bus(bus) => Bus(bus),
                 DataOwner::Node { composition, .. } => Composition(composition),
                 DataOwner::Source(source) => Source(source),
             },
@@ -747,6 +794,13 @@ impl ModelError {
             | Self::InvalidAdjustmentSource { source } => Source(source),
             Self::DuplicateEffectResourceId(resource)
             | Self::EmptyEffectResourceLocator { resource } => EffectResource(resource),
+            Self::InvalidAudioBus { bus } | Self::DuplicateAudioBus { bus } => Bus(bus),
+            Self::InvalidAudioSend { from: node, .. }
+            | Self::UnknownAudioBus { from: node, .. }
+            | Self::AudioRoutingCycle { node } => match node {
+                AudioNodeRef::Track(track) => Track(track),
+                AudioNodeRef::Bus(bus) => Bus(bus),
+            },
             Self::DuplicateTrackId(track)
             | Self::InvalidTrackAudio { track }
             | Self::InvalidDuckingSidechain { track, .. }
@@ -888,6 +942,25 @@ impl fmt::Display for ModelError {
             }
             Self::InvalidMasterAudio => {
                 write!(formatter, "the project master bus is invalid")
+            }
+            Self::InvalidAudioBus { bus } => {
+                write!(formatter, "bus {bus} has invalid audio bus settings")
+            }
+            Self::InvalidAudioSend { from, to } => {
+                write!(formatter, "{from} has an invalid send to bus {to}")
+            }
+            Self::UnknownAudioBus { from, bus } => {
+                write!(formatter, "{from} routes to unknown bus {bus}")
+            }
+            Self::DuplicateAudioBus { bus } => write!(formatter, "duplicate bus id {bus}"),
+            Self::AudioRoutingCycle { node } => {
+                write!(formatter, "{node} is on an audio routing cycle")
+            }
+            Self::TooManyAudioBuses { found, maximum } => {
+                write!(
+                    formatter,
+                    "project has {found} audio buses; the maximum is {maximum}"
+                )
             }
             Self::InvalidDuckingSidechain { track, sidechain } => write!(
                 formatter,

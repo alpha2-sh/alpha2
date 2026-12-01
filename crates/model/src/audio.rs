@@ -1,4 +1,4 @@
-use crate::{Animated, TrackId};
+use crate::{Animated, BusId, TrackId};
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 use serde::{Deserialize, Serialize};
 
@@ -8,14 +8,16 @@ const _: () = assert!(TICKS_PER_SECOND == 1_000 * TICKS_PER_MS as i64);
 /// Largest linear amplitude accepted by any authored gain.
 pub const MAX_GAIN: f32 = 16.0;
 
-/// Most audio effects a project holds state for at once: the master's, the tracks', and
-/// those of clips holding state then (see [`AUDIO_EFFECT_STATE_MARGIN_MS`]). An equalizer is
+/// Most audio effects a project holds state for at once: the master's, the buses', the
+/// tracks', and those of clips holding state then (see [`AUDIO_EFFECT_STATE_MARGIN_MS`]). An equalizer is
 /// one effect regardless of bands.
 pub const MAX_AUDIO_EFFECTS: usize = 8_192;
 
-/// Most audio held in effect delay lines at once, in milliseconds, summed over the effects
+/// Most audio held in delay lines at once, in milliseconds, summed over the effects
 /// [`MAX_AUDIO_EFFECTS`] counts (a compressor's `lookahead_ms`, a reverb's
-/// [`REVERB_DELAY_MS`]). At the highest project rate this is under 100 MB of state.
+/// [`REVERB_DELAY_MS`]) and the routing edges that wait for a longer path (see
+/// [`crate::Project::audio_effect_load`]). At the highest project rate this is under 100 MB of
+/// state.
 pub const MAX_AUDIO_DELAY_MS: u32 = 120_000;
 
 /// How long before its start, beyond its track's and its own compressor lookahead, a clip's
@@ -42,8 +44,14 @@ pub const EQ_FREQUENCY_RANGE_HZ: std::ops::RangeInclusive<f32> = 10.0..=47_040.0
 /// Largest compressor ratio.
 pub const MAX_COMPRESSOR_RATIO: f32 = 100.0;
 
-/// Most effects one chain holds: a clip's, a track's, or the master's.
+/// Most effects one chain holds: a clip's, a track's, a bus's, or the master's.
 pub const MAX_CHAIN_EFFECTS: usize = 16;
+
+/// Most buses a project holds.
+pub const MAX_AUDIO_BUSES: usize = 64;
+
+/// Most sends one track or bus holds.
+pub const MAX_AUDIO_SENDS: usize = 8;
 
 /// Most bands one equalizer holds.
 pub const MAX_EQ_BANDS: usize = 16;
@@ -371,6 +379,14 @@ pub struct TrackAudio {
     /// Optional sidechain attenuation driven by another track.
     #[serde(default)]
     pub ducking: Option<Ducking>,
+    /// The bus this track outputs to; absent is the master.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<BusId>,
+    /// Copies of this track's signal sent into buses, at most [`MAX_AUDIO_SENDS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_AUDIO_SENDS }>")]
+    #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_AUDIO_SENDS)))]
+    pub sends: Vec<AudioSend>,
 }
 
 impl Default for TrackAudio {
@@ -382,6 +398,8 @@ impl Default for TrackAudio {
             solo: false,
             effects: Vec::new(),
             ducking: None,
+            output: None,
+            sends: Vec::new(),
         }
     }
 }
@@ -400,6 +418,124 @@ impl TrackAudio {
             && self.effects.len() <= MAX_CHAIN_EFFECTS
             && self.effects.iter().all(AudioEffect::is_valid)
             && self.ducking.as_ref().is_none_or(Ducking::is_valid)
+            && self.sends.len() <= MAX_AUDIO_SENDS
+    }
+}
+
+/// Where a send takes its copy of the signal.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SendTap {
+    /// After the fader and pan.
+    #[default]
+    PostFader,
+    /// After the effects, before the fader and pan.
+    PreFader,
+}
+
+/// A copy of a track's or bus's signal added into a bus.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct AudioSend {
+    /// The bus that receives the copy.
+    pub to: BusId,
+    /// Animated linear amplitude of the copy, constrained to `0..=MAX_GAIN`.
+    #[serde(default = "unit_gain")]
+    pub gain: Animated<f32>,
+    /// Where the copy is taken.
+    #[serde(default)]
+    pub tap: SendTap,
+}
+
+impl AudioSend {
+    pub(crate) fn is_valid(&self) -> bool {
+        valid_gain(&self.gain)
+    }
+}
+
+/// A named bus: it sums what tracks and other buses route into it, runs its effects, and
+/// outputs through its fader to another bus or the master.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct AudioBus {
+    /// Stable identity, unique among the project's buses.
+    pub id: BusId,
+    /// Display name.
+    #[serde(default)]
+    pub name: String,
+    /// Animated linear bus amplitude constrained to `0..=MAX_GAIN`.
+    #[serde(default = "unit_gain")]
+    pub gain: Animated<f32>,
+    /// Animated stereo position applied after the effects, from `-1` (left) to `1` (right).
+    #[serde(default = "center_pan")]
+    pub pan: Animated<f32>,
+    /// Silences this bus on its output, its sends and as a key.
+    #[serde(default)]
+    pub muted: bool,
+    /// Restricts the mix to what flows through soloed tracks and buses when any sets this.
+    #[serde(default)]
+    pub solo: bool,
+    /// Ordered effects applied to the summed input, at most [`MAX_CHAIN_EFFECTS`].
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_CHAIN_EFFECTS }>")]
+    #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_CHAIN_EFFECTS)))]
+    pub effects: Vec<AudioEffect>,
+    /// The bus this one outputs to; absent is the master.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<BusId>,
+    /// Copies of this bus's signal sent into other buses, at most [`MAX_AUDIO_SENDS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_AUDIO_SENDS }>")]
+    #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_AUDIO_SENDS)))]
+    pub sends: Vec<AudioSend>,
+}
+
+impl AudioBus {
+    /// A bus with unity gain, centre pan, no effects and its output on the master.
+    #[must_use]
+    pub fn new(id: BusId) -> Self {
+        Self {
+            id,
+            name: String::new(),
+            gain: unit_gain(),
+            pan: center_pan(),
+            muted: false,
+            solo: false,
+            effects: Vec::new(),
+            output: None,
+            sends: Vec::new(),
+        }
+    }
+
+    pub(crate) fn validate(&self) -> bool {
+        valid_gain(&self.gain)
+            && valid_pan(&self.pan)
+            && self.effects.len() <= MAX_CHAIN_EFFECTS
+            && self.effects.iter().all(AudioEffect::is_valid)
+            && self.sends.len() <= MAX_AUDIO_SENDS
+    }
+}
+
+/// A track or a bus, named by its id.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AudioNodeRef {
+    /// A track.
+    Track(TrackId),
+    /// A bus.
+    Bus(BusId),
+}
+
+impl core::fmt::Display for AudioNodeRef {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Track(track) => write!(formatter, "track {track}"),
+            Self::Bus(bus) => write!(formatter, "bus {bus}"),
+        }
     }
 }
 
@@ -421,6 +557,12 @@ pub struct MasterAudio {
     /// unlimited.
     #[serde(default = "default_limiter")]
     pub limiter: Option<Limiter>,
+    /// Buses that tracks and other buses route into before the master, at most
+    /// [`MAX_AUDIO_BUSES`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_AUDIO_BUSES }>")]
+    #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_AUDIO_BUSES)))]
+    pub buses: Vec<AudioBus>,
 }
 
 impl Default for MasterAudio {
@@ -429,6 +571,7 @@ impl Default for MasterAudio {
             gain: unit_gain(),
             effects: Vec::new(),
             limiter: default_limiter(),
+            buses: Vec::new(),
         }
     }
 }

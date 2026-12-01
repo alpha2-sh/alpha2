@@ -311,6 +311,7 @@ export type DataOwner =
       readonly node: string;
     }
   | { readonly kind: "master" }
+  | { readonly kind: "bus"; readonly bus: string }
   | { readonly kind: "source"; readonly source: string };
 
 /** One place of a project that reads a data set. */
@@ -363,6 +364,8 @@ function ownerText(owner: DataOwner): string {
       return `composition ${owner.composition} node ${owner.node}`;
     case "master":
       return "the master bus";
+    case "bus":
+      return `bus ${owner.bus}`;
     case "source":
       return `source ${owner.source}`;
   }
@@ -386,6 +389,29 @@ function walkPlaces(
   const timelineClock: Clock = { kind: "timeline" };
   const pictureClock: Clock = { kind: "picture" };
   const scalar: Slot = { kind: "scalar" };
+  const visitBus = (owner: DataOwner, bus: Json, prefix: string) => {
+    const sends = (Array.isArray(bus.sends) ? bus.sends : []).map(
+      (send: unknown, index): [string, unknown] => [
+        `sends[${index}].gain`,
+        isRecord(send) ? send.gain : undefined,
+      ],
+    );
+    for (const [at, value] of [
+      ["gain", bus.gain],
+      ["pan", bus.pan],
+      ...sends,
+    ] as [string, unknown][])
+      if (isData(value))
+        visit({
+          use: "binding",
+          owner,
+          at: `${prefix}${at}`,
+          binding: value,
+          clock: timelineClock,
+          slot: scalar,
+          follower: undefined,
+        });
+  };
   for (const track of tracks) {
     const trackId = String(track.id);
     for (const clip of Array.isArray(track.clips) ? track.clips : []) {
@@ -450,19 +476,7 @@ function walkPlaces(
     }
     const owner: DataOwner = { kind: "track", track: trackId };
     const audio = isRecord(track.audio) ? track.audio : {};
-    for (const field of ["gain", "pan"]) {
-      const value = audio[field];
-      if (isData(value))
-        visit({
-          use: "binding",
-          owner,
-          at: `audio.${field}`,
-          binding: value,
-          clock: timelineClock,
-          slot: scalar,
-          follower: undefined,
-        });
-    }
+    visitBus(owner, audio, "audio.");
     if (isRecord(track.captions)) {
       const captions = track.captions;
       const found: [string, Json][] = [];
@@ -498,6 +512,8 @@ function walkPlaces(
       slot: slotOf("scalar"),
       follower: undefined,
     });
+  for (const bus of Array.isArray(master.buses) ? master.buses : [])
+    if (isRecord(bus)) visitBus({ kind: "bus", bus: String(bus.id) }, bus, "");
 
   const compositions = new Map<string, Json>();
   for (const composition of Array.isArray(project.compositions)
@@ -1074,6 +1090,17 @@ const audioProperties: BindableProperty[] = [
   { property: "audio.pan", accepts: ONE },
 ];
 
+const busProperties = (bus: Json | undefined, prefix: string) => [
+  { property: `${prefix}gain`, accepts: ONE },
+  { property: `${prefix}pan`, accepts: ONE },
+  ...(Array.isArray(bus?.sends) ? bus.sends : []).map(
+    (_: unknown, index: number): BindableProperty => ({
+      property: `${prefix}sends[${index}].gain`,
+      accepts: ONE,
+    }),
+  ),
+];
+
 /**
  * The properties of `owner` in `project` a data set can be bound to, in the order
  * {@link dataReferences} lists references: each with the kinds it reads, by the rules project
@@ -1134,10 +1161,20 @@ export function bindableProperties(
       if (track === undefined) return [];
       return track.kind === "caption"
         ? [{ property: "captions", accepts: ["words"] }]
-        : [...audioProperties];
+        : busProperties(
+            isRecord(track.audio) ? track.audio : undefined,
+            "audio.",
+          );
     }
     case "master":
       return [{ property: "audio.gain", accepts: ONE }];
+    case "bus": {
+      const audio = isRecord(root.audio) ? root.audio : {};
+      const bus = (Array.isArray(audio.buses) ? audio.buses : []).find(
+        (entry: unknown) => isRecord(entry) && entry.id === owner.bus,
+      ) as Json | undefined;
+      return bus === undefined ? [] : busProperties(bus, "");
+    }
     case "source":
       return [];
     case "node": {

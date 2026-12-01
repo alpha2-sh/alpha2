@@ -93,7 +93,9 @@ fn references(project: &mut Project) -> Vec<Reference> {
             TimelineOwner::Clip { id, .. } if !matte && id == clip => return,
             TimelineOwner::Clip { id, range, .. } => Span::Clip(id.clone(), range),
             TimelineOwner::Transition { range, .. } => Span::Range(range),
-            TimelineOwner::Track { .. } | TimelineOwner::Master => Span::Everything,
+            TimelineOwner::Track { .. } | TimelineOwner::Master | TimelineOwner::Bus { .. } => {
+                Span::Everything
+            }
         };
         found.push(Reference {
             target: clip.clone(),

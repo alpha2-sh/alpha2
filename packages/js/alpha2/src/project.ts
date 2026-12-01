@@ -32,6 +32,11 @@ import type {
 } from "./generated/project-schema.js";
 import { BUILTIN_EFFECT_RULES } from "./generated/builtin-effects.js";
 import { dataProblems } from "./project-data.js";
+import {
+  routeAudio,
+  type RoutedAudio,
+  type RoutedNode,
+} from "./audio-routing.js";
 import { shortestFloat32 } from "./float32.js";
 export {
   bindableProperties,
@@ -88,8 +93,10 @@ import {
   MIN_POLYSTAR_POINTS,
   MAX_CLIPS,
   MAX_CLIPS_PER_TRACK,
+  MAX_AUDIO_BUSES,
   MAX_AUDIO_DELAY_MS,
   MAX_AUDIO_EFFECTS,
+  MAX_AUDIO_SENDS,
   MAX_CAPTION_FONT_SIZE,
   MAX_CAPTION_NAME_BYTES,
   MAX_CAPTION_STYLES,
@@ -335,10 +342,12 @@ function invariantProblems(value: unknown): string[] {
     );
     if (frame !== undefined) problems.push(frame);
   }
-  for (const problem of audioEffectProblems(
-    project.audio,
-    tracks.map(trackAudioLoad),
-  ))
+  const loads = tracks.map(trackAudioLoad);
+  for (const problem of busProblems(project.audio, tracks))
+    problems.push(problem);
+  const routed = routedAudio(project.audio, loads);
+  for (const problem of routed.problems) problems.push(problem);
+  for (const problem of audioEffectProblems(project.audio, loads, routed))
     problems.push(problem);
   for (const problem of duckingProblems(tracks, trackIds))
     problems.push(problem);
@@ -1022,15 +1031,16 @@ function invariantsHold(value: unknown): boolean {
     if (summary === undefined) return false;
     summaries.push(summary);
   }
+  const loads = summaries.map((summary) => summary.audio);
+  const routed = routedAudio(project.audio, loads);
   return (
     clipIdsUnique(summaries) &&
     mattesHold(summaries) &&
     projectDataProblems(project).length === 0 &&
     frameNodesOver(summaries.map((summary) => summary.frames)) === undefined &&
-    audioEffectProblems(
-      project.audio,
-      summaries.map((summary) => summary.audio),
-    ).length === 0 &&
+    busProblems(project.audio, tracks).length === 0 &&
+    routed.problems.length === 0 &&
+    audioEffectProblems(project.audio, loads, routed).length === 0 &&
     duckingProblems(tracks, trackIds).length === 0
   );
 }
@@ -3021,11 +3031,18 @@ function chainLoad(effects: unknown): {
   return load;
 }
 
-// The bus holds state throughout; `edges` mark where each clip's effects start and stop.
 interface TrackAudioLoad {
   readonly count: number;
   readonly delay: number;
-  readonly edges: readonly AudioLoadEdge[];
+  readonly clips: readonly ClipEffectHold[];
+  readonly route: RoutedNode;
+}
+
+interface ClipEffectHold {
+  readonly startLessOwnAndTrackLead: number;
+  readonly end: number;
+  readonly count: number;
+  readonly delay: number;
 }
 
 interface AudioLoadEdge {
@@ -3033,6 +3050,87 @@ interface AudioLoadEdge {
   readonly ends: boolean;
   readonly count: number;
   readonly delay: number;
+}
+
+function routedNode(
+  label: string,
+  audio: unknown,
+  lookahead: number,
+): RoutedNode {
+  const record = isRecord(audio) ? audio : {};
+  const sends = Array.isArray(record.sends) ? record.sends : [];
+  return {
+    label,
+    output: record.output == null ? undefined : text(record.output),
+    sends: sends.map((send: unknown) => (isRecord(send) ? text(send.to) : "")),
+    lookahead,
+  };
+}
+
+function audioBuses(master: unknown): readonly unknown[] {
+  return isRecord(master) && Array.isArray(master.buses) ? master.buses : [];
+}
+
+// Mirrors `Project::audio_routing` and the alignment `Project::audio_effect_load` counts.
+function routedAudio(
+  master: unknown,
+  tracks: readonly (TrackAudioLoad | undefined)[],
+): RoutedAudio {
+  const buses = audioBuses(master).filter(isRecord);
+  return routeAudio(
+    tracks.map((track) => track?.route ?? routedNode("track ", undefined, 0)),
+    buses.map((bus) =>
+      routedNode(`bus ${text(bus.id)}`, bus, chainLoad(bus.effects).lookahead),
+    ),
+    buses.map((bus) => text(bus.id)),
+    chainLoad(isRecord(master) ? master.effects : undefined).lookahead,
+  );
+}
+
+function validSends(sends: unknown): boolean {
+  return (
+    sends === undefined ||
+    (Array.isArray(sends) && sends.length <= MAX_AUDIO_SENDS)
+  );
+}
+
+// Mirrors the bus and send checks of the model's `validate_audio_graph`.
+function busProblems(master: unknown, tracks: readonly unknown[]): string[] {
+  const problems: string[] = [];
+  const buses = audioBuses(master);
+  if (buses.length > MAX_AUDIO_BUSES)
+    problems.push(
+      `project has ${buses.length} audio buses; the maximum is ${MAX_AUDIO_BUSES}`,
+    );
+  for (const bus of buses)
+    if (!(
+      isRecord(bus) &&
+      validScalarAnimation(bus.gain, 0, MAX_GAIN) &&
+      validScalarAnimation(bus.pan, -1, 1) &&
+      validEffects(bus.effects) &&
+      validSends(bus.sends)
+    ))
+      problems.push(
+        `bus ${isRecord(bus) ? text(bus.id) : ""} has invalid audio bus settings`,
+      );
+  const senders = [
+    ...tracks.map((track): [string, unknown] =>
+      isRecord(track) ? [`track ${text(track.id)}`, track.audio] : ["", {}],
+    ),
+    ...buses.map((bus): [string, unknown] =>
+      isRecord(bus) ? [`bus ${text(bus.id)}`, bus] : ["", {}],
+    ),
+  ];
+  for (const [label, audio] of senders) {
+    const sends = isRecord(audio) ? audio.sends : undefined;
+    if (!Array.isArray(sends)) continue;
+    for (const send of sends)
+      if (!(isRecord(send) && validScalarAnimation(send.gain, 0, MAX_GAIN)))
+        problems.push(
+          `${label} has an invalid send to bus ${isRecord(send) ? text(send.to) : ""}`,
+        );
+  }
+  return problems;
 }
 
 // Mirrors `Clip::stretches_audio`.
@@ -3060,7 +3158,7 @@ function trackAudioLoad(track: unknown): TrackAudioLoad | undefined {
   const bus = chainLoad(
     isRecord(track.audio) ? track.audio.effects : undefined,
   );
-  const edges: AudioLoadEdge[] = [];
+  const clips: ClipEffectHold[] = [];
   if (Array.isArray(track.clips))
     for (const clip of track.clips) {
       if (!isRecord(clip) || !isRecord(clip.audio)) continue;
@@ -3077,31 +3175,59 @@ function trackAudioLoad(track: unknown): TrackAudioLoad | undefined {
         start: number;
         end: number;
       };
-      edges.push({ at: Math.max(0, start - lead), ends: false, ...own });
-      edges.push({ at: end, ends: true, ...own });
+      clips.push({
+        startLessOwnAndTrackLead: start - lead,
+        end,
+        count: own.count,
+        delay: own.delay,
+      });
     }
-  return { count: bus.count, delay: bus.delay, edges };
+  return {
+    count: bus.count,
+    delay: bus.delay,
+    clips,
+    route: routedNode(`track ${text(track.id)}`, track.audio, bus.lookahead),
+  };
 }
 
 /**
- * Mirrors `Project::audio_effect_load`. Master and track effects hold state throughout; a clip's
- * hold from {@link AUDIO_EFFECT_STATE_MARGIN_MS} plus lookahead before its start to its end.
- * Each limit reports its peak and the earliest tick it is reached, in whole ticks, to match the
- * native result.
+ * Mirrors `Project::audio_effect_load`. Master, bus and track effects hold state throughout, as
+ * does each routing edge that waits for a longer path; a clip's hold from
+ * {@link AUDIO_EFFECT_STATE_MARGIN_MS} plus lookahead before its start to its end. Each limit
+ * reports its peak and the earliest tick it is reached, in whole ticks, to match the native
+ * result.
  */
 function audioEffectProblems(
   master: unknown,
   tracks: readonly (TrackAudioLoad | undefined)[],
+  routed: RoutedAudio,
 ): string[] {
   const held = chainLoad(isRecord(master) ? master.effects : undefined);
   let effects = held.count;
-  let delay = held.delay;
+  let delay = held.delay + routed.edgeDelay;
+  for (const bus of audioBuses(master)) {
+    const load = chainLoad(isRecord(bus) ? bus.effects : undefined);
+    effects += load.count;
+    delay += load.delay;
+  }
   for (const track of tracks) {
     if (track === undefined) continue;
     effects += track.count;
     delay += track.delay;
   }
-  const edges = tracks.flatMap((track) => track?.edges ?? []);
+  const edges = tracks.flatMap((track, position): AudioLoadEdge[] => {
+    if (track === undefined) return [];
+    const laterLead = routed.trackLeads[position] - held.lookahead;
+    return track.clips.flatMap(({ count, delay, ...clip }) => [
+      {
+        at: Math.max(0, clip.startLessOwnAndTrackLead - laterLead),
+        ends: false,
+        count,
+        delay,
+      },
+      { at: clip.end, ends: true, count, delay },
+    ]);
+  });
   // Starts sort before ends at one position: a clip ending where another starts overlaps it.
   edges.sort((a, b) => a.at - b.at || Number(a.ends) - Number(b.ends));
   const peak = { effects, effectsAt: 0, delay, delayAt: 0 };
@@ -3152,7 +3278,8 @@ function validTrackAudio(audio: unknown): boolean {
     validScalarAnimation(audio.gain, 0, MAX_GAIN) &&
     validScalarAnimation(audio.pan, -1, 1) &&
     validEffects(audio.effects) &&
-    (audio.ducking == null || validDucking(audio.ducking))
+    (audio.ducking == null || validDucking(audio.ducking)) &&
+    validSends(audio.sends)
   );
 }
 

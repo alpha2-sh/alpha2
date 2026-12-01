@@ -474,3 +474,399 @@ fn a_video_source_declares_whether_it_carries_audio() {
     let decoded: Project = serde_json::from_value(value).expect("has_audio is optional");
     assert!(!decoded.sources[0].has_audio);
 }
+
+fn bus(name: &str) -> crate::AudioBus {
+    crate::AudioBus::new(bus_id(name))
+}
+
+fn send(to: &str) -> crate::AudioSend {
+    crate::AudioSend {
+        to: bus_id(to),
+        gain: crate::Animated::Constant { value: 0.5 },
+        tap: crate::SendTap::PostFader,
+    }
+}
+
+fn bus_id(name: &str) -> crate::BusId {
+    id(crate::BusId::new, name)
+}
+
+fn bus_node(name: &str) -> crate::AudioNodeRef {
+    crate::AudioNodeRef::Bus(bus_id(name))
+}
+
+fn lookahead_compressor(lookahead_ms: f32) -> crate::AudioEffect {
+    crate::AudioEffect::Compressor {
+        threshold_db: -12.0,
+        ratio: 4.0,
+        attack_ms: 5.0,
+        release_ms: 80.0,
+        lookahead_ms,
+    }
+}
+
+#[test]
+fn buses_are_ordered_after_the_buses_that_feed_them() {
+    use crate::AudioNode::{Bus, Track};
+    let mut project = audio_project();
+    project.audio.buses = vec![bus("c"), bus("a"), bus("b"), bus("d"), bus("e")];
+    project.audio.buses[1].output = Some(bus_id("c"));
+    project.audio.buses[3].sends = vec![send("a")];
+    project.validate().expect("an acyclic routing");
+    let routing = project.audio_routing().expect("routing");
+    assert_eq!(
+        routing.order,
+        [Track(0), Track(1), Bus(2), Bus(3), Bus(1), Bus(0), Bus(4)],
+        "tracks first; c waits for a and a for d, b and e stand alone"
+    );
+}
+
+#[test]
+fn a_bus_routing_cycle_is_refused_and_names_the_first_bus_on_it() {
+    let cycle = |project: &Project| match project.validate() {
+        Err(crate::ModelError::AudioRoutingCycle { node }) => node,
+        other => panic!("expected a routing cycle, got {other:?}"),
+    };
+    let mut project = audio_project();
+    project.audio.buses = vec![bus("a"), bus("b")];
+    project.audio.buses[0].output = Some(bus_id("b"));
+    project.audio.buses[1].output = Some(bus_id("a"));
+    assert_eq!(cycle(&project), bus_node("a"));
+
+    project.audio.buses[1].output = None;
+    project.validate().expect("a feeds b and b the master");
+    project.audio.buses[1].sends = vec![send("a")];
+    assert_eq!(cycle(&project), bus_node("a"), "a cycle through a send");
+
+    let mut project = audio_project();
+    project.audio.buses = vec![bus("first"), bus("x"), bus("y"), bus("last")];
+    project.audio.buses[0].output = Some(bus_id("x"));
+    project.audio.buses[1].output = Some(bus_id("y"));
+    project.audio.buses[2].output = Some(bus_id("x"));
+    project.audio.buses[2].sends = vec![send("last")];
+    project.timeline.tracks[1].audio.output = Some(bus_id("first"));
+    assert_eq!(
+        cycle(&project),
+        bus_node("x"),
+        "first feeds the cycle and last is fed by it; neither is on it"
+    );
+    assert_eq!(
+        cycle(&project).to_string(),
+        "bus x",
+        "the error names the bus"
+    );
+}
+
+#[test]
+fn an_unknown_bus_is_refused() {
+    let track = crate::AudioNodeRef::Track(id(TrackId::new, "track-audio"));
+    let unknown = |from: &crate::AudioNodeRef| {
+        Err(crate::ModelError::UnknownAudioBus {
+            from: from.clone(),
+            bus: bus_id("absent"),
+        })
+    };
+
+    let mut project = audio_project();
+    project.audio.buses = vec![bus("a")];
+    project.timeline.tracks[1].audio.output = Some(bus_id("absent"));
+    assert_eq!(project.validate(), unknown(&track), "a track output");
+
+    project.timeline.tracks[1].audio.output = Some(bus_id("a"));
+    project.timeline.tracks[1].audio.sends = vec![send("a"), send("absent")];
+    assert_eq!(project.validate(), unknown(&track), "a track send");
+
+    project.timeline.tracks[1].audio.sends.pop();
+    project.validate().expect("every name resolves");
+    project.audio.buses[0].output = Some(bus_id("absent"));
+    assert_eq!(project.validate(), unknown(&bus_node("a")), "a bus output");
+
+    project.audio.buses[0].output = None;
+    project.audio.buses[0].sends = vec![send("absent")];
+    assert_eq!(project.validate(), unknown(&bus_node("a")), "a bus send");
+}
+
+#[test]
+fn a_bus_cannot_send_or_output_to_itself() {
+    let on_cycle = Err(crate::ModelError::AudioRoutingCycle {
+        node: bus_node("b"),
+    });
+    let mut project = audio_project();
+    project.audio.buses = vec![bus("a"), bus("b")];
+    project.audio.buses[1].output = Some(bus_id("b"));
+    assert_eq!(project.validate(), on_cycle);
+    project.audio.buses[1].output = Some(bus_id("a"));
+    project.audio.buses[1].sends = vec![send("b")];
+    assert_eq!(project.validate(), on_cycle);
+}
+
+#[test]
+fn duplicate_bus_ids_are_refused() {
+    let mut project = audio_project();
+    project.audio.buses = vec![bus("a"), bus("b"), bus("a")];
+    assert_eq!(
+        project.validate(),
+        Err(crate::ModelError::DuplicateAudioBus { bus: bus_id("a") })
+    );
+}
+
+#[test]
+fn count_limits_hold() {
+    let buses = |count: usize| {
+        let mut project = audio_project();
+        project.audio.buses = (0..count)
+            .map(|index| bus(&format!("bus-{index}")))
+            .collect();
+        project
+    };
+    buses(crate::MAX_AUDIO_BUSES)
+        .validate()
+        .expect("as many buses as allowed");
+    assert_eq!(
+        buses(crate::MAX_AUDIO_BUSES + 1).validate(),
+        Err(crate::ModelError::TooManyAudioBuses {
+            found: crate::MAX_AUDIO_BUSES + 1,
+            maximum: crate::MAX_AUDIO_BUSES,
+        })
+    );
+    let json = serde_json::to_string(&buses(crate::MAX_AUDIO_BUSES + 1)).expect("serialize");
+    assert!(
+        matches!(
+            Project::from_json(&json),
+            Err(crate::ProjectLoadError::Json(_))
+        ),
+        "the parser stops at the limit"
+    );
+
+    let mut project = buses(2);
+    project.timeline.tracks[1].audio.sends = vec![send("bus-0"); crate::MAX_AUDIO_SENDS];
+    project.audio.buses[0].sends = vec![send("bus-1"); crate::MAX_AUDIO_SENDS];
+    project.validate().expect("as many sends as allowed");
+    project.timeline.tracks[1].audio.sends.push(send("bus-0"));
+    assert_eq!(
+        project.validate(),
+        Err(crate::ModelError::InvalidTrackAudio {
+            track: id(TrackId::new, "track-audio")
+        })
+    );
+    project.timeline.tracks[1].audio.sends.pop();
+    project.audio.buses[0].sends.push(send("bus-1"));
+    assert_eq!(
+        project.validate(),
+        Err(crate::ModelError::InvalidAudioBus {
+            bus: bus_id("bus-0")
+        })
+    );
+}
+
+#[test]
+fn a_bus_validates_its_gain_pan_and_effects() {
+    let invalid: [fn(&mut crate::AudioBus); 4] = [
+        |bus| bus.gain = crate::Animated::Constant { value: -0.5 },
+        |bus| {
+            bus.gain = crate::Animated::Constant {
+                value: crate::MAX_GAIN * 2.0,
+            };
+        },
+        |bus| bus.pan = crate::Animated::Constant { value: 1.5 },
+        |bus| bus.effects = vec![crate::AudioEffect::Eq { bands: Vec::new() }],
+    ];
+    for change in invalid {
+        let mut project = audio_project();
+        project.audio.buses = vec![bus("a"), bus("b")];
+        change(&mut project.audio.buses[1]);
+        assert_eq!(
+            project.validate(),
+            Err(crate::ModelError::InvalidAudioBus { bus: bus_id("b") })
+        );
+    }
+
+    let mut project = audio_project();
+    project.audio.buses = vec![bus("a"), bus("b")];
+    project.audio.buses[0].sends = vec![crate::AudioSend {
+        gain: crate::Animated::Constant { value: -1.0 },
+        ..send("b")
+    }];
+    assert_eq!(
+        project.validate(),
+        Err(crate::ModelError::InvalidAudioSend {
+            from: bus_node("a"),
+            to: bus_id("b"),
+        })
+    );
+    project.audio.buses[0].sends.clear();
+    project.timeline.tracks[1].audio.sends = vec![crate::AudioSend {
+        gain: crate::Animated::Constant { value: f32::NAN },
+        ..send("b")
+    }];
+    assert_eq!(
+        project.validate(),
+        Err(crate::ModelError::InvalidAudioSend {
+            from: crate::AudioNodeRef::Track(id(TrackId::new, "track-audio")),
+            to: bus_id("b"),
+        })
+    );
+}
+
+#[test]
+fn bus_effects_count_toward_the_effect_budget_throughout() {
+    let eq = crate::AudioEffect::Eq {
+        bands: vec![crate::EqBand {
+            kind: crate::EqBandKind::Peaking,
+            frequency_hz: 1_000.0,
+            q: 1.0,
+            gain_db: 3.0,
+        }],
+    };
+    let with_bus_effects = |each: usize| {
+        let mut project = project();
+        project.audio.buses = (0..crate::MAX_AUDIO_BUSES)
+            .map(|index| crate::AudioBus {
+                effects: vec![eq.clone(); each],
+                ..bus(&format!("bus-{index}"))
+            })
+            .collect();
+        project
+    };
+    let load = with_bus_effects(crate::MAX_CHAIN_EFFECTS).audio_effect_load();
+    assert_eq!(
+        (load.effects, load.effects_at_ticks),
+        (crate::MAX_AUDIO_BUSES * crate::MAX_CHAIN_EFFECTS, 0)
+    );
+
+    let mut delayed = with_bus_effects(0);
+    for bus in &mut delayed.audio.buses {
+        bus.effects = vec![
+            crate::AudioEffect::Reverb {
+                room_size: 0.5,
+                damping: 0.5,
+                mix: 1.0,
+            };
+            12
+        ];
+    }
+    assert_eq!(
+        delayed.validate(),
+        Err(crate::ModelError::TooMuchAudioDelay {
+            found_ms: 64 * 12 * 160,
+            maximum_ms: crate::MAX_AUDIO_DELAY_MS,
+            at_ticks: 0,
+        })
+    );
+}
+
+#[test]
+fn an_edge_that_waits_for_a_longer_path_counts_its_delay() {
+    let mut project = audio_project();
+    project.timeline.tracks[1].clips[0].audio.effects.clear();
+    project.audio.buses = vec![crate::AudioBus {
+        effects: vec![lookahead_compressor(100.0)],
+        ..bus("squeezed")
+    }];
+    let direct = project.audio_effect_load();
+    assert_eq!((direct.effects, direct.delay_ms()), (1, 100));
+
+    project.timeline.tracks[1].audio.sends = vec![send("squeezed")];
+    let sent = project.audio_effect_load();
+    assert_eq!(
+        (sent.effects, sent.delay_ms()),
+        (1, 200),
+        "the track reads 100 ms early for the bus, so its direct output waits 100 ms"
+    );
+
+    project.audio.effects = vec![lookahead_compressor(100.0)];
+    let mastered = project.audio_effect_load();
+    assert_eq!(
+        (mastered.effects, mastered.delay_ms()),
+        (2, 300),
+        "a master lookahead adds its own delay and moves no edge"
+    );
+
+    project.timeline.tracks[1].audio.sends.clear();
+    project.timeline.tracks[1].audio.output = Some(bus_id("squeezed"));
+    assert_eq!(
+        project.audio_effect_load().delay_ms(),
+        200,
+        "routed through the bus alone, no edge waits"
+    );
+}
+
+#[test]
+fn a_clip_counts_from_the_lookahead_of_the_buses_after_it() {
+    let margin = i64::from(crate::AUDIO_EFFECT_STATE_MARGIN_MS) * 120;
+    let start = 10 * 120_000;
+    let mut project = reverb_clips(1, start, 0);
+    project.audio.effects = vec![lookahead_compressor(20.0)];
+    project.timeline.tracks[1].audio.effects = vec![lookahead_compressor(30.0)];
+    let direct = project.audio_effect_load();
+    assert_eq!(direct.effects_at_ticks, start - margin - 30 * 120);
+
+    project.audio.buses = vec![crate::AudioBus {
+        effects: vec![lookahead_compressor(50.0)],
+        ..bus("group")
+    }];
+    project.timeline.tracks[1].audio.output = Some(bus_id("group"));
+    let grouped = project.audio_effect_load();
+    assert_eq!(grouped.effects_at_ticks, start - margin - (30 + 50) * 120);
+}
+
+#[test]
+fn a_project_without_buses_has_the_load_it_had() {
+    let margin = i64::from(crate::AUDIO_EFFECT_STATE_MARGIN_MS) * 120;
+    let start = 10 * 120_000;
+    let mut project = reverb_clips(3, start, 60_000);
+    project.audio.effects = vec![lookahead_compressor(20.0), lookahead_compressor(0.25)];
+    project.timeline.tracks[0].audio.effects = vec![lookahead_compressor(40.0)];
+    project.timeline.tracks[1].audio.effects = vec![lookahead_compressor(30.0)];
+    project.timeline.tracks[1].clips[2]
+        .audio
+        .effects
+        .push(lookahead_compressor(10.0));
+    assert_eq!(
+        project.audio_effect_load(),
+        crate::AudioEffectLoad {
+            effects: 4 + 4,
+            effects_at_ticks: start + 2 * 60_000 - margin - (30 + 10) * 120,
+            delay_ticks: (20 + 40 + 30 + 3 * 160 + 10) * 120 + 30,
+            delay_at_ticks: start + 2 * 60_000 - margin - (30 + 10) * 120,
+        }
+    );
+}
+
+#[test]
+fn the_routing_edges_come_in_summing_order() {
+    use crate::AudioEdgeKind::{Output, Send};
+    use crate::AudioNode::{Bus, Track};
+    use crate::AudioSink::Master;
+    let mut project = audio_project();
+    project.audio.buses = vec![bus("late"), bus("early")];
+    project.audio.buses[1].output = Some(bus_id("late"));
+    project.audio.buses[1].sends = vec![send("late")];
+    project.audio.buses[0].sends = Vec::new();
+    project.timeline.tracks[0].audio.sends = vec![send("late"), send("early")];
+    project.timeline.tracks[1].audio.output = Some(bus_id("late"));
+    project.timeline.tracks[1].audio.sends = vec![send("early"), send("late"), send("early")];
+    let routing = project.audio_routing().expect("routing");
+    let edges = routing
+        .edges
+        .iter()
+        .map(|edge| (edge.to, edge.from, edge.kind))
+        .collect::<Vec<_>>();
+    let (late, early) = (crate::AudioSink::Bus(0), crate::AudioSink::Bus(1));
+    assert_eq!(
+        edges,
+        [
+            (late, Track(0), Send(0)),
+            (late, Track(1), Output),
+            (late, Track(1), Send(1)),
+            (late, Bus(1), Output),
+            (late, Bus(1), Send(0)),
+            (early, Track(0), Send(1)),
+            (early, Track(1), Send(0)),
+            (early, Track(1), Send(2)),
+            (Master, Track(0), Output),
+            (Master, Bus(0), Output),
+        ]
+    );
+    assert_eq!(routing.order, [Track(0), Track(1), Bus(1), Bus(0)]);
+}

@@ -211,6 +211,37 @@ export const PROJECT_SHAPE: unknown = {
         { const: "all", type: "string" },
       ],
     },
+    AudioBus: {
+      additionalProperties: false,
+      properties: {
+        effects: {
+          default: [],
+          items: { $ref: "#/$defs/AudioEffect" },
+          maxItems: 16,
+          type: "array",
+        },
+        gain: {
+          $ref: "#/$defs/Animated_float",
+          default: { mode: "constant", value: 1 },
+        },
+        id: { $ref: "#/$defs/BusId" },
+        muted: { default: false, type: "boolean" },
+        name: { default: "", type: "string" },
+        output: { anyOf: [{ $ref: "#/$defs/BusId" }, { type: "null" }] },
+        pan: {
+          $ref: "#/$defs/Animated_float",
+          default: { mode: "constant", value: 0 },
+        },
+        sends: {
+          items: { $ref: "#/$defs/AudioSend" },
+          maxItems: 8,
+          type: "array",
+        },
+        solo: { default: false, type: "boolean" },
+      },
+      required: ["id"],
+      type: "object",
+    },
     AudioEffect: {
       oneOf: [
         {
@@ -299,6 +330,19 @@ export const PROJECT_SHAPE: unknown = {
       },
       type: "object",
     },
+    AudioSend: {
+      additionalProperties: false,
+      properties: {
+        gain: {
+          $ref: "#/$defs/Animated_float",
+          default: { mode: "constant", value: 1 },
+        },
+        tap: { $ref: "#/$defs/SendTap", default: "post_fader" },
+        to: { $ref: "#/$defs/BusId" },
+      },
+      required: ["to"],
+      type: "object",
+    },
     AudioStreamShape: {
       additionalProperties: false,
       properties: {
@@ -336,6 +380,7 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
+    BusId: { minLength: 1, type: "string" },
     CacheIntent: {
       oneOf: [
         { const: "auto", type: "string" },
@@ -1923,6 +1968,11 @@ export const PROJECT_SHAPE: unknown = {
     MasterAudio: {
       additionalProperties: false,
       properties: {
+        buses: {
+          items: { $ref: "#/$defs/AudioBus" },
+          maxItems: 64,
+          type: "array",
+        },
         effects: {
           default: [],
           items: { $ref: "#/$defs/AudioEffect" },
@@ -2540,6 +2590,12 @@ export const PROJECT_SHAPE: unknown = {
       },
       required: ["start", "end"],
       type: "object",
+    },
+    SendTap: {
+      oneOf: [
+        { const: "post_fader", type: "string" },
+        { const: "pre_fader", type: "string" },
+      ],
     },
     ShapeGeometry: {
       oneOf: [
@@ -3359,9 +3415,15 @@ export const PROJECT_SHAPE: unknown = {
           default: { mode: "constant", value: 1 },
         },
         muted: { default: false, type: "boolean" },
+        output: { anyOf: [{ $ref: "#/$defs/BusId" }, { type: "null" }] },
         pan: {
           $ref: "#/$defs/Animated_float",
           default: { mode: "constant", value: 0 },
+        },
+        sends: {
+          items: { $ref: "#/$defs/AudioSend" },
+          maxItems: 8,
+          type: "array",
         },
         solo: { default: false, type: "boolean" },
       },

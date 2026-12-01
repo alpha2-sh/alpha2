@@ -234,6 +234,7 @@ impl<'a> Places<'a> {
                     self.check(&owner, at, Clock::Timeline, Slot::Scalar, binding, None)?;
                 }
             }
+            self.check_sends(&owner, "audio.sends", &track.audio.sends)?;
             if let Some(captions) = &track.captions {
                 let mut found = collect(|visit| {
                     crate::text_animation::for_each_keyed_animator(
@@ -268,6 +269,30 @@ impl<'a> Places<'a> {
                 binding,
                 None,
             )?;
+        }
+        for bus in &project.audio.buses {
+            let owner = DataOwner::Bus(bus.id.clone());
+            for (at, value) in [("gain", &bus.gain), ("pan", &bus.pan)] {
+                if let Some(binding) = value.data() {
+                    self.check(&owner, at, Clock::Timeline, Slot::Scalar, binding, None)?;
+                }
+            }
+            self.check_sends(&owner, "sends", &bus.sends)?;
+        }
+        Ok(())
+    }
+
+    fn check_sends(
+        &mut self,
+        owner: &DataOwner,
+        at: &str,
+        sends: &'a [crate::AudioSend],
+    ) -> Result<(), ModelError> {
+        for (index, send) in sends.iter().enumerate() {
+            if let Some(binding) = send.gain.data() {
+                let at = format!("{at}[{index}].gain");
+                self.check(owner, &at, Clock::Timeline, Slot::Scalar, binding, None)?;
+            }
         }
         Ok(())
     }

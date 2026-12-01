@@ -25,6 +25,9 @@ MAX_ANIMATOR_SCALE = 10
 MAX_ASPECT_RATIO = 10000
 """Mirrors `alpha2_model::MAX_ASPECT_RATIO`."""
 
+MAX_AUDIO_BUSES = 64
+"""Mirrors `alpha2_model::MAX_AUDIO_BUSES`."""
+
 MAX_AUDIO_CHANNELS = 24
 """Mirrors `alpha2_model::MAX_AUDIO_CHANNELS`."""
 
@@ -33,6 +36,9 @@ MAX_AUDIO_DELAY_MS = 120000
 
 MAX_AUDIO_EFFECTS = 8192
 """Mirrors `alpha2_model::MAX_AUDIO_EFFECTS`."""
+
+MAX_AUDIO_SENDS = 8
+"""Mirrors `alpha2_model::MAX_AUDIO_SENDS`."""
 
 MAX_CANVAS_DIMENSION = 16384
 """Mirrors `alpha2_model::MAX_CANVAS_DIMENSION`."""
@@ -500,6 +506,9 @@ RANGE_UNITS_VALUES: tuple[RangeUnits, ...] = ("percent", "index")
 RUN_STATE_VALUES: tuple[RunState, ...] = ("upcoming", "active", "spoken")
 """Every `RunState`, in the model's order."""
 
+SEND_TAP_VALUES: tuple[SendTap, ...] = ("post_fader", "pre_fader")
+"""Every `SendTap`, in the model's order."""
+
 SPREAD_VALUES: tuple[Spread, ...] = ("pad", "repeat", "reflect")
 """Every `Spread`, in the model's order."""
 
@@ -641,6 +650,49 @@ Grouping.
 """
 
 
+class AudioBus(TypedDict):
+    """A named bus: it sums what tracks and other buses route into it, runs its effects, and
+    outputs through its fader to another bus or the master.
+    """
+
+    effects: NotRequired[list[AudioEffect]]
+    """Ordered effects applied to the summed input, at most `MAX_CHAIN_EFFECTS`.
+
+    Default: `[]`.
+    """
+    gain: NotRequired[Animated[float]]
+    """Animated linear bus amplitude constrained to `0..=MAX_GAIN`.
+
+    Default: `{"mode":"constant","value":1}`.
+    """
+    id: BusId
+    """Stable identity, unique among the project's buses."""
+    muted: NotRequired[bool]
+    """Silences this bus on its output, its sends and as a key.
+
+    Default: `false`.
+    """
+    name: NotRequired[str]
+    """Display name.
+
+    Default: `""`.
+    """
+    output: NotRequired[BusId | None]
+    """The bus this one outputs to; absent is the master."""
+    pan: NotRequired[Animated[float]]
+    """Animated stereo position applied after the effects, from `-1` (left) to `1` (right).
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    sends: NotRequired[list[AudioSend]]
+    """Copies of this bus's signal sent into other buses, at most `MAX_AUDIO_SENDS`."""
+    solo: NotRequired[bool]
+    """Restricts the mix to what flows through soloed tracks and buses when any sets this.
+
+    Default: `false`.
+    """
+
+
 class AudioEffectEq(TypedDict):
     """Cascaded biquad sections."""
 
@@ -740,6 +792,23 @@ class AudioProperties(TypedDict):
     """
 
 
+class AudioSend(TypedDict):
+    """A copy of a track's or bus's signal added into a bus."""
+
+    gain: NotRequired[Animated[float]]
+    """Animated linear amplitude of the copy, constrained to `0..=MAX_GAIN`.
+
+    Default: `{"mode":"constant","value":1}`.
+    """
+    tap: NotRequired[SendTap]
+    """Where the copy is taken.
+
+    Default: `"post_fader"`.
+    """
+    to: BusId
+    """The bus that receives the copy."""
+
+
 class AudioStreamShape(TypedDict):
     """An audio stream's channel count and sample rate."""
 
@@ -768,6 +837,10 @@ class BlockEllipsisVariant3(TypedDict):
 
 BlockEllipsis: TypeAlias = "Literal[\"no_ellipsis\", \"ellipsis\"] | BlockEllipsisVariant3"
 """What ends a line that a clamp cuts, as CSS `block-ellipsis`."""
+
+
+BusId: TypeAlias = str
+"""A stable audio-bus identifier."""
 
 
 CacheIntent: TypeAlias = Literal["auto", "pin", "bypass"]
@@ -1973,6 +2046,10 @@ mask subtracts is visible outside the shape.
 class MasterAudio(TypedDict):
     """Project-wide master bus settings."""
 
+    buses: NotRequired[list[AudioBus]]
+    """Buses that tracks and other buses route into before the master, at most
+    `MAX_AUDIO_BUSES`.
+    """
     effects: NotRequired[list[AudioEffect]]
     """Ordered single-input effects applied to the summed track buses, at most
     `MAX_CHAIN_EFFECTS`.
@@ -2623,6 +2700,10 @@ class RunTime(TypedDict):
     """When it ends; after `start`."""
     start: MediaTime
     """When it starts."""
+
+
+SendTap: TypeAlias = Literal["post_fader", "pre_fader"]
+"""Where a send takes its copy of the signal."""
 
 
 class ShapeGeometryRectangle(TypedDict):
@@ -3634,11 +3715,15 @@ class TrackAudio(TypedDict):
 
     Default: `false`.
     """
+    output: NotRequired[BusId | None]
+    """The bus this track outputs to; absent is the master."""
     pan: NotRequired[Animated[float]]
     """Animated stereo position applied after the clip mix, from `-1` (left) to `1` (right).
 
     Default: `{"mode":"constant","value":0}`.
     """
+    sends: NotRequired[list[AudioSend]]
+    """Copies of this track's signal sent into buses, at most `MAX_AUDIO_SENDS`."""
     solo: NotRequired[bool]
     """Restricts the mix to soloed buses when any track sets this.
 

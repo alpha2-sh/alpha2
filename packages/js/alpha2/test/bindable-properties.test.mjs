@@ -76,9 +76,13 @@ function project() {
               source_range: range(0, 120000),
             },
           ],
+          audio: { sends: [{ to: "b1" }] },
         },
         { id: "subs", name: "Subs", kind: "caption", captions: { cues: [] } },
       ],
+    },
+    audio: {
+      buses: [{ id: "b1", sends: [{ to: "b2" }, { to: "b2" }] }, { id: "b2" }],
     },
     data: [
       {
@@ -132,6 +136,8 @@ function ownerObject(doc, owner) {
         (entry) => entry.from_clip === owner.from && entry.to_clip === owner.to,
       );
   if (owner.kind === "master") return doc;
+  if (owner.kind === "bus")
+    return doc.audio.buses.find((bus) => bus.id === owner.bus);
   throw new Error(owner.kind);
 }
 
@@ -155,6 +161,7 @@ const OWNERS = [
   { kind: "track", track: "subs" },
   { kind: "transition", track: "t1", from: "c1", to: "c2" },
   { kind: "master" },
+  { kind: "bus", bus: "b1" },
 ];
 
 test("the base project of the bindable properties test is valid", () => {
@@ -200,6 +207,22 @@ test("bindable properties follow the owner's kind and what the project has", () 
     "audio.gain",
     "audio.pan",
   ]);
+  assert.deepEqual(paths({ kind: "track", track: "t1" }), [
+    "audio.gain",
+    "audio.pan",
+  ]);
+  assert.deepEqual(paths({ kind: "track", track: "t2" }), [
+    "audio.gain",
+    "audio.pan",
+    "audio.sends[0].gain",
+  ]);
+  assert.deepEqual(paths({ kind: "bus", bus: "b1" }), [
+    "gain",
+    "pan",
+    "sends[0].gain",
+    "sends[1].gain",
+  ]);
+  assert.deepEqual(paths({ kind: "bus", bus: "missing" }), []);
   assert.deepEqual(paths({ kind: "track", track: "subs" }), ["captions"]);
   assert.deepEqual(paths({ kind: "clip", clip: "missing" }), []);
   assert.deepEqual(paths({ kind: "source", source: "v1" }), []);

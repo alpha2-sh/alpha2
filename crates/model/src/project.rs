@@ -496,7 +496,7 @@ impl Project {
             }
             ensure_overlaps_have_transitions(track)?;
         }
-        self.ensure_audio_effects_fit()?;
+        self.validate_audio_graph()?;
         crate::data_places::validate_data(self, &index.sources)?;
         ensure_ducking_is_acyclic(&self.timeline)?;
         ensure_mattes_are_usable(&self.timeline, &index.sources)?;
@@ -525,6 +525,40 @@ impl Project {
             }
         }
         Ok(sources)
+    }
+
+    fn validate_audio_graph(&self) -> Result<(), ModelError> {
+        let buses = &self.audio.buses;
+        if buses.len() > crate::MAX_AUDIO_BUSES {
+            return Err(ModelError::TooManyAudioBuses {
+                found: buses.len(),
+                maximum: crate::MAX_AUDIO_BUSES,
+            });
+        }
+        if let Some(bus) = buses.iter().find(|bus| !bus.validate()) {
+            return Err(ModelError::InvalidAudioBus {
+                bus: bus.id.clone(),
+            });
+        }
+        let track_sends = self.timeline.tracks.iter().map(|track| {
+            (
+                crate::AudioNodeRef::Track(track.id.clone()),
+                &track.audio.sends,
+            )
+        });
+        let bus_sends = buses
+            .iter()
+            .map(|bus| (crate::AudioNodeRef::Bus(bus.id.clone()), &bus.sends));
+        for (from, sends) in track_sends.chain(bus_sends) {
+            if let Some(send) = sends.iter().find(|send| !send.is_valid()) {
+                return Err(ModelError::InvalidAudioSend {
+                    from,
+                    to: send.to.clone(),
+                });
+            }
+        }
+        self.audio_routing()?;
+        self.ensure_audio_effects_fit()
     }
 
     /// Bounds the audio effect state held at once (see [`Project::audio_effect_load`]) to

@@ -4792,6 +4792,2734 @@
     }
   },
   {
+    "name": "audio-buses-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "output": "dialogue",
+              "sends": [
+                {
+                  "to": "room",
+                  "gain": {
+                    "mode": "constant",
+                    "value": 0.5
+                  },
+                  "tap": "post_fader"
+                }
+              ]
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": [],
+            "audio": {
+              "sends": [
+                {
+                  "to": "mix"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "mix",
+            "name": "Mix",
+            "gain": {
+              "mode": "constant",
+              "value": 0.5
+            },
+            "pan": {
+              "mode": "constant",
+              "value": -0.25
+            },
+            "muted": false,
+            "solo": false,
+            "effects": [
+              {
+                "type": "compressor",
+                "threshold_db": -12,
+                "ratio": 4,
+                "attack_ms": 5,
+                "release_ms": 80,
+                "lookahead_ms": 10
+              }
+            ]
+          },
+          {
+            "id": "dialogue",
+            "output": "mix",
+            "sends": [
+              {
+                "to": "room",
+                "gain": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
+              },
+              {
+                "to": "room",
+                "tap": "pre_fader"
+              }
+            ]
+          },
+          {
+            "id": "room",
+            "effects": [
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              }
+            ],
+            "output": "mix"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-cycle",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus a is on an audio routing cycle",
+      "bus b is on an audio routing cycle"
+    ],
+    "error": "bus a is on an audio routing cycle",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "output": "b"
+          },
+          {
+            "id": "b",
+            "output": "a"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-cycle-through-a-send",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus a is on an audio routing cycle",
+      "bus b is on an audio routing cycle"
+    ],
+    "error": "bus a is on an audio routing cycle",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "output": "b"
+          },
+          {
+            "id": "b",
+            "sends": [
+              {
+                "to": "a"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-cycle-behind-an-acyclic-bus",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus x is on an audio routing cycle",
+      "bus y is on an audio routing cycle"
+    ],
+    "error": "bus x is on an audio routing cycle",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "output": "first"
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "first",
+            "output": "x"
+          },
+          {
+            "id": "x",
+            "output": "y"
+          },
+          {
+            "id": "y",
+            "output": "x",
+            "sends": [
+              {
+                "to": "last"
+              }
+            ]
+          },
+          {
+            "id": "last"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-outputs-to-itself",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus b is on an audio routing cycle"
+    ],
+    "error": "bus b is on an audio routing cycle",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a"
+          },
+          {
+            "id": "b",
+            "output": "b"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-sends-to-itself",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus b is on an audio routing cycle"
+    ],
+    "error": "bus b is on an audio routing cycle",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a"
+          },
+          {
+            "id": "b",
+            "output": "a",
+            "sends": [
+              {
+                "to": "b"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-track-output-unknown-bus",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track t1 routes to unknown bus absent"
+    ],
+    "error": "track t1 routes to unknown bus absent",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "output": "absent"
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-track-send-unknown-bus",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track t2 routes to unknown bus absent"
+    ],
+    "error": "track t2 routes to unknown bus absent",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": [],
+            "audio": {
+              "output": "a",
+              "sends": [
+                {
+                  "to": "a"
+                },
+                {
+                  "to": "absent"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-output-unknown-bus",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus a routes to unknown bus absent"
+    ],
+    "error": "bus a routes to unknown bus absent",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "output": "absent"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-send-unknown-bus",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus a routes to unknown bus absent"
+    ],
+    "error": "bus a routes to unknown bus absent",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "sends": [
+              {
+                "to": "absent"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-duplicate-id",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "duplicate bus id a"
+    ],
+    "error": "duplicate bus id a",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a"
+          },
+          {
+            "id": "b"
+          },
+          {
+            "id": "a"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-buses-as-many-as-allowed-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "$repeat": 64,
+            "item": {
+              "id": "bus-{i}"
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-buses-too-many",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.audio.buses must have at most 64 items"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "$repeat": 65,
+            "item": {
+              "id": "bus-{i}"
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-sends-as-many-as-allowed-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "sends": [
+                {
+                  "$repeat": 8,
+                  "item": {
+                    "to": "a"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "sends": [
+              {
+                "$repeat": 8,
+                "item": {
+                  "to": "b"
+                }
+              }
+            ]
+          },
+          {
+            "id": "b"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-track-sends-too-many",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].audio.sends must have at most 8 items"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "sends": [
+                {
+                  "$repeat": 9,
+                  "item": {
+                    "to": "a"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-sends-too-many",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.audio.buses[0].sends must have at most 8 items"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "sends": [
+              {
+                "$repeat": 9,
+                "item": {
+                  "to": "b"
+                }
+              }
+            ]
+          },
+          {
+            "id": "b"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-gain-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus b has invalid audio bus settings"
+    ],
+    "error": "bus b has invalid audio bus settings",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a"
+          },
+          {
+            "id": "b",
+            "gain": {
+              "mode": "constant",
+              "value": 16.5
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-pan-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus b has invalid audio bus settings"
+    ],
+    "error": "bus b has invalid audio bus settings",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a"
+          },
+          {
+            "id": "b",
+            "pan": {
+              "mode": "constant",
+              "value": -1.5
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-invalid-effect",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus b has invalid audio bus settings"
+    ],
+    "error": "bus b has invalid audio bus settings",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a"
+          },
+          {
+            "id": "b",
+            "effects": [
+              {
+                "type": "eq",
+                "bands": []
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-send-gain-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus a has an invalid send to bus b"
+    ],
+    "error": "bus a has an invalid send to bus b",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "sends": [
+              {
+                "to": "b",
+                "gain": {
+                  "mode": "constant",
+                  "value": -1
+                }
+              }
+            ]
+          },
+          {
+            "id": "b"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-track-send-gain-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track t1 has an invalid send to bus b"
+    ],
+    "error": "track t1 has an invalid send to bus b",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "sends": [
+                {
+                  "to": "b",
+                  "gain": {
+                    "mode": "constant",
+                    "value": 17
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "b"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-id-empty",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.audio.buses[0].id must not be empty"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": ""
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-unknown-field",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.audio.buses[0] has unknown field \"ducking\""
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "ducking": null
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-send-unknown-tap",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].audio.sends[0].tap must be one of \"post_fader\", \"pre_fader\""
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "sends": [
+                {
+                  "to": "a",
+                  "tap": "post"
+                }
+              ]
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-effects-holding-as-much-delay-as-allowed-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "$repeat": 62,
+            "item": {
+              "id": "bus-{i}",
+              "effects": [
+                {
+                  "$repeat": 12,
+                  "item": {
+                    "type": "reverb",
+                    "room_size": 0.5,
+                    "damping": 0.5,
+                    "mix": 0.25
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "last",
+            "effects": [
+              {
+                "$repeat": 6,
+                "item": {
+                  "type": "reverb",
+                  "room_size": 0.5,
+                  "damping": 0.5,
+                  "mix": 0.25
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-effects-holding-too-much-delay",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "project audio effects hold 120160 ms of delay at tick 0; the maximum at once is 120000 ms"
+    ],
+    "error": "project audio effects hold 120160 ms of delay at tick 0; the maximum at once is 120000 ms",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "$repeat": 62,
+            "item": {
+              "id": "bus-{i}",
+              "effects": [
+                {
+                  "$repeat": 12,
+                  "item": {
+                    "type": "reverb",
+                    "room_size": 0.5,
+                    "damping": 0.5,
+                    "mix": 0.25
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "last",
+            "effects": [
+              {
+                "$repeat": 7,
+                "item": {
+                  "type": "reverb",
+                  "room_size": 0.5,
+                  "damping": 0.5,
+                  "mix": 0.25
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-effects-as-many-as-allowed-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "transitions": [],
+            "clips": [
+              {
+                "$repeat": 511,
+                "item": {
+                  "id": "c{i}",
+                  "source_id": "a1",
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 120000
+                  },
+                  "source_range": {
+                    "start": 0,
+                    "end": 120000
+                  },
+                  "audio": {
+                    "effects": [
+                      {
+                        "$repeat": 16,
+                        "item": {
+                          "type": "eq",
+                          "bands": [
+                            {
+                              "kind": "peaking",
+                              "frequency_hz": 1000,
+                              "q": 1,
+                              "gain_db": 3
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "$repeat": 1,
+            "item": {
+              "id": "bus-{i}",
+              "effects": [
+                {
+                  "$repeat": 16,
+                  "item": {
+                    "type": "eq",
+                    "bands": [
+                      {
+                        "kind": "peaking",
+                        "frequency_hz": 1000,
+                        "q": 1,
+                        "gain_db": 3
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-effects-too-many",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "project has 8208 audio effects holding state at tick 0; the maximum at once is 8192"
+    ],
+    "error": "project has 8208 audio effects holding state at tick 0; the maximum at once is 8192",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "transitions": [],
+            "clips": [
+              {
+                "$repeat": 511,
+                "item": {
+                  "id": "c{i}",
+                  "source_id": "a1",
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 120000
+                  },
+                  "source_range": {
+                    "start": 0,
+                    "end": 120000
+                  },
+                  "audio": {
+                    "effects": [
+                      {
+                        "$repeat": 16,
+                        "item": {
+                          "type": "eq",
+                          "bands": [
+                            {
+                              "kind": "peaking",
+                              "frequency_hz": 1000,
+                              "q": 1,
+                              "gain_db": 3
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "$repeat": 2,
+            "item": {
+              "id": "bus-{i}",
+              "effects": [
+                {
+                  "$repeat": 16,
+                  "item": {
+                    "type": "eq",
+                    "bands": [
+                      {
+                        "kind": "peaking",
+                        "frequency_hz": 1000,
+                        "q": 1,
+                        "gain_db": 3
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-edge-without-a-longer-path-holds-no-delay-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "output": "last"
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "$repeat": 62,
+            "item": {
+              "id": "bus-{i}",
+              "effects": [
+                {
+                  "$repeat": 12,
+                  "item": {
+                    "type": "reverb",
+                    "room_size": 0.5,
+                    "damping": 0.5,
+                    "mix": 0.25
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "last",
+            "effects": [
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "compressor",
+                "threshold_db": -12,
+                "ratio": 4,
+                "attack_ms": 5,
+                "release_ms": 80,
+                "lookahead_ms": 100
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-edge-waiting-for-a-longer-path-holds-delay",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "project audio effects hold 120040 ms of delay at tick 0; the maximum at once is 120000 ms"
+    ],
+    "error": "project audio effects hold 120040 ms of delay at tick 0; the maximum at once is 120000 ms",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "sends": [
+                {
+                  "to": "last"
+                }
+              ]
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "$repeat": 62,
+            "item": {
+              "id": "bus-{i}",
+              "effects": [
+                {
+                  "$repeat": 12,
+                  "item": {
+                    "type": "reverb",
+                    "room_size": 0.5,
+                    "damping": 0.5,
+                    "mix": 0.25
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "last",
+            "effects": [
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "compressor",
+                "threshold_db": -12,
+                "ratio": 4,
+                "attack_ms": 5,
+                "release_ms": 80,
+                "lookahead_ms": 100
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-binds-data-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "sends": [
+                {
+                  "to": "a",
+                  "gain": {
+                    "mode": "data",
+                    "data": "levels",
+                    "channel": "a"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "gain": {
+              "mode": "data",
+              "data": "levels",
+              "channel": "a"
+            },
+            "sends": [
+              {
+                "to": "b",
+                "gain": {
+                  "mode": "data",
+                  "data": "levels",
+                  "channel": "a"
+                }
+              }
+            ]
+          },
+          {
+            "id": "b"
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "levels",
+          "anchor": {
+            "type": "timeline"
+          },
+          "kind": "scalars",
+          "interpolation": "hold",
+          "channels": [
+            "a"
+          ],
+          "times": [
+            0
+          ],
+          "values": [
+            0.5
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "audio-bus-binds-unknown-data",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus a sends[0].gain names an unknown data set"
+    ],
+    "error": "bus a sends[0].gain names an unknown data set",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "sends": [
+                {
+                  "to": "a",
+                  "gain": {
+                    "mode": "data",
+                    "data": "levels",
+                    "channel": "a"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "gain": {
+              "mode": "data",
+              "data": "levels",
+              "channel": "a"
+            },
+            "sends": [
+              {
+                "to": "b",
+                "gain": {
+                  "mode": "data",
+                  "data": "absent",
+                  "channel": "a"
+                }
+              }
+            ]
+          },
+          {
+            "id": "b"
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "levels",
+          "anchor": {
+            "type": "timeline"
+          },
+          "kind": "scalars",
+          "interpolation": "hold",
+          "channels": [
+            "a"
+          ],
+          "times": [
+            0
+          ],
+          "values": [
+            0.5
+          ]
+        }
+      ]
+    }
+  },
+  {
     "name": "transition-on-audio-track",
     "valid": false,
     "rejected_by": "model",

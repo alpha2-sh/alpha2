@@ -849,6 +849,9 @@ mod schema {
         ("TrackAudio.gain", "timeline"),
         ("TrackAudio.pan", "timeline"),
         ("MasterAudio.gain", "timeline"),
+        ("AudioBus.gain", "timeline"),
+        ("AudioBus.pan", "timeline"),
+        ("AudioSend.gain", "timeline"),
         (
             "VisualProperties.position",
             "holder: clip timeline, transform node composition",
@@ -1100,6 +1103,13 @@ mod schema {
         .expect("transition");
         project.timeline.tracks[0].clips = vec![clip];
         project.timeline.tracks[0].transitions = vec![transition];
+        project.audio.buses = serde_json::from_value(json!([
+            { "id": "a", "sends": [{ "to": "b" }] },
+            { "id": "b" }
+        ]))
+        .expect("buses");
+        project.timeline.tracks[0].audio.sends =
+            serde_json::from_value(json!([{ "to": "a" }])).expect("sends");
         project
     }
 
@@ -1139,6 +1149,7 @@ mod schema {
         project.timeline.tracks[0].clips[0].visual.opacity = through();
         project.timeline.tracks[0].audio.pan = through();
         project.audio.gain = through();
+        project.audio.buses[0].sends[0].gain = through();
         let mut references = Vec::new();
         project.for_each_clip_reference_mut(&mut |owner, kind, clip| {
             let owner = match owner {
@@ -1146,6 +1157,7 @@ mod schema {
                 crate::TimelineOwner::Transition { .. } => "transition",
                 crate::TimelineOwner::Track { .. } => "track",
                 crate::TimelineOwner::Master => "master",
+                crate::TimelineOwner::Bus { .. } => "bus",
             };
             references.push((owner, kind));
             *clip = crate::ClipId::new("renamed").expect("id");
@@ -1159,6 +1171,7 @@ mod schema {
                 ("transition", TransitionTo),
                 ("track", Via),
                 ("master", Via),
+                ("bus", Via),
             ]
         );
         assert_eq!(

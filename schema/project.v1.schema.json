@@ -559,6 +559,79 @@
         }
       ]
     },
+    "AudioBus": {
+      "additionalProperties": false,
+      "description": "A named bus: it sums what tracks and other buses route into it, runs its effects, and\noutputs through its fader to another bus or the master.",
+      "properties": {
+        "effects": {
+          "default": [],
+          "description": "Ordered effects applied to the summed input, at most [`MAX_CHAIN_EFFECTS`].",
+          "items": {
+            "$ref": "#/$defs/AudioEffect"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "gain": {
+          "$ref": "#/$defs/Animated_float",
+          "default": {
+            "mode": "constant",
+            "value": 1.0
+          },
+          "description": "Animated linear bus amplitude constrained to `0..=MAX_GAIN`."
+        },
+        "id": {
+          "$ref": "#/$defs/BusId",
+          "description": "Stable identity, unique among the project's buses."
+        },
+        "muted": {
+          "default": false,
+          "description": "Silences this bus on its output, its sends and as a key.",
+          "type": "boolean"
+        },
+        "name": {
+          "default": "",
+          "description": "Display name.",
+          "type": "string"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BusId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bus this one outputs to; absent is the master."
+        },
+        "pan": {
+          "$ref": "#/$defs/Animated_float",
+          "default": {
+            "mode": "constant",
+            "value": 0.0
+          },
+          "description": "Animated stereo position applied after the effects, from `-1` (left) to `1` (right)."
+        },
+        "sends": {
+          "description": "Copies of this bus's signal sent into other buses, at most [`MAX_AUDIO_SENDS`].",
+          "items": {
+            "$ref": "#/$defs/AudioSend"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "solo": {
+          "default": false,
+          "description": "Restricts the mix to what flows through soloed tracks and buses when any sets this.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "AudioEffect": {
       "description": "A serializable single-input audio effect applied to a clip or track bus.\n\nSidechain ducking takes a second input, so it is authored per track through [`Ducking`].",
       "oneOf": [
@@ -743,6 +816,33 @@
       },
       "type": "object"
     },
+    "AudioSend": {
+      "additionalProperties": false,
+      "description": "A copy of a track's or bus's signal added into a bus.",
+      "properties": {
+        "gain": {
+          "$ref": "#/$defs/Animated_float",
+          "default": {
+            "mode": "constant",
+            "value": 1.0
+          },
+          "description": "Animated linear amplitude of the copy, constrained to `0..=MAX_GAIN`."
+        },
+        "tap": {
+          "$ref": "#/$defs/SendTap",
+          "default": "post_fader",
+          "description": "Where the copy is taken."
+        },
+        "to": {
+          "$ref": "#/$defs/BusId",
+          "description": "The bus that receives the copy."
+        }
+      },
+      "required": [
+        "to"
+      ],
+      "type": "object"
+    },
     "AudioStreamShape": {
       "additionalProperties": false,
       "description": "An audio stream's channel count and sample rate.",
@@ -810,6 +910,11 @@
           "type": "object"
         }
       ]
+    },
+    "BusId": {
+      "description": "A stable audio-bus identifier.",
+      "minLength": 1,
+      "type": "string"
     },
     "CacheIntent": {
       "description": "Whether a runtime may keep and reuse a clip's rendered picture.",
@@ -4589,6 +4694,14 @@
       "additionalProperties": false,
       "description": "Project-wide master bus settings.",
       "properties": {
+        "buses": {
+          "description": "Buses that tracks and other buses route into before the master, at most\n[`MAX_AUDIO_BUSES`].",
+          "items": {
+            "$ref": "#/$defs/AudioBus"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
         "effects": {
           "default": [],
           "description": "Ordered single-input effects applied to the summed track buses, at most\n[`MAX_CHAIN_EFFECTS`].",
@@ -6041,6 +6154,21 @@
         "end"
       ],
       "type": "object"
+    },
+    "SendTap": {
+      "description": "Where a send takes its copy of the signal.",
+      "oneOf": [
+        {
+          "const": "post_fader",
+          "description": "After the fader and pan.",
+          "type": "string"
+        },
+        {
+          "const": "pre_fader",
+          "description": "After the effects, before the fader and pan.",
+          "type": "string"
+        }
+      ]
     },
     "ShapeGeometry": {
       "description": "A geometry alone, as a mask's outline is.",
@@ -8116,6 +8244,17 @@
           "description": "Silences this bus.",
           "type": "boolean"
         },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BusId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bus this track outputs to; absent is the master."
+        },
         "pan": {
           "$ref": "#/$defs/Animated_float",
           "default": {
@@ -8123,6 +8262,14 @@
             "value": 0.0
           },
           "description": "Animated stereo position applied after the clip mix, from `-1` (left) to `1` (right)."
+        },
+        "sends": {
+          "description": "Copies of this track's signal sent into buses, at most [`MAX_AUDIO_SENDS`].",
+          "items": {
+            "$ref": "#/$defs/AudioSend"
+          },
+          "maxItems": 8,
+          "type": "array"
         },
         "solo": {
           "default": false,

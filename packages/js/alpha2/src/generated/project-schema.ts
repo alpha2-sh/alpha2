@@ -17,6 +17,9 @@ export const MAX_ANIMATOR_SCALE = 10;
 /** Mirrors `alpha2_model::MAX_ASPECT_RATIO`. */
 export const MAX_ASPECT_RATIO = 10000;
 
+/** Mirrors `alpha2_model::MAX_AUDIO_BUSES`. */
+export const MAX_AUDIO_BUSES = 64;
+
 /** Mirrors `alpha2_model::MAX_AUDIO_CHANNELS`. */
 export const MAX_AUDIO_CHANNELS = 24;
 
@@ -25,6 +28,9 @@ export const MAX_AUDIO_DELAY_MS = 120000;
 
 /** Mirrors `alpha2_model::MAX_AUDIO_EFFECTS`. */
 export const MAX_AUDIO_EFFECTS = 8192;
+
+/** Mirrors `alpha2_model::MAX_AUDIO_SENDS`. */
+export const MAX_AUDIO_SENDS = 8;
 
 /** Mirrors `alpha2_model::MAX_CANVAS_DIMENSION`. */
 export const MAX_CANVAS_DIMENSION = 16384;
@@ -621,6 +627,9 @@ export const RUN_STATE_VALUES: readonly RunState[] = [
   "spoken",
 ];
 
+/** Every {@link SendTap}, in the model's order. */
+export const SEND_TAP_VALUES: readonly SendTap[] = ["post_fader", "pre_fader"];
+
 /** Every {@link Spread}, in the model's order. */
 export const SPREAD_VALUES: readonly Spread[] = ["pad", "repeat", "reflect"];
 
@@ -870,6 +879,61 @@ export type AnimatedPoint =
 export type AnimatorGrouping = "character" | "word" | "line" | "all";
 
 /**
+ * A named bus: it sums what tracks and other buses route into it, runs its effects, and
+ * outputs through its fader to another bus or the master.
+ */
+export interface AudioBus {
+  /**
+   * Ordered effects applied to the summed input, at most `MAX_CHAIN_EFFECTS`.
+   *
+   * @defaultValue `[]`
+   */
+  readonly effects?: readonly AudioEffect[];
+  /**
+   * Animated linear bus amplitude constrained to `0..=MAX_GAIN`.
+   *
+   * @defaultValue `{"mode":"constant","value":1}`
+   */
+  readonly gain?: Animated<number>;
+  /**
+   * Stable identity, unique among the project's buses.
+   */
+  readonly id: BusId;
+  /**
+   * Silences this bus on its output, its sends and as a key.
+   *
+   * @defaultValue `false`
+   */
+  readonly muted?: boolean;
+  /**
+   * Display name.
+   *
+   * @defaultValue `""`
+   */
+  readonly name?: string;
+  /**
+   * The bus this one outputs to; absent is the master.
+   */
+  readonly output?: BusId | null;
+  /**
+   * Animated stereo position applied after the effects, from `-1` (left) to `1` (right).
+   *
+   * @defaultValue `{"mode":"constant","value":0}`
+   */
+  readonly pan?: Animated<number>;
+  /**
+   * Copies of this bus's signal sent into other buses, at most `MAX_AUDIO_SENDS`.
+   */
+  readonly sends?: readonly AudioSend[];
+  /**
+   * Restricts the mix to what flows through soloed tracks and buses when any sets this.
+   *
+   * @defaultValue `false`
+   */
+  readonly solo?: boolean;
+}
+
+/**
  * A serializable single-input audio effect applied to a clip or track bus.
  *
  * Sidechain ducking takes a second input, so it is authored per track through `Ducking`.
@@ -997,6 +1061,28 @@ export interface AudioProperties {
 }
 
 /**
+ * A copy of a track's or bus's signal added into a bus.
+ */
+export interface AudioSend {
+  /**
+   * Animated linear amplitude of the copy, constrained to `0..=MAX_GAIN`.
+   *
+   * @defaultValue `{"mode":"constant","value":1}`
+   */
+  readonly gain?: Animated<number>;
+  /**
+   * Where the copy is taken.
+   *
+   * @defaultValue `"post_fader"`
+   */
+  readonly tap?: SendTap;
+  /**
+   * The bus that receives the copy.
+   */
+  readonly to: BusId;
+}
+
+/**
  * An audio stream's channel count and sample rate.
  */
 export interface AudioStreamShape {
@@ -1028,6 +1114,11 @@ export type BlockEllipsis =
   | {
       readonly string: string;
     };
+
+/**
+ * A stable audio-bus identifier.
+ */
+export type BusId = string;
 
 /**
  * Whether a runtime may keep and reuse a clip's rendered picture.
@@ -2663,6 +2754,11 @@ export type MaskMode = "add" | "subtract" | "intersect";
  */
 export interface MasterAudio {
   /**
+   * Buses that tracks and other buses route into before the master, at most
+   * `MAX_AUDIO_BUSES`.
+   */
+  readonly buses?: readonly AudioBus[];
+  /**
    * Ordered single-input effects applied to the summed track buses, at most
    * `MAX_CHAIN_EFFECTS`.
    *
@@ -3480,6 +3576,11 @@ export interface RunTime {
    */
   readonly start: MediaTime;
 }
+
+/**
+ * Where a send takes its copy of the signal.
+ */
+export type SendTap = "post_fader" | "pre_fader";
 
 /**
  * A geometry alone, as a mask's outline is.
@@ -4798,11 +4899,19 @@ export interface TrackAudio {
    */
   readonly muted?: boolean;
   /**
+   * The bus this track outputs to; absent is the master.
+   */
+  readonly output?: BusId | null;
+  /**
    * Animated stereo position applied after the clip mix, from `-1` (left) to `1` (right).
    *
    * @defaultValue `{"mode":"constant","value":0}`
    */
   readonly pan?: Animated<number>;
+  /**
+   * Copies of this track's signal sent into buses, at most `MAX_AUDIO_SENDS`.
+   */
+  readonly sends?: readonly AudioSend[];
   /**
    * Restricts the mix to soloed buses when any track sets this.
    *
