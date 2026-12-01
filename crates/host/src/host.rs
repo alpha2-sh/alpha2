@@ -1179,9 +1179,7 @@ impl Host {
         // The threads a software session runs once fitted to its budget.
         let mut threads =
             alpha2_native::codec_thread_allocation(alpha2_native::CodecThreadRequest {
-                decode_concurrency: crate::config::configured_decode_concurrency(
-                    true, false, videos,
-                ),
+                decode_concurrency: crate::config::configured_decode_concurrency(true, videos),
                 hardware_decode: false,
                 source_frame_pixels: largest.pixels,
                 software_video_encoder: true,

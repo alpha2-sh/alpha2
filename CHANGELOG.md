@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- Hardware decode runs two decoders at once by default and at most four
+  (`ALPHA2_DECODE_CONCURRENCY`) on every OS; macOS ran three and took no more.
 - HEVC sources with an auxiliary alpha layer decode in hardware where the device decodes HEVC,
   still opaque and reported `alpha-dropped`, instead of always on the CPU. On macOS they stay in
   software: VideoToolbox returns their base layer range-converted.

@@ -250,20 +250,15 @@ pub fn resolve_video_rate_control(
     })
 }
 
-/// One when the pipeline is off. Otherwise `ALPHA2_DECODE_CONCURRENCY` or the platform default,
-/// clamped to the platform maximum and to `workload_parallelism`, past which shards would idle.
-pub fn configured_decode_concurrency(
-    pipeline_enabled: bool,
-    hardware_decode: bool,
-    workload_parallelism: usize,
-) -> usize {
+/// One when the pipeline is off. Otherwise `ALPHA2_DECODE_CONCURRENCY` or the default, clamped to
+/// the maximum and to `workload_parallelism`, past which shards would idle.
+pub fn configured_decode_concurrency(pipeline_enabled: bool, workload_parallelism: usize) -> usize {
     if !pipeline_enabled {
         return 1;
     }
-    let (default, maximum) = decode_concurrency_policy(hardware_decode);
     requested_decode_concurrency()
-        .unwrap_or(default)
-        .clamp(1, maximum)
+        .unwrap_or(DEFAULT_DECODE_CONCURRENCY)
+        .clamp(1, MAX_DECODE_CONCURRENCY)
         .min(workload_parallelism.max(1))
 }
 
@@ -311,17 +306,6 @@ pub fn decode_shards(request: DecodeShardRequest) -> usize {
         .min(request.decoder_shards.saturating_add(request.provider_peak))
         .min(request.cpu_ceiling.max(1))
         .max(request.decoder_shards)
-}
-
-const fn decode_concurrency_policy(hardware_decode: bool) -> (usize, usize) {
-    #[cfg(target_os = "macos")]
-    if hardware_decode {
-        // Four VideoToolbox decode shards contend for sessions and surfaces; three saturate the
-        // decoder.
-        return (3, 3);
-    }
-    let _ = hardware_decode;
-    (DEFAULT_DECODE_CONCURRENCY, MAX_DECODE_CONCURRENCY)
 }
 
 /// Chosen once when the host starts, because the renderer's device is created to match it.
