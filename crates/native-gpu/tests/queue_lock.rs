@@ -295,6 +295,7 @@ fn completing_a_frame_from_a_decoder_surface_touches_the_queue_only_under_its_lo
             SourcePresentation::identity(size),
             ColorPolicy::RejectHdr,
             lease.clone(),
+            None,
         )
         .expect("NV12 source prepares");
     let (_texture, pending) = prepared.into_parts();

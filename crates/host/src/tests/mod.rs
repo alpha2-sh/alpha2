@@ -200,6 +200,25 @@ fn cursor_of(clip: &str) -> crate::decode::DecodeCursorKey {
     )
 }
 
+fn run_job(clip: &str, times: &[i64]) -> DecodeJob {
+    let (source, clip_id, _) = cursor_of(clip);
+    DecodeJob {
+        generation: 0,
+        index: 0,
+        time: MediaTime::ZERO,
+        needs: vec![FrameNeed {
+            reader: None,
+            clip_id,
+            source_id: source,
+            media_time: MediaTime::from_ticks(times[0]),
+        }],
+        reverse_runs: HashMap::from([(
+            cursor_of(clip),
+            times.iter().copied().map(MediaTime::from_ticks).collect(),
+        )]),
+    }
+}
+
 fn ticks(times: &[MediaTime]) -> Vec<i64> {
     times.iter().map(|time| time.ticks()).collect()
 }

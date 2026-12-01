@@ -56,10 +56,7 @@ export interface AssetEntry {
   readonly original: OriginalState;
   /** In the host's order of preference. */
   readonly proxies?: readonly ProxyVariant[];
-  /**
-   * Why the host drops the original's alpha, when it cannot decode it (for example HEVC auxiliary
-   * alpha, or VP9 alpha without `libvpx`).
-   */
+  /** Why the host drops the original's alpha when it cannot decode it, as for HEVC auxiliary alpha. */
   readonly alpha_dropped?: string;
   /**
    * Every audio stream of the original in container order, which a clip's `audio.stream` counts

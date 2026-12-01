@@ -537,6 +537,17 @@ impl PlaneStorage {
     }
 }
 
+/// A straight alpha plane in CPU memory beside [`GpuVideoPlanes`], at the luma's depth and
+/// alignment: `size` samples from the planes' top left, which may stop short of their coded size.
+#[derive(Copy, Clone, Debug)]
+#[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
+pub struct CpuAlphaPlane<'a> {
+    /// The samples, rows `stride` bytes apart.
+    pub plane: SourcePlane<'a>,
+    /// Columns and rows of samples.
+    pub size: RenderSize,
+}
+
 /// Borrowed views of a decoded YCbCr frame already resident on the GPU.
 #[derive(Copy, Clone, Debug)]
 #[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
@@ -947,7 +958,8 @@ impl Renderer {
     /// Prepares conversion of native GPU video planes without a CPU copy.
     ///
     /// The lease is held until queue completion. I420 takes three R8 views; NV12 takes R8 luma and
-    /// RG8 chroma.
+    /// RG8 chroma. An `alpha_plane` is uploaded, and `planes.format` must then have
+    /// [`YuvFormat::alpha`].
     ///
     /// # Errors
     /// An image-data error for an invalid plane contract, and [`RenderError::UnsupportedHdr`] when
@@ -959,6 +971,7 @@ impl Renderer {
         presentation: SourcePresentation,
         policy: ColorPolicy,
         lease: Arc<dyn ExternalTextureLease>,
+        alpha_plane: Option<CpuAlphaPlane<'_>>,
     ) -> Result<(PreparedSourceTexture, Vec<ColorDiagnostic>), RenderError> {
         let mut diagnostics = Vec::new();
         let color = planes.color.unwrap_or_else(|| {
@@ -991,13 +1004,34 @@ impl Renderer {
         } else {
             PlaneStorage::Unorm16
         };
+        let alpha_upload = alpha_plane
+            .map(|alpha| {
+                let (width, height) = (alpha.size.width, alpha.size.height);
+                if width > planes.size.width || height > planes.size.height {
+                    return Err(RenderError::InvalidImageData);
+                }
+                let row_bytes = width
+                    .checked_mul(planes.format.bytes_per_sample())
+                    .ok_or(RenderError::InvalidImageData)?;
+                validate_plane(alpha.plane.bytes, alpha.plane.stride, row_bytes, height)?;
+                upload_plane_region(
+                    self,
+                    "alpha2 A plane",
+                    alpha.plane,
+                    (width, height),
+                    (planes.size.width, planes.size.height),
+                    storage.texture_format(false),
+                )
+            })
+            .transpose()?;
+        let alpha_view = alpha_upload.as_ref().map(|upload| upload.view().clone());
         let prepared = self.prepare_gpu_yuv_presented_inner(
             planes,
-            None,
+            alpha_view.as_ref(),
             presentation,
             tone,
             storage,
-            Vec::new(),
+            alpha_upload.into_iter().collect(),
             vec![lease],
         )?;
         Ok((prepared, diagnostics))
@@ -1125,10 +1159,21 @@ pub(crate) fn upload_plane(
     renderer: &Renderer,
     label: &'static str,
     plane: SourcePlane<'_>,
-    (width, height): (u32, u32),
+    size: (u32, u32),
     texture_format: wgpu::TextureFormat,
 ) -> Result<crate::UploadTexture, RenderError> {
-    let size = RenderSize::new(width, height)?;
+    upload_plane_region(renderer, label, plane, size, size, texture_format)
+}
+
+pub(crate) fn upload_plane_region(
+    renderer: &Renderer,
+    label: &'static str,
+    plane: SourcePlane<'_>,
+    (width, height): (u32, u32),
+    texture_size: (u32, u32),
+    texture_format: wgpu::TextureFormat,
+) -> Result<crate::UploadTexture, RenderError> {
+    let size = RenderSize::new(texture_size.0, texture_size.1)?;
     renderer.validate_size(size)?;
     let texture =
         renderer

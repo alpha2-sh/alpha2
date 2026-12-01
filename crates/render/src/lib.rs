@@ -146,6 +146,6 @@ pub use submission_clock::{FrameMark, SubmissionReport};
 pub use target::{RenderSize, RenderedTexture, SourceView};
 pub use uniform::UniformBufferPoolStats;
 pub use yuv::{
-    ExternalTextureLease, GpuVideoPlanes, PendingSourceWork, PreparedSourceTexture, SourceAlpha,
-    SourcePlane, SourcePresentation, Yuv420Frame, YuvFrame,
+    CpuAlphaPlane, ExternalTextureLease, GpuVideoPlanes, PendingSourceWork, PreparedSourceTexture,
+    SourceAlpha, SourcePlane, SourcePresentation, Yuv420Frame, YuvFrame,
 };

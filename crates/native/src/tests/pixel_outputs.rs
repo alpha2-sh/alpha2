@@ -182,13 +182,21 @@ fn vp9_alpha_webm_round_trips_its_alpha() {
     );
     assert_eq!(selection.encoder_name, "libvpx-vp9");
     assert_eq!(selection.pixels, pixels);
-    // `FFmpeg`'s own VP9 decoder drops the alpha; libvpx reads it from the
-    // Matroska block additions.
-    let (frame, _) = first_frame(&path, Some(c"libvpx-vp9"));
-    assert_eq!(frame.format, ffi::AV_PIX_FMT_YUVA420P);
+    let mut decoder = NativeDecoder::open_with_threads(&path, 1).expect("decoder");
+    let DecodeEvent::Video(frame) = decoder
+        .decode_next(&CancelToken::default())
+        .expect("decodes")
+    else {
+        panic!("a frame");
+    };
+    assert_eq!(
+        frame.pixel_format,
+        PixelFormat::Yuv(alpha2_media::YuvFormat::I420.with_alpha())
+    );
+    let alpha = &frame.planes[3];
     for (x, expected) in [(4, 0), (60, 255)] {
-        let alpha = sample(&frame, 3, x, 16, 1);
-        assert!(alpha.abs_diff(expected) <= 1, "alpha at {x}: {alpha}");
+        let sample = alpha.bytes[16 * alpha.stride as usize + x];
+        assert!(sample.abs_diff(expected) <= 1, "alpha at {x}: {sample}");
     }
 }
 
@@ -350,22 +358,35 @@ fn vp9_alpha_off_the_16_pixel_grid_decodes_every_column_opaque() {
         let frame = frame.as_cpu().expect("a software frame").clone();
         drop(decoder);
         fs::remove_file(&path).expect("remove");
-        assert_eq!(frame.pixel_format, PixelFormat::Rgba8);
-        let plane = &frame.planes[0];
+        assert_eq!(
+            frame.pixel_format,
+            PixelFormat::Yuv(alpha2_media::YuvFormat::I420.with_alpha())
+        );
         let (w, h) = (width as usize, height as usize);
-        assert_eq!(plane.stride as usize, 4 * w);
-        assert_eq!(plane.bytes.len(), 4 * w * h);
-        for y in 0..h {
-            let row = &plane.bytes[y * 4 * w..(y + 1) * 4 * w];
-            for x in 0..w {
-                assert!(row[4 * x + 3] >= 250, "{width}x{height} at ({x}, {y})");
-            }
-            for channel in 0..3 {
-                let (first, last) = (row[channel], row[4 * (w - 1) + channel]);
-                assert!(
-                    first.abs_diff(last) <= 3,
-                    "{width}x{height} row {y}: {first} and {last}"
-                );
+        for (index, plane) in frame.planes.iter().enumerate() {
+            let (columns, rows) = if index == 1 || index == 2 {
+                (w.div_ceil(2), h.div_ceil(2))
+            } else {
+                (w, h)
+            };
+            assert_eq!(
+                (plane.width as usize, plane.height as usize),
+                (columns, rows)
+            );
+            for y in 0..rows {
+                let row = &plane.bytes[y * plane.stride as usize..][..columns];
+                if index == 3 {
+                    assert!(
+                        row.iter().all(|alpha| *alpha >= 250),
+                        "{width}x{height} row {y}: {row:?}"
+                    );
+                } else {
+                    let (first, last) = (row[0], row[columns - 1]);
+                    assert!(
+                        first.abs_diff(last) <= 3,
+                        "{width}x{height} plane {index} row {y}: {first} and {last}"
+                    );
+                }
             }
         }
     }

@@ -768,7 +768,8 @@ export interface DecoderSessionsShortDiagnostic {
 
 /**
  * Part of a source's stream was not decoded: `alpha-dropped` for alpha this host cannot read (HEVC
- * auxiliary alpha, or VP9 alpha without libvpx), `extra-layers-dropped` for non-base HEVC layers.
+ * auxiliary alpha, or a VP9 stream tagged with alpha whose blocks carry none),
+ * `extra-layers-dropped` for non-base HEVC layers.
  */
 export interface LayerDroppedDiagnostic {
   readonly type: "layerDropped";
@@ -1172,8 +1173,8 @@ export interface HostDecodeCapabilities {
   readonly deviceCodecs: readonly string[] | null;
   readonly codecs: readonly DecodeCodecCapability[];
   /**
-   * Codecs whose alpha the host decodes: `prores` (4444), and `vp9` with `libvpx-vp9`. HEVC
-   * auxiliary alpha decodes opaque.
+   * Codecs whose alpha the host decodes, `prores` (4444) and `vp9`; HEVC auxiliary alpha decodes
+   * without it.
    */
   readonly alpha: readonly string[];
   /**

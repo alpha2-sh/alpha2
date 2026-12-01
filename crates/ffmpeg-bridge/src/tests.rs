@@ -715,12 +715,47 @@ fn log_detail_keeps_the_last_four_lines_ascii() {
     assert_eq!(log_detail(&[]), "");
 }
 
-/// The pinned runtime decodes VP9 alpha, which only libvpx reads (`FFmpeg`'s `vp9` drops it).
 #[test]
-fn the_runtime_has_the_libvpx_vp9_decoder() {
-    let decoder = rsmpeg::avcodec::AVCodec::find_decoder_by_name(c"libvpx-vp9")
-        .expect("this FFmpeg runtime has no libvpx-vp9 decoder");
-    assert_eq!(decoder.id, ffi::AV_CODEC_ID_VP9);
+fn a_block_addition_is_found_by_its_id() {
+    let mut packet = packet_from_bytes(&[1, 2, 3]).expect("packet");
+    assert_eq!(packet_block_addition(&packet, 1), None);
+    let mut addition = 1_u64.to_be_bytes().to_vec();
+    addition.extend_from_slice(&[7, 8]);
+    set_packet_side_data(
+        &mut packet,
+        ffi::AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL,
+        &addition,
+    )
+    .expect("side data");
+    assert_eq!(packet_block_addition(&packet, 1), Some(&[7_u8, 8][..]));
+    assert_eq!(packet_block_addition(&packet, 4), None);
+    set_packet_side_data(
+        &mut packet,
+        ffi::AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL,
+        &1_u64.to_be_bytes(),
+    )
+    .expect("side data");
+    assert_eq!(packet_block_addition(&packet, 1), Some(&[][..]));
+}
+
+#[test]
+fn a_vp9_key_frame_is_told_from_its_first_byte() {
+    for (header, key) in [
+        (0x80, true),
+        (0x82, true),
+        (0x84, false),
+        (0x88, false),
+        (0xa0, true),
+        (0xa4, false),
+        (0xb0, true),
+        (0xb2, false),
+        (0xb4, false),
+        (0x00, false),
+        (0xc0, false),
+    ] {
+        assert_eq!(vp9_frame_is_keyframe(&[header, 0x49]), key, "{header:#04x}");
+    }
+    assert!(!vp9_frame_is_keyframe(&[]));
 }
 
 /// A frame of `format` whose every sample of plane `i` is `samples[i]`, at 8 or 16 bits per sample.

@@ -64,6 +64,7 @@ fn a_render_on_another_thread_never_gets_an_intermediate_a_frame_still_to_be_sub
                 encoded: Mutex::new(encoded_sender),
                 release: Mutex::new(release_receiver),
             }),
+            None,
         )
         .expect("NV12 source prepares");
     let (_source, pending) = prepared.into_parts();
@@ -147,6 +148,7 @@ fn a_render_on_another_thread_waits_for_a_source_conversion_another_frame_is_enc
                 encoded: Mutex::new(encoded_sender),
                 release: Mutex::new(release_receiver),
             }),
+            None,
         )
         .expect("NV12 source prepares");
     let (source, pending) = prepared.into_parts();

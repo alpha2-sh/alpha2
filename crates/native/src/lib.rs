@@ -6,6 +6,7 @@
 // Diagnostics go through `alpha2_os::diagnostic!` so a closed stderr cannot panic the process.
 #![cfg_attr(not(test), warn(clippy::print_stderr))]
 
+mod alpha;
 mod audio_input;
 pub use audio_input::AudioStreamConfig;
 mod bitstream;
@@ -83,8 +84,7 @@ pub use convert::{
 pub use decode::{
     DecodeStageTimings, DroppedLayer, NativeAudioDecoder, NativeDecoder, ProbeResult,
     SOURCE_DECODERS, SOURCE_SAMPLE_RATES, allow_every_decoder, alpha_dropped_reason,
-    decodes_vp9_alpha, every_decoder_allowed, probe, software_decode_unsupported, source_decoders,
-    visit_packet_times,
+    every_decoder_allowed, probe, software_decode_unsupported, source_decoders, visit_packet_times,
 };
 pub use encode::{EncodeStageTimings, NativeAvEncodeSink, NativeWavEncodeSink};
 #[cfg(all(target_os = "linux", feature = "hwdecode"))]

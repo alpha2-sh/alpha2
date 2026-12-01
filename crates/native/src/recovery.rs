@@ -24,6 +24,9 @@ pub(crate) trait FfmpegRecovery {
         stage: &'static str,
         pts: Option<i64>,
     ) -> Result<(), DecodeError>;
+
+    /// `error` as fatal unless it counts as damage, which it leaves for the caller to report.
+    fn unless_damage(&self, error: RsmpegError) -> Result<(), DecodeError>;
 }
 
 impl FfmpegRecovery for Recovery {
@@ -33,6 +36,11 @@ impl FfmpegRecovery for Recovery {
         stage: &'static str,
         at: Option<i64>,
     ) -> Result<(), DecodeError> {
+        self.unless_damage(error)?;
+        self.corrupt(stage, at.and_then(pts))
+    }
+
+    fn unless_damage(&self, error: RsmpegError) -> Result<(), DecodeError> {
         let failure = match error.raw_error() {
             Some(ffi::AVERROR_INVALIDDATA) => DecodeFailure::InvalidData,
             // Hardware sessions report an undecodable picture with the hwaccel's error, never
@@ -40,10 +48,11 @@ impl FfmpegRecovery for Recovery {
             Some(ffi::AVERROR_UNKNOWN | ffi::AVERROR_EXTERNAL) => DecodeFailure::HardwarePicture,
             _ => DecodeFailure::Other,
         };
-        if !self.counts_as_damage(failure) {
-            return Err(adapter_error(error));
+        if self.counts_as_damage(failure) {
+            Ok(())
+        } else {
+            Err(adapter_error(error))
         }
-        self.corrupt(stage, at.and_then(pts))
     }
 }
 

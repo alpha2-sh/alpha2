@@ -2027,6 +2027,45 @@ pub fn take_packet_side_data(
     Some(bytes)
 }
 
+/// The payload of `packet`'s Matroska block addition `id` (`FFmpeg` stores each as side data: an
+/// 8-byte big-endian `BlockAddID`, then the payload).
+#[must_use]
+pub fn packet_block_addition(packet: &rsmpeg::avcodec::AVPacket, id: u64) -> Option<&[u8]> {
+    let count = usize::try_from(packet.side_data_elems).ok()?;
+    if count == 0 || packet.side_data.is_null() {
+        return None;
+    }
+    // SAFETY: the borrowed packet owns `side_data_elems` entries at `side_data`.
+    let entries = unsafe { slice::from_raw_parts(packet.side_data, count) };
+    entries
+        .iter()
+        .filter(|entry| {
+            entry.type_ == ffi::AV_PKT_DATA_MATROSKA_BLOCKADDITIONAL
+                && !entry.data.is_null()
+                && entry.size >= 8
+        })
+        // SAFETY: a non-null entry holds `size` bytes the borrowed packet owns.
+        .map(|entry| unsafe { slice::from_raw_parts(entry.data, entry.size) })
+        .find(|data| data[..8] == id.to_be_bytes())
+        .map(|data| &data[8..])
+}
+
+/// Whether `data`, a VP9 frame or superframe, starts with a key frame, from which a decoder can
+/// start (VP9 6.2: `frame_marker`, the profile bits, `show_existing_frame`, `frame_type`).
+#[must_use]
+pub fn vp9_frame_is_keyframe(data: &[u8]) -> bool {
+    let Some(&header) = data.first() else {
+        return false;
+    };
+    let bit = |index: u32| (header >> (7 - index)) & 1 == 1;
+    if header >> 6 != 0b10 {
+        return false;
+    }
+    let profile = u8::from(bit(2)) | (u8::from(bit(3)) << 1);
+    let next = if profile == 3 { 5 } else { 4 };
+    !bit(next) && !bit(next + 1)
+}
+
 /// Tags `frame` with `FFmpeg`'s colour properties, which some encoders (`ProRes`) write into each
 /// frame header.
 pub fn set_frame_color(

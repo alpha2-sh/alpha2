@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- HEVC sources with an auxiliary alpha layer decode in hardware where the device decodes HEVC,
+  still opaque and reported `alpha-dropped`, instead of always on the CPU. On macOS they stay in
+  software: VideoToolbox returns their base layer range-converted.
+- VP9 sources with alpha decode their colour in hardware where the device decodes VP9, and the
+  alpha stream in their blocks with FFmpeg's own `vp9` on the CPU beside it, instead of both with
+  `libvpx-vp9`, which leaves `decode.sourceDecoders`; `decode.alpha` lists `vp9` on every runtime.
+  Their frames reach the renderer as 4:2:0 planes with an alpha plane instead of 8-bit RGBA, so
+  colour conversion and chroma upsampling move to the GPU and pictures may differ from 0.8.0 by a
+  code or two. A block without its alpha is damage to that packet, and a stream tagged with alpha
+  whose blocks carry none decodes opaque and reports `alpha-dropped`. `hardware-required` refuses
+  a VP9 alpha source, whose alpha plane decodes on the CPU.
+
 ## [0.8.0] - 2026-11-28
 
 ### Added

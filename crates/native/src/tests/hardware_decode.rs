@@ -100,6 +100,7 @@ fn a_codec_the_device_does_not_list_opens_in_software_without_a_session() {
         require_device_context: true,
         ten_bit: context.supports_ten_bit(),
         keeps_leading_crop: true,
+        hevc_alpha_base_layer: crate::video_frame::HevcAlphaBaseLayer::AsCoded,
         hardware_codecs: Some(&["h264"]),
         get_format: alpha2_ffmpeg_bridge::vulkan_get_format_callback(),
     };
@@ -239,7 +240,10 @@ fn a_videotoolbox_frame_describes_the_surface_it_holds() {
                 .decode_video_next(&cancel)
                 .expect("software decodes")
                 .expect("software frame");
-            let NativeVideoFrame::Hardware { metadata, surface } = &frame else {
+            let NativeVideoFrame::Hardware {
+                metadata, surface, ..
+            } = &frame
+            else {
                 panic!("{name}: a software frame from the hardware session");
             };
             let info = surface
@@ -281,7 +285,10 @@ fn videotoolbox_import_takes_range_from_the_buffer() {
         .decode_video_next(&CancelToken::default())
         .expect("decodes")
         .expect("a frame");
-    let NativeVideoFrame::Hardware { metadata, surface } = frame else {
+    let NativeVideoFrame::Hardware {
+        metadata, surface, ..
+    } = frame
+    else {
         panic!("a software frame from the hardware session");
     };
     let lease = std::sync::Arc::clone(&surface)
