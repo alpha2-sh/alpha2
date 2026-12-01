@@ -150,6 +150,10 @@ import {
   MIN_SAMPLE_RATE,
   MIN_HDR_PEAK_NITS,
   MAX_HDR_PEAK_NITS,
+  MIN_SHUTTER_SAMPLES,
+  MAX_SHUTTER_SAMPLES,
+  MAX_SHUTTER_ANGLE_DEGREES,
+  MAX_SHUTTER_PHASE_DEGREES,
   MAX_SEQUENCE_FRAMES,
   MAX_SELECTED_CHANNELS,
   MAX_AUDIO_CHANNELS,
@@ -402,11 +406,39 @@ function headerProblems(project: Project): string[] {
         `the HDR peak must be within ${MIN_HDR_PEAK_NITS}..=${MAX_HDR_PEAK_NITS} nits`,
       );
     }
+    const shutter = shutterProblem(project.settings.shutter);
+    if (shutter !== undefined) problems.push(shutter);
   }
   if (!validMasterAudio(project.audio)) {
     problems.push("the project master bus is invalid");
   }
   return problems;
+}
+
+/** Mirrors `Shutter::validate`. */
+function shutterProblem(shutter: unknown): string | undefined {
+  if (!isRecord(shutter)) return undefined;
+  const angle = Math.fround(Number(shutter.angle_degrees ?? 180));
+  const phase = Math.fround(Number(shutter.phase_degrees ?? -90));
+  const samples = shutter.samples ?? 16;
+  if (!(angle > 0 && angle <= MAX_SHUTTER_ANGLE_DEGREES)) {
+    return `the shutter angle must be above 0 and at most ${MAX_SHUTTER_ANGLE_DEGREES} degrees`;
+  }
+  if (!(
+    phase >= -MAX_SHUTTER_PHASE_DEGREES && phase <= MAX_SHUTTER_PHASE_DEGREES
+  )) {
+    return `the shutter phase must be within -${MAX_SHUTTER_PHASE_DEGREES}..=${MAX_SHUTTER_PHASE_DEGREES} degrees`;
+  }
+  if (!(
+    typeof samples === "number" &&
+    Number.isInteger(samples) &&
+    samples >= MIN_SHUTTER_SAMPLES &&
+    samples <= MAX_SHUTTER_SAMPLES &&
+    Number.isInteger(Math.log2(samples))
+  )) {
+    return `the shutter samples must be a power of two from ${MIN_SHUTTER_SAMPLES} to ${MAX_SHUTTER_SAMPLES}`;
+  }
+  return undefined;
 }
 
 /** Project-wide lookups the track checks read. */

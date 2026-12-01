@@ -661,6 +661,8 @@ pub enum ModelError {
     InvalidBackground,
     /// The color pipeline's HDR peak is outside [`crate::HDR_PEAK_NITS_RANGE`].
     InvalidColorPipeline,
+    /// A field of the project's shutter is out of range.
+    InvalidShutter(crate::ShutterProblem),
     /// The project sample rate is outside the supported DSP interval.
     UnsupportedSampleRate {
         /// Supplied rate.
@@ -716,6 +718,7 @@ impl ModelError {
             | Self::CanvasPixelBudgetExceeded { .. }
             | Self::InvalidBackground
             | Self::InvalidColorPipeline
+            | Self::InvalidShutter(_)
             | Self::UnsupportedSampleRate { .. } => return None,
             Self::DuplicateDataSetId(data) | Self::InvalidDataSet { data, .. } => DataSet(data),
             Self::InvalidDataBinding { owner, .. } => match owner {
@@ -1152,6 +1155,7 @@ impl fmt::Display for ModelError {
             Self::InvalidColorPipeline => {
                 formatter.write_str("the HDR peak must be within 100..=10000 nits")
             }
+            Self::InvalidShutter(problem) => problem.fmt(formatter),
             Self::TooManyDataSets { found, maximum } => write!(
                 formatter,
                 "project has {found} data sets; the maximum is {maximum}"

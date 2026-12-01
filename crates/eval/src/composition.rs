@@ -530,7 +530,9 @@ impl<'a> Planner<'a, '_> {
                 effect: controlled(scope, &node.id, effect),
                 progress: progress.clone(),
             },
-            NodeOp::Transform { input, transform } => StepOp::Transform {
+            NodeOp::Transform {
+                input, transform, ..
+            } => StepOp::Transform {
                 input: at(input),
                 transform: transform.clone(),
             },

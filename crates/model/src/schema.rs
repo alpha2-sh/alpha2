@@ -149,6 +149,16 @@ pub fn project_limits_json() -> Value {
             json!(crate::HDR_PEAK_NITS_RANGE.start()),
         ),
         ("MAX_HDR_PEAK_NITS", json!(crate::HDR_PEAK_NITS_RANGE.end())),
+        ("MIN_SHUTTER_SAMPLES", json!(crate::MIN_SHUTTER_SAMPLES)),
+        ("MAX_SHUTTER_SAMPLES", json!(crate::MAX_SHUTTER_SAMPLES)),
+        (
+            "MAX_SHUTTER_ANGLE_DEGREES",
+            json!(crate::MAX_SHUTTER_ANGLE_DEGREES),
+        ),
+        (
+            "MAX_SHUTTER_PHASE_DEGREES",
+            json!(crate::MAX_SHUTTER_PHASE_DEGREES),
+        ),
         ("MAX_TRACKS", json!(crate::MAX_TRACKS)),
         ("MAX_CLIPS", json!(crate::MAX_CLIPS)),
         ("MAX_CLIPS_PER_TRACK", json!(crate::MAX_CLIPS_PER_TRACK)),

@@ -1035,6 +1035,7 @@ impl<'a> Context<'a> {
         node = graph.add(NodeOp::Transform {
             input: Some(node),
             transform: self.group_transform(group, rect, len),
+            motion_blur: false,
         });
         if graph.nodes.len() > alpha2_model::MAX_COMPOSITION_NODES {
             return Err(ComposeError::new(
@@ -2165,6 +2166,7 @@ impl<'a> Context<'a> {
         Ok(graph.add(NodeOp::Transform {
             input: Some(node),
             transform,
+            motion_blur: false,
         }))
     }
 

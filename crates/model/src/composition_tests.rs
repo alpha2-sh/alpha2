@@ -67,6 +67,7 @@ fn branched() -> Project {
                 NodeOp::Transform {
                     input: None,
                     transform: crate::VisualProperties::default(),
+                    motion_blur: false,
                 },
             ),
         ],
@@ -130,6 +131,7 @@ fn cycles_are_rejected_wherever_they_are() {
     project.compositions[0].nodes[4].op = NodeOp::Transform {
         input: input("merge"),
         transform: crate::VisualProperties::default(),
+        motion_blur: false,
     };
     project.compositions[0].nodes[1].op = NodeOp::Effect {
         input: input("spare"),
@@ -145,6 +147,7 @@ fn cycles_are_rejected_wherever_they_are() {
     own.compositions[0].nodes[4].op = NodeOp::Transform {
         input: input("spare"),
         transform: crate::VisualProperties::default(),
+        motion_blur: false,
     };
     assert_eq!(
         own.validate(),
