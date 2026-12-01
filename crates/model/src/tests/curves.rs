@@ -393,3 +393,26 @@ fn the_schema_offers_value_curves_only_where_the_model_takes_them() {
         "#/$defs/TimingInterpolation"
     );
 }
+
+#[test]
+fn a_value_curve_between_silent_keys_is_audible() {
+    use crate::{AudioProperties, Interpolation, ValueBezier};
+
+    let gain = |interpolation| AudioProperties {
+        gain: keyed(&0.0, interpolation),
+        ..AudioProperties::default()
+    };
+    assert!(!gain(Interpolation::Linear).is_audible());
+    assert!(
+        gain(Interpolation::ValueBezier(ValueBezier::unweighted(
+            0.5, 0.5
+        )))
+        .is_audible()
+    );
+    assert!(
+        !gain(Interpolation::ValueBezier(ValueBezier::unweighted(
+            -0.5, -0.5
+        )))
+        .is_audible()
+    );
+}

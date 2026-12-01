@@ -575,6 +575,38 @@ fn an_overshooting_curve_reserves_its_overshoot() {
 }
 
 #[test]
+fn text_reserves_room_for_a_value_curves_extreme() {
+    let amount = |interpolation| alpha2_model::Animated::Keyframes {
+        keyframes: [0, 1_000]
+            .into_iter()
+            .map(|time| alpha2_model::Keyframe {
+                time: MediaTime::from_ticks(time),
+                value: 0.25,
+                interpolation,
+            })
+            .collect(),
+    };
+    let headroom = |interpolation| {
+        let mut selector = every(1.0);
+        let TextSelector::Range { amount: slot, .. } = &mut selector else {
+            unreachable!("a range selector");
+        };
+        *slot = amount(interpolation);
+        alpha2_eval::advance_headroom(&[pushing_animator(selector, constant_scale(3.0))], &[])
+    };
+    assert_eq!(headroom(alpha2_model::Interpolation::Linear), 1.5);
+    let bulge = alpha2_model::ValueBezier::unweighted(0.5, 0.5);
+    let peak = bulge.range(0.25, 0.25)[1];
+    assert!((peak - 0.625).abs() < 1e-6, "{peak}");
+    #[expect(clippy::cast_possible_truncation, reason = "a scale near 2.25")]
+    let expected = (1.0 + peak * 2.0) as f32;
+    assert_eq!(
+        headroom(alpha2_model::Interpolation::ValueBezier(bulge)),
+        expected
+    );
+}
+
+#[test]
 fn a_timing_selector_without_timed_runs_reserves_nothing() {
     let timing = TextSelector::Timing {
         state: RunState::Active,

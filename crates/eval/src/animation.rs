@@ -1,7 +1,8 @@
 use crate::{EvaluatedVisual, SampleContext};
 use alpha2_model::{
     Animated, AnimatedPoint, EffectValue, GradientStop, Insets, Keyframe, LayoutLength,
-    LayoutOffset, LayoutSize, Paint, Path, PointKeyframe, SegmentShape, Vec2, VisualProperties,
+    LayoutOffset, LayoutSize, Paint, Path, PointKeyframe, SegmentShape, ValueBezier, Vec2,
+    VisualProperties,
 };
 use alpha2_time::MediaTime;
 
@@ -72,12 +73,15 @@ fn evaluate_scalar(animation: &Animated<f32>, time: MediaTime, context: &SampleC
     match animation {
         Animated::Constant { value } => *value,
         Animated::Data(binding) => crate::data::bound_scalar(binding, time, context).unwrap_or(0.0),
-        Animated::Keyframes { keyframes } => match segment(keyframes, time) {
-            Segment::Between(left, right, amount) => {
+        Animated::Keyframes { keyframes } => match number_segment(keyframes, time) {
+            NumberSegment::Curve(left, right, curve, progress) => {
+                finite_f32(curve.value(left.value, right.value, progress))
+            }
+            NumberSegment::Timed(Segment::Between(left, right, amount)) => {
                 interpolate_f32(left.value, right.value, amount)
             }
-            Segment::At(keyframe) => keyframe.value,
-            Segment::Empty => 0.0,
+            NumberSegment::Timed(Segment::At(keyframe)) => keyframe.value,
+            NumberSegment::Timed(Segment::Empty) => 0.0,
         },
     }
 }
@@ -163,7 +167,8 @@ fn point_segment(keyframes: &[PointKeyframe], time: MediaTime) -> PointSegment<'
     let progress = interpolation_amount(left.time, right.time, time);
     match left.interpolation.shape(progress) {
         SegmentShape::Amount(amount) => PointSegment::Between(left, right, amount),
-        SegmentShape::Hold | SegmentShape::Value(_) => PointSegment::At(left.value),
+        SegmentShape::Value(_) => PointSegment::Between(left, right, progress),
+        SegmentShape::Hold => PointSegment::At(left.value),
     }
 }
 
@@ -369,6 +374,13 @@ pub fn sample_effect_param(
         value,
         interpolated: false,
     };
+    let interpolated = |value: EffectValue| EffectParamValue {
+        value,
+        interpolated: true,
+    };
+    let between = |left: EffectValue, right: EffectValue, amount: f64| {
+        interpolate_value(left, right, amount).map_or_else(|| authored(left), interpolated)
+    };
     match animation {
         Animated::Data(binding) => {
             let value = match crate::data::bound_vec2(binding, time, context) {
@@ -385,18 +397,18 @@ pub fn sample_effect_param(
             }
         }
         Animated::Constant { value } => authored(*value),
-        Animated::Keyframes { keyframes } => match segment(keyframes, time) {
-            Segment::Between(left, right, amount) => {
-                interpolate_value(left.value, right.value, amount).map_or_else(
-                    || authored(left.value),
-                    |value| EffectParamValue {
-                        value,
-                        interpolated: true,
-                    },
-                )
+        Animated::Keyframes { keyframes } => match number_segment(keyframes, time) {
+            NumberSegment::Curve(left, right, curve, progress) => match (left.value, right.value) {
+                (EffectValue::Float(from), EffectValue::Float(to)) => interpolated(
+                    EffectValue::Float(finite_f32(curve.value(from, to, progress))),
+                ),
+                (from, to) => between(from, to, progress),
+            },
+            NumberSegment::Timed(Segment::Between(left, right, amount)) => {
+                between(left.value, right.value, amount)
             }
-            Segment::At(keyframe) => authored(keyframe.value),
-            Segment::Empty => authored(EffectValue::Float(0.0)),
+            NumberSegment::Timed(Segment::At(keyframe)) => authored(keyframe.value),
+            NumberSegment::Timed(Segment::Empty) => authored(EffectValue::Float(0.0)),
         },
     }
 }
@@ -481,24 +493,37 @@ enum Segment<'a, T> {
     Empty,
 }
 
-fn segment<T>(keyframes: &[Keyframe<T>], time: MediaTime) -> Segment<'_, T> {
+enum NumberSegment<'a, T> {
+    Timed(Segment<'a, T>),
+    Curve(&'a Keyframe<T>, &'a Keyframe<T>, ValueBezier, f64),
+}
+
+fn number_segment<T>(keyframes: &[Keyframe<T>], time: MediaTime) -> NumberSegment<'_, T> {
+    let timed = NumberSegment::Timed;
     let next = keyframes.partition_point(|keyframe| keyframe.time <= time);
     if next == 0 {
-        return keyframes.first().map_or(Segment::Empty, Segment::At);
+        return timed(keyframes.first().map_or(Segment::Empty, Segment::At));
     }
     let left = &keyframes[next - 1];
     let Some(right) = keyframes.get(next) else {
-        return Segment::At(left);
+        return timed(Segment::At(left));
     };
     // On a keyframe the value is the authored one, whatever the curve.
     if time == left.time {
-        return Segment::At(left);
+        return timed(Segment::At(left));
     }
     let progress = interpolation_amount(left.time, right.time, time);
     match left.interpolation.shape(progress) {
-        SegmentShape::Amount(amount) => Segment::Between(left, right, amount),
-        SegmentShape::Value(_) => Segment::Between(left, right, progress),
-        SegmentShape::Hold => Segment::At(left),
+        SegmentShape::Amount(amount) => timed(Segment::Between(left, right, amount)),
+        SegmentShape::Value(curve) => NumberSegment::Curve(left, right, curve, progress),
+        SegmentShape::Hold => timed(Segment::At(left)),
+    }
+}
+
+fn segment<T>(keyframes: &[Keyframe<T>], time: MediaTime) -> Segment<'_, T> {
+    match number_segment(keyframes, time) {
+        NumberSegment::Timed(segment) => segment,
+        NumberSegment::Curve(left, right, _, progress) => Segment::Between(left, right, progress),
     }
 }
 
@@ -601,3 +626,7 @@ pub fn sample_hold<T: Clone + Default>(animation: &Animated<T>, time: MediaTime)
         }
     }
 }
+
+#[cfg(test)]
+#[path = "animation_tests.rs"]
+mod tests;

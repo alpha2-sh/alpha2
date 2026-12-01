@@ -299,7 +299,10 @@ fn segment_largest<T>(
     let to = f64::from(component(&right.value));
     let [low, high] = match left.interpolation {
         Interpolation::Hold => return from,
-        Interpolation::Linear | Interpolation::ValueBezier(_) => [0.0, 1.0],
+        Interpolation::ValueBezier(curve) => {
+            return curve.range(component(&left.value), component(&right.value))[1];
+        }
+        Interpolation::Linear => [0.0, 1.0],
         Interpolation::CubicBezier(curve) => {
             bezier_output_range(f64::from(curve.y1), f64::from(curve.y2))
         }

@@ -1,4 +1,4 @@
-use crate::{Animated, TrackId};
+use crate::{Animated, Interpolation, TrackId};
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 use serde::{Deserialize, Serialize};
 
@@ -321,6 +321,14 @@ impl AudioProperties {
                 Animated::Constant { value } => *value > 0.0,
                 Animated::Keyframes { keyframes } => {
                     keyframes.iter().any(|keyframe| keyframe.value > 0.0)
+                        || keyframes
+                            .windows(2)
+                            .any(|pair| match pair[0].interpolation {
+                                Interpolation::ValueBezier(curve) => {
+                                    curve.range(pair[0].value, pair[1].value)[1] > 0.0
+                                }
+                                _ => false,
+                            })
                 }
                 Animated::Data(_) => true,
             }

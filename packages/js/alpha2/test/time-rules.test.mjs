@@ -5,7 +5,12 @@ import { readFile } from "node:fs/promises";
 
 import { Alpha2Exporter } from "../dist/exporter.js";
 import { samplesToTicks, secondsToTicks } from "../dist/project.js";
-import { timeHandlesValid } from "../dist/curve-kernel.js";
+import {
+  cubicBezierAt,
+  curveValueAt,
+  timeHandlesValid,
+  valueCurveAt,
+} from "../dist/curve-kernel.js";
 import {
   audioFrameGrid,
   placeOnAudioFrameGrid,
@@ -144,4 +149,56 @@ test("time coordinates are valid exactly where the engine says a curve never run
   });
   assert.equal(timeHandlesValid(Number.NaN, 0.5), false);
   assert.equal(timeHandlesValid(0.5, Infinity), false);
+});
+
+test("a timing curve's output is the engine's, bit for bit, steep curves included", () => {
+  for (const { curve, cases } of corpus.curves)
+    for (const [progress, value] of cases)
+      assert.equal(
+        cubicBezierAt(curve, progress),
+        value,
+        `cubic-bezier(${curve.x1}, ${curve.y1}, ${curve.x2}, ${curve.y2}) at ${progress}`,
+      );
+});
+
+const F32_MAX = 3.4028234663852886e38;
+const float32 = (value) =>
+  Math.fround(Math.min(F32_MAX, Math.max(-F32_MAX, value)));
+
+test("a value curve's value is the engine's, bit for bit, weighted or not", () => {
+  assert.equal(corpus.valueCurves.length, 36);
+  for (const { curve, from, to, cases } of corpus.valueCurves) {
+    const label = `${JSON.stringify(curve)} from ${from} to ${to}`;
+    const left = {
+      time: 0,
+      value: from,
+      interpolation: { type: "value_bezier", ...curve },
+    };
+    const right = { time: 1, value: to, interpolation: { type: "hold" } };
+    for (const [progress, value] of cases) {
+      assert.equal(
+        valueCurveAt(from, to, curve, progress),
+        value,
+        `${label} at ${progress}`,
+      );
+      if (progress > 0 && progress < 1)
+        assert.equal(
+          curveValueAt(left, right, progress),
+          float32(value),
+          `${label} sampled at ${progress}`,
+        );
+    }
+  }
+});
+
+test("a segment samples as the kind of its left keyframe says", () => {
+  const key = (value, interpolation) => ({ time: 0, value, interpolation });
+  const right = key(3, { type: "hold" });
+  assert.equal(curveValueAt(key(1, { type: "hold" }), right, 0.5), 1);
+  assert.equal(curveValueAt(key(1, { type: "linear" }), right, 0.25), 1.5);
+  const ease = { type: "cubic_bezier", x1: 0.25, y1: 0.1, x2: 0.25, y2: 1 };
+  assert.equal(
+    curveValueAt(key(1, ease), right, 0.5),
+    float32(1 + 2 * cubicBezierAt(ease, 0.5)),
+  );
 });
