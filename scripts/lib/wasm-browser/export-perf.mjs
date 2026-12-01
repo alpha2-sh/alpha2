@@ -19,14 +19,14 @@ const source = await (await fetched(sourcePath)).blob();
 const unsupported = project.sources.filter((entry) => !["video", "generated", "composition"].includes(entry.kind));
 if (unsupported.length > 0)
   throw new Error("the export-perf page supplies video sources only, not " + unsupported.map((entry) => entry.id + " (" + entry.kind + ")").join(", "));
-const { WorkerRenderBackend, WorkerExportBackend } = await import("/packages/alpha2/dist/worker.js");
-const { Alpha2Exporter, exportToSink } = await import("/packages/alpha2/dist/exporter.js");
-const { canEncodeVideoTrack, MediabunnySink, MediabunnyVideoDecoder } = await import("/packages/alpha2/dist/mediabunny.js");
-const { decoderConsumerId } = await import("/packages/alpha2/dist/media.js");
+const { WorkerRenderBackend, WorkerExportBackend } = await import("/packages/js/alpha2/dist/worker.js");
+const { Alpha2Exporter, exportToSink } = await import("/packages/js/alpha2/dist/exporter.js");
+const { canEncodeVideoTrack, MediabunnySink, MediabunnyVideoDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { decoderConsumerId } = await import("/packages/js/alpha2/dist/media.js");
 const origin = location.origin;
 const worker = new Worker(URL.createObjectURL(new Blob([\`
-import init, { WebEffectRegistry } from "\${origin}/packages/alpha2/wasm/alpha2_wasm.js";
-import { createWasmRenderWorkerHost, installRenderWorker } from "\${origin}/packages/alpha2/dist/worker.js";
+import init, { WebEffectRegistry } from "\${origin}/packages/js/alpha2/wasm/alpha2_wasm.js";
+import { createWasmRenderWorkerHost, installRenderWorker } from "\${origin}/packages/js/alpha2/dist/worker.js";
 await init();
 installRenderWorker(self, createWasmRenderWorkerHost(WebEffectRegistry, \${JSON.stringify(JSON.stringify(project))}, { renderer: "gpu" }));
 self.postMessage({ type: "test-ready" });
@@ -64,7 +64,7 @@ const rate = { num: BigInt(project.settings.frame_rate.num), den: BigInt(project
 const exporter = new Alpha2Exporter(new WorkerExportBackend(backend, "h264"), rate, 0n, BigInt(seconds * 120000));
 const expected = Number(exporter.progress.total);
 // Matches the native side.
-/** @type {import("/packages/alpha2/dist/rate-control.js").VideoRateControl} */
+/** @type {import("/packages/js/alpha2/dist/rate-control.js").VideoRateControl} */
 const videoRateControl = { bitrate: 8_000_000, bitrateMode: "variable" };
 const encoding = await canEncodeVideoTrack("avc", {
   width: project.settings.width, height: project.settings.height,

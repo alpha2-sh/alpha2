@@ -31,7 +31,7 @@ else
 fi
 echo "$name $sha256"
 
-pins="$workspace/python/alpha2/src/alpha2/_host_archives.json"
+pins="$workspace/packages/python/alpha2/src/alpha2/_host_archives.json"
 check=$(mktemp -d)
 trap 'rm -f "$pins"; rm -rf "$check"' EXIT
 printf '{"version": "%s", "archives": {"%s": "%s"}}\n' "$version" "$target" "$sha256" > "$pins"

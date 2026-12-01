@@ -214,7 +214,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: alpha2-build
-          path: packages
+          path: packages/js
       - id: format
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh js-format
@@ -276,7 +276,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: alpha2-build
-          path: packages
+          path: packages/js
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/test-browsers
@@ -286,7 +286,7 @@ jobs:
         run: scripts/fetch-test-browsers.sh "$RUNNER_TEMP/test-browsers" | tee -a "$GITHUB_ENV"
       - name: Build the Python package the parity and end-to-end checks run
         id: ready
-        working-directory: python/alpha2
+        working-directory: packages/python/alpha2
         # --no-deps: the pinned alpha2-host wheel is not published yet; these checks use the host
         # built here.
         run: |
@@ -391,7 +391,7 @@ jobs:
           npm run build:js --workspace alpha2
           npm run build --workspace @alpha2-sh/node
           ALPHA2_TEST_OPENH264_ARCHIVE="$(ls "$RUNNER_TEMP"/openh264/*.bz2)" \
-            node scripts/run-node-tests.mjs node-bzip2 packages/alpha2-node/test/bzip2.test.mjs
+            node scripts/run-node-tests.mjs node-bzip2 packages/js/node/test/bzip2.test.mjs
       - name: A GPU without an H.264 encoder exports H.264 through OpenH264, the same bytes twice
         id: export-twice
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -432,9 +432,9 @@ jobs:
           archive="$(ls "$RUNNER_TEMP"/openh264/*.bz2)"
           ALPHA2_HOST_BINARY="$PWD/target/release/alpha2-host" ALPHA2_TEST_OPENH264_ARCHIVE="$archive" \
             node scripts/run-node-tests.mjs node-openh264 --test-name-pattern 'OpenH264 installed' \
-            packages/alpha2-node/test/e2e/host-export.test.mjs
+            packages/js/node/test/e2e/host-export.test.mjs
           pipx install uv==0.13.3
-          cd python/alpha2
+          cd packages/python/alpha2
           uv venv -q -p 3.11 .venv
           uv pip install -q --group dev
           uv pip install -q --no-deps -e .
@@ -930,7 +930,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: alpha2-build
-          path: packages
+          path: packages/js
       - id: test-js
         run: npm run test:js
       - if: always()
@@ -1115,11 +1115,11 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: alpha2-build
-          path: packages
+          path: packages/js
       - name: Build the host and the Python package
         run: |
           cargo build -p alpha2-host
-          cd python/alpha2
+          cd packages/python/alpha2
           pipx install uv==0.9.17
           uv venv -p 3.11 .venv
           uv pip install --group dev
@@ -1137,7 +1137,7 @@ jobs:
         env:
           ALPHA2_HOST_BINARY: ${{ github.workspace }}/target/debug/alpha2-host${{ runner.os == 'Windows' && '.exe' || '' }}
           PYTEST_ADDOPTS: --junitxml=target/test-results/pytest-e2e.xml
-        run: '"$PY/pytest" python/alpha2/tests/e2e'
+        run: '"$PY/pytest" packages/python/alpha2/tests/e2e'
       - if: always()
         uses: ./.github/actions/test-report
         with:
@@ -1161,10 +1161,10 @@ jobs:
     defaults:
       run:
         shell: bash
-        working-directory: python/alpha2
+        working-directory: packages/python/alpha2
     env:
       ALPHA2_REQUIRE: native-test-hooks
-      PYTEST_ADDOPTS: --junitxml=../../target/test-results/pytest.xml
+      PYTEST_ADDOPTS: --junitxml=../../../target/test-results/pytest.xml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
@@ -1183,7 +1183,7 @@ jobs:
       - name: Lint and type checks
         id: lint
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Linux' && matrix.python == '3.11' }}
-        run: ../../scripts/preflight.sh python-lint
+        run: ../../../scripts/preflight.sh python-lint
       - id: pytest
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: '"$PY/pytest"'
@@ -1258,12 +1258,14 @@ jobs:
         id: deny
         with:
           command: check
+          command-arguments: bans licenses sources
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         id: deny-plugins
         if: ${{ !cancelled() }}
         with:
           manifest-path: plugins/Cargo.toml
           command: check
+          command-arguments: bans licenses sources
       - if: always()
         uses: ./.github/actions/test-report
         with:
@@ -1322,8 +1324,8 @@ jobs:
           name: alpha2-build
           if-no-files-found: error
           path: |
-            packages/*/dist
-            packages/*/wasm
+            packages/js/*/dist
+            packages/js/*/wasm
       - if: always()
         uses: ./.github/actions/test-report
         with:
@@ -1455,7 +1457,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: alpha2-build
-          path: packages
+          path: packages/js
       - id: wgsl
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: npm run test:wgsl-browser 2>&1 | tee target/test-logs/wgsl.log

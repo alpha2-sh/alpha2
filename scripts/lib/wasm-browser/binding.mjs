@@ -2,7 +2,7 @@
 // export with INVALID_STATE.
 export function engineErrorCodes() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await gpuEngine(WebEffectRegistry);
 const project = await fetch("/tests/cases/host-parity-project.json").then((response) => response.json());
@@ -33,7 +33,7 @@ report({
 // The code comes from the refusal, not its message; fatal only when the binding cannot render.
 export function bindingRefusalCodes() {
   return `
-const wasm = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
 const engine = await gpuEngine(wasm.WebEffectRegistry);
 const base = await fetch("/tests/cases/host-parity-project.json").then((response) => response.json());
@@ -135,7 +135,7 @@ report({
 export function effectRegistrationOverlap() {
   return `
 if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const effect = (id) => JSON.stringify({ id, version: 1, kind: "effect", params: [], wgslBody: "fn effect(uv: vec2f, src: vec4f) -> vec4f { return src; }" });
 const register = (engine, json) => Promise.resolve().then(() => engine.compileEffect
@@ -170,13 +170,13 @@ report({
 
 export function wasmFeatureProbe() {
   return `
-const { detectBrowserCapabilities } = await import("/packages/alpha2/dist/robustness.js");
+const { detectBrowserCapabilities } = await import("/packages/js/alpha2/dist/robustness.js");
 const here = await detectBrowserCapabilities();
 const validate = WebAssembly.validate;
 WebAssembly.validate = () => false;
 let without;
 try { without = await detectBrowserCapabilities(); } finally { WebAssembly.validate = validate; }
-const { default: init } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 report({
   ok: here.wasm === true && !here.diagnostics.some((kind) => kind.startsWith("wasm-"))
@@ -193,7 +193,7 @@ report({
 // continuation ahead of them.
 export function sha256BlobYields() {
   return `
-const { sha256Blob } = await import("/packages/alpha2/dist/sha256.js");
+const { sha256Blob } = await import("/packages/js/alpha2/dist/sha256.js");
 const size = 128 << 20;
 const chunk = new Uint8Array(8 << 20);
 for (let i = 0; i < chunk.length; i++) chunk[i] = i * 31;
@@ -249,9 +249,9 @@ report({
 // The browser's text rasterizer must draw tests/golden/text_raster.json's pinned pixels.
 export function textRasterParity() {
   return `
-const wasm = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
-const { WasmTextRasterizer } = await import("/packages/alpha2/dist/text.js");
+const { WasmTextRasterizer } = await import("/packages/js/alpha2/dist/text.js");
 const golden = await (await fetch("/tests/golden/text_raster.json")).json();
 const rasterizer = new WasmTextRasterizer(wasm);
 for (const font of golden.fonts) rasterizer.addFont(font.family, new Uint8Array(await (await fetch("/" + font.path)).arrayBuffer()));

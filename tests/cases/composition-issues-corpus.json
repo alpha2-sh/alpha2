@@ -1,5 +1,5 @@
 {
-  "description": "Why a composition cannot draw its output, by the engine's planner (alpha2-eval composition_tests.rs) and @alpha2-sh/editor's graphIssues (packages/alpha2-editor/test/graph.test.mjs): the engine refuses exactly the cases that list issues, with one of them. An input key is a name, or a merge layer's or group input's index.",
+  "description": "Why a composition cannot draw its output, by the engine's planner (alpha2-eval composition_tests.rs) and @alpha2-sh/editor's graphIssues (packages/js/editor/test/graph.test.mjs): the engine refuses exactly the cases that list issues, with one of them. An input key is a name, or a merge layer's or group input's index.",
   "cases": [
     {
       "name": "a complete clip composition",

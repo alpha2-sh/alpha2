@@ -5,7 +5,7 @@ import { PEAK_CODES } from "../../parity-tolerance.mjs";
 export function complexPage(projectUrl, fonts = []) {
   return `<!doctype html>
 <html><head><title>pending</title></head><body><script type="module">
-import init, { WebEffectRegistry } from "/packages/alpha2/wasm/alpha2_wasm.js";
+import init, { WebEffectRegistry } from "/packages/js/alpha2/wasm/alpha2_wasm.js";
 const done = (value) => { document.title = encodeURIComponent(JSON.stringify(value)); };
 const VIDEO_TICKS_PER_FRAME = 10_000n; // 12 fps
 const VIDEO_FRAMES = 12n;

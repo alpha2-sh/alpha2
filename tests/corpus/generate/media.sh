@@ -414,6 +414,11 @@ if [[ -n "${FFMPEG_ENCODERS:-}" ]]; then
 geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if(lt(X,16),0,if(lt(X,32),128,255))'" \
     -an -c:v libvpx-vp9 -pix_fmt yuva420p -lossless 1 -threads 1 \
     -fflags +bitexact -flags:v +bitexact vp9-alpha.webm
+  # Lossless VP9 with alpha in three 10-frame GOPs; luma and alpha both step with the frame number.
+  "${ENCODE[@]}" -f lavfi -i "nullsrc=s=192x128:r=30,format=yuva420p,\
+geq=lum='40+6*N':cb=128:cr=128:a='250-8*N'" \
+    -frames:v 30 -an -c:v libvpx-vp9 -pix_fmt yuva420p -lossless 1 -g 10 -threads 1 \
+    -fflags +bitexact -flags:v +bitexact vp9-alpha-gop.webm
   # Lossless BT.709 limited, so a browser's conversion can be compared with the frame's planes.
   "${ENCODE[@]}" -f lavfi -i "color=gray:size=256x64:rate=30:duration=0.5,format=yuv420p,geq=\
 lum='if(lt(Y,32),16+219*X/255,if(lt(X,64),110,if(lt(X,128),145,if(lt(X,192),80,170))))':\

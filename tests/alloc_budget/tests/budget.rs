@@ -11,11 +11,11 @@ use alpha2_engine::{AudioRenderer, EngineProject};
 use alpha2_eval::{ActiveIndex, evaluate, frame_needs};
 use alpha2_time::MediaTime;
 
-#[path = "../../../crates/alpha2-eval/benches/support/timeline.rs"]
+#[path = "../../../crates/eval/benches/support/timeline.rs"]
 #[allow(dead_code)]
 mod timeline;
 
-#[path = "../../../crates/alpha2-engine/benches/support/audio.rs"]
+#[path = "../../../crates/engine/benches/support/audio.rs"]
 #[allow(dead_code)]
 mod audio;
 

@@ -240,10 +240,10 @@ seed() {
         const { cases, facts } = JSON.parse(fs.readFileSync(golden, "utf8"));
         cases.forEach((test, index) =>
           fs.writeFileSync(`${dir}/spec-${index}.json`, `${JSON.stringify(test.spec)}\0${JSON.stringify(facts)}`));
-      ' crates/alpha2-compose/tests/old-specs.golden.json "$dir"
+      ' crates/compose/tests/old-specs.golden.json "$dir"
       ;;
     effect_validate)
-      for file in crates/alpha2-shaders/shaders/runtime/*/*.wgsl; do
+      for file in crates/shaders/shaders/runtime/*/*.wgsl; do
         cp "$file" "$dir/$(basename "$(dirname "$file")")-$(basename "$file")"
       done
       node -e '

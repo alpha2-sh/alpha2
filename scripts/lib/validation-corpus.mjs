@@ -1,6 +1,6 @@
 // `{ "$repeat": N, "item": T }` expands to N copies of T with "{i}" replaced by i and
 // `{ "$index": { "start": a, "step": b } }` by a + b*i; nested repeats count their own i.
-// Matches `crates/alpha2-model/src/tests/shared_corpora.rs`.
+// Matches `crates/model/src/tests/shared_corpora.rs`.
 
 import { readFile } from "node:fs/promises";
 

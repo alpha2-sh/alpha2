@@ -28,7 +28,7 @@ import {
 import { format, resolveConfig } from "prettier";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const generated = join(root, "packages/alpha2/src/generated");
+const generated = join(root, "packages/js/alpha2/src/generated");
 const encoders = process.env.FFMPEG_ENCODERS;
 if (!encoders)
   throw new Error(

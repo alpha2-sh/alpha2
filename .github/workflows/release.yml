@@ -132,7 +132,7 @@ jobs:
           ALPHA2_NOTICES="$RUNNER_TEMP/rust-crate-licenses.md" scripts/build-android.sh
       - name: Check and name the library
         run: |
-          library=packages/alpha2-android/lib
+          library=packages/android/lib
           out=target/alpha2-mobile
           mkdir -p "$out" "$RUNNER_TEMP/aar"
           aar="$out/alpha2-android-$VERSION.aar"
@@ -192,7 +192,7 @@ jobs:
         run: |
           out="$PWD/target/alpha2-mobile"
           mkdir -p "$out"
-          cd packages/alpha2-swift
+          cd packages/swift
           for framework in Alpha2FFI.xcframework/*/*.framework; do
             for notice in LICENSE.md THIRD_PARTY_NOTICES.md rust-crate-licenses.md; do
               test -f "$framework/$notice"
@@ -409,7 +409,7 @@ jobs:
         with:
           sparse-checkout: |
             package.json
-            packages/*/package.json
+            packages/js/*/package.json
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -496,7 +496,7 @@ jobs:
           sparse-checkout: release/ffmpeg-lgpl/manifest.toml
           sparse-checkout-cone-mode: false
 
-      - name: Read the FFmpeg source location and the Linux glibc floor from the lock file
+      - name: Read the FFmpeg source location from the lock file
         id: ffmpeg
         run: |
           manifest=release/ffmpeg-lgpl/manifest.toml
@@ -506,12 +506,6 @@ jobs:
           ffmpeg_version="$(scalar ffmpeg_version)"
           test -n "$repository" && test -n "$release_tag" && test -n "$ffmpeg_version"
           echo "source_url=https://github.com/$repository/releases/download/$release_tag/ffmpeg-$ffmpeg_version.tar.xz" >> "$GITHUB_OUTPUT"
-          linux_minimum_os="$(awk -F ' *= *' '
-            $0 == "[assets.linux-x64]" { active = 1; next }
-            active && /^\[/ { exit }
-            active && $1 == "minimum_os" { gsub(/"/, "", $2); print $2; exit }' "$manifest")"
-          test -n "$linux_minimum_os"
-          echo "linux_minimum_os=$linux_minimum_os" >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -577,29 +571,10 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           body: |
-            Native archives are dynamically linked to the pinned LGPL FFmpeg 8
-            runtime, which each archive includes as replaceable shared libraries.
-            To use a system FFmpeg 8 instead, build alpha2-host from source
-            (`cargo install alpha2-host`).
-
-            Linux archives need ${{ steps.ffmpeg.outputs.linux_minimum_os }} or later and do not run on musl
-            (Alpine). The macOS archive is ad-hoc signed and not notarized: a copy
-            downloaded with a browser is quarantined, and macOS holds every program
-            and library in it until the quarantine is removed
-            (`xattr -dr com.apple.quarantine <unpacked folder>`). Installs through
-            `npx @alpha2-sh/node install` or `python -m alpha2 install` are not
-            quarantined.
-
-            Those installers check the archive against the SHA-256 that the npm
-            package and the Python wheel of this version pin, also when it comes
-            from a mirror. Every archive and wheel has a build provenance
-            attestation; check a downloaded archive with
-            `gh attestation verify <archive> --repo ${{ github.repository }}`.
-
-            Every archive includes license notices, the exact FFmpeg runtime
-            lock, build audit, dynamic dependency report, and source location.
-
             Corresponding FFmpeg source: ${{ steps.ffmpeg.outputs.source_url }}
+
+            Platform requirements, installation and verification:
+            https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/docs/native.md
           files: |
             artifacts/*.zip
             artifacts/*.tar.gz

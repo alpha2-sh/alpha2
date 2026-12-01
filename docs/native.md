@@ -22,6 +22,8 @@ alpha2-<version>-<target>-bundled/
 
 Keep `bin/` and `lib/` together when the archive is moved or packaged into an application: the programs find the libraries relative to themselves.
 
+On macOS a browser download is quarantined, and as the archive is signed ad hoc and not notarized, the clients refuse its host (`HOST_QUARANTINED`) until `xattr -dr com.apple.quarantine <unpacked dir>` clears it. An archive downloaded with `curl -LO`, or fetched by `npx @alpha2-sh/node install` or `python -m alpha2 install`, is not quarantined.
+
 Every archive (and every Python wheel) of a release has a build provenance attestation from the release workflow. Check a downloaded archive with the GitHub CLI before unpacking it:
 
 ```sh
@@ -91,11 +93,11 @@ Every result says which renderer drew it: `renderer` (`gpu` or `cpu`), `renderer
 
 On a machine with several GPUs, `alpha2-host` chooses the adapter it renders on once, with its renderer (when `export` starts, at the first request of `serve` that needs a device), by `ALPHA2_GPU_ADAPTER`:
 
-- `auto` (the default on Linux and macOS) ranks the hardware adapters that render by how many codecs each encodes on the GPU (H.264, HEVC, AV1), then by whether it decodes on the GPU when the decode mode allows it, then by the high-performance order (a discrete GPU before an integrated one). On a laptop whose discrete GPU has no video encoder, the integrated GPU renders, so H.264 and HEVC exports stay on the GPU. The rule is the same on every OS and does not change with the decode mode.
-- `performance` (the default on Windows) takes the first hardware adapter in the high-performance order, whatever it encodes or decodes. Windows does not default to `auto` because, with the wgpu version this release builds on, some Intel integrated GPUs draw leftover memory into DX12 textures that should start cleared, and `auto` would put a hybrid laptop's renderer on such a GPU; set `ALPHA2_GPU_ADAPTER=auto` there to render on the GPU that encodes, accepting that risk.
+- `auto` (the default) ranks the hardware adapters that render by how many codecs each encodes on the GPU (H.264, HEVC, AV1), then by whether it decodes on the GPU when the decode mode allows it, then by the high-performance order (a discrete GPU before an integrated one). On a laptop whose discrete GPU has no video encoder, the integrated GPU renders, so H.264 and HEVC exports stay on the GPU. The rule is the same on every OS and does not change with the decode mode.
+- `performance` takes the first hardware adapter in the high-performance order, whatever it encodes or decodes.
 - A number takes the adapter at that position of the backend's enumeration (DX12 on Windows, Vulkan on Linux), and any other text the first adapter whose name contains it, ignoring case. A setting that names no adapter refuses to start with `INVALID_INPUT` listing the adapters.
 
-Software adapters come last unless named. `capabilities` reports the choice as `adapters`: the policy, the chosen adapter's index, the reason (`most-gpu-encoders`, `decodes`, `high-performance-order`, `performance-policy`, `pinned`, `only-adapter` or `no-shared-device`, and in the details of a `gpu` host that does not start, `no-hardware-adapter`), a sentence naming the chosen adapter and the runner-up (on Windows with the setting unset, also where `auto` would render), and every candidate with what it renders, decodes and encodes on the GPU, or why not. A failure report carries the same object as `environment.adapterChoice`, and the host's start line on standard error states it.
+Software adapters come last unless named. `capabilities` reports the choice as `adapters`: the policy, the chosen adapter's index, the reason (`most-gpu-encoders`, `decodes`, `high-performance-order`, `performance-policy`, `pinned`, `only-adapter` or `no-shared-device`, and in the details of a `gpu` host that does not start, `no-hardware-adapter`), a sentence naming the chosen adapter and the runner-up, and every candidate with what it renders, decodes and encodes on the GPU, or why not. A failure report carries the same object as `environment.adapterChoice`, and the host's start line on standard error states it.
 
 ### GPU containers
 
@@ -107,7 +109,9 @@ A container sees the GPU only through the driver files its runtime mounts. With 
 
 ### Hardware decoding and encoding
 
-`alpha2-host` decodes video in one of three modes, chosen when it starts: `software` decodes every frame on the CPU; `auto` decodes on the GPU where the device and the stream allow it and on the CPU otherwise; `hardware-required` fails instead of decoding a frame on the CPU. The default is `auto` on Linux and macOS and `software` on Windows, where measured exports decode no faster on the GPU. `export` and `conform` take `--video-decode <mode>`; `@alpha2-sh/node` takes the `videoDecode` option.
+`alpha2-host` decodes video in one of three modes, chosen when it starts: `software` decodes every frame on the CPU; `auto` decodes on the GPU where the device and the stream allow it and on the CPU otherwise; `hardware-required` fails instead of decoding a frame on the CPU. The default is `auto`. `export` and `conform` take `--video-decode <mode>`; `@alpha2-sh/node` takes the `videoDecode` option.
+
+A source with alpha decodes in hardware wherever that loses nothing a software decode keeps. VP9 with alpha (WebM's `alpha_mode` 1) decodes its colour like any VP9 stream, in hardware where the device decodes VP9, and the alpha stream its blocks carry on the CPU beside it with FFmpeg's own `vp9`; `hardware-required` refuses such a source, since its alpha plane decodes on the CPU. HEVC with an auxiliary alpha layer decodes its base layer opaque in hardware and in software alike, except on VideoToolbox, which returns that base layer range-converted and so leaves it to software; the export's `decodeDiagnostics` reports the alpha dropped. A format whose own planes carry alpha (ProRes 4444, QuickTime Animation, PNG) decodes in software. A source refused a hardware session for its alpha in either case is counted under `alphaChannel` in `performance.hardwareFallbackReasons`.
 
 An export hands its frames to the encoder either by reading them back from the GPU or, where the host has a GPU-resident encode path that takes the codec and the output size, without leaving the GPU. The `capabilities` request reports the decode mode and the hardware decoders (`decode`), and the encoders and the GPU-resident path (`encode`); every export result reports the decode mode it ran (`videoDecodeMode`) and how its frames reached the encoder (`videoPipeline`: `readback`, `gpu-resident` or `packet-copy`).
 

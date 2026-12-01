@@ -1,6 +1,6 @@
-// Renders the schema as Python `TypedDict`s for python/alpha2/src/alpha2/types.py. Inline union
-// members become classes named after the union and tag (`EasingCubicBezier`). Unsupported schema
-// constructs are rejected rather than emitted as incorrect types.
+// Renders the schema as Python `TypedDict`s for packages/python/alpha2/src/alpha2/types.py.
+// Inline union members become classes named after the union and tag (`EasingCubicBezier`).
+// Unsupported schema constructs are rejected rather than emitted as incorrect types.
 
 const PYTHON_KEYWORDS = new Set([
   "False",

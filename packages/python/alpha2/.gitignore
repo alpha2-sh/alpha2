@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+dist/
+*.so
+*.pyd
+/src/alpha2/_host_archives.json
+/THIRD_PARTY_NOTICES.md
+/rust-crate-licenses.md

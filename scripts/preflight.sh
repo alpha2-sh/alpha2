@@ -58,13 +58,13 @@ target_installed() {
 }
 
 packages_built() {
-  [ -d packages/alpha2/wasm ] && [ -d packages/alpha2/dist ] ||
+  [ -d packages/js/alpha2/wasm ] && [ -d packages/js/alpha2/dist ] ||
     skip "needs the npm packages built: npm run build (or preflight.sh full)"
 }
 
 python_env() {
-  [ -x python/alpha2/.venv/bin/pytest ] ||
-    skip "needs python/alpha2/.venv: cd python/alpha2 && uv venv -p 3.11 .venv && uv pip install --group dev && uv pip install --no-deps -e ."
+  [ -x packages/python/alpha2/.venv/bin/pytest ] ||
+    skip "needs packages/python/alpha2/.venv: cd packages/python/alpha2 && uv venv -p 3.11 .venv && uv pip install --group dev && uv pip install --no-deps -e ."
 }
 
 check_fmt() { cargo fmt --check; }
@@ -75,14 +75,14 @@ check_clippy() { ffmpeg_env && npm run lint:rust; }
 check_clippy_native() { ffmpeg_env && cargo clippy -p alpha2-native --all-targets -- -D warnings; }
 check_fuzz_clippy() { cargo clippy --manifest-path fuzz/Cargo.toml --locked --bins -- -D warnings; }
 check_plugins_clippy() {
-  cargo clippy --manifest-path plugins/Cargo.toml --locked --all-targets -- -D warnings
+  (cd plugins && cargo clippy --locked --all-targets -- -D warnings)
 }
 check_plugins_clippy_wasm() {
-  cargo clippy --manifest-path plugins/Cargo.toml --locked --target wasm32-unknown-unknown \
+  (cd plugins && cargo clippy --locked --target wasm32-unknown-unknown \
     -p alpha2-plugin-sdk -p alpha2-plugin-fixture-digest -p alpha2-plugin-fixture-scripted \
     -p alpha2-plugin-fixture-supplied -p alpha2-plugin-beats -p alpha2-plugin-scenes \
     -p alpha2-plugin-track \
-    -- -D warnings
+    -- -D warnings)
 }
 check_wasm_clippy() {
   cargo clippy -p alpha2-wasm -p alpha2-audio-worklet --target wasm32-unknown-unknown -- -D warnings
@@ -137,9 +137,9 @@ check_js_typecheck() { packages_built && npm run typecheck; }
 check_npm_package() { packages_built && npm run test:package; }
 check_python_lint() {
   python_env
-  cd python/alpha2
-  .venv/bin/ruff check src tests ../alpha2-host
-  .venv/bin/ruff format --check src tests ../alpha2-host
+  cd packages/python/alpha2
+  .venv/bin/ruff check src tests ../host
+  .venv/bin/ruff format --check src tests ../host
   .venv/bin/mypy
   .venv/bin/mypy --platform win32
   .venv/bin/mypy --platform darwin
@@ -152,7 +152,7 @@ check_rust_tests_no_default_features() {
   ffmpeg_env && gpu_env && plugin_fixtures
   cargo test --workspace --no-default-features --no-fail-fast
 }
-check_plugins_test() { cargo test --manifest-path plugins/Cargo.toml --locked; }
+check_plugins_test() { (cd plugins && cargo test --locked); }
 check_determinism() {
   cargo test -p alpha2-audio -p alpha2-audio-determinism -p alpha2-eval -p alpha2-text --no-fail-fast
   cargo test -p alpha2-render --lib cpu_determinism --no-fail-fast
@@ -163,7 +163,7 @@ check_js_tests() { packages_built && npm run test:js; }
 check_pytest() {
   python_env
   ffmpeg_env
-  cd python/alpha2
+  cd packages/python/alpha2
   .venv/bin/pytest
 }
 check_browser_chrome() {

@@ -18,18 +18,24 @@ import {
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const schemaPath = join(root, "schema/project.v1.schema.json");
 const limitsPath = join(root, "schema/project-limits.v1.json");
-const outPath = join(root, "packages/alpha2/src/generated/project-schema.ts");
-const shapePath = join(root, "packages/alpha2/src/generated/project-shape.ts");
-const pythonPath = join(root, "python/alpha2/src/alpha2/types.py");
+const outPath = join(
+  root,
+  "packages/js/alpha2/src/generated/project-schema.ts",
+);
+const shapePath = join(
+  root,
+  "packages/js/alpha2/src/generated/project-shape.ts",
+);
+const pythonPath = join(root, "packages/python/alpha2/src/alpha2/types.py");
 const composeSchemaPath = join(root, "schema/compose.v1.schema.json");
 const effectsPath = join(root, "schema/effects.v1.json");
 const builtinEffectsPath = join(
   root,
-  "packages/alpha2/src/generated/builtin-effects.ts",
+  "packages/js/alpha2/src/generated/builtin-effects.ts",
 );
 const pythonComposePath = join(
   root,
-  "python/alpha2/src/alpha2/compose_types.py",
+  "packages/python/alpha2/src/alpha2/compose_types.py",
 );
 
 /** schemars names an instance `Name_Arg`; each becomes one TypeScript generic `Name<T>`. */

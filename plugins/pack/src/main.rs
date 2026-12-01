@@ -545,9 +545,20 @@ mod tests {
 
     #[test]
     fn a_native_only_crate_refuses_no_native_before_building() {
-        let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../first-party/transcribe");
-        let out =
+        let scratch =
             std::env::temp_dir().join(format!("alpha2-pack-no-native-{}", std::process::id()));
+        let plugin = scratch.join("plugin");
+        let out = scratch.join("out");
+        std::fs::create_dir_all(plugin.join("src")).expect("scratch dir");
+        std::fs::write(
+            plugin.join("Cargo.toml"),
+            "[package]\nname = \"native-only\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [package.metadata.alpha2-plugin]\nwasm = false\n\n[workspace]\n",
+        )
+        .expect("scratch manifest");
+        std::fs::write(plugin.join("src/lib.rs"), "").expect("scratch source");
+        std::fs::write(plugin.join("descriptor.json"), r#"{ "id": "a.b" }"#)
+            .expect("scratch descriptor");
         let error = pack(&Options {
             plugin,
             out: out.clone(),
@@ -557,6 +568,7 @@ mod tests {
         .expect_err("refused");
         assert!(error.contains("native only"), "{error}");
         assert!(!out.exists(), "nothing written");
+        std::fs::remove_dir_all(&scratch).expect("scratch removed");
     }
 
     #[test]

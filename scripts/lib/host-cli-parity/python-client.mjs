@@ -1,5 +1,5 @@
 // The Python client must write the one-shot CLI's bytes. Uses ALPHA2_PARITY_PYTHON, else
-// python/alpha2/.venv; without one the check skips as the `python` capability.
+// packages/python/alpha2/.venv; without one the check skips as the `python` capability.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -38,6 +38,7 @@ import { recordSkip } from "../capabilities.mjs";
 function pythonForCheck() {
   const venv = join(
     root,
+    "packages",
     "python",
     "alpha2",
     ".venv",
@@ -54,7 +55,7 @@ function pythonForCheck() {
     test: "python-client",
     capability: "python",
     reason:
-      "no Python imports alpha2; build python/alpha2 (maturin develop) or set ALPHA2_PARITY_PYTHON",
+      "no Python imports alpha2; build packages/python/alpha2 (maturin develop) or set ALPHA2_PARITY_PYTHON",
   });
   return null;
 }

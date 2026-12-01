@@ -1,0 +1,4 @@
+[env]
+GGML_NATIVE = "OFF"
+GGML_CCACHE = "OFF"
+CMAKE_PROJECT_INCLUDE = { value = "first-party/transcribe/cmake/whisper.cmake", relative = true }

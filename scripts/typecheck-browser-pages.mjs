@@ -22,7 +22,7 @@ const formatHost = {
 const pages = new Map([
   [
     "browser-probe",
-    probePage({ engineModule: "/packages/alpha2/wasm/alpha2_wasm.js" }),
+    probePage({ engineModule: "/packages/js/alpha2/wasm/alpha2_wasm.js" }),
   ],
 ]);
 for (const [name, body] of Object.entries({ ...cases, ...perfCases }))

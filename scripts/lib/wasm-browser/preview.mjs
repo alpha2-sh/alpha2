@@ -15,7 +15,7 @@ export function previewUnchangedFrame() {
   return `
 if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
 ${PRESENT_HELPERS}
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 let acquired = 0;
 const acquire = GPUCanvasContext.prototype.getCurrentTexture;
@@ -78,7 +78,7 @@ export function previewFullResolution() {
   return `
 if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");
 ${PRESENT_HELPERS}
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const [width, height] = [1280, 720];
 const control = await presentationControl((surface) => capture(surface, 8, 8), 16, 16);
@@ -139,13 +139,13 @@ report({ ok: sized && wrong === 0 && !deviceLost, ...details });
 // most one presentation running and one waiting, and the picture keeps advancing.
 export function previewEveryAnimationFrame() {
   return `
-const { WorkerRenderBackend } = await import("/packages/alpha2/dist/worker.js");
-const { Alpha2Player } = await import("/packages/alpha2/dist/player.js");
+const { WorkerRenderBackend } = await import("/packages/js/alpha2/dist/worker.js");
+const { Alpha2Player } = await import("/packages/js/alpha2/dist/player.js");
 const [width, height] = [3840, 2160];
 const origin = location.origin;
 const source = \`
-import init, { WebEffectRegistry } from "\${origin}/packages/alpha2/wasm/alpha2_wasm.js";
-import { createWasmRenderWorkerHost, installRenderWorker } from "\${origin}/packages/alpha2/dist/worker.js";
+import init, { WebEffectRegistry } from "\${origin}/packages/js/alpha2/wasm/alpha2_wasm.js";
+import { createWasmRenderWorkerHost, installRenderWorker } from "\${origin}/packages/js/alpha2/dist/worker.js";
 await init();
 installRenderWorker(self, createWasmRenderWorkerHost(WebEffectRegistry, \${JSON.stringify(JSON.stringify({
   schema_version: 1, id: "uhd", name: "UHD",

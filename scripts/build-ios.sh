@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the alpha2 Swift package on a Mac with Xcode: the Rust library as static libraries for
 # iOS devices and the simulator, its uniffi Swift bindings, and the XCFramework the package in
-# packages/alpha2-swift links, with the privacy manifest. Refuses a library that calls a
+# packages/swift links, with the privacy manifest. Refuses a library that calls a
 # required-reason API the manifest does not declare. PROFILE=debug builds unoptimized libraries.
 # ALPHA2_NOTICES names the Rust crate license notices (scripts/crate-licenses.mjs) each framework
 # ships beside its privacy manifest, LICENSE.md and THIRD_PARTY_NOTICES.md.
@@ -11,7 +11,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 profile=${PROFILE:-release}
-package=packages/alpha2-swift
+package=packages/swift
 build=$package/.build-native
 module=Alpha2FFI
 profile_flag=()

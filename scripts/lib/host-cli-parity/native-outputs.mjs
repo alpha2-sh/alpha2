@@ -3,13 +3,15 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { frameReader, encodeFrame } from "../host-frames.mjs";
 import {
   assetPath,
   executable,
+  extensionsArguments,
+  extensionsProjectPath,
   PINNED_RATE,
   PINNED_RATE_ARGUMENTS,
   projectPath,
@@ -18,6 +20,71 @@ import {
   sharedSourceProjectPath,
 } from "./fixtures.mjs";
 import { packagedWasm, run, runJson } from "./processes.mjs";
+
+async function overlappingProviderChecks(scratch) {
+  const project = JSON.parse(await readFile(extensionsProjectPath, "utf8"));
+  const overlay = (id, source, x, y) => ({
+    id,
+    source_id: source,
+    timeline_range: { start: 0, end: 48_000 },
+    source_range: { start: 0, end: 48_000 },
+    visual: {
+      position: { mode: "constant", value: { x, y } },
+      anchor: { x: 0.5, y: 0.5 },
+      scale: { mode: "constant", value: { x: 0.5, y: 0.5 } },
+      rotation_degrees: { mode: "constant", value: 0 },
+      opacity: { mode: "constant", value: 1 },
+    },
+  });
+  project.timeline.tracks.push(
+    ...[
+      overlay("over-gif", "gif", 0.25, 0.75),
+      overlay("over-apng", "apng", 0.75, 0.75),
+      overlay("over-seq", "seq", 0.25, 0.25),
+    ].map((clip) => ({
+      id: `track-${clip.id}`,
+      name: clip.id,
+      kind: "video",
+      clips: [clip],
+    })),
+  );
+  const projectFile = join(scratch, "overlapping-providers.json");
+  await writeFile(projectFile, JSON.stringify(project));
+  const exportArguments = (output) => [
+    "export",
+    "--project",
+    projectFile,
+    ...extensionsArguments,
+    "--out",
+    output,
+    "--video-codec",
+    "mpeg4-part2",
+    ...PINNED_RATE_ARGUMENTS,
+    "--no-audio",
+  ];
+  const synchronousOutput = join(scratch, "overlapping-synchronous.mp4");
+  await run(executable, exportArguments(synchronousOutput), {
+    ALPHA2_EXPORT_PIPELINE: "off",
+  });
+  const synchronous = await readFile(synchronousOutput);
+  const shards = [];
+  for (const concurrency of [1, 2, 4]) {
+    const output = join(scratch, `overlapping-concurrency-${concurrency}.mp4`);
+    const { result } = await runJson(executable, exportArguments(output), {
+      ALPHA2_DECODE_CONCURRENCY: String(concurrency),
+    });
+    assert.equal(result.performance.decodeReadPeak, 4);
+    shards.push(result.performance.decodeConcurrency);
+    assert.deepEqual(
+      await readFile(output),
+      synchronous,
+      `provider decode shards at concurrency ${concurrency} must preserve output bytes`,
+    );
+  }
+  console.log(
+    `verified overlapping provider sources on ${shards.join("/")} decode shards`,
+  );
+}
 
 /** Returns the one-shot CLI's export for the browser half to compare with the golden. */
 export async function nativeOutputChecks(scratch, project) {
@@ -110,6 +177,7 @@ export async function nativeOutputChecks(scratch, project) {
     );
   }
   console.log("verified independent decoder cursors at concurrency 1/2/4");
+  await overlappingProviderChecks(scratch);
 
   const child = spawn(executable, ["serve"], {
     cwd: root,

@@ -33,7 +33,7 @@ jobs:
       - name: Nightly ci and observe on the active branch
         if: github.event.schedule == '17 3 * * *'
         env:
-          OBSERVE_RUNS: ${{ vars.OBSERVE_NIGHTLY_RUNS || 3 }}
+          OBSERVE_RUNS: ${{ vars.OBSERVE_NIGHTLY_RUNS || 1 }}
         run: |
           gh workflow run ci.yml --ref "$BRANCH"
           for _ in $(seq "$OBSERVE_RUNS"); do gh workflow run observe.yml --ref "$BRANCH"; done

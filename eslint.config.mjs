@@ -17,7 +17,7 @@ export default tseslint.config(
     ignores: ["**/dist/**", "**/wasm/**", "**/node_modules/**", "**/target/**"],
   },
   {
-    files: ["packages/*/src/**/*.{ts,tsx}"],
+    files: ["packages/js/*/src/**/*.{ts,tsx}"],
     extends: [js.configs.recommended, tseslint.configs.recommendedTypeChecked],
     languageOptions: {
       parserOptions: {
@@ -32,7 +32,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["packages/*/test/**/*.mjs", "packages/*/scripts/**/*.mjs"],
+    files: ["packages/js/*/test/**/*.mjs", "packages/js/*/scripts/**/*.mjs"],
     extends: [js.configs.recommended],
     languageOptions: {
       ecmaVersion: 2023,
@@ -45,7 +45,7 @@ export default tseslint.config(
   },
   {
     files: [
-      "packages/alpha2-editor/src/**/*.js",
+      "packages/js/editor/src/**/*.js",
       "tests/fixtures/editor-consumer/*.js",
     ],
     extends: [js.configs.recommended],

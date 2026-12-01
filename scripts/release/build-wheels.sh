@@ -11,10 +11,10 @@ workspace=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
-uv run --no-project --python 3.12 "$workspace/python/alpha2-host/build_wheel.py" "$archive" "$out"
+uv run --no-project --python 3.12 "$workspace/packages/python/host/build_wheel.py" "$archive" "$out"
 
 # The alpha2 wheel's license files (pyproject.toml lists them); maturin skips a missing one.
-package="$workspace/python/alpha2"
+package="$workspace/packages/python/alpha2"
 trap 'rm -f "$package/rust-crate-licenses.md" "$package/THIRD_PARTY_NOTICES.md"' EXIT
 rust_target=${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}
 node "$workspace/scripts/crate-licenses.mjs" --target "$rust_target" \

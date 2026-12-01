@@ -54,14 +54,14 @@ enum Inputs {
 }
 
 /// Measures `repeats` runs, excluding input setup and drop from the reading.
-fn measure<T>(
+fn measure<T, R>(
     size: usize,
     repeats: usize,
     batch: usize,
     inputs: Inputs,
     origin: Instant,
     setup: &mut impl FnMut(usize) -> T,
-    run: &mut impl FnMut(&mut T),
+    run: &mut impl FnMut(&mut T) -> R,
 ) -> Reading {
     let mut reading = Reading::default();
     let mut left = repeats;
@@ -78,10 +78,16 @@ fn measure<T>(
         reading.setup += made.elapsed();
         let (started, wall) = (work(origin), Instant::now());
         match inputs {
-            Inputs::Own => batch_inputs.iter_mut().for_each(&mut *run),
+            Inputs::Own => batch_inputs.iter_mut().for_each(|input| drop(run(input))),
             Inputs::Shared => {
                 let shared = batch_inputs.len();
-                (0..count).for_each(|index| run(&mut batch_inputs[index % shared]));
+                let mut results_of_one_pass = Vec::with_capacity(shared);
+                for index in 0..count {
+                    if results_of_one_pass.len() == shared {
+                        results_of_one_pass.clear();
+                    }
+                    results_of_one_pass.push(run(&mut batch_inputs[index % shared]));
+                }
             }
         }
         reading.work += work(origin).saturating_sub(started);
@@ -129,14 +135,17 @@ pub fn assert_growth_below<T>(
 
 /// [`assert_linear`] for a step that only reads its input, so runs can share inputs.
 ///
+/// What `run` returns is dropped once every input was read, so both sizes free as much at once:
+/// allocators hand a large freed block back to the system, and reusing it costs page faults.
+///
 /// # Panics
 /// When the large input takes [`BOUND`] times the small one's work or more,
 /// naming `what`.
-pub fn assert_linear_shared<T>(
+pub fn assert_linear_shared<T, R>(
     what: &str,
     small: usize,
     setup: impl FnMut(usize) -> T,
-    run: impl FnMut(&T),
+    run: impl FnMut(&T) -> R,
 ) {
     assert_growth_below_shared(what, small, BOUND, setup, run);
 }
@@ -146,12 +155,12 @@ pub fn assert_linear_shared<T>(
 /// # Panics
 /// When the large input takes `bound` times the small one's work or more,
 /// naming `what`.
-pub fn assert_growth_below_shared<T>(
+pub fn assert_growth_below_shared<T, R>(
     what: &str,
     small: usize,
     bound: u64,
     mut setup: impl FnMut(usize) -> T,
-    mut run: impl FnMut(&T),
+    mut run: impl FnMut(&T) -> R,
 ) {
     compare(
         what,
@@ -163,13 +172,13 @@ pub fn assert_growth_below_shared<T>(
     );
 }
 
-fn compare<T>(
+fn compare<T, R>(
     what: &str,
     small: usize,
     bound: u64,
     inputs: Inputs,
     setup: &mut impl FnMut(usize) -> T,
-    run: &mut impl FnMut(&mut T),
+    run: &mut impl FnMut(&mut T) -> R,
 ) {
     // Keep both sizes on the same core type on hybrid CPUs.
     alpha2_os::prefer_fast_cores();
@@ -327,6 +336,39 @@ mod tests {
             "{made_large} large inputs for {ran_large} runs"
         );
         assert_eq!(made_small % GROWTH, 0, "{made_small} small inputs");
+    }
+
+    #[test]
+    fn what_a_shared_run_returns_lives_until_every_input_was_read() {
+        const SMALL: usize = 20_000;
+        struct Live<'a>(&'a std::cell::Cell<usize>);
+        impl Drop for Live<'_> {
+            fn drop(&mut self) {
+                self.0.set(self.0.get() - 1);
+            }
+        }
+        let live = std::cell::Cell::new(0_usize);
+        let most = std::cell::Cell::new([0_usize; 2]);
+        assert_linear_shared(
+            "a sum whose result is returned",
+            SMALL,
+            |size| (0..size as u64).collect::<Vec<_>>(),
+            |values| {
+                sum_pairs(values, false);
+                live.set(live.get() + 1);
+                let mut seen = most.get();
+                let size = usize::from(values.len() != SMALL);
+                seen[size] = seen[size].max(live.get());
+                most.set(seen);
+                Live(&live)
+            },
+        );
+        assert_eq!(
+            most.get(),
+            [GROWTH, 1],
+            "most results alive, small then large"
+        );
+        assert_eq!(live.get(), 0);
     }
 
     #[test]

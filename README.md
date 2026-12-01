@@ -8,14 +8,14 @@ Every target runs the same rendering code, so a project renders the same in a br
 
 | You are building | Use |
 | --- | --- |
-| A browser app that previews and exports, decoding and encoding the media itself | [`alpha2`](packages/alpha2/README.md) (npm) |
-| A browser editor: documents, commands, undo, and a preview and export bridge | [`@alpha2-sh/editor`](packages/alpha2-editor/README.md) (npm) |
-| A React canvas over the `alpha2` browser player | [`@alpha2-sh/react`](packages/alpha2-react/README.md) (npm) |
-| MP4, MOV, MKV or WebM export from Node.js or Electron | [`@alpha2-sh/node`](packages/alpha2-node/README.md) (npm) and `alpha2-host` |
+| A browser app that previews and exports, decoding and encoding the media itself | [`alpha2`](packages/js/alpha2/README.md) (npm) |
+| A browser editor: documents, commands, undo, and a preview and export bridge | [`@alpha2-sh/editor`](packages/js/editor/README.md) (npm) |
+| A React canvas over the `alpha2` browser player | [`@alpha2-sh/react`](packages/js/react/README.md) (npm) |
+| MP4, MOV, MKV or WebM export from Node.js or Electron | [`@alpha2-sh/node`](packages/js/node/README.md) (npm) and `alpha2-host` |
 | MP4, MOV, MKV or WebM export from any other language | `alpha2-host serve` and its [stdio protocol](docs/host-protocol.md) |
-| Building, validating and exporting projects from Python | [`alpha2`](python/alpha2/README.md) (PyPI) and `alpha2-host` |
+| Building, validating and exporting projects from Python | [`alpha2`](packages/python/alpha2/README.md) (PyPI) and `alpha2-host` |
 | A Rust program | [`alpha2`](crates/alpha2/README.md) (crate) |
-| An iOS or Android app (preview) | the mobile library, built from source: [Android](packages/alpha2-android/README.md), [Swift](packages/alpha2-swift/README.md); no package is published |
+| An iOS or Android app (preview) | the mobile library, built from source: [Android](packages/android/README.md), [Swift](packages/swift/README.md); no package is published |
 
 ## Quick start
 
@@ -129,7 +129,7 @@ Each `--asset` gives the file of the project source with that id. [`docs/native.
 | iOS 17 or later (preview) | Metal | VideoToolbox | none; built from source |
 | Android API 29 or later (preview) | Vulkan | MediaCodec | none; built from source |
 
-Native exports encode on the GPU wherever the device and codec allow it. Hardware decoding is on by default on Linux and macOS and opt-in on Windows (`--video-decode auto` on `alpha2-host export`, `videoDecode: "auto"` in `@alpha2-sh/node`).
+Native exports encode on the GPU wherever the device and codec allow it. Hardware decoding is on by default (`--video-decode software` on `alpha2-host export`, `videoDecode: "software"` in `@alpha2-sh/node` turn it off).
 
 - **Browsers**: Chrome 96, Firefox 89 or Safari 26, or later. Audio preview needs a cross-origin isolated page (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`). Serve `.wasm` files as `application/wasm`.
 - **Windows N/KN** without the Media Feature Pack and **Windows Server** without Media Foundation have no default software H.264: install OpenH264 (`install --openh264`) or use a D3D12/NVENC GPU.

@@ -1,5 +1,5 @@
 {
-  "description": "Retry decisions after failed export attempts. Each history is oldest first and is the path a retry loop takes: the first attempt runs the default profile on the GPU with the default video encoder, and each later one runs what the decision before it chose. Options left out take the defaults (3 attempts, no CPU renderer, a software video encoder, no page GPU losses). A case with surfaces applies to those surfaces only. Replayed by packages/alpha2/test/export-retry.test.mjs, packages/alpha2-editor/test/export-retry.test.mjs and bindings/alpha2-host-core/src/export_policy_tests.rs.",
+  "description": "Retry decisions after failed export attempts. Each history is oldest first and is the path a retry loop takes: the first attempt runs the default profile on the GPU with the default video encoder, and each later one runs what the decision before it chose. Options left out take the defaults (3 attempts, no CPU renderer, a software video encoder, no page GPU losses). A case with surfaces applies to those surfaces only. Replayed by packages/js/alpha2/test/export-retry.test.mjs, packages/js/editor/test/export-retry.test.mjs and crates/host-core/src/export_policy_tests.rs.",
   "cases": [
     {
       "name": "CANCELLED is not retried",

@@ -2,6 +2,36 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.8.1] - 2026-12-01
+
+### Changed
+
+- `alpha2-host` has the same defaults on every OS. Windows now decodes video in
+  hardware where the device and the stream allow it (`auto`; it was `software`) and chooses its
+  adapter as Linux and macOS do (`ALPHA2_GPU_ADAPTER=auto`; it was `performance`): on a machine
+  with several GPUs the one that encodes the most codecs on the GPU renders, which can be the
+  integrated one. Pictures of a default export there can differ from 0.8.0 by a code, as they do
+  between decoders and adapters. `--video-decode software` and `ALPHA2_GPU_ADAPTER=performance`
+  give the earlier behaviour. The adapter report no longer says where `auto` would have rendered.
+- Hardware decode runs two decoders at once by default and at most four
+  (`ALPHA2_DECODE_CONCURRENCY`) on every OS; macOS ran three and took no more.
+- A GPU-resident export hands frames to the encoder one at a time on every encoder unless
+  `ALPHA2_ENCODE_QUEUE_DEPTH` asks for a queue; Vulkan Video queued two.
+- The memory check before an export counts the renderer's pictures as system memory on every
+  integrated GPU and software adapter; it counted them on Metal only, so an export that could not
+  fit was not refused on other such adapters.
+- HEVC sources with an auxiliary alpha layer decode in hardware where the device decodes HEVC,
+  still opaque and reported `alpha-dropped`, instead of always on the CPU. On macOS they stay in
+  software: VideoToolbox returns their base layer range-converted.
+- VP9 sources with alpha decode their colour in hardware where the device decodes VP9, and the
+  alpha stream in their blocks with FFmpeg's own `vp9` on the CPU beside it, instead of both with
+  `libvpx-vp9`, which leaves `decode.sourceDecoders`; `decode.alpha` lists `vp9` on every runtime.
+  Their frames reach the renderer as 4:2:0 planes with an alpha plane instead of 8-bit RGBA, so
+  colour conversion and chroma upsampling move to the GPU and pictures may differ from 0.8.0 by a
+  code or two. A block without its alpha is damage to that packet, and a stream tagged with alpha
+  whose blocks carry none decodes opaque and reports `alpha-dropped`. `hardware-required` refuses
+  a VP9 alpha source, whose alpha plane decodes on the CPU.
+
 ## [0.8.0] - 2026-11-28
 
 ### Added
@@ -1343,6 +1373,7 @@ All notable changes to this project are documented in this file.
 - `alpha2` Rust crate (facade over the engine crates) for programs that supply decoded frames and
   take rendered frames or YUV planes; Rust 1.88 or later.
 
+[0.8.1]: https://github.com/alpha2-sh/alpha2/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/alpha2-sh/alpha2/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/alpha2-sh/alpha2/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/alpha2-sh/alpha2/compare/v0.6.1...v0.6.2

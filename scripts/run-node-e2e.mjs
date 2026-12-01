@@ -58,7 +58,7 @@ else {
 }
 
 // cmd.exe does not expand globs, so the test files are listed here.
-const directory = join("packages", "alpha2-node", "test", "e2e");
+const directory = join("packages", "js", "node", "test", "e2e");
 const files = readdirSync(join(root, directory))
   .filter((name) => name.endsWith(".test.mjs"))
   .sort()

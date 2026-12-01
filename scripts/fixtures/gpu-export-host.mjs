@@ -103,7 +103,7 @@ if (process.argv[2] === "serve" && scenario.startsWith("unavailable")) {
       ],
       "encode-panicked": [
         clean[0],
-        "thread 'alpha2-encode' panicked at bindings/alpha2-host/src/encode.rs:1:1:",
+        "thread 'alpha2-encode' panicked at crates/host/src/encode.rs:1:1:",
         "alpha2 native encode worker panicked during cleanup",
         clean[1],
         clean[2],

@@ -61,7 +61,7 @@ if (servePort === null) {
     process.exit(0);
   }
 }
-if (!existsSync(join(root, "packages/alpha2/wasm/alpha2_wasm_bg.wasm"))) {
+if (!existsSync(join(root, "packages/js/alpha2/wasm/alpha2_wasm_bg.wasm"))) {
   process.stdout.write(
     "FAIL the packaged wasm is missing; run npm run build\n",
   );
@@ -230,7 +230,7 @@ try {
   if (typeof address !== "object" || address === null)
     throw new Error("missing server address");
   await probeRun("wasm-browser", browser, {
-    engineModule: "/packages/alpha2/wasm/alpha2_wasm.js",
+    engineModule: "/packages/js/alpha2/wasm/alpha2_wasm.js",
   });
   const runPage = (name) =>
     runWithGpuProcessRerun(

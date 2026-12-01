@@ -2,7 +2,7 @@
 export function audioWorkletQuanta() {
   return `
 const { Alpha2AudioWorkletHost, loadAlpha2AudioWorkletWasm, configureMasterAudio } =
-  await import("/packages/alpha2/dist/audio-worklet.js");
+  await import("/packages/js/alpha2/dist/audio-worklet.js");
 const wasm = await loadAlpha2AudioWorkletWasm();
 const results = {};
 let skipped;
@@ -42,7 +42,7 @@ else report({
 export function audioWorkletHighRate() {
   return `
 const { Alpha2AudioWorkletHost, loadAlpha2AudioWorkletWasm, configureMasterAudio } =
-  await import("/packages/alpha2/dist/audio-worklet.js");
+  await import("/packages/js/alpha2/dist/audio-worklet.js");
 const wasm = await loadAlpha2AudioWorkletWasm();
 const results = {};
 const render = async (sampleRate, kind, makeSource) => {
@@ -107,9 +107,9 @@ report({ ok, results });
 export function audioClockTracking(contextRate) {
   return `
 const seconds = Number(new URL(location.href).searchParams.get("seconds") ?? 20);
-const { AudioPump, AudioRingBuffer, AudioPlaybackClock } = await import("/packages/alpha2/dist/audio-timeline.js");
+const { AudioPump, AudioRingBuffer, AudioPlaybackClock } = await import("/packages/js/alpha2/dist/audio-timeline.js");
 const { Alpha2AudioWorkletHost, loadAlpha2AudioWorkletWasm, useAudioRing, configureEngineMixedAudio } =
-  await import("/packages/alpha2/dist/audio-worklet.js");
+  await import("/packages/js/alpha2/dist/audio-worklet.js");
 const rate = 48000;
 const context = new AudioContext({ sampleRate: ${contextRate} });
 const resumed = await Promise.race([
@@ -221,9 +221,9 @@ report({ ok: tracked, ...details });
 // A 48 kHz project in a 44.1 or 96 kHz context keeps pitch, drain rate and the clock right.
 export function audioWorkletOtherRate() {
   return `
-const { AudioPump, AudioRingBuffer, AudioPlaybackClock } = await import("/packages/alpha2/dist/audio-timeline.js");
+const { AudioPump, AudioRingBuffer, AudioPlaybackClock } = await import("/packages/js/alpha2/dist/audio-timeline.js");
 const { Alpha2AudioWorkletHost, loadAlpha2AudioWorkletWasm, useAudioRing, configureEngineMixedAudio } =
-  await import("/packages/alpha2/dist/audio-worklet.js");
+  await import("/packages/js/alpha2/dist/audio-worklet.js");
 const wasm = await loadAlpha2AudioWorkletWasm();
 const project = 48_000;
 const results = {};

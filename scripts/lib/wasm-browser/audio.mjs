@@ -2,9 +2,9 @@
 // pre-roll leaves its first samples off.
 export function audioWindowPreroll() {
   return `
-const wasm = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
-const { MediabunnyAudioDecoder } = await import("/packages/alpha2/dist/mediabunny.js");
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
 if (typeof AudioDecoder === "undefined") {
   report({ skipped: "this browser has no WebCodecs AudioDecoder", capability: "webcodecs-audio" });
 } else {
@@ -49,9 +49,9 @@ if (typeof AudioDecoder === "undefined") {
 // A native host subtracts a Matroska track's CodecDelay; mediabunny does not, so the binding must.
 export function audioMatroskaCodecDelay() {
   return `
-const wasm = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
-const { MediabunnyAudioDecoder } = await import("/packages/alpha2/dist/mediabunny.js");
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
 if (typeof AudioDecoder === "undefined") {
   report({ skipped: "this browser has no WebCodecs AudioDecoder", capability: "webcodecs-audio" });
 } else {
@@ -102,10 +102,10 @@ if (typeof AudioDecoder === "undefined") {
 // Planes must match speakers whatever order the decoder delivers (Safari's AAC uses C L R).
 export function audioSpeakerLayout() {
   return `
-const wasm = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
-const { MediabunnyAudioDecoder } = await import("/packages/alpha2/dist/mediabunny.js");
-const { decoderPlaneOrder } = await import("/packages/alpha2/dist/decoder-order.js");
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { decoderPlaneOrder } = await import("/packages/js/alpha2/dist/decoder-order.js");
 const contract = await (await fetch("/tests/cases/audio-provider-contract.json")).json();
 const power = (samples, frequency) => {
   const coefficient = 2 * Math.cos((2 * Math.PI * frequency) / 48000);
@@ -211,7 +211,7 @@ if (typeof AudioDecoder === "undefined") {
   }
   const orders = {};
   for (const codec of ["aac", "opus", "vorbis", "ac3", "eac3"]) {
-    const { ORDER_FIXTURES } = await import("/packages/alpha2/dist/generated/" + codec + "-order-fixtures.js");
+    const { ORDER_FIXTURES } = await import("/packages/js/alpha2/dist/generated/" + codec + "-order-fixtures.js");
     for (const [key, fixture] of Object.entries(ORDER_FIXTURES)) {
       const order = await decoderPlaneOrder(key);
       if (order !== null) {
@@ -294,10 +294,10 @@ else report({ ok, decoded, lcr, folded, counted, fronts, refused });
 // PCE layouts) must be refused at open with DECODE_UNAVAILABLE, never at a refill.
 export function aacLayoutRefusal() {
   return `
-const wasm = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
-const { MediabunnyAudioDecoder } = await import("/packages/alpha2/dist/mediabunny.js");
-const { ORDER_FIXTURES } = await import("/packages/alpha2/dist/generated/aac-order-fixtures.js");
+const { MediabunnyAudioDecoder } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { ORDER_FIXTURES } = await import("/packages/js/alpha2/dist/generated/aac-order-fixtures.js");
 if (typeof AudioDecoder === "undefined") skip("webcodecs-audio", "this browser has no WebCodecs AudioDecoder");
 const results = {};
 for (const key of ["aac:4", "aac:pce:CF LL", "aac:pce:SF CF SB", "aac:adts:4", "aac:7"]) {
@@ -328,9 +328,9 @@ report({ ok: Object.values(results).every((result) => result.ok), refused, resul
 // With a master limiter below the target's peaks, renderAudio must match the plan.
 export function loudnessUnderLimiter() {
   return `
-const wasm = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
-const { planLoudnessNormalization } = await import("/packages/alpha2/dist/loudness.js");
+const { planLoudnessNormalization } = await import("/packages/js/alpha2/dist/loudness.js");
 const engine = await gpuEngine(wasm.WebEffectRegistry);
 const rate = 48000, frames = rate * 4;
 const clip = { id: "c", source_id: "s", timeline_range: { start: 0, end: 480000 }, source_range: { start: 0, end: 480000 } };
@@ -369,7 +369,7 @@ report({
 
 export function fixedAudioMix(cpu = false) {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const fixture = await (await fetch("/tests/golden/audio_mix.json")).json();
 const frames = fixture.sourceFrames;
@@ -426,7 +426,7 @@ report({ ok: hash === fixture.expected && missing.length === 0, hash, expected: 
 
 export function audioSeekState() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await gpuEngine(WebEffectRegistry);
 const results = [];
@@ -457,7 +457,7 @@ report({ ok: results.every(r => r.error < 1e-6 && r.linearFirst < 0.25 && r.hist
 // replay.
 export function audioContinuity() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await gpuEngine(WebEffectRegistry);
 const load = () => {
@@ -504,7 +504,7 @@ report({
 
 export function audioStoreCapacity() {
   return `
-const { default: init, WebEffectRegistry } = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
 const engine = await gpuEngine(WebEffectRegistry);
 const SECOND = 120000;
@@ -577,9 +577,9 @@ report({
 // uploaded per stream, mixed with the chosen channels.
 export function audioStreamSelection() {
   return `
-const wasm = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
-const { MediabunnyAudioDecoder, probeAudioStreams } = await import("/packages/alpha2/dist/mediabunny.js");
+const { MediabunnyAudioDecoder, probeAudioStreams } = await import("/packages/js/alpha2/dist/mediabunny.js");
 const bytes = new Uint8Array(await (await fetch("/tests/corpus/audio-two-streams.mov")).arrayBuffer());
 const streams = await probeAudioStreams(bytes);
 const engine = wasm.WebEffectRegistry.createCpu();
@@ -626,9 +626,9 @@ report({
 // silence with the stream's planes, so the mix still has the other clip's sound.
 export function silentChannelSelection() {
   return `
-const wasm = await import("/packages/alpha2/wasm/alpha2_wasm.js");
+const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default();
-const { AudioWindowSupplier } = await import("/packages/alpha2-editor/dist/browser/runtime/audio.js");
+const { AudioWindowSupplier } = await import("/packages/js/editor/dist/browser/runtime/audio.js");
 const engine = wasm.WebEffectRegistry.createCpu();
 const clip = (id, extra = {}) => ({ id, source_id: id, timeline_range: { start: 0, end: 12000 },
   source_range: { start: 0, end: 12000 }, ...extra });

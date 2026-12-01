@@ -5,14 +5,15 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
-const packageRoot = join(root, "packages", "alpha2");
-const wasm = await import("../packages/alpha2/wasm/alpha2_wasm.js");
+const packageRoot = join(root, "packages", "js", "alpha2");
+const wasm = await import("../packages/js/alpha2/wasm/alpha2_wasm.js");
 await wasm.default({
   module_or_path: await readFile(
     join(packageRoot, "wasm", "alpha2_wasm_bg.wasm"),
   ),
 });
-const { WasmTextRasterizer } = await import("../packages/alpha2/dist/text.js");
+const { WasmTextRasterizer } =
+  await import("../packages/js/alpha2/dist/text.js");
 
 const golden = JSON.parse(
   await readFile(join(root, "tests", "golden", "text_raster.json"), "utf8"),
@@ -82,7 +83,7 @@ boldOnly.close();
 console.log("verified a font collection registers every face in wasm");
 
 const { summarizeWaveform } =
-  await import("../packages/alpha2/dist/waveform.js");
+  await import("../packages/js/alpha2/dist/waveform.js");
 const frames = 48_000 + 123;
 const planes = [0, 1].map((channel) =>
   Float32Array.from({ length: frames }, (_, index) =>
@@ -127,7 +128,7 @@ console.log(
 
 // Loudness: a -23 dBFS stereo 1 kHz sine is -23 LUFS (EBU Tech 3341 case 1).
 const { measureLoudness, planLoudnessNormalization } =
-  await import("../packages/alpha2/dist/loudness.js");
+  await import("../packages/js/alpha2/dist/loudness.js");
 const rate = 48_000;
 const tone = Float32Array.from({ length: rate * 20 }, (_, index) =>
   Math.fround(
@@ -173,7 +174,7 @@ console.log(
 );
 
 const { parseCaptions, captionTrack } =
-  await import("../packages/alpha2/dist/captions.js");
+  await import("../packages/js/alpha2/dist/captions.js");
 const imported = parseCaptions(
   wasm,
   "1\n00:00:01,000 --> 00:00:03,000\n<i>One</i>\n\n2\n00:00:02,000 --> 00:00:04,500\nTwo\n\nbroken\n",
@@ -203,7 +204,7 @@ console.log(
   "verified the wasm caption parser splits overlapping cues onto rows",
 );
 
-const { lintProject } = await import("../packages/alpha2/dist/project.js");
+const { lintProject } = await import("../packages/js/alpha2/dist/project.js");
 const lintCorpus = JSON.parse(
   await readFile(join(root, "tests", "cases", "lint-corpus.json"), "utf8"),
 );
@@ -232,7 +233,7 @@ const geometryGolden = JSON.parse(
 );
 assert.deepEqual(JSON.parse(wasm.geometryParityAnswers()), geometryGolden);
 const { pathLength, trimPath, hitTest } =
-  await import("../packages/alpha2/dist/geometry.js");
+  await import("../packages/js/alpha2/dist/geometry.js");
 const curve = {
   subpaths: [
     {
@@ -266,7 +267,7 @@ const square = {
     },
   ],
 };
-/** @type {import("../packages/alpha2/dist/project.js").ShapeItem[]} */
+/** @type {import("../packages/js/alpha2/dist/project.js").ShapeItem[]} */
 const filled = [
   { type: "path", path: { mode: "constant", value: square } },
   {
@@ -286,7 +287,7 @@ console.log(
 const layoutGolden = JSON.parse(
   await readFile(join(root, "tests", "golden", "layout_measure.json"), "utf8"),
 );
-const { measureLayout } = await import("../packages/alpha2/dist/layout.js");
+const { measureLayout } = await import("../packages/js/alpha2/dist/layout.js");
 const measurer = new wasm.WasmTextMeasurer();
 measurer.addFont(
   "Alpha2 Fixture",

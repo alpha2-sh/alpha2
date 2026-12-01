@@ -2,11 +2,11 @@
 // the module's size, and the old sources open again.
 export function extensionModuleRestart() {
   return `
-const { loadExtensions, ExtensionModuleError, ExtensionModuleRestartingError, StaleExtensionSourceError } = await import("/packages/alpha2/dist/extensions.js");
+const { loadExtensions, ExtensionModuleError, ExtensionModuleRestartingError, StaleExtensionSourceError } = await import("/packages/js/alpha2/dist/extensions.js");
 const glue = await import("alpha2/extensions-wasm");
 let failedLoad = false;
 try { await loadExtensions("/missing/alpha2_extensions_bg.wasm"); } catch { failedLoad = true; }
-const extensions = await loadExtensions("/packages/alpha2/wasm/alpha2_extensions_bg.wasm");
+const extensions = await loadExtensions("/packages/js/alpha2/wasm/alpha2_extensions_bg.wasm");
 const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#f00"/></svg>');
 const fit = { width: 8, height: 8 };
 const first = extensions.open({ format: "svg" }, svg);
@@ -41,8 +41,8 @@ report({
 // SVGs past a budget are refused within the module's 1 MiB stack without stopping it.
 export function extensionSvgBudgets() {
   return `
-const { loadExtensions, ExtensionModuleError } = await import("/packages/alpha2/dist/extensions.js");
-const extensions = await loadExtensions("/packages/alpha2/wasm/alpha2_extensions_bg.wasm");
+const { loadExtensions, ExtensionModuleError } = await import("/packages/js/alpha2/dist/extensions.js");
+const extensions = await loadExtensions("/packages/js/alpha2/wasm/alpha2_extensions_bg.wasm");
 const doc = (body, size = 64) => '<svg xmlns="http://www.w3.org/2000/svg" width="' + size + '" height="' + size + '">' + body + '</svg>';
 const nested = (levels) => doc('<g opacity=".99">'.repeat(levels) + '<rect width="8" height="8"/>' + '</g>'.repeat(levels));
 let entities = '<!ENTITY d0 ' + "'" + '<rect width="8" height="8"/>' + "'" + '>';
@@ -119,12 +119,12 @@ report({
 // The browser module must agree with the native providers on visual-provider-contract.json.
 export function extensionProviderContract() {
   return `
-const { loadExtensions, ExtensionModuleError } = await import("/packages/alpha2/dist/extensions.js");
-const extensions = await loadExtensions("/packages/alpha2/wasm/alpha2_extensions_bg.wasm");
+const { loadExtensions, ExtensionModuleError } = await import("/packages/js/alpha2/dist/extensions.js");
+const extensions = await loadExtensions("/packages/js/alpha2/wasm/alpha2_extensions_bg.wasm");
 const contract = await (await fetch("/tests/cases/visual-provider-contract.json")).json();
 const kind = (error) =>
   error instanceof ExtensionModuleError ? "module stopped: " + error.message : String(error?.message ?? error).split(":")[0];
-/** @returns {import("/packages/alpha2/dist/project.js").ProviderSource} */
+/** @returns {import("/packages/js/alpha2/dist/project.js").ProviderSource} */
 const sourceFor = (provider, report) =>
   provider === "svg" ? { format: "svg" }
   : provider === "lottie" ? (report?.item ? { format: "lottie", animation: report.item } : { format: "lottie" })

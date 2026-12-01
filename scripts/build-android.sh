@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the alpha2 Android library (AAR): the Rust library for arm64-v8a and x86_64 with 16 KB
-# pages, its uniffi Kotlin bindings, then the Gradle library in packages/alpha2-android. Needs the
+# pages, its uniffi Kotlin bindings, then the Gradle library in packages/android. Needs the
 # NDK (ANDROID_NDK_HOME), cargo-ndk, Gradle 8.11 or later on PATH, and the Android SDK
 # (ANDROID_HOME). PROFILE=debug builds unoptimized libraries. ALPHA2_NOTICES names the Rust crate
 # license notices (scripts/crate-licenses.mjs) the library ships in META-INF/alpha2/ beside
@@ -13,7 +13,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 profile=${PROFILE:-release}
-library=packages/alpha2-android/lib
+library=packages/android/lib
 native=$library/build/native
 jni=$library/build/jniLibs
 rm -rf "$native" "$jni"
@@ -57,4 +57,4 @@ corpus=$library/build/test-corpus
 mkdir -p "$corpus"
 cp tests/corpus/cross_topology_parity.png tests/corpus/audio-only-aac-priming.m4a "$corpus/"
 
-gradle -q -p packages/alpha2-android "${@:-:lib:assembleRelease}"
+gradle -q -p packages/android "${@:-:lib:assembleRelease}"
