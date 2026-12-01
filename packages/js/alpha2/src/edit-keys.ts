@@ -136,9 +136,9 @@ function valueAt(keys: Keys, tick: number): number {
   const amount =
     interpolation.type === "hold"
       ? undefined
-      : interpolation.type === "linear"
-        ? Math.min(1, Math.max(0, progress))
-        : apply(interpolation, progress);
+      : interpolation.type === "cubic_bezier"
+        ? apply(interpolation, progress)
+        : Math.min(1, Math.max(0, progress));
   if (amount === undefined) return Math.fround(left.value);
   const start = Math.fround(left.value);
   const end = Math.fround(right.value);

@@ -133,6 +133,7 @@ from .types import (
     TimeMap,
     TimeRange,
     TimeScale,
+    TimingInterpolation,
     Track,
     TrackAudio,
     TrackId,

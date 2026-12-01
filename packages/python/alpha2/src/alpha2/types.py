@@ -1328,9 +1328,9 @@ class EasingCubicBezier(TypedDict):
 
     type: Literal["cubic_bezier"]
     x1: float
-    """Horizontal coordinate of the first control point, in `0..=1`."""
+    """Horizontal coordinate of the first control point."""
     x2: float
-    """Horizontal coordinate of the second control point, in `0..=1`."""
+    """Horizontal coordinate of the second control point."""
     y1: float
     """Vertical coordinate of the first control point."""
     y2: float
@@ -1585,16 +1585,36 @@ class InterpolationCubicBezier(TypedDict):
 
     type: Literal["cubic_bezier"]
     x1: float
-    """Horizontal coordinate of the first control point, in `0..=1`."""
+    """Horizontal coordinate of the first control point."""
     x2: float
-    """Horizontal coordinate of the second control point, in `0..=1`."""
+    """Horizontal coordinate of the second control point."""
     y1: float
     """Vertical coordinate of the first control point."""
     y2: float
     """Vertical coordinate of the second control point."""
 
 
-Interpolation: TypeAlias = "InterpolationHold | InterpolationLinear | InterpolationCubicBezier"
+class InterpolationValueBezier(TypedDict):
+    """Move to the next value along a value curve, which can move between equal values. Numbers
+    only: an animated number, or an effect parameter between `float` keyframes.
+    """
+
+    arrive: float
+    """The second control point's value minus the next keyframe's value."""
+    leave: float
+    """The first control point's value minus this keyframe's value."""
+    type: Literal["value_bezier"]
+    x1: NotRequired[float | None]
+    """Time of the first control point as a fraction of the segment. Given with `x2` or not at
+    all; the pair is any for which the curve never runs backwards in time.
+    """
+    x2: NotRequired[float | None]
+    """Time of the second control point as a fraction of the segment. Given with `x1` or not at
+    all.
+    """
+
+
+Interpolation: TypeAlias = "InterpolationHold | InterpolationLinear | InterpolationCubicBezier | InterpolationValueBezier"
 """Interpolation from one keyframe to the next.
 
 Values interpolate numerically: a rotation from 0 to 720 degrees turns twice. A host that
@@ -2407,7 +2427,7 @@ class PointKeyframe(TypedDict):
 
     in_tangent: NotRequired[Vec2]
     """The curve's second control point from the previous keyframe, relative to this value."""
-    interpolation: Interpolation
+    interpolation: TimingInterpolation
     """Interpolation from this keyframe to its successor: how fast the value travels along the
     way.
     """
@@ -3579,6 +3599,38 @@ class Timeline(TypedDict):
 
     tracks: list[Track]
     """Tracks in composition order."""
+
+
+class TimingInterpolationHold(TypedDict):
+    """Keep this keyframe's value until the next keyframe."""
+
+    type: Literal["hold"]
+
+
+class TimingInterpolationLinear(TypedDict):
+    """Move to the next value at a constant rate."""
+
+    type: Literal["linear"]
+
+
+class TimingInterpolationCubicBezier(TypedDict):
+    """Move to the next value along a CSS `cubic-bezier()` timing curve."""
+
+    type: Literal["cubic_bezier"]
+    x1: float
+    """Horizontal coordinate of the first control point."""
+    x2: float
+    """Horizontal coordinate of the second control point."""
+    y1: float
+    """Vertical coordinate of the first control point."""
+    y2: float
+    """Vertical coordinate of the second control point."""
+
+
+TimingInterpolation: TypeAlias = "TimingInterpolationHold | TimingInterpolationLinear | TimingInterpolationCubicBezier"
+"""Interpolation from one keyframe to the next for a value that is not a number: every kind but
+the value curve.
+"""
 
 
 class Track(TypedDict):

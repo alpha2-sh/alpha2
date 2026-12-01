@@ -1262,6 +1262,18 @@ export const PROJECT_SHAPE: unknown = {
           required: ["type", "x1", "y1", "x2", "y2"],
           type: "object",
         },
+        {
+          additionalProperties: false,
+          properties: {
+            arrive: { format: "float", type: "number" },
+            leave: { format: "float", type: "number" },
+            type: { const: "value_bezier", type: "string" },
+            x1: { format: "float", type: ["number", "null"] },
+            x2: { format: "float", type: ["number", "null"] },
+          },
+          required: ["type", "leave", "arrive"],
+          type: "object",
+        },
       ],
     },
     JustifyContent: {
@@ -1287,7 +1299,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_Insets: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/Insets" },
       },
@@ -1297,7 +1309,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_LayoutLength: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/LayoutLength" },
       },
@@ -1307,7 +1319,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_LayoutOffset: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/LayoutOffset" },
       },
@@ -1317,7 +1329,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_LayoutSize: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/LayoutSize" },
       },
@@ -1327,7 +1339,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_Paint: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/Paint" },
       },
@@ -1337,7 +1349,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_Path: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/Path" },
       },
@@ -1347,7 +1359,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_Rgba: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/Rgba" },
       },
@@ -1357,7 +1369,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_TextContent: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/TextContent" },
       },
@@ -1367,7 +1379,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_Vec2: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/Vec2" },
       },
@@ -2329,7 +2341,7 @@ export const PROJECT_SHAPE: unknown = {
       additionalProperties: false,
       properties: {
         in_tangent: { $ref: "#/$defs/Vec2" },
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         out_tangent: { $ref: "#/$defs/Vec2" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/Vec2" },
@@ -3303,6 +3315,34 @@ export const PROJECT_SHAPE: unknown = {
       },
       required: ["tracks"],
       type: "object",
+    },
+    TimingInterpolation: {
+      oneOf: [
+        {
+          additionalProperties: false,
+          properties: { type: { const: "hold", type: "string" } },
+          required: ["type"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: { type: { const: "linear", type: "string" } },
+          required: ["type"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            type: { const: "cubic_bezier", type: "string" },
+            x1: { format: "float", type: "number" },
+            x2: { format: "float", type: "number" },
+            y1: { format: "float", type: "number" },
+            y2: { format: "float", type: "number" },
+          },
+          required: ["type", "x1", "y1", "x2", "y2"],
+          type: "object",
+        },
+      ],
     },
     Track: {
       additionalProperties: false,

@@ -46,15 +46,21 @@ pub fn finish_json_schema(value: &mut Value) {
 
 /// Removes the `data` variant from an `Animated` schema whose value type takes no data.
 pub(crate) fn drop_data_mode(schema: &mut schemars::Schema) {
-    let is_data = |variant: &Value| {
+    drop_variant(schema, "mode", "data");
+}
+
+pub(crate) fn drop_variant(schema: &mut schemars::Schema, tag: &str, name: &str) {
+    let named = |variant: &Value| {
         variant
-            .pointer("/properties/mode/const")
+            .get("properties")
+            .and_then(|properties| properties.get(tag))
+            .and_then(|tag| tag.get("const"))
             .and_then(Value::as_str)
-            == Some("data")
+            == Some(name)
     };
     for union in ["oneOf", "anyOf"] {
         if let Some(variants) = schema.get_mut(union).and_then(Value::as_array_mut) {
-            variants.retain(|variant| !is_data(variant));
+            variants.retain(|variant| !named(variant));
         }
     }
 }

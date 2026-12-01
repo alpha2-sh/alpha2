@@ -514,7 +514,7 @@ fn effect_parameters_are_sampled_at_the_composition_time() {
     let EffectValue::Color(tint) = param(170, "tint").value else {
         panic!("a color");
     };
-    assert!(back.amount(0.7).expect("a curve") > 1.0);
+    assert!(matches!(back.shape(0.7), alpha2_model::SegmentShape::Amount(amount) if amount > 1.0));
     assert_eq!(tint.map(f32::to_bits), [1.0_f32.to_bits(); 4]);
     // Enum keyframes hold. The clip ends at 200, so the last keyframe is sampled directly.
     assert_eq!(param(199, "mode").value, EffectValue::Enum(0));

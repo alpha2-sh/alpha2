@@ -163,7 +163,7 @@ fn keyframed_effect_parameters_render_at_the_frame_time_and_clamp_only_overshoot
 
     // Interpolated overshoot past 1 is clamped instead of failing the frame.
     let back = Interpolation::CubicBezier(CubicBezier::new(0.34, 1.56, 0.64, 1.0));
-    assert!(back.amount(0.7).expect("curve") > 1.0);
+    assert!(matches!(back.shape(0.7), alpha2_model::SegmentShape::Amount(amount) if amount > 1.0));
     assert_eq!(
         render(gain(back, 0.5), 700).expect("an overshoot renders"),
         [255, 255, 255, 255]

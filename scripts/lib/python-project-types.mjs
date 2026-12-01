@@ -61,6 +61,7 @@ const PRIMITIVE_ARGUMENTS = new Map([
 ]);
 
 const GENERICS = new Set(["Animated", "Keyframed", "Keyframe"]);
+const WIDENED_IN_GENERICS = new Map([["TimingInterpolation", "Interpolation"]]);
 
 function pascal(text) {
   return text
@@ -230,6 +231,8 @@ function pythonTypes(
           state.usesT = true;
           return "T";
         }
+        if (generic !== undefined && WIDENED_IN_GENERICS.has(name))
+          return WIDENED_IN_GENERICS.get(name);
         const instance = genericInstance(name);
         if (instance !== undefined) {
           const [base, argument] = instance;

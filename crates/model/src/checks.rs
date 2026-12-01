@@ -45,7 +45,7 @@ pub(crate) fn any(_: f32) -> bool {
 }
 
 /// Valid keyframes (or a constant) whose every finite value passes `check`.
-pub(crate) fn animated<T>(
+pub(crate) fn animated<T: crate::AnimatedValue>(
     animation: &Animated<T>,
     at: &str,
     check: impl Fn(&T) -> bool,

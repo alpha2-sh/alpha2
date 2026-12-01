@@ -2202,12 +2202,12 @@
               "type": "string"
             },
             "x1": {
-              "description": "Horizontal coordinate of the first control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the first control point.",
               "format": "float",
               "type": "number"
             },
             "x2": {
-              "description": "Horizontal coordinate of the second control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the second control point.",
               "format": "float",
               "type": "number"
             },
@@ -2871,12 +2871,12 @@
               "type": "string"
             },
             "x1": {
-              "description": "Horizontal coordinate of the first control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the first control point.",
               "format": "float",
               "type": "number"
             },
             "x2": {
-              "description": "Horizontal coordinate of the second control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the second control point.",
               "format": "float",
               "type": "number"
             },
@@ -2897,6 +2897,48 @@
             "y1",
             "x2",
             "y2"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along a value curve, which can move between equal values. Numbers\nonly: an animated number, or an effect parameter between `float` keyframes.",
+          "properties": {
+            "arrive": {
+              "description": "The second control point's value minus the next keyframe's value.",
+              "format": "float",
+              "type": "number"
+            },
+            "leave": {
+              "description": "The first control point's value minus this keyframe's value.",
+              "format": "float",
+              "type": "number"
+            },
+            "type": {
+              "const": "value_bezier",
+              "type": "string"
+            },
+            "x1": {
+              "description": "Time of the first control point as a fraction of the segment. Given with `x2` or not at\nall; the pair is any for which the curve never runs backwards in time.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "x2": {
+              "description": "Time of the second control point as a fraction of the segment. Given with `x1` or not at\nall.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "leave",
+            "arrive"
           ],
           "type": "object"
         }
@@ -2966,7 +3008,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -2990,7 +3032,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3014,7 +3056,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3038,7 +3080,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3062,7 +3104,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3086,7 +3128,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3110,7 +3152,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3134,7 +3176,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3158,7 +3200,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -5562,7 +5604,7 @@
           "description": "The curve's second control point from the previous keyframe, relative to this value."
         },
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor: how fast the value travels along the\nway."
         },
         "out_tangent": {
@@ -8005,6 +8047,77 @@
         "tracks"
       ],
       "type": "object"
+    },
+    "TimingInterpolation": {
+      "description": "Interpolation from one keyframe to the next for a value that is not a number: every kind but\nthe value curve.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Keep this keyframe's value until the next keyframe.",
+          "properties": {
+            "type": {
+              "const": "hold",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value at a constant rate.",
+          "properties": {
+            "type": {
+              "const": "linear",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along a CSS `cubic-bezier()` timing curve.",
+          "properties": {
+            "type": {
+              "const": "cubic_bezier",
+              "type": "string"
+            },
+            "x1": {
+              "description": "Horizontal coordinate of the first control point.",
+              "format": "float",
+              "type": "number"
+            },
+            "x2": {
+              "description": "Horizontal coordinate of the second control point.",
+              "format": "float",
+              "type": "number"
+            },
+            "y1": {
+              "description": "Vertical coordinate of the first control point.",
+              "format": "float",
+              "type": "number"
+            },
+            "y2": {
+              "description": "Vertical coordinate of the second control point.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "x1",
+            "y1",
+            "x2",
+            "y2"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Track": {
       "additionalProperties": false,

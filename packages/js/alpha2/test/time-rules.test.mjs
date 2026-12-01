@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 
 import { Alpha2Exporter } from "../dist/exporter.js";
 import { samplesToTicks, secondsToTicks } from "../dist/project.js";
+import { timeHandlesValid } from "../dist/curve-kernel.js";
 import {
   audioFrameGrid,
   placeOnAudioFrameGrid,
@@ -129,4 +130,18 @@ test("an audio stream's first timestamps give the frame grid the engine's do", (
         `${label}: ${frames} samples at ${at}`,
       );
   }
+});
+
+test("time coordinates are valid exactly where the engine says a curve never runs backwards", () => {
+  const { first, step, valid } = corpus.timeHandles;
+  assert.equal(valid.length, 129);
+  valid.forEach((row, i) => {
+    assert.equal(row.length, 129);
+    for (let j = 0; j < row.length; j += 1) {
+      const [x1, x2] = [first + step * i, first + step * j];
+      assert.equal(timeHandlesValid(x1, x2), row[j] === "1", `(${x1}, ${x2})`);
+    }
+  });
+  assert.equal(timeHandlesValid(Number.NaN, 0.5), false);
+  assert.equal(timeHandlesValid(0.5, Infinity), false);
 });

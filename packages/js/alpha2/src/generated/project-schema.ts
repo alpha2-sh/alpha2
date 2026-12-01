@@ -1802,11 +1802,11 @@ export type Easing =
        */
       readonly type: "cubic_bezier";
       /**
-       * Horizontal coordinate of the first control point, in `0..=1`.
+       * Horizontal coordinate of the first control point.
        */
       readonly x1: number;
       /**
-       * Horizontal coordinate of the second control point, in `0..=1`.
+       * Horizontal coordinate of the second control point.
        */
       readonly x2: number;
       /**
@@ -2115,11 +2115,11 @@ export type Interpolation =
        */
       readonly type: "cubic_bezier";
       /**
-       * Horizontal coordinate of the first control point, in `0..=1`.
+       * Horizontal coordinate of the first control point.
        */
       readonly x1: number;
       /**
-       * Horizontal coordinate of the second control point, in `0..=1`.
+       * Horizontal coordinate of the second control point.
        */
       readonly x2: number;
       /**
@@ -2130,6 +2130,31 @@ export type Interpolation =
        * Vertical coordinate of the second control point.
        */
       readonly y2: number;
+    }
+  | {
+      /**
+       * The second control point's value minus the next keyframe's value.
+       */
+      readonly arrive: number;
+      /**
+       * The first control point's value minus this keyframe's value.
+       */
+      readonly leave: number;
+      /**
+       * Move to the next value along a value curve, which can move between equal values. Numbers
+       * only: an animated number, or an effect parameter between `float` keyframes.
+       */
+      readonly type: "value_bezier";
+      /**
+       * Time of the first control point as a fraction of the segment. Given with `x2` or not at
+       * all; the pair is any for which the curve never runs backwards in time.
+       */
+      readonly x1?: number | null;
+      /**
+       * Time of the second control point as a fraction of the segment. Given with `x1` or not at
+       * all.
+       */
+      readonly x2?: number | null;
     };
 
 /**
@@ -3210,7 +3235,7 @@ export interface PointKeyframe {
    * Interpolation from this keyframe to its successor: how fast the value travels along the
    * way.
    */
-  readonly interpolation: Interpolation;
+  readonly interpolation: TimingInterpolation;
   /**
    * The curve's first control point toward the next keyframe, relative to this value.
    */
@@ -4726,6 +4751,46 @@ export interface Timeline {
    */
   readonly tracks: readonly Track[];
 }
+
+/**
+ * Interpolation from one keyframe to the next for a value that is not a number: every kind but
+ * the value curve.
+ */
+export type TimingInterpolation =
+  | {
+      /**
+       * Keep this keyframe's value until the next keyframe.
+       */
+      readonly type: "hold";
+    }
+  | {
+      /**
+       * Move to the next value at a constant rate.
+       */
+      readonly type: "linear";
+    }
+  | {
+      /**
+       * Move to the next value along a CSS `cubic-bezier()` timing curve.
+       */
+      readonly type: "cubic_bezier";
+      /**
+       * Horizontal coordinate of the first control point.
+       */
+      readonly x1: number;
+      /**
+       * Horizontal coordinate of the second control point.
+       */
+      readonly x2: number;
+      /**
+       * Vertical coordinate of the first control point.
+       */
+      readonly y1: number;
+      /**
+       * Vertical coordinate of the second control point.
+       */
+      readonly y2: number;
+    };
 
 /**
  * A homogeneous visual or audio timeline lane.

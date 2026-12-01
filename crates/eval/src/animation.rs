@@ -1,7 +1,7 @@
 use crate::{EvaluatedVisual, SampleContext};
 use alpha2_model::{
     Animated, AnimatedPoint, EffectValue, GradientStop, Insets, Keyframe, LayoutLength,
-    LayoutOffset, LayoutSize, Paint, Path, PointKeyframe, Vec2, VisualProperties,
+    LayoutOffset, LayoutSize, Paint, Path, PointKeyframe, SegmentShape, Vec2, VisualProperties,
 };
 use alpha2_time::MediaTime;
 
@@ -161,9 +161,9 @@ fn point_segment(keyframes: &[PointKeyframe], time: MediaTime) -> PointSegment<'
         return PointSegment::At(left.value);
     }
     let progress = interpolation_amount(left.time, right.time, time);
-    match left.interpolation.amount(progress) {
-        Some(amount) => PointSegment::Between(left, right, amount),
-        None => PointSegment::At(left.value),
+    match left.interpolation.shape(progress) {
+        SegmentShape::Amount(amount) => PointSegment::Between(left, right, amount),
+        SegmentShape::Hold | SegmentShape::Value(_) => PointSegment::At(left.value),
     }
 }
 
@@ -495,9 +495,10 @@ fn segment<T>(keyframes: &[Keyframe<T>], time: MediaTime) -> Segment<'_, T> {
         return Segment::At(left);
     }
     let progress = interpolation_amount(left.time, right.time, time);
-    match left.interpolation.amount(progress) {
-        Some(amount) => Segment::Between(left, right, amount),
-        None => Segment::At(left),
+    match left.interpolation.shape(progress) {
+        SegmentShape::Amount(amount) => Segment::Between(left, right, amount),
+        SegmentShape::Value(_) => Segment::Between(left, right, progress),
+        SegmentShape::Hold => Segment::At(left),
     }
 }
 
