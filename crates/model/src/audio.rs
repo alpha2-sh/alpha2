@@ -364,10 +364,10 @@ pub struct TrackAudio {
     /// Animated stereo position applied after the clip mix, from `-1` (left) to `1` (right).
     #[serde(default = "center_pan")]
     pub pan: Animated<f32>,
-    /// Silences this bus.
+    /// Silences this bus on its output and its sends.
     #[serde(default)]
     pub muted: bool,
-    /// Restricts the mix to soloed buses when any track sets this.
+    /// Restricts the mix to what flows through soloed tracks and buses when any sets this.
     #[serde(default)]
     pub solo: bool,
     /// Ordered single-input effects applied to the summed clip signal, at most
@@ -405,13 +405,6 @@ impl Default for TrackAudio {
 }
 
 impl TrackAudio {
-    /// Whether this bus adds nothing to the mix: it is muted, or another track solos
-    /// (`any_solo`, [`crate::Timeline::any_solo`]) and this one does not.
-    #[must_use]
-    pub const fn is_silenced(&self, any_solo: bool) -> bool {
-        self.muted || (any_solo && !self.solo)
-    }
-
     pub(crate) fn validate(&self) -> bool {
         valid_gain(&self.gain)
             && valid_pan(&self.pan)

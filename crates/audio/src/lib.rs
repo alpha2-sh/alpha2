@@ -26,7 +26,8 @@ pub use ducking::{Ducker, EnvelopeFollower};
 pub use fade::{FadeDirection, LinearFade};
 pub use gain::Gain;
 pub use graph::{
-    AudioGraph, AudioGraphState, ChainError, ChainStateError, GraphStateError, ProcessorChain,
+    AudioGraph, AudioGraphState, ChainError, ChainStateError, DelayLine, GraphStateError,
+    ProcessorChain,
 };
 pub use limiter::PeakLimiter;
 pub use loudness::{

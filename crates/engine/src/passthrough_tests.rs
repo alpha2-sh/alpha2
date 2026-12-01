@@ -644,6 +644,27 @@ fn the_audio_is_the_sources_own_exactly_where_the_render_mixes_it_alone() {
             }),
         ),
         (
+            "the copied clip's track outputs to a bus at half gain",
+            project(|value| {
+                value["audio"] = json!({"limiter": null, "buses": [
+                    {"id": "group", "gain": {"mode": "constant", "value": 0.5}}]});
+                value["timeline"]["tracks"][0]["audio"] = json!({"output": "group"});
+            }),
+        ),
+        (
+            "the copied clip's track sends into a second bus",
+            project(|value| {
+                value["audio"] = json!({"limiter": null, "buses": [{"id": "return"}]});
+                value["timeline"]["tracks"][0]["audio"] = json!({"sends": [{"to": "return"}]});
+            }),
+        ),
+        (
+            "a bus the copied clip's track does not feed solos",
+            project(|value| {
+                value["audio"] = json!({"limiter": null, "buses": [{"id": "alone", "solo": true}]});
+            }),
+        ),
+        (
             "the copied clip is muted",
             unlimited(&|value| clip(value)["audio"] = json!({"muted": true})),
         ),

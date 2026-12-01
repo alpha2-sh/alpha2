@@ -131,7 +131,7 @@ pub struct ProcessorChain {
     /// Whether [`Self::dry`] is kept, which starts with the first [`Self::set_bypass`].
     bypassable: bool,
     /// The last [`Self::latency_samples`] of input, played while bypassed.
-    dry: Delay,
+    dry: DelayLine,
 }
 
 impl ProcessorChain {
@@ -147,7 +147,7 @@ impl ProcessorChain {
             prepared: Prepared::No,
             max_block: 0,
             bypassable: false,
-            dry: Delay::default(),
+            dry: DelayLine::default(),
         }
     }
     /// Adds a processor outside the realtime path. The chain passes input through until prepared
@@ -325,7 +325,7 @@ impl ProcessorChain {
             }
             for channel in 0..channels {
                 self.dry
-                    .delay_in_place(channel, &mut buffer[channel][start..end]);
+                    .process_in_place(channel, &mut buffer[channel][start..end]);
             }
             self.dry.advance(count);
             start = end;
@@ -409,7 +409,7 @@ impl ProcessorChain {
             }
             for channel in 0..channels {
                 if self.bypass {
-                    self.dry.delay(
+                    self.dry.process(
                         channel,
                         &inputs[channel][start..end],
                         &mut outputs[channel][start..end],
@@ -547,15 +547,27 @@ fn process_processor(
     }
 }
 
-/// A fixed per-channel ring delay with a shared cursor: process each channel, then call
-/// [`Self::advance`] once.
+/// A fixed delay of whole samples on up to two channels that share one cursor: process each
+/// channel of a block, then call [`Self::advance`] once.
 #[derive(Clone, Debug, Default)]
-struct Delay {
+pub struct DelayLine {
     lines: [Vec<f32>; 2],
     cursor: usize,
 }
 
-impl Delay {
+impl DelayLine {
+    /// A silent delay of `samples` on `channels` channels. A delay of zero passes through.
+    #[must_use]
+    pub fn new(samples: usize, channels: usize) -> Self {
+        let mut delay = Self::default();
+        delay.resize(samples, channels);
+        delay
+    }
+    /// The delay in samples.
+    #[must_use]
+    pub fn samples(&self) -> usize {
+        self.lines[0].len()
+    }
     /// Empties the delay and makes it `samples` long on `channels` channels.
     fn resize(&mut self, samples: usize, channels: usize) {
         for (channel, line) in self.lines.iter_mut().enumerate() {
@@ -568,13 +580,15 @@ impl Delay {
         }
         self.cursor = 0;
     }
-    fn reset(&mut self) {
+    /// Clears the held samples.
+    pub fn reset(&mut self) {
         for line in &mut self.lines {
             line.fill(0.0);
         }
         self.cursor = 0;
     }
-    fn delay(&mut self, channel: usize, input: &[f32], output: &mut [f32]) {
+    /// Writes `input` delayed into `output` for one channel, covering the shorter of the two.
+    pub fn process(&mut self, channel: usize, input: &[f32], output: &mut [f32]) {
         let line = &mut self.lines[channel];
         if line.is_empty() {
             output.copy_from_slice(input);
@@ -590,7 +604,8 @@ impl Delay {
             }
         }
     }
-    fn delay_in_place(&mut self, channel: usize, samples: &mut [f32]) {
+    /// Replaces one channel's `samples` with themselves delayed.
+    pub fn process_in_place(&mut self, channel: usize, samples: &mut [f32]) {
         let line = &mut self.lines[channel];
         if line.is_empty() {
             return;
@@ -621,14 +636,16 @@ impl Delay {
             }
         }
     }
-    /// Moves every channel on by `frames` samples.
-    fn advance(&mut self, frames: usize) {
+    /// Moves every channel on by `frames` samples, after each was processed over them.
+    pub fn advance(&mut self, frames: usize) {
         let length = self.lines[0].len();
         if length != 0 {
             self.cursor = (self.cursor + frames % length) % length;
         }
     }
-    fn save_state(&self) -> StateBlob {
+    /// The held samples and the cursor.
+    #[must_use]
+    pub fn save_state(&self) -> StateBlob {
         let mut bytes = Vec::with_capacity(8 + self.lines.iter().map(Vec::len).sum::<usize>() * 4);
         bytes.extend_from_slice(&(u64::try_from(self.cursor).unwrap_or(0)).to_le_bytes());
         for value in self.lines.iter().flatten() {
@@ -652,6 +669,16 @@ impl Delay {
             return Err(StateError::Invalid);
         }
         Ok(cursor)
+    }
+    /// Restores a state saved by a delay of the same length and channels.
+    ///
+    /// # Errors
+    /// Returns [`StateError::Mismatch`] for another length or channel count and
+    /// [`StateError::Invalid`] for a cursor past the end; the delay is unchanged.
+    pub fn load_state(&mut self, state: &StateBlob) -> Result<(), StateError> {
+        let cursor = self.check(state)?;
+        self.load(state, cursor);
+        Ok(())
     }
     /// Restores a state [`Self::check`] took, at the cursor it returned.
     fn load(&mut self, state: &StateBlob, cursor: usize) {
@@ -702,7 +729,7 @@ pub struct AudioGraph {
     clip_chains: Vec<ProcessorChain>,
     track_buses: Vec<ProcessorChain>,
     master: ProcessorChain,
-    alignment: Vec<Delay>,
+    alignment: Vec<DelayLine>,
     mix: [Vec<f32>; 2],
     bus_output: [Vec<f32>; 2],
     track_output: [Vec<f32>; 2],
@@ -727,7 +754,7 @@ impl AudioGraph {
             clip_chains: (0..buses).map(|_| ProcessorChain::new(layout)).collect(),
             track_buses: (0..buses).map(|_| ProcessorChain::new(layout)).collect(),
             master: ProcessorChain::new(layout),
-            alignment: (0..buses).map(|_| Delay::default()).collect(),
+            alignment: (0..buses).map(|_| DelayLine::default()).collect(),
             mix: [Vec::new(), Vec::new()],
             bus_output: [Vec::new(), Vec::new()],
             track_output: [Vec::new(), Vec::new()],
@@ -873,7 +900,7 @@ impl AudioGraph {
             );
             let alignment = &mut self.alignment[bus];
             for channel in 0..channels {
-                alignment.delay_in_place(channel, &mut self.track_output[channel][..frames]);
+                alignment.process_in_place(channel, &mut self.track_output[channel][..frames]);
             }
             alignment.advance(frames);
             for channel in 0..channels {
@@ -927,7 +954,7 @@ impl AudioGraph {
                 .map(ProcessorChain::save_state)
                 .collect(),
             master: self.master.save_state(),
-            alignment: self.alignment.iter().map(Delay::save_state).collect(),
+            alignment: self.alignment.iter().map(DelayLine::save_state).collect(),
         }
     }
 

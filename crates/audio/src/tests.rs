@@ -1342,3 +1342,65 @@ fn an_interpolator_widens_with_speed_up_to_its_bound_and_keeps_a_constant_consta
         }
     }
 }
+
+#[test]
+fn a_delay_line_delays_each_channel_by_its_length_in_any_block_size() {
+    let input: Vec<f32> = (1..=40_u8).map(f32::from).collect();
+    let delayed_in = |blocks: &[usize]| {
+        let mut line = DelayLine::new(7, 2);
+        let mut output = [vec![0.0; 40], vec![0.0; 40]];
+        let mut at = 0;
+        for &frames in blocks.iter().cycle() {
+            if at == input.len() {
+                break;
+            }
+            let end = (at + frames).min(input.len());
+            line.process(0, &input[at..end], &mut output[0][at..end]);
+            output[1][at..end].copy_from_slice(&input[at..end]);
+            line.process_in_place(1, &mut output[1][at..end]);
+            line.advance(end - at);
+            at = end;
+        }
+        output
+    };
+    let whole = delayed_in(&[40]);
+    assert_eq!(DelayLine::new(7, 2).samples(), 7);
+    assert!(whole[0][..7].iter().all(|&sample| sample == 0.0));
+    assert_eq!(whole[0][7..], input[..33]);
+    assert_eq!(whole[1], whole[0]);
+    for blocks in [&[1][..], &[3, 11], &[7], &[8, 5]] {
+        assert_eq!(delayed_in(blocks), whole, "blocks of {blocks:?}");
+    }
+
+    let mut through = DelayLine::new(0, 1);
+    let mut output = [0.0; 3];
+    through.process(0, &input[..3], &mut output);
+    through.advance(3);
+    assert_eq!(output, input[..3]);
+}
+
+#[test]
+fn a_delay_line_saves_and_restores_what_it_holds() {
+    let mut line = DelayLine::new(5, 1);
+    let mut scratch = [0.0; 3];
+    line.process(0, &[1.0, 2.0, 3.0], &mut scratch);
+    line.advance(3);
+    let state = line.save_state();
+
+    let mut restored = DelayLine::new(5, 1);
+    restored.load_state(&state).expect("the same length");
+    let mut expected = [0.0; 6];
+    let mut output = [0.0; 6];
+    line.process(0, &[0.0; 6], &mut expected);
+    restored.process(0, &[0.0; 6], &mut output);
+    assert_eq!(output, expected);
+    assert_eq!(output, [0.0, 0.0, 1.0, 2.0, 3.0, 0.0]);
+
+    assert_eq!(
+        DelayLine::new(4, 1).load_state(&state),
+        Err(StateError::Mismatch)
+    );
+    restored.reset();
+    restored.process(0, &[0.0; 6], &mut output);
+    assert!(output.iter().all(|&sample| sample == 0.0));
+}

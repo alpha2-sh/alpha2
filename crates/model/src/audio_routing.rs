@@ -70,6 +70,18 @@ pub struct AudioAlignment {
     pub edge_needs: Vec<u64>,
 }
 
+/// Which edges carry signal and which nodes are heard, under mute and solo (see
+/// [`AudioRouting::liveness`]).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AudioLiveness {
+    /// Whether each edge carries signal, parallel to [`AudioRouting::edges`].
+    pub edges: Vec<bool>,
+    /// Whether each track reaches the master over live edges, by timeline position.
+    pub tracks: Vec<bool>,
+    /// The same for each bus, by position in `audio.buses`.
+    pub buses: Vec<bool>,
+}
+
 impl AudioAlignment {
     /// How far ahead of the output `node`'s effect chain output is.
     #[must_use]
@@ -123,6 +135,81 @@ impl AudioRouting {
             }
         }
         alignment
+    }
+}
+
+impl AudioRouting {
+    /// Which edges of `project`, whose routing this is, carry signal.
+    ///
+    /// A muted track or bus feeds nothing. With nothing soloed every other edge is live.
+    /// Otherwise an edge is live when its source is soloed or fed by a soloed node, or its
+    /// consumer is soloed or feeds one; the master is neither, so it hears a node only through
+    /// the first rule. An edge into a bus that reaches the master over no live edge is not live
+    /// either.
+    #[must_use]
+    pub fn liveness(&self, project: &Project) -> AudioLiveness {
+        let tracks = project.timeline.tracks.len();
+        let index_of = |node: AudioNode| match node {
+            AudioNode::Track(track) => track,
+            AudioNode::Bus(bus) => tracks + bus,
+        };
+        let flags = |pick: fn(&crate::TrackAudio) -> bool, of_bus: fn(&crate::AudioBus) -> bool| {
+            project
+                .timeline
+                .tracks
+                .iter()
+                .map(|track| pick(&track.audio))
+                .chain(project.audio.buses.iter().map(of_bus))
+                .collect::<Vec<_>>()
+        };
+        let muted = flags(|track| track.muted, |bus| bus.muted);
+        let soloed = flags(|track| track.solo, |bus| bus.solo);
+        let any_solo = soloed.contains(&true);
+        let mut edges_from = vec![Vec::new(); muted.len()];
+        for (index, edge) in self.edges.iter().enumerate() {
+            edges_from[index_of(edge.from)].push(index);
+        }
+        let consumer = |edge: usize| match self.edges[edge].to {
+            AudioSink::Master => None,
+            AudioSink::Bus(bus) => Some(tracks + bus),
+        };
+
+        let mut fed_by_solo = soloed.clone();
+        for &node in &self.order {
+            let node = index_of(node);
+            if fed_by_solo[node] {
+                for consumer in edges_from[node].iter().filter_map(|&edge| consumer(edge)) {
+                    fed_by_solo[consumer] = true;
+                }
+            }
+        }
+        let mut feeds_solo = soloed;
+        let mut heard = vec![false; muted.len()];
+        let mut live = vec![false; self.edges.len()];
+        for &node in self.order.iter().rev() {
+            let node = index_of(node);
+            for &edge in &edges_from[node] {
+                let consumer = consumer(edge);
+                if consumer.is_some_and(|consumer| feeds_solo[consumer]) {
+                    feeds_solo[node] = true;
+                }
+            }
+            for &edge in &edges_from[node] {
+                let consumer = consumer(edge);
+                let in_solo = !any_solo
+                    || fed_by_solo[node]
+                    || consumer.is_some_and(|consumer| feeds_solo[consumer]);
+                live[edge] =
+                    !muted[node] && in_solo && consumer.is_none_or(|consumer| heard[consumer]);
+                heard[node] |= live[edge];
+            }
+        }
+        let buses = heard.split_off(tracks);
+        AudioLiveness {
+            edges: live,
+            tracks: heard,
+            buses,
+        }
     }
 }
 

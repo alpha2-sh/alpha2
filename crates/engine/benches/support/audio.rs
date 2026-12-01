@@ -2,9 +2,9 @@
 
 use alpha2_media::{AudioBlock, AudioBlockProvider, AudioSpan, SourceId};
 use alpha2_model::{
-    Animated, AudioEffect, Clip, ClipId, EqBand, EqBandKind, Interpolation, Keyframe, MasterAudio,
-    MediaKind, MediaSource, Project, ProjectId, ProjectSettings, Timeline, Track, TrackId,
-    TrackKind,
+    Animated, AudioBus, AudioEffect, AudioSend, BusId, Clip, ClipId, EqBand, EqBandKind,
+    Interpolation, Keyframe, MasterAudio, MediaKind, MediaSource, Project, ProjectId,
+    ProjectSettings, SendTap, Timeline, Track, TrackId, TrackKind,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 
@@ -131,6 +131,65 @@ pub fn lengthened(mut project: Project, seconds: i64) -> Project {
             clip.source_range = span;
         }
     }
+    project
+}
+
+/// Tracks every routed benchmark mixes.
+pub const ROUTED_TRACKS: usize = 32;
+
+/// [`ROUTED_TRACKS`] unity tracks with a reverb and a lookahead compressor: on buses the tracks
+/// output and send to, or without `buses` on the master and the first track, nothing routed.
+pub fn routed(rate: u32, buses: bool) -> Project {
+    let reverb = AudioEffect::Reverb {
+        room_size: 0.6,
+        damping: 0.4,
+        mix: if buses { 1.0 } else { 0.2 },
+    };
+    let compressor = AudioEffect::Compressor {
+        threshold_db: -30.0,
+        ratio: 4.0,
+        attack_ms: 5.0,
+        release_ms: 80.0,
+        lookahead_ms: 5.0,
+    };
+    let mut project = project(ROUTED_TRACKS, rate, false);
+    if !buses {
+        project.audio.effects.push(reverb);
+        project.timeline.tracks[0].audio.effects.push(compressor);
+        return project;
+    }
+    let id = |name: &str| BusId::new(name).expect("ID");
+    let send = |to: &str, gain: f32, tap: SendTap| AudioSend {
+        to: id(to),
+        gain: Animated::Constant { value: gain },
+        tap,
+    };
+    for (index, track) in project.timeline.tracks.iter_mut().enumerate() {
+        track.audio.output = Some(id(&format!("group-{}", index % 4)));
+        track.audio.sends = vec![
+            send("room", 0.25, SendTap::PostFader),
+            send("parallel", 0.5, SendTap::PreFader),
+        ];
+    }
+    let mut buses: Vec<AudioBus> = (0..4)
+        .map(|index| {
+            let mut group = AudioBus::new(id(&format!("group-{index}")));
+            group.output = (index < 2).then(|| id("submix"));
+            group
+        })
+        .collect();
+    let mut room = AudioBus::new(id("room"));
+    room.effects.push(reverb);
+    room.sends = vec![send("wide", 0.5, SendTap::PostFader)];
+    let mut parallel = AudioBus::new(id("parallel"));
+    parallel.effects.push(compressor);
+    buses.extend([
+        AudioBus::new(id("wide")),
+        room,
+        parallel,
+        AudioBus::new(id("submix")),
+    ]);
+    project.audio.buses = buses;
     project
 }
 

@@ -870,3 +870,90 @@ fn the_routing_edges_come_in_summing_order() {
     );
     assert_eq!(routing.order, [Track(0), Track(1), Bus(1), Bus(0)]);
 }
+
+#[test]
+fn mute_and_solo_decide_which_edges_are_live() {
+    use crate::AudioNode::{self as Node, Track};
+    use crate::AudioSink as Sink;
+    let live = |project: &Project| {
+        let routing = project.audio_routing().expect("routing");
+        let liveness = routing.liveness(project);
+        (liveness.edges, liveness.tracks, liveness.buses)
+    };
+    let mut project = audio_project();
+    project.audio.buses = vec![bus("group"), bus("return")];
+    project.audio.buses[0].sends = vec![send("return")];
+    project.timeline.tracks[0].audio.output = Some(bus_id("group"));
+    project.timeline.tracks[0].audio.sends = vec![send("return")];
+    project.timeline.tracks[1].audio.sends = vec![send("group")];
+    assert_eq!(
+        project
+            .audio_routing()
+            .expect("routing")
+            .edges
+            .iter()
+            .map(|edge| (edge.from, edge.to))
+            .collect::<Vec<_>>(),
+        [
+            (Track(0), Sink::Bus(0)),
+            (Track(1), Sink::Bus(0)),
+            (Track(0), Sink::Bus(1)),
+            (Node::Bus(0), Sink::Bus(1)),
+            (Track(1), Sink::Master),
+            (Node::Bus(0), Sink::Master),
+            (Node::Bus(1), Sink::Master),
+        ]
+    );
+    assert_eq!(
+        live(&project),
+        (vec![true; 7], vec![true, true], vec![true, true])
+    );
+
+    let mut muted = project.clone();
+    muted.audio.buses[0].muted = true;
+    assert_eq!(
+        live(&muted),
+        (
+            vec![false, false, true, false, true, false, true],
+            vec![true, true],
+            vec![false, true]
+        ),
+        "a muted bus feeds nothing, and nothing is live into it"
+    );
+
+    let mut soloed_track = project.clone();
+    soloed_track.timeline.tracks[0].audio.solo = true;
+    assert_eq!(
+        live(&soloed_track),
+        (
+            vec![true, false, true, true, false, true, true],
+            vec![true, false],
+            vec![true, true]
+        ),
+        "a soloed track is heard through its output, its sends and what they feed"
+    );
+
+    let mut soloed_bus = project.clone();
+    soloed_bus.audio.buses[1].solo = true;
+    assert_eq!(
+        live(&soloed_bus),
+        (
+            vec![true, true, true, true, false, false, true],
+            vec![true, true],
+            vec![true, true]
+        ),
+        "a soloed bus hears what flows into it, and only through it"
+    );
+
+    let mut muted_solo = soloed_track;
+    muted_solo.timeline.tracks[0].audio.muted = true;
+    assert_eq!(
+        live(&muted_solo),
+        (
+            vec![false, false, false, true, false, true, true],
+            vec![false, false],
+            vec![true, true]
+        ),
+        "a muted solo feeds nothing and still silences the other track"
+    );
+}

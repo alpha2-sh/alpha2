@@ -19,7 +19,9 @@ mod lookahead_and_settling;
 mod mixing;
 mod needs;
 mod normalization;
+mod recorded;
 mod retiming;
+mod routing;
 mod source_blocks;
 mod stretched;
 

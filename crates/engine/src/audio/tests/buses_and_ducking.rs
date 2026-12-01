@@ -4,7 +4,7 @@ use super::*;
 
 fn bus_buffer_samples(renderer: &AudioRenderer) -> usize {
     renderer
-        .buses
+        .nodes
         .iter()
         .flat_map(|bus| {
             let ducked = bus.ducker.as_ref().map(|ducking| &ducking.output);
