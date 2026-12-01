@@ -376,9 +376,7 @@ fn a_line_of_ampersands_is_read_in_time_linear_in_its_length() {
             &format!("a line of ampersands, shape {shape}"),
             (1 << 20) / alpha2_scaling_support::GROWTH,
             file,
-            |file| {
-                parse_webvtt(file).expect("a WebVTT file");
-            },
+            |file| parse_webvtt(file).expect("a WebVTT file"),
         );
     }
     for (written, read) in [
@@ -651,9 +649,7 @@ fn markup_is_read_in_time_linear_in_its_length() {
                 &format!("{what} of markup shape {shape}"),
                 16_384,
                 file,
-                |text| {
-                    std::hint::black_box(parse(text));
-                },
+                parse,
             );
         }
     }

@@ -63,9 +63,7 @@ fn lint_looks_for_hidden_clips_in_time_linear_in_the_clips() {
         "lint",
         (crate::MAX_CLIPS - 1) / alpha2_scaling_support::GROWTH.pow(2),
         with_clips,
-        |project| {
-            std::hint::black_box(project.lint());
-        },
+        Project::lint,
     );
 }
 
@@ -260,9 +258,7 @@ fn canvas_follows_are_checked_in_time_linear_in_the_clips() {
         "follow check",
         2_500,
         |count| follow_chain(count, true),
-        |project| {
-            std::hint::black_box(cycle(project));
-        },
+        cycle,
     );
 }
 

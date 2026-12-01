@@ -1010,9 +1010,7 @@ fn the_index_finds_each_clips_source_in_time_linear_in_the_clips() {
         "the active index",
         10_000 / alpha2_scaling_support::GROWTH,
         with_clips,
-        |project| {
-            ActiveIndex::build(project).expect("a large valid project");
-        },
+        |project| ActiveIndex::build(project).expect("a large valid project"),
     );
 }
 
@@ -1271,9 +1269,7 @@ fn the_planner_finds_each_composition_and_source_in_time_linear_in_the_plans() {
         "the active index's plans",
         (alpha2_model::MAX_COMPOSITIONS - 1) / alpha2_scaling_support::GROWTH,
         with_clips,
-        |project| {
-            ActiveIndex::build(project).expect("a large valid project");
-        },
+        |project| ActiveIndex::build(project).expect("a large valid project"),
     );
 }
 

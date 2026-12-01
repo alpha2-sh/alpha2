@@ -88,7 +88,7 @@ fn an_edit_list_is_applied_in_time_linear_in_the_file() {
     let reader = Mp4Reader::new(Cursor::new(file(1_600))).expect("opens");
     assert_eq!(reader.tracks().len(), 1);
     alpha2_scaling_support::assert_linear_shared("edit list", 200, file, |data| {
-        let _ = std::hint::black_box(Mp4Reader::new(Cursor::new(data.clone())));
+        Mp4Reader::new(Cursor::new(data.clone()))
     });
 }
 
@@ -141,6 +141,7 @@ fn a_flac_frame_end_is_found_in_time_linear_in_the_span() {
                 crate::open_source(Box::new(Cursor::new(data.clone()))).expect("opens");
             let track = reader.tracks()[0].id;
             let _ = std::hint::black_box(reader.next_packet(track));
+            reader
         },
     );
 }

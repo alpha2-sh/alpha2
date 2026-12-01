@@ -495,6 +495,7 @@ fn an_animation_is_sized_and_budgeted_from_its_headers_before_anything_is_decode
                     .render(MediaTime::from_ticks(at), (0, 0))
                     .expect("frame");
             }
+            source
         },
     );
 }

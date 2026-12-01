@@ -131,9 +131,7 @@ mod tests {
                     with_sources("file://new", count),
                 )
             },
-            |(before, after)| {
-                std::hint::black_box(stale_sources(before, after));
-            },
+            |(before, after)| stale_sources(before, after),
         );
     }
 

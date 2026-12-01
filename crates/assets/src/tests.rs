@@ -611,6 +611,7 @@ fn conform_takes_time_in_proportion_to_the_sources() {
         |(project, catalog)| {
             let report = conform(project, catalog, MediaPurpose::Preview);
             assert_eq!(report.sources.len(), project.sources.len());
+            report
         },
     );
 }

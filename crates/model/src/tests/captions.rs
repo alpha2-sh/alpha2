@@ -555,8 +555,6 @@ fn words_group_in_time_linear_in_their_count() {
         "word grouping",
         200_000 / alpha2_scaling_support::GROWTH,
         contiguous,
-        |words| {
-            std::hint::black_box(crate::group_words(words, u32::MAX));
-        },
+        |words| crate::group_words(words, u32::MAX),
     );
 }
