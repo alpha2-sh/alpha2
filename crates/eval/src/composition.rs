@@ -39,10 +39,15 @@ pub struct CompositionPlan {
 }
 
 impl CompositionPlan {
-    /// The effect and transition invocations the steps run, in step order.
+    /// The effect, transition and generator effect invocations the steps run, in step order.
     pub fn effects(&self) -> impl Iterator<Item = &ClipEffect> {
         self.steps.iter().filter_map(|step| match &step.op {
-            StepOp::Effect { effect, .. } | StepOp::Transition { effect, .. } => Some(effect),
+            StepOp::Effect { effect, .. }
+            | StepOp::Transition { effect, .. }
+            | StepOp::Generator {
+                generator: Generator::Effect { effect },
+                ..
+            } => Some(effect),
             _ => None,
         })
     }

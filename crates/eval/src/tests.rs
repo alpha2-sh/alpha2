@@ -1450,3 +1450,86 @@ fn audio_clips_need_no_frames() {
     assert!(needs.iter().all(|need| need.clip_id.as_str() != "clip-a"));
     assert_eq!(needs.len(), 1);
 }
+
+fn sparkle() -> alpha2_model::ClipEffect {
+    alpha2_model::ClipEffect {
+        id: "studio.sparkle".into(),
+        version: 2,
+        params: BTreeMap::new(),
+        resources: BTreeMap::new(),
+    }
+}
+
+fn with_generator_effect_source() -> Project {
+    let mut project = project();
+    let source = id(SourceId::new, "sparkle");
+    project.sources.push(MediaSource::generated(
+        source.clone(),
+        alpha2_model::Generator::Effect { effect: sparkle() },
+    ));
+    project.timeline.tracks[0].clips[0].source_id = source;
+    project
+}
+
+#[test]
+fn a_generator_effect_source_needs_no_frame() {
+    let project = with_generator_effect_source();
+    project.validate().expect("a generator effect source");
+    let index = ActiveIndex::build(&project).expect("valid project");
+    let frame = evaluate(&project, &index, MediaTime(175)).expect("matching index");
+    let clip = &frame.visual[0];
+    assert!(!clip.needs_source());
+    assert_eq!(
+        clip.generator,
+        Some(&alpha2_model::Generator::Effect { effect: sparkle() })
+    );
+    assert_eq!((clip.plan, clip.source_time), (None, MediaTime(1_150)));
+    let needs = frame_needs(&project, &index, MediaTime(175)).expect("matching index");
+    assert_eq!(needs, []);
+}
+
+#[test]
+fn a_generator_effect_is_listed_with_the_projects_effects_where_it_is_drawn() {
+    use alpha2_model::{
+        ClipComposition, Composition, CompositionId, CompositionNode, Generator, NodeId, NodeOp,
+    };
+    let listed = |project: &Project| {
+        project.validate().expect("a valid project");
+        ActiveIndex::build(project)
+            .expect("valid project")
+            .effects()
+            .map(|effect| (effect.id.clone(), effect.version))
+            .collect::<Vec<_>>()
+    };
+    let as_source = with_generator_effect_source();
+    assert_eq!(listed(&as_source), [("studio.sparkle".to_owned(), 2)]);
+
+    let composition = |output: NodeOp| Composition {
+        id: id(CompositionId::new, "look"),
+        nodes: vec![CompositionNode::new(id(NodeId::new, "made"), output)],
+        output: Some(id(NodeId::new, "made")),
+        inputs: Vec::new(),
+        controls: Vec::new(),
+    };
+    let shown = ClipComposition::new(id(CompositionId::new, "look"));
+    let mut hidden = as_source.clone();
+    hidden.compositions.push(composition(NodeOp::Generator {
+        generator: Generator::Fill {
+            paint: alpha2_model::Paint::Solid {
+                color: alpha2_model::Rgba::new(1.0, 1.0, 1.0, 1.0),
+            },
+        },
+    }));
+    hidden.timeline.tracks[0].clips[0].composition = Some(shown.clone());
+    assert_eq!(listed(&hidden), []);
+
+    let mut as_node = project();
+    as_node.compositions.push(composition(NodeOp::Generator {
+        generator: Generator::Effect { effect: sparkle() },
+    }));
+    as_node.timeline.tracks[0].clips[0].composition = Some(shown);
+    assert_eq!(listed(&as_node), [("studio.sparkle".to_owned(), 2)]);
+    let index = ActiveIndex::build(&as_node).expect("valid project");
+    let frame = evaluate(&as_node, &index, MediaTime(175)).expect("matching index");
+    assert!(!frame.visual[0].needs_source());
+}
