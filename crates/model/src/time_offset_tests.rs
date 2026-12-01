@@ -489,3 +489,39 @@ fn chains_of_offsets_count_toward_the_nesting_depth() {
         }
     );
 }
+
+#[test]
+fn a_shift_in_composition_time_moves_timeline_time_as_the_shared_corpus_pins() {
+    let corpus: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../tests/cases/composition-time-corpus.json"
+    ))
+    .expect("the corpus is JSON");
+    let int = |value: &serde_json::Value| value.as_i64().expect("an integer");
+    let mut pinned = 0;
+    for case in corpus["cases"].as_array().expect("cases") {
+        let name = case["name"].as_str().expect("a name");
+        let scale = if case["scale"].is_null() {
+            crate::TimeScale::ONE
+        } else {
+            crate::TimeScale {
+                num: u32::try_from(int(&case["scale"]["num"])).expect("u32"),
+                den: u32::try_from(int(&case["scale"]["den"])).expect("u32"),
+            }
+        };
+        for triple in case["shifted"].as_array().expect("shifted") {
+            assert_eq!(
+                scale.shifted_time(MediaTime(int(&triple[0])), MediaTime(int(&triple[1]))),
+                Some(MediaTime(int(&triple[2]))),
+                "{name}: {triple}"
+            );
+            pinned += 1;
+        }
+    }
+    assert!(pinned >= 20);
+    let no_rate = crate::TimeScale { num: 0, den: 1 };
+    assert_eq!(no_rate.shifted_time(MediaTime(5), MediaTime(1)), None);
+    assert_eq!(
+        crate::TimeScale::ONE.shifted_time(MediaTime(i64::MAX), MediaTime(1)),
+        None
+    );
+}

@@ -106,15 +106,20 @@ pub struct ActiveClip<'a> {
 }
 
 impl ActiveClip<'_> {
-    /// Whether the clip draws its own host-supplied source frame.
+    /// Whether the clip draws its own host-supplied source frame at the frame's own time.
     #[must_use]
     pub fn needs_source(&self) -> bool {
-        !self.adjustment
-            && self.generator.is_none()
-            && self.source_composition.is_none()
+        self.has_host_picture()
             && self
                 .composition
                 .is_none_or(|composition| composition.plan().uses_clip())
+    }
+
+    /// Whether the clip's picture is a host-supplied frame: not the scene beneath an adjustment
+    /// clip, a generator's drawing or a composition source.
+    #[must_use]
+    pub const fn has_host_picture(&self) -> bool {
+        !self.adjustment && self.generator.is_none() && self.source_composition.is_none()
     }
 }
 
@@ -141,7 +146,7 @@ pub struct FrameNeed {
     /// Multiple clips may read the same source at unrelated timestamps. Hosts
     /// must not make those clips share one seek position.
     pub clip_id: ClipId,
-    /// The composition step reading the source, if not the clip itself: its
+    /// The composition step reading the source, if not the clip at the frame's own time: its
     /// [`crate::Step::node`] path, prefixed with `/` for steps of a composition source. Each
     /// (clip, reader) pair keeps its own decoder cursor.
     pub reader: Option<alpha2_model::NodeId>,

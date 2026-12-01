@@ -664,6 +664,18 @@ impl TimeScale {
     pub const fn is_valid(self) -> bool {
         self.num > 0 && self.den > 0
     }
+
+    /// Timeline time `time` moved by `shift` of composition time at this rate of composition
+    /// time against timeline time: `time + shift * den / num`, rounded toward zero. A time
+    /// offset node reads the clip showing its composition there. `None` when unrepresentable
+    /// or the numerator is zero.
+    #[must_use]
+    pub fn shifted_time(self, time: MediaTime, shift: MediaTime) -> Option<MediaTime> {
+        let moved =
+            (i128::from(shift.ticks()) * i128::from(self.den)).checked_div(i128::from(self.num))?;
+        let shifted = i128::from(time.ticks()).checked_add(moved)?;
+        i64::try_from(shifted).ok().map(MediaTime)
+    }
 }
 
 impl Default for TimeScale {

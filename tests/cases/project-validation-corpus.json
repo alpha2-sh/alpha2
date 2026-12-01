@@ -58798,6 +58798,307 @@
     }
   },
   {
+    "name": "composition-time-offset-echo-of-a-reversed-clip-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "offsets",
+      "name": "Offsets",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "video",
+          "kind": "video",
+          "locator": "asset://video"
+        },
+        {
+          "id": "adjust",
+          "kind": "adjustment"
+        },
+        {
+          "id": "title",
+          "kind": "composition",
+          "composition": "card"
+        }
+      ],
+      "compositions": [
+        {
+          "id": "card",
+          "nodes": [
+            {
+              "id": "still",
+              "op": {
+                "type": "media",
+                "source_id": "video"
+              }
+            }
+          ],
+          "output": "still"
+        },
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "earlier",
+              "op": {
+                "type": "time_offset",
+                "input": "clip",
+                "offset": -8000
+              }
+            },
+            {
+              "id": "both",
+              "op": {
+                "type": "merge",
+                "layers": [
+                  {
+                    "input": "earlier"
+                  },
+                  {
+                    "input": "clip"
+                  }
+                ]
+              }
+            }
+          ],
+          "output": "both"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "v",
+            "name": "V",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "picture",
+                "source_id": "video",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                },
+                "time_map": {
+                  "type": "reverse"
+                }
+              }
+            ]
+          },
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "adjust",
+                "source_id": "adjust",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ]
+          },
+          {
+            "id": "t",
+            "name": "T",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "title",
+                "source_id": "title",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "composition-time-offset-echo-of-a-looping-clip-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "offsets",
+      "name": "Offsets",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "video",
+          "kind": "video",
+          "locator": "asset://video"
+        },
+        {
+          "id": "adjust",
+          "kind": "adjustment"
+        },
+        {
+          "id": "title",
+          "kind": "composition",
+          "composition": "card"
+        }
+      ],
+      "compositions": [
+        {
+          "id": "card",
+          "nodes": [
+            {
+              "id": "still",
+              "op": {
+                "type": "media",
+                "source_id": "video"
+              }
+            }
+          ],
+          "output": "still"
+        },
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "earlier",
+              "op": {
+                "type": "time_offset",
+                "input": "clip",
+                "offset": -8000
+              }
+            },
+            {
+              "id": "both",
+              "op": {
+                "type": "merge",
+                "layers": [
+                  {
+                    "input": "earlier"
+                  },
+                  {
+                    "input": "clip"
+                  }
+                ]
+              }
+            }
+          ],
+          "output": "both"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "v",
+            "name": "V",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "picture",
+                "source_id": "video",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 30000
+                },
+                "composition": {
+                  "id": "look"
+                },
+                "time_map": {
+                  "type": "loop",
+                  "mode": "ping_pong"
+                }
+              }
+            ]
+          },
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "adjust",
+                "source_id": "adjust",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ]
+          },
+          {
+            "id": "t",
+            "name": "T",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "title",
+                "source_id": "title",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "composition-time-offset-unconnected-ok",
     "valid": true,
     "project": {

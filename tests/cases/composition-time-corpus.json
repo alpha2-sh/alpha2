@@ -1,5 +1,5 @@
 {
-  "description": "Composition time at a timeline tick for a clip's composition reference (offset, scale, clip start): `time` pairs a timeline tick with the composition time the engine evaluates there (ClipComposition::local_time, offset + floor((tick - start) * num / den)); `first` pairs a composition time with the first timeline tick that shows it. alpha2-model and @alpha2-sh/editor (compositionTime, timelineTime) both read this file.",
+  "description": "Composition time at a timeline tick for a clip's composition reference (offset, scale, clip start): `time` pairs a timeline tick with the composition time the engine evaluates there (ClipComposition::local_time, offset + floor((tick - start) * num / den)); `first` pairs a composition time with the first timeline tick that shows it; `shifted` lists a timeline tick, a shift in composition time and the timeline tick a time offset node reads the clip at there (TimeScale::shifted_time, tick + trunc(shift * den / num)). alpha2-model and @alpha2-sh/editor (compositionTime, timelineTime) both read this file.",
   "cases": [
     {
       "name": "the engine's own example: offset 1000 at 2/3",
@@ -21,6 +21,14 @@
         [1003, 120005],
         [999, 119999],
         [0, 118500]
+      ],
+      "shifted": [
+        [120000, 1000, 121500],
+        [120000, -1000, 118500],
+        [120004, 1, 120005],
+        [120004, -1, 120003],
+        [120004, 3, 120008],
+        [120004, -3, 120000]
       ]
     },
     {
@@ -43,6 +51,12 @@
         [-5001, 0],
         [0, 3334],
         [1, 3334]
+      ],
+      "shifted": [
+        [0, 5, 3],
+        [0, -5, -3],
+        [10, 4000, 2676],
+        [10, -4000, -2656]
       ]
     },
     {
@@ -60,6 +74,11 @@
         [7, 107],
         [-3, 97],
         [250, 350]
+      ],
+      "shifted": [
+        [100, 50, 150],
+        [100, -150, -50],
+        [7, 0, 7]
       ]
     },
     {
@@ -78,6 +97,11 @@
         [1000, 432001001],
         [999, 432001000],
         [-1, 431999999]
+      ],
+      "shifted": [
+        [432000000, 1000, 432001001],
+        [432000000, -999, 431999001],
+        [432000000, 999, 432000999]
       ]
     },
     {
@@ -100,6 +124,13 @@
         [-2, 50],
         [-9, 45],
         [700, 551]
+      ],
+      "shifted": [
+        [50, 7, 55],
+        [50, -8, 45],
+        [50, 8, 55],
+        [50, 1, 50],
+        [50, -1, 50]
       ]
     }
   ]

@@ -1574,7 +1574,9 @@ fn step_node<'a>(
 ) -> Result<RenderNodeId, RenderError> {
     let input = |step: usize| step_input(built, step);
     let node = match op {
-        StepOp::Clip | StepOp::Media { .. } => return Err(RenderError::InvalidGraph),
+        StepOp::Clip | StepOp::ShiftedClip { .. } | StepOp::Media { .. } => {
+            return Err(RenderError::InvalidGraph);
+        }
         StepOp::Generator {
             generator: Generator::Shapes { .. },
             start,
