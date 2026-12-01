@@ -141,7 +141,7 @@ impl EffectParamSpec {
     pub fn accepts_animation(&self, animation: &Animated<EffectValue>) -> bool {
         match animation {
             Animated::Constant { value } => self.accepts(value),
-            Animated::Keyframes { keyframes } => keyframes
+            Animated::Keyframes { keyframes, .. } => keyframes
                 .iter()
                 .all(|keyframe| self.accepts(&keyframe.value)),
             Animated::Data(_) => self.takes_data(),

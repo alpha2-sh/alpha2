@@ -9,15 +9,13 @@ fn keys<T: Clone>(points: &[(i64, T, Interpolation)]) -> Vec<Keyframe<T>> {
         .map(|(time, value, interpolation)| Keyframe {
             time: MediaTime(*time),
             value: value.clone(),
-            interpolation: *interpolation,
+            interpolation: interpolation.clone(),
         })
         .collect()
 }
 
 fn keyed<T: Clone>(points: &[(i64, T, Interpolation)]) -> Animated<T> {
-    Animated::Keyframes {
-        keyframes: keys(points),
-    }
+    Animated::keyed(keys(points))
 }
 
 fn value_curve(curve: ValueBezier) -> Interpolation {
@@ -188,8 +186,8 @@ fn the_ends_of_a_value_curve_are_the_keys_exactly() {
 fn a_value_curve_overshoots_and_only_a_bounded_property_clamps_it() {
     let over = value_curve(ValueBezier::unweighted(2.0, 2.0));
     let under = value_curve(ValueBezier::unweighted(-2.0, -2.0));
-    let visual = |curve| VisualProperties {
-        rotation_degrees: keyed(&[(0, 0.5, curve), (100, 1.0, Interpolation::Hold)]),
+    let visual = |curve: Interpolation| VisualProperties {
+        rotation_degrees: keyed(&[(0, 0.5, curve.clone()), (100, 1.0, Interpolation::Hold)]),
         opacity: keyed(&[(0, 0.5, curve), (100, 1.0, Interpolation::Hold)]),
         ..VisualProperties::default()
     };
@@ -239,7 +237,7 @@ fn a_float_effect_parameter_follows_its_value_curve() {
 fn a_value_curve_where_no_number_is_reads_as_a_straight_line() {
     let curve = value_curve(ValueBezier::unweighted(5.0, 5.0));
     let vector = keyed(&[
-        (0, Vec2::new(0.0, 2.0), curve),
+        (0, Vec2::new(0.0, 2.0), curve.clone()),
         (100, Vec2::new(1.0, 4.0), Interpolation::Hold),
     ]);
     assert_eq!(

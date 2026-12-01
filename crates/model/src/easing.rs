@@ -381,7 +381,7 @@ impl ValueBezier {
 /// A timing curve from linear progress to eased progress, without a hold.
 ///
 /// Transitions use it directly; keyframe [`crate::Interpolation`] adds `hold`.
-#[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", from = "EasingWire")]
 pub enum Easing {
@@ -418,7 +418,7 @@ impl From<EasingWire> for Easing {
 impl Easing {
     /// Whether the curve's parameters are usable.
     #[must_use]
-    pub fn is_valid(self) -> bool {
+    pub fn is_valid(&self) -> bool {
         match self {
             Self::Linear => true,
             Self::CubicBezier(curve) => curve.is_valid(),
@@ -427,7 +427,7 @@ impl Easing {
 
     /// Eased progress for linear `progress`, which is clamped to `0..=1`.
     #[must_use]
-    pub fn apply(self, progress: f64) -> f64 {
+    pub fn apply(&self, progress: f64) -> f64 {
         match self {
             Self::Linear => progress.clamp(0.0, 1.0),
             Self::CubicBezier(curve) => curve.apply(progress),

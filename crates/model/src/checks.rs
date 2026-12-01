@@ -52,7 +52,7 @@ pub(crate) fn animated<T: crate::AnimatedValue>(
 ) -> Checked {
     let values_valid = match animation {
         Animated::Constant { value } => check(value),
-        Animated::Keyframes { keyframes } => {
+        Animated::Keyframes { keyframes, .. } => {
             if !valid_keyframes(keyframes) {
                 return Err(ValueIssue::new(at, ValueProblem::InvalidKeyframes));
             }
@@ -76,7 +76,7 @@ pub(crate) fn vec2(animation: &Animated<Vec2>, at: &str, check: fn(Vec2) -> bool
 }
 
 pub(crate) fn point(animation: &AnimatedPoint, at: &str) -> Checked {
-    if let AnimatedPoint::Keyframes { keyframes } = animation
+    if let AnimatedPoint::Keyframes { keyframes, .. } = animation
         && (keyframes.is_empty()
             || keyframes
                 .windows(2)
@@ -94,7 +94,7 @@ pub(crate) fn point(animation: &AnimatedPoint, at: &str) -> Checked {
 
 pub(crate) fn validate_paint(paint: &Animated<Paint>, at: &str) -> Checked {
     animated(paint, at, Paint::is_valid)?;
-    if let Animated::Keyframes { keyframes } = paint {
+    if let Animated::Keyframes { keyframes, .. } = paint {
         let first = paint_structure(&keyframes[0]);
         if keyframes[1..]
             .iter()

@@ -153,7 +153,7 @@ impl<'de, T: Deserialize<'de> + AnimatedValue> Deserialize<'de> for Animated<T> 
                         "this value takes no `value_bezier`; use a timing curve",
                     ));
                 }
-                Self::Keyframes { keyframes }
+                Self::keyed(keyframes)
             }
             AnimatedWire::Data(binding) if T::ACCEPTS_DATA => Self::Data(Box::new(binding)),
             AnimatedWire::Data(_) => {
@@ -198,21 +198,27 @@ impl<T: schemars::JsonSchema + AnimatedValue> schemars::JsonSchema for Animated<
 }
 
 impl<T> Animated<T> {
+    /// A value controlled by `keyframes`.
+    #[must_use]
+    pub const fn keyed(keyframes: Vec<Keyframe<T>>) -> Self {
+        Self::Keyframes { keyframes }
+    }
+
     /// The same animation with each value mapped by `map`, keeping times and interpolations.
     #[must_use]
     pub fn map<U>(&self, map: impl Fn(&T) -> U) -> Animated<U> {
         match self {
             Self::Constant { value } => Animated::Constant { value: map(value) },
-            Self::Keyframes { keyframes } => Animated::Keyframes {
-                keyframes: keyframes
+            Self::Keyframes { keyframes, .. } => Animated::keyed(
+                keyframes
                     .iter()
                     .map(|keyframe| Keyframe {
                         time: keyframe.time,
                         value: map(&keyframe.value),
-                        interpolation: keyframe.interpolation,
+                        interpolation: keyframe.interpolation.clone(),
                     })
                     .collect(),
-            },
+            ),
             Self::Data(binding) => Animated::Data(binding.clone()),
         }
     }
@@ -272,8 +278,8 @@ impl From<Animated<Vec2>> for AnimatedPoint {
     fn from(animation: Animated<Vec2>) -> Self {
         match animation {
             Animated::Constant { value } => Self::Constant { value },
-            Animated::Keyframes { keyframes } => Self::Keyframes {
-                keyframes: keyframes
+            Animated::Keyframes { keyframes, .. } => Self::keyed(
+                keyframes
                     .into_iter()
                     .map(|keyframe| PointKeyframe {
                         time: keyframe.time,
@@ -283,13 +289,19 @@ impl From<Animated<Vec2>> for AnimatedPoint {
                         in_tangent: Vec2::default(),
                     })
                     .collect(),
-            },
+            ),
             Animated::Data(binding) => Self::Data(binding),
         }
     }
 }
 
 impl AnimatedPoint {
+    /// A position controlled by `keyframes`.
+    #[must_use]
+    pub const fn keyed(keyframes: Vec<PointKeyframe>) -> Self {
+        Self::Keyframes { keyframes }
+    }
+
     /// Whether the value changes over time: keyframes or data.
     #[must_use]
     pub const fn is_animated(&self) -> bool {
@@ -378,7 +390,7 @@ fn timing_interpolation<'de, D: serde::Deserializer<'de>>(
 ///
 /// Values interpolate numerically: a rotation from 0 to 720 degrees turns twice. A host that
 /// wants the shortest path normalizes its keyframe values.
-#[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", from = "InterpolationWire")]
 pub enum Interpolation {
@@ -462,18 +474,18 @@ pub enum SegmentShape {
 impl Interpolation {
     /// What the segment does at linear `progress` (clamped to `0..=1` for an amount).
     #[must_use]
-    pub fn shape(self, progress: f64) -> SegmentShape {
+    pub fn shape(&self, progress: f64) -> SegmentShape {
         match self {
             Self::Hold => SegmentShape::Hold,
             Self::Linear => SegmentShape::Amount(Easing::Linear.apply(progress)),
             Self::CubicBezier(curve) => SegmentShape::Amount(curve.apply(progress)),
-            Self::ValueBezier(curve) => SegmentShape::Value(curve),
+            Self::ValueBezier(curve) => SegmentShape::Value(*curve),
         }
     }
 
     /// Whether the interpolation's parameters are usable.
     #[must_use]
-    pub fn is_valid(self) -> bool {
+    pub fn is_valid(&self) -> bool {
         match self {
             Self::Hold | Self::Linear => true,
             Self::CubicBezier(curve) => curve.is_valid(),
@@ -604,7 +616,7 @@ pub(crate) fn visit_keyed<T: Placed>(
     visit: &mut impl FnMut(&str, Keyed<'_>),
 ) {
     match animated {
-        Animated::Keyframes { keyframes } => {
+        Animated::Keyframes { keyframes, .. } => {
             let times = keyframes
                 .iter()
                 .map(|keyframe| keyframe.time)
@@ -623,7 +635,7 @@ pub(crate) fn visit_keyed_point(
     visit: &mut impl FnMut(&str, Keyed<'_>),
 ) {
     match animated {
-        AnimatedPoint::Keyframes { keyframes } => {
+        AnimatedPoint::Keyframes { keyframes, .. } => {
             let times = keyframes
                 .iter()
                 .map(|keyframe| keyframe.time)
@@ -648,7 +660,7 @@ impl VisualProperties {
 fn valid_vec2_animation(animation: &Animated<Vec2>) -> bool {
     match animation {
         Animated::Constant { value } => value.is_finite(),
-        Animated::Keyframes { keyframes } => {
+        Animated::Keyframes { keyframes, .. } => {
             valid_keyframes(keyframes)
                 && keyframes.iter().all(|keyframe| keyframe.value.is_finite())
         }
@@ -661,7 +673,7 @@ pub(crate) fn valid_point_animation(animation: &AnimatedPoint) -> bool {
     match animation {
         AnimatedPoint::Constant { value } => value.is_finite(),
         AnimatedPoint::Data(_) => true,
-        AnimatedPoint::Keyframes { keyframes } => {
+        AnimatedPoint::Keyframes { keyframes, .. } => {
             !keyframes.is_empty()
                 && keyframes.len() <= MAX_KEYFRAMES
                 && keyframes.windows(2).all(|pair| pair[0].time < pair[1].time)
@@ -685,7 +697,7 @@ fn valid_scalar_animation(animation: &Animated<f32>, unit_interval: bool) -> boo
     let valid_value = |value: f32| domain.contains(value);
     match animation {
         Animated::Constant { value } => valid_value(*value),
-        Animated::Keyframes { keyframes } => {
+        Animated::Keyframes { keyframes, .. } => {
             valid_keyframes(keyframes)
                 && keyframes.iter().all(|keyframe| valid_value(keyframe.value))
         }
@@ -698,7 +710,7 @@ pub(crate) fn valid_scalar_values(animation: &Animated<f32>, check: impl Fn(f32)
     let valid = |value: f32| value.is_finite() && check(value);
     match animation {
         Animated::Constant { value } => valid(*value),
-        Animated::Keyframes { keyframes } => {
+        Animated::Keyframes { keyframes, .. } => {
             valid_keyframes(keyframes) && keyframes.iter().all(|keyframe| valid(keyframe.value))
         }
         Animated::Data(_) => true,

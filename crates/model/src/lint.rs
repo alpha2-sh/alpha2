@@ -670,14 +670,14 @@ impl Keyframes<'_> {
     }
 
     fn check_point(&mut self, property: &str, animated: &AnimatedPoint) {
-        if let AnimatedPoint::Keyframes { keyframes } = animated {
+        if let AnimatedPoint::Keyframes { keyframes, .. } = animated {
             let times: Vec<MediaTime> = keyframes.iter().map(|keyframe| keyframe.time).collect();
             self.check_times(property, &times);
         }
     }
 
     fn check<T>(&mut self, property: &str, animated: &Animated<T>) {
-        if let Animated::Keyframes { keyframes } = animated {
+        if let Animated::Keyframes { keyframes, .. } = animated {
             let times: Vec<MediaTime> = keyframes.iter().map(|keyframe| keyframe.time).collect();
             self.check_times(property, &times);
         }
@@ -975,7 +975,7 @@ fn lint_shape_items(
                 geometry = true;
                 let paths: Vec<&crate::Path> = match &path.path {
                     Animated::Constant { value } => vec![value],
-                    Animated::Keyframes { keyframes } => {
+                    Animated::Keyframes { keyframes, .. } => {
                         keyframes.iter().map(|keyframe| &keyframe.value).collect()
                     }
                     Animated::Data(_) => Vec::new(),

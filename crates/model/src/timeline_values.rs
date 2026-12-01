@@ -90,7 +90,7 @@ const fn via_of_mut(binding: &mut DataBinding) -> Option<&mut ClipId> {
 
 impl<T> TimelineValue for Animated<T> {
     fn shift(&mut self, delta: i64) {
-        if let Self::Keyframes { keyframes } = self {
+        if let Self::Keyframes { keyframes, .. } = self {
             for key in keyframes {
                 key.time = MediaTime(key.time.ticks() + delta);
             }
@@ -98,7 +98,7 @@ impl<T> TimelineValue for Animated<T> {
     }
 
     fn keep_window(&mut self, window: (i64, i64)) {
-        if let Self::Keyframes { keyframes } = self {
+        if let Self::Keyframes { keyframes, .. } = self {
             let (first, last) = decisive(keyframes, |key| key.time, window);
             keyframes.truncate(last);
             keyframes.drain(..first);
@@ -119,7 +119,7 @@ impl<T> TimelineValue for Animated<T> {
 
 impl TimelineValue for AnimatedPoint {
     fn shift(&mut self, delta: i64) {
-        if let Self::Keyframes { keyframes } = self {
+        if let Self::Keyframes { keyframes, .. } = self {
             for key in keyframes {
                 key.time = MediaTime(key.time.ticks() + delta);
             }
@@ -127,7 +127,7 @@ impl TimelineValue for AnimatedPoint {
     }
 
     fn keep_window(&mut self, window: (i64, i64)) {
-        if let Self::Keyframes { keyframes } = self {
+        if let Self::Keyframes { keyframes, .. } = self {
             let (first, last) = decisive(keyframes, |key| key.time, window);
             keyframes.truncate(last);
             keyframes.drain(..first);

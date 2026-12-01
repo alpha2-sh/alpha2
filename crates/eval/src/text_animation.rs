@@ -277,7 +277,7 @@ const ANIMATOR_SCALE: std::ops::RangeInclusive<f32> = alpha2_model::ANIMATOR_SCA
 fn largest<T>(animated: &Animated<T>, component: impl Fn(&T) -> f32, bound: f32) -> f64 {
     match animated {
         Animated::Constant { value } => f64::from(component(value)),
-        Animated::Keyframes { keyframes } => keyframes
+        Animated::Keyframes { keyframes, .. } => keyframes
             .iter()
             .zip(keyframes.iter().skip(1).map(Some).chain([None]))
             .map(|(left, right)| segment_largest(left, right, &component))

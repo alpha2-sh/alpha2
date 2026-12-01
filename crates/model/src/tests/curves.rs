@@ -67,8 +67,8 @@ fn interpolation_is_a_tagged_curve_and_validates_its_control_points() {
     assert_eq!(Interpolation::Linear.shape(3.0), SegmentShape::Amount(1.0));
 
     let mut project = audio_project();
-    let gain = |interpolation| crate::Animated::Keyframes {
-        keyframes: vec![
+    let gain = |interpolation| {
+        crate::Animated::keyed(vec![
             crate::Keyframe {
                 time: MediaTime(0),
                 value: 0.0,
@@ -79,7 +79,7 @@ fn interpolation_is_a_tagged_curve_and_validates_its_control_points() {
                 value: 1.0,
                 interpolation: Interpolation::Hold,
             },
-        ],
+        ])
     };
     project.timeline.tracks[1].clips[0].audio.gain = gain(Interpolation::CubicBezier(
         CubicBezier::new(0.4, -0.5, 0.2, 1.5),
@@ -127,20 +127,18 @@ fn value_curve() -> crate::Interpolation {
 }
 
 fn keyed<T: Clone>(value: &T, interpolation: crate::Interpolation) -> crate::Animated<T> {
-    crate::Animated::Keyframes {
-        keyframes: vec![
-            crate::Keyframe {
-                time: MediaTime(0),
-                value: value.clone(),
-                interpolation,
-            },
-            crate::Keyframe {
-                time: MediaTime(60_000),
-                value: value.clone(),
-                interpolation: crate::Interpolation::Hold,
-            },
-        ],
-    }
+    crate::Animated::keyed(vec![
+        crate::Keyframe {
+            time: MediaTime(0),
+            value: value.clone(),
+            interpolation,
+        },
+        crate::Keyframe {
+            time: MediaTime(60_000),
+            value: value.clone(),
+            interpolation: crate::Interpolation::Hold,
+        },
+    ])
 }
 
 #[test]
@@ -223,11 +221,11 @@ where
         + crate::AnimatedValue,
 {
     let name = std::any::type_name::<T>();
-    let crate::Animated::Keyframes { keyframes } = keyed(value, value_curve()) else {
+    let crate::Animated::Keyframes { keyframes, .. } = keyed(value, value_curve()) else {
         unreachable!("keyed");
     };
     assert!(!crate::animation::valid_keyframes(&keyframes), "{name}");
-    let text = serde_json::to_string(&crate::Animated::Keyframes { keyframes }).expect("JSON");
+    let text = serde_json::to_string(&crate::Animated::keyed(keyframes)).expect("JSON");
     let error = serde_json::from_str::<crate::Animated<T>>(&text).expect_err(name);
     assert!(
         error.to_string().contains("value_bezier"),
@@ -253,17 +251,19 @@ fn a_value_curve_is_refused_where_the_value_is_not_a_number() {
     refuses_a_value_curve(&crate::Insets::default());
     refuses_a_value_curve(&crate::TextContent::from("text"));
 
-    let position = |interpolation| crate::AnimatedPoint::Keyframes {
-        keyframes: [0, 60_000]
-            .into_iter()
-            .map(|time| PointKeyframe {
-                time: MediaTime(time),
-                value: Vec2::new(0.5, 0.5),
-                interpolation,
-                out_tangent: Vec2::default(),
-                in_tangent: Vec2::default(),
-            })
-            .collect(),
+    let position = |interpolation: Interpolation| {
+        crate::AnimatedPoint::keyed(
+            [0, 60_000]
+                .into_iter()
+                .map(|time| PointKeyframe {
+                    time: MediaTime(time),
+                    value: Vec2::new(0.5, 0.5),
+                    interpolation: interpolation.clone(),
+                    out_tangent: Vec2::default(),
+                    in_tangent: Vec2::default(),
+                })
+                .collect(),
+        )
     };
     assert!(!crate::animation::valid_point_animation(&position(
         value_curve()

@@ -319,7 +319,7 @@ impl AudioProperties {
         !self.muted
             && match &self.gain {
                 Animated::Constant { value } => *value > 0.0,
-                Animated::Keyframes { keyframes } => {
+                Animated::Keyframes { keyframes, .. } => {
                     keyframes.iter().any(|keyframe| keyframe.value > 0.0)
                         || keyframes
                             .windows(2)
@@ -513,7 +513,7 @@ fn valid_range(animation: &Animated<f32>, domain: crate::Domain) -> bool {
     let valid = |value: f32| domain.contains(value);
     match animation {
         Animated::Constant { value } => valid(*value),
-        Animated::Keyframes { keyframes } => {
+        Animated::Keyframes { keyframes, .. } => {
             crate::animation::valid_keyframes(keyframes)
                 && keyframes.iter().all(|keyframe| valid(keyframe.value))
         }

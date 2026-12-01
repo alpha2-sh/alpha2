@@ -118,7 +118,7 @@ impl ActiveIndex {
                     from_clip: transition.from_clip.clone(),
                     to_clip: transition.to_clip.clone(),
                     timeline_range: transition.timeline_range,
-                    easing: transition.easing,
+                    easing: transition.easing.clone(),
                     effect: transition.effect.clone(),
                     track_order,
                     list_order,

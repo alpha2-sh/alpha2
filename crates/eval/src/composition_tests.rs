@@ -710,15 +710,15 @@ fn keyframed_effect(id: &str, input: &str, keyframes: usize) -> CompositionNode 
     };
     effect.params.insert(
         "amount".into(),
-        Animated::Keyframes {
-            keyframes: (0..keyframes)
+        Animated::keyed(
+            (0..keyframes)
                 .map(|at| alpha2_model::Keyframe {
                     time: MediaTime(i64::try_from(at).expect("small")),
                     value: EffectValue::Float(0.5),
                     interpolation: alpha2_model::Interpolation::Linear,
                 })
                 .collect(),
-        },
+        ),
     );
     node(
         id,

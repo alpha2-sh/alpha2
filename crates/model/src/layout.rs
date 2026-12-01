@@ -1126,7 +1126,7 @@ fn length(
     animated(animation, at, |value| {
         value.in_bounds() && check(value.value())
     })?;
-    if let Animated::Keyframes { keyframes } = animation {
+    if let Animated::Keyframes { keyframes, .. } = animation {
         let kind = keyframes[0].value.is_percent();
         if keyframes.iter().any(|key| key.value.is_percent() != kind) {
             return Err(LayoutIssue::new(at, LayoutProblem::LengthKeyframesDiffer).into());
@@ -1141,7 +1141,7 @@ fn validate_text(
     base: crate::text_animation::FontSelection<'_>,
 ) -> LayoutChecked {
     animated(content, at, |_| true)?;
-    if let Animated::Keyframes { keyframes } = content
+    if let Animated::Keyframes { keyframes, .. } = content
         && keyframes
             .iter()
             .any(|key| key.interpolation != Interpolation::Hold)
@@ -1157,7 +1157,9 @@ fn validate_text(
     };
     let runs_static = match content {
         Animated::Constant { value } => !not_static(value),
-        Animated::Keyframes { keyframes } => !keyframes.iter().any(|key| not_static(&key.value)),
+        Animated::Keyframes { keyframes, .. } => {
+            !keyframes.iter().any(|key| not_static(&key.value))
+        }
         Animated::Data(_) => true,
     };
     if !runs_static {

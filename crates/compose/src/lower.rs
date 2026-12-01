@@ -55,7 +55,7 @@ pub(crate) struct NodeMotion {
 }
 
 /// One entrance or exit.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Preset {
     pub duration: i64,
     pub easing: Easing,
@@ -195,7 +195,7 @@ pub(crate) enum AnimPrim<T> {
     Keys(Vec<KeyPrim<T>>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct KeyPrim<T> {
     pub at: KeyTime,
     pub value: T,
@@ -865,7 +865,7 @@ impl Context<'_> {
                     "a cubic_bezier has finite points with x1 and x2 in 0..=1",
                 ))
             }
-            Some(EasingChoice::Curve(easing)) => Ok(*easing),
+            Some(EasingChoice::Curve(easing)) => Ok(easing.clone()),
         }
     }
 

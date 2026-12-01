@@ -96,8 +96,8 @@ fn keyframed_effect_parameters_render_at_the_frame_time_and_clamp_only_overshoot
         source: source.clone(),
         texture: &view,
     };
-    let gain = |curve: Interpolation, start: f32| Animated::Keyframes {
-        keyframes: vec![
+    let gain = |curve: Interpolation, start: f32| {
+        Animated::keyed(vec![
             Keyframe {
                 time: MediaTime(0),
                 value: EffectValue::Float(start),
@@ -108,7 +108,7 @@ fn keyframed_effect_parameters_render_at_the_frame_time_and_clamp_only_overshoot
                 value: EffectValue::Float(1.0),
                 interpolation: Interpolation::Hold,
             },
-        ],
+        ])
     };
     let render = |param: Animated<EffectValue>, time: i64| {
         let effects = Vec::leak(vec![ClipEffect {
@@ -171,7 +171,7 @@ fn keyframed_effect_parameters_render_at_the_frame_time_and_clamp_only_overshoot
     let bulge = Interpolation::ValueBezier(alpha2_model::ValueBezier::unweighted(2.0, 2.0));
     assert_eq!(
         alpha2_eval::sample_effect_param(
-            &gain(bulge, 1.0),
+            &gain(bulge.clone(), 1.0),
             MediaTime(500),
             &alpha2_eval::SampleContext::NONE
         )
