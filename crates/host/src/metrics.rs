@@ -431,8 +431,8 @@ impl GpuEncodeBudget {
 ///
 /// The budget pays for the plane ring, then for surfaces. Two surfaces are never in the channel
 /// (being handed a frame, being encoded), so the depth is capped by what is left after those and
-/// the handoff's retention; below that it is the backend's measured default unless pinned, and a
-/// pinned depth is clamped too.
+/// the handoff's retention. Unpinned, the channel is a rendezvous; a pinned depth is clamped to
+/// that cap.
 ///
 /// # Errors
 /// A budget that cannot hold the ring and the minimum refuses before anything opens, so the export
@@ -469,7 +469,7 @@ pub fn gpu_encode_pipeline_limits(
     }
     let ceiling = (affordable - minimum).min(MAX_ENCODE_CHANNEL_DEPTH);
     let encode_channel_depth = requested_encode_depth
-        .map_or(ceiling.min(capability.default_channel_depth), |depth| {
+        .map_or(crate::DEFAULT_GPU_ENCODE_CHANNEL_DEPTH, |depth| {
             depth.min(ceiling)
         });
     Ok(ExportPipelineLimits {

@@ -194,13 +194,8 @@ fn capability_with(rate_control_modes: Vec<&'static str>) -> HardwareEncodeCapab
         plane_ring_slots: 0,
         handoff_retained_surfaces: 0,
         codec_retained_surfaces: CODEC_RETAINED_SURFACES,
-        default_channel_depth: DEFAULT_CHANNEL_DEPTH,
     }
 }
-
-/// Depths 0 to 8 ran within 0.1 % of each other on Apple silicon: the encoder paces the export, and
-/// each deeper step only holds another surface.
-const DEFAULT_CHANNEL_DEPTH: usize = 0;
 
 /// Surfaces `h264_videotoolbox` holds after `avcodec_send_frame` until its output callback
 /// consumes them. Measured on Apple silicon: six beyond the host's lease peak at every size and

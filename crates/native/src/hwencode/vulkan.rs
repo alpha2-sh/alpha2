@@ -329,14 +329,8 @@ pub(super) fn capability(
         handoff_retained_surfaces: alpha2_native_gpu::VulkanEncodeCopier::slots(),
         // Measured: the pool never exceeded the host's leases plus the copier's slots.
         codec_retained_surfaces: 0,
-        default_channel_depth: DEFAULT_CHANNEL_DEPTH,
     })
 }
-
-/// Depth 2 keeps a frame queued behind the one encoding, so uneven renders do not stall the
-/// encoder. Measured on a discrete GPU, depth 0 was about 1 % slower on a heavy 4K composition, at
-/// a cost of two extra surfaces (about 25 MiB at 4K).
-const DEFAULT_CHANNEL_DEPTH: usize = 2;
 
 /// Opens the Vulkan encoder of `request.codec` on the shared device, its input half, and the
 /// output.
