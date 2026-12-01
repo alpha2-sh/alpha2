@@ -5731,6 +5731,11 @@ export type LintIssue =
       /** Such as `style.animators[0]`, or `root.children[1].text_animators[0]` in a layout. */
       readonly at: string;
     }
+  /** A clip or `transform` node marked `motion_blur` whose transform never changes. */
+  | {
+      readonly kind: "motion_blur_without_motion";
+      readonly owner: LintOwner;
+    }
   /** A highlight over a text with no timed run (a caption track: none in any cue), which draws nothing. */
   | {
       readonly kind: "highlight_without_timed_runs";
@@ -5746,7 +5751,8 @@ export interface LintBinding {
 /**
  * A valid project's non-fatal diagnostics from the engine's `Project::lint`, in a fixed order:
  * unused sources, shapes generators, HDR sources, each track's clips, transitions and cues,
- * composition nodes, then generated sources' trees. Diagnostics never block a load or export.
+ * transform nodes marked for motion blur, composition nodes, then generated sources' trees.
+ * Diagnostics never block a load or export.
  *
  * @throws The binding's error when the project does not load, as for `loadProject`.
  */

@@ -316,6 +316,23 @@ fn frame_rate(choice: FrameRateChoice) -> Result<FrameRate, String> {
     }
 }
 
+fn project_settings(
+    (width, height): (u32, u32),
+    rate: FrameRate,
+    background: Rgb,
+    shutter: Option<alpha2_model::Shutter>,
+) -> Result<ProjectSettings, ComposeError> {
+    let settings = ProjectSettings::new(width, height, rate, 48_000)
+        .and_then(|settings| settings.with_background(background))
+        .map_err(|error| ComposeError::new("spec.canvas", error.to_string()))?;
+    match shutter {
+        Some(shutter) => settings
+            .with_shutter(shutter)
+            .map_err(|error| ComposeError::new("spec.shutter", error.to_string())),
+        None => Ok(settings),
+    }
+}
+
 impl<'a> Context<'a> {
     fn new(spec: &VideoSpec, facts: &'a Facts, fonts: &[Arc<[u8]>]) -> Result<Self, ComposeError> {
         let theme = crate::theme::resolve(&spec.theme)
@@ -346,15 +363,8 @@ impl<'a> Context<'a> {
             )
             .map_err(|error| ComposeError::new("spec.canvas.frame_rate", error))?;
         let background = custom.background.unwrap_or(theme.background);
-        let settings = ProjectSettings::new(width, height, rate, 48_000)
-            .and_then(|settings| {
-                settings.with_background(Rgb::new(
-                    background.red,
-                    background.green,
-                    background.blue,
-                ))
-            })
-            .map_err(|error| ComposeError::new("spec.canvas", error.to_string()))?;
+        let background = Rgb::new(background.red, background.green, background.blue);
+        let settings = project_settings((width, height), rate, background, spec.shutter)?;
         let measurer = if fonts.is_empty() {
             None
         } else {
@@ -1035,7 +1045,7 @@ impl<'a> Context<'a> {
         node = graph.add(NodeOp::Transform {
             input: Some(node),
             transform: self.group_transform(group, rect, len),
-            motion_blur: false,
+            motion_blur: group.transform.motion_blur,
         });
         if graph.nodes.len() > alpha2_model::MAX_COMPOSITION_NODES {
             return Err(ComposeError::new(
@@ -1948,6 +1958,7 @@ impl<'a> Context<'a> {
                 scale: None,
                 rotation: None,
                 anchor: [0.5, 0.5],
+                motion_blur: false,
             },
         };
         let mut lanes = Lanes::default();
@@ -2565,6 +2576,9 @@ impl<'a> Context<'a> {
                 let range = clip.timeline_range;
                 self.apply_motion(&mut clip.visual, &opacity, &slot.motions, range);
             }
+        }
+        for clip in &mut lane.clips {
+            clip.motion_blur = visual.motion_blur;
         }
         out.visual.push(lane);
         Ok(())

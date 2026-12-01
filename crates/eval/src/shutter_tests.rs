@@ -84,6 +84,11 @@ fn a_runtime_cap_rounds_down_to_a_power_of_two_and_below_two_turns_the_shutter_o
     assert_eq!(capped(16), Some(16));
     assert_eq!(capped(64), Some(16));
     assert_eq!(capped(u32::MAX), Some(16));
+    let uneven = FrameShutter {
+        max_samples: 6,
+        ..shutter
+    };
+    assert_eq!(uneven.capped(64).map(|capped| capped.max_samples), Some(4));
     assert_eq!(
         shutter
             .capped(8)

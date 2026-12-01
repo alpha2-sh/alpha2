@@ -202,3 +202,45 @@ fn sample_times_are_midpoints_of_the_open_interval() {
         MediaTime(i64::MAX)
     );
 }
+
+#[test]
+fn motion_blur_on_a_transform_that_never_changes_is_reported() {
+    use crate::{LintIssue, LintOwner};
+    let mut project = project();
+    let clip = project.timeline.tracks[0].clips[0].id.clone();
+    let on_clip = LintIssue::MotionBlurWithoutMotion {
+        owner: LintOwner::Clip { clip },
+    };
+    assert!(!project.lint().contains(&on_clip));
+    project.timeline.tracks[0].clips[0].motion_blur = true;
+    assert!(project.lint().contains(&on_clip));
+
+    let node = |motion_blur| {
+        crate::CompositionNode::new(
+            id(crate::NodeId::new, "placed"),
+            crate::NodeOp::Transform {
+                input: None,
+                transform: crate::VisualProperties::default(),
+                motion_blur,
+            },
+        )
+    };
+    let on_node = LintIssue::MotionBlurWithoutMotion {
+        owner: LintOwner::CompositionNode {
+            composition: id(crate::CompositionId::new, "graph"),
+            node: id(crate::NodeId::new, "placed"),
+        },
+    };
+    project.compositions.push(crate::Composition {
+        nodes: vec![node(false)],
+        ..crate::Composition::new(id(crate::CompositionId::new, "graph"))
+    });
+    assert!(!project.lint().contains(&on_node));
+    project.compositions[0].nodes = vec![node(true)];
+    assert!(project.lint().contains(&on_node));
+    assert_eq!(
+        serde_json::to_value(&on_node).expect("serializes"),
+        serde_json::json!({ "kind": "motion_blur_without_motion", "owner": {
+            "type": "composition_node", "composition": "graph", "node": "placed" } })
+    );
+}

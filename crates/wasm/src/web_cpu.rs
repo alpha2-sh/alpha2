@@ -1584,7 +1584,23 @@ impl WebCpuRenderer {
     /// Rejects a scale that is not finite, above 0 and at most 8.
     #[wasm_bindgen(js_name = setPreviewScale)]
     pub fn set_preview_scale(&mut self, scale: f32) -> Result<(), JsValue> {
-        let player = Player::new(QualityProfile::preview().with_resolution_scale(scale))
+        let player = Player::new(self.player.quality().with_resolution_scale(scale))
+            .map_err(|error| typed_error(&error))?
+            .with_missing_frame_policy(self.player.missing_frame_policy())
+            .with_prefetch_frames(self.player.prefetch_frames());
+        self.player = player;
+        Ok(())
+    }
+
+    /// Averages preview layers marked `motion_blur` from at most `samples` shutter samples from
+    /// now on, rounded down to a power of two (default 8). Below 2 they are drawn unblurred;
+    /// `undefined` takes as many as the project's shutter allows. Export uses the project's.
+    ///
+    /// # Errors
+    /// Rejects more than 64 samples.
+    #[wasm_bindgen(js_name = setPreviewShutterSamples)]
+    pub fn set_preview_shutter_samples(&mut self, samples: Option<u32>) -> Result<(), JsValue> {
+        let player = Player::new(self.player.quality().with_shutter_samples(samples))
             .map_err(|error| typed_error(&error))?
             .with_missing_frame_policy(self.player.missing_frame_policy())
             .with_prefetch_frames(self.player.prefetch_frames());

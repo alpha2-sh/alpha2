@@ -63,9 +63,7 @@ impl FrameShutter {
     /// when that leaves fewer than [`alpha2_model::MIN_SHUTTER_SAMPLES`], which averages nothing.
     #[must_use]
     pub fn capped(self, samples: u32) -> Option<Self> {
-        let max_samples = self
-            .max_samples
-            .min(samples.checked_ilog2().map(|log| 1 << log)?);
+        let max_samples = 1 << self.max_samples.min(samples).checked_ilog2()?;
         (max_samples >= alpha2_model::MIN_SHUTTER_SAMPLES).then_some(Self {
             max_samples,
             ..self

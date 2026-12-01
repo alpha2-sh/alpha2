@@ -107,6 +107,7 @@ from .types import (
     ShapeItem,
     ShapeMask,
     ShapeTransform,
+    Shutter,
     SourceId,
     Spread,
     StreamTopology,
@@ -206,6 +207,7 @@ VideoSpec = TypedDict(
         "loudness": "NotRequired[Loudness | None]",
         "name": "NotRequired[str | None]",
         "overlays": "NotRequired[list[Node]]",
+        "shutter": "NotRequired[Shutter | None]",
         "theme": "NotRequired[ThemeChoice]",
     },
 )
@@ -1203,6 +1205,8 @@ class GroupTransform(TypedDict):
     """The point it scales and turns about, `[0, 0]` the area's top left to `[1, 1]` its bottom
     right. Default `[0.5, 0.5]`.
     """
+    motion_blur: NotRequired[bool]
+    """Draws the movement with motion blur, averaged over the video's `shutter`."""
     position: NotRequired[Anim2 | None]
     """Offset in pixels, `[x, y]`. Default `[0, 0]`."""
     rotation: NotRequired[Anim | None]
@@ -1438,6 +1442,10 @@ class NodeMedia(TypedDict):
     """A label a comparison grid shows on the cell."""
     loop: NotRequired[bool]
     """Plays a video again from its start while the node lasts. Its `speed` must be 1."""
+    motion_blur: NotRequired[bool]
+    """Draws its movement (entrance, exit, zoom) with motion blur, averaged over the video's
+    `shutter`. What moves inside a video's own picture is not blurred.
+    """
     muted: NotRequired[bool]
     """Silences a video's sound."""
     opacity: NotRequired[float | None]
@@ -1510,6 +1518,10 @@ class NodeText(TypedDict):
     max_lines: NotRequired[int | None]
     """The most lines it may take. It first shrinks within `fit`; text still longer is cut after
     its last line, ended by `ellipsis`. Default: no limit.
+    """
+    motion_blur: NotRequired[bool]
+    """Draws its movement (entrance, exit) with motion blur, averaged over the video's
+    `shutter`. A reveal is not blurred.
     """
     opacity: NotRequired[float | None]
     """Opacity, 0..=1. Default 1."""

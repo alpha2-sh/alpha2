@@ -56,6 +56,10 @@ pub struct VideoSpec {
     /// in the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loudness: Option<Loudness>,
+    /// The part of each frame over which nodes marked `motion_blur` are averaged: the project's
+    /// `settings.shutter`. Default: 180 degrees centred on the frame time, 16 samples.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutter: Option<alpha2_model::Shutter>,
 }
 
 const fn compose_version() -> u32 {
@@ -488,6 +492,9 @@ pub struct GroupTransform {
     /// right. Default `[0.5, 0.5]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<[f32; 2]>,
+    /// Draws the movement with motion blur, averaged over the video's `shutter`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub motion_blur: bool,
 }
 
 /// Children one after another.
@@ -691,6 +698,10 @@ pub struct Media {
     /// How it goes out, ending at its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<Motion>,
+    /// Draws its movement (entrance, exit, zoom) with motion blur, averaged over the video's
+    /// `shutter`. What moves inside a video's own picture is not blurred.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub motion_blur: bool,
 }
 
 impl Media {
@@ -723,6 +734,7 @@ impl Media {
             align: None,
             enter: None,
             exit: None,
+            motion_blur: false,
         }
     }
 }
@@ -811,6 +823,10 @@ pub struct Text {
     /// Reveals the text a word or a line at a time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reveal: Option<Reveal>,
+    /// Draws its movement (entrance, exit) with motion blur, averaged over the video's
+    /// `shutter`. A reveal is not blurred.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub motion_blur: bool,
 }
 
 /// The font sizes a text is fitted between, in pixels.

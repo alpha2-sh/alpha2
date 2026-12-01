@@ -64,6 +64,19 @@ pub struct PlayerRequest {
     pub frames: HashMap<String, Vec<String>>,
     /// Files an SVG or Lottie source names outside itself, by source ID and locator.
     pub resources: HashMap<String, HashMap<String, String>>,
+    /// Most shutter samples the preview averages a clip or transform node marked `motion_blur`
+    /// from, rounded down to a power of two: 8 when absent, none of them blurred below 2, as many
+    /// as the project's shutter allows at 64. More than 64 is refused.
+    #[uniffi(default = None)]
+    pub shutter_samples: Option<u32>,
+}
+
+fn preview_quality(request: &PlayerRequest) -> QualityProfile {
+    let preview = QualityProfile::preview();
+    match request.shutter_samples {
+        Some(samples) => preview.with_shutter_samples(Some(samples)),
+        None => preview,
+    }
 }
 
 enum Command {
@@ -140,6 +153,9 @@ impl Player {
         let project = Project::from_json(&request.project_json)
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         let snapshot = EngineProject::new(project.clone())
+            .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+        preview_quality(&request)
+            .validate()
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         let session = Session {
             project,
@@ -668,7 +684,7 @@ impl State {
         ));
         Self {
             output: None,
-            frames: FramePlayer::new(QualityProfile::preview()).unwrap_or_default(),
+            frames: FramePlayer::new(preview_quality(&session.request)).unwrap_or_default(),
             cache: None,
             sources: sources(session, Arc::clone(&providers), None),
             providers,
@@ -1204,5 +1220,20 @@ mod tests {
         );
         assert!(!shared.playing.load(Ordering::Acquire));
         assert!(!shared.sounding.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_request_caps_the_previews_shutter_samples() {
+        let quality = |shutter_samples| {
+            preview_quality(&PlayerRequest {
+                shutter_samples,
+                ..PlayerRequest::default()
+            })
+        };
+        assert_eq!(quality(None), QualityProfile::preview());
+        assert_eq!(quality(None).shutter_samples, Some(8));
+        assert_eq!(quality(Some(0)).shutter_samples, Some(0));
+        assert_eq!(quality(Some(64)).validate(), Ok(()));
+        assert!(quality(Some(65)).validate().is_err());
     }
 }

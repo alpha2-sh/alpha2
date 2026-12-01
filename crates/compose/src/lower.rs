@@ -179,6 +179,7 @@ pub(crate) struct TransformPrim {
     pub scale: Option<AnimPrim<f32>>,
     pub rotation: Option<AnimPrim<f32>>,
     pub anchor: [f32; 2],
+    pub motion_blur: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -220,6 +221,7 @@ pub(crate) struct Visual {
     pub fade_in: i64,
     pub fade_out: i64,
     pub zoom: Option<AnimPrim<f32>>,
+    pub motion_blur: bool,
     pub content: Content,
 }
 
@@ -1060,6 +1062,7 @@ impl Context<'_> {
                 fade_in: 0,
                 fade_out: 0,
                 zoom: None,
+                motion_blur: false,
                 content: Content::Color(
                     color
                         .color
@@ -1085,6 +1088,7 @@ impl Context<'_> {
                     fade_in: 0,
                     fade_out: 0,
                     zoom: None,
+                    motion_blur: false,
                     content: Content::Layout(layout.root.clone()),
                 })))
             }
@@ -1160,6 +1164,7 @@ impl Context<'_> {
                 Some(_) => return Err(Self::error(&format!("{at}.anchor"), "an anchor is finite")),
                 None => [0.5, 0.5],
             },
+            motion_blur: transform.motion_blur,
         };
         let effects = group
             .effects
@@ -1254,6 +1259,7 @@ impl Context<'_> {
             fade_in: 0,
             fade_out: 0,
             zoom: None,
+            motion_blur: false,
             content: Content::Shape(Box::new(ShapeContent {
                 geometry,
                 fill,
@@ -1801,6 +1807,7 @@ impl Context<'_> {
             fade_in: Self::optional_time(path, "fade_in", media.fade_in)?.unwrap_or(0),
             fade_out: Self::optional_time(path, "fade_out", media.fade_out)?.unwrap_or(0),
             zoom,
+            motion_blur: media.motion_blur,
             content,
         })))
     }
@@ -1858,6 +1865,7 @@ impl Context<'_> {
             fade_in: 0,
             fade_out: 0,
             zoom: None,
+            motion_blur: false,
             content: Content::Counter(Box::new(CounterContent {
                 start: counter.start,
                 end: counter.end,
@@ -1998,6 +2006,7 @@ impl Context<'_> {
             fade_in: fade,
             fade_out: fade,
             zoom: None,
+            motion_blur: text.motion_blur,
             content: Content::Text(TextContent {
                 text: text.text.clone(),
                 font_px,
