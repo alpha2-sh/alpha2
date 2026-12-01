@@ -685,8 +685,19 @@ fn pending_source_work<'a>(
                 work.extend(frames.pending_source_work(source, time));
             }
         }
+        for (_, time) in shifted_frames(clip) {
+            work.extend(frames.pending_source_work(clip.source_id, time));
+        }
     }
     work
+}
+
+fn shifted_frames<'c>(clip: &'c ActiveClip<'_>) -> impl Iterator<Item = (usize, MediaTime)> + 'c {
+    clip.composition
+        .filter(|_| clip.has_host_picture())
+        .into_iter()
+        .flat_map(|composition| composition.shifted_clips())
+        .filter_map(|(step, time)| Some((step, time?)))
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -849,6 +860,10 @@ fn available_textures<'frame, 'eval, 'texture>(
                 complete &= media[step].is_some();
             }
         }
+        for (step, time) in shifted_frames(clip) {
+            textures.media[step] = lookup(clip.source_id, time).map(StepFrame::Media);
+            complete &= textures.media[step].is_some();
+        }
         if complete {
             available.push((clip, textures));
         }
@@ -887,6 +902,20 @@ fn attach_texts<'t>(
             .generator
             .and_then(|generator| lookup(generator, clip.source_time));
         textures.layout = laid_out(clip.plan, clip.source_time);
+        for (step, time) in clip
+            .composition
+            .iter()
+            .flat_map(ActiveComposition::shifted_clips)
+        {
+            let (Some(time), Some(slot)) = (time, textures.media.get_mut(step)) else {
+                continue;
+            };
+            *slot = match clip.generator {
+                Some(Generator::Layout { .. }) => laid_out(clip.plan, time).map(StepFrame::Layout),
+                Some(generator) => lookup(generator, time).map(StepFrame::Text),
+                None => continue,
+            };
+        }
         for (composition, media) in [
             (clip.composition, &mut textures.media),
             (clip.source_composition, &mut textures.source_media),
@@ -1462,6 +1491,35 @@ fn clip_picture<'a>(
     }
 }
 
+fn shifted_clip_picture<'a>(
+    graph: &mut RenderGraph<'a>,
+    clip: &ActiveClip<'_>,
+    source_time: MediaTime,
+    frame: Option<&StepFrame<'a>>,
+    runtime: EffectRuntime,
+) -> Result<RenderNodeId, RenderError> {
+    if clip.adjustment || clip.source_composition.is_some() {
+        return Err(RenderError::InvalidGraph);
+    }
+    match (clip.generator, frame) {
+        (Some(Generator::Text { .. }), Some(StepFrame::Text(text))) => text.add_to(graph),
+        (Some(Generator::Layout { .. }), Some(StepFrame::Layout(layout))) => layout.add_to(graph),
+        (Some(Generator::Text { .. } | Generator::Layout { .. }), _) => {
+            Err(RenderError::MissingText)
+        }
+        (Some(Generator::Shapes { .. }), _) => {
+            let plan = clip
+                .plan
+                .and_then(GeneratorPlan::shapes)
+                .ok_or(RenderError::InvalidGraph)?;
+            Ok(shapes_node(graph, plan, source_time))
+        }
+        (Some(generator), _) => Ok(generator_node(graph, generator, runtime)),
+        (None, Some(StepFrame::Media(frame))) => Ok(frame.add_to(graph)),
+        (None, _) => Err(RenderError::InvalidGraph),
+    }
+}
+
 /// A shapes generator's picture at picture time `time`, drawn as a vector scene at graph size.
 fn shapes_node(graph: &mut RenderGraph<'_>, plan: &ShapesPlan, time: MediaTime) -> RenderNodeId {
     let size = graph.size();
@@ -1507,6 +1565,7 @@ fn plan_node<'a>(
     let time = composition.time();
     let mut built: Vec<RenderNodeId> = Vec::with_capacity(plan.steps.len());
     let mut picture = None;
+    let mut outside_the_clip = None;
     for (index, step) in plan.steps.iter().enumerate() {
         let at = step.time(time);
         let step_runtime = EffectRuntime {
@@ -1521,6 +1580,23 @@ fn plan_node<'a>(
                     *picture.insert(clip_picture(renderer, graph, clip, textures, runtime)?)
                 }
                 (None, ClipStep::Unbound) => return Err(RenderError::InvalidGraph),
+            },
+            StepOp::ShiftedClip { shift } => match (clip, composition.shifted_clip_time(*shift)) {
+                (ClipStep::Picture(clip, _), Some(source_time)) => {
+                    let frame = media.get(index).and_then(Option::as_ref);
+                    shifted_clip_picture(graph, clip, source_time, frame, runtime)?
+                }
+                (ClipStep::Picture(..), None) => match outside_the_clip {
+                    Some(node) => node,
+                    None => *outside_the_clip.insert(
+                        graph
+                            .add_composite(Vec::new())
+                            .map_err(GraphError::into_render_error)?,
+                    ),
+                },
+                (ClipStep::Backdrop(_) | ClipStep::Unbound, _) => {
+                    return Err(RenderError::InvalidGraph);
+                }
             },
             StepOp::Media { .. } => match media.get(index).and_then(Option::as_ref) {
                 Some(StepFrame::Media(frame)) => frame.add_to(graph),

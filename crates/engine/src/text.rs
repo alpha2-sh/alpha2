@@ -615,6 +615,10 @@ pub(crate) fn frame_texts<'f>(frame: &'f FrameDesc<'_>) -> impl Iterator<Item = 
             let own = clip
                 .generator
                 .map(|generator| (generator, clip.source_time));
+            let shifted = clip
+                .generator
+                .into_iter()
+                .flat_map(|generator| shifted_clip_times(clip).map(move |time| (generator, time)));
             let steps = clip
                 .composition
                 .iter()
@@ -632,7 +636,7 @@ pub(crate) fn frame_texts<'f>(frame: &'f FrameDesc<'_>) -> impl Iterator<Item = 
                             _ => None,
                         })
                 });
-            own.into_iter().chain(steps)
+            own.into_iter().chain(shifted).chain(steps)
         })
         .filter_map(|(generator, time)| match generator {
             Generator::Text { text, style } => Some(FrameText {
@@ -735,6 +739,11 @@ pub(crate) fn frame_layouts<'f>(
                 .plan
                 .and_then(GeneratorPlan::layout)
                 .map(|plan| (plan, clip.source_time));
+            let shifted = clip
+                .plan
+                .and_then(GeneratorPlan::layout)
+                .into_iter()
+                .flat_map(|plan| shifted_clip_times(clip).map(move |time| (plan, time)));
             let steps = clip
                 .composition
                 .iter()
@@ -761,8 +770,17 @@ pub(crate) fn frame_layouts<'f>(
                             _ => None,
                         })
                 });
-            own.into_iter().chain(steps)
+            own.into_iter().chain(shifted).chain(steps)
         })
+}
+
+fn shifted_clip_times<'f>(
+    clip: &'f alpha2_eval::ActiveClip<'_>,
+) -> impl Iterator<Item = alpha2_time::MediaTime> + 'f {
+    clip.composition
+        .into_iter()
+        .flat_map(|composition| composition.shifted_clips())
+        .filter_map(|(_, time)| time)
 }
 
 /// A layout's identity at a render size. Equal keys draw alike with the same fonts.

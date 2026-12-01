@@ -1100,7 +1100,7 @@ impl<'a> ActiveComposition<'a> {
 
     /// Each step that draws the clip at another time, with the source time it shows
     /// ([`Self::shifted_clip_time`]).
-    pub fn shifted_clips(&self) -> impl Iterator<Item = (usize, Option<MediaTime>)> + 'a {
+    pub fn shifted_clips(&self) -> impl Iterator<Item = (usize, Option<MediaTime>)> + use<'a> {
         let composition = *self;
         self.plan
             .shifted_clips()

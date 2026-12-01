@@ -38,6 +38,7 @@ mod text_animators;
 mod text_boxes;
 mod text_fit;
 mod text_look;
+mod time_offset;
 mod timing;
 mod transition_quality;
 

@@ -287,9 +287,15 @@ fn export_from(
     offset: i64,
     frames: i64,
 ) -> Vec<(u64, u8)> {
-    let snapshot = project(offset, frames);
+    export_of(&project(offset, frames), reader)
+}
+
+fn export_of(
+    snapshot: &EngineProject,
+    reader: impl Fn() -> Box<dyn ContainerReader> + 'static,
+) -> Vec<(u64, u8)> {
     let mut exporter = Exporter::for_project(
-        &snapshot,
+        snapshot,
         QualityProfile::export(),
         alpha2_media::VideoCodec::H264,
     )
@@ -311,7 +317,7 @@ fn export_from(
     // renders.
     let budget = FrameBudget::new(1 << 30);
     export_video(
-        &snapshot,
+        snapshot,
         &mut exporter,
         (ExportRenderer::Cpu(&renderer), None),
         &mut TextTextures::new(),
@@ -330,6 +336,45 @@ fn export_from(
         Some(&(sink.0.len() as u64, sink.0.len() as u64))
     );
     sink.0
+}
+
+fn shown_through_an_echo(output: &str) -> EngineProject {
+    let mut document = project(5, 12).project().clone();
+    let look: alpha2_model::Composition = serde_json::from_str(&format!(
+        r#"{{ "id": "look", "output": "{output}", "nodes": [
+             {{ "id": "clip", "op": {{ "type": "clip" }} }},
+             {{ "id": "earlier", "op": {{ "type": "time_offset", "input": "clip", "offset": -8000 }} }},
+             {{ "id": "both", "op": {{ "type": "merge", "layers": [ {{ "input": "earlier" }},
+               {{ "input": "clip", "opacity": {{ "mode": "constant", "value": 0.5 }} }} ] }} }} ] }}"#
+    ))
+    .expect("a composition");
+    document.timeline.tracks[0].clips[0].composition =
+        Some(alpha2_model::ClipComposition::new(look.id.clone()));
+    document.compositions = vec![look];
+    EngineProject::new(document).expect("project")
+}
+
+#[test]
+fn a_shifted_clip_read_shows_the_source_frame_of_its_time_through_a_cursor_of_its_own() {
+    let plain = export(5, 12);
+    let shifted = export_of(&shown_through_an_echo("earlier"), reader);
+    assert_eq!(shifted.len(), 12);
+    assert!(
+        shifted[..2].iter().all(|(_, luma)| *luma < plain[0].1),
+        "transparent before the clip: {shifted:?}"
+    );
+    for index in 2..12 {
+        assert_eq!(shifted[index].1, plain[index - 2].1, "frame {index}");
+    }
+    let both = export_of(&shown_through_an_echo("both"), reader);
+    for index in 2..12 {
+        let (earlier, now) = (plain[index - 2].1, plain[index].1);
+        assert!(
+            earlier < both[index].1 && both[index].1 < now,
+            "frame {index}: {} between {earlier} and {now}",
+            both[index].1
+        );
+    }
 }
 
 #[test]
