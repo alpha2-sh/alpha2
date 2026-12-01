@@ -1194,17 +1194,12 @@ impl Host {
         // The renderer's result cache and two pictures in system memory: f32 RGBA on the CPU
         // renderer, rgba16float on a GPU that shares memory with the CPU. A discrete GPU's are in
         // its own memory.
-        let picture_bytes_per_pixel = if self.renderer.cpu().is_some() {
-            32
-        } else if self
-            .renderer
-            .adapter()
-            .backend
-            .eq_ignore_ascii_case("metal")
-        {
-            16
-        } else {
-            0
+        let picture_bytes_per_pixel = match &self.renderer {
+            RendererBackend::Cpu(_) => 32,
+            RendererBackend::Gpu(renderer) if renderer.gpu_capabilities().shares_system_memory => {
+                16
+            }
+            RendererBackend::Gpu(_) => 0,
         };
         let renderer = if picture_bytes_per_pixel == 0 {
             0

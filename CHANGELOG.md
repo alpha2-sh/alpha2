@@ -10,6 +10,9 @@ All notable changes to this project are documented in this file.
   (`ALPHA2_DECODE_CONCURRENCY`) on every OS; macOS ran three and took no more.
 - A GPU-resident export hands frames to the encoder one at a time on every encoder unless
   `ALPHA2_ENCODE_QUEUE_DEPTH` asks for a queue; Vulkan Video queued two.
+- The memory check before an export counts the renderer's pictures as system memory on every
+  integrated GPU and software adapter; it counted them on Metal only, so an export that could not
+  fit was not refused on other such adapters.
 - HEVC sources with an auxiliary alpha layer decode in hardware where the device decodes HEVC,
   still opaque and reported `alpha-dropped`, instead of always on the CPU. On macOS they stay in
   software: VideoToolbox returns their base layer range-converted.
