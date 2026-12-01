@@ -116,8 +116,8 @@ export interface AdapterCandidate {
 
 export interface AdapterChoice {
   /**
-   * `ALPHA2_GPU_ADAPTER` policy: `auto`, `performance`, `index:<n>` or `name:<text>`. Defaults to
-   * `auto` on Linux and macOS and `performance` on Windows.
+   * `ALPHA2_GPU_ADAPTER` policy: `auto` (the default), `performance`, `index:<n>` or
+   * `name:<text>`.
    */
   readonly policy: string;
   /** `index` of the chosen candidate; `null` when the device came from none of them. */

@@ -6,6 +6,20 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- `alpha2-host` has the same defaults on every OS. Windows now decodes video in
+  hardware where the device and the stream allow it (`auto`; it was `software`) and chooses its
+  adapter as Linux and macOS do (`ALPHA2_GPU_ADAPTER=auto`; it was `performance`): on a machine
+  with several GPUs the one that encodes the most codecs on the GPU renders, which can be the
+  integrated one. Pictures of a default export there can differ from 0.8.0 by a code, as they do
+  between decoders and adapters. `--video-decode software` and `ALPHA2_GPU_ADAPTER=performance`
+  give the earlier behaviour. The adapter report no longer says where `auto` would have rendered.
+- Hardware decode runs two decoders at once by default and at most four
+  (`ALPHA2_DECODE_CONCURRENCY`) on every OS; macOS ran three and took no more.
+- A GPU-resident export hands frames to the encoder one at a time on every encoder unless
+  `ALPHA2_ENCODE_QUEUE_DEPTH` asks for a queue; Vulkan Video queued two.
+- The memory check before an export counts the renderer's pictures as system memory on every
+  integrated GPU and software adapter; it counted them on Metal only, so an export that could not
+  fit was not refused on other such adapters.
 - HEVC sources with an auxiliary alpha layer decode in hardware where the device decodes HEVC,
   still opaque and reported `alpha-dropped`, instead of always on the CPU. On macOS they stay in
   software: VideoToolbox returns their base layer range-converted.

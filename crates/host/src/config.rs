@@ -250,20 +250,15 @@ pub fn resolve_video_rate_control(
     })
 }
 
-/// One when the pipeline is off. Otherwise `ALPHA2_DECODE_CONCURRENCY` or the platform default,
-/// clamped to the platform maximum and to `workload_parallelism`, past which shards would idle.
-pub fn configured_decode_concurrency(
-    pipeline_enabled: bool,
-    hardware_decode: bool,
-    workload_parallelism: usize,
-) -> usize {
+/// One when the pipeline is off. Otherwise `ALPHA2_DECODE_CONCURRENCY` or the default, clamped to
+/// the maximum and to `workload_parallelism`, past which shards would idle.
+pub fn configured_decode_concurrency(pipeline_enabled: bool, workload_parallelism: usize) -> usize {
     if !pipeline_enabled {
         return 1;
     }
-    let (default, maximum) = decode_concurrency_policy(hardware_decode);
     requested_decode_concurrency()
-        .unwrap_or(default)
-        .clamp(1, maximum)
+        .unwrap_or(DEFAULT_DECODE_CONCURRENCY)
+        .clamp(1, MAX_DECODE_CONCURRENCY)
         .min(workload_parallelism.max(1))
 }
 
@@ -313,17 +308,6 @@ pub fn decode_shards(request: DecodeShardRequest) -> usize {
         .max(request.decoder_shards)
 }
 
-const fn decode_concurrency_policy(hardware_decode: bool) -> (usize, usize) {
-    #[cfg(target_os = "macos")]
-    if hardware_decode {
-        // Four VideoToolbox decode shards contend for sessions and surfaces; three saturate the
-        // decoder.
-        return (3, 3);
-    }
-    let _ = hardware_decode;
-    (DEFAULT_DECODE_CONCURRENCY, MAX_DECODE_CONCURRENCY)
-}
-
 /// Chosen once when the host starts, because the renderer's device is created to match it.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum VideoDecodePolicy {
@@ -334,16 +318,13 @@ pub enum VideoDecodePolicy {
 }
 
 impl Default for VideoDecodePolicy {
-    /// `auto` on Linux and macOS, `software` on Windows, by measurement.
-    ///
-    /// `auto` is the default only where hardware decode matches software (within one code), never
-    /// falls back, is no slower (at most 1.02x steady time) and gains (at most 0.8x host CPU or
-    /// 0.95x steady time). On a 1080p30 H.264 export, Vulkan Video and `VideoToolbox` matched
-    /// software speed at about half the CPU or less; D3D12VA on an integrated GPU was up to a
-    /// quarter slower, failing the steady-time rule.
     fn default() -> Self {
         if cfg!(all(
-            any(target_os = "linux", target_os = "macos"),
+            any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "windows"
+            ),
             feature = "hwdecode"
         )) {
             Self::Auto
@@ -908,11 +889,15 @@ mod tests {
     }
 
     #[test]
-    fn the_decode_default_is_auto_where_measured() {
+    fn the_decode_default_is_auto_where_the_build_decodes_in_hardware() {
         use super::VideoDecodePolicy;
 
         let expected = if cfg!(all(
-            any(target_os = "linux", target_os = "macos"),
+            any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "windows"
+            ),
             feature = "hwdecode"
         )) {
             VideoDecodePolicy::Auto

@@ -199,7 +199,7 @@ fn old_validation_layer_host_child() {
         return;
     };
     drop(context);
-    let host = create_gpu_media_host(VideoDecodePolicy::Auto).expect("an auto host starts");
+    let host = create_gpu_test_host(VideoDecodePolicy::Auto).expect("an auto host starts");
     assert!(!host.hardware_decode_ready(), "{hazard}");
     assert_eq!(
         host.hardware_decode_unavailable.as_deref(),
@@ -210,7 +210,7 @@ fn old_validation_layer_host_child() {
         crate::assets::HardwareVideoDecode::None
     );
     drop(host);
-    let error = create_gpu_media_host(VideoDecodePolicy::HardwareRequired)
+    let error = create_gpu_test_host(VideoDecodePolicy::HardwareRequired)
         .err()
         .expect("hardware-required refuses to start");
     assert_eq!(error.code, "HARDWARE_DECODE_UNAVAILABLE");
@@ -279,7 +279,7 @@ fn parity_device() -> Option<alpha2_native_gpu::SharedMetalContext> {
         alpha2_test_support::skip!(alpha2_test_support::Capability::Videotoolbox, "{reason}");
         return None;
     }
-    if !create_gpu_media_host(VideoDecodePolicy::Auto)
+    if !create_gpu_test_host(VideoDecodePolicy::Auto)
         .expect("host")
         .hardware_decode_ready()
     {
@@ -295,7 +295,7 @@ fn parity_device() -> Option<alpha2_native_gpu::SharedMetalContext> {
 
 #[cfg(all(target_os = "windows", feature = "hwdecode"))]
 fn parity_device() -> Option<()> {
-    if create_gpu_media_host(VideoDecodePolicy::Auto)
+    if create_gpu_test_host(VideoDecodePolicy::Auto)
         .expect("host")
         .hardware_decode_ready()
     {
@@ -509,7 +509,7 @@ fn import_parity_child() {
             .expect("height"),
     );
     let hardware = policy == "hardware";
-    let mut host = create_gpu_media_host(if hardware {
+    let mut host = create_gpu_test_host(if hardware {
         VideoDecodePolicy::HardwareRequired
     } else {
         VideoDecodePolicy::Software
@@ -685,7 +685,7 @@ fn a_surface_that_cannot_be_imported_reaches_the_frame_through_a_download() {
         return;
     };
     #[cfg(target_os = "windows")]
-    let Some(context) = create_gpu_media_host(VideoDecodePolicy::Auto)
+    let Some(context) = create_gpu_test_host(VideoDecodePolicy::Auto)
         .expect("host")
         .decode_d3d12()
     else {
@@ -1036,7 +1036,7 @@ fn a_synchronous_export_decodes_in_software() {
         parse_request(&request.to_string()).expect("request")
     };
     for policy in [VideoDecodePolicy::Software, VideoDecodePolicy::Auto] {
-        let mut host = create_gpu_media_host(policy).expect("host");
+        let mut host = create_gpu_test_host(policy).expect("host");
         let result = host
             .handle(
                 request(&format!("{}.mp4", policy.as_str())),
@@ -1058,7 +1058,7 @@ fn a_synchronous_export_decodes_in_software() {
         );
         assert_eq!(performance["hardwareDecodedFrames"], json!(0));
     }
-    match create_gpu_media_host(VideoDecodePolicy::HardwareRequired) {
+    match create_gpu_test_host(VideoDecodePolicy::HardwareRequired) {
         Ok(mut host) => {
             let error = host
                 .handle(request("strict.mp4"), &mut |_| Ok(()))
@@ -1121,7 +1121,7 @@ fn a_build_without_hardware_decode_refuses_hardware_required_at_startup() {
         ),
         feature = "hwdecode"
     ));
-    match create_gpu_media_host(VideoDecodePolicy::HardwareRequired) {
+    match create_gpu_test_host(VideoDecodePolicy::HardwareRequired) {
         Err(error) if !built => {
             assert_eq!(
                 error.code, "HARDWARE_DECODE_UNAVAILABLE",
@@ -1212,7 +1212,7 @@ fn extraction_reads_the_same_bytes_from_hardware_and_software_decode() {
 #[test]
 fn a_strict_export_with_a_software_frame_fails_before_its_output_exists() {
     let _gpu = gpu_test_lock();
-    let mut host = match create_gpu_media_host(VideoDecodePolicy::HardwareRequired) {
+    let mut host = match create_gpu_test_host(VideoDecodePolicy::HardwareRequired) {
         Ok(host) => host,
         Err(error) => {
             alpha2_test_support::skip!(

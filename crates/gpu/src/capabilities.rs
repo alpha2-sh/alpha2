@@ -41,6 +41,9 @@ pub struct Capabilities {
     /// Whether the adapter rasterizes on the CPU (lavapipe, llvmpipe, `SwiftShader`, WARP),
     /// where shaders pay full cost per pixel regardless of skipped branches.
     pub software_rasterizer: bool,
+    /// Whether the adapter's textures are in system memory (an integrated GPU or a software
+    /// rasterizer) instead of memory of its own.
+    pub shares_system_memory: bool,
     /// The DX12 shader compiler (`FXC`, `DXC <path>`, ...); empty on other backends.
     pub shader_compiler: String,
 }
@@ -70,6 +73,7 @@ impl Capabilities {
             driver: driver.into(),
             driver_info: driver_info.into(),
             software_rasterizer: false,
+            shares_system_memory: false,
             shader_compiler: shader_compiler.into(),
         }
     }
@@ -103,6 +107,7 @@ impl Capabilities {
         };
         let half_float = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
         let software_rasterizer = software_adapter(&info);
+        let shares_system_memory = software_rasterizer || shares_system_memory(info.device_type);
         Self {
             tier: tier_for(&adapter.get_downlevel_capabilities()),
             intermediate_format: intermediate_format_for(half_float),
@@ -113,9 +118,17 @@ impl Capabilities {
             driver: info.driver,
             driver_info: info.driver_info,
             software_rasterizer,
+            shares_system_memory,
             shader_compiler,
         }
     }
+}
+
+const fn shares_system_memory(device_type: wgpu::DeviceType) -> bool {
+    matches!(
+        device_type,
+        wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::Cpu
+    )
 }
 
 /// Software rasterizer names: wgpu-hal's GL list plus WARP, which browsers reach through ANGLE
@@ -215,6 +228,16 @@ mod tests {
             intermediate_format_for(half_float(Usages::empty(), Flags::empty())),
             IntermediateFormat::Rgba8Unorm
         );
+    }
+
+    #[test]
+    fn integrated_and_software_adapters_share_system_memory() {
+        use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
+        assert!(shares_system_memory(IntegratedGpu));
+        assert!(shares_system_memory(Cpu));
+        for own in [DiscreteGpu, VirtualGpu, Other] {
+            assert!(!shares_system_memory(own), "{own:?}");
+        }
     }
 
     #[test]

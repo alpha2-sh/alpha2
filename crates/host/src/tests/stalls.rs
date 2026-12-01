@@ -153,7 +153,7 @@ fn a_stall_after_a_failed_hardware_open_is_not_reported_on_the_gpu() {
     };
     // D3D12VA has no MPEG-4 Part 2 decoder either.
     #[cfg(target_os = "windows")]
-    let Some(context) = create_gpu_media_host(VideoDecodePolicy::Auto)
+    let Some(context) = create_gpu_test_host(VideoDecodePolicy::Auto)
         .expect("host")
         .decode_d3d12()
     else {

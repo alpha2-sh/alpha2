@@ -187,9 +187,6 @@ pub struct HardwareEncodeCapability {
     pub handoff_retained_surfaces: usize,
     /// Surfaces the encoder holds after accepting them, until consumed. Also on top of the host's.
     pub codec_retained_surfaces: usize,
-    /// The default encode channel depth (`ALPHA2_ENCODE_QUEUE_DEPTH` overrides): the smallest depth
-    /// within 3 % of the best measured per-frame time on this backend.
-    pub default_channel_depth: usize,
 }
 
 impl HardwareEncodeCapability {

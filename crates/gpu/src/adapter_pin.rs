@@ -1,14 +1,13 @@
 //! `ALPHA2_GPU_ADAPTER` and the order adapters are tried in without a pin.
 
 /// How the renderer's adapter is chosen (`ALPHA2_GPU_ADAPTER`).
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum AdapterPolicy {
     /// Rank hardware adapters by GPU encode and decode, then high-performance order
-    /// ([`crate::rank_adapters`]). Requests without video context use the high-performance order
-    /// alone. The default on Linux and macOS.
+    /// ([`crate::rank_adapters`]); requests without video context rank by that order alone.
+    #[default]
     Auto,
     /// The first hardware adapter in the high-performance order, whatever it encodes or decodes.
-    /// The default on Windows ([`Self::platform_default`]).
     Performance,
     /// The adapter at this position of its backend's enumeration.
     Index(usize),
@@ -17,49 +16,23 @@ pub enum AdapterPolicy {
 }
 
 impl AdapterPolicy {
-    /// The policy when `ALPHA2_GPU_ADAPTER` is unset: `auto` on Linux and macOS, `performance` on
-    /// Windows. On Windows `auto` often picks an Intel integrated GPU, where the bundled wgpu-hal
-    /// can leave DX12 textures uncleared, so `auto` there is opt-in.
-    #[must_use]
-    pub const fn platform_default() -> Self {
-        if cfg!(target_os = "windows") {
-            Self::Performance
-        } else {
-            Self::Auto
-        }
-    }
-
-    /// The policy `value` names; unset and empty give [`Self::platform_default`]. Any other text
-    /// that is not a number is a name pin.
+    /// The policy `value` names; unset and empty give `auto`. Any other text that is not a number
+    /// is a name pin.
     #[must_use]
     pub fn parse(value: Option<&str>) -> Self {
-        Self::parse_set(value).unwrap_or_else(Self::platform_default)
-    }
-
-    /// The policy `value` names, or `None` when it names none (unset or empty).
-    #[must_use]
-    pub fn parse_set(value: Option<&str>) -> Option<Self> {
         match value.map(str::trim) {
-            None | Some("") => None,
-            Some("auto") => Some(Self::Auto),
-            Some("performance") => Some(Self::Performance),
-            Some(text) => Some(
-                text.parse::<usize>()
-                    .map_or_else(|_| Self::Name(text.to_owned()), Self::Index),
-            ),
+            None | Some("" | "auto") => Self::Auto,
+            Some("performance") => Self::Performance,
+            Some(text) => text
+                .parse::<usize>()
+                .map_or_else(|_| Self::Name(text.to_owned()), Self::Index),
         }
     }
 
-    /// The policy `ALPHA2_GPU_ADAPTER` names, else [`Self::platform_default`].
+    /// The policy `ALPHA2_GPU_ADAPTER` names, else `auto`.
     #[must_use]
     pub fn from_env() -> Self {
         Self::parse(std::env::var("ALPHA2_GPU_ADAPTER").ok().as_deref())
-    }
-
-    /// The policy `ALPHA2_GPU_ADAPTER` names, or `None` when it is unset.
-    #[must_use]
-    pub fn set_in_env() -> Option<Self> {
-        Self::parse_set(std::env::var("ALPHA2_GPU_ADAPTER").ok().as_deref())
     }
 
     /// Whether this policy names one adapter.
@@ -160,18 +133,11 @@ mod tests {
     use wgpu::DeviceType::{Cpu, DiscreteGpu, IntegratedGpu, Other, VirtualGpu};
 
     #[test]
-    fn a_policy_is_auto_performance_an_index_or_a_name_and_unset_is_the_platform_default() {
-        assert_eq!(
-            AdapterPolicy::platform_default(),
-            if cfg!(target_os = "windows") {
-                AdapterPolicy::Performance
-            } else {
-                AdapterPolicy::Auto
-            }
-        );
+    fn a_policy_is_auto_performance_an_index_or_a_name_and_unset_is_auto() {
+        assert_eq!(AdapterPolicy::default(), AdapterPolicy::Auto);
         for (value, policy) in [
-            (None, AdapterPolicy::platform_default()),
-            (Some(""), AdapterPolicy::platform_default()),
+            (None, AdapterPolicy::Auto),
+            (Some(""), AdapterPolicy::Auto),
             (Some(" auto "), AdapterPolicy::Auto),
             (Some("performance"), AdapterPolicy::Performance),
             (Some("1"), AdapterPolicy::Index(1)),

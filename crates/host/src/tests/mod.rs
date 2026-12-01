@@ -108,26 +108,6 @@ fn create_gpu_test_host(policy: VideoDecodePolicy) -> Result<Host, HostError> {
     crate::create_host_with(policy, crate::config::RendererPolicy::Gpu)
 }
 
-/// `ALPHA2_GPU_ADAPTER`, else `auto`. On a hybrid Windows laptop the default (`performance`)
-/// passes over the integrated GPU, the only one whose D3D12 device decodes and encodes.
-fn media_adapter() -> crate::adapter_choice::AdapterPolicy {
-    crate::adapter_choice::AdapterPolicy::set_in_env()
-        .unwrap_or(crate::adapter_choice::AdapterPolicy::Auto)
-}
-
-#[cfg(all(
-    any(target_os = "linux", target_os = "macos", target_os = "windows"),
-    feature = "hwencode"
-))]
-fn create_media_host(policy: VideoDecodePolicy) -> Result<Host, HostError> {
-    let renderer = crate::config::RendererPolicy::from_env().map_err(HostError::invalid_input)?;
-    crate::create_host_on(policy, renderer, &media_adapter())
-}
-
-fn create_gpu_media_host(policy: VideoDecodePolicy) -> Result<Host, HostError> {
-    crate::create_host_on(policy, crate::config::RendererPolicy::Gpu, &media_adapter())
-}
-
 /// Asserts that `budget` is the default, possibly fitted to a small machine or the device memory.
 fn assert_unrequested(budget: &Value) {
     assert!(
@@ -335,7 +315,7 @@ fn h264_gpu_output(host: &Host) -> Result<alpha2_native::HardwareEncodeCapabilit
 fn gpu_output_host(
     policy: VideoDecodePolicy,
 ) -> Option<(Host, alpha2_native::HardwareEncodeCapability)> {
-    let host = create_media_host(policy).expect("host");
+    let host = create_host(policy).expect("host");
     match h264_gpu_output(&host) {
         Ok(capability) => Some((host, capability)),
         Err(reason) => {

@@ -71,7 +71,7 @@ fn d3d12va_test_encode_child() {
 #[test]
 fn software_decode_does_not_decode_on_the_encode_device() {
     let _gpu = gpu_test_lock();
-    let mut host = create_media_host(VideoDecodePolicy::Software).expect("host");
+    let mut host = create_host(VideoDecodePolicy::Software).expect("host");
     let Some(shared) = host.shared_d3d12.clone() else {
         alpha2_test_support::skip!(
             alpha2_test_support::Capability::D3d12Encode,
@@ -145,7 +145,7 @@ fn software_decode_does_not_decode_on_the_encode_device() {
 #[test]
 fn the_d3d12va_test_encode_runs_in_a_child_process() {
     let _gpu = gpu_test_lock();
-    let host = create_media_host(VideoDecodePolicy::Auto).expect("host");
+    let host = create_host(VideoDecodePolicy::Auto).expect("host");
     let Some(shared) = host.shared_d3d12.clone() else {
         alpha2_test_support::skip!(
             alpha2_test_support::Capability::D3d12Encode,
@@ -198,7 +198,7 @@ fn every_d3d12va_refusal_falls_back_with_its_reason() {
     use crate::d3d12va_probe::InjectedRefusal;
     let _gpu = gpu_test_lock();
     let started = Instant::now();
-    let host = create_media_host(VideoDecodePolicy::Auto).expect("host");
+    let host = create_host(VideoDecodePolicy::Auto).expect("host");
     let unforced_start = started.elapsed();
     let Some(shared) = host.shared_d3d12.clone() else {
         alpha2_test_support::skip!(
@@ -248,7 +248,7 @@ fn every_d3d12va_refusal_falls_back_with_its_reason() {
         let case = format!("{refusal:?}");
         let _forced = crate::d3d12va_probe::inject(refusal, timeout);
         let started = Instant::now();
-        let mut host = create_media_host(VideoDecodePolicy::Auto).expect("host");
+        let mut host = create_host(VideoDecodePolicy::Auto).expect("host");
         let start = started.elapsed();
         assert!(
             start <= unforced_start + timeout + Duration::from_secs(5),
@@ -318,37 +318,12 @@ fn every_d3d12va_refusal_falls_back_with_its_reason() {
     }
 }
 
-/// With `ALPHA2_GPU_ADAPTER` unset, Windows renders on the high-performance adapter; on a hybrid
-/// laptop that is the discrete GPU, whose D3D12 device has no video encoder.
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 #[test]
-#[allow(clippy::too_many_lines)]
-fn the_windows_default_renders_by_performance_and_auto_on_the_adapter_that_encodes() {
+fn auto_renders_on_the_adapter_that_encodes_the_most_codecs() {
     use crate::adapter_choice::AdapterPolicy;
     use crate::config::VideoInputPolicy;
     let _gpu = gpu_test_lock();
-    if AdapterPolicy::set_in_env().is_none() {
-        let host = create_host(VideoDecodePolicy::Software).expect("host");
-        let report = host.adapter_choice.clone().expect("a DX12 host's choice");
-        assert_eq!(report.policy, AdapterPolicy::Performance, "{report:?}");
-        assert_eq!(
-            report.reason,
-            alpha2_gpu::ChoiceReason::PerformancePolicy,
-            "{report:?}"
-        );
-        let first = report
-            .records
-            .iter()
-            .find(|record| !record.software && record.renders.is_ok())
-            .or_else(|| report.records.iter().find(|record| record.renders.is_ok()))
-            .expect("an adapter that renders");
-        assert_eq!(first.name, host.renderer.adapter().name);
-        assert!(
-            report.explanation.contains("ALPHA2_GPU_ADAPTER is unset"),
-            "{}",
-            report.explanation
-        );
-    }
     let mut host = match crate::create_host_on(
         VideoDecodePolicy::Software,
         crate::config::RendererPolicy::Gpu,
@@ -427,7 +402,7 @@ fn the_windows_default_renders_by_performance_and_auto_on_the_adapter_that_encod
 fn each_codec_takes_the_gpu_path_or_says_why_not() {
     use crate::config::VideoInputPolicy;
     let _gpu = gpu_test_lock();
-    let mut host = create_media_host(VideoDecodePolicy::Auto).expect("host");
+    let mut host = create_host(VideoDecodePolicy::Auto).expect("host");
     let directory = scratch_directory("d3d12va-per-codec");
     for codec in crate::adapter_choice::ENCODE_CODECS {
         let output = directory.join(format!("{}.mp4", codec.as_str()));

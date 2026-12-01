@@ -201,7 +201,6 @@ impl Host {
             codec_thread_allocation(CodecThreadRequest {
                 decode_concurrency: configured_decode_concurrency(
                     pipeline_enabled,
-                    hardware_decode,
                     workload_parallelism,
                 )
                 .min(sessions),

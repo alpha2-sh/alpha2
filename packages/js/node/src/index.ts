@@ -128,8 +128,8 @@ export interface Alpha2NodeOptions extends ResolveHostBinaryOptions {
   /** Most host processes the client runs at once, each running one request. Defaults to one. */
   readonly concurrency?: number;
   /**
-   * Video decode path for every request. Unset uses the host default: "auto" on Linux and macOS,
-   * "software" on Windows. "hardware-required" fails instead of decoding a frame on the CPU.
+   * Video decode path for every request. Unset uses the host default, "auto".
+   * "hardware-required" fails instead of decoding a frame on the CPU.
    */
   readonly videoDecode?: VideoDecodeMode;
   /**

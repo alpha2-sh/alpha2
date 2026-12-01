@@ -543,7 +543,6 @@ fn capability_with(encoder: Encoder, extent: &D3D12EncodeExtent) -> HardwareEnco
         // The copier keeps each copy's frame in its slot until the slot is reused.
         handoff_retained_surfaces: alpha2_native_gpu::D3D12EncodeCopier::slots(),
         codec_retained_surfaces: CODEC_RETAINED_SURFACES,
-        default_channel_depth: DEFAULT_CHANNEL_DEPTH,
     }
 }
 
@@ -554,10 +553,6 @@ fn capability_with(encoder: Encoder, extent: &D3D12EncodeExtent) -> HardwareEnco
 /// channel depths; `the_pool_allocates_within_the_host_leases_plus_the_retained_surfaces` checks it
 /// on whatever adapter runs it.
 const CODEC_RETAINED_SURFACES: usize = 0;
-
-/// Depths 0 to 8 ran within 3 % of each other at 1080p and 4K on an integrated GPU, and depth 0
-/// holds the fewest surfaces.
-const DEFAULT_CHANNEL_DEPTH: usize = 0;
 
 /// Runs the one test encode of `encoder` on this device, or returns the earlier answer.
 ///

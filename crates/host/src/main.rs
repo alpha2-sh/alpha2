@@ -128,6 +128,8 @@ const MIN_ENCODE_CHANNEL_DEPTH: usize = 2;
 /// Beyond this the channel holds more frames than any measured bubble consumes, each a full packed
 /// frame of memory.
 const MAX_ENCODE_CHANNEL_DEPTH: usize = 8;
+#[cfg(feature = "hwencode")]
+const DEFAULT_GPU_ENCODE_CHANNEL_DEPTH: usize = 0;
 const DEFAULT_AUDIO_WINDOW_BYTES: u64 = 256 * 1024 * 1024;
 const DEFAULT_DECODE_QUEUE_BYTES: u64 = 256 * 1024 * 1024;
 /// Two sources at their own decoded-frame budget ([`alpha2_extensions::DEFAULT_FRAME_BUDGET`]).
@@ -1031,10 +1033,7 @@ fn create_gpu_host_with_adapter(
         metal_adapter_report(adapter_policy, &host, no_shared_device),
     );
     #[cfg(all(target_os = "windows", feature = "hwdevice"))]
-    let report = windows_default_note(
-        product_device_report(dx12.report.take(), adapter_policy, &host, None),
-        decode_on_gpu,
-    );
+    let report = product_device_report(dx12.report.take(), adapter_policy, &host, None);
     #[cfg(not(any(
         all(target_os = "linux", feature = "hwdevice"),
         all(target_os = "macos", feature = "hwdevice"),
@@ -1306,37 +1305,6 @@ fn product_device_report(
         .or_else(|| (!report.explanation.is_empty()).then(|| report.explanation.clone()))
         .unwrap_or_else(|| "no shared device was wanted".to_owned());
     report.explanation = format!("{name} renders as the product device: {why}");
-    report
-}
-
-/// When `ALPHA2_GPU_ADAPTER` was unset, notes that Windows used the high-performance order and
-/// where `auto` would have rendered, so the user learns how to ask for it.
-#[cfg(all(target_os = "windows", feature = "hwdevice"))]
-fn windows_default_note(
-    mut report: crate::adapter_choice::AdapterChoiceReport,
-    decode_allowed: bool,
-) -> crate::adapter_choice::AdapterChoiceReport {
-    use crate::adapter_choice::AdapterPolicy;
-    if report.policy != AdapterPolicy::Performance || AdapterPolicy::set_in_env().is_some() {
-        return report;
-    }
-    let auto = alpha2_gpu::rank_adapters(&report.records, &AdapterPolicy::Auto, decode_allowed)
-        .ok()
-        .and_then(|order| order.order.first().copied())
-        .filter(|&at| Some(at) != report.chosen);
-    let hint = auto.map_or_else(String::new, |at| {
-        format!(
-            "; ALPHA2_GPU_ADAPTER=auto would render on {} ({})",
-            report.records[at].name,
-            report.records[at].summary()
-        )
-    });
-    report.explanation = format!(
-        "{}; ALPHA2_GPU_ADAPTER is unset, and Windows renders by the high-performance order \
-         because some Intel integrated GPUs draw leftover memory into DX12 textures with this \
-         build's wgpu-hal{hint}",
-        report.explanation
-    );
     report
 }
 
