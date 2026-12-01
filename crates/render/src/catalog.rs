@@ -5,7 +5,7 @@ use crate::{
     EffectDef, EffectKind, EffectResourceKind, ParamSpec, ParamType, ParamUnit, ParamValue,
 };
 
-/// The engine-owned effect catalog as JSON, without shader source.
+/// The engine-owned effect, transition and generator catalog as JSON, without shader source.
 #[must_use]
 pub fn builtin_catalog() -> Value {
     let entries = |groups: Vec<(&'static str, Vec<EffectDef>)>| {
@@ -186,12 +186,14 @@ mod tests {
         let definitions = crate::builtin_effect_definitions()
             .into_iter()
             .chain(crate::builtin_transition_definitions())
+            .chain(crate::builtin_generator_definitions())
             .collect::<Vec<_>>();
         let entries = catalog["effects"]
             .as_array()
             .unwrap()
             .iter()
             .chain(catalog["transitions"].as_array().unwrap())
+            .chain(catalog["generators"].as_array().unwrap())
             .collect::<Vec<_>>();
         assert_eq!(entries.len(), definitions.len());
         for (entry, definition) in entries.into_iter().zip(&definitions) {
@@ -206,11 +208,37 @@ mod tests {
     }
 
     #[test]
+    fn generators_are_listed_as_generators_without_inputs() {
+        let catalog = builtin_catalog();
+        let ids = catalog["generators"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                assert_eq!(entry["kind"], "generator", "{}", entry["id"]);
+                assert_eq!(entry["inputs"], json!([]), "{}", entry["id"]);
+                assert!(entry.get("coverage_commutes").is_none());
+                entry["id"].as_str().unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ids,
+            [
+                "alpha2.generator.fractal-noise",
+                "alpha2.generator.cellular-noise",
+                "alpha2.generator.checkerboard",
+                "alpha2.generator.grid",
+            ]
+        );
+    }
+
+    #[test]
     fn every_built_in_is_alpha2_s_own_or_a_gl_transitions_port() {
         // A source with other terms needs a notice and an exception here.
         let own = crate::builtins::ALPHA2_EFFECT_LICENSE;
         for definition in crate::builtin_effect_definitions()
             .into_iter()
+            .chain(crate::builtin_generator_definitions())
             .chain(crate::builtins::internal_effect_definitions())
         {
             assert_eq!(
@@ -254,6 +282,7 @@ mod tests {
             .unwrap()
             .iter()
             .chain(catalog["transitions"].as_array().unwrap())
+            .chain(catalog["generators"].as_array().unwrap())
         {
             for param in entry["params"].as_array().unwrap() {
                 let kind = param["type"].as_str().unwrap();
@@ -279,6 +308,7 @@ mod tests {
             .unwrap()
             .iter()
             .chain(catalog["transitions"].as_array().unwrap())
+            .chain(catalog["generators"].as_array().unwrap())
         {
             for param in entry["params"].as_array().unwrap() {
                 if param["type"] == "color" {

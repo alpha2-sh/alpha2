@@ -3365,7 +3365,466 @@
       "version": 1
     }
   ],
-  "generators": [],
+  "generators": [
+    {
+      "group": "Noise",
+      "id": "alpha2.generator.fractal-noise",
+      "inputs": [],
+      "kind": "generator",
+      "label": "Fractal Noise",
+      "params": [
+        {
+          "animatable": false,
+          "default": 0,
+          "enumValues": [
+            "smooth",
+            "turbulent"
+          ],
+          "label": "Kind",
+          "max": null,
+          "min": null,
+          "name": "kind",
+          "step": null,
+          "type": "enum",
+          "unit": "enum"
+        },
+        {
+          "animatable": true,
+          "default": 8.0,
+          "enumValues": [],
+          "label": "Scale",
+          "max": 256.0,
+          "min": 0.5,
+          "name": "scale",
+          "step": 1.0,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0
+          ],
+          "enumValues": [],
+          "label": "Stretch",
+          "max": 20.0,
+          "min": 0.05000000074505806,
+          "name": "stretch",
+          "step": 0.009999999776482582,
+          "type": "vec2",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Rotation",
+          "max": 3600.0,
+          "min": -3600.0,
+          "name": "rotation",
+          "step": 1.0,
+          "type": "float",
+          "unit": "degrees"
+        },
+        {
+          "animatable": true,
+          "default": [
+            0.0,
+            0.0
+          ],
+          "enumValues": [],
+          "label": "Offset",
+          "max": null,
+          "min": null,
+          "name": "offset",
+          "step": null,
+          "type": "vec2",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 4.0,
+          "enumValues": [],
+          "label": "Complexity",
+          "max": 8.0,
+          "min": 1.0,
+          "name": "complexity",
+          "step": 0.10000000149011612,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.5,
+          "enumValues": [],
+          "label": "Sub Influence",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "sub_influence",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 2.0,
+          "enumValues": [],
+          "label": "Sub Scaling",
+          "max": 4.0,
+          "min": 1.0,
+          "name": "sub_scaling",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Evolution",
+          "max": 360000.0,
+          "min": -360000.0,
+          "name": "evolution",
+          "step": 1.0,
+          "type": "float",
+          "unit": "degrees"
+        },
+        {
+          "animatable": true,
+          "default": 1.0,
+          "enumValues": [],
+          "label": "Contrast",
+          "max": 10.0,
+          "min": 0.0,
+          "name": "contrast",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Brightness",
+          "max": 1.0,
+          "min": -1.0,
+          "name": "brightness",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Seed",
+          "max": 65535.0,
+          "min": 0.0,
+          "name": "seed",
+          "step": 1.0,
+          "type": "float",
+          "unit": "normalized"
+        }
+      ],
+      "resources": [],
+      "version": 1
+    },
+    {
+      "group": "Noise",
+      "id": "alpha2.generator.cellular-noise",
+      "inputs": [],
+      "kind": "generator",
+      "label": "Cellular Noise",
+      "params": [
+        {
+          "animatable": false,
+          "default": 0,
+          "enumValues": [
+            "distance",
+            "edges",
+            "cells"
+          ],
+          "label": "Kind",
+          "max": null,
+          "min": null,
+          "name": "kind",
+          "step": null,
+          "type": "enum",
+          "unit": "enum"
+        },
+        {
+          "animatable": true,
+          "default": 8.0,
+          "enumValues": [],
+          "label": "Scale",
+          "max": 256.0,
+          "min": 0.5,
+          "name": "scale",
+          "step": 1.0,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 1.0,
+          "enumValues": [],
+          "label": "Jitter",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "jitter",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Rotation",
+          "max": 3600.0,
+          "min": -3600.0,
+          "name": "rotation",
+          "step": 1.0,
+          "type": "float",
+          "unit": "degrees"
+        },
+        {
+          "animatable": true,
+          "default": [
+            0.0,
+            0.0
+          ],
+          "enumValues": [],
+          "label": "Offset",
+          "max": null,
+          "min": null,
+          "name": "offset",
+          "step": null,
+          "type": "vec2",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Evolution",
+          "max": 360000.0,
+          "min": -360000.0,
+          "name": "evolution",
+          "step": 1.0,
+          "type": "float",
+          "unit": "degrees"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Seed",
+          "max": 65535.0,
+          "min": 0.0,
+          "name": "seed",
+          "step": 1.0,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": false,
+          "default": false,
+          "enumValues": [],
+          "label": "Invert",
+          "max": null,
+          "min": null,
+          "name": "invert",
+          "step": null,
+          "type": "bool",
+          "unit": "bool"
+        }
+      ],
+      "resources": [],
+      "version": 1
+    },
+    {
+      "group": "Patterns",
+      "id": "alpha2.generator.checkerboard",
+      "inputs": [],
+      "kind": "generator",
+      "label": "Checkerboard",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.125,
+          "enumValues": [],
+          "label": "Size",
+          "max": 1.0,
+          "min": 0.0010000000474974513,
+          "name": "size",
+          "step": 0.0010000000474974513,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "enumValues": [],
+          "label": "Color A",
+          "max": null,
+          "min": null,
+          "name": "color_a",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        },
+        {
+          "animatable": true,
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "enumValues": [],
+          "label": "Color B",
+          "max": null,
+          "min": null,
+          "name": "color_b",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        },
+        {
+          "animatable": true,
+          "default": [
+            0.0,
+            0.0
+          ],
+          "enumValues": [],
+          "label": "Offset",
+          "max": null,
+          "min": null,
+          "name": "offset",
+          "step": null,
+          "type": "vec2",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Rotation",
+          "max": 3600.0,
+          "min": -3600.0,
+          "name": "rotation",
+          "step": 1.0,
+          "type": "float",
+          "unit": "degrees"
+        }
+      ],
+      "resources": [],
+      "version": 1
+    },
+    {
+      "group": "Patterns",
+      "id": "alpha2.generator.grid",
+      "inputs": [],
+      "kind": "generator",
+      "label": "Grid",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.125,
+          "enumValues": [],
+          "label": "Size",
+          "max": 1.0,
+          "min": 0.0010000000474974513,
+          "name": "size",
+          "step": 0.0010000000474974513,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.004000000189989805,
+          "enumValues": [],
+          "label": "Line Width",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "line_width",
+          "step": 0.0010000000474974513,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "enumValues": [],
+          "label": "Color",
+          "max": null,
+          "min": null,
+          "name": "color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        },
+        {
+          "animatable": true,
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "enumValues": [],
+          "label": "Background",
+          "max": null,
+          "min": null,
+          "name": "background",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        },
+        {
+          "animatable": true,
+          "default": [
+            0.0,
+            0.0
+          ],
+          "enumValues": [],
+          "label": "Offset",
+          "max": null,
+          "min": null,
+          "name": "offset",
+          "step": null,
+          "type": "vec2",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Rotation",
+          "max": 3600.0,
+          "min": -3600.0,
+          "name": "rotation",
+          "step": 1.0,
+          "type": "float",
+          "unit": "degrees"
+        }
+      ],
+      "resources": [],
+      "version": 1
+    }
+  ],
   "transitions": [
     {
       "coverage_commutes": true,

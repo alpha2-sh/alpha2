@@ -1,4 +1,4 @@
-//! Built-in effects and transitions as data, one module per catalog group.
+//! Built-in effects, transitions and generators as data, one module per catalog group.
 
 use alpha2_gpu::CapabilityTier;
 use alpha2_shaders::{
@@ -13,6 +13,7 @@ use crate::{
 };
 
 mod effects;
+mod generators;
 mod transitions;
 
 pub(crate) use effects::blur::{
@@ -156,8 +157,38 @@ pub(crate) fn builtin_transition_groups() -> Vec<(&'static str, Vec<EffectDef>)>
     ]
 }
 
+/// Returns fresh, data-only definitions for all built-in generators.
+///
+/// Every generator places its pattern alike: `offset` moves it by fractions of the picture's
+/// shorter side and `rotation` turns it clockwise about its origin, the picture's centre moved
+/// by `offset`. None reads the time.
+///
+/// The noise generators draw opaque greys as sRGB-encoded values, `scale` cells across the
+/// shorter side; 360 degrees of `evolution` is one step through the noise. `fractal-noise` sums
+/// up to `complexity` layers of value noise, the last weighted by the fraction, each with
+/// `sub_scaling` times the cells and `sub_influence` times the weight of the one before;
+/// `stretch` widens the pattern along its own axes, and `contrast` and `brightness` apply about
+/// mid grey. `cellular-noise` scatters one point per cell, up to `jitter` of the way from the
+/// cell's centre to its sides, and draws the distance to the nearest point, the difference
+/// between the two nearest (dark along the borders between cells), or one grey per point.
+///
+/// The pattern generators draw squares `size` of the shorter side each, antialiased over each
+/// pixel. `checkerboard` alternates `color_a` and `color_b`, with `color_a` below and right of
+/// the pattern's origin. `grid` draws lines `line_width` of the shorter side wide in `color`,
+/// centred on the squares' borders, over `background`.
+#[must_use]
+pub fn builtin_generator_definitions() -> Vec<EffectDef> {
+    builtin_generator_groups()
+        .into_iter()
+        .flat_map(|(_, definitions)| definitions)
+        .collect()
+}
+
 pub(crate) fn builtin_generator_groups() -> Vec<(&'static str, Vec<EffectDef>)> {
-    Vec::new()
+    vec![
+        ("Noise", generators::noise_definitions()),
+        ("Patterns", generators::pattern_definitions()),
+    ]
 }
 
 /// Returns the data-only definition of the built-in chroma-key effect.
@@ -409,6 +440,7 @@ impl Renderer {
         }
         let mut definitions = builtin_effect_definitions();
         definitions.extend(builtin_transition_definitions());
+        definitions.extend(builtin_generator_definitions());
         let mut ids = Vec::with_capacity(definitions.len());
         for definition in definitions {
             ids.push(self.register_builtin_definition(definition)?);

@@ -110,31 +110,133 @@ fn a_malformed_generator_effect_is_an_invalid_generator() {
 }
 
 #[test]
-fn an_id_under_the_builtin_prefix_names_a_builtin_generator() {
+fn an_unknown_id_under_the_builtin_prefix_is_refused() {
     let fill = json!({ "type": "fill", "paint": { "red": 1, "green": 1, "blue": 1, "alpha": 1 } });
-    for (effect_id, problem) in [
-        ("alpha2.generator.no-such", EffectProblem::UnknownBuiltin),
-        ("alpha2.effect.invert", EffectProblem::Kind),
-        ("alpha2.transition.fade", EffectProblem::Kind),
+    let wire = generator(&json!({ "id": "alpha2.generator.no-such", "version": 1 }));
+    let unknown = |owner: EffectOwner| ModelError::InvalidEffect {
+        owner: Box::new(owner),
+        id: "alpha2.generator.no-such".to_owned(),
+        problem: EffectProblem::UnknownBuiltin,
+    };
+    assert_eq!(
+        model_error(&document(&wire, &made(&fill))),
+        unknown(source_owner())
+    );
+    assert_eq!(
+        model_error(&document(&fill, &made(&wire))),
+        unknown(node_owner())
+    );
+}
+
+#[test]
+fn a_builtin_generator_is_checked_against_its_definition() {
+    let fill = json!({ "type": "fill", "paint": { "red": 1, "green": 1, "blue": 1, "alpha": 1 } });
+    let noise = "alpha2.generator.fractal-noise";
+    let float =
+        |value: f64| json!({ "mode": "constant", "value": { "type": "float", "value": value } });
+    let set = generator(&json!({ "id": noise, "version": 1, "params": {
+        "scale": float(6.0), "complexity": float(5.5), "evolution": float(720.0),
+        "kind": { "mode": "constant", "value": { "type": "enum", "value": 1 } },
+        "stretch": { "mode": "constant", "value": { "type": "vec2", "value": [2.0, 1.0] } }
+    } }));
+    load(&document(&set, &made(&set))).expect("a built-in generator with its parameters");
+    for definition in crate::builtin_effects()
+        .iter()
+        .filter(|spec| spec.kind == crate::EffectKind::Generator)
+    {
+        let defaults = generator(&json!({ "id": definition.id, "version": definition.version }));
+        load(&document(&defaults, &made(&defaults))).expect("a built-in generator at its defaults");
+    }
+    let mut with_resource = document(&fill, &made(&fill));
+    with_resource["effect_resources"] =
+        json!([ { "id": "look", "kind": "lut3d", "locator": "asset://look.cube" } ]);
+    for (effect, problem) in [
+        (
+            json!({ "id": noise, "version": 2 }),
+            EffectProblem::Version { expected: 1 },
+        ),
+        (
+            json!({ "id": noise, "version": 1, "params": { "speed": float(1.0) } }),
+            EffectProblem::UnknownParam("speed".to_owned()),
+        ),
+        (
+            json!({ "id": noise, "version": 1, "params": { "complexity": float(9.0) } }),
+            EffectProblem::InvalidParam("complexity".to_owned()),
+        ),
+        (
+            json!({ "id": noise, "version": 1, "params": { "kind": float(1.0) } }),
+            EffectProblem::InvalidParam("kind".to_owned()),
+        ),
+        (
+            json!({ "id": noise, "version": 1, "resources": { "lut": "look" } }),
+            EffectProblem::Resources,
+        ),
     ] {
-        let wire = generator(&json!({ "id": effect_id, "version": 1 }));
+        let wire = generator(&effect);
+        let mut in_source = with_resource.clone();
+        in_source["sources"][0]["generator"] = wire.clone();
         assert_eq!(
-            model_error(&document(&wire, &made(&fill))),
+            model_error(&in_source),
             ModelError::InvalidEffect {
                 owner: Box::new(source_owner()),
-                id: effect_id.to_owned(),
+                id: noise.to_owned(),
                 problem: problem.clone(),
             }
         );
+        let mut in_node = with_resource.clone();
+        in_node["compositions"][0]["nodes"] = made(&wire);
         assert_eq!(
-            model_error(&document(&fill, &made(&wire))),
+            model_error(&in_node),
             ModelError::InvalidEffect {
                 owner: Box::new(node_owner()),
-                id: effect_id.to_owned(),
+                id: noise.to_owned(),
                 problem,
             }
         );
     }
+}
+
+#[test]
+fn an_effect_where_a_generator_belongs_is_the_wrong_kind_and_the_reverse() {
+    let fill = json!({ "type": "fill", "paint": { "red": 1, "green": 1, "blue": 1, "alpha": 1 } });
+    let wrong = |effect_id: &str, owner: EffectOwner| ModelError::InvalidEffect {
+        owner: Box::new(owner),
+        id: effect_id.to_owned(),
+        problem: EffectProblem::Kind,
+    };
+    for effect_id in ["alpha2.effect.invert", "alpha2.transition.fade"] {
+        let wire = generator(&json!({ "id": effect_id, "version": 1 }));
+        assert_eq!(
+            model_error(&document(&wire, &made(&fill))),
+            wrong(effect_id, source_owner())
+        );
+        assert_eq!(
+            model_error(&document(&fill, &made(&wire))),
+            wrong(effect_id, node_owner())
+        );
+    }
+    let noise = json!({ "id": "alpha2.generator.fractal-noise", "version": 1 });
+    let clip = json!({ "id": "clip", "op": { "type": "clip" } });
+    let as_effect = json!([ clip, { "id": "made", "op": {
+        "type": "effect", "input": "clip", "effect": noise } } ]);
+    assert_eq!(
+        model_error(&document(&fill, &as_effect)),
+        wrong("alpha2.generator.fractal-noise", node_owner())
+    );
+    let as_transition = json!([ clip, { "id": "made", "op": {
+        "type": "transition", "from": "clip", "to": "clip", "effect": noise,
+        "progress": { "mode": "constant", "value": 0.25 } } } ]);
+    assert_eq!(
+        model_error(&document(&fill, &as_transition)),
+        wrong("alpha2.generator.fractal-noise", node_owner())
+    );
+    assert_eq!(
+        crate::check_builtin_effect(
+            &serde_json::from_value(noise).expect("an effect"),
+            crate::EffectKind::Transition
+        ),
+        Err(EffectProblem::Kind)
+    );
 }
 
 #[test]
@@ -202,6 +304,18 @@ fn the_catalog_lists_generators_and_none_declares_inputs() {
     let catalog: Value =
         serde_json::from_str(crate::builtin_effects_json()).expect("the catalog JSON");
     let generators = catalog["generators"].as_array().expect("a generators list");
+    assert_eq!(
+        generators
+            .iter()
+            .map(|entry| entry["id"].as_str().expect("an id"))
+            .collect::<Vec<_>>(),
+        [
+            "alpha2.generator.fractal-noise",
+            "alpha2.generator.cellular-noise",
+            "alpha2.generator.checkerboard",
+            "alpha2.generator.grid",
+        ]
+    );
     for entry in generators {
         let entry_id = entry["id"].as_str().expect("an id");
         assert!(entry_id.starts_with("alpha2.generator."), "{entry_id}");
