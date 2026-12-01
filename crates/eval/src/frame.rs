@@ -4,7 +4,7 @@ use alpha2_model::{
     BlendSpace, ClipBlendMode, ClipEffect, ClipId, EffectResourceId, Generator, Matte, Rgb,
     ShapeMask, TextStyle, TrackId, Vec2,
 };
-use alpha2_time::MediaTime;
+use alpha2_time::{FrameRate, MediaTime};
 
 /// A timestamp-specific composition description with no GPU handles.
 ///
@@ -30,6 +30,54 @@ pub struct FrameDesc<'a> {
     pub transitions: Vec<ActiveTransition<'a>>,
     /// The cue each caption track shows, in track order.
     pub captions: Vec<ActiveCaption<'a>>,
+    /// The shutter that clips with [`ActiveClip::motion`] and transform steps marked for motion
+    /// blur are averaged over; `None` draws them as unmarked ones.
+    pub shutter: Option<FrameShutter>,
+}
+
+/// The shutter of one frame: the project's, the frame it is measured in, and how many samples a
+/// runtime lets it average.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct FrameShutter {
+    /// The project's shutter.
+    pub shutter: alpha2_model::Shutter,
+    /// The project's frame rate; one of its frames is 360 degrees of the shutter.
+    pub frame_rate: FrameRate,
+    /// Most samples one layer is averaged from: the shutter's, or fewer where a runtime caps
+    /// them. A power of two, at least [`alpha2_model::MIN_SHUTTER_SAMPLES`].
+    pub max_samples: u32,
+}
+
+impl FrameShutter {
+    /// The project's shutter with every sample it allows.
+    #[must_use]
+    pub const fn new(shutter: alpha2_model::Shutter, frame_rate: FrameRate) -> Self {
+        Self {
+            shutter,
+            frame_rate,
+            max_samples: shutter.samples,
+        }
+    }
+
+    /// This shutter averaging at most `samples` samples, rounded down to a power of two; `None`
+    /// when that leaves fewer than [`alpha2_model::MIN_SHUTTER_SAMPLES`], which averages nothing.
+    #[must_use]
+    pub fn capped(self, samples: u32) -> Option<Self> {
+        let max_samples = self
+            .max_samples
+            .min(samples.checked_ilog2().map(|log| 1 << log)?);
+        (max_samples >= alpha2_model::MIN_SHUTTER_SAMPLES).then_some(Self {
+            max_samples,
+            ..self
+        })
+    }
+
+    /// The instant sample `index` of `count` reads for the frame (or composition step) at `time`.
+    #[must_use]
+    pub fn sample_time(&self, time: MediaTime, index: u32, count: u32) -> MediaTime {
+        self.shutter
+            .sample_time(time, self.frame_rate, index, count)
+    }
 }
 
 impl FrameDesc<'_> {
@@ -75,6 +123,9 @@ pub struct ActiveClip<'a> {
     pub source_time: MediaTime,
     /// Evaluated visual presentation, present only for visual tracks.
     pub visual: Option<EvaluatedVisual>,
+    /// The clip's transform when it is marked for motion blur, to sample across the frame's
+    /// shutter with [`crate::sample_shutter`]; present only for visual tracks.
+    pub motion: Option<&'a alpha2_model::VisualProperties>,
     /// The composition that builds the clip's picture; `None` shows the source as is.
     pub composition: Option<crate::ActiveComposition<'a>>,
     /// Artistic blend operation used by visual composition.

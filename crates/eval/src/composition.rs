@@ -133,6 +133,8 @@ pub enum StepOp {
         input: usize,
         /// The transform.
         transform: VisualProperties,
+        /// Whether its motion is averaged over the frame's shutter.
+        motion_blur: bool,
     },
     /// Layers composited over transparency, bottom first.
     Merge {
@@ -531,10 +533,13 @@ impl<'a> Planner<'a, '_> {
                 progress: progress.clone(),
             },
             NodeOp::Transform {
-                input, transform, ..
+                input,
+                transform,
+                motion_blur,
             } => StepOp::Transform {
                 input: at(input),
                 transform: transform.clone(),
+                motion_blur: *motion_blur,
             },
             NodeOp::Merge { layers } => StepOp::Merge {
                 layers: layers

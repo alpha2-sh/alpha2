@@ -1637,6 +1637,7 @@ fn step_node<'a>(
         StepOp::Transform {
             input: from,
             transform,
+            ..
         } => graph
             .add_composite(vec![GraphLayer {
                 source: input(*from)?,
