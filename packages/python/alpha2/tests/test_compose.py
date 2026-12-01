@@ -56,6 +56,11 @@ def test_constructors_write_the_spec_as_plain_dicts() -> None:
         "effects": [{"effect": "invert"}],
         "opacity": 0.5,
     }
+    assert c.Generator("fractal-noise", scale=4, evolution=c.Ramp(0, 360), duration=3) == {
+        "type": "generator",
+        "generator": {"effect": "fractal-noise", "scale": 4, "evolution": {"from": 0, "to": 360}},
+        "duration": 3,
+    }
     assert c.Shape([{"shape": "ellipse"}], fill=c.ThemeColor("accent", 0.5)) == {
         "type": "shape",
         "shapes": [{"shape": "ellipse"}],
