@@ -60576,5 +60576,1672 @@
         ]
       }
     }
+  },
+  {
+    "name": "generator-effect-source-and-node-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "effect",
+            "effect": {
+              "id": "studio.sparkle",
+              "version": 2,
+              "params": {
+                "density": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 6
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "effect",
+                  "effect": {
+                    "id": "studio.sparkle",
+                    "version": 2,
+                    "params": {
+                      "density": {
+                        "mode": "constant",
+                        "value": {
+                          "type": "float",
+                          "value": 6
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generator-effect-keyframed-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "effect",
+            "effect": {
+              "id": "studio.sparkle",
+              "version": 2,
+              "params": {
+                "density": {
+                  "mode": "keyframes",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "value": {
+                        "type": "float",
+                        "value": 1
+                      },
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 60000,
+                      "value": {
+                        "type": "float",
+                        "value": 2
+                      },
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "effect",
+                  "effect": {
+                    "id": "studio.sparkle",
+                    "version": 2,
+                    "params": {
+                      "mode": {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": {
+                              "type": "enum",
+                              "value": 0
+                            },
+                            "interpolation": {
+                              "type": "hold"
+                            }
+                          },
+                          {
+                            "time": 60000,
+                            "value": {
+                              "type": "enum",
+                              "value": 1
+                            },
+                            "interpolation": {
+                              "type": "hold"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generator-effect-source-without-an-id",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source g1 has an invalid generator"
+    ],
+    "error": "source g1 has an invalid generator",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "effect",
+            "effect": {
+              "id": "",
+              "version": 1
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "fill",
+                  "paint": {
+                    "type": "solid",
+                    "color": {
+                      "red": 1,
+                      "green": 1,
+                      "blue": 1,
+                      "alpha": 1
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generator-effect-node-without-an-id",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "node made of composition c1-look has an invalid setting"
+    ],
+    "error": "node made of composition c1-look has an invalid setting",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "fill",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "red": 1,
+                "green": 1,
+                "blue": 1,
+                "alpha": 1
+              }
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "effect",
+                  "effect": {
+                    "id": "",
+                    "version": 1
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generator-effect-source-enum-interpolated",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source g1 has an invalid generator"
+    ],
+    "error": "source g1 has an invalid generator",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "effect",
+            "effect": {
+              "id": "studio.sparkle",
+              "version": 2,
+              "params": {
+                "mode": {
+                  "mode": "keyframes",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "value": {
+                        "type": "enum",
+                        "value": 0
+                      },
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 60000,
+                      "value": {
+                        "type": "enum",
+                        "value": 1
+                      },
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "fill",
+                  "paint": {
+                    "type": "solid",
+                    "color": {
+                      "red": 1,
+                      "green": 1,
+                      "blue": 1,
+                      "alpha": 1
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generator-effect-source-with-a-locator",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source g1 has an invalid generator"
+    ],
+    "error": "source g1 has an invalid generator",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "effect",
+            "effect": {
+              "id": "studio.sparkle",
+              "version": 2,
+              "params": {
+                "density": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 6
+                  }
+                }
+              }
+            }
+          },
+          "locator": "a.mp4"
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "fill",
+                  "paint": {
+                    "type": "solid",
+                    "color": {
+                      "red": 1,
+                      "green": 1,
+                      "blue": 1,
+                      "alpha": 1
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generator-effect-source-unknown-builtin",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "effect alpha2.generator.no-such in source g1 is not a built-in"
+    ],
+    "error": "effect alpha2.generator.no-such in source g1 is not a built-in",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "effect",
+            "effect": {
+              "id": "alpha2.generator.no-such",
+              "version": 1
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "fill",
+                  "paint": {
+                    "type": "solid",
+                    "color": {
+                      "red": 1,
+                      "green": 1,
+                      "blue": 1,
+                      "alpha": 1
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generator-effect-node-unknown-builtin",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "effect alpha2.generator.no-such in composition c1-look node made is not a built-in"
+    ],
+    "error": "effect alpha2.generator.no-such in composition c1-look node made is not a built-in",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "fill",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "red": 1,
+                "green": 1,
+                "blue": 1,
+                "alpha": 1
+              }
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "effect",
+                  "effect": {
+                    "id": "alpha2.generator.no-such",
+                    "version": 1
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generator-effect-source-names-an-effect",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "effect alpha2.effect.invert in source g1 is used as the wrong kind"
+    ],
+    "error": "effect alpha2.effect.invert in source g1 is used as the wrong kind",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "effect",
+            "effect": {
+              "id": "alpha2.effect.invert",
+              "version": 1
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "fill",
+                  "paint": {
+                    "type": "solid",
+                    "color": {
+                      "red": 1,
+                      "green": 1,
+                      "blue": 1,
+                      "alpha": 1
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generator-effect-node-names-an-effect",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "effect alpha2.effect.invert in composition c1-look node made is used as the wrong kind"
+    ],
+    "error": "effect alpha2.effect.invert in composition c1-look node made is used as the wrong kind",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "fill",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "red": 1,
+                "green": 1,
+                "blue": 1,
+                "alpha": 1
+              }
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "effect",
+                  "effect": {
+                    "id": "alpha2.effect.invert",
+                    "version": 1
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generator-effect-source-names-a-transition",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "effect alpha2.transition.fade in source g1 is used as the wrong kind"
+    ],
+    "error": "effect alpha2.transition.fade in source g1 is used as the wrong kind",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "effect",
+            "effect": {
+              "id": "alpha2.transition.fade",
+              "version": 1
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "fill",
+                  "paint": {
+                    "type": "solid",
+                    "color": {
+                      "red": 1,
+                      "green": 1,
+                      "blue": 1,
+                      "alpha": 1
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generator-effect-node-names-a-transition",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "effect alpha2.transition.fade in composition c1-look node made is used as the wrong kind"
+    ],
+    "error": "effect alpha2.transition.fade in composition c1-look node made is used as the wrong kind",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "fill",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "red": 1,
+                "green": 1,
+                "blue": 1,
+                "alpha": 1
+              }
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "effect",
+                  "effect": {
+                    "id": "alpha2.transition.fade",
+                    "version": 1
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generator-effect-resource-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "effect",
+            "effect": {
+              "id": "studio.graded",
+              "version": 1,
+              "resources": {
+                "lut": "look"
+              }
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "effect",
+                  "effect": {
+                    "id": "studio.graded",
+                    "version": 1,
+                    "resources": {
+                      "lut": "look"
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "effect_resources": [
+        {
+          "id": "look",
+          "kind": "lut3d",
+          "locator": "look.cube"
+        }
+      ]
+    }
+  },
+  {
+    "name": "generator-effect-source-resource-unknown",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source g1 references unknown effect resource look"
+    ],
+    "error": "source g1 references unknown effect resource look",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "effect",
+            "effect": {
+              "id": "studio.graded",
+              "version": 1,
+              "resources": {
+                "lut": "look"
+              }
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "fill",
+                  "paint": {
+                    "type": "solid",
+                    "color": {
+                      "red": 1,
+                      "green": 1,
+                      "blue": 1,
+                      "alpha": 1
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generator-effect-node-resource-unknown",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "node made of composition c1-look refers to unknown effect resource look"
+    ],
+    "error": "node made of composition c1-look references unknown effect resource look",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "fill",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "red": 1,
+                "green": 1,
+                "blue": 1,
+                "alpha": 1
+              }
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "effect",
+                  "effect": {
+                    "id": "studio.graded",
+                    "version": 1,
+                    "resources": {
+                      "lut": "look"
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generator-effect-source-param-bound-to-data",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source g1 effect.params.density is keyed on a clock that refuses this anchor"
+    ],
+    "error": "source g1 effect.params.density is keyed on a clock that refuses this anchor",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "effect",
+            "effect": {
+              "id": "studio.sparkle",
+              "version": 2,
+              "params": {
+                "density": {
+                  "mode": "data",
+                  "data": "loudness",
+                  "channel": "rms"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "fill",
+                  "paint": {
+                    "type": "solid",
+                    "color": {
+                      "red": 1,
+                      "green": 1,
+                      "blue": 1,
+                      "alpha": 1
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "loudness",
+          "anchor": {
+            "type": "timeline"
+          },
+          "kind": "scalars",
+          "interpolation": "linear",
+          "channels": [
+            "rms"
+          ],
+          "times": [
+            0,
+            4004
+          ],
+          "values": [
+            0.1,
+            0.3
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "generator-effect-node-param-bound-to-data",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "composition c1-look node made generator.effect.params.density is keyed on a clock that refuses this anchor"
+    ],
+    "error": "composition c1-look node made generator.effect.params.density is keyed on a clock that refuses this anchor",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "fill",
+            "paint": {
+              "type": "solid",
+              "color": {
+                "red": 1,
+                "green": 1,
+                "blue": 1,
+                "alpha": 1
+              }
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "made",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "effect",
+                  "effect": {
+                    "id": "studio.sparkle",
+                    "version": 2,
+                    "params": {
+                      "density": {
+                        "mode": "data",
+                        "data": "loudness",
+                        "channel": "rms"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "made"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "loudness",
+          "anchor": {
+            "type": "timeline"
+          },
+          "kind": "scalars",
+          "interpolation": "linear",
+          "channels": [
+            "rms"
+          ],
+          "times": [
+            0,
+            4004
+          ],
+          "values": [
+            0.1,
+            0.3
+          ]
+        }
+      ]
+    }
   }
 ]

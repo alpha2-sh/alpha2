@@ -251,7 +251,8 @@ pub fn measure_layout_json(
                 )
             }
             alpha2_model::GeneratorIssue::Invalid
-            | alpha2_model::GeneratorIssue::TextRun { .. } => {
+            | alpha2_model::GeneratorIssue::TextRun { .. }
+            | alpha2_model::GeneratorIssue::Effect { .. } => {
                 "the layout generator has a field out of range".into()
             }
         }));

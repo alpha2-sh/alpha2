@@ -4256,6 +4256,7 @@ pub(crate) fn issue_text(issue: &alpha2_model::GeneratorIssue) -> String {
         alpha2_model::GeneratorIssue::TextRun { run } => {
             format!("text run {run} has a style out of range")
         }
+        alpha2_model::GeneratorIssue::Effect { id, problem } => format!("effect {id} {problem}"),
     }
 }
 

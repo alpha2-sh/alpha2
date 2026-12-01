@@ -21,7 +21,10 @@ pub(crate) fn generator_params(generator: &Generator) -> EffectParams<'static> {
         // Shapes are drawn by the vector pass (`frame::shapes_node`), text from its prepared
         // texture (`frame::PlacedText`), and layouts from both (`layout::draw`), never by this
         // one.
-        Generator::Shapes { .. } | Generator::Text { .. } | Generator::Layout { .. } => params,
+        Generator::Shapes { .. }
+        | Generator::Text { .. }
+        | Generator::Layout { .. }
+        | Generator::Effect { .. } => params,
     }
 }
 

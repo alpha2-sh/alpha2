@@ -1,8 +1,8 @@
 //! Sources the engine draws itself: fills, gradients, shapes, and text.
 
 use crate::{
-    GeneratorIssue, LayoutNode, MAX_TEXT_CONTENT_BYTES, MAX_TEXT_GENERATOR_FONT_SIZE, ShapeItem,
-    TextStyle, Vec2,
+    ClipEffect, GeneratorIssue, LayoutNode, MAX_TEXT_CONTENT_BYTES, MAX_TEXT_GENERATOR_FONT_SIZE,
+    ShapeItem, TextStyle, Vec2,
 };
 use serde::{Deserialize, Serialize};
 
@@ -113,7 +113,7 @@ impl Serialize for Rgba {
 /// A generated picture has the canvas's size and aspect. Positions are normalized, `(0, 0)`
 /// top-left to `(1, 1)` bottom-right, and lengths are fractions of the shorter side, so the
 /// picture is the same at any render resolution. A fill never changes over time; text
-/// changes only through its style's animators; shapes and layouts may change.
+/// changes only through its style's animators; shapes, layouts and effects may change.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -147,6 +147,13 @@ pub enum Generator {
     Layout {
         /// The root box: the whole picture.
         root: Box<LayoutNode>,
+    },
+    /// A generator effect drawn over the whole picture: a built-in generator of
+    /// `schema/effects.v1.json` or one the host registers.
+    Effect {
+        /// The versioned generator and its parameters, which may be keyframed in picture time
+        /// and take no data.
+        effect: ClipEffect,
     },
 }
 
@@ -270,8 +277,9 @@ impl Generator {
     }
 
     /// Checks every field. A shapes or layout generator's problem names where in its tree it
-    /// lies. A layout's pixel font sizes are checked only by [`Self::validate_on`], which knows
-    /// the canvas.
+    /// lies, and an effect under [`crate::BUILTIN_EFFECT_PREFIX`] is checked against its built-in
+    /// generator. A layout's pixel font sizes are checked only by [`Self::validate_on`], which
+    /// knows the canvas.
     ///
     /// # Errors
     /// Returns the first problem, if any.
@@ -295,6 +303,20 @@ impl Generator {
                 return crate::shapes::validate_shape_items(items).map_err(GeneratorIssue::Shape);
             }
             Self::Layout { root } => return crate::layout::validate_layout(root, canvas),
+            Self::Effect { effect } => {
+                if !effect.is_valid() {
+                    return Err(GeneratorIssue::Invalid);
+                }
+                return crate::effect_spec::check_builtin(
+                    effect,
+                    crate::EffectKind::Generator,
+                    None,
+                )
+                .map_err(|problem| GeneratorIssue::Effect {
+                    id: effect.id.clone(),
+                    problem,
+                });
+            }
             Self::Text { text, style } => {
                 if !(text.is_valid(MAX_TEXT_CONTENT_BYTES)
                     && style.is_valid(MAX_TEXT_GENERATOR_FONT_SIZE))

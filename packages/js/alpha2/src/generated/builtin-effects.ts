@@ -3,7 +3,7 @@
 
 import type { BuiltinEffectRules } from "../project.js";
 
-/** Each built-in effect and transition's contract, by id. */
+/** Each built-in effect, transition and generator's contract, by id. */
 export const BUILTIN_EFFECT_RULES: Readonly<
   Record<string, BuiltinEffectRules>
 > = {

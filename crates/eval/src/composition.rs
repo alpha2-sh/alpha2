@@ -890,6 +890,7 @@ fn generator_bytes(generator: &Generator) -> usize {
         }
         // Counted twice: the tree and its plan.
         Generator::Layout { root } => 2 * crate::layout::layout_bytes(root, &shape_items_bytes),
+        Generator::Effect { effect } => effect_bytes(effect),
     }
 }
 

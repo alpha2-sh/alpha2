@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use crate::builtins::{builtin_effect_groups, builtin_transition_groups};
+use crate::builtins::{builtin_effect_groups, builtin_generator_groups, builtin_transition_groups};
 use crate::{
     EffectDef, EffectKind, EffectResourceKind, ParamSpec, ParamType, ParamUnit, ParamValue,
 };
@@ -21,6 +21,7 @@ pub fn builtin_catalog() -> Value {
     json!({
         "effects": entries(builtin_effect_groups()),
         "transitions": entries(builtin_transition_groups()),
+        "generators": entries(builtin_generator_groups()),
     })
 }
 

@@ -901,8 +901,8 @@ class ClipComposition(TypedDict):
 
 
 class ClipEffect(TypedDict):
-    """One versioned effect invocation: a composition's effect or transition node, or a timeline
-    transition.
+    """One versioned effect invocation: a composition's effect or transition node, a timeline
+    transition, or an effect generator.
     """
 
     id: str
@@ -913,10 +913,11 @@ class ClipEffect(TypedDict):
     params: NotRequired[dict[str, Animated[EffectValue]]]
     """Named parameter values, constant or keyframed. Omitted entries use definition defaults.
 
-    Keyframe times are composition times in a composition node and timeline times in a
-    timeline transition. A parameter's keyframes share one value type, and `enum` and `bool`
-    keyframes only hold. Interpolated overshoot is clamped to the parameter's range; an
-    authored value outside it is an error.
+    Keyframe times are composition times in a composition node, timeline times in a
+    timeline transition and picture times in a generator, whose parameters take no data. A
+    parameter's keyframes share one value type, and `enum` and `bool` keyframes only hold.
+    Interpolated overshoot is clamped to the parameter's range; an authored value outside it
+    is an error.
 
     Default: `{}`.
     """
@@ -1522,13 +1523,25 @@ class GeneratorLayout(TypedDict):
     type: Literal["layout"]
 
 
-Generator: TypeAlias = "GeneratorFill | GeneratorShapes | GeneratorText | GeneratorLayout"
+class GeneratorEffect(TypedDict):
+    """A generator effect drawn over the whole picture: a built-in generator of
+    `schema/effects.v1.json` or one the host registers.
+    """
+
+    effect: ClipEffect
+    """The versioned generator and its parameters, which may be keyframed in picture time
+    and take no data.
+    """
+    type: Literal["effect"]
+
+
+Generator: TypeAlias = "GeneratorFill | GeneratorShapes | GeneratorText | GeneratorLayout | GeneratorEffect"
 """The picture of a generated source.
 
 A generated picture has the canvas's size and aspect. Positions are normalized, `(0, 0)`
 top-left to `(1, 1)` bottom-right, and lengths are fractions of the shorter side, so the
 picture is the same at any render resolution. A fill never changes over time; text
-changes only through its style's animators; shapes and layouts may change.
+changes only through its style's animators; shapes, layouts and effects may change.
 """
 
 

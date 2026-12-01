@@ -156,6 +156,10 @@ pub(crate) fn builtin_transition_groups() -> Vec<(&'static str, Vec<EffectDef>)>
     ]
 }
 
+pub(crate) fn builtin_generator_groups() -> Vec<(&'static str, Vec<EffectDef>)> {
+    Vec::new()
+}
+
 /// Returns the data-only definition of the built-in chroma-key effect.
 ///
 /// `key_color` is compared against straight sRGB-encoded color, as a color picker shows the

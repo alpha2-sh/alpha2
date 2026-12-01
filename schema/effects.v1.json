@@ -3365,6 +3365,7 @@
       "version": 1
     }
   ],
+  "generators": [],
   "transitions": [
     {
       "coverage_commutes": true,

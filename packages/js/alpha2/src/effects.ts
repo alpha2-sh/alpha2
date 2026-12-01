@@ -3,8 +3,8 @@ import type { ChromaSiting } from "./hdr-frames.js";
 import type { EffectResourceKind } from "./project.js";
 import type { EngineVideoCodec } from "./rate-control.js";
 
-/** An effect filters one input; a transition blends two. */
-export type EffectKind = "effect" | "transition";
+/** An effect filters one input; a transition blends two; a generator draws from none. */
+export type EffectKind = "effect" | "transition" | "generator";
 /**
  * GPU tier: `a` is a full `WebGPU` adapter, `b` a downlevel one. Effects with `tierMin: "a"` do not
  * compile on tier `b`.
@@ -51,6 +51,7 @@ export interface BuiltinEffectCatalogEntry {
 export interface BuiltinEffectCatalog {
   readonly effects: readonly BuiltinEffectCatalogEntry[];
   readonly transitions: readonly BuiltinEffectCatalogEntry[];
+  readonly generators: readonly BuiltinEffectCatalogEntry[];
 }
 
 interface ParameterBase {
