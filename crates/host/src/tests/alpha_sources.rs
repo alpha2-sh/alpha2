@@ -287,7 +287,7 @@ fn hardware_required_refuses_a_vp9_alpha_source_whose_alpha_decodes_on_the_cpu()
     feature = "hwdecode"
 ))]
 fn hardware_alpha_gop_state() -> Option<ExportDecodeState> {
-    let host = create_gpu_media_host(VideoDecodePolicy::Auto).expect("host");
+    let host = create_gpu_test_host(VideoDecodePolicy::Auto).expect("host");
     if decodes_vp9_in_hardware(&host) == Some(false) || !host.hardware_decode_ready() {
         alpha2_test_support::skip!(
             alpha2_test_support::Capability::HardwareDecodeImport,

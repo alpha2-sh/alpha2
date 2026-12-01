@@ -74,7 +74,7 @@ class AdapterChoice(TypedDict):
 
     policy: str
     """The ``ALPHA2_GPU_ADAPTER`` policy: ``auto``, ``performance``, ``index:<n>`` or
-    ``name:<text>``. Unset, it is ``auto`` on Linux and macOS and ``performance`` on Windows."""
+    ``name:<text>``. Unset, it is ``auto``."""
     chosen: int | None
     """The ``index`` of the candidate the renderer is on; ``None`` for a device none of them
     gave."""

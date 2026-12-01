@@ -83,8 +83,7 @@ __all__ = [
 ]
 
 VideoDecodeMode = Literal["software", "auto", "hardware-required"]
-"""The video decode path asked of the host. Unset, the host uses its platform default ("auto" on
-Linux and macOS, "software" on Windows)."""
+"""The video decode path asked of the host. Unset, the host uses its default, "auto"."""
 
 _VIDEO_DECODE_MODES = ("software", "auto", "hardware-required")
 

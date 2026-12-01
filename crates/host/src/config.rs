@@ -318,16 +318,13 @@ pub enum VideoDecodePolicy {
 }
 
 impl Default for VideoDecodePolicy {
-    /// `auto` on Linux and macOS, `software` on Windows, by measurement.
-    ///
-    /// `auto` is the default only where hardware decode matches software (within one code), never
-    /// falls back, is no slower (at most 1.02x steady time) and gains (at most 0.8x host CPU or
-    /// 0.95x steady time). On a 1080p30 H.264 export, Vulkan Video and `VideoToolbox` matched
-    /// software speed at about half the CPU or less; D3D12VA on an integrated GPU was up to a
-    /// quarter slower, failing the steady-time rule.
     fn default() -> Self {
         if cfg!(all(
-            any(target_os = "linux", target_os = "macos"),
+            any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "windows"
+            ),
             feature = "hwdecode"
         )) {
             Self::Auto
@@ -892,11 +889,15 @@ mod tests {
     }
 
     #[test]
-    fn the_decode_default_is_auto_where_measured() {
+    fn the_decode_default_is_auto_where_the_build_decodes_in_hardware() {
         use super::VideoDecodePolicy;
 
         let expected = if cfg!(all(
-            any(target_os = "linux", target_os = "macos"),
+            any(
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "windows"
+            ),
             feature = "hwdecode"
         )) {
             VideoDecodePolicy::Auto

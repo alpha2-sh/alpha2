@@ -81,7 +81,10 @@ fn the_gpu_budget_counts_the_ring_the_surfaces_and_what_the_handoff_retains() {
     )
     .expect("roomy");
     let budget = roomy.gpu.expect("gpu budget");
-    assert_eq!(roomy.encode_channel_depth, crate::DEFAULT_GPU_ENCODE_CHANNEL_DEPTH);
+    assert_eq!(
+        roomy.encode_channel_depth,
+        crate::DEFAULT_GPU_ENCODE_CHANNEL_DEPTH
+    );
     assert_eq!(budget.surface_bytes, surface);
     assert_eq!(budget.ring_bytes, ring);
     assert_eq!(
@@ -204,7 +207,10 @@ fn the_gpu_budget_of_a_direct_target_holds_the_surfaces_the_codec_keeps() {
     assert_eq!(budget.surface_bytes, surface);
     assert_eq!(budget.ring_bytes, 0);
     assert_eq!(budget.retained_surfaces, 6);
-    assert_eq!(roomy.encode_channel_depth, crate::DEFAULT_GPU_ENCODE_CHANNEL_DEPTH);
+    assert_eq!(
+        roomy.encode_channel_depth,
+        crate::DEFAULT_GPU_ENCODE_CHANNEL_DEPTH
+    );
     assert_eq!(
         budget.surface_ceiling(),
         crate::DEFAULT_GPU_ENCODE_CHANNEL_DEPTH + 2 + 6
@@ -415,7 +421,7 @@ fn the_input_policy_and_a_pinned_encoder_choose_the_output_path() {
 #[test]
 fn the_capability_lists_each_codec_the_path_takes() {
     let _gpu = gpu_test_lock();
-    let host = create_media_host(VideoDecodePolicy::Auto).expect("host");
+    let host = create_host(VideoDecodePolicy::Auto).expect("host");
     let path = host.capability_report().encode["gpuOutputPath"].clone();
     let codecs = path["codecs"].as_array().expect("codecs").clone();
     if path["available"] == json!(false) {

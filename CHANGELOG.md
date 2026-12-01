@@ -6,6 +6,13 @@ All notable changes to this project are documented in this file.
 
 ### Changed
 
+- `alpha2-host` has the same defaults on every OS. Windows now decodes video in
+  hardware where the device and the stream allow it (`auto`; it was `software`) and chooses its
+  adapter as Linux and macOS do (`ALPHA2_GPU_ADAPTER=auto`; it was `performance`): on a machine
+  with several GPUs the one that encodes the most codecs on the GPU renders, which can be the
+  integrated one. Pictures of a default export there can differ from 0.8.0 by a code, as they do
+  between decoders and adapters. `--video-decode software` and `ALPHA2_GPU_ADAPTER=performance`
+  give the earlier behaviour. The adapter report no longer says where `auto` would have rendered.
 - Hardware decode runs two decoders at once by default and at most four
   (`ALPHA2_DECODE_CONCURRENCY`) on every OS; macOS ran three and took no more.
 - A GPU-resident export hands frames to the encoder one at a time on every encoder unless
