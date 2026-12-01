@@ -145,7 +145,7 @@ test("a chain of compositions as long as a project holds is validated without ex
   }));
   document.timeline.tracks[0].clips[0].composition = { id: "c0" };
   assert.deepEqual(validateProject(document), [
-    "composition c0 nests compositions more than 64 deep",
+    "composition c0 nests compositions and time offsets more than 64 deep",
   ]);
   document.compositions[9_999] = {
     id: "c9999",

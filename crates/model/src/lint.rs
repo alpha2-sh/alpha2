@@ -949,7 +949,8 @@ pub(crate) fn node_keyed(
         crate::NodeOp::Clip {}
         | crate::NodeOp::Media { .. }
         | crate::NodeOp::Matte { .. }
-        | crate::NodeOp::GroupInput { .. } => {}
+        | crate::NodeOp::GroupInput { .. }
+        | crate::NodeOp::TimeOffset { .. } => {}
     }
 }
 

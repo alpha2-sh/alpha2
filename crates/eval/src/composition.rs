@@ -427,8 +427,9 @@ impl<'a> Planner<'a, '_> {
             let needed = needed_inputs(self.lookup.reads(), &scope.prefix, node)?;
             if !expanded {
                 pending.push((current, true));
+                let in_this_scope = if shifts(node) { &[][..] } else { &needed[..] };
                 pending.extend(
-                    needed
+                    in_this_scope
                         .iter()
                         .rev()
                         .filter(|input| !done.contains_key(**input))
@@ -439,7 +440,7 @@ impl<'a> Planner<'a, '_> {
             let step = if node.bypass {
                 done[needed[0]]
             } else {
-                self.node_step(scope, node, &done)?
+                self.node_step(scope, nodes, node, &done)?
             };
             done.insert(current, step);
         }
@@ -454,6 +455,7 @@ impl<'a> Planner<'a, '_> {
     fn node_step(
         &mut self,
         scope: &Scope<'a>,
+        nodes: &HashMap<&NodeId, &'a alpha2_model::CompositionNode>,
         node: &'a alpha2_model::CompositionNode,
         done: &HashMap<&NodeId, usize>,
     ) -> Result<usize, PlanError> {
@@ -478,6 +480,10 @@ impl<'a> Planner<'a, '_> {
                     .and_then(|index| scope.inputs.get(index).copied().flatten())
                     .filter(|_| scope.group_inputs_bound)
                     .ok_or_else(|| PlanError::UnboundGroupInput { node: id() });
+            }
+            NodeOp::TimeOffset { input, offset } => {
+                let input = input.as_ref().expect("needed inputs are connected");
+                return self.shifted(scope, nodes, &id(), input, *offset);
             }
             NodeOp::Group {
                 composition,
@@ -587,6 +593,28 @@ impl<'a> Planner<'a, '_> {
         Ok(self.steps.len() - 1)
     }
 
+    fn shifted(
+        &mut self,
+        scope: &Scope<'a>,
+        nodes: &HashMap<&NodeId, &'a alpha2_model::CompositionNode>,
+        node: &NodeId,
+        input: &'a NodeId,
+        offset: MediaTime,
+    ) -> Result<usize, PlanError> {
+        let depth = nested(scope, node)?;
+        let shifted = Scope {
+            composition: scope.composition,
+            inputs: Vec::new(),
+            controls: scope.controls.clone(),
+            offset: MediaTime(scope.offset.ticks().saturating_add(offset.ticks())),
+            prefix: format!("{node}/"),
+            clip_allowed: false,
+            group_inputs_bound: false,
+            depth,
+        };
+        self.resolve(&shifted, nodes, input)
+    }
+
     /// Inlines a group node's composition with its inputs and controls applied.
     fn group(
         &mut self,
@@ -647,6 +675,10 @@ impl<'a> Planner<'a, '_> {
             .copied()
             .expect("validation guarantees referenced compositions exist")
     }
+}
+
+const fn shifts(node: &alpha2_model::CompositionNode) -> bool {
+    !node.bypass && matches!(node.op, NodeOp::TimeOffset { .. })
 }
 
 fn nested(scope: &Scope<'_>, node: &NodeId) -> Result<usize, PlanError> {

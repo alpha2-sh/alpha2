@@ -2294,7 +2294,25 @@ class NodeOpGroupInput(TypedDict):
     type: Literal["group_input"]
 
 
-NodeOp: TypeAlias = "NodeOpClip | NodeOpMedia | NodeOpGenerator | NodeOpEffect | NodeOpTransition | NodeOpTransform | NodeOpMerge | NodeOpMatte | NodeOpKeyMix | NodeOpShapeMask | NodeOpGroup | NodeOpGroupInput"
+class NodeOpTimeOffset(TypedDict):
+    """The input as it is `offset` later in composition time (earlier when negative): every
+    node it is drawn from is sampled at the shifted time, and a clip node shows the clip at
+    the matching timeline time, transparent outside the clip. Offsets nest and add. The
+    input may not reach a group input, nor the clip node of a composition that an
+    adjustment clip or a clip of a composition source shows.
+    """
+
+    input: NotRequired[NodeId | None]
+    """The image read at the shifted time.
+
+    Default: `null`.
+    """
+    offset: MediaTime
+    """The shift in ticks of composition time."""
+    type: Literal["time_offset"]
+
+
+NodeOp: TypeAlias = "NodeOpClip | NodeOpMedia | NodeOpGenerator | NodeOpEffect | NodeOpTransition | NodeOpTransform | NodeOpMerge | NodeOpMatte | NodeOpKeyMix | NodeOpShapeMask | NodeOpGroup | NodeOpGroupInput | NodeOpTimeOffset"
 """The operation of a `CompositionNode`.
 
 Animated settings are keyed in composition time (see `ClipComposition`).

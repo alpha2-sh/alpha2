@@ -5349,6 +5349,37 @@
             "index"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The input as it is `offset` later in composition time (earlier when negative): every\nnode it is drawn from is sampled at the shifted time, and a clip node shows the clip at\nthe matching timeline time, transparent outside the clip. Offsets nest and add. The\ninput may not reach a group input, nor the clip node of a composition that an\nadjustment clip or a clip of a composition source shows.",
+          "properties": {
+            "input": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The image read at the shifted time."
+            },
+            "offset": {
+              "$ref": "#/$defs/MediaTime",
+              "description": "The shift in ticks of composition time."
+            },
+            "type": {
+              "const": "time_offset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "offset"
+          ],
+          "type": "object"
         }
       ]
     },

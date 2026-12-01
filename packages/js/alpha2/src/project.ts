@@ -416,6 +416,7 @@ interface Catalog {
   readonly effectResources: ReadonlySet<string>;
   readonly compositions: ReadonlySet<string>;
   readonly inlined?: ReadonlyMap<string, number>;
+  readonly shiftedClipReads: ReadonlyMap<string, ShiftedClipRead>;
 }
 
 function canvasOf(project: Project): Canvas {
@@ -624,7 +625,14 @@ function catalogOf(
     if (expansion.problem !== undefined) problems.push(expansion.problem);
     else inlined = expansion.nodes;
   }
-  return { problems, sources, effectResources, compositions, inlined };
+  return {
+    problems,
+    sources,
+    effectResources,
+    compositions,
+    inlined,
+    shiftedClipReads: shiftedClipReads(compositionsById),
+  };
 }
 
 /**
@@ -764,6 +772,18 @@ function clipProblems(
         `clip ${clipId} refers to unknown composition ${text(reference.id)}`,
       );
     }
+    const shifting = catalog.shiftedClipReads.get(text(reference.id));
+    const unshiftable = !isRecord(source)
+      ? undefined
+      : source.kind === "adjustment"
+        ? `the scene beneath adjustment clip ${clipId}`
+        : source.kind === "composition"
+          ? `the composition source of clip ${clipId}`
+          : undefined;
+    if (shifting !== undefined && unshiftable !== undefined)
+      problems.push(
+        `time offset node ${shifting.node} of composition ${shifting.composition} shifts ${unshiftable}`,
+      );
   }
   for (const problem of audioProblems(clipId, clip.audio))
     problems.push(problem);
@@ -5025,6 +5045,7 @@ function nodeInputs(op: Record<string, unknown>): [string, unknown][] {
     }
     case "transform":
     case "shape_mask":
+    case "time_offset":
       return [["input", op.input]];
     case "transition":
       return [
@@ -5056,6 +5077,197 @@ function nodeInputs(op: Record<string, unknown>): [string, unknown][] {
     default:
       return [];
   }
+}
+
+// Mirrors the model's `Graph`.
+interface NodeGraph {
+  readonly ops: readonly Record<string, unknown>[];
+  readonly ids: readonly string[];
+  readonly positions: ReadonlyMap<string, number>;
+  readonly inputs: readonly (readonly number[])[];
+  readonly order: readonly number[];
+}
+
+function nodeGraph(composition: Record<string, unknown>): NodeGraph {
+  const nodes = (
+    Array.isArray(composition.nodes) ? (composition.nodes as unknown[]) : []
+  ).map((node) => (isRecord(node) ? node : {}));
+  const ops = nodes.map((node) => (isRecord(node.op) ? node.op : {}));
+  const ids = nodes.map((node) => text(node.id));
+  const positions = new Map<string, number>();
+  ids.forEach((id, position) => {
+    if (!positions.has(id)) positions.set(id, position);
+  });
+  const inputs = ops.map((op) =>
+    nodeInputs(op).flatMap(([, target]) => {
+      const position = target == null ? undefined : positions.get(text(target));
+      return position === undefined ? [] : [position];
+    }),
+  );
+  const order: number[] = [];
+  const entered = ops.map(() => false);
+  for (let root = 0; root < ops.length; root += 1) {
+    if (entered[root]) continue;
+    entered[root] = true;
+    const stack: [number, number][] = [[root, 0]];
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      if (top[1] === inputs[top[0]].length) {
+        order.push(top[0]);
+        stack.pop();
+        continue;
+      }
+      const input = inputs[top[0]][top[1]++];
+      if (!entered[input]) {
+        entered[input] = true;
+        stack.push([input, 0]);
+      }
+    }
+  }
+  return { ops, ids, positions, inputs, order };
+}
+
+function hasTimeOffsets(composition: Record<string, unknown>): boolean {
+  return (
+    Array.isArray(composition.nodes) &&
+    composition.nodes.some(
+      (node: unknown) =>
+        isRecord(node) && isRecord(node.op) && node.op.type === "time_offset",
+    )
+  );
+}
+
+// Mirrors the model's `Graph::reaching`.
+function nodesReaching(
+  graph: NodeGraph,
+  found: (op: Record<string, unknown>) => boolean,
+): boolean[] {
+  const reaches = graph.ops.map(() => false);
+  for (const position of graph.order)
+    reaches[position] =
+      found(graph.ops[position]) ||
+      graph.inputs[position].some((input) => reaches[input]);
+  return reaches;
+}
+
+// Mirrors the model's `ensure_no_group_input_is_shifted`.
+function offsetOverGroupInput(
+  composition: Record<string, unknown>,
+): string | undefined {
+  if (!hasTimeOffsets(composition)) return undefined;
+  const graph = nodeGraph(composition);
+  const reaches = nodesReaching(graph, (op) => op.type === "group_input");
+  const position = graph.ops.findIndex(
+    (op, at) =>
+      op.type === "time_offset" &&
+      graph.inputs[at].some((input) => reaches[input]),
+  );
+  return position < 0 ? undefined : graph.ids[position];
+}
+
+// Mirrors the model's `depth_and_inlined_nodes`.
+function depthAndInlinedNodes(
+  composition: Record<string, unknown>,
+  drawn: readonly { depth: number; nodes: number }[],
+): { depth: number; nodes: number } {
+  const graph = nodeGraph(composition);
+  const over = MAX_INLINED_NODES + 1;
+  const cost = graph.ops.map(() => 0);
+  const nesting = graph.ops.map(() => 0);
+  const walkedFor = graph.ops.map(() => -1);
+  let total = 0;
+  for (const position of graph.order) {
+    const below = Math.max(
+      0,
+      ...graph.inputs[position].map((input) => nesting[input]),
+    );
+    if (graph.ops[position].type !== "time_offset") {
+      nesting[position] = Math.max(below, drawn[position].depth);
+      cost[position] = drawn[position].nodes;
+    } else {
+      nesting[position] = below + 1;
+      let again = 0;
+      const pending = [...graph.inputs[position]];
+      while (pending.length > 0 && total + again < over) {
+        const read = pending.pop()!;
+        if (walkedFor[read] === position) continue;
+        walkedFor[read] = position;
+        again += cost[read];
+        if (graph.ops[read].type !== "time_offset")
+          pending.push(...graph.inputs[read]);
+      }
+      cost[position] = drawn[position].nodes + again;
+    }
+    total = Math.min(total + cost[position], over);
+  }
+  return { depth: Math.max(0, ...nesting) + 1, nodes: total };
+}
+
+interface ShiftedClipRead {
+  readonly composition: string;
+  readonly node: string;
+}
+
+// Mirrors the model's `shifted_clip_reads`.
+function shiftedClipReads(
+  compositions: ReadonlyMap<string, Record<string, unknown>>,
+): ReadonlyMap<string, ShiftedClipRead> {
+  const shifted = new Map<string, ShiftedClipRead>();
+  if (![...compositions.values()].some(hasTimeOffsets)) return shifted;
+  const groups = (composition: Record<string, unknown>): string[] =>
+    (Array.isArray(composition.nodes) ? composition.nodes : []).flatMap(
+      (node: unknown) =>
+        isRecord(node) &&
+        isRecord(node.op) &&
+        node.op.type === "group" &&
+        compositions.has(text(node.op.composition))
+          ? [text(node.op.composition)]
+          : [],
+    );
+  const drawsClip = new Map<string, boolean>();
+  const walking = new Set<string>();
+  for (const root of compositions.keys()) {
+    const stack: [string, boolean][] = [[root, false]];
+    while (stack.length > 0) {
+      const [id, expanded] = stack.pop()!;
+      if (drawsClip.has(id)) continue;
+      const composition = compositions.get(id)!;
+      if (!expanded) {
+        if (walking.has(id)) continue;
+        walking.add(id);
+        stack.push([id, true]);
+        for (const inner of groups(composition))
+          if (!drawsClip.has(inner)) stack.push([inner, false]);
+        continue;
+      }
+      const graph = nodeGraph(composition);
+      const reaches = nodesReaching(
+        graph,
+        (op) =>
+          op.type === "clip" ||
+          (op.type === "group" && drawsClip.get(text(op.composition)) === true),
+      );
+      const output =
+        composition.output == null
+          ? undefined
+          : graph.positions.get(text(composition.output));
+      drawsClip.set(id, output !== undefined && reaches[output]);
+      for (let position = 0; position < graph.ops.length; position += 1) {
+        const op = graph.ops[position];
+        let read: ShiftedClipRead | undefined;
+        if (op.type === "time_offset") {
+          if (graph.inputs[position].some((input) => reaches[input]))
+            read = { composition: id, node: graph.ids[position] };
+        } else if (op.type === "group")
+          read = shifted.get(text(op.composition));
+        if (read !== undefined) {
+          shifted.set(id, read);
+          break;
+        }
+      }
+    }
+  }
+  return shifted;
 }
 
 // One entry per node: the composition it draws through a group or composition source, if any.
@@ -5148,24 +5360,28 @@ function compositionExpansion(
       }
       let depth = 1;
       let nodes = 0;
-      for (const target of drawn) {
-        const inner =
-          target === undefined ? { depth: 0, nodes: 1 } : walked.get(target)!;
+      const inners = drawn.map((target) =>
+        target === undefined ? { depth: 0, nodes: 1 } : walked.get(target)!,
+      );
+      for (const inner of inners) {
         depth = Math.max(depth, inner.depth + 1);
         // Clamp so repeated doubling cannot reach Infinity.
         nodes = Math.min(nodes + inner.nodes, MAX_INLINED_NODES + 1);
       }
+      const composition = compositions.get(id)!;
+      if (hasTimeOffsets(composition))
+        ({ depth, nodes } = depthAndInlinedNodes(composition, inners));
       walked.set(id, { depth, nodes });
     }
     const { depth, nodes } = walked.get(root)!;
     if (depth > MAX_COMPOSITION_DEPTH)
       return {
-        problem: `composition ${root} nests compositions more than ${MAX_COMPOSITION_DEPTH} deep`,
+        problem: `composition ${root} nests compositions and time offsets more than ${MAX_COMPOSITION_DEPTH} deep`,
       };
     total += nodes;
     if (total > MAX_INLINED_NODES)
       return {
-        problem: `compositions draw more than ${MAX_INLINED_NODES} nodes, counting each group and composition source as the nodes it draws`,
+        problem: `compositions draw more than ${MAX_INLINED_NODES} nodes, counting each group and composition source as the nodes it draws and each time offset as the nodes it draws again`,
       };
   }
   return {
@@ -5505,6 +5721,11 @@ function compositionProblems(
       break;
     }
   }
+  const shifting = offsetOverGroupInput(composition);
+  if (shifting !== undefined)
+    problems.push(
+      `time offset node ${shifting} of composition ${id} shifts a group input`,
+    );
   return problems;
 }
 

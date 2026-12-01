@@ -432,14 +432,7 @@ impl Project {
             &effect_resource_ids,
             (self.settings.width, self.settings.height),
         )?;
-        let index = DocumentIndex {
-            sources,
-            compositions: self
-                .compositions
-                .iter()
-                .map(|composition| &composition.id)
-                .collect(),
-        };
+        let index = DocumentIndex::new(sources, &self.compositions);
 
         let mut track_ids = HashSet::new();
         let mut clip_ids = HashSet::new();
@@ -646,6 +639,12 @@ fn validate_clip<'a>(
                 composition: composition.id.clone(),
             });
         }
+        crate::time_offset::ensure_clip_can_be_shifted(
+            clip,
+            source,
+            &composition.id,
+            &index.shifted_clip_reads,
+        )?;
     }
     if !clip.audio.validate() {
         return Err(ModelError::InvalidAudioProperties {
@@ -693,6 +692,23 @@ fn validate_clip<'a>(
 struct DocumentIndex<'a> {
     sources: HashMap<&'a alpha2_media::SourceId, &'a MediaSource>,
     compositions: HashSet<&'a crate::CompositionId>,
+    shifted_clip_reads: crate::time_offset::ShiftedClipReads<'a>,
+}
+
+impl<'a> DocumentIndex<'a> {
+    fn new(
+        sources: HashMap<&'a alpha2_media::SourceId, &'a MediaSource>,
+        compositions: &'a [crate::Composition],
+    ) -> Self {
+        Self {
+            sources,
+            compositions: compositions
+                .iter()
+                .map(|composition| &composition.id)
+                .collect(),
+            shifted_clip_reads: crate::time_offset::shifted_clip_reads(compositions),
+        }
+    }
 }
 
 /// Rejects transitions on audio tracks, transitions not fully covered by both clips, a second
