@@ -96,6 +96,19 @@ def test_constructors_write_the_spec_as_plain_dicts() -> None:
     assert c.THEMES == ("clean-dark", "clean-light")
 
 
+def test_a_generator_node_compiles_to_a_generated_source() -> None:
+    video = c.Video(c.Generator("fractal-noise", scale=4, evolution=c.Ramp(0, 360), duration=2))
+    compiled = video.compile()
+    assert alpha2.validate_project(compiled.project) == []
+    (source,) = compiled.project["sources"]
+    effect = source["generator"]["effect"]
+    assert (source["generator"]["type"], effect["id"]) == (
+        "effect",
+        "alpha2.generator.fractal-noise",
+    )
+    assert sorted(effect["params"]) == ["evolution", "scale"]
+
+
 def test_a_spec_with_all_its_facts_compiles_without_a_host() -> None:
     video = c.Video(
         c.Sequence(
