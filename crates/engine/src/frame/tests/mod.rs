@@ -33,6 +33,7 @@ mod missing_sources;
 mod player;
 mod rich_text;
 mod shapes;
+mod shutter;
 mod submissions;
 mod text_animators;
 mod text_boxes;

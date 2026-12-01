@@ -27,6 +27,29 @@ pub struct LayerTransform {
     pub opacity: f32,
 }
 
+impl LayerTransform {
+    /// Where the layer's corners land on a target `width` by `height` pixels: top left, top
+    /// right, bottom left, bottom right of the source, each as `[x, y]`.
+    #[must_use]
+    pub fn corners(self, width: f64, height: f64) -> [[f64; 2]; 4] {
+        let (turn_sin, turn_cos) = libm::sincos(f64::from(self.rotation_degrees).to_radians());
+        let corner = |u: f64, v: f64| {
+            let x = (u - f64::from(self.anchor[0])) * f64::from(self.scale[0]) * width;
+            let y = (v - f64::from(self.anchor[1])) * f64::from(self.scale[1]) * height;
+            [
+                f64::from(self.position[0]) * width + turn_cos * x - turn_sin * y,
+                f64::from(self.position[1]) * height + turn_sin * x + turn_cos * y,
+            ]
+        };
+        [
+            corner(0.0, 0.0),
+            corner(1.0, 0.0),
+            corner(0.0, 1.0),
+            corner(1.0, 1.0),
+        ]
+    }
+}
+
 /// One decoded, premultiplied sRGB layer and its presentation controls.
 #[derive(Copy, Clone, Debug)]
 #[cfg_attr(not(feature = "wgpu-interop"), doc(hidden))]
@@ -865,34 +888,20 @@ const COVERAGE_MARGIN: f64 = 4.0;
 /// `position * size + R^T ((u, v) - anchor) * scale * size`, with `R` the shader's rotation.
 pub(crate) fn layer_bounds(visual: LayerTransform, size: RenderSize) -> Option<PixelRect> {
     let (width, height) = (f64::from(size.width), f64::from(size.height));
-    let (turn_sin, turn_cos) = libm::sincos(f64::from(visual.rotation_degrees).to_radians());
-    let corner = |u: f64, v: f64| {
-        let x = (u - f64::from(visual.anchor[0])) * f64::from(visual.scale[0]) * width;
-        let y = (v - f64::from(visual.anchor[1])) * f64::from(visual.scale[1]) * height;
-        (
-            f64::from(visual.position[0]) * width + turn_cos * x - turn_sin * y,
-            f64::from(visual.position[1]) * height + turn_sin * x + turn_cos * y,
-        )
-    };
-    let corners = [
-        corner(0.0, 0.0),
-        corner(1.0, 0.0),
-        corner(0.0, 1.0),
-        corner(1.0, 1.0),
-    ];
-    let fold = |pick: fn(&(f64, f64)) -> f64, extreme: fn(f64, f64) -> f64, start: f64| {
+    let corners = visual.corners(width, height);
+    let fold = |pick: fn(&[f64; 2]) -> f64, extreme: fn(f64, f64) -> f64, start: f64| {
         corners.iter().map(pick).fold(start, extreme)
     };
-    let left = (fold(|c| c.0, f64::min, f64::INFINITY) - COVERAGE_MARGIN)
+    let left = (fold(|c| c[0], f64::min, f64::INFINITY) - COVERAGE_MARGIN)
         .floor()
         .max(0.0);
-    let top = (fold(|c| c.1, f64::min, f64::INFINITY) - COVERAGE_MARGIN)
+    let top = (fold(|c| c[1], f64::min, f64::INFINITY) - COVERAGE_MARGIN)
         .floor()
         .max(0.0);
-    let right = (fold(|c| c.0, f64::max, f64::NEG_INFINITY) + COVERAGE_MARGIN)
+    let right = (fold(|c| c[0], f64::max, f64::NEG_INFINITY) + COVERAGE_MARGIN)
         .ceil()
         .min(width);
-    let bottom = (fold(|c| c.1, f64::max, f64::NEG_INFINITY) + COVERAGE_MARGIN)
+    let bottom = (fold(|c| c[1], f64::max, f64::NEG_INFINITY) + COVERAGE_MARGIN)
         .ceil()
         .min(height);
     if !(right > left && bottom > top) {

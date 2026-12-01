@@ -1,0 +1,1040 @@
+//! Motion blur: marked clips and transform nodes averaged over the project's shutter.
+
+use super::super::shutter::{FrameMotion, Motion, Placement};
+use super::*;
+use crate::EngineProject;
+use alpha2_render::CpuRenderer;
+
+const W: u32 = 96;
+const H: u32 = 48;
+const END: i64 = 240_000;
+const AT: i64 = 120_000;
+
+fn size() -> RenderSize {
+    RenderSize::new(W, H).expect("size")
+}
+
+fn linear(from: &str, to: &str) -> String {
+    format!(
+        r#"{{ "mode": "keyframes", "keyframes": [
+            {{ "time": 0, "value": {from}, "interpolation": {{ "type": "linear" }} }},
+            {{ "time": {END}, "value": {to}, "interpolation": {{ "type": "linear" }} }} ] }}"#
+    )
+}
+
+fn point(x: f32, y: f32) -> String {
+    format!(r#"{{ "x": {x}, "y": {y} }}"#)
+}
+
+fn panning(travel: f32, canvas_width: u32) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let half = travel * 60.0 / canvas_width as f32;
+    format!(
+        r#""position": {}"#,
+        linear(&point(0.5 - half, 0.5), &point(0.5 + half, 0.5))
+    )
+}
+
+fn clip(id: &str, source: &str, extra: &str) -> String {
+    format!(
+        r#"{{ "id": "{id}", "source_id": "{source}", "timeline_range": {{ "start": 0, "end": {END} }},
+            "source_range": {{ "start": 0, "end": {END} }} {extra} }}"#
+    )
+}
+
+fn track(id: &str, clips: &[String], transitions: &str) -> String {
+    format!(
+        r#"{{ "id": "{id}", "name": "{id}", "kind": "video", "clips": [{}], "transitions": [{transitions}] }}"#,
+        clips.join(", ")
+    )
+}
+
+fn moving(visual: &str, extra: &str) -> String {
+    clip(
+        "card",
+        "card",
+        &format!(r#", "motion_blur": true, "visual": {{ {visual} }} {extra}"#),
+    )
+}
+
+struct Document<'a> {
+    canvas: (u32, u32),
+    settings: &'a str,
+    compositions: &'a str,
+    tracks: &'a [String],
+}
+
+impl Default for Document<'_> {
+    fn default() -> Self {
+        Self {
+            canvas: (W, H),
+            settings: "",
+            compositions: "",
+            tracks: &[],
+        }
+    }
+}
+
+fn project(document: &Document<'_>) -> EngineProject {
+    let (width, height) = document.canvas;
+    let json = format!(
+        r#"{{ "schema_version": 1, "id": "p", "name": "P",
+          "settings": {{ "width": {width}, "height": {height}, "frame_rate": {{ "num": 30, "den": 1 }},
+            "sample_rate": 48000 {settings} }},
+          "sources": [
+            {{ "id": "card", "kind": "generated", "generator": {{ "type": "shapes", "items": [
+              {{ "type": "rectangle", "center": {{ "mode": "constant", "value": {{ "x": 0.5, "y": 0.5 }} }},
+                "size": {{ "mode": "constant", "value": {{ "x": 0.25, "y": 0.5 }} }} }},
+              {{ "type": "fill", "paint": {{ "mode": "constant", "value": {{ "type": "linear_gradient",
+                "start": {{ "x": 0.375, "y": 0.25 }}, "end": {{ "x": 0.625, "y": 0.75 }}, "stops": [
+                  {{ "offset": 0, "color": {{ "red": 0.95, "green": 0.85, "blue": 0.2, "alpha": 1 }} }},
+                  {{ "offset": 0.45, "color": {{ "red": 0.9, "green": 0.3, "blue": 0.1, "alpha": 1 }} }},
+                  {{ "offset": 0.55, "color": {{ "red": 0.05, "green": 0.1, "blue": 0.4, "alpha": 1 }} }},
+                  {{ "offset": 1, "color": {{ "red": 0.2, "green": 0.6, "blue": 0.95, "alpha": 1 }} }} ] }} }} }} ] }} }},
+            {{ "id": "stripes", "kind": "generated", "generator": {{ "type": "fill", "paint": {{
+              "type": "linear_gradient", "start": {{ "x": 0, "y": 0 }}, "end": {{ "x": 1, "y": 0 }}, "stops": [
+                {{ "offset": 0, "color": {{ "red": 0.1, "green": 0.2, "blue": 0.7, "alpha": 1 }} }},
+                {{ "offset": 1, "color": {{ "red": 0.8, "green": 0.7, "blue": 0.3, "alpha": 1 }} }} ] }} }} }},
+            {{ "id": "disc", "kind": "generated", "generator": {{ "type": "shapes", "items": [
+              {{ "type": "ellipse", "center": {{ "mode": "constant", "value": {{ "x": 0.5, "y": 0.5 }} }},
+                "size": {{ "mode": "constant", "value": {{ "x": 0.4, "y": 0.8 }} }} }},
+              {{ "type": "fill", "paint": {{ "mode": "constant", "value": {{ "type": "solid",
+                "color": {{ "red": 1, "green": 1, "blue": 1, "alpha": 1 }} }} }} }} ] }} }},
+            {{ "id": "adjust", "kind": "adjustment" }},
+            {{ "id": "video", "kind": "video", "locator": "video.mp4" }}
+          ],
+          "compositions": [ {compositions} ],
+          "timeline": {{ "tracks": [ {tracks} ] }} }}"#,
+        settings = document.settings,
+        compositions = document.compositions,
+        tracks = document.tracks.join(", "),
+    );
+    let project = alpha2_model::Project::from_json(&json).expect("a valid project");
+    EngineProject::new(project).expect("indexed")
+}
+
+fn one_card(visual: &str, extra: &str) -> EngineProject {
+    project(&Document {
+        tracks: &[track("cards", &[moving(visual, extra)], "")],
+        ..Document::default()
+    })
+}
+
+fn project_with_shutter(shutter: &str, visual: &str) -> EngineProject {
+    project(&Document {
+        settings: &format!(r#", "shutter": {shutter}"#),
+        tracks: &[track("cards", &[moving(visual, "")], "")],
+        ..Document::default()
+    })
+}
+
+fn gpu_renderer() -> Renderer {
+    let mut renderer = Renderer::new(gpu());
+    renderer.register_builtins().expect("built-ins compile");
+    renderer
+}
+
+fn draw(renderer: &Renderer, frame: &FrameDesc<'_>, size: RenderSize) -> Vec<u8> {
+    let scope = gpu()
+        .device()
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+    let output = renderer
+        .render_frame(size, frame, &MissingFrames)
+        .expect("frame renders");
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
+    read_rgba8(renderer, &output.texture.expect("a complete frame"))
+}
+
+fn draw_on_cpu(frame: &FrameDesc<'_>) -> Vec<u8> {
+    CpuRenderer::new(2)
+        .render_frame(size(), frame, &MissingFrames)
+        .expect("frame renders")
+        .texture
+        .expect("a complete frame")
+        .read_rgba8()
+}
+
+fn frame_at(project: &EngineProject, time: i64) -> FrameDesc<'_> {
+    project.evaluate(MediaTime(time)).expect("evaluates")
+}
+
+fn over_transparency(project: &EngineProject, time: i64) -> FrameDesc<'_> {
+    let mut frame = frame_at(project, time);
+    frame.background = None;
+    frame
+}
+
+fn placement(frame: &FrameDesc<'_>, clip: usize, size: RenderSize) -> Placement {
+    placement_of_at_most(alpha2_model::MAX_SHUTTER_SAMPLES, frame, clip, size)
+}
+
+fn placement_of_at_most(
+    most_samples: u32,
+    frame: &FrameDesc<'_>,
+    clip: usize,
+    size: RenderSize,
+) -> Placement {
+    let motion = FrameMotion::new(frame, size, most_samples);
+    let clip = &frame.visual[clip];
+    motion.placement(
+        clip.visual.expect("a visual clip"),
+        clip.motion.map(|properties| Motion {
+            properties,
+            time: frame.time,
+            aspect: motion.aspect(),
+            context: &clip.data,
+        }),
+    )
+}
+
+fn samples(renderer: &Renderer, frame: &FrameDesc<'_>, clip: usize) -> Vec<EvaluatedVisual> {
+    let most = crate::capabilities::max_shutter_samples(renderer);
+    match placement_of_at_most(most, frame, clip, size()) {
+        Placement::Averaged(samples) => samples,
+        Placement::Plain(visual) => panic!("not averaged: {visual:?}"),
+    }
+}
+
+fn decoded(code: f32) -> f32 {
+    if code <= 0.040_45 {
+        code / 12.92
+    } else {
+        libm::powf((code + 0.055) / 1.055, 2.4)
+    }
+}
+
+fn encoded(light: f32) -> f32 {
+    if light <= 0.003_130_8 {
+        light * 12.92
+    } else {
+        1.055 * libm::powf(light, 1.0 / 2.4) - 0.055
+    }
+}
+
+fn mean(pictures: &[Vec<u8>], linear_light: bool) -> Vec<u8> {
+    #[allow(clippy::cast_precision_loss)]
+    let share = 1.0 / pictures.len() as f32;
+    let mut sums = vec![[0.0_f32; 4]; pictures[0].len() / 4];
+    for picture in pictures {
+        for (sum, pixel) in sums.iter_mut().zip(picture.as_chunks::<4>().0) {
+            let alpha = f32::from(pixel[3]) / 255.0;
+            for channel in 0..3 {
+                let stored = f32::from(pixel[channel]) / 255.0;
+                sum[channel] += share
+                    * if linear_light && alpha > 0.0 {
+                        decoded(stored / alpha) * alpha
+                    } else {
+                        stored
+                    };
+            }
+            sum[3] += share * alpha;
+        }
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let code = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    sums.iter()
+        .flat_map(|sum| {
+            let alpha = sum[3];
+            let stored = |channel: usize| {
+                if linear_light && alpha > 0.0 {
+                    encoded(sum[channel] / alpha) * alpha
+                } else {
+                    sum[channel]
+                }
+            };
+            [
+                code(stored(0)),
+                code(stored(1)),
+                code(stored(2)),
+                code(alpha),
+            ]
+        })
+        .collect()
+}
+
+fn mean_of_placements(
+    frame: &FrameDesc<'_>,
+    clip: usize,
+    samples: &[EvaluatedVisual],
+    draw: impl Fn(&FrameDesc<'_>) -> Vec<u8>,
+) -> Vec<u8> {
+    let pictures = samples
+        .iter()
+        .map(|sample| {
+            let mut fixed = frame.clone();
+            fixed.visual[clip].visual = Some(*sample);
+            fixed.visual[clip].motion = None;
+            draw(&fixed)
+        })
+        .collect::<Vec<_>>();
+    mean(
+        &pictures,
+        frame.blend_space == alpha2_model::BlendSpace::LinearLight,
+    )
+}
+
+// An 8-bit render target rounds every stored pass.
+fn close(renderer: &Renderer) -> u8 {
+    if rgba8_intermediate(renderer) { 3 } else { 1 }
+}
+
+fn worst_difference(actual: &[u8], expected: &[u8]) -> u8 {
+    assert_eq!(actual.len(), expected.len());
+    actual
+        .iter()
+        .zip(expected)
+        .map(|(actual, expected)| actual.abs_diff(*expected))
+        .max()
+        .unwrap_or(0)
+}
+
+fn unmarked(project: &EngineProject) -> EngineProject {
+    let mut document = project.project().clone();
+    for track in &mut document.timeline.tracks {
+        for clip in &mut track.clips {
+            clip.motion_blur = false;
+        }
+    }
+    EngineProject::new(document).expect("indexed")
+}
+
+#[test]
+fn a_still_layer_marked_for_motion_blur_stores_the_frame_it_stores_unmarked() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let still = one_card(
+        r#""position": { "mode": "constant", "value": { "x": 0.41, "y": 0.47 } },
+           "rotation_degrees": { "mode": "constant", "value": 13 },
+           "opacity": { "mode": "constant", "value": 0.7 }"#,
+        "",
+    );
+    let plain = unmarked(&still);
+    let marked = frame_at(&still, AT);
+    assert!(marked.visual[0].motion.is_some());
+    assert_eq!(
+        placement(&marked, 0, size()),
+        Placement::Plain(marked.visual[0].visual.expect("visual"))
+    );
+    assert_eq!(
+        draw(&renderer, &marked, size()),
+        draw(&renderer, &frame_at(&plain, AT), size())
+    );
+    assert_eq!(draw_on_cpu(&marked), draw_on_cpu(&frame_at(&plain, AT)));
+}
+
+#[test]
+fn a_moving_layer_is_the_average_of_its_placements() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let project = one_card(&panning(6.0, W), "");
+    let frame = over_transparency(&project, AT);
+    let samples = samples(&renderer, &frame, 0);
+    assert_eq!(samples.len(), 8);
+    let blurred = draw(&renderer, &frame, size());
+    let reference = mean_of_placements(&frame, 0, &samples, |fixed| draw(&renderer, fixed, size()));
+    let worst = worst_difference(&blurred, &reference);
+    assert!(
+        worst <= close(&renderer),
+        "{worst} codes from the mean of the placements"
+    );
+    let sharp = draw(
+        &renderer,
+        &over_transparency(&unmarked(&project), AT),
+        size(),
+    );
+    assert!(worst_difference(&blurred, &sharp) > 60);
+}
+
+#[test]
+fn the_average_is_taken_in_the_projects_blend_space() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let project = project(&Document {
+        settings: r#", "blend_space": "srgb_encoded""#,
+        tracks: &[track("cards", &[moving(&panning(6.0, W), "")], "")],
+        ..Document::default()
+    });
+    let frame = over_transparency(&project, AT);
+    assert_eq!(frame.blend_space, alpha2_model::BlendSpace::SrgbEncoded);
+    let samples = samples(&renderer, &frame, 0);
+    let blurred = draw(&renderer, &frame, size());
+    let pictures = samples
+        .iter()
+        .map(|sample| {
+            let mut fixed = frame.clone();
+            fixed.visual[0].visual = Some(*sample);
+            fixed.visual[0].motion = None;
+            draw(&renderer, &fixed, size())
+        })
+        .collect::<Vec<_>>();
+    let encoded_mean = worst_difference(&blurred, &mean(&pictures, false));
+    assert!(
+        encoded_mean <= close(&renderer),
+        "{encoded_mean} codes from the encoded mean"
+    );
+    assert!(worst_difference(&blurred, &mean(&pictures, true)) > 4);
+}
+
+#[test]
+fn rotation_and_scale_blur_as_translation_does() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let project = one_card(
+        &format!(
+            r#""rotation_degrees": {}, "scale": {}"#,
+            linear("0", "1440"),
+            linear(&point(0.5, 0.5), &point(1.7, 1.3))
+        ),
+        "",
+    );
+    let frame = over_transparency(&project, AT);
+    let samples = samples(&renderer, &frame, 0);
+    assert_eq!(
+        samples.len(),
+        if rgba8_intermediate(&renderer) { 8 } else { 16 }
+    );
+    assert!(samples.windows(2).all(|pair| {
+        pair[0].rotation_degrees < pair[1].rotation_degrees && pair[0].scale.x < pair[1].scale.x
+    }));
+    let blurred = draw(&renderer, &frame, size());
+    let reference = mean_of_placements(&frame, 0, &samples, |fixed| draw(&renderer, fixed, size()));
+    let worst = worst_difference(&blurred, &reference);
+    assert!(
+        worst <= close(&renderer) + 1,
+        "{worst} codes from the mean of the placements"
+    );
+}
+
+#[test]
+fn opacity_is_averaged_with_the_placement() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let project = project_with_shutter(
+        r#"{ "angle_degrees": 720, "phase_degrees": -360 }"#,
+        &format!(r#"{}, "opacity": {}"#, panning(1.5, W), linear("0", "1")),
+    );
+    let frame = over_transparency(&project, 16_000);
+    let samples = samples(&renderer, &frame, 0);
+    assert_eq!(samples.len(), 8);
+    assert!(samples[0].opacity < 0.055 && samples[7].opacity > 0.078);
+    let blurred = draw(&renderer, &frame, size());
+    let reference = mean_of_placements(&frame, 0, &samples, |fixed| draw(&renderer, fixed, size()));
+    let worst = worst_difference(&blurred, &reference);
+    assert!(worst <= 2, "{worst} codes from the mean of the placements");
+
+    let fading_in = project_with_shutter(
+        r#"{ "angle_degrees": 720, "phase_degrees": 0 }"#,
+        &format!(r#""opacity": {}"#, linear("0", "1")),
+    );
+    let first = over_transparency(&fading_in, 0);
+    assert_eq!(first.visual[0].visual.expect("visual").opacity, 0.0);
+    let shown = draw(&renderer, &first, size());
+    assert!(shown.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 2));
+}
+
+struct TimedPictures<'a> {
+    at_frame: &'a wgpu::TextureView,
+    elsewhere: &'a wgpu::TextureView,
+    frame_time: MediaTime,
+    asked: std::cell::RefCell<Vec<MediaTime>>,
+}
+
+impl FrameProvider for TimedPictures<'_> {
+    fn texture_for(&self, _: &SourceId, time: MediaTime) -> Option<SourceView<'_>> {
+        self.asked.borrow_mut().push(time);
+        Some(SourceView::from_wgpu(if time == self.frame_time {
+            self.at_frame
+        } else {
+            self.elsewhere
+        }))
+    }
+}
+
+#[test]
+fn the_picture_averaged_is_the_one_at_the_frame_time() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let project = project(&Document {
+        tracks: &[track(
+            "videos",
+            &[clip(
+                "moving",
+                "video",
+                &format!(
+                    r#", "motion_blur": true, "visual": {{ {} }}"#,
+                    panning(6.0, W)
+                ),
+            )],
+            "",
+        )],
+        ..Document::default()
+    });
+    let frame = frame_at(&project, AT);
+    assert_eq!(samples(&renderer, &frame, 0).len(), 8);
+    let green = rgba_texture(&renderer, [0, 200, 0, 255]);
+    let red = rgba_texture(&renderer, [200, 0, 0, 255]);
+    let pictures = TimedPictures {
+        at_frame: &green.create_view(&wgpu::TextureViewDescriptor::default()),
+        elsewhere: &red.create_view(&wgpu::TextureViewDescriptor::default()),
+        frame_time: frame.visual[0].source_time,
+        asked: std::cell::RefCell::default(),
+    };
+    let output = renderer
+        .render_frame(size(), &frame, &pictures)
+        .expect("frame renders");
+    let pixels = read_rgba8(&renderer, &output.texture.expect("a complete frame"));
+    assert!(!pictures.asked.borrow().is_empty());
+    assert!(
+        pictures
+            .asked
+            .borrow()
+            .iter()
+            .all(|time| *time == MediaTime(AT)),
+        "{:?}",
+        pictures.asked.borrow()
+    );
+    assert!(pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[0] == 0));
+    assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[1] > 150));
+}
+
+fn counts(samples: u32, size: RenderSize) -> Vec<usize> {
+    [0.5, 3.0, 20.0, 500.0]
+        .into_iter()
+        .map(|travel| {
+            let project = project(&Document {
+                canvas: (1000, 500),
+                settings: &format!(r#", "shutter": {{ "samples": {samples} }}"#),
+                tracks: &[track("cards", &[moving(&panning(travel, 1000), "")], "")],
+                ..Document::default()
+            });
+            match placement(&frame_at(&project, AT), 0, size) {
+                Placement::Averaged(samples) => samples.len(),
+                Placement::Plain(_) => 1,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn slow_motion_uses_few_samples_and_fast_motion_at_most_the_shutters() {
+    let canvas = RenderSize::new(1000, 500).expect("size");
+    assert_eq!(counts(64, canvas), [2, 4, 32, 64]);
+    assert_eq!(counts(16, canvas), [2, 4, 16, 16]);
+    assert_eq!(counts(2, canvas), [2, 2, 2, 2]);
+}
+
+#[test]
+fn the_sample_count_is_the_same_at_any_render_size() {
+    for (width, height) in [(500, 250), (100, 50), (2000, 1000)] {
+        let size = RenderSize::new(width, height).expect("size");
+        assert_eq!(counts(64, size), [2, 4, 32, 64], "{width}x{height}");
+    }
+}
+
+fn with_picture<'a>(
+    frame: &FrameDesc<'a>,
+    clip: usize,
+    averaged: &'static SourceId,
+) -> FrameDesc<'a> {
+    let mut swapped = frame.clone();
+    let shown = &mut swapped.visual[clip];
+    shown.source_id = averaged;
+    shown.generator = None;
+    shown.plan = None;
+    shown.motion = None;
+    shown.visual = Some(visual(Vec2::new(1.0, 1.0), 1.0));
+    swapped
+}
+
+fn against_its_blurred_picture(renderer: &Renderer, frame: &FrameDesc<'_>, clip: usize) -> u8 {
+    assert!(matches!(
+        placement(frame, clip, size()),
+        Placement::Averaged(_)
+    ));
+    let mut alone = frame.clone();
+    alone.background = None;
+    alone.transitions.clear();
+    alone.visual = vec![ActiveClip {
+        blend_mode: ClipBlendMode::Normal,
+        matte: None,
+        is_matte: false,
+        ..frame.visual[clip]
+    }];
+    let averaged = draw(renderer, &alone, size());
+    let texture = rgba_image_texture(renderer, size(), &averaged);
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let id = leak(SourceId::new("averaged").expect("valid ID"));
+    let swapped = with_picture(frame, clip, id);
+    let scope = gpu()
+        .device()
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+    let expected = renderer
+        .render_frame(
+            size(),
+            &swapped,
+            &SingleFrame {
+                source: id.clone(),
+                texture: &view,
+            },
+        )
+        .expect("frame renders");
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
+    worst_difference(
+        &draw(renderer, frame, size()),
+        &read_rgba8(renderer, &expected.texture.expect("a complete frame")),
+    )
+}
+
+#[test]
+fn a_blurred_layer_keeps_its_blend_mode_its_transition_and_its_matte() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let backdrop = track("back", &[clip("stripes", "stripes", "")], "");
+
+    let multiplied = project(&Document {
+        tracks: &[
+            backdrop.clone(),
+            track(
+                "cards",
+                &[moving(&panning(6.0, W), r#", "blend_mode": "multiply""#)],
+                "",
+            ),
+        ],
+        ..Document::default()
+    });
+    let frame = frame_at(&multiplied, AT);
+    assert_eq!(frame.visual[1].blend_mode, ClipBlendMode::Multiply);
+    let worst = against_its_blurred_picture(&renderer, &frame, 1);
+    assert!(worst <= 2, "blend mode: {worst} codes");
+
+    let range = |start: i64, end: i64| {
+        format!(
+            r#""timeline_range": {{ "start": {start}, "end": {end} }},
+               "source_range": {{ "start": {start}, "end": {end} }}"#
+        )
+    };
+    let fading = project(&Document {
+        tracks: &[track(
+            "cards",
+            &[
+                format!(
+                    r#"{{ "id": "stripes", "source_id": "stripes", {} }}"#,
+                    range(0, 130_000)
+                ),
+                format!(
+                    r#"{{ "id": "card", "source_id": "card", {}, "motion_blur": true,
+                        "visual": {{ {} }} }}"#,
+                    range(110_000, END),
+                    panning(6.0, W)
+                ),
+            ],
+            r#"{ "from_clip": "stripes", "to_clip": "card",
+                "timeline_range": { "start": 110000, "end": 130000 }, "easing": { "type": "linear" },
+                "effect": { "id": "alpha2.transition.fade", "version": 1 } }"#,
+        )],
+        ..Document::default()
+    });
+    let frame = frame_at(&fading, AT);
+    assert_eq!(frame.transitions.len(), 1);
+    let worst = against_its_blurred_picture(&renderer, &frame, 1);
+    assert!(worst <= 2, "transition: {worst} codes");
+
+    let matted = project(&Document {
+        tracks: &[
+            backdrop,
+            track("mattes", &[clip("disc", "disc", "")], ""),
+            track(
+                "cards",
+                &[moving(
+                    &panning(6.0, W),
+                    r#", "matte": { "source": "disc", "mode": "alpha" }"#,
+                )],
+                "",
+            ),
+        ],
+        ..Document::default()
+    });
+    let frame = frame_at(&matted, AT);
+    assert!(frame.visual[1].is_matte && frame.visual[2].matte.is_some());
+    let worst = against_its_blurred_picture(&renderer, &frame, 2);
+    assert!(worst <= 2, "matted: {worst} codes");
+}
+
+#[test]
+fn a_marked_matte_clip_blurs_the_matte() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let backdrop = track("back", &[clip("stripes", "stripes", "")], "");
+    let moving_matte = project(&Document {
+        tracks: &[
+            backdrop,
+            track(
+                "mattes",
+                &[clip(
+                    "disc",
+                    "disc",
+                    &format!(
+                        r#", "motion_blur": true, "visual": {{ {},
+                            "scale": {{ "mode": "constant", "value": {{ "x": 0.5, "y": 0.5 }} }} }}"#,
+                        panning(6.0, W)
+                    ),
+                )],
+                "",
+            ),
+            track(
+                "cards",
+                &[clip(
+                    "card",
+                    "card",
+                    r#", "matte": { "source": "disc", "mode": "alpha" }"#,
+                )],
+                "",
+            ),
+        ],
+        ..Document::default()
+    });
+    let frame = frame_at(&moving_matte, AT);
+    let worst = against_its_blurred_picture(&renderer, &frame, 1);
+    assert!(worst <= 2, "moving matte: {worst} codes");
+    let sharp = draw(&renderer, &frame_at(&unmarked(&moving_matte), AT), size());
+    assert!(worst_difference(&draw(&renderer, &frame, size()), &sharp) > 8);
+}
+
+const INVERT: &str = r#"{ "id": "invert", "output": "invert", "nodes": [
+    { "id": "clip", "op": { "type": "clip" } },
+    { "id": "invert", "op": { "type": "effect", "input": "clip",
+      "effect": { "id": "alpha2.effect.invert", "version": 1, "params": {} } } } ] }"#;
+
+#[test]
+fn an_adjustment_clips_coverage_blurs_and_the_backdrop_does_not_move() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let backdrop = track("back", &[clip("stripes", "stripes", "")], "");
+    let adjusted = project(&Document {
+        compositions: INVERT,
+        tracks: &[
+            backdrop.clone(),
+            track(
+                "adjust",
+                &[clip(
+                    "adjust",
+                    "adjust",
+                    &format!(
+                        r#", "motion_blur": true, "composition": {{ "id": "invert" }}, "visual": {{ {},
+                            "scale": {{ "mode": "constant", "value": {{ "x": 0.25, "y": 0.5 }} }},
+                            "opacity": {{ "mode": "constant", "value": 0.8 }} }}"#,
+                        panning(6.0, W)
+                    ),
+                )],
+                "",
+            ),
+        ],
+        ..Document::default()
+    });
+    let frame = frame_at(&adjusted, AT);
+    assert!(frame.visual[1].adjustment);
+    let samples = samples(&renderer, &frame, 1);
+    assert_eq!(samples.len(), 8);
+    let blurred = draw(&renderer, &frame, size());
+    let pictures = samples
+        .iter()
+        .map(|sample| {
+            let mut fixed = frame.clone();
+            fixed.visual[1].visual = Some(*sample);
+            fixed.visual[1].motion = None;
+            draw(&renderer, &fixed, size())
+        })
+        .collect::<Vec<_>>();
+    let worst = worst_difference(&blurred, &mean(&pictures, false));
+    assert!(worst <= 2, "{worst} codes from the mean of the coverages");
+
+    let plain = draw(
+        &renderer,
+        &frame_at(
+            &project(&Document {
+                tracks: &[backdrop],
+                ..Document::default()
+            }),
+            AT,
+        ),
+        size(),
+    );
+    let row = |pixels: &[u8], x: u32| {
+        let start = ((H / 2 * W + x) * 4) as usize;
+        <[u8; 4]>::try_from(&pixels[start..start + 4]).expect("four bytes")
+    };
+    for x in [2, 20, 76, 93] {
+        assert_eq!(row(&blurred, x), row(&plain, x), "column {x}");
+    }
+    let centre = row(&blurred, W / 2);
+    assert!(centre[0].abs_diff(row(&plain, W / 2)[0]) > 20);
+    let sharp = draw(&renderer, &frame_at(&unmarked(&adjusted), AT), size());
+    assert!(worst_difference(&blurred, &sharp) > 8);
+}
+
+fn moved_in_a_composition(marked: bool) -> EngineProject {
+    project(&Document {
+        compositions: &format!(
+            r#"{{ "id": "moved", "output": "placed", "nodes": [
+                {{ "id": "clip", "op": {{ "type": "clip" }} }},
+                {{ "id": "placed", "op": {{ "type": "transform", "input": "clip",
+                  "motion_blur": {marked}, "transform": {{ {} }} }} }} ] }}"#,
+            panning(6.0, W)
+        ),
+        tracks: &[track(
+            "cards",
+            &[clip(
+                "card",
+                "card",
+                r#", "composition": { "id": "moved" }"#,
+            )],
+            "",
+        )],
+        ..Document::default()
+    })
+}
+
+#[test]
+fn a_transform_node_blurs_inside_a_composition() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let in_node = moved_in_a_composition(true);
+    let on_clip = one_card(&panning(6.0, W), "");
+    let node_frame = over_transparency(&in_node, AT);
+    assert_eq!(node_frame.visual[0].motion, None);
+    let blurred = draw(&renderer, &node_frame, size());
+    let worst = worst_difference(
+        &blurred,
+        &draw(&renderer, &over_transparency(&on_clip, AT), size()),
+    );
+    assert!(worst <= 1, "{worst} codes from the same motion on the clip");
+    let sharp = draw(
+        &renderer,
+        &over_transparency(&moved_in_a_composition(false), AT),
+        size(),
+    );
+    assert!(worst_difference(&blurred, &sharp) > 60);
+    let cpu = draw_on_cpu(&node_frame);
+    assert_edges(&cpu, &blurred);
+}
+
+/// Mirrors the renderer's `Tolerance::Edges`.
+fn assert_edges(actual: &[u8], expected: &[u8]) {
+    assert_eq!(actual.len(), expected.len());
+    let differences = actual
+        .iter()
+        .zip(expected)
+        .map(|(actual, expected)| actual.abs_diff(*expected));
+    let worst = differences.clone().max().unwrap_or(0);
+    let over_four = differences.filter(|difference| *difference > 4).count();
+    assert!(
+        worst <= 8 && over_four <= 4,
+        "worst {worst} codes, {over_four} samples over four"
+    );
+}
+
+#[test]
+fn the_cpu_renderer_averages_as_the_gpu_does() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    for visual in [
+        panning(6.0, W),
+        format!(
+            r#""rotation_degrees": {}, "scale": {}, "opacity": {}"#,
+            linear("0", "1440"),
+            linear(&point(0.5, 0.5), &point(1.7, 1.3)),
+            linear("0.2", "1")
+        ),
+    ] {
+        let project = project(&Document {
+            tracks: &[
+                track("back", &[clip("stripes", "stripes", "")], ""),
+                track(
+                    "cards",
+                    &[moving(&visual, r#", "blend_mode": "screen""#)],
+                    "",
+                ),
+            ],
+            ..Document::default()
+        });
+        let frame = frame_at(&project, AT);
+        assert!(samples(&renderer, &frame, 1).len() >= 8);
+        assert_edges(&draw_on_cpu(&frame), &draw(&renderer, &frame, size()));
+    }
+}
+
+#[test]
+fn a_quality_profile_caps_the_samples_and_zero_turns_the_shutter_off() {
+    use crate::QualityProfile;
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let project = project(&Document {
+        settings: r#", "shutter": { "samples": 64 }"#,
+        tracks: &[track("cards", &[moving(&panning(70.0, W), "")], "")],
+        ..Document::default()
+    });
+    let capped = |samples: Option<u32>| {
+        let mut frame = frame_at(&project, AT);
+        QualityProfile::export()
+            .with_shutter_samples(samples)
+            .cap_shutter(&mut frame);
+        frame
+    };
+    let count = |frame: &FrameDesc<'_>| match placement(frame, 0, size()) {
+        Placement::Averaged(samples) => samples.len(),
+        Placement::Plain(_) => 1,
+    };
+    assert_eq!(count(&capped(None)), 64);
+    assert_eq!(count(&capped(Some(64))), 64);
+    assert_eq!(count(&capped(Some(16))), 16);
+    assert_eq!(count(&capped(Some(5))), 4);
+    assert_eq!(count(&capped(Some(2))), 2);
+    assert_eq!(count(&capped(Some(1))), 1);
+    assert_eq!(count(&capped(Some(0))), 1);
+    assert_eq!(QualityProfile::export().shutter_samples, None);
+    assert_eq!(QualityProfile::preview().shutter_samples, Some(8));
+    assert_eq!(
+        QualityProfile::export()
+            .with_shutter_samples(Some(65))
+            .validate(),
+        Err(crate::EngineError::InvalidQualityProfile)
+    );
+    assert_eq!(
+        QualityProfile::export()
+            .with_shutter_samples(Some(64))
+            .validate(),
+        Ok(())
+    );
+
+    let off = capped(Some(0));
+    assert_eq!(off.shutter, None);
+    let plain = unmarked(&project);
+    let sharp = frame_at(&plain, AT);
+    assert_eq!(
+        draw(&renderer, &off, size()),
+        draw(&renderer, &sharp, size())
+    );
+    assert_eq!(draw_on_cpu(&off), draw_on_cpu(&sharp));
+
+    let mut player =
+        crate::Player::new(QualityProfile::export().with_shutter_samples(Some(0))).expect("player");
+    let scope = gpu()
+        .device()
+        .push_error_scope(wgpu::ErrorFilter::Validation);
+    let shown = player
+        .render_at(&project, &renderer, &MissingFrames, MediaTime(AT))
+        .expect("renders");
+    let presented = read_rgba8(&renderer, shown.texture.expect("a frame"));
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(presented, draw(&renderer, &sharp, size()));
+}
+
+#[test]
+fn an_eight_bit_intermediate_averages_at_most_eight_samples() {
+    use crate::{CapabilityReport, Runtime};
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let mut eight = Renderer::new(gpu().with_rgba8_intermediate());
+    eight.register_builtins().expect("built-ins compile");
+    let reported = |renderer: &Renderer| {
+        CapabilityReport::new(Runtime::Native, renderer)
+            .gpu
+            .max_shutter_samples
+    };
+    assert_eq!(eight.max_summed_layers(), Some(8));
+    assert_eq!(reported(&eight), 8);
+    assert_eq!(
+        CapabilityReport::cpu(Runtime::Native, &CpuRenderer::new(1))
+            .gpu
+            .max_shutter_samples,
+        64
+    );
+    let half_float = !rgba8_intermediate(&renderer);
+    if half_float {
+        assert_eq!(renderer.max_summed_layers(), None);
+        assert_eq!(reported(&renderer), 64);
+    }
+
+    for (scale, opacity, background) in [
+        (1.0, 1.0, false),
+        (0.4, 1.0, false),
+        (1.0, 0.06, true),
+        (0.4, 0.06, true),
+    ] {
+        let visual = format!(
+            r#"{}, "scale": {{ "mode": "constant", "value": {{ "x": {scale}, "y": {scale} }} }},
+               "opacity": {{ "mode": "constant", "value": {opacity} }}"#,
+            panning(70.0, W)
+        );
+        let project = project(&Document {
+            settings: r#", "shutter": { "samples": 64 }"#,
+            tracks: &[track("cards", &[moving(&visual, "")], "")],
+            ..Document::default()
+        });
+        let mut frame = frame_at(&project, AT);
+        if !background {
+            frame.background = None;
+        }
+        assert!(matches!(
+            placement(&frame, 0, size()),
+            Placement::Averaged(samples) if samples.len() == 64
+        ));
+        let mut of_eight = frame.clone();
+        of_eight.shutter = frame.shutter.and_then(|shutter| shutter.capped(8));
+        let stored = draw(&eight, &frame, size());
+        assert_eq!(stored, draw(&eight, &of_eight, size()));
+        if half_float {
+            let exact = draw(&renderer, &of_eight, size());
+            let worst = worst_difference(&stored, &exact);
+            assert!(
+                worst <= 2,
+                "scale {scale}, opacity {opacity}: {worst} codes from the half-float average"
+            );
+            assert_ne!(draw(&renderer, &frame, size()), exact);
+        }
+    }
+}
+
+fn looping(travel: f32) -> String {
+    #[allow(clippy::cast_precision_loss)]
+    let half = travel * 30.0 / W as f32;
+    let (from, to) = (point(0.5 - half, 0.5), point(0.5 + half, 0.5));
+    format!(
+        r#""position": {{ "mode": "keyframes", "keyframes": [
+            {{ "time": 0, "value": {from}, "interpolation": {{ "type": "linear" }} }},
+            {{ "time": 119999, "value": {to}, "interpolation": {{ "type": "hold" }} }},
+            {{ "time": 120000, "value": {from}, "interpolation": {{ "type": "linear" }} }},
+            {{ "time": 239999, "value": {to}, "interpolation": {{ "type": "hold" }} }} ] }}"#
+    )
+}
+
+#[test]
+fn the_averaged_layer_is_found_again_when_motion_and_picture_repeat() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    renderer.set_result_cache_budget(1 << 22);
+    let project = one_card(&looping(6.0), "");
+    let first_pass = frame_at(&project, 40_000);
+    let second_pass = frame_at(&project, 160_000);
+    let first_samples = samples(&renderer, &first_pass, 0);
+    assert_eq!(first_samples.len(), 8);
+    assert_eq!(first_samples, samples(&renderer, &second_pass, 0));
+
+    let first = draw(&renderer, &first_pass, size());
+    let after_first = renderer.result_cache_stats();
+    assert!(after_first.inserts > 0, "{after_first:?}");
+    let drawn = renderer.diagnostics().graph_nodes;
+    let second = draw(&renderer, &second_pass, size());
+    let after_second = renderer.result_cache_stats();
+    assert_eq!(second, first);
+    assert!(after_second.hits > after_first.hits, "{after_second:?}");
+    assert_eq!(after_second.inserts, after_first.inserts);
+    assert_eq!(renderer.diagnostics().graph_nodes, drawn);
+
+    let elsewhere = draw(&renderer, &frame_at(&project, 60_000), size());
+    assert_ne!(elsewhere, first);
+    assert!(renderer.result_cache_stats().inserts > after_second.inserts);
+}

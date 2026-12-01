@@ -83,6 +83,9 @@ pub struct GpuReport {
     pub intermediate_format: &'static str,
     /// The largest 2D texture side.
     pub max_texture_dimension_2d: u32,
+    /// Most shutter samples one layer marked for motion blur is averaged from: the model's
+    /// limit, or fewer on an 8-bit intermediate, which rounds every stored pass.
+    pub max_shutter_samples: u32,
     /// Whether passes are timed on the GPU.
     pub timestamp_queries: bool,
     /// The idle-texture pool's byte budget.
@@ -157,6 +160,14 @@ impl Feature {
     }
 }
 
+pub(crate) fn max_shutter_samples(renderer: &Renderer) -> u32 {
+    renderer
+        .max_summed_layers()
+        .map_or(alpha2_model::MAX_SHUTTER_SAMPLES, |layers| {
+            layers.min(alpha2_model::MAX_SHUTTER_SAMPLES)
+        })
+}
+
 impl CapabilityReport {
     /// The report of `renderer` on `runtime`, with decode, encode and features left to the host.
     #[must_use]
@@ -186,6 +197,7 @@ impl CapabilityReport {
                 },
                 intermediate_format: if half { "rgba16float" } else { "rgba8unorm" },
                 max_texture_dimension_2d: capabilities.max_texture_dimension_2d,
+                max_shutter_samples: max_shutter_samples(renderer),
                 timestamp_queries: capabilities.timestamp_queries,
                 texture_budget_bytes: renderer.diagnostics().textures.budget_bytes,
                 memory: GpuMemoryReport {
@@ -230,6 +242,7 @@ impl CapabilityReport {
                 tier: "a",
                 intermediate_format: "rgba16float",
                 max_texture_dimension_2d: alpha2_render::RenderSize::MAX_DIMENSION,
+                max_shutter_samples: alpha2_model::MAX_SHUTTER_SAMPLES,
                 timestamp_queries: false,
                 texture_budget_bytes: 0,
                 memory: GpuMemoryReport::default(),
