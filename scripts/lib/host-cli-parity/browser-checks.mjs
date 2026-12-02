@@ -127,7 +127,7 @@ export async function browserChecks(
   assert.deepEqual(
     effects.unused,
     [],
-    "every built-in effect and transition is in the effects project (scripts/generate-effects-project.mjs)",
+    "every built-in effect, transition and generator is in the effects project (scripts/generate-effects-project.mjs)",
   );
   // Anti-aliasing uses `fwidthFine`; plain `fwidth` differed by up to 41 codes across GPUs.
   const effectsProject = JSON.parse(await readFile(effectsProjectPath, "utf8"));
@@ -169,7 +169,7 @@ export async function browserChecks(
     `more than 1 in 1000 samples are over a code apart: ${checkedOver} of ${checkedSamples}`,
   );
   console.log(
-    `verified wasm/native parity on every built-in effect and transition${on(effects)}`,
+    `verified wasm/native parity on every built-in effect, transition and generator${on(effects)}`,
   );
   const hdr = await browserParity(browser, nativeFrame, "/hdr", {
     "/native.y4m": hdrFrames,
@@ -344,6 +344,9 @@ function bodiesByFrame(project, frames) {
       composition.nodes.find((node) => node.op.type === "effect").op.effect.id,
     ]),
   );
+  const generators = new Map(
+    project.sources.map((source) => [source.id, source.generator?.effect?.id]),
+  );
   const within = (range, ticks) => ticks >= range.start && ticks < range.end;
   return Array.from({ length: frames }, (_, frame) => {
     const ticks = frame * ticksPerFrame;
@@ -351,9 +354,12 @@ function bodiesByFrame(project, frames) {
       for (const transition of track.transitions ?? [])
         if (within(transition.timeline_range, ticks))
           return transition.effect.id;
-      for (const clip of track.clips)
-        if (clip.composition && within(clip.timeline_range, ticks))
-          return looks.get(clip.composition.id);
+      for (const clip of track.clips) {
+        if (!within(clip.timeline_range, ticks)) continue;
+        if (clip.composition) return looks.get(clip.composition.id);
+        const generator = generators.get(clip.source_id);
+        if (generator !== undefined) return generator;
+      }
     }
     return "plain";
   });
