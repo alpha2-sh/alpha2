@@ -310,6 +310,15 @@ MAX_SHAPE_DEPTH = 32
 MAX_SHAPE_ITEMS = 1024
 """Mirrors `alpha2_model::MAX_SHAPE_ITEMS`."""
 
+MAX_SHUTTER_ANGLE_DEGREES = 720
+"""Mirrors `alpha2_model::MAX_SHUTTER_ANGLE_DEGREES`."""
+
+MAX_SHUTTER_PHASE_DEGREES = 360
+"""Mirrors `alpha2_model::MAX_SHUTTER_PHASE_DEGREES`."""
+
+MAX_SHUTTER_SAMPLES = 64
+"""Mirrors `alpha2_model::MAX_SHUTTER_SAMPLES`."""
+
 MAX_SUPPLIED_FILES = 1024
 """Mirrors `alpha2_model::MAX_SUPPLIED_FILES`."""
 
@@ -405,6 +414,9 @@ MIN_RANGE_PERCENT = -100
 
 MIN_SAMPLE_RATE = 8000
 """Mirrors `alpha2_model::MIN_SAMPLE_RATE`."""
+
+MIN_SHUTTER_SAMPLES = 2
+"""Mirrors `alpha2_model::MIN_SHUTTER_SAMPLES`."""
 
 REVERB_DELAY_MS = 160
 """Mirrors `alpha2_model::REVERB_DELAY_MS`."""
@@ -1151,6 +1163,10 @@ class Clip(TypedDict):
     """Another visual clip whose picture sets where this clip is visible.
 
     Default: `null`.
+    """
+    motion_blur: NotRequired[bool]
+    """Whether the motion of the clip's transform is averaged over the project's shutter. The
+    picture placed is the one at the frame time. Has no effect on a clip without a picture.
     """
     source_id: SourceId
     """Source consumed by this clip."""
@@ -2545,6 +2561,10 @@ class NodeOpTransform(TypedDict):
 
     Default: `null`.
     """
+    motion_blur: NotRequired[bool]
+    """Whether the transform's motion is averaged over the project's shutter, measured in
+    composition time. The image placed is the one at the frame's composition time.
+    """
     transform: NotRequired[VisualProperties]
     """Position, anchor, scale, rotation, and opacity."""
     type: Literal["transform"]
@@ -2651,7 +2671,25 @@ class NodeOpGroupInput(TypedDict):
     type: Literal["group_input"]
 
 
-NodeOp: TypeAlias = "NodeOpClip | NodeOpMedia | NodeOpGenerator | NodeOpEffect | NodeOpTransition | NodeOpTransform | NodeOpMerge | NodeOpMatte | NodeOpKeyMix | NodeOpShapeMask | NodeOpGroup | NodeOpGroupInput"
+class NodeOpTimeOffset(TypedDict):
+    """The input as it is `offset` later in composition time (earlier when negative): every
+    node it is drawn from is sampled at the shifted time, and a clip node shows the clip at
+    the matching timeline time, transparent outside the clip. Offsets nest and add. The
+    input may not reach a group input, nor the clip node of a composition that an
+    adjustment clip or a clip of a composition source shows.
+    """
+
+    input: NotRequired[NodeId | None]
+    """The image read at the shifted time.
+
+    Default: `null`.
+    """
+    offset: MediaTime
+    """The shift in ticks of composition time."""
+    type: Literal["time_offset"]
+
+
+NodeOp: TypeAlias = "NodeOpClip | NodeOpMedia | NodeOpGenerator | NodeOpEffect | NodeOpTransition | NodeOpTransform | NodeOpMerge | NodeOpMatte | NodeOpKeyMix | NodeOpShapeMask | NodeOpGroup | NodeOpGroupInput | NodeOpTimeOffset"
 """The operation of a `CompositionNode`.
 
 Animated settings are keyed in composition time (see `ClipComposition`).
@@ -2815,6 +2853,10 @@ class ProjectSettings(TypedDict):
     """
     sample_rate: int
     """Internal audio sample rate, within `SAMPLE_RATE_RANGE`."""
+    shutter: NotRequired[Shutter]
+    """The interval of each frame over which clips and transform nodes marked `motion_blur` are
+    averaged.
+    """
     width: int
     """Canvas width in output pixels, at most `MAX_CANVAS_DIMENSION`."""
 
@@ -3321,6 +3363,35 @@ class ShapeTransform(TypedDict):
     """Per-axis scale; 1 leaves the items unscaled. Stroke widths scale with it.
 
     Default: `{"mode":"constant","value":{"x":1,"y":1}}`.
+    """
+
+
+class Shutter(TypedDict):
+    """A rotary shutter: the part of each frame during which motion is recorded.
+
+    A clip or transform node marked `motion_blur` is drawn as the average of its placements at the
+    midpoints of equal parts of the open interval; the picture placed is the one at the frame
+    time.
+    """
+
+    angle_degrees: NotRequired[float]
+    """How long the shutter is open, 360 being one whole frame. Above 0, at most
+    `MAX_SHUTTER_ANGLE_DEGREES`.
+
+    Default: `180`.
+    """
+    phase_degrees: NotRequired[float]
+    """Where the open interval starts relative to the frame time, 360 being one frame. Within
+    `MAX_SHUTTER_PHASE_DEGREES` either way; -90 with an angle of 180 centres the interval on
+    the frame time.
+
+    Default: `-90`.
+    """
+    samples: NotRequired[int]
+    """Most samples averaged: a power of two from `MIN_SHUTTER_SAMPLES` to
+    `MAX_SHUTTER_SAMPLES`. Slow motion uses fewer.
+
+    Default: `16`.
     """
 
 

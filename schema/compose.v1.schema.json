@@ -5640,8 +5640,8 @@
             "sub_scaling": {
               "anyOf": [
                 {
-                  "maximum": 4.0,
-                  "minimum": 1.0,
+                  "maximum": 1.0,
+                  "minimum": 0.25,
                   "title": "Sub Scaling",
                   "type": "number"
                 },
@@ -6383,6 +6383,10 @@
             "array",
             "null"
           ]
+        },
+        "motion_blur": {
+          "description": "Draws the movement with motion blur, averaged over the video's `shutter`.",
+          "type": "boolean"
         },
         "position": {
           "anyOf": [
@@ -7448,6 +7452,10 @@
               "description": "Plays a video again from its start while the node lasts. Its `speed` must be 1.",
               "type": "boolean"
             },
+            "motion_blur": {
+              "description": "Draws its movement (entrance, exit, zoom) with motion blur, averaged over the video's\n`shutter`. What moves inside a video's own picture is not blurred.",
+              "type": "boolean"
+            },
             "muted": {
               "description": "Silences a video's sound.",
               "type": "boolean"
@@ -7697,6 +7705,10 @@
                 "integer",
                 "null"
               ]
+            },
+            "motion_blur": {
+              "description": "Draws its movement (entrance, exit) with motion blur, averaged over the video's\n`shutter`. A reveal is not blurred.",
+              "type": "boolean"
             },
             "opacity": {
               "description": "Opacity, 0..=1. Default 1.",
@@ -11298,6 +11310,17 @@
         "$ref": "#/$defs/Node"
       },
       "type": "array"
+    },
+    "shutter": {
+      "anyOf": [
+        {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Shutter"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The part of each frame over which nodes marked `motion_blur` are averaged: the project's\n`settings.shutter`. Default: 180 degrees centred on the frame time, 16 samples."
     },
     "theme": {
       "$ref": "#/$defs/ThemeChoice",

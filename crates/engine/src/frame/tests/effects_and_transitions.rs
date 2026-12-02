@@ -20,6 +20,7 @@ fn evaluated_frame_executes_the_clip_effect_chain() {
             adjustment: false,
             data: alpha2_eval::SampleContext::NONE,
             correction: None,
+            motion: None,
             clip_id: leak(ClipId::new("clip").expect("valid ID")),
             source_id: leak(source.clone()),
             track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -46,6 +47,7 @@ fn evaluated_frame_executes_the_clip_effect_chain() {
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
     let input = rgba_texture(&renderer, [200, 100, 50, 255]);
     let view = input.create_view(&wgpu::TextureViewDescriptor::default());
@@ -126,6 +128,7 @@ fn keyframed_effect_parameters_render_at_the_frame_time_and_clamp_only_overshoot
                 adjustment: false,
                 data: alpha2_eval::SampleContext::NONE,
                 correction: None,
+                motion: None,
                 clip_id: leak(ClipId::new("clip").expect("valid ID")),
                 source_id: leak(source.clone()),
                 track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -144,6 +147,7 @@ fn keyframed_effect_parameters_render_at_the_frame_time_and_clamp_only_overshoot
             audio: Vec::new(),
             transitions: Vec::new(),
             captions: Vec::new(),
+            shutter: None,
         };
         renderer
             .render_frame(
@@ -221,6 +225,7 @@ fn evaluated_frame_executes_active_transition_nodes() {
         adjustment: false,
         data: alpha2_eval::SampleContext::NONE,
         correction: None,
+        motion: None,
         clip_id: leak(clip_id),
         source_id: leak(source.clone()),
         track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -240,6 +245,7 @@ fn evaluated_frame_executes_active_transition_nodes() {
         background: Some(alpha2_model::Rgb::BLACK),
         blend_space: alpha2_model::BlendSpace::LinearLight,
         canvas: None,
+        shutter: None,
         time: MediaTime::ZERO,
         visual: vec![
             active(from_clip.clone(), MediaTime::ZERO),

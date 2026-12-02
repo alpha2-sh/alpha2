@@ -24,6 +24,7 @@ fuzz_target!(|data: &[u8]| {
         if let Ok(plan) = plan_source_composition(composition, compositions, sources, canvas) {
             check(&plan);
             assert!(!plan.uses_clip(), "{plan:?}");
+            assert!(plan.shifted_clips().next().is_none(), "{plan:?}");
         }
     }
 });
@@ -37,7 +38,10 @@ fn check(plan: &CompositionPlan) {
     );
     for (index, step) in plan.steps.iter().enumerate() {
         let inputs = match &step.op {
-            StepOp::Clip | StepOp::Media { .. } | StepOp::Generator { .. } => Vec::new(),
+            StepOp::Clip
+            | StepOp::ShiftedClip { .. }
+            | StepOp::Media { .. }
+            | StepOp::Generator { .. } => Vec::new(),
             StepOp::Effect { input, .. }
             | StepOp::Transform { input, .. }
             | StepOp::ShapeMask { input, .. } => vec![*input],

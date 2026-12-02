@@ -413,7 +413,7 @@ type Case = (
 
 #[test]
 fn reference_projects_export_to_mp4() {
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         (
             "host-parity-project.json",
             &[("image-source", "cross_topology_parity.png")],
@@ -422,6 +422,12 @@ fn reference_projects_export_to_mp4() {
         ),
         (
             "host-video-export-project.json",
+            &[("video-source", "video-only.mp4")],
+            &[],
+            false,
+        ),
+        (
+            "host-time-offset-export-project.json",
             &[("video-source", "video-only.mp4")],
             &[],
             false,
@@ -458,7 +464,13 @@ fn reference_projects_export_to_mp4() {
         let output = project.replace("-project.json", ".mp4");
         let (path, report) = export(project, assets, fonts, &output);
         check(&path, &report, audio);
-        if ["host-parity-project.json", "host-video-export-project.json"].contains(&project) {
+        if [
+            "host-parity-project.json",
+            "host-video-export-project.json",
+            "host-time-offset-export-project.json",
+        ]
+        .contains(&project)
+        {
             check_pictures(&path, &report, project, assets);
         }
         if audio {

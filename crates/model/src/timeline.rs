@@ -171,6 +171,10 @@ pub struct Clip {
     /// renders.
     #[serde(default, skip_serializing_if = "CacheIntent::is_auto")]
     pub cache: CacheIntent,
+    /// Whether the motion of the clip's transform is averaged over the project's shutter. The
+    /// picture placed is the one at the frame time. Has no effect on a clip without a picture.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub motion_blur: bool,
 }
 
 /// Whether a runtime may keep and reuse a clip's rendered picture.
@@ -226,6 +230,7 @@ impl Clip {
             time_map: TimeMap::Forward,
             audio: AudioProperties::default(),
             cache: CacheIntent::Auto,
+            motion_blur: false,
         }
     }
 }

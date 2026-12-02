@@ -165,12 +165,13 @@ pub(crate) fn builtin_transition_groups() -> Vec<(&'static str, Vec<EffectDef>)>
 ///
 /// The noise generators draw opaque greys as sRGB-encoded values, `scale` cells across the
 /// shorter side; 360 degrees of `evolution` is one step through the noise. `fractal-noise` sums
-/// up to `complexity` layers of value noise, the last weighted by the fraction, each with
-/// `sub_scaling` times the cells and `sub_influence` times the weight of the one before;
-/// `stretch` widens the pattern along its own axes, and `contrast` and `brightness` apply about
-/// mid grey. `cellular-noise` scatters one point per cell, up to `jitter` of the way from the
-/// cell's centre to its sides, and draws the distance to the nearest point, the difference
-/// between the two nearest (dark along the borders between cells), or one grey per point.
+/// up to `complexity` layers of value noise, the last weighted by the fraction, each with cells
+/// `sub_scaling` times the size and `sub_influence` times the weight of the one before, so a
+/// smaller `sub_scaling` draws finer detail; `stretch` widens the pattern along its own axes,
+/// and `contrast` and `brightness` apply about mid grey. `cellular-noise` scatters one point
+/// per cell, up to `jitter` of the way from the cell's centre to its sides, and draws the
+/// distance to the nearest point, the difference between the two nearest (dark along the
+/// borders between cells), or one grey per point.
 ///
 /// The pattern generators draw squares `size` of the shorter side each, antialiased over each
 /// pixel. `checkerboard` alternates `color_a` and `color_b`, with `color_a` below and right of

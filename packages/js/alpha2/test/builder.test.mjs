@@ -328,3 +328,73 @@ test("a faster clip can keep its pitch", () => {
   });
   assert.deepEqual(validateProject(project), []);
 });
+
+test("a composition graph echoes its clip through time offset nodes", () => {
+  const builder = new ProjectBuilder({
+    name: "Echo",
+    width: 64,
+    height: 64,
+    frameRate: 30,
+  });
+  const video = builder.source("video", "asset://a.mp4");
+  const taps = [1, 2, 3].map((tap) => ({
+    id: `tap-${tap}`,
+    op: { type: "time_offset", input: "clip", offset: -4000 * tap },
+  }));
+  const echo = builder.composition(
+    [
+      { id: "clip", op: { type: "clip" } },
+      ...taps,
+      {
+        id: "all",
+        op: {
+          type: "merge",
+          layers: [
+            ...taps.toReversed().map((tap, index) => ({
+              input: tap.id,
+              opacity: { mode: "constant", value: 0.25 * (index + 1) },
+            })),
+            { input: "clip" },
+          ],
+        },
+      },
+    ],
+    "all",
+  );
+  builder.videoTrack().clip({
+    source: video,
+    at: 0,
+    duration: 2,
+    with: { composition: { id: echo } },
+  });
+  const project = builder.build();
+  assert.deepEqual(validateProject(project), []);
+  assert.deepEqual(project.compositions[0].nodes[1].op, {
+    type: "time_offset",
+    input: "clip",
+    offset: -4000,
+  });
+});
+
+test("the builder sets the shutter and a clip takes motion blur", () => {
+  const options = { name: "Blur", width: 320, height: 180, frameRate: 30 };
+  const marked = (shutter) => {
+    const builder = new ProjectBuilder({ ...options, shutter });
+    const image = builder.source("image", "asset://image-1");
+    builder.videoTrack({ name: "Video" }).clip({
+      source: image,
+      at: 0,
+      duration: 1,
+      with: { motion_blur: true },
+    });
+    return builder;
+  };
+  const built = marked({ angle_degrees: 360, samples: 32 }).build();
+  assert.deepEqual(built.settings.shutter, { angle_degrees: 360, samples: 32 });
+  assert.equal(built.timeline.tracks[0].clips[0].motion_blur, true);
+  assert.equal("shutter" in marked(undefined).build().settings, false);
+  assert.throws(
+    () => marked({ samples: 3 }).build(),
+    /the shutter samples must be a power of two from 2 to 64/,
+  );
+});

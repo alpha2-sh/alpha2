@@ -432,14 +432,7 @@ impl Project {
             &effect_resource_ids,
             (self.settings.width, self.settings.height),
         )?;
-        let index = DocumentIndex {
-            sources,
-            compositions: self
-                .compositions
-                .iter()
-                .map(|composition| &composition.id)
-                .collect(),
-        };
+        let index = DocumentIndex::new(sources, &self.compositions);
 
         let mut track_ids = HashSet::new();
         let mut clip_ids = HashSet::new();
@@ -685,6 +678,12 @@ fn validate_clip<'a>(
                 composition: composition.id.clone(),
             });
         }
+        crate::time_offset::ensure_clip_can_be_shifted(
+            clip,
+            source,
+            &composition.id,
+            &index.shifted_clip_reads,
+        )?;
     }
     if !clip.audio.validate() {
         return Err(ModelError::InvalidAudioProperties {
@@ -732,6 +731,23 @@ fn validate_clip<'a>(
 struct DocumentIndex<'a> {
     sources: HashMap<&'a alpha2_media::SourceId, &'a MediaSource>,
     compositions: HashSet<&'a crate::CompositionId>,
+    shifted_clip_reads: crate::time_offset::ShiftedClipReads<'a>,
+}
+
+impl<'a> DocumentIndex<'a> {
+    fn new(
+        sources: HashMap<&'a alpha2_media::SourceId, &'a MediaSource>,
+        compositions: &'a [crate::Composition],
+    ) -> Self {
+        Self {
+            sources,
+            compositions: compositions
+                .iter()
+                .map(|composition| &composition.id)
+                .collect(),
+            shifted_clip_reads: crate::time_offset::shifted_clip_reads(compositions),
+        }
+    }
 }
 
 /// Rejects transitions on audio tracks, transitions not fully covered by both clips, a second
@@ -1277,6 +1293,10 @@ pub struct ProjectSettings {
     /// How sources' colors come into the working space.
     #[serde(default)]
     pub color: ColorPipeline,
+    /// The interval of each frame over which clips and transform nodes marked `motion_blur` are
+    /// averaged.
+    #[serde(default, skip_serializing_if = "crate::Shutter::is_default")]
+    pub shutter: crate::Shutter,
 }
 
 /// How sources' colors come into the working space.
@@ -1392,6 +1412,7 @@ impl ProjectSettings {
             background: Rgb::BLACK,
             blend_space: BlendSpace::LinearLight,
             color: ColorPipeline::default(),
+            shutter: crate::Shutter::default(),
         };
         settings.validate()?;
         Ok(settings)
@@ -1403,6 +1424,16 @@ impl ProjectSettings {
     /// Returns [`ModelError::InvalidBackground`] for a non-finite or out-of-range component.
     pub fn with_background(mut self, background: Rgb) -> Result<Self, ModelError> {
         self.background = background;
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// Replaces the shutter.
+    ///
+    /// # Errors
+    /// Returns [`ModelError::InvalidShutter`] for a field out of range.
+    pub fn with_shutter(mut self, shutter: crate::Shutter) -> Result<Self, ModelError> {
+        self.shutter = shutter;
         self.validate()?;
         Ok(self)
     }
@@ -1431,6 +1462,9 @@ impl ProjectSettings {
         if !self.background.is_valid() {
             return Err(ModelError::InvalidBackground);
         }
+        self.shutter
+            .validate()
+            .map_err(ModelError::InvalidShutter)?;
         if !SAMPLE_RATE_RANGE.contains(&self.sample_rate) {
             return Err(ModelError::UnsupportedSampleRate {
                 found: self.sample_rate,

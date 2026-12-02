@@ -34,6 +34,7 @@ mod resource;
 #[cfg(feature = "schema")]
 mod schema;
 mod shapes;
+mod shutter;
 mod source;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -41,6 +42,7 @@ mod text;
 mod text_animation;
 mod time_bound;
 mod time_map;
+mod time_offset;
 mod timeline;
 mod timeline_values;
 
@@ -138,6 +140,10 @@ pub use shapes::{
     ShapeGeometry, ShapeIssue, ShapeItem, ShapeProblem, ShapeTransform, StrokeItem, Subpath,
     TrimItem, TrimMode, validate_shape_items,
 };
+pub use shutter::{
+    MAX_SHUTTER_ANGLE_DEGREES, MAX_SHUTTER_PHASE_DEGREES, MAX_SHUTTER_SAMPLES, MIN_SHUTTER_SAMPLES,
+    Shutter, ShutterProblem,
+};
 pub use source::{MediaKind, MediaSource};
 pub use text::{
     BlockEllipsis, FONT_SCALE_RANGE, FONT_SIZE_FIT_STEPS, FONT_WEIGHT_RANGE, FontSizeFit,
@@ -156,5 +162,6 @@ pub use text_animation::{
     TextContent, TextReveal, TextRun, TextRunStyle, TextSelector, TextUnit, valid_class_name,
 };
 pub use time_map::{LOOP_FADE_SECONDS, LoopMode, MAX_LOOP_PASSES, TimeMap, loop_passes};
+pub use time_offset::TimeOffsetProblem;
 pub use timeline::{CacheIntent, Clip, ClipTransition, Timeline, Track, TrackKind};
 pub use timeline_values::{ClipReference, TimelineOwner, TimelineValue, TimelineVisit};

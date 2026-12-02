@@ -36,6 +36,7 @@ fn effect_timing_instrumentation_never_changes_the_rendered_result() {
                 adjustment: false,
                 data: alpha2_eval::SampleContext::NONE,
                 correction: None,
+                motion: None,
                 clip_id: leak(ClipId::new("clip").expect("valid ID")),
                 source_id: leak(source.clone()),
                 track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -65,6 +66,7 @@ fn effect_timing_instrumentation_never_changes_the_rendered_result() {
             audio: Vec::new(),
             transitions: Vec::new(),
             captions: Vec::new(),
+            shutter: None,
         }
     };
     let pixels = |renderer: &Renderer, frame: &FrameDesc| {
@@ -125,6 +127,7 @@ fn pass_timing_is_off_by_default_and_never_alters_the_result() {
             adjustment: false,
             data: alpha2_eval::SampleContext::NONE,
             correction: None,
+            motion: None,
             clip_id: leak(ClipId::new("clip").expect("valid ID")),
             source_id: leak(source.clone()),
             track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -151,6 +154,7 @@ fn pass_timing_is_off_by_default_and_never_alters_the_result() {
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
 
     // The default path records nothing.

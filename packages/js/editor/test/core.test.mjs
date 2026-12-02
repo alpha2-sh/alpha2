@@ -633,7 +633,8 @@ test("composition clocks take any finite time, a fraction as the tick it falls i
 });
 
 test("composition clocks map time as the engine does, by the shared corpus", async () => {
-  const { compositionTime, timelineTime } = await import("../dist/index.js");
+  const { compositionTime, shiftedTimelineTime, timelineTime } =
+    await import("../dist/index.js");
   const corpus = JSON.parse(
     await readFile(
       new URL(
@@ -643,7 +644,15 @@ test("composition clocks map time as the engine does, by the shared corpus", asy
       "utf8",
     ),
   );
-  for (const { name, offset, scale, start, time, first } of corpus.cases) {
+  for (const {
+    name,
+    offset,
+    scale,
+    start,
+    time,
+    first,
+    shifted,
+  } of corpus.cases) {
     const clip = {
       id: "c",
       source_id: "s",
@@ -655,6 +664,12 @@ test("composition clocks map time as the engine does, by the shared corpus", asy
       assert.equal(compositionTime(clip, tick), expected, `${name}: ${tick}`);
     for (const [at, expected] of first)
       assert.equal(timelineTime(clip, at), expected, `${name}: ${at}`);
+    for (const [tick, shift, expected] of shifted)
+      assert.equal(
+        shiftedTimelineTime(clip, tick, shift),
+        expected,
+        `${name}: ${tick} shifted by ${shift}`,
+      );
   }
 });
 

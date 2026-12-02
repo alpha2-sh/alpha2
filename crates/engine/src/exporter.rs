@@ -339,6 +339,7 @@ impl Exporter {
         if self.pixels.alpha || !self.background {
             frame.background = None;
         }
+        self.quality.cap_shutter(&mut frame);
         Ok(frame)
     }
 

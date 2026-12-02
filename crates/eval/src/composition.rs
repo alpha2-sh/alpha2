@@ -3,7 +3,8 @@
 //! A composition is compiled once, when the index is built. Nodes reachable from the output are
 //! put in dependency order, bypassed nodes are replaced by their pass-through input, and group
 //! nodes and composition-source media nodes are inlined (the latter shifted by the node's start).
-//! The result equals the flattened graph, so evaluating a frame only samples step settings.
+//! A time offset node's input is planned once more, shifted by the node's offset. The result
+//! equals the flattened graph, so evaluating a frame only samples step settings.
 //!
 //! Inlining copies settings per step. Validation bounds the step count ([`MAX_INLINED_NODES`])
 //! and the planner bounds total plan size ([`MAX_PLAN_BYTES`]).
@@ -52,34 +53,64 @@ impl CompositionPlan {
         })
     }
 
-    /// The start of the `media` node `via` beside step `step`, found as the step of that id in the
-    /// same inlined composition.
+    /// The start of the `media` node `via` beside step `step`, found as the node of that id in
+    /// the same inlined composition, past the ids of the time offset nodes the step is read
+    /// through.
     #[must_use]
     pub fn media_start(&self, step: usize, via: &alpha2_model::NodeId) -> Option<MediaTime> {
         let path = self.steps.get(step)?.node.as_str();
-        let prefix = path.rfind('/').map_or("", |slash| &path[..=slash]);
-        self.media.iter().find_map(|(node, start)| {
-            (node.strip_prefix(prefix) == Some(via.as_str())).then_some(*start)
-        })
+        let mut prefix = path.rfind('/').map_or("", |slash| &path[..=slash]);
+        loop {
+            let found = self.media.iter().find_map(|(node, start)| {
+                (node.strip_prefix(prefix) == Some(via.as_str())).then_some(*start)
+            });
+            if found.is_some() {
+                return found;
+            }
+            let outer = prefix.strip_suffix('/')?;
+            prefix = outer.rfind('/').map_or("", |slash| &outer[..=slash]);
+        }
     }
 
-    /// Whether a step draws the picture of the clip showing the plan.
+    /// Whether a step draws the picture of the clip showing the plan at the frame's own time.
     #[must_use]
     pub fn uses_clip(&self) -> bool {
         self.steps
             .iter()
             .any(|step| matches!(step.op, StepOp::Clip))
     }
+
+    /// Whether a step draws the picture of the clip showing the plan, at the frame's own time
+    /// or at another.
+    #[must_use]
+    pub fn draws_clip(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| matches!(step.op, StepOp::Clip | StepOp::ShiftedClip { .. }))
+    }
+
+    /// The steps that draw the clip showing the plan at another time, with their shifts.
+    pub fn shifted_clips(&self) -> impl Iterator<Item = (usize, MediaTime)> + '_ {
+        self.steps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, step)| match step.op {
+                StepOp::ShiftedClip { shift } => Some((index, shift)),
+                _ => None,
+            })
+    }
 }
 
 /// One node of a composition, with its inputs resolved to earlier steps.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Step {
-    /// The node path: ids of the group and media nodes inlined through, then its own, joined by `/`.
+    /// The node path: ids of the group, media and time offset nodes it is drawn through, then
+    /// its own, joined by `/`.
     pub node: NodeId,
     /// What it draws.
     pub op: StepOp,
-    /// Added to the plan's time to sample this step (starts of the media nodes inlined through).
+    /// Added to the plan's time to sample this step: the starts of the media nodes inlined
+    /// through and the offsets of the time offset nodes it is read through.
     pub offset: MediaTime,
 }
 
@@ -96,6 +127,13 @@ impl Step {
 pub enum StepOp {
     /// The picture of the clip showing the composition.
     Clip,
+    /// The picture of the clip showing the composition as time offset nodes read it: the clip
+    /// at the timeline time `shift` of composition time away
+    /// ([`alpha2_model::TimeScale::shifted_time`]), transparent outside the clip.
+    ShiftedClip {
+        /// The offsets it is read through, added; never zero.
+        shift: MediaTime,
+    },
     /// A host-supplied source at `start` plus the composition time.
     Media {
         /// The source.
@@ -138,6 +176,8 @@ pub enum StepOp {
         input: usize,
         /// The transform.
         transform: VisualProperties,
+        /// Whether its motion is averaged over the frame's shutter.
+        motion_blur: bool,
     },
     /// Layers composited over transparency, bottom first.
     Merge {
@@ -196,7 +236,7 @@ pub enum PlanError {
         /// `input`, `from`, `to`, `matte`, `layers[i]`, `inputs[i]` or `inputs.<name>`.
         input: String,
     },
-    /// A group input read where no group node feeds it.
+    /// A group input read where no group node feeds it, or through a time offset node.
     UnboundGroupInput {
         /// The node.
         node: NodeId,
@@ -206,7 +246,8 @@ pub enum PlanError {
         /// The node.
         node: NodeId,
     },
-    /// Compositions nest deeper than [`alpha2_model::MAX_COMPOSITION_DEPTH`] (unvalidated only).
+    /// Compositions and time offsets nest deeper than [`alpha2_model::MAX_COMPOSITION_DEPTH`]
+    /// (unvalidated only).
     NestedTooDeep {
         /// The node.
         node: NodeId,
@@ -351,6 +392,7 @@ fn plan<'a>(
         clip_allowed,
         group_inputs_bound: false,
         depth: 1,
+        shift: MediaTime::ZERO,
     };
     let output = planner.output(&scope)?;
     Ok(CompositionPlan {
@@ -378,6 +420,7 @@ struct Scope<'a> {
     group_inputs_bound: bool,
     /// Nesting depth, one for the plan's own composition.
     depth: usize,
+    shift: MediaTime,
 }
 
 struct Planner<'a, 'b> {
@@ -432,8 +475,9 @@ impl<'a> Planner<'a, '_> {
             let needed = needed_inputs(self.lookup.reads(), &scope.prefix, node)?;
             if !expanded {
                 pending.push((current, true));
+                let in_this_scope = if shifts(node) { &[][..] } else { &needed[..] };
                 pending.extend(
-                    needed
+                    in_this_scope
                         .iter()
                         .rev()
                         .filter(|input| !done.contains_key(**input))
@@ -444,7 +488,7 @@ impl<'a> Planner<'a, '_> {
             let step = if node.bypass {
                 done[needed[0]]
             } else {
-                self.node_step(scope, node, &done)?
+                self.node_step(scope, nodes, node, &done)?
             };
             done.insert(current, step);
         }
@@ -459,6 +503,7 @@ impl<'a> Planner<'a, '_> {
     fn node_step(
         &mut self,
         scope: &Scope<'a>,
+        nodes: &HashMap<&NodeId, &'a alpha2_model::CompositionNode>,
         node: &'a alpha2_model::CompositionNode,
         done: &HashMap<&NodeId, usize>,
     ) -> Result<usize, PlanError> {
@@ -474,7 +519,11 @@ impl<'a> Planner<'a, '_> {
                 if !scope.clip_allowed {
                     return Err(PlanError::ClipWithoutClip { node: id() });
                 }
-                StepOp::Clip
+                if scope.shift == MediaTime::ZERO {
+                    StepOp::Clip
+                } else {
+                    StepOp::ShiftedClip { shift: scope.shift }
+                }
             }
             NodeOp::GroupInput { index } => {
                 // Validation keeps the index within the composition's ports.
@@ -483,6 +532,10 @@ impl<'a> Planner<'a, '_> {
                     .and_then(|index| scope.inputs.get(index).copied().flatten())
                     .filter(|_| scope.group_inputs_bound)
                     .ok_or_else(|| PlanError::UnboundGroupInput { node: id() });
+            }
+            NodeOp::TimeOffset { input, offset } => {
+                let input = input.as_ref().expect("needed inputs are connected");
+                return self.shifted(scope, nodes, &id(), input, *offset);
             }
             NodeOp::Group {
                 composition,
@@ -535,9 +588,14 @@ impl<'a> Planner<'a, '_> {
                 effect: controlled(scope, &node.id, effect),
                 progress: progress.clone(),
             },
-            NodeOp::Transform { input, transform } => StepOp::Transform {
+            NodeOp::Transform {
+                input,
+                transform,
+                motion_blur,
+            } => StepOp::Transform {
                 input: at(input),
                 transform: transform.clone(),
+                motion_blur: *motion_blur,
             },
             NodeOp::Merge { layers } => StepOp::Merge {
                 layers: layers
@@ -592,6 +650,29 @@ impl<'a> Planner<'a, '_> {
         Ok(self.steps.len() - 1)
     }
 
+    fn shifted(
+        &mut self,
+        scope: &Scope<'a>,
+        nodes: &HashMap<&NodeId, &'a alpha2_model::CompositionNode>,
+        node: &NodeId,
+        input: &'a NodeId,
+        offset: MediaTime,
+    ) -> Result<usize, PlanError> {
+        let depth = nested(scope, node)?;
+        let shifted = Scope {
+            composition: scope.composition,
+            inputs: Vec::new(),
+            controls: scope.controls.clone(),
+            offset: MediaTime(scope.offset.ticks().saturating_add(offset.ticks())),
+            prefix: format!("{node}/"),
+            clip_allowed: scope.clip_allowed,
+            group_inputs_bound: false,
+            depth,
+            shift: MediaTime(scope.shift.ticks().saturating_add(offset.ticks())),
+        };
+        self.resolve(&shifted, nodes, input)
+    }
+
     /// Inlines a group node's composition with its inputs and controls applied.
     fn group(
         &mut self,
@@ -621,6 +702,7 @@ impl<'a> Planner<'a, '_> {
             clip_allowed: scope.clip_allowed,
             group_inputs_bound: true,
             depth,
+            shift: scope.shift,
         })
     }
 
@@ -642,6 +724,7 @@ impl<'a> Planner<'a, '_> {
             clip_allowed: false,
             group_inputs_bound: false,
             depth,
+            shift: scope.shift,
         })
     }
 
@@ -652,6 +735,10 @@ impl<'a> Planner<'a, '_> {
             .copied()
             .expect("validation guarantees referenced compositions exist")
     }
+}
+
+const fn shifts(node: &alpha2_model::CompositionNode) -> bool {
+    !node.bypass && matches!(node.op, NodeOp::TimeOffset { .. })
 }
 
 fn nested(scope: &Scope<'_>, node: &NodeId) -> Result<usize, PlanError> {
@@ -692,7 +779,7 @@ fn controlled(scope: &Scope<'_>, node: &NodeId, effect: &ClipEffect) -> ClipEffe
 /// Bytes `step` holds, as [`MAX_PLAN_BYTES`] counts them.
 fn step_bytes(step: &Step) -> u64 {
     let heap = match &step.op {
-        StepOp::Clip | StepOp::Matte { .. } => 0,
+        StepOp::Clip | StepOp::ShiftedClip { .. } | StepOp::Matte { .. } => 0,
         StepOp::Media { source_id, .. } => source_id.as_str().len(),
         StepOp::Generator { generator, .. } => generator_bytes(generator),
         StepOp::Effect { effect, inputs, .. } => {
@@ -938,16 +1025,36 @@ pub struct ActiveComposition<'a> {
     plan: &'a CompositionPlan,
     time: MediaTime,
     data: crate::SampleContext<'a>,
+    shown_by: Option<ShowingClip>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ShowingClip {
+    pub(crate) timeline_range: alpha2_time::TimeRange,
+    pub(crate) source_range: alpha2_time::TimeRange,
+    pub(crate) time_map: alpha2_model::TimeMap,
+    pub(crate) mirror: crate::Mirror,
+    pub(crate) scale: alpha2_model::TimeScale,
+    pub(crate) timeline_time: MediaTime,
 }
 
 impl<'a> ActiveComposition<'a> {
-    /// `plan` at composition time `time`, reading no data.
+    /// `plan` at composition time `time`, reading no data and shown by no clip, so its shifted
+    /// clip steps are transparent.
     #[must_use]
     pub const fn new(plan: &'a CompositionPlan, time: MediaTime) -> Self {
         Self {
             plan,
             time,
             data: crate::SampleContext::NONE,
+            shown_by: None,
+        }
+    }
+
+    pub(crate) const fn shown_by(self, clip: ShowingClip) -> Self {
+        Self {
+            shown_by: Some(clip),
+            ..self
         }
     }
 
@@ -991,8 +1098,42 @@ impl<'a> ActiveComposition<'a> {
                 _ => None,
             })
     }
+
+    /// The source time at which a clip step read through offsets adding to `shift` shows the
+    /// clip: its picture at the shifted timeline time
+    /// ([`alpha2_model::TimeScale::shifted_time`]) through its time map. `None` when that
+    /// time is outside the clip, where the step is transparent, and when no clip shows the
+    /// composition.
+    #[must_use]
+    pub fn shifted_clip_time(&self, shift: MediaTime) -> Option<MediaTime> {
+        let clip = self.shown_by?;
+        let time = clip
+            .scale
+            .shifted_time(clip.timeline_time, shift)
+            .filter(|time| clip.timeline_range.contains(*time))?;
+        crate::map_source_time(
+            clip.timeline_range,
+            clip.source_range,
+            clip.time_map,
+            clip.mirror,
+            time,
+        )
+    }
+
+    /// Each step that draws the clip at another time, with the source time it shows
+    /// ([`Self::shifted_clip_time`]).
+    pub fn shifted_clips(&self) -> impl Iterator<Item = (usize, Option<MediaTime>)> + use<'a> {
+        let composition = *self;
+        self.plan
+            .shifted_clips()
+            .map(move |(step, shift)| (step, composition.shifted_clip_time(shift)))
+    }
 }
 
 #[cfg(test)]
 #[path = "composition_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "time_offset_tests.rs"]
+mod time_offset_tests;
