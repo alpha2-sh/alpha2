@@ -22,7 +22,7 @@ use alpha2_audio::{
     LoudnessReport, Matrix, PeakLimiter, ProcessCtx, Processor, ProcessorChain, SchroederReverb,
     Stretch, TransportState,
 };
-use alpha2_eval::{ActiveAudioClip, AudioSpanScratch, SampleContext, sample_scalar};
+use alpha2_eval::{ActiveAudioClip, AudioSpanScratch, SampleContext, next_knot, sample_scalar};
 use alpha2_media::{AudioBlock, AudioBlockProvider, SourceId, SpeakerLayout};
 use alpha2_model::{
     Animated, AudioEffect, AudioNodeRef, ClipId, Domain, EqBandKind, LOOP_FADE_SECONDS, LoopMode,
@@ -1769,8 +1769,8 @@ impl AudioRenderer {
             |ticks| {
                 earliest(
                     earliest(
-                        next_keyframe(&audio.gain, ticks, context),
-                        next_keyframe(&audio.pan, ticks, context),
+                        next_knot(&audio.gain, ticks, context),
+                        next_knot(&audio.pan, ticks, context),
                     ),
                     next_fade_edge(clip, ticks),
                 )
@@ -1964,7 +1964,7 @@ impl AudioRenderer {
                 start_sample,
                 frames,
                 self.sample_rate,
-                |ticks| next_keyframe(gain, ticks, context),
+                |ticks| next_knot(gain, ticks, context),
                 |time| [sample_scalar(gain, time, context).clamp(0.0, MAX_GAIN)],
             );
             for channel in 0..channels {
@@ -3064,24 +3064,6 @@ fn earliest(left: Option<i64>, right: Option<i64>) -> Option<i64> {
     match (left, right) {
         (Some(left), Some(right)) => Some(left.min(right)),
         (left, right) => left.or(right),
-    }
-}
-
-/// The first keyframe of `animation` after `ticks`; none for a constant or single keyframe.
-fn next_keyframe(
-    animation: &Animated<f32>,
-    ticks: i64,
-    context: &SampleContext<'_>,
-) -> Option<i64> {
-    match animation {
-        Animated::Data(binding) => {
-            alpha2_eval::next_data_change(binding, MediaTime(ticks), context).map(MediaTime::ticks)
-        }
-        Animated::Keyframes { keyframes, .. } if keyframes.len() > 1 => {
-            let next = keyframes.partition_point(|keyframe| keyframe.time.ticks() <= ticks);
-            keyframes.get(next).map(|keyframe| keyframe.time.ticks())
-        }
-        _ => None,
     }
 }
 

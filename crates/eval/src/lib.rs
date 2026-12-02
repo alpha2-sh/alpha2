@@ -15,6 +15,7 @@ mod frame;
 mod index;
 mod interval_tree;
 mod keyed;
+mod knots;
 mod layout;
 mod retime;
 mod shapes;
@@ -53,6 +54,7 @@ pub use index::{ActiveIndex, SourceRead};
 pub(crate) use interval_tree::{
     IntervalNode, build_tree, collect_active, collect_overlapping, count_overlapping,
 };
+pub use knots::next_knot;
 pub use layout::{
     EvaluatedLayout, EvaluatedNode, EvaluatedText, GeneratorPlan, LayoutPlan, NodeContent,
     NodeLayout, NodePaint, NodeVisual, Sides,

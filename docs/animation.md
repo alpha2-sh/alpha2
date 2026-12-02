@@ -93,6 +93,14 @@ A position can also be put on a path directly:
 
 `"orient": "path"` on visual properties adds the direction of the position's path to `rotation_degrees`: of the spatial curve between two keyframes, or of a `path` position's path. It is the path's direction, not the travel's, so a value that backs up along its path (an overshooting curve, a `ping_pong` pass) keeps pointing forwards. While a keyed position holds, it keeps the direction the next move starts with, and after the last move the one that move ended with. A constant, split or data-bound position has no path and adds nothing.
 
+## Curves on sound
+
+A gain or a pan (of a clip, a track, a bus, a send or the master) is read every 32 samples and moves in a straight line between two readings, which follows every kind of curve closely. Where the value steps or turns, the 32 samples that hold that moment are read one by one, so the change lands on its own sample: at a keyframe, at a jump of `steps`, at a wrap of `repeat` or `repeat_offset`, at a turn of `ping_pong`, and at every repetition of these.
+
+An animated effect parameter is read every 32 samples of the effect's input and moves in a straight line between two readings everywhere. A jump of `steps`, a `hold` or a wrap that falls inside those 32 samples (0.7 ms at 48 kHz) is heard as a ramp across them.
+
+Both depend only on the sample's position in the project, so a mix is the same bits in any block size and after a seek.
+
 ## The same bits everywhere
 
 Every curve is evaluated in 64-bit floating point with addition, subtraction, multiplication and division only, from control values read as 32-bit floats. A Bezier's time is solved by at most 8 Newton steps from `u = p` (tolerance `1e-12`, giving up below a slope of `1e-9`) and then at most 64 bisection steps. Mapping a time into a repeating range and placing a step are integer arithmetic on ticks. So a native build, the browser build and the JavaScript mirror in `alpha2/curves` (`cubicBezierAt`, `valueCurveAt`, `curveValueAt`, `stepsAt`, `pointsAt`) give the same bits, and a display of a keyframed value can match the render exactly. `tests/golden/time-rules-corpus.json` pins the values for all of them.
