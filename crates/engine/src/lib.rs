@@ -46,6 +46,7 @@ pub use error_code::{ErrorCode, gpu_error_of, gpu_fault_of};
 pub use exporter::{
     ExportAudioWindow, ExportFrameNeeds, ExportPlaneStep, ExportProgress, ExportStep,
     ExportStepTimings, ExportTextureStep, Exporter, MAX_EXPORT_FRAMES, export_audio_window,
+    export_effective_range,
 };
 pub use frame::{
     FrameGraph, FrameNv12Render, FrameProvider, FrameRender, FrameRenderer, FrameYuv420pRender,

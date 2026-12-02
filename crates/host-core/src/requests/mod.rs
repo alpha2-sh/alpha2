@@ -23,7 +23,7 @@ pub use effect::{
     EffectKindRequest, EffectRequest, InputRequest, ParameterRequest, ParameterTypeRequest,
     ParameterUnitRequest, ResourceKindRequest, ResourceRequest, TierRequest,
 };
-pub use export::{ExportRequest, ResolvedFormat};
+pub use export::{AudioFileFormat, ExportRequest, ResolvedFormat, StemRequest};
 pub use extract::{ExtractHostRequest, PluginRequest};
 pub use location::{MAX_MEDIA_URL_BYTES, MediaLocation};
 use location::{refuse_url, refuse_urls};

@@ -1,0 +1,354 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { interleavePcm } from "../../alpha2/dist/pcm.js";
+import { wasmDirectory, wasmSkip } from "./support/wasm.mjs";
+
+const skip = wasmSkip(import.meta.url);
+
+let exportAudioTimeline;
+let audioFileName;
+if (!skip) {
+  const wasm = await import("alpha2/wasm");
+  wasm.initSync({
+    module: readFileSync(join(wasmDirectory, "alpha2_wasm_bg.wasm")),
+  });
+  ({ exportAudioTimeline, audioFileName } =
+    await import("../dist/browser/runtime/audio-files.js"));
+}
+
+const RATE = 48_000;
+const START = 4_800;
+const FRAMES = 10_000;
+const settings = {
+  width: 64,
+  height: 36,
+  fpsNum: 30,
+  fpsDen: 1,
+  sampleRate: RATE,
+};
+
+const mixed = (sample, channel) =>
+  Math.fround(Math.sin(sample * 0.01 + channel) * 1.1);
+const tapped = (index, sample, channel) =>
+  Math.fround(((sample % 997) / 997 - 0.5) * (index + 1) + channel / 8);
+
+function plane(frames, value) {
+  const samples = new Float32Array(frames);
+  for (let frame = 0; frame < frames; frame++) samples[frame] = value(frame);
+  return samples;
+}
+
+function scripted({ knownNodes = ["dialogue", "bed"] } = {}) {
+  const log = { order: [], opened: [], aborted: [], progress: [] };
+  let last = { start: 0, frames: 0 };
+  const engine = {
+    audioMaxBlock: 4_096,
+    setAudioTaps(json) {
+      log.order.push("setAudioTaps");
+      log.taps = JSON.parse(json);
+      for (const { node } of log.taps)
+        if (!knownNodes.includes(node.track ?? node.bus))
+          throw new Error(`no node ${node.track ?? node.bus}`);
+    },
+    beginExport(...schedule) {
+      log.order.push("beginExport");
+      log.schedule = schedule;
+    },
+    exportProgress: () =>
+      JSON.stringify({
+        total: 63,
+        audioWindow: { startSample: String(START), frames: FRAMES },
+      }),
+    endExport() {
+      log.order.push("endExport");
+    },
+    renderAudio(startSample, frames) {
+      last = { start: Number(startSample), frames };
+      const flat = new Float32Array(frames * 2);
+      for (let channel = 0; channel < 2; channel++)
+        flat.set(
+          plane(frames, (frame) => mixed(last.start + frame, channel)),
+          channel * frames,
+        );
+      return flat;
+    },
+    audioChannels: () => 2,
+    audioMissingSources: () => "[]",
+    audioTapChannel: (index, channel) =>
+      plane(last.frames, (frame) => tapped(index, last.start + frame, channel)),
+  };
+  const output = (name) => {
+    const opened = {
+      name,
+      mode: "memory",
+      estimatedBytes: 1_000,
+      storageEstimate: null,
+      destination: { kind: "memory", maxBytes: 1 << 24 },
+      stats: () => null,
+      abort: async () => {
+        log.aborted.push(name);
+      },
+      finish: async (written) => ({
+        kind: "blob",
+        name,
+        bytes: new Uint8Array(written.buffer),
+      }),
+    };
+    log.opened.push(opened);
+    return opened;
+  };
+  const run = (options = {}, extra = {}) =>
+    exportAudioTimeline({
+      engine,
+      project: { name: "Song", sources: [] },
+      doc: { settings },
+      audioSupplier: { supply: async () => {} },
+      range: { start: 0.1, end: 2.2 },
+      options,
+      openOutput: async (request) => {
+        log.request = request;
+        return output(audioFileName("Song", request.container));
+      },
+      openStemOutput: async ({ index, container, ...estimate }) => {
+        log.stemRequests = [...(log.stemRequests ?? []), estimate];
+        return output(audioFileName(`Song.${index}`, container));
+      },
+      onProgress: (progress) => log.progress.push(progress),
+      ...extra,
+    });
+  return { log, run };
+}
+
+const quiet = async (body) => {
+  const original = console.log;
+  console.log = () => {};
+  try {
+    return await body();
+  } finally {
+    console.log = original;
+  }
+};
+
+function expectedWav(codec, sample) {
+  const channels = [0, 1].map((channel) =>
+    plane(FRAMES, (frame) => sample(START + frame, channel)),
+  );
+  return interleavePcm(codec, channels, FRAMES);
+}
+
+test(
+  "an audio-only WAV export is the engine's mix over the export's range",
+  { skip },
+  async () => {
+    const { log, run } = scripted();
+    const { written, output, stems, result } = await quiet(() =>
+      run({ container: "wav" }),
+    );
+    assert.deepEqual(log.order, ["beginExport", "endExport"]);
+    assert.deepEqual(log.schedule, [12_000n, 264_000n, 30, 1, "h264"]);
+    assert.equal(log.request.container, "wav");
+    assert.equal(log.request.videoBitrate, 0);
+    assert.equal(log.request.audioBitrate, RATE * 2 * 32);
+    assert.equal(output.name, "Song.wav");
+    const bytes = new Uint8Array(written.buffer);
+    assert.equal(bytes.length, 44 + FRAMES * 2 * 4);
+    assert.deepEqual(bytes.subarray(44), expectedWav("pcm-f32", mixed));
+    assert.deepEqual(stems, []);
+    assert.equal(result.frames, 0);
+    assert.equal(result.audio, true);
+    assert.equal(result.audioFrames, FRAMES);
+    assert.equal(result.videoCodec, null);
+    assert.equal(result.audioCodec, "pcm-f32");
+    assert.equal(result.audioRateControl, null);
+    assert.equal(result.performance.audioBlocksInterleaved, 3);
+    assert.deepEqual(
+      log.progress.map((progress) => progress.phase),
+      ["audio", "audio", "audio", "finalizing"],
+    );
+    assert.equal(log.progress[2].samples, FRAMES);
+    assert.ok(log.progress[1].ratio < log.progress[2].ratio);
+  },
+);
+
+test(
+  "stems are written from taps, block for block with the mix",
+  { skip },
+  async () => {
+    const { log, run } = scripted();
+    const { written, stems, result } = await quiet(() =>
+      run({
+        container: "wav",
+        audioCodec: "pcm-s24",
+        stems: [
+          { node: { track: "dialogue" }, container: "wav" },
+          {
+            node: { bus: "bed" },
+            tap: "pre_fader",
+            container: "wav",
+            audioCodec: "pcm-s16",
+          },
+        ],
+      }),
+    );
+    assert.deepEqual(log.order, ["setAudioTaps", "beginExport", "endExport"]);
+    assert.deepEqual(log.taps, [
+      { node: { track: "dialogue" }, tap: "post_fader" },
+      { node: { bus: "bed" }, tap: "pre_fader" },
+    ]);
+    assert.deepEqual(
+      new Uint8Array(written.buffer).subarray(44),
+      expectedWav("pcm-s24", mixed),
+    );
+    assert.deepEqual(
+      stems.map(({ name, node, tap, container, audioCodec }) => ({
+        name,
+        node,
+        tap,
+        container,
+        audioCodec,
+      })),
+      [
+        {
+          name: "Song.0.wav",
+          node: { track: "dialogue" },
+          tap: "post_fader",
+          container: "wav",
+          audioCodec: "pcm-f32",
+        },
+        {
+          name: "Song.1.wav",
+          node: { bus: "bed" },
+          tap: "pre_fader",
+          container: "wav",
+          audioCodec: "pcm-s16",
+        },
+      ],
+    );
+    assert.deepEqual(
+      stems[0].bytes.subarray(44),
+      expectedWav("pcm-f32", (sample, channel) => tapped(0, sample, channel)),
+    );
+    assert.deepEqual(
+      stems[1].bytes.subarray(44),
+      expectedWav("pcm-s16", (sample, channel) => tapped(1, sample, channel)),
+    );
+    assert.deepEqual(result.stems, [
+      {
+        node: { track: "dialogue" },
+        tap: "post_fader",
+        container: "wav",
+        audioCodec: "pcm-f32",
+      },
+      {
+        node: { bus: "bed" },
+        tap: "pre_fader",
+        container: "wav",
+        audioCodec: "pcm-s16",
+      },
+    ]);
+    assert.deepEqual(log.aborted, []);
+  },
+);
+
+test(
+  "an audio-only export refuses what it cannot write and opens nothing it keeps",
+  { skip },
+  async () => {
+    const stem = (fields) => ({
+      node: { track: "dialogue" },
+      container: "wav",
+      ...fields,
+    });
+    for (const [options, message] of [
+      [{ includeAudio: false }, /needs includeAudio/],
+      [
+        { container: "mp4", audioCodec: "pcm-s16" },
+        /mp4 does not offer audio codec pcm-s16/,
+      ],
+      [{ container: "wav", audioCodec: "aac" }, /wav does not offer/],
+      [{ container: "flac" }, /unknown container "flac"/],
+      [
+        { container: "wav", stems: [{ node: { clip: "a" } }] },
+        /stems\[0\]\.node must be \{ track: id \} or \{ bus: id \}/,
+      ],
+      [
+        { container: "wav", stems: [stem({ tap: "post" })] },
+        /stems\[0\]\.tap must be post_fader or pre_fader/,
+      ],
+      [
+        { container: "wav", stems: [stem({ audioCodec: "opus" })] },
+        /wav does not offer audio codec opus/,
+      ],
+      [
+        { container: "wav", stems: [stem({ node: { bus: "absent" } })] },
+        /A stem names a track or bus the project lacks/,
+      ],
+      [
+        {
+          container: "wav",
+          stems: Array.from({ length: 33 }, () => stem({})),
+        },
+        /stems has 33 entries; an export writes at most 32/,
+      ],
+    ]) {
+      const { log, run } = scripted();
+      await assert.rejects(
+        run(options),
+        (error) =>
+          error.name === "ExportFailureError" &&
+          error.failure.code === "INVALID_INPUT" &&
+          message.test(error.message),
+        JSON.stringify(options),
+      );
+      assert.equal(log.order.includes("beginExport"), false);
+      assert.deepEqual(
+        log.aborted.toSorted(),
+        log.opened.map((opened) => opened.name).toSorted(),
+        JSON.stringify(options),
+      );
+    }
+  },
+);
+
+test(
+  "a cancelled audio-only export discards every output",
+  { skip },
+  async () => {
+    const { log, run } = scripted();
+    const controller = new AbortController();
+    const reason = new Error("stop");
+    let supplied = 0;
+    await assert.rejects(
+      run(
+        {
+          container: "wav",
+          stems: [{ node: { bus: "bed" }, container: "wav" }],
+        },
+        {
+          signal: controller.signal,
+          audioSupplier: {
+            supply: async () => {
+              supplied += 1;
+              if (supplied === 2) controller.abort(reason);
+            },
+          },
+        },
+      ),
+      reason,
+    );
+    assert.deepEqual(log.order, ["setAudioTaps", "beginExport", "endExport"]);
+    assert.deepEqual(log.aborted.toSorted(), ["Song.0.wav", "Song.wav"]);
+  },
+);
+
+test(
+  "an audio-only file is named by its container's audio extension",
+  { skip },
+  () => {
+    assert.equal(audioFileName("Song", "mp4"), "Song.m4a");
+    assert.equal(audioFileName("Song", "wav"), "Song.wav");
+    assert.equal(audioFileName("Song", "webm"), "Song.webm");
+  },
+);

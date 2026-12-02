@@ -165,7 +165,14 @@ def test_every_code_the_client_makes_is_in_the_shared_table() -> None:
 def test_export_formats_resolve_as_the_engine_resolves_them() -> None:
     cases = corpus("export-container-corpus.json")["resolve"]
     for case in cases:
-        arguments = (case["container"], case["extension"], case["video"], case["audio"])
+        arguments = (
+            case["container"],
+            case["extension"],
+            case["video"],
+            case["audio"],
+            case.get("includeVideo", True),
+            case.get("includeAudio", True),
+        )
         if "ok" in case:
             assert list(_native.resolve_export_format(*arguments)) == case["ok"], case
         else:

@@ -186,6 +186,7 @@ def test_the_client_reports_the_hosts_encode_capabilities(client: HostClient) ->
             for key in (
                 "id",
                 "extensions",
+                "audioOnlyExtensions",
                 "video",
                 "audio",
                 "defaultVideoCodec",
@@ -236,6 +237,76 @@ def test_the_client_exports_a_project_through_the_host_binary(
     assert isinstance(result["performance"]["frameSubmitMs"], (int, float))
     assert_declared_performance(result["performance"], result["videoPipeline"])
     assert result["decodeDiagnostics"] == []
+
+
+def test_export_audio_writes_the_mix_alone_and_stems_beside_it(
+    client: HostClient, tmp_path: Path
+) -> None:
+    project = json.loads((ROOT / "tests/cases/host-audio-export-project.json").read_text())
+    assets = {
+        "image-source": ASSET,
+        "audio-source": ROOT / "tests/corpus/audio-only-aac-priming.m4a",
+    }
+    output = tmp_path / "mix.wav"
+    stem = tmp_path / "audio.wav"
+    progress: list[Any] = []
+    result = client.export_audio(
+        project,
+        output,
+        assets=assets,
+        end_ticks=48_000,
+        audio_codec="pcm-s16",
+        stems=[
+            {"node": {"track": "audio"}, "output": stem},
+            {"node": {"track": "audio"}, "tap": "pre_fader", "output": tmp_path / "audio.m4a"},
+        ],
+        on_progress=progress.append,
+    )
+    assert result["renderer"] is None and result["adapter"] is None
+    assert result["videoPipeline"] is None and result["videoEncoder"] is None
+    assert result["frames"] == 0
+    assert result["audioFrames"] == 19_200
+    assert result["container"] == "wav" and result["audioCodec"] == "pcm-s16"
+    assert result["audioEncoder"] is None and result["audioRateControl"] is None
+    assert Path(result["output"]) == output.resolve()
+    assert result["effectiveRange"] == {"startTicks": 0, "endTicks": 48_000}
+    assert [
+        (entry["tap"], entry["container"], entry["audioCodec"]) for entry in result["stems"]
+    ] == [
+        ("post_fader", "wav", "pcm-f32"),
+        ("pre_fader", "mp4", "aac"),
+    ]
+    assert progress[-1].phase == "finalizing" and progress[-1].total == 19_200
+    mix = output.read_bytes()
+    assert mix[:4] == b"RIFF"
+    assert int.from_bytes(mix[20:22], "little") == 1
+    assert int.from_bytes(mix[40:44], "little") == 19_200 * 2 * 2
+    assert (tmp_path / "audio.m4a").read_bytes()[4:12] == b"ftypM4A "
+
+    video_stem = tmp_path / "video-audio.wav"
+    with_video = client.export(
+        project,
+        tmp_path / "video.mp4",
+        assets=assets,
+        end_ticks=48_000,
+        video_codec="mpeg4-part2",
+        stems=[{"node": {"track": "audio"}, "output": video_stem}],
+    )
+    assert with_video["audioFrames"] == 19_200
+    assert len(with_video["stems"]) == 1
+    assert video_stem.read_bytes() == stem.read_bytes()
+
+    with pytest.raises(Alpha2HostError) as refused:
+        client.export_audio(
+            project,
+            tmp_path / "refused.wav",
+            assets=assets,
+            end_ticks=48_000,
+            stems=[{"node": {"bus": "absent"}, "output": tmp_path / "x.wav"}],
+        )
+    assert refused.value.code == "INVALID_INPUT"
+    assert "stems[0].node: the project has no bus absent" in refused.value.message
+    assert not (tmp_path / "refused.wav").exists()
 
 
 def test_an_existing_output_is_replaced_only_with_overwrite_and_an_input_is_never_an_output(

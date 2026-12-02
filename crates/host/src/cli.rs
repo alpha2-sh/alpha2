@@ -11,14 +11,16 @@ use crate::protocol::{
 };
 use crate::{PROTOCOL_VERSION, create_host_with, write_stdout};
 use alpha2_assets::MediaPurpose;
-use alpha2_media::{AudioCodec, Container, VideoCodec};
+use alpha2_host_core::requests::StemRequest;
+use alpha2_media::{Container, ExportAudioCodec, VideoCodec};
 use serde_json::{Value, json};
 
 pub fn usage() -> String {
-    "usage: alpha2-host serve [--max-running <count>] [--max-memory-share <fraction>] [--max-memory-growth <bytes>] [--max-requests <count>] [--max-handles <count>] [--idle-timeout <ms>] [--extract-step-timeout <ms>] [--plugin-call-timeout <ms>] [--plugin-memory-limit <bytes>] [--plugins off|wasm|native] [--plugin-origins none|<https-origin>,...] [--plugin-root any|none|<dir>] [--plugin-isolation process|in-process] [--plugin-resource-root none|any|<dir>] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host conform --project <project.json> [--asset <source-id>=<path|https-url>]... [--proxy <source-id>=<path>]... [--purpose preview|preview_proxy|thumbnail|remote_edit|export_original|export_proxy] [--remote-content-hash skip|verify] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host export --project <project.json> [--asset <source-id>=<path|https-url>]... [--proxy <source-id>=<path>]... [--frames <source-id>=<path>,...]... [--resource <source-id> <locator> <path|https-url>]... [--media original|proxies] [--effect-asset <resource-id>=<path>]... [--font <font-file>]... --out <output.mp4|.mov|.mkv|.webm> [--overwrite] [--container mp4|mov|mkv|webm] [--effects <effects.json>] [--start-ticks <ticks>] [--end-ticks <ticks>] [--frame-rate <num>/<den>] [--no-audio] [--video-codec <id>] [--alpha] [--bit-depth 8|10] [--video-encoder <ffmpeg-name>] [--input-policy auto|gpu-required|cpu-readback] [--strategy render|prefer-copy|require-copy] [--video-quality very-low|low|medium|high|very-high|<bits-per-second>] [--video-quantizer <n>] [--audio-codec aac|opus] [--audio-quality very-low|low|medium|high|very-high|<bits-per-second>] [--loudness-target <LUFS> [--true-peak-ceiling <dBTP>]] [--video-decode software|auto|hardware-required] [--renderer auto|gpu|cpu] [--render-cache <dir> [--render-cache-quota <bytes>] [--render-cache-backlog skip|wait]] [--remote-content-hash skip|verify] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host probe-gpu-encode [<width> [<height>]]".to_owned()
+    "usage: alpha2-host serve [--max-running <count>] [--max-memory-share <fraction>] [--max-memory-growth <bytes>] [--max-requests <count>] [--max-handles <count>] [--idle-timeout <ms>] [--extract-step-timeout <ms>] [--plugin-call-timeout <ms>] [--plugin-memory-limit <bytes>] [--plugins off|wasm|native] [--plugin-origins none|<https-origin>,...] [--plugin-root any|none|<dir>] [--plugin-isolation process|in-process] [--plugin-resource-root none|any|<dir>] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host conform --project <project.json> [--asset <source-id>=<path|https-url>]... [--proxy <source-id>=<path>]... [--purpose preview|preview_proxy|thumbnail|remote_edit|export_original|export_proxy] [--remote-content-hash skip|verify] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host export --project <project.json> [--asset <source-id>=<path|https-url>]... [--proxy <source-id>=<path>]... [--frames <source-id>=<path>,...]... [--resource <source-id> <locator> <path|https-url>]... [--media original|proxies] [--effect-asset <resource-id>=<path>]... [--font <font-file>]... --out <output.mp4|.mov|.mkv|.webm|.wav|.m4a> [--overwrite] [--container mp4|mov|mkv|webm|wav] [--effects <effects.json>] [--start-ticks <ticks>] [--end-ticks <ticks>] [--frame-rate <num>/<den>] [--no-audio] [--no-video] [--stem track|bus:<id>[:pre]=<path>]... [--video-codec <id>] [--alpha] [--bit-depth 8|10] [--video-encoder <ffmpeg-name>] [--input-policy auto|gpu-required|cpu-readback] [--strategy render|prefer-copy|require-copy] [--video-quality very-low|low|medium|high|very-high|<bits-per-second>] [--video-quantizer <n>] [--audio-codec aac|opus|pcm-f32|pcm-s24|pcm-s16] [--audio-quality very-low|low|medium|high|very-high|<bits-per-second>] [--loudness-target <LUFS> [--true-peak-ceiling <dBTP>]] [--video-decode software|auto|hardware-required] [--renderer auto|gpu|cpu] [--render-cache <dir> [--render-cache-quota <bytes>] [--render-cache-backlog skip|wait]] [--remote-content-hash skip|verify] [--media-origins none|<https-origin>,...] [--media-private-addresses refuse|allow] [--allow-every-decoder]\n       alpha2-host probe-gpu-encode [<width> [<height>]]".to_owned()
 }
 
 #[derive(Default)]
+#[expect(clippy::struct_excessive_bools, reason = "one per flag")]
 pub struct ExportCliOptions {
     pub project: Option<PathBuf>,
     pub assets: HashMap<String, alpha2_host_core::requests::MediaLocation>,
@@ -37,6 +39,8 @@ pub struct ExportCliOptions {
     pub end_ticks: Option<i64>,
     pub frame_rate: Option<RateRequest>,
     pub include_audio: bool,
+    pub include_video: bool,
+    pub stems: Vec<StemRequest>,
     pub container: Option<Container>,
     pub video_codec: Option<VideoCodec>,
     pub alpha: bool,
@@ -46,7 +50,7 @@ pub struct ExportCliOptions {
     pub strategy: crate::config::ExportStrategy,
     pub video_quality: VideoQualityRequest,
     pub video_quantizer: Option<u32>,
-    pub audio_codec: Option<AudioCodec>,
+    pub audio_codec: Option<ExportAudioCodec>,
     pub audio_quality: AudioQualityRequest,
     pub loudness_target: Option<f64>,
     pub true_peak_ceiling: Option<f64>,
@@ -133,8 +137,14 @@ pub fn export_cli(args: Vec<String>, host: &mut Option<Host>) -> Result<(), Host
         crate::heartbeat::RequestSide::Input,
         "prepare",
     );
-    let host = host.insert(create_host_with(policy, renderer)?);
-    let result = host.handle(request, &mut report_progress)?;
+    let result = match request {
+        Request::Export(request) if !request.include_video => {
+            crate::audio_export::handle(&request, policy, &mut report_progress)?
+        }
+        request => host
+            .insert(create_host_with(policy, renderer)?)
+            .handle(request, &mut report_progress)?,
+    };
     write_stdout(&json!({
         "ok": true,
         "output": output,
@@ -192,6 +202,8 @@ pub fn export_request(options: ExportCliOptions) -> Result<(Request, PathBuf), H
         end_ticks,
         frame_rate,
         include_audio: options.include_audio,
+        include_video: options.include_video,
+        stems: options.stems,
         container: options.container,
         video_codec: options.video_codec,
         alpha: options.alpha,
@@ -285,6 +297,7 @@ fn render_cache_request(
 pub fn parse_export_args(args: Vec<String>) -> Result<ExportCliOptions, HostError> {
     let mut options = ExportCliOptions {
         include_audio: true,
+        include_video: true,
         ..ExportCliOptions::default()
     };
     let mut args = args.into_iter();
@@ -417,6 +430,8 @@ pub fn parse_export_args(args: Vec<String>) -> Result<ExportCliOptions, HostErro
             "--overwrite" => options.overwrite = true,
             "--no-audio" => options.include_audio = false,
             "--include-audio" => options.include_audio = true,
+            "--no-video" => options.include_video = false,
+            "--stem" => options.stems.push(parse_stem(&value(&mut args)?)?),
             "--container" => {
                 options.container =
                     Some(value(&mut args)?.parse().map_err(|error| {
@@ -512,6 +527,24 @@ pub fn parse_export_args(args: Vec<String>) -> Result<ExportCliOptions, HostErro
         }
     }
     Ok(options)
+}
+
+fn parse_stem(value: &str) -> Result<StemRequest, HostError> {
+    let invalid = || HostError::invalid_input("--stem must be track|bus:<id>[:pre]=<path>");
+    let (node, path) = value
+        .split_once('=')
+        .filter(|(node, path)| !node.is_empty() && !path.is_empty())
+        .ok_or_else(invalid)?;
+    let (kind, id) = node.split_once(':').ok_or_else(invalid)?;
+    let (id, tap) = match id.strip_suffix(":pre") {
+        Some(id) => (id, "pre_fader"),
+        None => (id.strip_suffix(":post").unwrap_or(id), "post_fader"),
+    };
+    if !matches!(kind, "track" | "bus") || id.is_empty() {
+        return Err(invalid());
+    }
+    serde_json::from_value(json!({ "node": { kind: id }, "tap": tap, "output": path }))
+        .map_err(|error| HostError::invalid_input(format!("--stem {value}: {error}")))
 }
 
 /// # Errors

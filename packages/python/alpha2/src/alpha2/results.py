@@ -93,6 +93,62 @@ class AdapterChoice(TypedDict):
     candidates: list[AdapterCandidate]
 
 
+class ExportedStem(TypedDict):
+    """One stem an export wrote."""
+
+    node: dict[str, str]
+    """``{"track": id}`` or ``{"bus": id}``."""
+    tap: Literal["post_fader", "pre_fader"]
+    output: str
+    """The absolute path of the file written."""
+    container: Literal["mp4", "mov", "mkv", "webm", "wav"]
+    audioCodec: str
+    audioEncoder: str | None
+    """The FFmpeg encoder that wrote it; ``None`` for PCM."""
+    audioRateControl: dict[str, Any] | None
+    """``None`` for PCM, whose rate its sample format fixes."""
+    publish: PublishReport
+
+
+class AudioExportResult(TypedDict):
+    """The result of :func:`alpha2.export_audio`: an export without video, for which the host
+    opened no renderer, GPU device or video encoder."""
+
+    output: str
+    """The absolute path of the file written."""
+    container: Literal["mp4", "mov", "mkv", "webm", "wav"]
+    frames: Literal[0]
+    audio: Literal[True]
+    audioFrames: int
+    """Samples per channel written."""
+    renderMs: float
+    renderer: None
+    adapter: None
+    videoPipeline: None
+    videoCodec: None
+    videoEncoder: None
+    videoRateControl: None
+    audioCodec: str
+    audioEncoder: str | None
+    """The FFmpeg encoder that wrote the audio; ``None`` for PCM."""
+    audioRateControl: dict[str, Any] | None
+    """``None`` for PCM, whose rate its sample format fixes."""
+    effectiveRange: EffectiveRange
+    """The range written: the requested one widened to the frame grid, as an export of the same
+    request with video covers it."""
+    publish: PublishReport
+    loudness: dict[str, Any] | None
+    stems: list[ExportedStem]
+    """The stems written, in the order asked."""
+    media: dict[str, Any]
+    memoryPolicy: dict[str, Any]
+    performance: dict[str, Any]
+    """``setupMs``, ``loudnessMs``, ``audioDecodeMs``, ``audioMixMs``, ``audioWriteMs``,
+    ``finishMs``, ``peakAudioWindowBytes`` and ``realTimeFactor`` (seconds of sound written per
+    second the export took)."""
+    decodeDiagnostics: list[Any]
+
+
 class ExportResult(TypedDict):
     """The result of :func:`alpha2.export`."""
 
@@ -100,6 +156,11 @@ class ExportResult(TypedDict):
     """The absolute path of the file written."""
     frames: int
     """Video frames written."""
+    audioFrames: int | None
+    """Samples per channel written to the audio track: 0 without audio, ``None`` for a copy that
+    copied the source's audio packets."""
+    stems: list[ExportedStem]
+    """The stems written, in the order asked."""
     videoPipeline: VideoPipeline
     """How the frames reached the encoder; not a file path (that is ``output``)."""
     container: Literal["mp4", "mov", "mkv", "webm"]

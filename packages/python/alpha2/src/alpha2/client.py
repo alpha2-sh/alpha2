@@ -60,7 +60,7 @@ from .protocol import (
     ntstatus_name,
     windows_policy_blocked,
 )
-from .results import ExportResult, StillResult
+from .results import AudioExportResult, ExportResult, StillResult
 
 if TYPE_CHECKING:
     from .compose import Compiled
@@ -83,6 +83,7 @@ __all__ = [
 ]
 
 VideoDecodeMode = Literal["software", "auto", "hardware-required"]
+AudioCodec = Literal["aac", "opus", "pcm-f32", "pcm-s24", "pcm-s16"]
 """The video decode path asked of the host. Unset, the host uses its default, "auto"."""
 
 _VIDEO_DECODE_MODES = ("software", "auto", "hardware-required")
@@ -235,13 +236,14 @@ _MEMORY_FIELDS = {
 class ExportProgress:
     """One progress report of an export."""
 
-    phase: Literal["frames", "finalizing"]
-    """``frames`` while encoding, ``finalizing`` while the output is flushed. The export is complete
-    only when the call returns."""
+    phase: Literal["frames", "samples", "finalizing"]
+    """``frames`` while encoding (``samples`` for an export without video), ``finalizing`` while
+    the output is flushed. The export is complete only when the call returns."""
     completed: int
-    """Frames encoded so far, at most ``total``; back to 0 only in a report marked ``restarted``."""
+    """Frames encoded so far (samples per channel written, without video), at most ``total``;
+    back to 0 only in a report marked ``restarted``."""
     total: int
-    """Frames in the export."""
+    """Frames in the export, or samples per channel without video."""
     restarted: bool = False
     """The export started over: the host moved it to the readback path after the GPU-resident
     encoder refused a frame, or the client reran it with software decode after a hardware decoder
@@ -659,6 +661,84 @@ def _quality(field: str, quality: object, keys: tuple[str, ...]) -> object:
     return dict(quality)
 
 
+class Stem(TypedDict):
+    """One stem of an export: the signal of a track or bus over the export's range, written as
+    its own audio file. It is read before the master, so it carries no master effects, master
+    gain, loudness normalization or limiter."""
+
+    node: Mapping[str, str]
+    """``{"track": id}`` or ``{"bus": id}``."""
+    tap: NotRequired[Literal["post_fader", "pre_fader"]]
+    """After the node's fader and pan (``post_fader``, the default) or before them."""
+    output: PathLike
+    """The file written; its extension names the container, as for an export without video."""
+    audio_codec: NotRequired[AudioCodec]
+    """The container's default when absent."""
+    audio_quality: NotRequired[str | Mapping[str, Any]]
+    """The export's ``audio_quality`` when absent. Does not apply to PCM."""
+
+
+MAX_EXPORT_STEMS = 32
+
+
+def _stems(stems: object, include_audio: bool) -> list[dict[str, Any]] | None:
+    """The wire form of ``stems``, refusing what the host would refuse and naming the entry."""
+    if stems is None:
+        return None
+    if isinstance(stems, (str, bytes, Mapping)) or not isinstance(stems, Sequence):
+        raise _invalid("stems must be a sequence")
+    if stems and not include_audio:
+        raise _invalid("stems are written from the export's audio and need include_audio=True")
+    if len(stems) > MAX_EXPORT_STEMS:
+        raise _invalid(
+            f"stems has {len(stems)} entries; an export writes at most {MAX_EXPORT_STEMS}"
+        )
+    payload: list[dict[str, Any]] = []
+    for index, stem in enumerate(stems):
+        if not isinstance(stem, Mapping):
+            raise _invalid(f"stems[{index}] must be a mapping")
+        unknown = sorted(set(stem) - {"node", "tap", "output", "audio_codec", "audio_quality"})
+        if unknown:
+            raise _invalid(f'stems[{index}] has an unknown key "{unknown[0]}"')
+        node = stem.get("node")
+        if (
+            not isinstance(node, Mapping)
+            or len(node) != 1
+            or next(iter(node)) not in ("track", "bus")
+            or not isinstance(next(iter(node.values())), str)
+            or not next(iter(node.values()))
+        ):
+            raise _invalid(
+                f"stems[{index}].node must be {{'track': id}} or {{'bus': id}}, one of them"
+            )
+        tap = stem.get("tap")
+        if tap not in (None, "post_fader", "pre_fader"):
+            raise _invalid(f"stems[{index}].tap must be post_fader or pre_fader")
+        output = stem.get("output")
+        output_text = os.fspath(output) if isinstance(output, (str, os.PathLike)) else None
+        if not isinstance(output_text, str) or not output_text:
+            raise _invalid(f"stems[{index}].output must not be empty")
+        codec = stem.get("audio_codec")
+        _optional_name(f"stems[{index}].audio_codec", codec)
+        try:
+            _native.resolve_export_format(
+                None, os.path.splitext(output_text)[1][1:], None, codec, False, True
+            )
+        except ValueError as error:
+            field = "audio_codec" if "audio codec" in str(error) else "output"
+            raise _invalid(f"stems[{index}].{field}: {error}") from None
+        entry: dict[str, Any] = {"node": dict(node), "output": _absolute(output_text)}
+        if tap is not None:
+            entry["tap"] = tap
+        if codec is not None:
+            entry["audioCodec"] = codec
+        rate = _quality("audio_quality", stem.get("audio_quality"), ("bitrate",))
+        if rate is not None:
+            entry["audioQuality"] = rate
+        payload.append(entry)
+    return payload or None
+
+
 def _loudness(loudness: object, include_audio: bool) -> dict[str, float] | None:
     if loudness is None:
         return None
@@ -957,6 +1037,7 @@ class HostClient:
         end_ticks: int | None = None,
         frame_rate: Mapping[str, int] | tuple[int, int] | int | None = None,
         include_audio: bool = True,
+        stems: Sequence[Stem] | None = None,
         container: Literal["mp4", "mov", "mkv", "webm"] | None = None,
         video_codec: str | None = None,
         alpha: bool = False,
@@ -985,6 +1066,11 @@ class HostClient:
         container and must agree with ``container`` if given; absent codecs use the container's
         defaults. ``alpha`` keeps transparency (VP9 in WebM or Matroska, ``prores`` 4444 in MOV);
         ``bit_depth`` 10 writes 10-bit video (HEVC, AV1, VP9, ``prores``).
+
+        ``stems`` (at most 32, needs ``include_audio``) also writes the signal of a track or bus
+        over the same range as an audio file of its own each; the result's ``stems`` reports them.
+        They are moved into place once ``output`` is, and a failed export leaves none.
+        :meth:`export_audio` writes the mix alone.
 
         An existing ``output`` is refused unless ``overwrite`` is true, in which case it is replaced
         only when the export completes. An ``output`` that is also an input is always refused.
@@ -1055,7 +1141,8 @@ class HostClient:
             resolved_container, resolved_codec, _ = _native.resolve_export_format(
                 container, os.path.splitext(output_text)[1][1:], video_codec, audio_codec
             )
-            _native.resolve_pixels(resolved_codec, resolved_container, bit_depth, alpha)
+            if resolved_codec is not None:
+                _native.resolve_pixels(resolved_codec, resolved_container, bit_depth, alpha)
         except ValueError as error:
             raise _invalid(str(error)) from None
         if video_encoder is not None and (not isinstance(video_encoder, str) or not video_encoder):
@@ -1067,6 +1154,7 @@ class HostClient:
         video_rate = _quality("video_quality", video_quality, ("bitrate", "mode", "quantizer"))
         audio_rate = _quality("audio_quality", audio_quality, ("bitrate",))
         loudness_payload = _loudness(loudness, include_audio)
+        stems_payload = _stems(stems, include_audio)
         cache_payload = _render_cache(render_cache)
 
         payload: dict[str, Any] = {
@@ -1090,6 +1178,7 @@ class HostClient:
             ("audioCodec", audio_codec),
             ("audioQuality", audio_rate),
             ("loudness", loudness_payload),
+            ("stems", stems_payload),
             ("renderCache", cache_payload),
             ("memory", memory_payload),
         )
@@ -1127,6 +1216,124 @@ class HostClient:
                 )
             except Alpha2HostError as retry_error:
                 raise _record_decode_stall(retry_error, stall) from stall
+
+    def export_audio(
+        self,
+        project: Mapping[str, Any] | Compiled,
+        output: PathLike,
+        *,
+        assets: Mapping[str, PathLike] | None = None,
+        proxies: Mapping[str, Sequence[ProxyFile]] | None = None,
+        frames: Mapping[str, Sequence[PathLike | None]] | None = None,
+        resources: Mapping[str, Mapping[str, PathLike]] | None = None,
+        media: Literal["original", "proxies"] = "original",
+        start_ticks: int = 0,
+        end_ticks: int | None = None,
+        frame_rate: Mapping[str, int] | tuple[int, int] | int | None = None,
+        stems: Sequence[Stem] | None = None,
+        container: Literal["mp4", "mov", "mkv", "webm", "wav"] | None = None,
+        audio_codec: AudioCodec | None = None,
+        audio_quality: str | Mapping[str, Any] | None = None,
+        loudness: LoudnessTarget | None = None,
+        memory: MemoryBudget | None = None,
+        video_decode: VideoDecodeMode | None = None,
+        overwrite: bool = False,
+        on_progress: ProgressCallback | None = None,
+        cancel: threading.Event | None = None,
+    ) -> AudioExportResult:
+        """Writes the mix of ``project`` alone to ``output``, with no video, and returns the
+        host's result. The host opens no renderer, GPU device or video encoder for it, so it runs
+        on a machine without a GPU.
+
+        The ``output`` extension selects the container: ``.wav`` for PCM (``pcm-f32`` by default,
+        the mix's own samples; ``pcm-s24`` and ``pcm-s16`` round to the nearest integer, a tie to
+        the even one, and clip, without dither), or ``.mp4``, ``.m4a``, ``.mov``, ``.mkv`` or
+        ``.webm`` for one AAC or Opus stream. The range is the one :meth:`export` covers for the
+        same ``start_ticks``, ``end_ticks`` and ``frame_rate``, so the samples written are the
+        ones that export would encode. ``stems`` are as for :meth:`export`, written from the same
+        blocks: every file is completed first, then the stems are moved into place in the order
+        listed and ``output`` last. ``on_progress`` reports the phase ``samples``.
+
+        Everything else is as for :meth:`export`, without its decode retry.
+        """
+        from .compose import Compiled  # here: compose imports this module
+
+        if isinstance(project, Compiled):
+            compiled = project
+            project = compiled.project
+            assets = compiled.assets if assets is None else assets
+            if loudness is None:
+                loudness = compiled.loudness
+        problems = _project_problems(project)
+        if problems:
+            raise Alpha2ProjectValidationError(problems)
+        output_text = os.fspath(output) if isinstance(output, (str, os.PathLike)) else None
+        if not isinstance(output_text, str) or not output_text:
+            raise _invalid("output must not be empty")
+        if end_ticks is None:
+            end_ticks = _native.project_end_ticks(_project_json(project))
+            if end_ticks is None:
+                raise _invalid("end_ticks is required for a project that shows nothing")
+        if (
+            not _safe_integer(start_ticks)
+            or not _safe_integer(end_ticks)
+            or end_ticks <= start_ticks
+        ):
+            raise _invalid("export range must be a non-empty integer tick range")
+        rate = _frame_rate(
+            frame_rate if frame_rate is not None else project["settings"]["frame_rate"]
+        )
+        memory_payload = _memory(memory)
+        inputs = _request_inputs(
+            project,
+            assets,
+            proxies,
+            frames,
+            resources,
+            media,
+            None,
+            None,
+            None,
+            effect_resources=False,
+        )
+        _check_video_decode("video_decode", video_decode)
+        for field, value in (("container", container), ("audio_codec", audio_codec)):
+            _optional_name(field, value)
+        try:
+            _native.resolve_export_format(
+                container, os.path.splitext(output_text)[1][1:], None, audio_codec, False, True
+            )
+        except ValueError as error:
+            raise _invalid(str(error)) from None
+        payload: dict[str, Any] = {
+            **inputs,
+            "startTicks": start_ticks,
+            "endTicks": end_ticks,
+            "frameRate": rate,
+            "includeAudio": True,
+            "includeVideo": False,
+            "output": _absolute(output_text),
+            "overwrite": _flag("overwrite", overwrite),
+        }
+        named: tuple[tuple[str, object], ...] = (
+            ("container", container),
+            ("audioCodec", audio_codec),
+            ("audioQuality", _quality("audio_quality", audio_quality, ("bitrate",))),
+            ("loudness", _loudness(loudness, True)),
+            ("stems", _stems(stems, True)),
+            ("memory", memory_payload),
+        )
+        for wire, named_value in named:
+            if named_value is not None:
+                payload[wire] = named_value
+        mode = video_decode if video_decode is not None else self.video_decode
+        return self._pool.request(  # type: ignore[no-any-return]
+            "export",
+            payload,
+            _HostModes(mode, self.renderer, self.host_start_timeout),
+            cancel,
+            on_progress,
+        )
 
     def stills(
         self,
@@ -2011,6 +2218,8 @@ class _Pool:
         def phase_now() -> ExportPhase:
             if last_phase == "finalizing":
                 return "mux"
+            if last_phase == "samples":
+                return "encode"
             return "render" if last_phase == "frames" else "prepare"
 
         # A new host's start belongs to the request, so its stderr counts from the spawn.
@@ -2506,6 +2715,21 @@ def export(
 ) -> ExportResult:
     """:meth:`HostClient.export` on a shared client (see :func:`capabilities`)."""
     return _shared_client(host_path, cache_directory, concurrency).export(
+        project, output, **options
+    )
+
+
+def export_audio(
+    project: Mapping[str, Any] | Compiled,
+    output: PathLike,
+    *,
+    host_path: PathLike | None = None,
+    cache_directory: PathLike | None = None,
+    concurrency: int = 1,
+    **options: Any,
+) -> AudioExportResult:
+    """:meth:`HostClient.export_audio` on a shared client (see :func:`capabilities`)."""
+    return _shared_client(host_path, cache_directory, concurrency).export_audio(
         project, output, **options
     )
 

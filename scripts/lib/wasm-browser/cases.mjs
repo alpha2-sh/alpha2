@@ -15,6 +15,7 @@ import {
   editorApplyEdit,
   editorAudioLaneFailure,
   editorConformStaleData,
+  editorExportAudioOnly,
   editorExportUndecodableAudio,
   editorImportReference,
   editorImportUndecodable,
@@ -27,6 +28,8 @@ import {
   aacLayoutRefusal,
   audioContinuity,
   audioMatroskaCodecDelay,
+  audioOnlyMp4AndWebmHoldOneAudioTrack,
+  audioOnlyWavIsTheMix,
   audioSeekState,
   audioSpeakerLayout,
   audioStoreCapacity,
@@ -35,6 +38,7 @@ import {
   silentChannelSelection,
   fixedAudioMix,
   loudnessUnderLimiter,
+  stemsAreWrittenFromTaps,
 } from "./audio.mjs";
 import {
   audioClockTracking,
@@ -155,6 +159,7 @@ export const cases = {
   "editor-conform-stale-data": editorConformStaleData,
   "editor-audio-lane-failure": editorAudioLaneFailure,
   "editor-export-undecodable-audio": editorExportUndecodableAudio,
+  "editor-export-audio-only": editorExportAudioOnly,
   "editor-import-undecodable": editorImportUndecodable,
   "editor-import-reference": editorImportReference,
   "webgpu-smoke": () => smoke(false),
@@ -202,6 +207,10 @@ export const cases = {
   "aac-layout-refusal": aacLayoutRefusal,
   "fixed-audio-mix": () => fixedAudioMix(),
   "fixed-audio-bus-mix": () => fixedAudioMix(false, "audio_bus_mix"),
+  "audio-only-wav-is-the-mix": audioOnlyWavIsTheMix,
+  "audio-only-mp4-and-webm-hold-one-audio-track":
+    audioOnlyMp4AndWebmHoldOneAudioTrack,
+  "stems-are-written-from-taps": stemsAreWrittenFromTaps,
   "export-every-project-rate": exportEveryProjectRate,
   "export-every-container": exportEveryContainer,
   "export-pixels": exportPixels,

@@ -15,7 +15,7 @@ use crate::capabilities::NativeAudioCodec;
 use crate::convert::encode_adapter_error;
 pub(crate) use alpha2_host_core::audio_frames::EncoderAudioInput;
 
-/// The audio stream an export encodes beside its video.
+/// The audio stream an export encodes, beside its video or alone.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct AudioStreamConfig {
     /// The codec to encode.
@@ -31,6 +31,7 @@ pub struct AudioStreamConfig {
 /// An opened audio encoder, before it has a stream.
 pub(crate) struct OpenedAudioEncoder {
     pub(crate) encoder: AVCodecContext,
+    pub(crate) encoder_name: String,
     pub(crate) encoder_time_base: AVRational,
     /// The input the encoder takes its frames from.
     pub(crate) input: EncoderAudioInput,
@@ -94,6 +95,7 @@ pub(crate) fn open_audio_encoder(
         })?;
     Ok(OpenedAudioEncoder {
         encoder,
+        encoder_name: encoder_codec.name().to_string_lossy().into_owned(),
         encoder_time_base,
         input: EncoderAudioInput::new(sample_rate, encoder_rate, usize::from(channels), frame_size),
         encoder_rate,

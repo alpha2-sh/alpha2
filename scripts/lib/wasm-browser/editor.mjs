@@ -420,6 +420,119 @@ await bridge.dispose();
 `;
 }
 
+export function editorExportAudioOnly() {
+  return `${prelude}
+const RATE = 48000;
+const tone = () => {
+  const frames = RATE;
+  const bytes = new DataView(new ArrayBuffer(44 + frames * 4));
+  const text = (at, value) => [...value].forEach((character, index) => bytes.setUint8(at + index, character.charCodeAt(0)));
+  text(0, "RIFF"); bytes.setUint32(4, 36 + frames * 4, true); text(8, "WAVEfmt ");
+  bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true); bytes.setUint16(22, 2, true);
+  bytes.setUint32(24, RATE, true); bytes.setUint32(28, RATE * 4, true);
+  bytes.setUint16(32, 4, true); bytes.setUint16(34, 16, true);
+  text(36, "data"); bytes.setUint32(40, frames * 4, true);
+  for (let frame = 0; frame < frames; frame += 1) {
+    const sample = Math.round(9000 * Math.sin((2 * Math.PI * 440 * frame) / RATE));
+    bytes.setInt16(44 + frame * 4, sample, true);
+    bytes.setInt16(46 + frame * 4, sample, true);
+  }
+  return new File([bytes.buffer], "tone.wav", { type: "audio/wav" });
+};
+const editor = createEditor();
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
+const { assetIds: [voice] } = await bridge.importFiles([tone()]);
+if (bridge.getAsset(voice).audioDecodable !== true)
+  skip("webcodecs-audio", "this browser decodes no PCM audio");
+const span = { start: 0, end: 60000 };
+const result = editor.dispatch({ type: "transaction", commands: [
+  { type: "asset.put", asset: { id: "color", kind: "generated", name: "Color", contentRevision: 0 },
+    source: { id: "color", kind: "generated", generator: { type: "fill",
+      paint: { type: "solid", color: { red: 0.2, green: 0.4, blue: 0.8, alpha: 1 } } } } },
+  { type: "track.add", track: { id: "v", kind: "video", name: "V", clips: [
+    { id: "picture", source_id: "color", timeline_range: span, source_range: span }] } },
+  { type: "track.add", track: { id: "a", kind: "audio", name: "A", clips: [
+    { id: "voice-clip", source_id: voice, timeline_range: span, source_range: span }] } },
+] });
+if (result.ok === false) throw result.error;
+await bridge.conform("export_original");
+const bytesOf = async (artifact) => new Uint8Array(await (artifact.kind === "blob"
+  ? artifact.blob : /** @type {{ readonly file: File }} */ (artifact).file).arrayBuffer());
+const typeOf = (artifact) => (artifact.kind === "blob"
+  ? artifact.blob : /** @type {{ readonly file: File }} */ (artifact).file).type;
+const wave = (bytes) => {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return {
+    riff: String.fromCharCode(...bytes.subarray(0, 4)),
+    tag: view.getUint16(20, true), channels: view.getUint16(22, true),
+    rate: view.getUint32(24, true), bits: view.getUint16(34, true),
+    dataBytes: view.getUint32(40, true), fileBytes: bytes.length,
+    loud: bytes.subarray(44).some((byte) => byte !== 0),
+  };
+};
+let refused = null;
+try {
+  bridge.startExport({ video: /** @type {any} */ ("no"), output: { kind: "memory" } });
+} catch (error) {
+  refused = error.code;
+}
+const job = bridge.startExport({
+  video: false, container: "wav", output: { kind: "memory" },
+  stems: [
+    { node: { track: "a" }, container: "wav", output: { kind: "memory" } },
+    { node: { track: "a" }, tap: "pre_fader", container: "wav", audioCodec: "pcm-s16", output: { kind: "memory" } },
+  ],
+});
+const artifact = await job.result;
+const frames = Number(artifact.report?.audioFrames);
+const mix = wave(await bytesOf(artifact));
+const stems = await Promise.all((artifact.stems ?? []).map(async (stem) => ({
+  name: stem.name, node: stem.node, tap: stem.tap, container: stem.container, audioCodec: stem.audioCodec,
+  type: typeOf(stem), ...wave(await bytesOf(stem)),
+})));
+const float = (entry) => entry.riff === "RIFF" && entry.tag === 3 && entry.channels === 2 && entry.rate === RATE
+  && entry.bits === 32 && entry.dataBytes === frames * 8 && entry.fileBytes === 44 + frames * 8 && entry.loud;
+const audioOnly = frames === RATE / 2 && artifact.report.frames === 0 && artifact.report.videoCodec === null
+  && artifact.report.audioCodec === "pcm-f32" && artifact.name.endsWith(".wav") && typeOf(artifact) === "audio/wav"
+  && float(mix) && stems.length === 2
+  && float(stems[0]) && stems[0].tap === "post_fader" && stems[0].audioCodec === "pcm-f32"
+  && stems[0].name.endsWith(".a.wav") && stems[0].type === "audio/wav"
+  && stems[1].tag === 1 && stems[1].bits === 16 && stems[1].dataBytes === frames * 4 && stems[1].loud
+  && stems[1].name.endsWith(".a.pre.wav") && stems[1].tap === "pre_fader" && stems[1].audioCodec === "pcm-s16";
+
+/** @type {unknown} */
+let withVideo = "no video encoder";
+if (typeof VideoEncoder !== "undefined") {
+  try {
+    const exported = await bridge.startExport({
+      output: { kind: "memory" },
+      stems: [{ node: { track: "a" }, container: "wav", output: { kind: "memory" } }],
+    }).result;
+    const input = new Input({ source: new BlobSource(exported.kind === "blob" ? exported.blob : /** @type {{ readonly file: File }} */ (exported).file), formats: ALL_FORMATS });
+    const video = await input.getPrimaryVideoTrack();
+    input.dispose();
+    const [stem] = exported.stems ?? [];
+    const stemBytes = stem === undefined ? null : await bytesOf(stem);
+    const first = (await bytesOf(artifact.stems[0]));
+    withVideo = video !== null && stemBytes !== null && stemBytes.length === first.length
+      && stemBytes.every((byte, index) => byte === first[index])
+      ? "ok" : { video: video !== null, stem: stemBytes === null ? null : wave(stemBytes) };
+    await /** @type {{ release?: () => Promise<void> }} */ (exported).release?.();
+  } catch (error) {
+    if (error?.failure?.code !== "INVALID_INPUT" || !/cannot encode/.test(error.message)) throw error;
+    withVideo = "no encoder: " + error.message.slice(0, 80);
+  }
+}
+report({
+  ok: refused === "invalid_export_video" && audioOnly && typeof withVideo === "string",
+  refused, frames, report: { frames: artifact.report.frames, audioCodec: artifact.report.audioCodec },
+  name: artifact.name, mix, stems, withVideo,
+});
+await /** @type {{ release?: () => Promise<void> }} */ (artifact).release?.();
+await bridge.dispose();
+`;
+}
+
 export function editorImportReference() {
   return `${prelude}
 const url = "/tests/corpus/h264-bt709-copy.mp4";

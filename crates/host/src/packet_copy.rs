@@ -518,6 +518,18 @@ impl Host {
         let mut result = self.response_metadata(elapsed.as_secs_f64() * 1_000.0);
         result["frames"] = json!(report.video_packets);
         result["audio"] = json!(audio_strategy.is_some());
+        result["audioFrames"] = json!(
+            encoded
+                .then(|| {
+                    alpha2_engine::export_audio_window(
+                        export.effective_range,
+                        export.project.settings.sample_rate,
+                    )
+                    .ok()
+                })
+                .flatten()
+                .map(|window| window.frames)
+        );
         result["videoCodec"] = Value::Null;
         result["videoEncoder"] = Value::Null;
         result["videoEncoderClass"] = Value::Null;

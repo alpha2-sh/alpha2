@@ -646,6 +646,7 @@ pub(crate) const fn muxer_name(container: Container) -> &'static CStr {
         Container::Mov => c"mov",
         Container::Mkv => c"matroska",
         Container::Webm => c"webm",
+        Container::Wav => c"wav",
     }
 }
 

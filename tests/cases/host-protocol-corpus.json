@@ -2749,5 +2749,237 @@
       "purpose": "export-original"
     },
     "messages": []
+  },
+  {
+    "name": "export without video counts samples",
+    "requestValid": true,
+    "request": {
+      "protocolVersion": 2,
+      "operation": "export",
+      "requestId": "export-audio-only",
+      "project": {},
+      "assets": {
+        "voice": "/staging/voice.wav"
+      },
+      "effects": [],
+      "startTicks": 0,
+      "endTicks": 120000,
+      "frameRate": {
+        "num": 30,
+        "den": 1
+      },
+      "includeAudio": true,
+      "includeVideo": false,
+      "audioCodec": "pcm-s24",
+      "output": "/staging/mix.wav"
+    },
+    "messages": [
+      {
+        "protocolVersion": 2,
+        "type": "progress",
+        "requestId": "export-audio-only",
+        "phase": "samples",
+        "completed": 48000,
+        "total": 48000
+      },
+      {
+        "protocolVersion": 2,
+        "type": "progress",
+        "requestId": "export-audio-only",
+        "phase": "finalizing",
+        "completed": 48000,
+        "total": 48000
+      },
+      {
+        "protocolVersion": 2,
+        "requestId": "export-audio-only",
+        "ok": true,
+        "hostState": "ready",
+        "result": {
+          "frames": 0,
+          "audio": true,
+          "audioFrames": 48000,
+          "container": "wav",
+          "videoPipeline": null,
+          "videoCodec": null,
+          "videoEncoder": null,
+          "renderer": null,
+          "adapter": null,
+          "audioCodec": "pcm-s24",
+          "audioEncoder": null,
+          "audioRateControl": null,
+          "output": "/staging/mix.wav",
+          "publish": {
+            "method": "rename-no-replace",
+            "stagedLocally": false,
+            "retries": 0
+          },
+          "stems": []
+        }
+      }
+    ]
+  },
+  {
+    "name": "export without video into m4a with stems",
+    "requestValid": true,
+    "request": {
+      "protocolVersion": 2,
+      "operation": "export",
+      "requestId": "export-audio-stems",
+      "project": {},
+      "assets": {
+        "voice": "/staging/voice.wav"
+      },
+      "effects": [],
+      "startTicks": 0,
+      "endTicks": 120000,
+      "frameRate": {
+        "num": 30,
+        "den": 1
+      },
+      "includeAudio": true,
+      "includeVideo": false,
+      "output": "/staging/mix.m4a",
+      "stems": [
+        {
+          "node": {
+            "track": "dialogue"
+          },
+          "output": "/staging/dialogue.wav"
+        },
+        {
+          "node": {
+            "bus": "music"
+          },
+          "tap": "pre_fader",
+          "output": "/staging/music.m4a",
+          "audioCodec": "aac",
+          "audioQuality": "very-high"
+        }
+      ]
+    },
+    "messages": []
+  },
+  {
+    "name": "export with video and stems",
+    "requestValid": true,
+    "request": {
+      "protocolVersion": 2,
+      "operation": "export",
+      "requestId": "export-video-stems",
+      "project": {},
+      "assets": {
+        "voice": "/staging/voice.wav"
+      },
+      "effects": [],
+      "startTicks": 0,
+      "endTicks": 120000,
+      "frameRate": {
+        "num": 30,
+        "den": 1
+      },
+      "includeAudio": true,
+      "videoCodec": "h264",
+      "output": "/staging/output.mp4",
+      "stems": [
+        {
+          "node": {
+            "track": "dialogue"
+          },
+          "output": "/staging/dialogue.wav"
+        }
+      ]
+    },
+    "messages": []
+  },
+  {
+    "name": "a WAVE output with video is the caller's input",
+    "requestValid": false,
+    "request": {
+      "protocolVersion": 2,
+      "operation": "export",
+      "requestId": "export-wav-with-video",
+      "project": {},
+      "assets": {
+        "voice": "/staging/voice.wav"
+      },
+      "effects": [],
+      "startTicks": 0,
+      "endTicks": 120000,
+      "frameRate": {
+        "num": 30,
+        "den": 1
+      },
+      "includeAudio": true,
+      "output": "/staging/output.wav"
+    },
+    "messages": [],
+    "expectedErrorCode": "INVALID_INPUT"
+  },
+  {
+    "name": "stems without audio are the caller's input",
+    "requestValid": false,
+    "request": {
+      "protocolVersion": 2,
+      "operation": "export",
+      "requestId": "export-stems-without-audio",
+      "project": {},
+      "assets": {
+        "voice": "/staging/voice.wav"
+      },
+      "effects": [],
+      "startTicks": 0,
+      "endTicks": 120000,
+      "frameRate": {
+        "num": 30,
+        "den": 1
+      },
+      "includeAudio": false,
+      "videoCodec": "h264",
+      "output": "/staging/output.mp4",
+      "stems": [
+        {
+          "node": {
+            "track": "dialogue"
+          },
+          "output": "/staging/dialogue.wav"
+        }
+      ]
+    },
+    "messages": [],
+    "expectedErrorCode": "INVALID_INPUT"
+  },
+  {
+    "name": "a stem whose extension names no container is the caller's input",
+    "requestValid": false,
+    "request": {
+      "protocolVersion": 2,
+      "operation": "export",
+      "requestId": "export-stem-extension",
+      "project": {},
+      "assets": {
+        "voice": "/staging/voice.wav"
+      },
+      "effects": [],
+      "startTicks": 0,
+      "endTicks": 120000,
+      "frameRate": {
+        "num": 30,
+        "den": 1
+      },
+      "includeAudio": true,
+      "videoCodec": "h264",
+      "output": "/staging/output.mp4",
+      "stems": [
+        {
+          "node": {
+            "track": "dialogue"
+          },
+          "output": "/staging/dialogue.flac"
+        }
+      ]
+    },
+    "messages": [],
+    "expectedErrorCode": "INVALID_INPUT"
   }
 ]

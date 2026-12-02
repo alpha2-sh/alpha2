@@ -907,6 +907,7 @@ impl Host {
         let mut result = self.response_metadata(elapsed.as_secs_f64() * 1_000.0);
         result["frames"] = json!(completed);
         result["audio"] = json!(has_audio);
+        result["audioFrames"] = json!(audio_frames);
         result["videoCodec"] = json!(capability.codec.as_str());
         result["videoEncoder"] = json!(gpu_selection.encoder_name);
         result["videoEncoderClass"] = json!(gpu_selection.class.as_str());

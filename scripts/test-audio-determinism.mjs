@@ -28,6 +28,7 @@ const [
   nativeTappedBus,
   nativeMappedAndPitchedMix,
   nativeCurvedMix,
+  nativeIntegerPcm,
 ] = cargo(["run", "--quiet", "--release", "-p", "alpha2-audio-determinism"])
   .trim()
   .split("\n");
@@ -197,4 +198,15 @@ assert.equal(
 );
 console.log(
   `verified the mix with curves on its faders hashes to ${nativeCurvedMix} natively and as wasm`,
+);
+const wasmIntegerPcm = BigInt.asUintN(64, hashes.alpha2_integer_pcm_hash())
+  .toString(16)
+  .padStart(16, "0");
+assert.equal(
+  wasmIntegerPcm,
+  nativeIntegerPcm,
+  `wasm integer PCM ${wasmIntegerPcm} != native ${nativeIntegerPcm}`,
+);
+console.log(
+  `verified the integer PCM bytes hash to ${nativeIntegerPcm} natively and as wasm`,
 );

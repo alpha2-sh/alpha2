@@ -19,6 +19,18 @@ export const assetPath = join(
   "corpus",
   "cross_topology_parity.png",
 );
+export const audioProjectPath = join(
+  root,
+  "tests",
+  "cases",
+  "host-audio-export-project.json",
+);
+export const audioAssetPath = join(
+  root,
+  "tests",
+  "corpus",
+  "audio-only-aac-priming.m4a",
+);
 export const sharedSourceProjectPath = join(
   root,
   "tests",

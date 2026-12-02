@@ -262,6 +262,154 @@ def test_the_client_refuses_every_invalid_export_request_of_the_corpus_before_a_
     assert lines_in(starts) == []
 
 
+def recording_host(recorded: Path) -> str:
+    return f"""
+    request, _ = read_request()
+    record({str(recorded)!r}, json.dumps(request))
+    send(request, type="progress", phase="samples", completed=24000, total=48000)
+    send(request, ok=True, result={{"output": request.get("output"), "frames": 0, "stems": []}})
+    """
+
+
+def test_export_audio_sends_no_video_its_pcm_codec_and_its_stems_with_absolute_outputs(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    recorded = tmp_path / "request"
+    client = HostClient(host_path=fake_host(tmp_path, recording_host(recorded)))
+    progress: list[Any] = []
+    arguments = export_args(tmp_path / "mix.wav")
+    result = client.export_audio(
+        arguments.pop("project"),
+        arguments.pop("output"),
+        **arguments,
+        audio_codec="pcm-s24",
+        stems=[
+            {"node": {"track": "dialogue"}, "output": "stems/dialogue.wav"},
+            {
+                "node": {"bus": "music"},
+                "tap": "pre_fader",
+                "output": tmp_path / "music.m4a",
+                "audio_codec": "aac",
+                "audio_quality": {"bitrate": 96_000},
+            },
+        ],
+        on_progress=progress.append,
+    )
+    assert result["frames"] == 0
+    request = json.loads(lines_in(recorded)[0])
+    assert request["includeVideo"] is False
+    assert request["includeAudio"] is True
+    assert request["audioCodec"] == "pcm-s24"
+    assert "videoCodec" not in request and "inputPolicy" not in request
+    assert request["stems"] == [
+        {"node": {"track": "dialogue"}, "output": str(Path.cwd() / "stems" / "dialogue.wav")},
+        {
+            "node": {"bus": "music"},
+            "output": str(tmp_path / "music.m4a"),
+            "tap": "pre_fader",
+            "audioCodec": "aac",
+            "audioQuality": {"bitrate": 96_000},
+        },
+    ]
+    assert [(report.phase, report.completed, report.total) for report in progress] == [
+        ("samples", 24_000, 48_000)
+    ]
+
+
+def test_an_export_with_video_sends_its_stems_and_no_include_video(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    recorded = tmp_path / "request"
+    client = HostClient(host_path=fake_host(tmp_path, recording_host(recorded)))
+    client.export(
+        **export_args(
+            tmp_path / "out.mp4",
+            stems=[{"node": {"track": "dialogue"}, "output": tmp_path / "dialogue.wav"}],
+        )
+    )
+    request = json.loads(lines_in(recorded)[0])
+    assert "includeVideo" not in request
+    assert request["stems"] == [
+        {"node": {"track": "dialogue"}, "output": str(tmp_path / "dialogue.wav")}
+    ]
+
+
+def test_audio_exports_and_stems_the_host_would_refuse_are_refused_before_a_host_starts(
+    tmp_path: Path, fake_host: FakeHost
+) -> None:
+    starts = tmp_path / "starts"
+    client = HostClient(host_path=fake_host(tmp_path, started_host(starts)))
+
+    def stem(output: str, **fields: Any) -> dict[str, Any]:
+        return {"node": {"track": "a"}, "output": output, **fields}
+
+    audio_refusals: list[tuple[str, dict[str, Any], str]] = [
+        ("out.mp4", {"audio_codec": "pcm-s16"}, "mp4 does not offer audio codec pcm-s16"),
+        ("out.wav", {"audio_codec": "aac"}, "wav does not offer audio codec aac"),
+        ("out.flac", {}, r'the output extension "\.flac" names no container'),
+        ("out.wav", {"container": "mp4"}, r"a mp4 output must end in \.mp4, \.m4v, \.m4a"),
+        ("out.wav", {"stems": [stem("a.flac")]}, r"stems\[0\]\.output: the output extension"),
+    ]
+    for output, fields, message in audio_refusals:
+        arguments = export_args(tmp_path / output, **fields)
+        with pytest.raises(Alpha2HostError) as caught:
+            client.export_audio(arguments.pop("project"), arguments.pop("output"), **arguments)
+        assert caught.value.code == "INVALID_INPUT", caught.value.message
+        assert re.search(message, caught.value.message), (fields, caught.value.message)
+    stem_refusals: list[tuple[dict[str, Any], str]] = [
+        ({"output": "out.wav"}, "wav holds sound only; it takes an output without video"),
+        ({"output": "out.m4a"}, r'"\.m4a" names a mp4 output without video'),
+        (
+            {"include_audio": False, "stems": [stem("a.wav")]},
+            "stems are written from the export's audio and need include_audio=True",
+        ),
+        (
+            {"stems": [stem("a.wav", audio_codec="aac")]},
+            r"stems\[0\]\.audio_codec: wav does not offer audio codec aac",
+        ),
+        ({"stems": [stem("")]}, r"stems\[0\]\.output must not be empty"),
+        (
+            {"stems": [{"node": {"clip": "a"}, "output": "a.wav"}]},
+            r"stems\[0\]\.node must be",
+        ),
+        ({"stems": [stem("a.wav", tap="post")]}, r"stems\[0\]\.tap must be"),
+        (
+            {"stems": [stem("a.wav", audioCodec="aac")]},
+            r'stems\[0\] has an unknown key "audioCodec"',
+        ),
+        ({"stems": [stem(f"{index}.wav") for index in range(33)]}, "stems has 33 entries"),
+        ({"stems": [stem("a.m4a", audio_quality="loud")]}, "audio_quality"),
+        ({"stems": "a.wav"}, "stems must be a sequence"),
+    ]
+    for fields, message in stem_refusals:
+        with pytest.raises(Alpha2HostError) as caught:
+            client.export(**export_args(tmp_path / "out.mp4", **fields))
+        assert caught.value.code == "INVALID_INPUT", caught.value.message
+        assert re.search(message, caught.value.message), (fields, caught.value.message)
+    assert lines_in(starts) == []
+
+
+def test_the_command_line_writes_audio_alone_and_refuses_video_flags_with_it(
+    tmp_path: Path,
+    fake_host: FakeHost,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from alpha2.__main__ import main
+
+    recorded = tmp_path / "request"
+    host = fake_host(tmp_path, recording_host(recorded))
+    project = tmp_path / "project.json"
+    project.write_text(json.dumps(project_document()), encoding="utf-8")
+    command = ["export", str(project), str(tmp_path / "mix.wav"), "--host", str(host), "--no-video"]
+    for flag in (["--no-audio"], ["--video-codec", "hevc"], ["--video-quality", "high"]):
+        assert main([*command, *flag]) == 1
+        assert f"INVALID_INPUT: {flag[0]} does not go with --no-video" in capsys.readouterr().err
+    assert lines_in(recorded) == []
+    assert main([*command, "--end-ticks", "48000", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["frames"] == 0
+    assert json.loads(lines_in(recorded)[0])["includeVideo"] is False
+
+
 def test_media_resource_and_font_fields_not_shaped_as_the_host_reads_them_are_refused(
     tmp_path: Path, fake_host: FakeHost
 ) -> None:
