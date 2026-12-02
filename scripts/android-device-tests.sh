@@ -5,8 +5,10 @@ set -uo pipefail
 log=$1
 shift
 dir=/data/local/tmp/alpha2-test
-adb shell mkdir -p "$dir/tests"
+speech=plugins/first-party/silence/tests/fixtures
+adb shell mkdir -p "$dir/tests" "$dir/$speech"
 adb push tests/corpus tests/cases tests/fonts tests/golden "$dir/tests/" > /dev/null
+adb push "$speech/speech.wav" "$dir/$speech/" > /dev/null
 status=0
 for binary in "$@"; do
   name=$(basename "$binary")
