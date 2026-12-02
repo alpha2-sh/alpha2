@@ -902,3 +902,10 @@ fn the_schema_offers_each_type_the_extrapolation_it_takes() {
         }
     }
 }
+
+#[test]
+fn a_number_keyframe_is_48_bytes() {
+    let size = std::mem::size_of::<crate::Keyframe<f32>>();
+    println!("Keyframe<f32> is {size} bytes");
+    assert!(size <= 48, "{size} bytes");
+}
