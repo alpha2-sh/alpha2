@@ -1114,6 +1114,60 @@ report({
 `;
 }
 
+export function motionBlur(webgl) {
+  return `
+${webgl ? 'Object.defineProperty(Navigator.prototype, "gpu", { get: () => undefined });' : 'if (!navigator.gpu) skip("webgpu", "this browser offers no WebGPU");'}
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const engine = await WebEffectRegistry.createForCanvas(new OffscreenCanvas(64, 48));
+const adapter = ${webgl} ? undefined : webgpuAdapter(engine);
+const constant = (value) => ({ mode: "constant", value });
+const white = { type: "solid", color: { red: 1, green: 1, blue: 1, alpha: 1 } };
+const crossing = { mode: "keyframes", keyframes: [
+  { time: 0, value: { x: -1, y: 0.5 }, interpolation: { type: "linear" } },
+  { time: 24000, value: { x: 2, y: 0.5 }, interpolation: { type: "hold" } } ] };
+const load = (position, opacity, motion_blur) => engine.loadProject(JSON.stringify({
+  schema_version: 1, id: "motion-blur", name: "Motion blur",
+  settings: { width: 64, height: 48, frame_rate: { num: 30, den: 1 }, sample_rate: 48000,
+    shutter: { angle_degrees: 360, phase_degrees: -180, samples: 32 } },
+  sources: [{ id: "white", kind: "generated", generator: { type: "fill", paint: white } }],
+  timeline: { tracks: [{ id: "bar", name: "Bar", kind: "video", clips: [{ id: "b", source_id: "white",
+    timeline_range: { start: 0, end: 24000 }, source_range: { start: 0, end: 24000 }, motion_blur,
+    visual: { position, anchor: { x: 0.5, y: 0.5 }, scale: constant({ x: 0.125, y: 0.5 }),
+      rotation_degrees: constant(0), opacity: constant(opacity) } }] }] },
+}));
+const draw = async () => {
+  const ticket = engine.beginExportAt(12000n, "h264");
+  const rendered = ticket.kind === "rendered" ? await ticket.readback : ticket;
+  if (rendered.kind !== "rendered") throw new Error("the frame did not render: " + rendered.kind);
+  const [{ offset, stride }] = rendered.layout;
+  return (x, y) => rendered.pixels[offset + y * stride + x];
+};
+load(crossing, 1, false);
+const sharp = await draw();
+load(constant({ x: 0.5, y: 0.5 }), 0.25, false);
+const quarter = await draw();
+load(crossing, 1, true);
+const blurred = await draw();
+const luma = {
+  sharpBar: sharp(32, 24), sharpBeside: sharp(22, 24), quarter: quarter(32, 24),
+  trail: [22, 27, 32, 37, 42].map((x) => blurred(x, 24)),
+  before: blurred(6, 24), after: blurred(58, 24), above: blurred(32, 6),
+};
+const gpu = JSON.parse(engine.diagnostics()).gpu;
+const uncaptured = gpu.events.filter((event) => event.event === "uncaptured-error");
+report({
+  adapter,
+  ok: luma.sharpBar > 200 && luma.sharpBeside < 40 && luma.quarter > 60 && luma.quarter < 200
+    && luma.trail.every((value) => Math.abs(value - luma.quarter) <= 2)
+    && luma.before < 40 && luma.after < 40 && luma.above < 40
+    && uncaptured.length === 0 && !engine.deviceLost,
+  luma,
+  ...(uncaptured.length ? { uncaptured } : {}),
+});
+`;
+}
+
 // A layout generator with flexbox boxes, a group faded as one, a clipped child, and text.
 export function layout(webgl) {
   return `
