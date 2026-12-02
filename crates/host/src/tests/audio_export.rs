@@ -508,6 +508,90 @@ fn stems_are_the_taps_over_the_range() {
 }
 
 #[test]
+fn a_stem_of_a_bus_is_the_tap_an_extractor_reads() {
+    let directory = scratch_directory("stem-is-the-extract-tap");
+    let assets = stem_assets(&directory, 3);
+    let mut project = stem_project(3 * alpha2_time::TICKS_PER_SECOND);
+    let dialogue = &mut project["timeline"]["tracks"][1];
+    dialogue["clips"][0]["audio"] = json!({ "pitch_cents": 300 });
+    dialogue["audio"]["sends"] = json!([{
+        "to": "bed", "tap": "post_fader",
+        "gain": {
+            "mode": "keyframes",
+            "keyframes": [
+                {"time": 30_000, "value": 0.1,
+                 "interpolation": {"type": "value_bezier", "leave": 0.6, "arrive": -0.4}},
+                {"time": 90_007, "value": 0.9,
+                 "interpolation": {"type": "steps", "count": 5, "position": "end"}},
+                {"time": 150_000, "value": 0.3, "interpolation": {"type": "hold"}}
+            ],
+            "after": "ping_pong"
+        }
+    }]);
+    let bed = json!({ "bus": "bed" });
+    let stem = directory.join("bed.wav");
+    let request = export_request(
+        &project,
+        &assets,
+        &directory.join("mix.wav"),
+        &json!({
+            "startTicks": 40_000, "endTicks": 280_000,
+            "stems": [{ "node": bed, "output": stem }],
+        }),
+    );
+    let result = export_audio(&request).expect("export");
+    let frames = usize::try_from(result["audioFrames"].as_u64().expect("frames")).expect("small");
+    assert_eq!(frames, 96_000);
+    let written = float_wav_planes(&stem);
+
+    let model = Project::from_json(&project.to_string()).expect("project");
+    let sources = crate::audio::windowed_audio_sources(
+        &model,
+        &crate::tests::locations(&assets),
+        RATE,
+        crate::memory::ByteBudget::exact(64 * 1024 * 1024),
+        std::sync::Arc::default(),
+    )
+    .expect("sources");
+    let mut supplier = alpha2_host_core::timeline_audio::TimelineAudioSupplier::new(
+        alpha2_engine::EngineProject::new(model).expect("snapshot"),
+        Some(&tap(&bed, "post_fader")),
+        RATE,
+        sources,
+        CancelToken::default(),
+    )
+    .expect("supplier");
+    let read = supplier
+        .block(
+            16_000,
+            u32::try_from(frames).expect("small"),
+            alpha2_engine::extract::AudioChannels::Source,
+        )
+        .expect("tap read");
+    assert_eq!(read.channels, 2);
+    let (left, right) = read.samples.split_at(frames);
+    assert_eq!(bits(&written), bits(&[left.to_vec(), right.to_vec()]));
+
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut project = project.clone();
+        change(&mut project["timeline"]["tracks"][1]);
+        offline_mix(
+            &project,
+            &assets,
+            (16_000, frames),
+            &[tap(&bed, "post_fader")],
+        )
+        .1
+    };
+    let unpitched = changed(&|dialogue| dialogue["clips"][0]["audio"] = json!({}));
+    assert_ne!(bits(&written), bits(&unpitched[0]), "the clip's pitch");
+    let level = changed(&|dialogue| {
+        dialogue["audio"]["sends"][0]["gain"] = json!({"mode": "constant", "value": 0.1});
+    });
+    assert_ne!(bits(&written), bits(&level[0]), "the send's curve");
+}
+
+#[test]
 fn a_stem_takes_its_own_container_and_codec() {
     let directory = scratch_directory("stem-formats");
     let assets = stem_assets(&directory, 2);
