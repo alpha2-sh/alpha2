@@ -1008,9 +1008,8 @@ export function programEnd(document: EditorDocument): number {
 /**
  * The tracks the engine renders of `document`. A disabled track draws and plays nothing, but keeps
  * the clips enabled tracks name as mattes, muted. Mattes only set coverage and are never
- * composited, so nothing of the track draws. An effect keyed by a disabled track is left out, as
- * its key is silent. A clip only disabled clips name as their matte stays a matte: not drawn,
- * still playing.
+ * composited, so nothing of the track draws. A clip only disabled clips name as their matte stays
+ * a matte: not drawn, still playing.
  */
 function projectedTracks(
   document: EditorDocument,
@@ -1069,7 +1068,7 @@ function withoutKeysFrom<Effects extends readonly AudioEffect[] | undefined>(
   tracks: ReadonlySet<string>,
 ): Effects | AudioEffect[] {
   const keyed = (effect: AudioEffect) =>
-    (effect.type === "compressor" || effect.type === "ducker") &&
+    "sidechain" in effect &&
     effect.sidechain != null &&
     "track" in effect.sidechain &&
     tracks.has(effect.sidechain.track);

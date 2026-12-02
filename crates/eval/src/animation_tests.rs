@@ -1042,13 +1042,16 @@ fn every_tick_of_a_stepped_segment_is_on_a_step() {
                     StepPosition::Both => count + 1,
                 });
                 for tick in 1..length {
-                    #[allow(clippy::cast_precision_loss)]
+                    #[expect(clippy::cast_precision_loss, reason = "a short span of ticks")]
                     let index = (tick as f64 * f64::from(count) / length as f64).floor();
                     let rises = match position {
                         StepPosition::End | StepPosition::None => index,
                         StepPosition::Start | StepPosition::Both => index + 1.0,
                     };
-                    #[allow(clippy::cast_possible_truncation)]
+                    #[expect(
+                        clippy::cast_possible_truncation,
+                        reason = "the value is stored as `f32`"
+                    )]
                     let expected = (rises / jumps) as f32;
                     assert_eq!(
                         scalar(&animation, tick).to_bits(),

@@ -105,8 +105,6 @@ impl Seeded {
         low + (span * self.next()) as i64
     }
 
-    /// Time coordinates that leave time some speed everywhere, so that rounding a handle to
-    /// `f32` moves no value far.
     fn time_handles(&mut self) -> (f32, f32) {
         loop {
             let (x1, x2) = (self.within(0.0, 4.0 / 3.0), self.within(-1.0 / 3.0, 1.0));

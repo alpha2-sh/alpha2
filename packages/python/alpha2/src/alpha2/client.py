@@ -682,7 +682,6 @@ MAX_EXPORT_STEMS = 32
 
 
 def _stems(stems: object, include_audio: bool) -> list[dict[str, Any]] | None:
-    """The wire form of ``stems``, refusing what the host would refuse and naming the entry."""
     if stems is None:
         return None
     if isinstance(stems, (str, bytes, Mapping)) or not isinstance(stems, Sequence):
@@ -1256,7 +1255,7 @@ class HostClient:
 
         Everything else is as for :meth:`export`, without its decode retry.
         """
-        from .compose import Compiled  # here: compose imports this module
+        from .compose import Compiled
 
         if isinstance(project, Compiled):
             compiled = project

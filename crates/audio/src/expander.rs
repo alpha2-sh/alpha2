@@ -1,4 +1,7 @@
-#![allow(clippy::cast_precision_loss)]
+#![expect(
+    clippy::cast_precision_loss,
+    reason = "sample rates are exact in `f32`"
+)]
 
 use crate::compressor::{
     DetectorFilter, clamped_ratio, clamped_threshold, detected_peak, finite, positive,
@@ -240,7 +243,11 @@ impl Processor for Expander {
         let rate = sample_rate.max(1) as f32;
         self.attack_coefficient = libm::expf(-1.0 / (self.attack_ms * 0.001 * rate));
         self.release_coefficient = libm::expf(-1.0 / (self.release_ms * 0.001 * rate));
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "hold and lookahead are clamped, a few seconds at most"
+        )]
         {
             self.hold_samples = (self.hold_ms * 0.001 * rate).round() as u32;
             self.latency = (self.lookahead_ms * 0.001 * rate).round() as u32;

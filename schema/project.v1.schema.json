@@ -795,7 +795,7 @@
       "type": "object"
     },
     "AudioEffect": {
-      "description": "A serializable audio effect applied to a clip, a track, a bus or the master.\n\nAn effect with a `sidechain` follows the level of that track or bus instead of its own\ninput: its signal after its effects and before its fader and pan. A clip's effects take\nnone.\n\nA parameter documented as animated is keyed in timeline time and takes effect at every 32nd\nsample of the effect's own input, counted from timeline zero; the value holds until the\nnext such sample.",
+      "description": "A serializable audio effect applied to a clip, a track, a bus or the master.\n\nAn effect with a `sidechain` follows the level of that track or bus instead of its own\ninput: its signal after its effects and before its fader and pan. A clip's effects take\nnone.\n\nA parameter documented as animated is keyed in timeline time and evaluated at every 32nd\nsample of the effect's own input, counted from timeline zero; the effect moves in a straight\nline between two such points. A constant parameter keeps its exact value.",
       "oneOf": [
         {
           "additionalProperties": false,

@@ -304,7 +304,6 @@ fn conform_source(
     }
 }
 
-/// Each clip of `source` whose `audio.stream` or `audio.channel_map` the listed streams lack.
 fn audio_selection(
     project: &Project,
     source: &MediaSource,

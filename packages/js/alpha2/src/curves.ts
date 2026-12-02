@@ -3,12 +3,10 @@
  *
  * The curve arithmetic (`cubicBezierAt`, `valueCurveAt`, `curveValueAt`, `timeHandlesValid`,
  * `timingCurveBetween`, `valueCurveBetween`, `stepsAt`, `pointsAt`) runs in JavaScript and gives
- * the engine's bits. The
- * services below it are
- * computed in wasm by the evaluator's own code, so a graph editor draws and edits exactly what is
- * rendered: control points, speed, range, keyframes inserted without changing the curve,
- * conversions between timing curves and value curves, computed tangents, and extrapolation written
- * out as keyframes.
+ * the engine's bits. The services below it are computed in wasm by the evaluator's own code, so a
+ * graph editor draws and edits exactly what is rendered: control points, speed, range, keyframes
+ * inserted without changing the curve, conversions between timing curves and value curves,
+ * computed tangents, and extrapolation written out as keyframes.
  *
  * Times are in ticks, velocities in value per second. Every service throws an `INVALID_INPUT`
  * error for a value a project cannot hold (keyframes out of order, an invalid interpolation, a

@@ -993,9 +993,9 @@ An effect with a `sidechain` follows the level of that track or bus instead of i
 input: its signal after its effects and before its fader and pan. A clip's effects take
 none.
 
-A parameter documented as animated is keyed in timeline time and takes effect at every 32nd
-sample of the effect's own input, counted from timeline zero; the value holds until the
-next such sample.
+A parameter documented as animated is keyed in timeline time and evaluated at every 32nd
+sample of the effect's own input, counted from timeline zero; the effect moves in a straight
+line between two such points. A constant parameter keeps its exact value.
 """
 
 

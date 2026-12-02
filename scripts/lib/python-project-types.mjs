@@ -312,12 +312,14 @@ function pythonTypes(
         throw new Error(
           `inline type ${name} collides with schema type ${name}`,
         );
-      // The `data` value mode reads a data set and the `split` mode holds numbers, so their fields
-      // do not depend on the value's type.
-      const dataMode = ["data", "split"].includes(
+      const fieldsIgnoreValueType = ["data", "split"].includes(
         variant.properties.mode?.const,
       );
-      return declareClass(name, variant, dataMode ? null : generic);
+      return declareClass(
+        name,
+        variant,
+        fieldsIgnoreValueType ? null : generic,
+      );
     }
 
     function object(node, owner) {

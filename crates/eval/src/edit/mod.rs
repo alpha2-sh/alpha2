@@ -707,8 +707,6 @@ fn shift_keys(
     Ok(())
 }
 
-/// The keys that show `keys`' curve from `from` to `to`, which lie in one segment: the key at
-/// `from` and any the kind needs between. Empty outside every segment, where the curve is level.
 fn part_keys(keys: &[Keyframe<f32>], from: i64, to: i64) -> Vec<Keyframe<f32>> {
     let next = keys.partition_point(|key| key.time.ticks() <= from);
     let (Some(start), Some(end)) = (

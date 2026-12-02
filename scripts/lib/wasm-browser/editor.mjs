@@ -101,8 +101,6 @@ await bridge.dispose();
 `;
 }
 
-// bridge.extract reads the timeline: the generated project's frames hash as every surface pins
-// them, and a video clip on the timeline is drawn from its decoded frames.
 export function pluginEditorTimeline() {
   return `${prelude}
 const { dataHash } = await import("/scripts/lib/surface-conformance.mjs");

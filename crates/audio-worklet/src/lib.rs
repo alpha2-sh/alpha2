@@ -42,9 +42,6 @@ const CONFIG_CAPACITY: usize = 4_096;
 /// Version accepted by the master-chain configuration decoder.
 const CONFIG_VERSION: u32 = 2;
 
-/// Nodes the largest valid master bus expands to: 16 effects (`MAX_CHAIN_EFFECTS`), each an EQ
-/// of 16 bands (`MAX_EQ_BANDS`). An EQ band is 14 bytes and no other effect is wider than 16
-/// bands, so the largest record is 3605 bytes, inside [`CONFIG_CAPACITY`].
 const MAX_NODES: u32 = 256;
 
 /// One master-bus processor and the buffers the host reads and writes.

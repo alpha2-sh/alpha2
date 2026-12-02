@@ -1,4 +1,4 @@
-//! Mixes of projects without buses, pinned to the samples the mixer gave before it routed.
+//! Mixes of projects without buses, pinned to recorded samples.
 
 use super::*;
 
@@ -6,7 +6,7 @@ const SECONDS: i64 = 2;
 
 fn noise(seed: u32, channels: usize) -> AudioBlock {
     let mut state = seed;
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "24 bits are exact in `f32`")]
     let mut next = || {
         state ^= state << 13;
         state ^= state >> 17;

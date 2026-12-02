@@ -679,7 +679,11 @@ fn a_transition_takes_steps_and_a_table() {
         project.timeline.tracks[0].transitions[0].easing = easing.clone();
         project.validate().expect("a valid transition");
         for offset in 0..frames {
-            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            #[expect(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                reason = "a count of frames, and progress stored as `f32`"
+            )]
             let expected = easing.apply((offset as f64 + 0.5) / frames as f64) as f32;
             let shown = progress_at(
                 &project,

@@ -225,7 +225,6 @@ test("each audio stream a clip names is supplied and uploaded apart", async () =
       ["s", 1],
     ],
   );
-  // A page-made buffer is one stream, so stream 1 is silence that covers any channel map.
   assert.deepEqual(
     uploads.sort((a, b) => (a.stream ?? -1) - (b.stream ?? -1)),
     [

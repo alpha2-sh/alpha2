@@ -1,4 +1,7 @@
-#![allow(clippy::cast_precision_loss)]
+#![expect(
+    clippy::cast_precision_loss,
+    reason = "sample rates are exact in `f32`"
+)]
 
 use crate::biquad::flush_denormal;
 use crate::control::Ramp;
@@ -105,7 +108,11 @@ impl Processor for Delay {
     }
 
     fn prepare(&mut self, sample_rate: u32, _max_block: usize) {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the delay time is clamped to 1 ms and up"
+        )]
         let length = ((self.time_ms * 0.001 * sample_rate.max(1) as f32).round() as usize).max(1);
         self.lines = [vec![0.0; length], vec![0.0; length]];
         self.cursor = 0;
@@ -137,7 +144,11 @@ impl Processor for Delay {
         if feedback <= 0.0 {
             return length;
         }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "feedback is clamped below 1, so the count is small"
+        )]
         let repeats = libm::ceil(32.0 / -libm::log(feedback)) as u32;
         length.saturating_mul(repeats)
     }

@@ -1,9 +1,5 @@
 #!/usr/bin/env node
-// Writes tests/cases/host-parity-effects-project.json: every built-in effect, transition and
-// generator. A built-in missing from the tables fails the browser parity check. `--check` fails
-// when stale.
-//
-//   node scripts/generate-effects-project.mjs [--check]
+// Usage: node scripts/generate-effects-project.mjs [--check]
 
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

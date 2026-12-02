@@ -101,7 +101,7 @@ pub(super) fn noise_sources(ids: &[&str]) -> Fixture {
         blocks: ids
             .iter()
             .map(|id| {
-                #[allow(clippy::cast_precision_loss)]
+                #[expect(clippy::cast_precision_loss, reason = "24 bits are exact in `f32`")]
                 let plane = (0..RATE as usize)
                     .map(|_| {
                         state ^= state << 13;
@@ -734,7 +734,7 @@ fn random_routing(random: &mut Lcg) -> (Project, Vec<bool>) {
     let order = feeds_only_later;
     let name = |bus: usize| format!("bus-{bus}");
     let track_ref = |track: usize| track_key(&format!("track-{track}"));
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a small whole number")]
     let half_ms = |random: &mut Lcg, most: usize| random.below(most + 1) as f32 * 0.5;
     let effects = |random: &mut Lcg, keys: &[AudioNodeRef]| {
         let mut effects = Vec::new();

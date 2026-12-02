@@ -39,8 +39,6 @@ pub(crate) struct ProjectAudio {
     continuity: AudioContinuity,
     sources: AudioStore,
     missing: Vec<String>,
-    /// What `setAudioTaps` last chose, kept across project loads while the project has the
-    /// tapped tracks and buses.
     taps: Vec<AudioTap>,
     levels: bool,
     mixed_frames: usize,

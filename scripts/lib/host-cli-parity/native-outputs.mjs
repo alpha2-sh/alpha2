@@ -88,7 +88,6 @@ async function overlappingProviderChecks(scratch) {
   );
 }
 
-/** The result of one `export` request answered by a fresh `alpha2-host serve`. */
 function servedExport(request) {
   const child = spawn(executable, ["serve"], {
     cwd: root,
@@ -117,10 +116,6 @@ function servedExport(request) {
   return response;
 }
 
-/**
- * `--no-video` and `--stem` on the one-shot CLI write the bytes `includeVideo: false` and `stems`
- * write through `serve`, on a host that makes no renderer.
- */
 async function audioOnlyChecks(scratch) {
   const audioProject = JSON.parse(await readFile(audioProjectPath, "utf8"));
   const assets = {

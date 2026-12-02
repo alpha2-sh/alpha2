@@ -1387,10 +1387,7 @@ export function withClipId(clip: Clip, id: string): Clip {
   return { ...renameVia(clip, clip.id, id), id };
 }
 
-/**
- * Where the timeline ends: the latest end of a clip, a caption cue or a timeline-anchored word a
- * caption track shows (mirrors `Project::extent`).
- */
+/** Mirrors `Project::extent`. */
 function extentEnd(project: Project): number {
   let end = 0;
   for (const track of project.timeline.tracks) {

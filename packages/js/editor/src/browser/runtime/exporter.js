@@ -116,9 +116,9 @@ export async function probeEncoders(
  * failure discards the output and is rethrown as an `ExportFailureError` with its phase; a
  * cancellation rethrows the abort reason. `createSink(options)` makes the muxer (a `MediabunnySink`
  * unless a test supplies another). Each stem of `options.stems` is written from the same mix to the
- * output `openStemOutput` opens, by the sink `createStemSink` makes, and resolves as `stems`. `videoEncoder: "software"` asks for a software video encoder
- * where available, and `onSoftwareEncoder(available)` reports before rendering whether there is
- * one.
+ * output `openStemOutput` opens, by the sink `createStemSink` makes, and resolves as `stems`.
+ * `videoEncoder: "software"` asks for a software video encoder where available, and
+ * `onSoftwareEncoder(available)` reports before rendering whether there is one.
  */
 export async function exportTimeline({
   supplyFrame,

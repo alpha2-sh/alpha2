@@ -1069,7 +1069,11 @@ fn a_spring_motion_lasts_its_settle_time() {
         tracks(&compiled)[0]["clips"][0]["visual"]["opacity"].clone()
     };
     let opacity = enter(json!({"type": "fade", "easing": spring}));
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "a settle time of about a second"
+    )]
     let settle = (made.settle_seconds * SECOND as f64).round() as i64;
     assert_eq!(keyframe_times(&opacity)[..2], [0, settle]);
     assert!(settle > SECOND / 2 && settle < 2 * SECOND, "{settle}");
@@ -2264,7 +2268,6 @@ fn a_zoom_runs_over_its_node_across_a_held_last_frame() {
     }
 }
 
-/// Each sounding clip's `(fade_in, fade_out, [fade_in_shape, fade_out_shape])`, track by track.
 fn sound_fades(compiled: &Value) -> Vec<(i64, i64, [String; 2])> {
     tracks(compiled)
         .iter()

@@ -139,7 +139,7 @@ fn first_silent_sample(output: &[f32]) -> Option<usize> {
 
 fn fades_out_over_the_interval_before(output: &[f32], point: usize) -> bool {
     let fade = &output[point - GRID..point];
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "small frame indices")]
     let straight = (0..GRID).map(|frame| 0.5 * (1.0 - frame as f32 / GRID as f32));
     output[..point - GRID]
         .iter()

@@ -1118,10 +1118,6 @@ function maskShapeFields(type: unknown): [string, Slot][] {
     ]);
 }
 
-/**
- * The numbers inside `value` a data set can be bound to: each channel of a `split` value and the
- * `distance` of a position on a path.
- */
 function partsOf(property: string, value: unknown): BindableProperty[] {
   if (!isRecord(value)) return [];
   if (value.mode === "split" && Array.isArray(value.channels))
@@ -1201,7 +1197,7 @@ const ANIMATING_EFFECT_PARAMS: Readonly<Record<string, readonly string[]>> = {
   reverb: ["mix"],
 };
 
-// Mirrors `AudioEffect::for_each_param` over a chain: each animating parameter's path and value.
+// Mirrors `AudioEffect::for_each_param` over a chain.
 function audioEffectParams(
   effects: unknown,
   prefix: string,

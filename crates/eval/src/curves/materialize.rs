@@ -27,8 +27,6 @@ impl Spelled {
         Ok(())
     }
 
-    /// The keyframes of one pass moved by `shift`, without the last. A pass that `wraps` ends
-    /// one tick before the next with the value the curve reaches there, held.
     fn forward(
         &mut self,
         keyframes: &[Keyframe<f32>],
@@ -56,7 +54,6 @@ impl Spelled {
         Ok(())
     }
 
-    /// The keyframes of one pass played backwards from `base`, without the last.
     fn mirrored(&mut self, keyframes: &[Keyframe<f32>], base: i128) -> Result<(), CurveError> {
         let end = i128::from(keyframes[keyframes.len() - 1].time.ticks());
         for pair in keyframes.windows(2).rev() {

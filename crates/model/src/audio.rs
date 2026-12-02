@@ -9,8 +9,8 @@ const _: () = assert!(TICKS_PER_SECOND == 1_000 * TICKS_PER_MS as i64);
 pub const MAX_GAIN: f32 = 16.0;
 
 /// Most audio effects a project holds state for at once: the master's, the buses', the
-/// tracks', and those of clips holding state then (see [`AUDIO_EFFECT_STATE_MARGIN_MS`]). An equalizer is
-/// one effect regardless of bands.
+/// tracks', and those of clips holding state then (see [`AUDIO_EFFECT_STATE_MARGIN_MS`]). An
+/// equalizer is one effect regardless of bands.
 pub const MAX_AUDIO_EFFECTS: usize = 8_192;
 
 /// Most audio held in delay lines at once, in milliseconds, summed over the effects
@@ -381,9 +381,9 @@ macro_rules! effect_params {
 /// input: its signal after its effects and before its fader and pan. A clip's effects take
 /// none.
 ///
-/// A parameter documented as animated is keyed in timeline time and takes effect at every 32nd
-/// sample of the effect's own input, counted from timeline zero; the value holds until the
-/// next such sample.
+/// A parameter documented as animated is keyed in timeline time and evaluated at every 32nd
+/// sample of the effect's own input, counted from timeline zero; the effect moves in a straight
+/// line between two such points. A constant parameter keeps its exact value.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

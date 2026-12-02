@@ -12,8 +12,6 @@ const _: () = assert!(alpha2_model::MAX_GRADIENT_STOPS <= MAX_GENERATOR_STOPS);
 /// vectors plus a color per stop.
 const MAX_GENERATOR_PARAMS: usize = 5 + alpha2_render::OFFSET_VECTORS + MAX_GENERATOR_STOPS;
 
-/// The generator pass's parameters for a fill of `paint`. Every name is static, so the list
-/// holding them is all this allocates.
 pub(crate) fn fill_params(paint: &Paint) -> EffectParams<'static> {
     with_paint(
         EffectParams::with_capacity(MAX_GENERATOR_PARAMS),

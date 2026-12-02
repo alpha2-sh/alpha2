@@ -348,8 +348,6 @@ fn run_client(
     Ok((sets, client.waited))
 }
 
-/// The supplier of source needs from native decoders, timeline frames from stills and timeline
-/// audio from the project mixer.
 struct HostSupplier<'a> {
     reader: alpha2_host_core::extract::ReaderSupplier<
         'a,

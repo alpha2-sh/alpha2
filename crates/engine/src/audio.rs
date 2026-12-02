@@ -303,7 +303,6 @@ pub struct AudioRenderer {
     host_taps: Vec<HostTap>,
     measures_levels: bool,
     levels: Vec<NodeLevels>,
-    /// Whether `levels` holds the most recent block's.
     levels_measured: bool,
     /// Pitch-preserving stretch state for clips a block reads.
     stretch: Stretch,
@@ -1075,7 +1074,7 @@ impl AudioRenderer {
 
     fn measure_levels(&mut self, start: i64, frames: usize, context: &SampleContext<'_>) {
         let channels = self.layout.channels();
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss, reason = "a block length")]
         let root_mean = |sum_of_squares: f32| libm::sqrtf(sum_of_squares / frames.max(1) as f32);
         let mixed = self.nodes.iter().filter(|node| node.processed);
         for (node, levels) in mixed.zip(&mut self.levels) {
@@ -2522,9 +2521,6 @@ fn ticks_at_or_after(sample: i64, sample_rate: u32) -> Option<i64> {
     i64::try_from(numerator.div_euclid(rate) + i128::from(numerator.rem_euclid(rate) != 0)).ok()
 }
 
-/// How `clip` folds `source`'s planes into `layout`: its channel map, or every plane by
-/// speaker. The engine downmixes so the fold is the same on every platform. `None` when the block
-/// is malformed or lacks a channel the map names.
 pub(crate) fn clip_downmix(
     clip: &ActiveAudioClip,
     source: &AudioBlock,
@@ -2681,8 +2677,6 @@ fn sample_at_or_after(ticks: i64, sample_rate: u32) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-/// One project channel's sample at source sample `index`, folded by `mix`. Terms are summed in
-/// the mix's order so the result is the same on every platform.
 fn mixed_sample(mix: &ChannelMix, planes: &[Vec<f32>], index: i64) -> f32 {
     if let Some(plane) = mix.unity() {
         return copied(&planes[plane], index);

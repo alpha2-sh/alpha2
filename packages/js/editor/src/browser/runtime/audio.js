@@ -279,7 +279,6 @@ export class AudioWindowSupplier {
     }
     if (asset.audioDecodable === false && !asset.audioBuffer) {
       // Undecodable here (`RuntimeAsset.audioDecodable`): silent, though the document keeps it.
-      // As many planes as the stream has, so a clip's channel map still finds its planes.
       uploadSilence(streamPlanes(asset, stream));
       return;
     }
@@ -340,7 +339,6 @@ export class AudioWindowSupplier {
       (code !== "DECODE_UNAVAILABLE" && code !== "AUDIO_STREAM_MISSING")
     )
       return null;
-    // A stream the file lacks covers any channel map; playing another stream would guess.
     const planes =
       code === "AUDIO_STREAM_MISSING"
         ? MAX_PLANES
