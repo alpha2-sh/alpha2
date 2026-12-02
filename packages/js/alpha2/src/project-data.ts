@@ -1093,21 +1093,38 @@ function maskShapeFields(type: unknown): [string, Slot][] {
     ]);
 }
 
+/**
+ * The numbers inside `value` a data set can be bound to: each channel of a `split` value and the
+ * `distance` of a position on a path.
+ */
+function partsOf(property: string, value: unknown): BindableProperty[] {
+  if (!isRecord(value)) return [];
+  if (value.mode === "split" && Array.isArray(value.channels))
+    return value.channels.map((_: unknown, index) => ({
+      property: `${property}.channels[${index}]`,
+      accepts: ONE,
+    }));
+  return value.mode === "path"
+    ? [{ property: `${property}.distance`, accepts: ONE }]
+    : [];
+}
+
 function effectParams(effect: unknown, prefix: string): BindableProperty[] {
   if (!isRecord(effect)) return [];
   const rules = BUILTIN_EFFECT_RULES[String(effect.id)];
+  const params = isRecord(effect.params) ? effect.params : {};
   const names =
-    rules === undefined
-      ? Object.keys(isRecord(effect.params) ? effect.params : {})
-      : Object.keys(rules.params);
+    rules === undefined ? Object.keys(params) : Object.keys(rules.params);
   return names.flatMap((name) => {
     const accepts = acceptsSlot({
       kind: "param",
       type: rules?.params[name]?.type,
     });
-    return accepts === undefined
-      ? []
-      : [{ property: `${prefix}${name}`, accepts }];
+    const property = `${prefix}${name}`;
+    return [
+      ...(accepts === undefined ? [] : [{ property, accepts }]),
+      ...partsOf(property, params[name]),
+    ];
   });
 }
 
@@ -1118,21 +1135,33 @@ function maskProperties(masks: unknown): BindableProperty[] {
     return [
       ...maskShapeFields(mask.shape.type).flatMap(([field, slot]) => {
         const accepts = acceptsSlot(slot);
+        const property = `${at}.shape.${field}`;
         return accepts === undefined
           ? []
-          : [{ property: `${at}.shape.${field}`, accepts }];
+          : [
+              { property, accepts },
+              ...partsOf(property, (mask.shape as Json)[field]),
+            ];
       }),
       { property: `${at}.feather`, accepts: ONE },
     ];
   });
 }
 
-const visualProperties = (prefix: string): BindableProperty[] => [
-  { property: `${prefix}.position`, accepts: TWO },
-  { property: `${prefix}.scale`, accepts: TWO },
-  { property: `${prefix}.rotation_degrees`, accepts: ONE },
-  { property: `${prefix}.opacity`, accepts: ONE },
-];
+const visualProperties = (
+  prefix: string,
+  visual: unknown,
+): BindableProperty[] => {
+  const held = isRecord(visual) ? visual : {};
+  return [
+    { property: `${prefix}.position`, accepts: TWO },
+    ...partsOf(`${prefix}.position`, held.position),
+    { property: `${prefix}.scale`, accepts: TWO },
+    ...partsOf(`${prefix}.scale`, held.scale),
+    { property: `${prefix}.rotation_degrees`, accepts: ONE },
+    { property: `${prefix}.opacity`, accepts: ONE },
+  ];
+};
 
 const audioProperties: BindableProperty[] = [
   { property: "audio.gain", accepts: ONE },
@@ -1143,7 +1172,9 @@ const audioProperties: BindableProperty[] = [
  * The properties of `owner` in `project` a data set can be bound to, in the order
  * {@link dataReferences} lists references: each with the kinds it reads, by the rules project
  * validation applies to a binding there. Masks, merge layers and the parameters of a host effect
- * are those `project` has; a built-in effect lists every parameter that reads data. Values drawn
+ * are those `project` has; a built-in effect lists every parameter that reads data. A value
+ * `project` holds as `split` also lists its channels (`visual.scale.channels[1]`), and a position
+ * on a path its `distance`, each reading `scalars`. Values drawn
  * on a picture clock (generators, caption styles) and an owner `project` lacks give none.
  */
 export function bindableProperties(
@@ -1167,7 +1198,7 @@ export function bindableProperties(
           const source = sources.find((entry) => entry.id === clip.source_id);
           const pictured = source?.kind === "video" || source?.kind === "image";
           return [
-            ...visualProperties("visual"),
+            ...visualProperties("visual", clip.visual),
             ...maskProperties(clip.masks),
             ...audioProperties,
             ...(pictured
@@ -1226,7 +1257,7 @@ export function bindableProperties(
             { property: "progress", accepts: ONE },
           ];
         case "transform":
-          return visualProperties("transform");
+          return visualProperties("transform", op.transform);
         case "merge":
           return (Array.isArray(op.layers) ? op.layers : []).map(
             (_: unknown, index) => ({

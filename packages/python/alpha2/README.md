@@ -104,6 +104,27 @@ dot = project.generated(shapes(circle((0.5, 0.5), 0.2, picture=(1280, 720)), fil
 
 - `key(at, value)` takes `at` in seconds or `alpha2.Ticks`; `keyframes(*keys)` refuses keys out of
   order instead of sorting them. Every other field takes a plain value, which becomes a constant.
+- A key's third argument is how it moves on: `"hold"`, an easing (`alpha2.EASING_PRESETS`,
+  `cubic_bezier`, `steps`, `easing_points`), or a value curve, whose handles are in the value's own
+  unit so it can move between two equal keys. `before=` and `after=` say what the value does
+  outside its keys:
+
+  ```python
+  breathing = keyframes(
+      key(0, 1.0, alpha2.value_bezier(0.2, 0.2)),
+      key(1, 1.0),
+      after="repeat",  # swells to about 1.15 and back every second
+  )
+  sway = keyframes(
+      key(0, -5.0, easing=alpha2.EASING_PRESETS["ease_in_out_sine"]),
+      key(0.5, 5.0),
+      after="ping_pong",
+  )
+  look = visual(rotation=sway, scale=alpha2.split(breathing, breathing))
+  ```
+
+  [Keyframes and curves](https://github.com/alpha2-sh/alpha2/blob/main/docs/animation.md) says
+  what every kind and mode means.
 - An effect parameter is typed in the document. `fx.param` (which `effect` applies) lifts a
   `float`, a `bool`, an `(x, y)` pair and a hex color; an `int` or a 4-tuple is ambiguous and raises
   `TypeError` naming the constructors (`fx.scalar(1.0)` or `fx.enum(1)`, `fx.vec4` or `fx.color`).

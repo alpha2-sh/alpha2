@@ -205,6 +205,58 @@ test("bindable properties follow the owner's kind and what the project has", () 
   assert.deepEqual(paths({ kind: "source", source: "v1" }), []);
 });
 
+test("a split value lists its channels and a position on a path its distance", () => {
+  const doc = project();
+  const clip = ownerObject(doc, { kind: "clip", clip: "c1" });
+  const one = { mode: "constant", value: 1 };
+  clip.visual = {
+    ...clip.visual,
+    scale: { mode: "split", channels: [one, one] },
+    position: {
+      mode: "path",
+      path: {
+        subpaths: [
+          {
+            vertices: [
+              { point: { x: 0.2, y: 0.5 } },
+              { point: { x: 0.8, y: 0.5 } },
+            ],
+          },
+        ],
+      },
+      distance: { mode: "constant", value: 0.5 },
+    },
+  };
+  assert.deepEqual(validateProject(doc), []);
+  const owner = { kind: "clip", clip: "c1" };
+  const listed = bindableProperties(doc, owner);
+  assert.deepEqual(listed.map((entry) => entry.property).slice(0, 6), [
+    "visual.position",
+    "visual.position.distance",
+    "visual.scale",
+    "visual.scale.channels[0]",
+    "visual.scale.channels[1]",
+    "visual.rotation_degrees",
+  ]);
+  for (const { property, accepts } of listed.slice(1, 5)) {
+    if (!property.includes(".channels[") && !property.endsWith(".distance"))
+      continue;
+    assert.deepEqual(accepts, ["scalars"], property);
+    for (const kind of ["points", "scalars"]) {
+      const bound = structuredClone(doc);
+      const steps = property.replaceAll(/\[(\d+)\]/g, ".$1").split(".");
+      let at = ownerObject(bound, owner);
+      for (const step of steps.slice(0, -1)) at = at[step];
+      at[steps.at(-1)] = { mode: "data", data: kind, channel: "a" };
+      assert.equal(
+        validateProject(bound).length === 0,
+        kind === "scalars",
+        `${property} ${kind}: ${validateProject(bound).join("; ")}`,
+      );
+    }
+  }
+});
+
 test("a composition node's bindable properties are its effect's data parameters", async () => {
   const { readFile } = await import("node:fs/promises");
   const corpus = JSON.parse(

@@ -144,6 +144,7 @@ const EDITOR_FAILURE_CODES: Readonly<Record<string, ExportFailureCode>> =
     invalid_asset: "INVALID_INPUT",
     invalid_captions: "INVALID_INPUT",
     invalid_command: "INVALID_INPUT",
+    invalid_curve: "INVALID_INPUT",
     invalid_document: "INVALID_INPUT",
     invalid_effect: "INVALID_INPUT",
     invalid_effect_resource: "INVALID_INPUT",

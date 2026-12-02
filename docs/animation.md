@@ -1,0 +1,155 @@
+# Keyframes and curves
+
+How an animated value of a project document moves: the modes a value can be in, the curve between two keyframes, what happens outside the keyframes, and the tools for editing all of it. The JSON Schema (`schema/project.v1.schema.json`) states the shapes; this page states the meaning.
+
+## Modes
+
+An animated value is an object with a `mode`:
+
+| `mode` | Value |
+|---|---|
+| `constant` | `value`, at every time |
+| `keyframes` | `keyframes`, in strictly ascending `time`, at most `MAX_KEYFRAMES`; optionally `before` and `after` |
+| `split` | `channels`, one animated number per component (see [Split values](#split-values)) |
+| `path` | a position a fraction of the way along a path (see [Positions](#positions)) |
+| `data` | a channel of a data set, followed at render time |
+
+A keyframe is `{ "time", "value", "interpolation" }`. `time` is in ticks on the clock of whatever holds the value: timeline time for a clip's `visual`, masks and transitions and for bus settings, composition time for an effect node's parameters, picture time for shapes and layout generators. On a keyframe the value is exactly the keyframe's `value`, whatever the curve.
+
+## Interpolation
+
+`interpolation` says how the value moves from its keyframe to the next. With `p` the fraction of the segment's time that has passed (0 on the keyframe, 1 on the next), `v0` and `v1` the two values:
+
+| `type` | Value at `p` | Fields |
+|---|---|---|
+| `hold` | `v0` | none |
+| `linear` | `v0 + (v1 - v0) * p` | none |
+| `cubic_bezier` | `v0 + (v1 - v0) * y(p)`, with `y` the CSS `cubic-bezier(x1, y1, x2, y2)` timing curve | `x1`, `y1`, `x2`, `y2` |
+| `value_bezier` | the cubic Bezier through `(0, v0)`, `(x1, v0 + leave)`, `(x2, v1 + arrive)`, `(1, v1)`, read at time `p` | `leave`, `arrive`, and `x1` with `x2` or neither |
+| `steps` | `v0 + (v1 - v0) * s`, with `s` the CSS `steps(count, position)` staircase | `count`, `position` |
+| `points` | `v0 + (v1 - v0) * t(p)`, with `t` straight lines from `(0, 0)` through each point to `(1, 1)`, CSS `linear()` | `points` |
+
+`cubic_bezier` is a timing curve: it says how much of the way to the next value the value has gone, so it does nothing between two equal keyframes, and its shape changes when either value does. `y1` and `y2` may leave `0..=1`, which overshoots. `x1` and `x2` may be any pair for which the curve never runs backwards in time: `x1 >= 0`, `x2 <= 1`, and `x2 >= x1` or `(x1 - x2)^2 <= x1 * (1 - x2)`. Every pair inside the CSS range `0..=1` qualifies; `x1` reaches 4/3 and `x2` reaches -1/3 with the right partner.
+
+`value_bezier` is a value curve, the curve of a graph editor: its control points are stated in the value's own unit, `leave` above this keyframe's value and `arrive` above the next one's. It can move between two equal keyframes, and a handle keeps its slope when a keyframe's value is edited. Without `x1` and `x2` the control points sit at one third and two thirds of the segment, which makes the segment the cubic Hermite curve with end slopes `3 * leave` and `-3 * arrive` per segment length. With them (the same rule as for `cubic_bezier`) they sit at those fractions, which is a weighted handle. Only numbers take it: an animated number, a channel of a split value, and an effect parameter between two `float` keyframes.
+
+`steps` has `count` equal steps (1 to `MAX_EASING_STEPS`, 65,536) and a `position`: `end` (the default) rises at the end of each step, `start` at the start, `none` at neither end of the segment (it needs 2 steps), `both` at both. On step `i` (from 0) the output is `i / count`, `(i + 1) / count`, `i / (count - 1)` or `(i + 1) / (count + 1)` in that order. A keyframe segment is stepped by whole ticks: with the segment `length` ticks long, step `i` starts on the first tick at or after `i * length / count`, found in integer arithmetic.
+
+`points` lists at most `MAX_EASING_POINTS` (256) points `{ "x", "y" }` with `x` rising strictly between 0 and 1. `y` may leave `0..=1`.
+
+An `easing` (a transition's, a caption highlight's) is a timing curve without a hold: `linear`, `cubic_bezier`, `steps` or `points`. It has no ticks, so `steps` takes the step `floor(p * count)`.
+
+### What a property clamps
+
+A curve may leave the range of its property, by an overshooting timing curve or by a value curve's handles. The property's range is applied after the curve: an opacity is cut off at 0 and 1, a gain at 0 and `MAX_GAIN`, a pan at -1 and 1, an effect parameter at its own bounds. Keyframe values themselves must be inside the range. Rotations, positions and scales have no range.
+
+## Before and after the keyframes
+
+A `keyframes` value says what it does before its first keyframe (`before`) and after its last (`after`). `hold` is the default and is not written.
+
+| Word | Value outside the keyframes |
+|---|---|
+| `hold` | the nearest keyframe's value |
+| `linear` | a straight line at the slope the curve has at that end |
+| `repeat` | the keyframes again, from the first |
+| `repeat_offset` | the keyframes again, each pass starting where the last one ended |
+| `ping_pong` | the keyframes again, every other pass backwards |
+
+The keyed range, from the first keyframe's time to the last's, is one period. Under `after: "repeat"` and `after: "repeat_offset"` the last keyframe's time already belongs to the next pass: it shows the first keyframe's value (plus the offset), so a period is exact and a looped render has no doubled frame. `ping_pong` and `repeat_offset` are continuous there. The slope `linear` continues is that of the end's first control leg that has a time extent: a `hold` or `steps` segment continues level, a `linear` one along itself.
+
+`linear` is refused where a value only holds (text, `enum` and `bool` effect parameters), and `repeat_offset` where a value has no difference to add (colours, paints, paths, layout lengths, text). A value with one keyframe is that keyframe everywhere.
+
+## Split values
+
+A two-component value (a scale, a size), a position, and a `vec2` or `vec4` effect parameter can be split into channels:
+
+```json
+{ "mode": "split", "channels": [
+  { "mode": "keyframes", "after": "ping_pong", "keyframes": [
+    { "time": 0, "value": 0.2, "interpolation": { "type": "value_bezier", "leave": 0, "arrive": 0 } },
+    { "time": 60000, "value": 0.8, "interpolation": { "type": "linear" } } ] },
+  { "mode": "constant", "value": 0.5 } ] }
+```
+
+Each channel is a whole animated number: its own keyframes at its own times, any interpolation including a value curve, its own `before` and `after`, or its own data binding. There are two channels for a two-component value, a position or a `vec2`, and four for a `vec4`. A channel cannot itself be split. A split position has no spatial path: it is wherever its two numbers put it. Paths in reports and edit targets name a channel as `<property>.channels[i]`.
+
+## Positions
+
+A position keyframe adds `out_tangent` and `in_tangent`, each relative to its keyframe. With both facing tangents zero the position moves in a straight line; otherwise it travels along the cubic Bezier through them, and the interpolation sets how far along the curve's length it is, so the speed along the path follows the timing curve whatever the path's shape. Length is measured as it shows on screen. A position keyframe takes every interpolation but `value_bezier`.
+
+A position can also be put on a path directly:
+
+```json
+{ "mode": "path",
+  "path": { "subpaths": [ { "closed": false, "vertices": [
+    { "point": { "x": 0.2, "y": 0.3 }, "out_tangent": { "x": 0.3, "y": 0 } },
+    { "point": { "x": 0.8, "y": 0.7 }, "in_tangent": { "x": 0, "y": -0.25 } } ] } ] },
+  "distance": { "mode": "keyframes", "keyframes": [
+    { "time": 0, "value": 0, "interpolation": { "type": "cubic_bezier", "x1": 0.42, "y1": 0, "x2": 0.58, "y2": 1 } },
+    { "time": 120000, "value": 1, "interpolation": { "type": "hold" } } ] } }
+```
+
+`path` has one subpath of 2 to `MAX_MOTION_PATH_VERTICES` (256) vertices. `distance` is an animated number, the fraction of the path's length travelled: 0 is the first vertex and 1 the end. On an open path it is clamped to `0..=1`; on a closed one it wraps, so 1.25 is a quarter of the way round again. Being a number, it takes value curves, `before` and `after`, and a data binding (`<property>.distance`).
+
+`"orient": "path"` on visual properties adds the direction of the position's path to `rotation_degrees`: of the spatial curve between two keyframes, or of a `path` position's path. It is the path's direction, not the travel's, so a value that backs up along its path (an overshooting curve, a `ping_pong` pass) keeps pointing forwards. While a keyed position holds, it keeps the direction the next move starts with, and after the last move the one that move ended with. A constant, split or data-bound position has no path and adds nothing.
+
+## The same bits everywhere
+
+Every curve is evaluated in 64-bit floating point with addition, subtraction, multiplication and division only, from control values read as 32-bit floats. A Bezier's time is solved by at most 8 Newton steps from `u = p` (tolerance `1e-12`, giving up below a slope of `1e-9`) and then at most 64 bisection steps. Mapping a time into a repeating range and placing a step are integer arithmetic on ticks. So a native build, the browser build and the JavaScript mirror in `alpha2/curves` (`cubicBezierAt`, `valueCurveAt`, `curveValueAt`, `stepsAt`, `pointsAt`) give the same bits, and a display of a keyframed value can match the render exactly. `tests/golden/time-rules-corpus.json` pins the values for all of them.
+
+Named easings that are not a single cubic (see below) and springs are made once into `points` tables by fixed arithmetic, so they add nothing to the evaluator.
+
+## Named easings and springs
+
+`EASING_PRESETS` in the TypeScript and Python packages, `alpha2_model::easing_presets::named` in Rust and `easingPreset` in `alpha2/curves` give the same 37 easings: `linear`, the CSS curves (`ease`, `ease-in`, `ease-out`, `ease-in-out`), `step-start`, `step-end`, and the `ease-in-`, `ease-out-` and `ease-in-out-` form of `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`, `elastic` and `bounce`. The in and out forms of `quad`, `cubic` and `back` are exact `cubic_bezier` curves. The others are `points` tables within 0.0005 of Penner's equations, of at most 192 points. `schema/easing-presets.v1.json` holds them all.
+
+A spring (`alpha2_model::easing_presets::spring`, `springEasing` in `alpha2/curves`, `{ "type": "spring" }` in a compose spec) is the motion of a mass on a damped spring from 0 to 1, as a `points` table over the time the spring takes to stay within 0.001 of 1, together with that time. Use the time as the length of what the easing drives. A spring that would take more than 60 seconds to settle is refused.
+
+A compose spec's easing is any of the names above, a CSS function (`cubic-bezier(...)`, `steps(...)`, and `linear(...)` when it starts at 0, ends at 1 and rises in input), a spring, or an easing object.
+
+## Editing curves
+
+`alpha2/curves` (and `alpha2_eval::curves` in Rust) answers what a graph editor needs from the engine's own code, so the editor shows and edits exactly what is rendered:
+
+| Function | Result |
+|---|---|
+| `curveSegments` | each segment's ends and, for a Bezier kind, its two control points in (time, value), the same for a timing curve and for the value curve that draws the same line |
+| `sampleCurve` | value and velocity (per second) at each time, with extrapolation |
+| `curveRange` | the least and greatest value over a range, including what a curve shows between keyframes |
+| `insertKey`, `insertPointKey` | a keyframe added without changing the curve, or a position's path and its speed along it |
+| `toValueCurves`, `toTimingCurves` | timing curves and straight lines as value curves, and back (not between equal keyframes) |
+| `autoTangents` | handles computed from the neighbouring keyframes: `smooth` (Catmull-Rom), `monotone` (never leaves the range of two neighbours), `flat`, `linear` |
+| `curveFromSlopes`, `curveFromHandlePoints`, `curveFromSpeedInfluence`, `containCurve` | a value curve from another tool's numbers (see the table below) |
+| `materializeCurve` | what `before` and `after` show over a range, written out as keyframes |
+| `pathAngle` | what `orient: "path"` adds at a time |
+| `easingPreset`, `springEasing` | the named easings and springs above |
+| `timingCurveBetween`, `valueCurveBetween` | the part of one curve between two fractions of its segment, in JavaScript |
+
+A part of a curve is the curve: both Bezier kinds are cut by subdivision, and the part's handles are rounded to 32-bit floats. A timing curve whose part ends where it began (the value went out and came back) becomes a value curve, the only kind that can draw it. A part of a `steps` segment is `hold` keyframes, one where each value starts; a part of a `points` segment is the points inside it.
+
+`curveFromSpeedInfluence` follows the formula the After Effects scripting community documents for speed and influence. It has not been checked against the application.
+
+## Converting from other tools
+
+`D` is the segment's length in seconds and `dv = v1 - v0`.
+
+| From | To | Loss |
+|---|---|---|
+| CSS or Lottie timing `(x1, y1, x2, y2)` | `cubic_bezier` as it is, or `value_bezier` with `leave = y1 * dv`, `arrive = (y2 - 1) * dv` | none |
+| `value_bezier` | CSS: `y1 = leave / dv`, `y2 = 1 + arrive / dv` | impossible when `dv = 0` |
+| Unweighted tangents `out`, `in` in value per second (Unity, Unreal, Maya) | `leave = out * D / 3`, `arrive = -in * D / 3`, no `x1`, `x2` (`curveFromSlopes`) | none |
+| Weighted tangents with weights `w_out`, `w_in` | `x1 = w_out`, `leave = out * w_out * D`; `x2 = 1 - w_in`, `arrive = -in * w_in * D` | none |
+| glTF `CUBICSPLINE` | as unweighted tangents, with the out-tangent of the first key and the in-tangent of the second | none |
+| Handle points `(T, v)` in time and value (Blender, Maya) | `x1 = (T_out - T0) / D`, `leave = v_out - v0`; `x2 = (T_in - T0) / D`, `arrive = v_in - v1` (`curveFromHandlePoints`) | a handle that would run time backwards is shortened along its direction first (`containCurve`) |
+| Lottie hold (`h: 1`) | `hold` | none |
+| Lottie `to`, `ti` | the position keyframe's `out_tangent` and the next one's `in_tangent` | none |
+| Lottie split position, per-dimension handles | `split`, one animated number per component | none |
+| `loopOut("cycle")`, `("pingpong")`, `("offset")`, `("continue")` | `after`: `repeat`, `ping_pong`, `repeat_offset`, `linear` (and `loopIn` as `before`) | a segment count other than all keyframes is not carried |
+| CSS `steps()` | `steps` | none |
+| CSS `linear()` | `points` | only tables that start at 0, end at 1 and rise in input |
+| Penner back, quad, cubic (in, out) | exact `cubic_bezier` with `x1 = 1/3`, `x2 = 2/3` | none |
+| Other Penner forms, springs | a `points` table | the tolerance |
+
+## Edits
+
+A ripple that removes or opens timeline time moves the keyframes of the buses it reaches and keeps each curve's shape; `docs/host-protocol.md` states the rules under `edit`.

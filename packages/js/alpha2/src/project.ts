@@ -14,10 +14,13 @@ import type {
   ClipTransition,
   Composition,
   Easing,
+  EasingPoint,
   EffectResource,
+  Extrapolation,
   FrameRate,
   Insets,
   Interpolation,
+  Keyframe,
   LayoutOffset,
   LayoutSize,
   MediaSource,
@@ -25,6 +28,7 @@ import type {
   Paint,
   Project,
   Rgba,
+  StepPosition,
   TextContent,
   Track,
   Vec2,
@@ -195,6 +199,102 @@ export function cubicBezier(
   y2: number,
 ): Extract<Easing, { readonly type: "cubic_bezier" }> {
   return { type: "cubic_bezier", x1, y1, x2, y2 };
+}
+
+/**
+ * A `value_bezier` interpolation: a cubic Bezier in (time, value) whose control points lie `leave`
+ * above this keyframe's value and `arrive` above the next one's, in the value's own unit. It can
+ * move between two equal keyframes. With `x1` and `x2` (given together) the control points sit at
+ * those fractions of the segment; without them at one third and two thirds, a cubic Hermite
+ * segment. For an animated number or a `float` effect parameter only.
+ */
+export function valueBezier(
+  leave: number,
+  arrive: number,
+  x1?: number,
+  x2?: number,
+): Extract<Interpolation, { readonly type: "value_bezier" }> {
+  if ((x1 === undefined) !== (x2 === undefined))
+    throw new TypeError("a value curve takes x1 and x2 together or neither");
+  return x1 === undefined || x2 === undefined
+    ? { type: "value_bezier", leave, arrive }
+    : { type: "value_bezier", x1, leave, x2, arrive };
+}
+
+/**
+ * CSS `steps(count, position)`, usable as an {@link Easing} or {@link Interpolation}: `count`
+ * equal steps, rising at the `end` of each (the default), at the `start`, at neither end (`none`,
+ * which needs two steps) or at `both`.
+ */
+export function steps(
+  count: number,
+  position: StepPosition = "end",
+): Extract<Easing, { readonly type: "steps" }> {
+  return position === "end"
+    ? { type: "steps", count }
+    : { type: "steps", count, position };
+}
+
+/**
+ * CSS `linear()`, usable as an {@link Easing} or {@link Interpolation}: straight lines from
+ * (0, 0) through `points` to (1, 1). Each point is `{ x, y }` or `[x, y]`, with `x` rising
+ * strictly between 0 and 1; `y` may leave `0..=1`. At most `MAX_EASING_POINTS`.
+ */
+export function easingPoints(
+  points: readonly (EasingPoint | readonly [x: number, y: number])[],
+): Extract<Easing, { readonly type: "points" }> {
+  return {
+    type: "points",
+    points: points.map((point) =>
+      "x" in point ? point : { x: point[0], y: point[1] },
+    ),
+  };
+}
+
+/**
+ * A two-component value, a position or a vector effect parameter as one animated number per
+ * component, each with its own keyframes, curves and extrapolation or its own data binding: two
+ * channels for a `Vec2`, a position or a `vec2` parameter, four for a `vec4`.
+ */
+export function split(
+  x: Animated<number>,
+  y: Animated<number>,
+): {
+  readonly mode: "split";
+  readonly channels: readonly [Animated<number>, Animated<number>];
+};
+export function split(...channels: Animated<number>[]): {
+  readonly mode: "split";
+  readonly channels: readonly Animated<number>[];
+};
+export function split(...channels: Animated<number>[]): {
+  readonly mode: "split";
+  readonly channels: readonly Animated<number>[];
+} {
+  return { mode: "split", channels };
+}
+
+/**
+ * `keyframes` as an animated value, with what it does before the first and after the last:
+ * `hold` (the default, left out), `linear`, `repeat`, `repeat_offset` or `ping_pong`.
+ */
+export function keyed<T>(
+  keyframes: readonly Keyframe<T>[],
+  sides: {
+    readonly before?: Extrapolation;
+    readonly after?: Extrapolation;
+  } = {},
+): Extract<Animated<T>, { readonly mode: "keyframes" }> {
+  return {
+    mode: "keyframes",
+    keyframes,
+    ...(sides.before === undefined || sides.before === "hold"
+      ? {}
+      : { before: sides.before }),
+    ...(sides.after === undefined || sides.after === "hold"
+      ? {}
+      : { after: sides.after }),
+  };
 }
 
 export { EASING_PRESETS } from "./generated/easing-presets.js";

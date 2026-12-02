@@ -58,7 +58,7 @@ editor.dispatch({
 
 - `data.remove` is refused with `data_referenced` while anything reads the set; `error.details.references` lists the places (`dataReferences` from `alpha2/project` lists them for any project). `asset.remove`, `clip.delete` and `track.remove` are refused the same way while a data set is anchored to the source or a binding reads through the clip.
 - Timeline commands keep data consistent as the engine's edit operations do: a ripple that reaches every track (every other track sync-locked) cuts or opens timeline-anchored sets with the timeline, a split points the right part's bindings that read through the clip at the new part, and a pasted clip's bindings through itself read through its new id. Source-anchored sets never change.
-- Keyframe helpers throw `data_bound` on a value that follows data (`isDataBound`).
+- Keyframe helpers throw `data_bound` on a value that follows data (`isDataBound`). `setHandles` takes any time handles the engine does and throws `invalid_curve` for ones that run the curve backwards; it does not clamp. `handlesOf(interpolation, from, to)` gives a `cubic_bezier`'s handles and, between two different values, a `value_bezier`'s in the same fractions; for control points in the value's own unit, and for value curves between equal keyframes, use `curveSegments` from `alpha2/curves`.
 - A replaced set is held whole in the undo history, so a put of a set near `MAX_DATA_VALUES` can evict most of it under the 64 MiB default.
 
 ## Edit operations

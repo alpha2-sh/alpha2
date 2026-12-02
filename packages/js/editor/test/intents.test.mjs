@@ -384,10 +384,19 @@ test("keyframe edits keep their order and fall back to a constant", async () => 
   const eased = setInterpolation(value, 0, EASINGS.ease_in_out);
   assert.deepEqual(eased.keyframes[0].interpolation, EASINGS.ease_in_out);
   assert.deepEqual(
-    setHandles(value, 10, { x1: -1, y1: 2, x2: 3, y2: -0.5 }).keyframes[1]
+    setHandles(value, 10, { x1: 1.2, y1: 2, x2: 0.9, y2: -0.5 }).keyframes[1]
       .interpolation,
-    { type: "cubic_bezier", x1: 0, y1: 2, x2: 1, y2: -0.5 },
+    { type: "cubic_bezier", x1: 1.2, y1: 2, x2: 0.9, y2: -0.5 },
   );
+  for (const handles of [
+    { x1: -1, y1: 2, x2: 3, y2: -0.5 },
+    { x1: 1.2, y1: 0, x2: 0.2, y2: 1 },
+    { x1: 0.2, y1: Number.NaN, x2: 0.8, y2: 1 },
+  ])
+    assert.throws(() => setHandles(value, 10, handles), {
+      name: "EditorError",
+      code: "invalid_curve",
+    });
   assert.equal(setKeyframeValue(value, 20, 0.75).keyframes[2].value, 0.75);
   assert.deepEqual(handlesOf({ type: "linear" }), {
     x1: 1 / 3,
@@ -396,6 +405,27 @@ test("keyframe edits keep their order and fall back to a constant", async () => 
     y2: 2 / 3,
   });
   assert.equal(handlesOf({ type: "hold" }), null);
+  const curve = {
+    type: "value_bezier",
+    x1: 0.25,
+    leave: 1,
+    x2: 0.5,
+    arrive: -3,
+  };
+  assert.deepEqual(handlesOf(curve, 2, 4), {
+    x1: 0.25,
+    y1: 0.5,
+    x2: 0.5,
+    y2: -0.5,
+  });
+  assert.deepEqual(
+    handlesOf({ type: "value_bezier", leave: 1, arrive: -2 }, 0, 4),
+    { x1: 1 / 3, y1: 0.25, x2: 2 / 3, y2: 0.5 },
+  );
+  assert.equal(handlesOf(curve, 2, 2), null);
+  assert.equal(handlesOf(curve), null);
+  assert.equal(handlesOf({ type: "steps", count: 4 }, 0, 1), null);
+  assert.equal(handlesOf({ type: "points", points: [] }, 0, 1), null);
   let last = value;
   for (const time of [0, 10]) last = removeKeyframe(last, time);
   assert.deepEqual(removeKeyframe(last, 20), { mode: "constant", value: 0.5 });

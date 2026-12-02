@@ -77,6 +77,11 @@ test("props become the document, CSS value strings as written", () => {
     shape(ellipse, { width: 0.1, aspect_ratio: 1 }),
     box(),
   );
+  const pulsing = {
+    mode: "split",
+    channels: [constant(1), { mode: "constant", value: 1.25 }],
+  };
+  assert.equal(box({ scale: pulsing }).scale, pulsing, "a split scale passes");
   assert.deepEqual(root, {
     flex_direction: "column",
     gap: constant("10px"),
