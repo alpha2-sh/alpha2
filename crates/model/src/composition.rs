@@ -948,13 +948,6 @@ fn reference_cycle_member<'a>(
     None
 }
 
-fn node_owner(composition: &Composition, node: &CompositionNode) -> crate::ShapeOwner {
-    crate::ShapeOwner::Node {
-        composition: composition.id.clone(),
-        node: node.id.clone(),
-    }
-}
-
 fn shape_error(
     composition: &Composition,
     node: &CompositionNode,
@@ -1077,7 +1070,11 @@ fn validate_node(
         NodeOp::Generator { generator } => match generator.validate_on(canvas.0, canvas.1) {
             Ok(()) => true,
             Err(issue) => {
-                match crate::project::generator_error(node_owner(composition, node), issue) {
+                let owner = crate::project::GeneratorOwner::Node {
+                    composition: &composition.id,
+                    node: &node.id,
+                };
+                match crate::project::generator_error(owner, issue) {
                     Some(error) => return Err(error),
                     None => false,
                 }
@@ -1128,19 +1125,34 @@ fn validate_node(
         return Err(invalid());
     }
     check_builtin_effects(composition, node, compositions)?;
-    if let Some(effect) = node.op.effect()
-        && let Some(resource) = effect
+    ensure_node_resources_exist(composition, node, effect_resources)
+}
+
+fn ensure_node_resources_exist(
+    composition: &Composition,
+    node: &CompositionNode,
+    effect_resources: &std::collections::HashSet<&crate::EffectResourceId>,
+) -> Result<(), crate::ModelError> {
+    let generated = match &node.op {
+        NodeOp::Generator {
+            generator: Generator::Effect { effect },
+        } => Some(effect),
+        _ => None,
+    };
+    let missing = node.op.effect().or(generated).and_then(|effect| {
+        effect
             .resources
             .values()
             .find(|resource| !effect_resources.contains(resource))
-    {
-        return Err(ModelError::UnknownNodeResource {
+    });
+    match missing {
+        Some(resource) => Err(crate::ModelError::UnknownNodeResource {
             composition: composition.id.clone(),
             node: node.id.clone(),
             resource: resource.clone(),
-        });
+        }),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// A node on a cycle, if any: the first, in document order, that a depth-first walk finds

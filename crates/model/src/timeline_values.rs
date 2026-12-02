@@ -3,7 +3,7 @@
 
 use crate::{
     Animated, AnimatedPoint, AudioProperties, BusId, Clip, ClipId, ClipTransition, DataBinding,
-    DataVia, Project, ShapeGeometry, ShapeMask, TrackId, VisualProperties,
+    DataVia, Extrapolation, Project, ShapeGeometry, ShapeMask, TrackId, VisualProperties,
 };
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -64,7 +64,8 @@ pub trait TimelineValue {
     /// Moves every keyframe by `delta` ticks.
     fn shift(&mut self, delta: i64);
     /// Keeps the keyframes that decide values inside `window` (ticks, end exclusive): those
-    /// inside it and the nearest one on each side.
+    /// inside it and the nearest one on each side, or all of them when the window reaches past
+    /// an end the value does not hold at.
     fn keep_window(&mut self, window: (i64, i64));
     /// The clip a data binding reads through, if any.
     fn via_clip(&self) -> Option<&ClipId>;
@@ -79,6 +80,20 @@ fn decisive<K>(keys: &[K], time: impl Fn(&K) -> MediaTime, window: (i64, i64)) -
         .saturating_sub(1);
     let last = (keys.partition_point(|key| time(key).ticks() < window.1) + 1).min(keys.len());
     (first, last.max(first))
+}
+
+fn reaches_past_its_keys<K>(
+    keys: &[K],
+    time: impl Fn(&K) -> MediaTime,
+    window: (i64, i64),
+    before: Extrapolation,
+    after: Extrapolation,
+) -> bool {
+    let (Some(first), Some(last)) = (keys.first(), keys.last()) else {
+        return false;
+    };
+    (!before.is_hold() && window.0 < time(first).ticks())
+        || (!after.is_hold() && window.1 > time(last).ticks())
 }
 
 const fn via_of(binding: &DataBinding) -> Option<&ClipId> {
@@ -97,7 +112,7 @@ const fn via_of_mut(binding: &mut DataBinding) -> Option<&mut ClipId> {
 
 impl<T> TimelineValue for Animated<T> {
     fn shift(&mut self, delta: i64) {
-        if let Self::Keyframes { keyframes } = self {
+        if let Self::Keyframes { keyframes, .. } = self {
             for key in keyframes {
                 key.time = MediaTime(key.time.ticks() + delta);
             }
@@ -105,7 +120,13 @@ impl<T> TimelineValue for Animated<T> {
     }
 
     fn keep_window(&mut self, window: (i64, i64)) {
-        if let Self::Keyframes { keyframes } = self {
+        if let Self::Keyframes {
+            keyframes,
+            before,
+            after,
+        } = self
+            && !reaches_past_its_keys(keyframes, |key| key.time, window, *before, *after)
+        {
             let (first, last) = decisive(keyframes, |key| key.time, window);
             keyframes.truncate(last);
             keyframes.drain(..first);
@@ -126,7 +147,7 @@ impl<T> TimelineValue for Animated<T> {
 
 impl TimelineValue for AnimatedPoint {
     fn shift(&mut self, delta: i64) {
-        if let Self::Keyframes { keyframes } = self {
+        if let Self::Keyframes { keyframes, .. } = self {
             for key in keyframes {
                 key.time = MediaTime(key.time.ticks() + delta);
             }
@@ -134,7 +155,13 @@ impl TimelineValue for AnimatedPoint {
     }
 
     fn keep_window(&mut self, window: (i64, i64)) {
-        if let Self::Keyframes { keyframes } = self {
+        if let Self::Keyframes {
+            keyframes,
+            before,
+            after,
+        } = self
+            && !reaches_past_its_keys(keyframes, |key| key.time, window, *before, *after)
+        {
             let (first, last) = decisive(keyframes, |key| key.time, window);
             keyframes.truncate(last);
             keyframes.drain(..first);

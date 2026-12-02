@@ -13,6 +13,7 @@ mod bounds;
 mod captions;
 mod curves;
 mod documents;
+mod generators;
 mod layouts;
 mod provider_sources;
 mod scaling;

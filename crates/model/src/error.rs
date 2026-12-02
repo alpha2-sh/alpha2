@@ -86,7 +86,7 @@ impl fmt::Display for DataOwner {
 /// What holds the effect a [`ModelError::InvalidEffect`] names.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EffectOwner {
-    /// A composition's effect, transition or group node.
+    /// A composition's effect, transition, generator or group node.
     Node {
         /// The composition.
         composition: CompositionId,
@@ -102,6 +102,8 @@ pub enum EffectOwner {
         /// The clip at progress one.
         to: ClipId,
     },
+    /// A generated source's effect generator.
+    Source(SourceId),
 }
 
 impl fmt::Display for EffectOwner {
@@ -116,6 +118,7 @@ impl fmt::Display for EffectOwner {
                     "the transition from {from} to {to} on track {track}"
                 )
             }
+            Self::Source(source) => write!(formatter, "source {source}"),
         }
     }
 }
@@ -497,8 +500,8 @@ pub enum ModelError {
         /// The adjustment clip it names, its `from_clip` first.
         clip: ClipId,
     },
-    /// An effect or transition under [`crate::BUILTIN_EFFECT_PREFIX`] that does not match its
-    /// built-in definition.
+    /// An effect, transition or generator under [`crate::BUILTIN_EFFECT_PREFIX`] that does not
+    /// match its built-in definition.
     InvalidEffect {
         /// Where it is used.
         owner: Box<EffectOwner>,
@@ -513,6 +516,13 @@ pub enum ModelError {
         composition: CompositionId,
         /// The node.
         node: NodeId,
+        /// The resource named.
+        resource: EffectResourceId,
+    },
+    /// A generated source's effect generator references an absent effect resource.
+    UnknownSourceResource {
+        /// The source.
+        source: SourceId,
         /// The resource named.
         resource: EffectResourceId,
     },
@@ -783,6 +793,7 @@ impl ModelError {
             Self::InvalidEffect { owner, .. } => match &**owner {
                 EffectOwner::Node { composition, .. } => Composition(composition),
                 EffectOwner::Transition { from, .. } => Clip(from),
+                EffectOwner::Source(source) => Source(source),
             },
             Self::DuplicateSourceId(source)
             | Self::EmptyLocator { source }
@@ -791,6 +802,7 @@ impl ModelError {
             | Self::InvalidFingerprint { source }
             | Self::ContradictoryColor { source }
             | Self::InvalidGenerator { source }
+            | Self::UnknownSourceResource { source, .. }
             | Self::InvalidCompositionSource { source }
             | Self::InvalidAdjustmentSource { source } => Source(source),
             Self::DuplicateEffectResourceId(resource)
@@ -1098,6 +1110,10 @@ impl fmt::Display for ModelError {
             } => write!(
                 formatter,
                 "node {node} of composition {composition} references unknown effect resource {resource}"
+            ),
+            Self::UnknownSourceResource { source, resource } => write!(
+                formatter,
+                "source {source} references unknown effect resource {resource}"
             ),
             Self::InvalidClipMask { clip } => write!(formatter, "clip {clip} has an invalid mask"),
             Self::InvalidMatte { clip } => write!(formatter, "clip {clip} has an invalid matte"),

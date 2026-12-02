@@ -74,20 +74,20 @@ pub fn retimed(mut project: Project, extra_ticks: i64) -> Project {
 }
 
 /// Sweeps every clip's gain and pan with `interpolation`.
-pub fn automated(mut project: Project, interpolation: Interpolation) -> Project {
-    let sweep = |from: f32, to: f32| Animated::Keyframes {
-        keyframes: vec![
+pub fn automated(mut project: Project, interpolation: &Interpolation) -> Project {
+    let sweep = |from: f32, to: f32| {
+        Animated::keyed(vec![
             Keyframe {
                 time: MediaTime::ZERO,
                 value: from,
-                interpolation,
+                interpolation: interpolation.clone(),
             },
             Keyframe {
                 time: MediaTime::from_ticks(SECONDS * TICKS_PER_SECOND),
                 value: to,
                 interpolation: Interpolation::Hold,
             },
-        ],
+        ])
     };
     for track in &mut project.timeline.tracks {
         for clip in &mut track.clips {

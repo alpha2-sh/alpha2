@@ -353,10 +353,22 @@ impl<'a> Places<'a> {
                     "style.animators",
                     &mut |at, keyed| visit(at, keyed),
                 ),
+                Generator::Effect { effect } => {
+                    crate::lint::effect_keyed(effect, "effect.params", &mut |at, keyed| {
+                        visit(at, keyed);
+                    });
+                }
                 Generator::Fill { .. } => {}
             });
             for (at, binding, place) in found {
-                self.check(&owner, &at, Clock::Picture, slot_of(place), &binding, None)?;
+                let slot = match (place, generator) {
+                    (PlaceType::Effect, Generator::Effect { effect }) => Slot::Param(
+                        at.strip_prefix("effect.params.")
+                            .and_then(|name| param_type(effect, name)),
+                    ),
+                    _ => slot_of(place),
+                };
+                self.check(&owner, &at, Clock::Picture, slot, &binding, None)?;
             }
         }
         Ok(())
@@ -368,6 +380,9 @@ impl<'a> Places<'a> {
             NodeOp::Effect { effect, .. } | NodeOp::Transition { effect, .. } => {
                 param_type(effect, at.strip_prefix("effect.params.")?)
             }
+            NodeOp::Generator {
+                generator: Generator::Effect { effect },
+            } => param_type(effect, at.strip_prefix("generator.effect.params.")?),
             NodeOp::Group { composition, .. } => {
                 let name = at.strip_prefix("controls.")?;
                 let group = self.compositions.get(composition)?;

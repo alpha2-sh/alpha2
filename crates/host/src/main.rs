@@ -632,6 +632,7 @@ fn create_cpu_host(policy: VideoDecodePolicy, reason: String) -> Result<Host, Ho
     let builtins = alpha2_render::builtin_effect_definitions()
         .into_iter()
         .chain(alpha2_render::builtin_transition_definitions())
+        .chain(alpha2_render::builtin_generator_definitions())
         .filter(|definition| {
             alpha2_render::EffectCatalog::project_effect_id(
                 &renderer,

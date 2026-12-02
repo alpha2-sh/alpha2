@@ -661,20 +661,18 @@ fn music() -> Track {
     bed.audio.fade_in = ticks(2);
     bed.audio.fade_out = ticks(3);
     bed.audio.fade_shape = FadeShape::EqualPower;
-    bed.audio.pan = Animated::Keyframes {
-        keyframes: vec![
-            Keyframe {
-                time: ticks(0),
-                value: -1.0,
-                interpolation: Interpolation::CubicBezier(CubicBezier::new(0.42, 0.0, 0.58, 1.0)),
-            },
-            Keyframe {
-                time: ticks(20),
-                value: 1.0,
-                interpolation: Interpolation::Linear,
-            },
-        ],
-    };
+    bed.audio.pan = Animated::keyed(vec![
+        Keyframe {
+            time: ticks(0),
+            value: -1.0,
+            interpolation: Interpolation::CubicBezier(CubicBezier::new(0.42, 0.0, 0.58, 1.0)),
+        },
+        Keyframe {
+            time: ticks(20),
+            value: 1.0,
+            interpolation: Interpolation::Linear,
+        },
+    ]);
     bed.audio.effects = vec![AudioEffect::Eq {
         bands: [
             (EqBandKind::Peaking, 1_000.0, 3.0),
@@ -742,20 +740,18 @@ fn voice() -> Track {
         mix: 0.3,
     }];
     voice.audio.pan = Animated::Constant { value: 0.25 };
-    voice.audio.gain = Animated::Keyframes {
-        keyframes: vec![
-            Keyframe {
-                time: ticks(5),
-                value: 0.2,
-                interpolation: Interpolation::CubicBezier(CubicBezier::new(0.34, 1.56, 0.64, 1.0)),
-            },
-            Keyframe {
-                time: ticks(12),
-                value: 1.0,
-                interpolation: Interpolation::Hold,
-            },
-        ],
-    };
+    voice.audio.gain = Animated::keyed(vec![
+        Keyframe {
+            time: ticks(5),
+            value: 0.2,
+            interpolation: Interpolation::CubicBezier(CubicBezier::new(0.34, 1.56, 0.64, 1.0)),
+        },
+        Keyframe {
+            time: ticks(12),
+            value: 1.0,
+            interpolation: Interpolation::Hold,
+        },
+    ]);
     voice
 }
 

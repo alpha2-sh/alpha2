@@ -80,7 +80,11 @@ fn processed() -> Project {
     let ms = |value: i64| value * TICKS_PER_SECOND / 1_000;
     let mut music = track("music", vec![audio_clip("m1", "music", 0, end)]);
     music.audio.effects = vec![eq(), compressor(5.0)];
-    music.audio.gain = keyframed(&[0, ms(700), ms(1_400)], &[0.9, 0.4], Interpolation::Linear);
+    music.audio.gain = keyframed(
+        &[0, ms(700), ms(1_400)],
+        &[0.9, 0.4],
+        &Interpolation::Linear,
+    );
     music.audio.pan = Animated::Constant { value: -0.3 };
     let mut voice = track(
         "voice",
@@ -92,15 +96,19 @@ fn processed() -> Project {
     voice.clips[0].audio.fade_in = MediaTime(ms(40));
     voice.clips[0].audio.fade_out = MediaTime(ms(50));
     voice.clips[1].audio.effects = vec![compressor(2.5), reverb()];
-    voice.clips[1].audio.pan = keyframed(&[ms(850), ms(1_700)], &[-1.0, 1.0], Interpolation::Hold);
+    voice.clips[1].audio.pan = keyframed(&[ms(850), ms(1_700)], &[-1.0, 1.0], &Interpolation::Hold);
     voice.audio.effects = vec![reverb()];
     voice.audio.gain = Animated::Constant { value: 0.8 };
     let mut room = track("room", vec![audio_clip("r1", "room", ms(300), ms(1_900))]);
-    room.audio.pan = keyframed(&[ms(300), ms(1_900)], &[0.75, -0.75], Interpolation::Linear);
+    room.audio.pan = keyframed(
+        &[ms(300), ms(1_900)],
+        &[0.75, -0.75],
+        &Interpolation::Linear,
+    );
     room.clips[0].audio.gain = Animated::Constant { value: 0.35 };
     let mut project = project(vec![music, voice, room], vec!["music", "voice", "room"]);
     project.audio.effects = vec![compressor(3.0)];
-    project.audio.gain = keyframed(&[0, ms(1_000)], &[1.0, 0.7], Interpolation::Linear);
+    project.audio.gain = keyframed(&[0, ms(1_000)], &[1.0, 0.7], &Interpolation::Linear);
     project.audio.limiter = Some(Limiter {
         threshold: 0.6,
         release_ms: 40.0,

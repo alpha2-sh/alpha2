@@ -93,7 +93,7 @@ fn mix_cases() {
         ),
     ] {
         for block in [4_096, 128] {
-            run_automated(16, block, name, curve);
+            run_automated(16, block, name, &curve);
         }
     }
 }
@@ -352,7 +352,7 @@ fn run(clips: usize, rate: u32, effects: bool, block: usize, retime: Option<i64>
     }
 }
 
-fn run_automated(clips: usize, block: usize, name: &str, curve: Interpolation) {
+fn run_automated(clips: usize, block: usize, name: &str, curve: &Interpolation) {
     let rate = 48_000;
     let snapshot =
         EngineProject::new(automated(project(clips, rate, false), curve)).expect("valid project");

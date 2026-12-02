@@ -277,36 +277,32 @@ fn effects_holding_state_at_once_are_bounded_where_they_overlap() {
 #[test]
 fn keyframed_gain_requires_ascending_finite_points() {
     let mut project = audio_project();
-    project.timeline.tracks[1].clips[0].audio.gain = crate::Animated::Keyframes {
-        keyframes: vec![
-            crate::Keyframe {
-                time: MediaTime(120_000),
-                value: 1.0,
-                interpolation: crate::Interpolation::Linear,
-            },
-            crate::Keyframe {
-                time: MediaTime(0),
-                value: 0.0,
-                interpolation: crate::Interpolation::Linear,
-            },
-        ],
-    };
+    project.timeline.tracks[1].clips[0].audio.gain = crate::Animated::keyed(vec![
+        crate::Keyframe {
+            time: MediaTime(120_000),
+            value: 1.0,
+            interpolation: crate::Interpolation::Linear,
+        },
+        crate::Keyframe {
+            time: MediaTime(0),
+            value: 0.0,
+            interpolation: crate::Interpolation::Linear,
+        },
+    ]);
     assert!(project.validate().is_err());
 
-    project.timeline.tracks[1].clips[0].audio.gain = crate::Animated::Keyframes {
-        keyframes: vec![
-            crate::Keyframe {
-                time: MediaTime(0),
-                value: 0.0,
-                interpolation: crate::Interpolation::Linear,
-            },
-            crate::Keyframe {
-                time: MediaTime(120_000),
-                value: 1.0,
-                interpolation: crate::Interpolation::Linear,
-            },
-        ],
-    };
+    project.timeline.tracks[1].clips[0].audio.gain = crate::Animated::keyed(vec![
+        crate::Keyframe {
+            time: MediaTime(0),
+            value: 0.0,
+            interpolation: crate::Interpolation::Linear,
+        },
+        crate::Keyframe {
+            time: MediaTime(120_000),
+            value: 1.0,
+            interpolation: crate::Interpolation::Linear,
+        },
+    ]);
     project.validate().expect("ascending keyframes are valid");
 }
 

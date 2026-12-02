@@ -19,11 +19,11 @@ use crate::{
     RenderSize, TRACK_MATTE_EFFECT_ID,
 };
 
-fn size() -> RenderSize {
+pub(super) fn size() -> RenderSize {
     RenderSize::new(96, 64).expect("size")
 }
 
-fn float(value: f32) -> ParamValue {
+pub(super) fn float(value: f32) -> ParamValue {
     ParamValue::Float(value)
 }
 
@@ -31,9 +31,9 @@ fn effect(name: &str) -> EffectId {
     EffectId::new(format!("alpha2.effect.{name}"), 1)
 }
 
-type Params = Vec<(&'static str, ParamValue)>;
+pub(super) type Params = Vec<(&'static str, ParamValue)>;
 
-fn params(values: &Params) -> EffectParams<'static> {
+pub(super) fn params(values: &Params) -> EffectParams<'static> {
     values
         .iter()
         .fold(EffectParams::new(), |params, (name, value)| {

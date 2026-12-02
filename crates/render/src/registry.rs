@@ -1021,7 +1021,8 @@ fn validate_definition(definition: &EffectDef) -> Result<(), ShaderDiagnostics> 
     validate_wgsl_body(&definition.wgsl_body)?;
     if !definition.inputs.is_empty() && definition.kind != EffectKind::Effect {
         return Err(ShaderDiagnostics::error(
-            "only effects declare named inputs; a transition samples from and to",
+            "only effects declare named inputs; a transition samples from and to, and a \
+             generator samples nothing",
         ));
     }
     if definition.inputs.len() > MAX_EFFECT_INPUTS {

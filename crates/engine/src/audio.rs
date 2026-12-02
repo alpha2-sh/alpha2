@@ -2617,7 +2617,7 @@ fn next_keyframe(
         Animated::Data(binding) => {
             alpha2_eval::next_data_change(binding, MediaTime(ticks), context).map(MediaTime::ticks)
         }
-        Animated::Keyframes { keyframes } if keyframes.len() > 1 => {
+        Animated::Keyframes { keyframes, .. } if keyframes.len() > 1 => {
             let next = keyframes.partition_point(|keyframe| keyframe.time.ticks() <= ticks);
             keyframes.get(next).map(|keyframe| keyframe.time.ticks())
         }
@@ -2654,7 +2654,7 @@ fn constant_value(animation: &Animated<f32>) -> Option<f32> {
     match animation {
         Animated::Constant { value } => Some(*value),
         Animated::Data(_) => None,
-        Animated::Keyframes { keyframes } => match keyframes.as_slice() {
+        Animated::Keyframes { keyframes, .. } => match keyframes.as_slice() {
             [only] => Some(only.value),
             _ => None,
         },

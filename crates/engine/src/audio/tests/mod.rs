@@ -467,18 +467,18 @@ fn render_steps(
         .collect()
 }
 
-fn keyframed(ticks: &[i64], values: &[f32], interpolation: Interpolation) -> Animated<f32> {
-    Animated::Keyframes {
-        keyframes: ticks
+fn keyframed(ticks: &[i64], values: &[f32], interpolation: &Interpolation) -> Animated<f32> {
+    Animated::keyed(
+        ticks
             .iter()
             .zip(values.iter().cycle())
             .map(|(&time, &value)| Keyframe {
                 time: MediaTime(time),
                 value,
-                interpolation,
+                interpolation: interpolation.clone(),
             })
             .collect(),
-    }
+    )
 }
 
 /// A mono source of distinct values, two seconds long at [`RATE`].

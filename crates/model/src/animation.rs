@@ -1,4 +1,4 @@
-use crate::{CubicBezier, DataBinding, Easing};
+use crate::{CubicBezier, DataBinding, Easing, ValueBezier};
 use serde::{Deserialize, Serialize};
 
 /// A two-dimensional value in normalized output coordinates.
@@ -33,6 +33,46 @@ impl Vec2 {
 /// Most keyframes of one animated value.
 pub const MAX_KEYFRAMES: usize = 100_000;
 
+/// What a keyframed value does before its first keyframe or after its last.
+///
+/// With one keyframe every choice holds its value.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Extrapolation {
+    /// Keeps the nearest keyframe's value.
+    #[default]
+    Hold,
+    /// Continues at the slope the curve has at that end. Not for values that only hold.
+    Linear,
+    /// Repeats the keyed range. After the last keyframe the range is an exact period: the last
+    /// keyframe's own time already shows the first keyframe's value.
+    Repeat,
+    /// Repeats the keyed range, each pass starting where the last ended. Numbers and vectors
+    /// only.
+    RepeatOffset,
+    /// Repeats the keyed range forward and backward in turn.
+    PingPong,
+}
+
+impl Extrapolation {
+    /// Whether this is `hold`, the default.
+    #[must_use]
+    pub const fn is_hold(&self) -> bool {
+        matches!(self, Self::Hold)
+    }
+
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Hold => "hold",
+            Self::Linear => "linear",
+            Self::Repeat => "repeat",
+            Self::RepeatOffset => "repeat_offset",
+            Self::PingPong => "ping_pong",
+        }
+    }
+}
+
 /// A value that is constant, controlled by sorted keyframes, or following a data set.
 ///
 /// Only value types whose [`AnimatedValue::ACCEPTS_DATA`] is true (`f32`, [`Vec2`] and
@@ -48,8 +88,14 @@ pub enum Animated<T> {
     },
     /// Values evaluated from their keyframe sequence.
     Keyframes {
-        /// Strictly ascending keyframes. The evaluator clamps outside the sequence.
+        /// Strictly ascending keyframes.
         keyframes: Vec<Keyframe<T>>,
+        /// What the value does before the first keyframe.
+        #[serde(default, skip_serializing_if = "Extrapolation::is_hold")]
+        before: Extrapolation,
+        /// What the value does after the last keyframe.
+        #[serde(default, skip_serializing_if = "Extrapolation::is_hold")]
+        after: Extrapolation,
     },
     /// A channel of a data set, followed at render time.
     Data(Box<DataBinding>),
@@ -63,23 +109,76 @@ mod sealed {
 pub trait AnimatedValue: sealed::Sealed {
     /// Whether the type takes the `data` value mode.
     const ACCEPTS_DATA: bool;
+    /// Whether a keyframe of the type can start a value curve ([`ValueBezier`]).
+    const VALUE_CURVES: bool = false;
+    /// Whether keyframes of the type can interpolate; those of the others only hold.
+    const INTERPOLATES: bool;
+    /// Whether two values of the type have a difference to add: what `repeat_offset` needs.
+    const OFFSETS: bool;
+
+    /// Whether a keyframe holding this value may start or end a value curve.
+    fn takes_value_curve(&self) -> bool {
+        Self::VALUE_CURVES
+    }
+
+    /// Whether keyframes holding this value may extrapolate by `extrapolation`.
+    fn extrapolates(&self, extrapolation: Extrapolation) -> bool {
+        match extrapolation {
+            Extrapolation::Hold | Extrapolation::Repeat | Extrapolation::PingPong => true,
+            Extrapolation::Linear => Self::INTERPOLATES,
+            Extrapolation::RepeatOffset => Self::OFFSETS,
+        }
+    }
 }
 
 macro_rules! animated_value {
-    ($accepts:literal: $($type:ty),+) => {
+    (data: $data:literal, interpolates: $interpolates:literal, offsets: $offsets:literal;
+     $($type:ty),+) => {
         $(
             impl sealed::Sealed for $type {}
             impl AnimatedValue for $type {
-                const ACCEPTS_DATA: bool = $accepts;
+                const ACCEPTS_DATA: bool = $data;
+                const INTERPOLATES: bool = $interpolates;
+                const OFFSETS: bool = $offsets;
             }
         )+
     };
 }
 
-animated_value!(true: f32, Vec2, crate::EffectValue);
+impl sealed::Sealed for f32 {}
+impl AnimatedValue for f32 {
+    const ACCEPTS_DATA: bool = true;
+    const VALUE_CURVES: bool = true;
+    const INTERPOLATES: bool = true;
+    const OFFSETS: bool = true;
+}
+
+impl sealed::Sealed for crate::EffectValue {}
+impl AnimatedValue for crate::EffectValue {
+    const ACCEPTS_DATA: bool = true;
+    const VALUE_CURVES: bool = true;
+    const INTERPOLATES: bool = true;
+    const OFFSETS: bool = true;
+
+    fn takes_value_curve(&self) -> bool {
+        matches!(self, Self::Float(_))
+    }
+
+    fn extrapolates(&self, extrapolation: Extrapolation) -> bool {
+        match extrapolation {
+            Extrapolation::Hold | Extrapolation::Repeat | Extrapolation::PingPong => true,
+            Extrapolation::Linear => self.interpolates(),
+            Extrapolation::RepeatOffset => {
+                matches!(self, Self::Float(_) | Self::Vec2(_) | Self::Vec4(_))
+            }
+        }
+    }
+}
+
+animated_value!(data: true, interpolates: true, offsets: true; Vec2);
+animated_value!(data: false, interpolates: false, offsets: false; String, crate::TextContent);
 animated_value!(
-    false: String,
-    crate::TextContent,
+    data: false, interpolates: true, offsets: false;
     crate::Paint,
     crate::Rgba,
     crate::Path,
@@ -96,6 +195,10 @@ animated_value!(
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", schemars(rename = "Animated_{T}"))]
+#[cfg_attr(
+    feature = "schema",
+    schemars(bound = "T: schemars::JsonSchema + AnimatedValue")
+)]
 enum AnimatedWire<T> {
     /// A value without animation.
     Constant {
@@ -104,20 +207,127 @@ enum AnimatedWire<T> {
     },
     /// Values evaluated from their keyframe sequence.
     Keyframes {
-        /// Strictly ascending keyframes. The evaluator clamps outside the sequence.
+        /// Strictly ascending keyframes.
         #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_KEYFRAMES }>")]
         #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_KEYFRAMES)))]
         keyframes: Vec<Keyframe<T>>,
+        /// What the value does before the first keyframe.
+        #[serde(default, skip_serializing_if = "Extrapolation::is_hold")]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(schema_with = "extrapolation_schema::<T>")
+        )]
+        before: Extrapolation,
+        /// What the value does after the last keyframe.
+        #[serde(default, skip_serializing_if = "Extrapolation::is_hold")]
+        #[cfg_attr(
+            feature = "schema",
+            schemars(schema_with = "extrapolation_schema::<T>")
+        )]
+        after: Extrapolation,
     },
     /// A channel of a data set, followed at render time.
     Data(DataBinding),
+}
+
+#[cfg(feature = "schema")]
+fn extrapolation_schema<T: AnimatedValue>(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
+    match (T::INTERPOLATES, T::OFFSETS) {
+        (true, true) => generator.subschema_for::<Extrapolation>(),
+        (true, false) => generator.subschema_for::<ExtrapolationWithoutOffset>(),
+        (false, _) => generator.subschema_for::<HoldExtrapolation>(),
+    }
+}
+
+#[cfg(feature = "schema")]
+struct ExtrapolationWithoutOffset;
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for ExtrapolationWithoutOffset {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ExtrapolationWithoutOffset".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        "alpha2_model::ExtrapolationWithoutOffset".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = Extrapolation::json_schema(generator);
+        crate::schema::drop_word(&mut schema, Extrapolation::RepeatOffset.word());
+        schema.insert(
+            "description".to_owned(),
+            "What a keyframed value that has no difference to add does before its first \
+             keyframe or after its\nlast: every choice but `repeat_offset`."
+                .into(),
+        );
+        schema
+    }
+}
+
+#[cfg(feature = "schema")]
+struct HoldExtrapolation;
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for HoldExtrapolation {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "HoldExtrapolation".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        "alpha2_model::HoldExtrapolation".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = Extrapolation::json_schema(generator);
+        for extrapolation in [Extrapolation::Linear, Extrapolation::RepeatOffset] {
+            crate::schema::drop_word(&mut schema, extrapolation.word());
+        }
+        schema.insert(
+            "description".to_owned(),
+            "What a keyframed value that only holds does before its first keyframe or after \
+             its last: `hold`,\n`repeat` or `ping_pong`."
+                .into(),
+        );
+        schema
+    }
 }
 
 impl<'de, T: Deserialize<'de> + AnimatedValue> Deserialize<'de> for Animated<T> {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Ok(match AnimatedWire::<T>::deserialize(deserializer)? {
             AnimatedWire::Constant { value } => Self::Constant { value },
-            AnimatedWire::Keyframes { keyframes } => Self::Keyframes { keyframes },
+            AnimatedWire::Keyframes {
+                keyframes,
+                before,
+                after,
+            } => {
+                if keyframes.iter().any(|keyframe| {
+                    matches!(keyframe.interpolation, Interpolation::ValueBezier(_))
+                        && !keyframe.value.takes_value_curve()
+                }) {
+                    return Err(serde::de::Error::custom(
+                        "this value takes no `value_bezier`; use a timing curve",
+                    ));
+                }
+                if let Some(refused) = [before, after].into_iter().find(|extrapolation| {
+                    !keyframes
+                        .iter()
+                        .all(|keyframe| keyframe.value.extrapolates(*extrapolation))
+                }) {
+                    return Err(serde::de::Error::custom(format_args!(
+                        "this value takes no `{}` extrapolation",
+                        refused.word()
+                    )));
+                }
+                Self::Keyframes {
+                    keyframes,
+                    before,
+                    after,
+                }
+            }
             AnimatedWire::Data(binding) if T::ACCEPTS_DATA => Self::Data(Box::new(binding)),
             AnimatedWire::Data(_) => {
                 return Err(serde::de::Error::custom(
@@ -161,20 +371,37 @@ impl<T: schemars::JsonSchema + AnimatedValue> schemars::JsonSchema for Animated<
 }
 
 impl<T> Animated<T> {
-    /// The same animation with each value mapped by `map`, keeping times and interpolations.
+    /// A value controlled by `keyframes`, holding before the first and after the last.
+    #[must_use]
+    pub const fn keyed(keyframes: Vec<Keyframe<T>>) -> Self {
+        Self::Keyframes {
+            keyframes,
+            before: Extrapolation::Hold,
+            after: Extrapolation::Hold,
+        }
+    }
+
+    /// The same animation with each value mapped by `map`, keeping times, interpolations and
+    /// extrapolation.
     #[must_use]
     pub fn map<U>(&self, map: impl Fn(&T) -> U) -> Animated<U> {
         match self {
             Self::Constant { value } => Animated::Constant { value: map(value) },
-            Self::Keyframes { keyframes } => Animated::Keyframes {
+            Self::Keyframes {
+                keyframes,
+                before,
+                after,
+            } => Animated::Keyframes {
                 keyframes: keyframes
                     .iter()
                     .map(|keyframe| Keyframe {
                         time: keyframe.time,
                         value: map(&keyframe.value),
-                        interpolation: keyframe.interpolation,
+                        interpolation: keyframe.interpolation.clone(),
                     })
                     .collect(),
+                before: *before,
+                after: *after,
             },
             Self::Data(binding) => Animated::Data(binding.clone()),
         }
@@ -214,10 +441,18 @@ pub enum AnimatedPoint {
     },
     /// Values evaluated from their keyframe sequence.
     Keyframes {
-        /// Strictly ascending keyframes. The evaluator clamps outside the sequence.
+        /// Strictly ascending keyframes.
         #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_KEYFRAMES }>")]
         #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_KEYFRAMES)))]
         keyframes: Vec<PointKeyframe>,
+        /// What the value does before the first keyframe. `linear` continues along the path's
+        /// start tangent.
+        #[serde(default, skip_serializing_if = "Extrapolation::is_hold")]
+        before: Extrapolation,
+        /// What the value does after the last keyframe. `linear` continues along the path's end
+        /// tangent.
+        #[serde(default, skip_serializing_if = "Extrapolation::is_hold")]
+        after: Extrapolation,
     },
     /// A channel of a data set, followed at render time.
     Data(Box<DataBinding>),
@@ -235,7 +470,11 @@ impl From<Animated<Vec2>> for AnimatedPoint {
     fn from(animation: Animated<Vec2>) -> Self {
         match animation {
             Animated::Constant { value } => Self::Constant { value },
-            Animated::Keyframes { keyframes } => Self::Keyframes {
+            Animated::Keyframes {
+                keyframes,
+                before,
+                after,
+            } => Self::Keyframes {
                 keyframes: keyframes
                     .into_iter()
                     .map(|keyframe| PointKeyframe {
@@ -246,6 +485,8 @@ impl From<Animated<Vec2>> for AnimatedPoint {
                         in_tangent: Vec2::default(),
                     })
                     .collect(),
+                before,
+                after,
             },
             Animated::Data(binding) => Self::Data(binding),
         }
@@ -253,6 +494,16 @@ impl From<Animated<Vec2>> for AnimatedPoint {
 }
 
 impl AnimatedPoint {
+    /// A position controlled by `keyframes`, holding before the first and after the last.
+    #[must_use]
+    pub const fn keyed(keyframes: Vec<PointKeyframe>) -> Self {
+        Self::Keyframes {
+            keyframes,
+            before: Extrapolation::Hold,
+            after: Extrapolation::Hold,
+        }
+    }
+
     /// Whether the value changes over time: keyframes or data.
     #[must_use]
     pub const fn is_animated(&self) -> bool {
@@ -280,6 +531,8 @@ pub struct PointKeyframe {
     pub value: Vec2,
     /// Interpolation from this keyframe to its successor: how fast the value travels along the
     /// way.
+    #[serde(deserialize_with = "timing_interpolation")]
+    #[cfg_attr(feature = "schema", schemars(with = "TimingInterpolation"))]
     pub interpolation: Interpolation,
     /// The curve's first control point toward the next keyframe, relative to this value.
     #[serde(default, skip_serializing_if = "Vec2::is_zero")]
@@ -294,6 +547,10 @@ pub struct PointKeyframe {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", schemars(rename = "Keyframe_{T}"))]
+#[cfg_attr(
+    feature = "schema",
+    schemars(bound = "T: schemars::JsonSchema + AnimatedValue")
+)]
 pub struct Keyframe<T> {
     /// Timestamp of this value. Timeline time, except composition time in a composition node's
     /// settings and picture time in a shapes or layout generator's tree.
@@ -301,14 +558,41 @@ pub struct Keyframe<T> {
     /// Value at `time`.
     pub value: T,
     /// Interpolation from this keyframe to its successor.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(schema_with = "interpolation_schema::<T>")
+    )]
     pub interpolation: Interpolation,
+}
+
+#[cfg(feature = "schema")]
+fn interpolation_schema<T: AnimatedValue>(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
+    if T::VALUE_CURVES {
+        generator.subschema_for::<Interpolation>()
+    } else {
+        generator.subschema_for::<TimingInterpolation>()
+    }
+}
+
+fn timing_interpolation<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Interpolation, D::Error> {
+    let interpolation = Interpolation::deserialize(deserializer)?;
+    if matches!(interpolation, Interpolation::ValueBezier(_)) {
+        return Err(serde::de::Error::custom(
+            "a position takes no `value_bezier`; use a timing curve",
+        ));
+    }
+    Ok(interpolation)
 }
 
 /// Interpolation from one keyframe to the next.
 ///
 /// Values interpolate numerically: a rotation from 0 to 720 degrees turns twice. A host that
 /// wants the shortest path normalizes its keyframe values.
-#[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", from = "InterpolationWire")]
 pub enum Interpolation {
@@ -318,6 +602,35 @@ pub enum Interpolation {
     Linear,
     /// Move to the next value along a CSS `cubic-bezier()` timing curve.
     CubicBezier(CubicBezier),
+    /// Move to the next value along a value curve, which can move between equal values. Numbers
+    /// only: an animated number, or an effect parameter between `float` keyframes.
+    ValueBezier(ValueBezier),
+}
+
+#[cfg(feature = "schema")]
+pub(crate) struct TimingInterpolation;
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for TimingInterpolation {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "TimingInterpolation".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        "alpha2_model::TimingInterpolation".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = InterpolationWire::json_schema(generator);
+        crate::schema::drop_variant(&mut schema, "type", "value_bezier");
+        schema.insert(
+            "description".to_owned(),
+            "Interpolation from one keyframe to the next for a value that is not a number: every \
+             kind but\nthe value curve."
+                .into(),
+        );
+        schema
+    }
 }
 
 /// The wire form of [`Interpolation`]; see `EasingWire` for why unit variants are empty
@@ -333,6 +646,9 @@ pub(crate) enum InterpolationWire {
     Linear {},
     /// Move to the next value along a CSS `cubic-bezier()` timing curve.
     CubicBezier(CubicBezier),
+    /// Move to the next value along a value curve, which can move between equal values. Numbers
+    /// only: an animated number, or an effect parameter between `float` keyframes.
+    ValueBezier(ValueBezier),
 }
 
 impl From<InterpolationWire> for Interpolation {
@@ -341,28 +657,54 @@ impl From<InterpolationWire> for Interpolation {
             InterpolationWire::Hold {} => Self::Hold,
             InterpolationWire::Linear {} => Self::Linear,
             InterpolationWire::CubicBezier(curve) => Self::CubicBezier(curve),
+            InterpolationWire::ValueBezier(curve) => Self::ValueBezier(curve),
         }
     }
 }
 
+/// What a keyframe segment does at one progress.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum SegmentShape {
+    /// Keeps the left keyframe's value.
+    Hold,
+    /// This fraction of the way to the next value; may leave `0..=1`.
+    Amount(f64),
+    /// Follows a value curve between the two keyframes' values.
+    Value(ValueBezier),
+}
+
 impl Interpolation {
-    /// The fraction of the way to the next value at linear segment `progress` (clamped to
-    /// `0..=1`), or `None` while holding. A cubic Bezier may overshoot `0..=1`.
+    /// What the segment does at linear `progress` (clamped to `0..=1` for an amount).
     #[must_use]
-    pub fn amount(self, progress: f64) -> Option<f64> {
+    pub fn shape(&self, progress: f64) -> SegmentShape {
         match self {
-            Self::Hold => None,
-            Self::Linear => Some(Easing::Linear.apply(progress)),
-            Self::CubicBezier(curve) => Some(curve.apply(progress)),
+            Self::Hold => SegmentShape::Hold,
+            Self::Linear => SegmentShape::Amount(Easing::Linear.apply(progress)),
+            Self::CubicBezier(curve) => SegmentShape::Amount(curve.apply(progress)),
+            Self::ValueBezier(curve) => SegmentShape::Value(*curve),
+        }
+    }
+
+    /// The slope of the amount where the segment starts (`at_end` false) or ends, which
+    /// `linear` extrapolation continues: 0 for `hold`. `None` for a value curve, which has no
+    /// amount; its slope is [`ValueBezier::end_slope`].
+    #[must_use]
+    pub fn end_slope(&self, at_end: bool) -> Option<f64> {
+        match self {
+            Self::Hold => Some(0.0),
+            Self::Linear => Some(1.0),
+            Self::CubicBezier(curve) => Some(curve.end_slope(at_end)),
+            Self::ValueBezier(_) => None,
         }
     }
 
     /// Whether the interpolation's parameters are usable.
     #[must_use]
-    pub fn is_valid(self) -> bool {
+    pub fn is_valid(&self) -> bool {
         match self {
             Self::Hold | Self::Linear => true,
             Self::CubicBezier(curve) => curve.is_valid(),
+            Self::ValueBezier(curve) => curve.is_valid(),
         }
     }
 }
@@ -434,7 +776,7 @@ pub(crate) const fn opaque() -> Animated<f32> {
 /// What a walk over animated values meets at one value that is not constant.
 pub(crate) enum Keyed<'a> {
     /// The times of its keyframes.
-    Times(&'a [alpha2_time::MediaTime]),
+    Times(&'a [alpha2_time::MediaTime], Extrapolation, Extrapolation),
     /// Its data binding, with the type of the value bound.
     Data(&'a DataBinding, PlaceType),
 }
@@ -489,12 +831,16 @@ pub(crate) fn visit_keyed<T: Placed>(
     visit: &mut impl FnMut(&str, Keyed<'_>),
 ) {
     match animated {
-        Animated::Keyframes { keyframes } => {
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => {
             let times = keyframes
                 .iter()
                 .map(|keyframe| keyframe.time)
                 .collect::<Vec<_>>();
-            visit(at, Keyed::Times(&times));
+            visit(at, Keyed::Times(&times, *before, *after));
         }
         Animated::Data(binding) => visit(at, Keyed::Data(binding, T::PLACE)),
         Animated::Constant { .. } => {}
@@ -508,12 +854,16 @@ pub(crate) fn visit_keyed_point(
     visit: &mut impl FnMut(&str, Keyed<'_>),
 ) {
     match animated {
-        AnimatedPoint::Keyframes { keyframes } => {
+        AnimatedPoint::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => {
             let times = keyframes
                 .iter()
                 .map(|keyframe| keyframe.time)
                 .collect::<Vec<_>>();
-            visit(at, Keyed::Times(&times));
+            visit(at, Keyed::Times(&times, *before, *after));
         }
         AnimatedPoint::Data(binding) => visit(at, Keyed::Data(binding, PlaceType::Point)),
         AnimatedPoint::Constant { .. } => {}
@@ -533,8 +883,12 @@ impl VisualProperties {
 fn valid_vec2_animation(animation: &Animated<Vec2>) -> bool {
     match animation {
         Animated::Constant { value } => value.is_finite(),
-        Animated::Keyframes { keyframes } => {
-            valid_keyframes(keyframes)
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => {
+            valid_keyframes(keyframes, *before, *after)
                 && keyframes.iter().all(|keyframe| keyframe.value.is_finite())
         }
         Animated::Data(_) => true,
@@ -546,12 +900,13 @@ pub(crate) fn valid_point_animation(animation: &AnimatedPoint) -> bool {
     match animation {
         AnimatedPoint::Constant { value } => value.is_finite(),
         AnimatedPoint::Data(_) => true,
-        AnimatedPoint::Keyframes { keyframes } => {
+        AnimatedPoint::Keyframes { keyframes, .. } => {
             !keyframes.is_empty()
                 && keyframes.len() <= MAX_KEYFRAMES
                 && keyframes.windows(2).all(|pair| pair[0].time < pair[1].time)
                 && keyframes.iter().all(|keyframe| {
                     keyframe.interpolation.is_valid()
+                        && !matches!(keyframe.interpolation, Interpolation::ValueBezier(_))
                         && keyframe.value.is_finite()
                         && keyframe.out_tangent.is_finite()
                         && keyframe.in_tangent.is_finite()
@@ -569,8 +924,12 @@ fn valid_scalar_animation(animation: &Animated<f32>, unit_interval: bool) -> boo
     let valid_value = |value: f32| domain.contains(value);
     match animation {
         Animated::Constant { value } => valid_value(*value),
-        Animated::Keyframes { keyframes } => {
-            valid_keyframes(keyframes)
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => {
+            valid_keyframes(keyframes, *before, *after)
                 && keyframes.iter().all(|keyframe| valid_value(keyframe.value))
         }
         Animated::Data(_) => true,
@@ -582,19 +941,39 @@ pub(crate) fn valid_scalar_values(animation: &Animated<f32>, check: impl Fn(f32)
     let valid = |value: f32| value.is_finite() && check(value);
     match animation {
         Animated::Constant { value } => valid(*value),
-        Animated::Keyframes { keyframes } => {
-            valid_keyframes(keyframes) && keyframes.iter().all(|keyframe| valid(keyframe.value))
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => {
+            valid_keyframes(keyframes, *before, *after)
+                && keyframes.iter().all(|keyframe| valid(keyframe.value))
         }
         Animated::Data(_) => true,
     }
 }
 
 /// A non-empty, strictly ascending run of at most [`MAX_KEYFRAMES`] with usable interpolations.
-pub(crate) fn valid_keyframes<T>(keyframes: &[Keyframe<T>]) -> bool {
+pub(crate) fn valid_keyframes<T: AnimatedValue>(
+    keyframes: &[Keyframe<T>],
+    before: Extrapolation,
+    after: Extrapolation,
+) -> bool {
     !keyframes.is_empty()
+        && keyframes.iter().all(|keyframe| {
+            keyframe.value.extrapolates(before) && keyframe.value.extrapolates(after)
+        })
         && keyframes.len() <= MAX_KEYFRAMES
         && keyframes.windows(2).all(|pair| pair[0].time < pair[1].time)
         && keyframes
             .iter()
             .all(|keyframe| keyframe.interpolation.is_valid())
+        && keyframes
+            .iter()
+            .zip(keyframes.iter().skip(1).map(Some).chain([None]))
+            .all(|(keyframe, next)| {
+                !matches!(keyframe.interpolation, Interpolation::ValueBezier(_))
+                    || (keyframe.value.takes_value_curve()
+                        && next.is_none_or(|next| next.value.takes_value_curve()))
+            })
 }

@@ -122,6 +122,294 @@
     ]
   },
   {
+    "name": "keyframes-past-a-clip-are-unreached-but-the-first",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "visual": {
+                  "position": {
+                    "mode": "constant",
+                    "value": { "x": 0.5, "y": 0.5 }
+                  },
+                  "anchor": { "x": 0.5, "y": 0.5 },
+                  "scale": { "mode": "constant", "value": { "x": 1, "y": 1 } },
+                  "rotation_degrees": { "mode": "constant", "value": 0 },
+                  "opacity": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 150000,
+                        "value": 0,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 200000,
+                        "value": 1,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 300000,
+                        "value": 0.5,
+                        "interpolation": { "type": "linear" }
+                      }
+                    ]
+                  }
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": [
+      {
+        "kind": "unreached_keyframe",
+        "owner": { "type": "clip", "clip": "c1" },
+        "property": "visual.opacity",
+        "time": 200000
+      },
+      {
+        "kind": "unreached_keyframe",
+        "owner": { "type": "clip", "clip": "c1" },
+        "property": "visual.opacity",
+        "time": 300000
+      }
+    ]
+  },
+  {
+    "name": "a-value-repeating-before-its-keyframes-reaches-them-all",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "visual": {
+                  "position": {
+                    "mode": "constant",
+                    "value": { "x": 0.5, "y": 0.5 }
+                  },
+                  "anchor": { "x": 0.5, "y": 0.5 },
+                  "scale": { "mode": "constant", "value": { "x": 1, "y": 1 } },
+                  "rotation_degrees": { "mode": "constant", "value": 0 },
+                  "opacity": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 150000,
+                        "value": 0,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 200000,
+                        "value": 1,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 300000,
+                        "value": 0.5,
+                        "interpolation": { "type": "linear" }
+                      }
+                    ],
+                    "before": "repeat"
+                  }
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": []
+  },
+  {
+    "name": "a-value-continuing-before-its-keyframes-reaches-its-first-segment",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "visual": {
+                  "position": {
+                    "mode": "constant",
+                    "value": { "x": 0.5, "y": 0.5 }
+                  },
+                  "anchor": { "x": 0.5, "y": 0.5 },
+                  "scale": { "mode": "constant", "value": { "x": 1, "y": 1 } },
+                  "rotation_degrees": { "mode": "constant", "value": 0 },
+                  "opacity": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 150000,
+                        "value": 0,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 200000,
+                        "value": 1,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 300000,
+                        "value": 0.5,
+                        "interpolation": { "type": "linear" }
+                      }
+                    ],
+                    "before": "linear"
+                  }
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": [
+      {
+        "kind": "unreached_keyframe",
+        "owner": { "type": "clip", "clip": "c1" },
+        "property": "visual.opacity",
+        "time": 300000
+      }
+    ]
+  },
+  {
+    "name": "a-value-repeating-after-keyframes-no-frame-shows-reaches-no-more",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "visual": {
+                  "position": {
+                    "mode": "constant",
+                    "value": { "x": 0.5, "y": 0.5 }
+                  },
+                  "anchor": { "x": 0.5, "y": 0.5 },
+                  "scale": { "mode": "constant", "value": { "x": 1, "y": 1 } },
+                  "rotation_degrees": { "mode": "constant", "value": 0 },
+                  "opacity": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 150000,
+                        "value": 0,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 200000,
+                        "value": 1,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 300000,
+                        "value": 0.5,
+                        "interpolation": { "type": "linear" }
+                      }
+                    ],
+                    "after": "ping_pong"
+                  }
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": [
+      {
+        "kind": "unreached_keyframe",
+        "owner": { "type": "clip", "clip": "c1" },
+        "property": "visual.opacity",
+        "time": 200000
+      },
+      {
+        "kind": "unreached_keyframe",
+        "owner": { "type": "clip", "clip": "c1" },
+        "property": "visual.opacity",
+        "time": 300000
+      }
+    ]
+  },
+  {
     "name": "clips-under-an-opaque-fill",
     "project": {
       "schema_version": 1,

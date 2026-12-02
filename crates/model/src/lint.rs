@@ -5,8 +5,8 @@
 
 use crate::animation::Keyed;
 use crate::{
-    Animated, AnimatedPoint, ClipId, CompositionId, Generator, MediaKind, NodeId, Paint, Project,
-    ShapeGeometry, ShapeItem, TrackId, TrackKind,
+    Animated, AnimatedPoint, ClipId, CompositionId, Extrapolation, Generator, MediaKind, NodeId,
+    Paint, Project, ShapeGeometry, ShapeItem, TrackId, TrackKind,
 };
 use alpha2_media::SourceId;
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
@@ -337,36 +337,37 @@ impl Project {
 
     /// Every text animator that sets nothing, in text generators and layout text nodes.
     fn lint_text_animators(&self, issues: &mut Vec<LintIssue>) {
-        let lint =
-            |owner: &LintOwner, generator: &Generator, at: &str, issues: &mut Vec<LintIssue>| {
-                match generator {
-                    Generator::Text { text, style } => {
-                        empty_animators(
-                            owner,
-                            &style.animators,
-                            &format!("{at}style.animators"),
-                            issues,
-                        );
-                        if style.highlight.is_some()
-                            && text.runs().iter().all(|run| run.time.is_none())
-                        {
-                            issues.push(LintIssue::HighlightWithoutTimedRuns {
-                                owner: owner.clone(),
-                                at: format!("{at}style.highlight"),
-                            });
-                        }
+        let lint = |owner: &LintOwner,
+                    generator: &Generator,
+                    at: &str,
+                    issues: &mut Vec<LintIssue>| {
+            match generator {
+                Generator::Text { text, style } => {
+                    empty_animators(
+                        owner,
+                        &style.animators,
+                        &format!("{at}style.animators"),
+                        issues,
+                    );
+                    if style.highlight.is_some() && text.runs().iter().all(|run| run.time.is_none())
+                    {
+                        issues.push(LintIssue::HighlightWithoutTimedRuns {
+                            owner: owner.clone(),
+                            at: format!("{at}style.highlight"),
+                        });
                     }
-                    Generator::Layout { root } => root.walk(|path, node| {
-                        empty_animators(
-                            owner,
-                            &node.text_animators,
-                            &format!("{at}{path}.text_animators"),
-                            issues,
-                        );
-                    }),
-                    Generator::Fill { .. } | Generator::Shapes { .. } => {}
                 }
-            };
+                Generator::Layout { root } => root.walk(|path, node| {
+                    empty_animators(
+                        owner,
+                        &node.text_animators,
+                        &format!("{at}{path}.text_animators"),
+                        issues,
+                    );
+                }),
+                Generator::Fill { .. } | Generator::Shapes { .. } | Generator::Effect { .. } => {}
+            }
+        };
         for source in &self.sources {
             if let Some(generator) = &source.generator {
                 let owner = LintOwner::Source {
@@ -408,8 +409,8 @@ impl Project {
                     issues,
                 };
                 node_keyed(&node.op, &mut |property, keyed| {
-                    if let Keyed::Times(times) = keyed {
-                        keyframes.check_times(property, times);
+                    if let Keyed::Times(times, before, after) = keyed {
+                        keyframes.check_times(property, times, before, after);
                     }
                 });
             }
@@ -427,8 +428,8 @@ impl Project {
                 issues,
             };
             let mut check = |property: &str, keyed: Keyed<'_>| {
-                if let Keyed::Times(times) = keyed {
-                    keyframes.check_times(property, times);
+                if let Keyed::Times(times, before, after) = keyed {
+                    keyframes.check_times(property, times, before, after);
                 }
             };
             match &source.generator {
@@ -443,7 +444,10 @@ impl Project {
                         &mut check,
                     );
                 }
-                _ => {}
+                Some(Generator::Effect { effect }) => {
+                    effect_keyed(effect, "effect.params", &mut check);
+                }
+                Some(Generator::Fill { .. }) | None => {}
             }
         }
     }
@@ -461,7 +465,7 @@ impl Project {
                         lint_shape_items(owner, &shape.items, &format!("{at}.shape.items"), issues);
                     }
                 }),
-                Generator::Fill { .. } | Generator::Text { .. } => {}
+                Generator::Fill { .. } | Generator::Text { .. } | Generator::Effect { .. } => {}
             }
         };
         for source in &self.sources {
@@ -663,29 +667,75 @@ impl Keyframes<'_> {
 
     fn check_geometry(&mut self, at: &str, geometry: &ShapeGeometry) {
         geometry.for_each_keyed(at, &mut |property, keyed| {
-            if let Keyed::Times(times) = keyed {
-                self.check_times(property, times);
+            if let Keyed::Times(times, before, after) = keyed {
+                self.check_times(property, times, before, after);
             }
         });
     }
 
     fn check_point(&mut self, property: &str, animated: &AnimatedPoint) {
-        if let AnimatedPoint::Keyframes { keyframes } = animated {
+        if let AnimatedPoint::Keyframes {
+            keyframes,
+            before,
+            after,
+        } = animated
+        {
             let times: Vec<MediaTime> = keyframes.iter().map(|keyframe| keyframe.time).collect();
-            self.check_times(property, &times);
+            self.check_times(property, &times, *before, *after);
         }
     }
 
     fn check<T>(&mut self, property: &str, animated: &Animated<T>) {
-        if let Animated::Keyframes { keyframes } = animated {
+        if let Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } = animated
+        {
             let times: Vec<MediaTime> = keyframes.iter().map(|keyframe| keyframe.time).collect();
-            self.check_times(property, &times);
+            self.check_times(property, &times, *before, *after);
         }
+    }
+
+    fn check_times(
+        &mut self,
+        property: &str,
+        times: &[MediaTime],
+        before: Extrapolation,
+        after: Extrapolation,
+    ) {
+        let [start, .., end] = times else {
+            return self.check_held(property, times, &[]);
+        };
+        let shown_before = self.shown.iter().any(|&(first, _)| first < start.ticks());
+        let shown_after = self.shown.iter().any(|&(_, last)| last > end.ticks());
+        let shown_at_the_end = self.shown.iter().any(|&(_, last)| last >= end.ticks());
+        let repeats = |extrapolation| {
+            matches!(
+                extrapolation,
+                Extrapolation::Repeat | Extrapolation::RepeatOffset | Extrapolation::PingPong
+            )
+        };
+        let wraps_at_the_end = matches!(after, Extrapolation::Repeat | Extrapolation::RepeatOffset);
+        if (shown_before && repeats(before))
+            || (shown_after && repeats(after))
+            || (shown_at_the_end && wraps_at_the_end)
+        {
+            return;
+        }
+        let mut continued = Vec::new();
+        if shown_before && before == Extrapolation::Linear {
+            continued.push(1);
+        }
+        if shown_after && after == Extrapolation::Linear {
+            continued.push(times.len() - 2);
+        }
+        self.check_held(property, times, &continued);
     }
 
     /// Keyframe `i` affects values only strictly between its neighbours' times (open-ended for
     /// the first and last), so outside every shown tick it has no effect.
-    fn check_times(&mut self, property: &str, times: &[MediaTime]) {
+    fn check_held(&mut self, property: &str, times: &[MediaTime], reached_anyway: &[usize]) {
         for (index, time) in times.iter().enumerate() {
             let after = index.checked_sub(1).map_or(i64::MIN, |previous| {
                 times[previous].ticks().saturating_add(1)
@@ -693,10 +743,11 @@ impl Keyframes<'_> {
             let before = times
                 .get(index + 1)
                 .map_or(i64::MAX, |next| next.ticks().saturating_sub(1));
-            let reached = self
-                .shown
-                .iter()
-                .any(|&(first, last)| after.max(first) <= before.min(last));
+            let reached = reached_anyway.contains(&index)
+                || self
+                    .shown
+                    .iter()
+                    .any(|&(first, last)| after.max(first) <= before.min(last));
             if !reached {
                 self.issues.push(LintIssue::UnreachedKeyframe {
                     owner: self.owner.clone(),
@@ -890,20 +941,12 @@ pub(crate) fn node_keyed(
     visit: &mut impl FnMut(&str, crate::animation::Keyed<'_>),
 ) {
     use crate::animation::{visit_keyed, visit_keyed_point};
-    let params = |effect: &crate::ClipEffect,
-                  visit: &mut dyn FnMut(&str, crate::animation::Keyed<'_>)| {
-        for (name, value) in &effect.params {
-            visit_keyed(&format!("effect.params.{name}"), value, &mut |at, keyed| {
-                visit(at, keyed);
-            });
-        }
-    };
     match op {
-        crate::NodeOp::Effect { effect, .. } => params(effect, visit),
+        crate::NodeOp::Effect { effect, .. } => effect_keyed(effect, "effect.params", visit),
         crate::NodeOp::Transition {
             effect, progress, ..
         } => {
-            params(effect, visit);
+            effect_keyed(effect, "effect.params", visit);
             visit_keyed("progress", progress, visit);
         }
         crate::NodeOp::Transform { transform, .. } => {
@@ -944,12 +987,25 @@ pub(crate) fn node_keyed(
                 "generator.style.animators",
                 visit,
             ),
+            Generator::Effect { effect } => {
+                effect_keyed(effect, "generator.effect.params", visit);
+            }
             Generator::Fill { .. } => {}
         },
         crate::NodeOp::Clip {}
         | crate::NodeOp::Media { .. }
         | crate::NodeOp::Matte { .. }
         | crate::NodeOp::GroupInput { .. } => {}
+    }
+}
+
+pub(crate) fn effect_keyed(
+    effect: &crate::ClipEffect,
+    at: &str,
+    visit: &mut impl FnMut(&str, crate::animation::Keyed<'_>),
+) {
+    for (name, value) in &effect.params {
+        crate::animation::visit_keyed(&format!("{at}.{name}"), value, visit);
     }
 }
 
@@ -975,7 +1031,7 @@ fn lint_shape_items(
                 geometry = true;
                 let paths: Vec<&crate::Path> = match &path.path {
                     Animated::Constant { value } => vec![value],
-                    Animated::Keyframes { keyframes } => {
+                    Animated::Keyframes { keyframes, .. } => {
                         keyframes.iter().map(|keyframe| &keyframe.value).collect()
                     }
                     Animated::Data(_) => Vec::new(),
@@ -1084,8 +1140,8 @@ fn lint_caption_animators(
         &captions.style.animators,
         "style.animators",
         &mut |property, keyed| {
-            if let Keyed::Times(times) = keyed {
-                keyframes.check_times(property, times);
+            if let Keyed::Times(times, before, after) = keyed {
+                keyframes.check_times(property, times, before, after);
             }
         },
     );

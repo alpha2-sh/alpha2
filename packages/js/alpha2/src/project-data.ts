@@ -244,6 +244,37 @@ function bindingsUnder(
   }
 }
 
+function generatorBindings(
+  generator: unknown,
+  at: string,
+  paramType: ParamType,
+  found: [string, Json, Slot][],
+): void {
+  if (
+    isRecord(generator) &&
+    generator.type === "effect" &&
+    isRecord(generator.effect)
+  ) {
+    const effect = generator.effect;
+    const params = isRecord(effect.params) ? effect.params : {};
+    const prefix = at ? `${at}.effect.params` : "effect.params";
+    for (const name of Object.keys(params).sort()) {
+      const value = params[name];
+      if (isData(value))
+        found.push([
+          `${prefix}.${name}`,
+          value,
+          { kind: "param", type: paramType(String(effect.id), name) },
+        ]);
+    }
+    return;
+  }
+  const nested: [string, Json][] = [];
+  bindingsUnder(generator, at, nested);
+  for (const [path, binding] of nested)
+    found.push([path, binding, { kind: "scalar" }]);
+}
+
 function slotOf(kind: "point" | "vec2" | "scalar"): Slot {
   return { kind };
 }
@@ -612,12 +643,9 @@ function walkPlaces(
           }
           break;
         }
-        case "generator": {
-          const nested: [string, Json][] = [];
-          bindingsUnder(op.generator, "generator", nested);
-          for (const [at, binding] of nested) found.push([at, binding, scalar]);
+        case "generator":
+          generatorBindings(op.generator, "generator", paramType, found);
           break;
-        }
         default:
           break;
       }
@@ -635,16 +663,16 @@ function walkPlaces(
   }
   for (const source of Array.isArray(project.sources) ? project.sources : []) {
     if (!isRecord(source) || !isRecord(source.generator)) continue;
-    const found: [string, Json][] = [];
-    bindingsUnder(source.generator, "", found);
-    for (const [at, binding] of found)
+    const found: [string, Json, Slot][] = [];
+    generatorBindings(source.generator, "", paramType, found);
+    for (const [at, binding, slot] of found)
       visit({
         use: "binding",
         owner: { kind: "source", source: String(source.id) },
         at,
         binding,
         clock: pictureClock,
-        slot: scalar,
+        slot,
         follower: undefined,
       });
   }

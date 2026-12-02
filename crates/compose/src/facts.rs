@@ -205,6 +205,7 @@ fn walk(node: &Node, found: &mut Requirements) {
         Node::Text(_)
         | Node::Shape(_)
         | Node::Color(_)
+        | Node::Generator(_)
         | Node::Layout(_)
         | Node::Raw(_)
         | Node::Counter(_) => {}

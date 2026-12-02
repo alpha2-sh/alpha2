@@ -130,7 +130,7 @@ fn routed_project() -> Project {
     music.audio.output = Some(bus_id("music"));
     music.audio.pan = Animated::Constant { value: 0.4 };
     music.audio.sends = vec![AudioSend {
-        gain: keyframed(&[ms(20), ms(120)], &[0.1, 0.9], Interpolation::Linear),
+        gain: keyframed(&[ms(20), ms(120)], &[0.1, 0.9], &Interpolation::Linear),
         ..send("room", 1.0, SendTap::PreFader)
     }];
     let mut direct = one_second_track("direct", "voice");
@@ -145,7 +145,7 @@ fn routed_project() -> Project {
     room.gain = Animated::Constant { value: 0.5 };
     let mut music_bus = bus("music");
     music_bus.effects = vec![latency(7.5)];
-    music_bus.gain = keyframed(&[0, ms(150)], &[1.0, 0.5], Interpolation::Linear);
+    music_bus.gain = keyframed(&[0, ms(150)], &[1.0, 0.5], &Interpolation::Linear);
     let mut dialogue = bus("dialogue");
     dialogue.sends = vec![send("music", 0.2, SendTap::PostFader)];
     project.audio.buses = vec![room, music_bus, dialogue];
@@ -296,7 +296,7 @@ fn a_send_gain_is_evaluated_like_a_fader() {
         gain: keyframed(
             &[0, sample_ticks_floor(step, RATE)],
             &[1.0, 0.25],
-            Interpolation::Hold,
+            &Interpolation::Hold,
         ),
         ..send("wet", 1.0, SendTap::PostFader)
     };
@@ -336,7 +336,7 @@ fn a_moving_fader_reaches_every_reader_on_its_own_sample() {
         source.audio.gain = keyframed(
             &[0, sample_ticks_floor(step, RATE)],
             &[1.0, 0.5],
-            Interpolation::Hold,
+            &Interpolation::Hold,
         );
         source.audio.sends = vec![
             send("wet", 0.5, SendTap::PostFader),
@@ -1131,7 +1131,7 @@ fn a_mono_render_of_a_centred_routed_mix_is_its_left_channel() {
     voice.audio.gain = Animated::Constant { value: 0.5 };
     voice.audio.output = Some(bus_id("dialogue"));
     music.audio.output = Some(bus_id("music"));
-    music.audio.gain = keyframed(&[0, ms(100)], &[1.0, 0.5], Interpolation::Linear);
+    music.audio.gain = keyframed(&[0, ms(100)], &[1.0, 0.5], &Interpolation::Linear);
     music.audio.sends = vec![
         send("room", 0.5, SendTap::PostFader),
         send("ahead", 0.25, SendTap::PreFader),
@@ -1140,7 +1140,7 @@ fn a_mono_render_of_a_centred_routed_mix_is_its_left_channel() {
     let mut music_bus = bus("music");
     music_bus.effects = vec![sensitive_ducker(bus_key("dialogue"))];
     music_bus.sends = vec![send("room", 0.5, SendTap::PostFader)];
-    music_bus.gain = keyframed(&[0, ms(80)], &[0.5, 1.0], Interpolation::Linear);
+    music_bus.gain = keyframed(&[0, ms(80)], &[0.5, 1.0], &Interpolation::Linear);
     let mut ahead = bus("ahead");
     ahead.effects = vec![latency(5.0)];
     project.audio.buses = vec![music_bus, bus("dialogue"), bus("room"), ahead];

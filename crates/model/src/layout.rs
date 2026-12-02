@@ -674,7 +674,7 @@ impl From<ValueIssue> for LayoutIssue {
 /// Why a generator is invalid.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GeneratorIssue {
-    /// A fill's or a text's field is out of range.
+    /// A fill's or a text's field is out of range, or an effect is malformed.
     Invalid,
     /// A text generator's run `run` has a style out of range, or draws past
     /// [`crate::MAX_TEXT_FONT_SELECTIONS`] font selections.
@@ -687,6 +687,13 @@ pub enum GeneratorIssue {
     Shape(ShapeIssue),
     /// A problem in a layout tree.
     Layout(LayoutIssue),
+    /// An effect generator that does not match its built-in definition.
+    Effect {
+        /// The effect id.
+        id: String,
+        /// How it fails its definition.
+        problem: crate::EffectProblem,
+    },
 }
 
 impl From<LayoutIssue> for GeneratorIssue {
@@ -1126,7 +1133,7 @@ fn length(
     animated(animation, at, |value| {
         value.in_bounds() && check(value.value())
     })?;
-    if let Animated::Keyframes { keyframes } = animation {
+    if let Animated::Keyframes { keyframes, .. } = animation {
         let kind = keyframes[0].value.is_percent();
         if keyframes.iter().any(|key| key.value.is_percent() != kind) {
             return Err(LayoutIssue::new(at, LayoutProblem::LengthKeyframesDiffer).into());
@@ -1141,7 +1148,7 @@ fn validate_text(
     base: crate::text_animation::FontSelection<'_>,
 ) -> LayoutChecked {
     animated(content, at, |_| true)?;
-    if let Animated::Keyframes { keyframes } = content
+    if let Animated::Keyframes { keyframes, .. } = content
         && keyframes
             .iter()
             .any(|key| key.interpolation != Interpolation::Hold)
@@ -1157,7 +1164,9 @@ fn validate_text(
     };
     let runs_static = match content {
         Animated::Constant { value } => !not_static(value),
-        Animated::Keyframes { keyframes } => !keyframes.iter().any(|key| not_static(&key.value)),
+        Animated::Keyframes { keyframes, .. } => {
+            !keyframes.iter().any(|key| not_static(&key.value))
+        }
         Animated::Data(_) => true,
     };
     if !runs_static {

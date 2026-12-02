@@ -163,16 +163,18 @@ fn validation_rejects_invalid_effect_values() {
 fn effect_parameters_animate_with_one_type_and_hold_only_discrete_values() {
     use crate::{Animated, EffectValue, Interpolation, Keyframe};
 
-    let keyframes = |values: [(EffectValue, Interpolation); 2]| Animated::Keyframes {
-        keyframes: values
-            .into_iter()
-            .zip([0, 60_000])
-            .map(|((value, interpolation), time)| Keyframe {
-                time: MediaTime(time),
-                value,
-                interpolation,
-            })
-            .collect(),
+    let keyframes = |values: [(EffectValue, Interpolation); 2]| {
+        Animated::keyed(
+            values
+                .into_iter()
+                .zip([0, 60_000])
+                .map(|((value, interpolation), time)| Keyframe {
+                    time: MediaTime(time),
+                    value,
+                    interpolation,
+                })
+                .collect(),
+        )
     };
     let with_param = |param: Animated<EffectValue>| {
         with_effect(
@@ -190,38 +192,39 @@ fn effect_parameters_animate_with_one_type_and_hold_only_discrete_values() {
     let linear = Interpolation::Linear;
 
     with_param(keyframes([
-        (EffectValue::Float(0.0), linear),
-        (EffectValue::Float(0.5), hold),
+        (EffectValue::Float(0.0), linear.clone()),
+        (EffectValue::Float(0.5), hold.clone()),
     ]))
     .expect("a keyframed float");
     with_param(keyframes([
-        (EffectValue::Color([0.0, 0.0, 0.0, 1.0]), linear),
-        (EffectValue::Color([1.0, 0.5, 0.0, 1.0]), hold),
+        (EffectValue::Color([0.0, 0.0, 0.0, 1.0]), linear.clone()),
+        (EffectValue::Color([1.0, 0.5, 0.0, 1.0]), hold.clone()),
     ]))
     .expect("a keyframed color");
     with_param(keyframes([
-        (EffectValue::Enum(0), hold),
-        (EffectValue::Enum(2), hold),
+        (EffectValue::Enum(0), hold.clone()),
+        (EffectValue::Enum(2), hold.clone()),
     ]))
     .expect("held enum keyframes");
 
     for invalid in [
         keyframes([
-            (EffectValue::Float(0.0), linear),
-            (EffectValue::Vec2([0.0, 0.0]), hold),
+            (EffectValue::Float(0.0), linear.clone()),
+            (EffectValue::Vec2([0.0, 0.0]), hold.clone()),
         ]),
-        keyframes([(EffectValue::Enum(0), linear), (EffectValue::Enum(1), hold)]),
         keyframes([
-            (EffectValue::Bool(false), linear),
-            (EffectValue::Bool(true), hold),
+            (EffectValue::Enum(0), linear.clone()),
+            (EffectValue::Enum(1), hold.clone()),
+        ]),
+        keyframes([
+            (EffectValue::Bool(false), linear.clone()),
+            (EffectValue::Bool(true), hold.clone()),
         ]),
         keyframes([
             (EffectValue::Color([0.0, 0.0, 0.0, 1.0]), linear),
             (EffectValue::Color([2.0, 0.0, 0.0, 1.0]), hold),
         ]),
-        Animated::Keyframes {
-            keyframes: Vec::new(),
-        },
+        Animated::keyed(Vec::new()),
     ] {
         assert!(
             matches!(
