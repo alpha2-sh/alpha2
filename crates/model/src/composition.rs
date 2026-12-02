@@ -42,11 +42,13 @@ pub const MAX_GROUP_INPUTS: usize = 16;
 pub const MAX_COMPOSITION_CONTROLS: usize = 64;
 /// Deepest nesting of compositions. A composition that draws no other has depth one; one
 /// that draws others (via group nodes or composition-source media nodes) is one deeper than
-/// the deepest of them.
+/// the deepest of them. Each time offset node on a path of inputs adds one more.
 pub const MAX_COMPOSITION_DEPTH: usize = 64;
 /// Most nodes the project's compositions draw in total. Each node counts one, except a group
 /// node or composition-source media node, which counts the nodes of the composition it
-/// draws. This bounds compile cost however uses multiply.
+/// draws. A time offset node also counts the nodes it draws again: those its input reads up
+/// to the next time offset nodes, each counted as it counts itself. This bounds compile cost
+/// however uses multiply.
 pub const MAX_INLINED_NODES: usize = 65_536;
 /// Most composition nodes the clips at one instant draw together, each clip counted as
 /// [`MAX_INLINED_NODES`] counts its composition and composition source. This bounds per-frame
@@ -295,6 +297,18 @@ pub enum NodeOp {
         /// The input, in the composition's port order.
         index: u32,
     },
+    /// The input as it is `offset` later in composition time (earlier when negative): every
+    /// node it is drawn from is sampled at the shifted time, and a clip node shows the clip at
+    /// the matching timeline time, transparent outside the clip. Offsets nest and add. The
+    /// input may not reach a group input, nor the clip node of a composition that an
+    /// adjustment clip or a clip of a composition source shows.
+    TimeOffset {
+        /// The image read at the shifted time.
+        #[serde(default)]
+        input: Option<NodeId>,
+        /// The shift in ticks of composition time.
+        offset: MediaTime,
+    },
 }
 
 /// One layer of a [`NodeOp::Merge`].
@@ -519,7 +533,9 @@ impl NodeOp {
                     )
                     .collect()
             }
-            Self::Transform { input, .. } | Self::ShapeMask { input, .. } => {
+            Self::Transform { input, .. }
+            | Self::ShapeMask { input, .. }
+            | Self::TimeOffset { input, .. } => {
                 vec![NodeInput::Named("input", input.as_ref())]
             }
             Self::Transition { from, to, .. } => vec![
@@ -652,6 +668,18 @@ impl TimeScale {
     pub const fn is_valid(self) -> bool {
         self.num > 0 && self.den > 0
     }
+
+    /// Timeline time `time` moved by `shift` of composition time at this rate of composition
+    /// time against timeline time: `time + shift * den / num`, rounded toward zero. A time
+    /// offset node reads the clip showing its composition there. `None` when unrepresentable
+    /// or the numerator is zero.
+    #[must_use]
+    pub fn shifted_time(self, time: MediaTime, shift: MediaTime) -> Option<MediaTime> {
+        let moved =
+            (i128::from(shift.ticks()) * i128::from(self.den)).checked_div(i128::from(self.num))?;
+        let shifted = i128::from(time.ticks()).checked_add(moved)?;
+        i64::try_from(shifted).ok().map(MediaTime)
+    }
 }
 
 impl Default for TimeScale {
@@ -758,6 +786,7 @@ pub(crate) fn validate_compositions<'a>(
                 node: node.clone(),
             });
         }
+        crate::time_offset::ensure_no_group_input_is_shifted(composition)?;
     }
     if let Some(composition) = reference_cycle_member(compositions, &by_id, by_source) {
         return Err(ModelError::CompositionUsesItself {
@@ -819,6 +848,11 @@ fn validate_expansion<'a>(
                 let (inner, count) = draws(node).map_or((0, 1), |id| walked[id]);
                 depth = depth.max(inner + 1);
                 nodes = nodes.saturating_add(count);
+            }
+            if crate::time_offset::has_offsets(composition) {
+                (depth, nodes) = crate::time_offset::depth_and_inlined_nodes(composition, |node| {
+                    draws(node).map_or((0, 1), |id| walked[id])
+                });
             }
             walked.insert(&composition.id, (depth, nodes));
         }
@@ -1051,7 +1085,7 @@ fn validate_node(
         return Err(invalid());
     }
     let valid = match &node.op {
-        NodeOp::Clip {} | NodeOp::Matte { .. } => true,
+        NodeOp::Clip {} | NodeOp::Matte { .. } | NodeOp::TimeOffset { .. } => true,
         NodeOp::Media { source_id, start } => {
             let visual = sources.get(source_id).is_some_and(|source| {
                 matches!(

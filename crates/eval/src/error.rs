@@ -79,7 +79,7 @@ impl fmt::Display for EvalError {
                 ),
                 crate::PlanError::NestedTooDeep { node } => write!(
                     formatter,
-                    "node {node} in composition {composition} of clip {clip} nests compositions more than {} deep",
+                    "node {node} in composition {composition} of clip {clip} nests compositions and time offsets more than {} deep",
                     alpha2_model::MAX_COMPOSITION_DEPTH
                 ),
                 crate::PlanError::TooLarge => write!(

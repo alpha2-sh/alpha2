@@ -2305,6 +2305,19 @@ export const PROJECT_SHAPE: unknown = {
           required: ["type", "index"],
           type: "object",
         },
+        {
+          additionalProperties: false,
+          properties: {
+            input: {
+              anyOf: [{ $ref: "#/$defs/NodeId" }, { type: "null" }],
+              default: null,
+            },
+            offset: { $ref: "#/$defs/MediaTime" },
+            type: { const: "time_offset", type: "string" },
+          },
+          required: ["type", "offset"],
+          type: "object",
+        },
       ],
     },
     Overflow: {

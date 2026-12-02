@@ -266,9 +266,9 @@ impl ActiveIndex {
 
     /// Peak number of concurrent host-source reads selected by `counted` in `range`, or 0.
     ///
-    /// Each read (a clip's own source per [`crate::ActiveClip::needs_source`], or a media step of
-    /// its compositions) gets its own decoder cursor in [`crate::frame_needs`], so this is the
-    /// number of decoders active at once.
+    /// Each read (a clip's own source per [`crate::ActiveClip::needs_source`], a media step of
+    /// its compositions, or a step drawing the clip at another time) gets its own decoder cursor
+    /// in [`crate::frame_needs`], so this is the number of decoders active at once.
     #[must_use]
     pub fn peak_source_reads(
         &self,
@@ -284,6 +284,11 @@ impl ActiveIndex {
             };
             let [composition, source_composition] = clip_plans(entry);
             let mut reads = usize::from(draws_own_source(entry) && counted(&entry.source_id));
+            if has_host_picture(entry) && counted(&entry.source_id) {
+                reads += composition
+                    .and_then(|slot| slot.as_ref().as_ref().ok())
+                    .map_or(0, |plan| plan.shifted_clips().count());
+            }
             for slot in [composition, source_composition].into_iter().flatten() {
                 reads += *plan_reads
                     .entry(std::sync::Arc::as_ptr(slot))
@@ -346,8 +351,14 @@ impl ActiveIndex {
                     continue;
                 };
                 for step in &plan.steps {
-                    let crate::StepOp::Media { source_id, .. } = &step.op else {
-                        continue;
+                    let source_id = match &step.op {
+                        crate::StepOp::Media { source_id, .. } => source_id,
+                        crate::StepOp::ShiftedClip { .. }
+                            if !of_source && has_host_picture(entry) =>
+                        {
+                            &entry.source_id
+                        }
+                        _ => continue,
                     };
                     if !counted(source_id) {
                         continue;
@@ -387,20 +398,23 @@ fn drawn_generator_effect(entry: &IndexedClip) -> Option<&alpha2_model::ClipEffe
         .is_none_or(|slot| {
             slot.as_ref()
                 .as_ref()
-                .is_ok_and(crate::CompositionPlan::uses_clip)
+                .is_ok_and(crate::CompositionPlan::draws_clip)
         })
         .then_some(effect)
 }
 
 fn draws_own_source(entry: &IndexedClip) -> bool {
-    let [composition, source_composition] = clip_plans(entry);
-    entry.generator.is_none()
-        && source_composition.is_none()
+    let [composition, _] = clip_plans(entry);
+    has_host_picture(entry)
         && composition.is_none_or(|slot| {
             slot.as_ref()
                 .as_ref()
                 .is_ok_and(crate::CompositionPlan::uses_clip)
         })
+}
+
+fn has_host_picture(entry: &IndexedClip) -> bool {
+    !entry.adjustment && entry.generator.is_none() && entry.source_composition.is_none()
 }
 
 /// The compiled compositions `entry` draws: its own, then its composition source's.

@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "id": "host-time-offset-export",
+  "name": "Host time offset export fixture",
+  "settings": {
+    "width": 64,
+    "height": 48,
+    "frame_rate": { "num": 30, "den": 1 },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "video-source",
+      "locator": "fixture://video",
+      "kind": "video"
+    }
+  ],
+  "compositions": [
+    {
+      "id": "echo",
+      "nodes": [
+        { "id": "clip", "op": { "type": "clip" } },
+        { "id": "earlier", "op": { "type": "time_offset", "input": "clip", "offset": -8000 } },
+        {
+          "id": "both",
+          "op": {
+            "type": "merge",
+            "layers": [
+              { "input": "clip" },
+              { "input": "earlier", "opacity": { "mode": "constant", "value": 0.5 } }
+            ]
+          }
+        }
+      ],
+      "output": "both"
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "video",
+        "name": "Video",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "video-clip",
+            "source_id": "video-source",
+            "timeline_range": { "start": 0, "end": 120000 },
+            "source_range": { "start": 0, "end": 120000 },
+            "composition": { "id": "echo" }
+          }
+        ]
+      }
+    ]
+  }
+}

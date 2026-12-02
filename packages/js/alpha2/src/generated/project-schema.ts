@@ -3194,6 +3194,26 @@ export type NodeOp =
        * In a composition used as a group, the image the group node gives its input `index`.
        */
       readonly type: "group_input";
+    }
+  | {
+      /**
+       * The image read at the shifted time.
+       *
+       * @defaultValue `null`
+       */
+      readonly input?: NodeId | null;
+      /**
+       * The shift in ticks of composition time.
+       */
+      readonly offset: MediaTime;
+      /**
+       * The input as it is `offset` later in composition time (earlier when negative): every
+       * node it is drawn from is sampled at the shifted time, and a clip node shows the clip at
+       * the matching timeline time, transparent outside the clip. Offsets nest and add. The
+       * input may not reach a group input, nor the clip node of a composition that an
+       * adjustment clip or a clip of a composition source shows.
+       */
+      readonly type: "time_offset";
     };
 
 /**

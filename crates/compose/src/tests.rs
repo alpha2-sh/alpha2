@@ -2115,6 +2115,31 @@ fn a_model_refusal_names_the_node_that_made_the_refused_object() {
 }
 
 #[test]
+fn a_raw_fragment_carries_a_time_offset_node_into_the_project() {
+    let project = compile(&json!({"duration": 1, "body": {"type": "color"},
+        "overlays": [{"type": "raw",
+            "sources": [{"id": "src-dot", "kind": "generated", "generator": {"type": "fill",
+                "paint": {"type": "solid", "color": {"red": 1, "green": 0, "blue": 0, "alpha": 1}}}}],
+            "compositions": [{"id": "echo", "output": "both", "nodes": [
+                {"id": "clip", "op": {"type": "clip"}},
+                {"id": "earlier", "op": {"type": "time_offset", "input": "clip", "offset": -8000}},
+                {"id": "both", "op": {"type": "merge", "layers": [{"input": "earlier"}, {"input": "clip"}]}}]}],
+            "tracks": [{"id": "raw-track", "name": "raw", "kind": "video", "clips": [{"id": "raw-clip",
+                "source_id": "src-dot", "timeline_range": {"start": 0, "end": SECOND},
+                "source_range": {"start": 0, "end": SECOND}, "composition": {"id": "echo"}}]}]}]}));
+    let echo = project["project"]["compositions"]
+        .as_array()
+        .expect("compositions")
+        .iter()
+        .find(|composition| composition["id"] == "echo")
+        .expect("the fragment's composition");
+    assert_eq!(
+        echo["nodes"][1]["op"],
+        json!({"type": "time_offset", "input": "clip", "offset": -8000})
+    );
+}
+
+#[test]
 fn limits_the_compiler_can_count_are_named_where_the_node_is() {
     let overlays = (0..300)
         .map(|index| json!({"type": "color", "at": index % 2, "duration": 1}))

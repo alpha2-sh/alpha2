@@ -135,7 +135,8 @@ fn active_clip<'a>(
             .then(|| sample_visual(&entry.visual, time, aspect, context)),
         motion: (entry.track_kind == TrackKind::Video && entry.motion_blur)
             .then_some(&entry.visual),
-        composition: active_composition(entry, time)?.map(|plan| plan.with_data(*context)),
+        composition: active_composition(entry, frame_mirror, time)?
+            .map(|plan| plan.with_data(*context)),
         blend_mode: entry.blend_mode,
         cache: entry.cache,
         masks: &entry.masks,
@@ -183,6 +184,7 @@ fn active_source_composition(
 
 fn active_composition(
     entry: &crate::IndexedClip,
+    frame_mirror: crate::Mirror,
     time: MediaTime,
 ) -> Result<Option<ActiveComposition<'_>>, EvalError> {
     let Some(indexed) = entry
@@ -208,7 +210,15 @@ fn active_composition(
         .ok_or_else(|| EvalError::UnmappableClip {
             clip: entry.clip_id.clone(),
         })?;
-    Ok(Some(ActiveComposition::new(plan, local)))
+    let shown_by = crate::composition::ShowingClip {
+        timeline_range: entry.timeline_range,
+        source_range: entry.source_range,
+        time_map: entry.time_map,
+        mirror: frame_mirror,
+        scale: indexed.reference.scale,
+        timeline_time: time,
+    };
+    Ok(Some(ActiveComposition::new(plan, local).shown_by(shown_by)))
 }
 
 /// A transition's linear progress, `clamp((t - start + F/2) / D, 0, 1)`.
@@ -232,7 +242,9 @@ fn centred_progress(range: TimeRange, frame_rate: FrameRate, time: MediaTime) ->
 ///
 /// The list is in evaluation order with no duplicate `(source, timestamp)` pairs. Generated
 /// sources and audio clips need no frames. A visual clip needs its own source only when it draws
-/// it ([`ActiveClip::needs_source`]) plus every source its composition reads. A matte clip needs
+/// it ([`ActiveClip::needs_source`]) plus every source its composition reads, and its own source
+/// once more per step that draws the clip at another time inside the clip
+/// ([`ActiveComposition::shifted_clips`]), each with the step as its reader. A matte clip needs
 /// frames only while an active clip names it ([`FrameDesc::draws`]).
 ///
 /// # Errors
@@ -270,6 +282,15 @@ pub fn frame_needs(
                         Some(node.clone())
                     }
                 });
+            }
+        }
+        for composition in item.composition.iter().filter(|_| item.has_host_picture()) {
+            for (step, time) in composition.shifted_clips() {
+                if let Some(time) = time {
+                    needs.ask(item.clip_id, item.source_id, time, || {
+                        Some(composition.plan().steps[step].node.clone())
+                    });
+                }
             }
         }
     }

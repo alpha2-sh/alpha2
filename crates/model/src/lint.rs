@@ -100,6 +100,16 @@ pub enum LintIssue {
         /// Its source.
         source: SourceId,
     },
+    /// A clip whose composition reads one host-supplied video at more than four other times
+    /// through time offset nodes. Each such read keeps a decoder of its own.
+    ManyShiftedReads {
+        /// The clip.
+        clip: ClipId,
+        /// The video read.
+        source: SourceId,
+        /// The reads at other times.
+        count: u64,
+    },
     /// A text animator that sets no property, which changes nothing.
     EmptyTextAnimator {
         /// What holds the text.
@@ -272,8 +282,10 @@ impl Project {
             .collect::<HashSet<_>>();
         let grid = FrameGrid::new(self);
         let covers = self.covering_clips(&mattes);
+        let shifted_reads = crate::time_offset::shifted_reads(self);
         for (order, track) in self.timeline.tracks.iter().enumerate() {
             for clip in &track.clips {
+                self.lint_shifted_reads(clip, &shifted_reads, &mut issues);
                 let owner = LintOwner::Clip {
                     clip: clip.id.clone(),
                 };
@@ -429,6 +441,46 @@ impl Project {
         }
     }
 
+    fn lint_shifted_reads(
+        &self,
+        clip: &crate::Clip,
+        shifted_reads: &crate::time_offset::ShiftedReads<'_>,
+        issues: &mut Vec<LintIssue>,
+    ) {
+        use crate::time_offset::Read;
+        let Some(reads) = clip
+            .composition
+            .as_ref()
+            .and_then(|reference| shifted_reads.get(&reference.id))
+        else {
+            return;
+        };
+        let through_the_clip = reads.get(&Read::Clip).copied().unwrap_or(0);
+        for source in self
+            .sources
+            .iter()
+            .filter(|source| source.kind == MediaKind::Video)
+        {
+            let own = if source.id == clip.source_id {
+                through_the_clip
+            } else {
+                0
+            };
+            let count = reads
+                .get(&Read::Source(&source.id))
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(own);
+            if count > UNREPORTED_SHIFTED_READS {
+                issues.push(LintIssue::ManyShiftedReads {
+                    clip: clip.id.clone(),
+                    source: source.id.clone(),
+                    count,
+                });
+            }
+        }
+    }
+
     /// Unreached keyframes in the other two time bases: composition nodes' settings in
     /// composition time and generated sources' trees in picture time. Compositions or sources
     /// that no clip shows, or whose shown times cannot be bounded, are skipped.
@@ -438,14 +490,18 @@ impl Project {
             let Some(spans) = shown.compositions.get(&composition.id) else {
                 continue;
             };
-            for node in &composition.nodes {
+            let shifts = crate::time_offset::shift_spans(composition);
+            for (position, node) in composition.nodes.iter().enumerate() {
                 let owner = LintOwner::CompositionNode {
                     composition: composition.id.clone(),
                     node: node.id.clone(),
                 };
+                let shifted = shifts
+                    .as_ref()
+                    .map(|shifts| widened(spans, shifts[position]));
                 let mut keyframes = Keyframes {
                     owner: &owner,
-                    shown: spans,
+                    shown: shifted.as_deref().unwrap_or(spans),
                     issues,
                 };
                 node_keyed(&node.op, &mut |property, keyed| {
@@ -690,6 +746,15 @@ fn span(range: TimeRange) -> (i64, i64) {
     (range.start().ticks(), range.end().ticks() - 1)
 }
 
+const UNREPORTED_SHIFTED_READS: u64 = 4;
+
+fn widened(spans: &[(i64, i64)], (earliest, latest): (i64, i64)) -> Vec<(i64, i64)> {
+    spans
+        .iter()
+        .map(|&(first, last)| (first.saturating_add(earliest), last.saturating_add(latest)))
+        .collect()
+}
+
 impl Keyframes<'_> {
     fn check_clip(&mut self, clip: &crate::Clip) {
         let visual = &clip.visual;
@@ -872,6 +937,16 @@ impl<'a> Shown<'a> {
             sources: self.sources.clone(),
         };
         shown.normalize();
+        let shifts: HashMap<&CompositionId, Vec<(i64, i64)>> = project
+            .compositions
+            .iter()
+            .filter_map(|composition| {
+                Some((
+                    &composition.id,
+                    crate::time_offset::shift_spans(composition)?,
+                ))
+            })
+            .collect();
         for _ in 0..=project.compositions.len() + project.sources.len() {
             let mut next = Self {
                 compositions: self.compositions.clone(),
@@ -891,7 +966,10 @@ impl<'a> Shown<'a> {
                 let Some(spans) = shown.compositions.get(&composition.id) else {
                     continue;
                 };
-                for node in &composition.nodes {
+                let shifts = shifts.get(&composition.id);
+                for (position, node) in composition.nodes.iter().enumerate() {
+                    let shifted = shifts.map(|shifts| widened(spans, shifts[position]));
+                    let spans = shifted.as_ref().unwrap_or(spans);
                     match &node.op {
                         crate::NodeOp::Group { composition, .. } => {
                             next.compositions
@@ -1035,7 +1113,8 @@ pub(crate) fn node_keyed(
         crate::NodeOp::Clip {}
         | crate::NodeOp::Media { .. }
         | crate::NodeOp::Matte { .. }
-        | crate::NodeOp::GroupInput { .. } => {}
+        | crate::NodeOp::GroupInput { .. }
+        | crate::NodeOp::TimeOffset { .. } => {}
     }
 }
 

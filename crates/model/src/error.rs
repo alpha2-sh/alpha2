@@ -410,13 +410,22 @@ pub enum ModelError {
         /// The composition it names.
         target: CompositionId,
     },
+    /// A time offset node reads what has no other time.
+    InvalidTimeOffset {
+        /// The composition.
+        composition: CompositionId,
+        /// The time offset node.
+        node: NodeId,
+        /// What its input reaches.
+        problem: crate::TimeOffsetProblem,
+    },
     /// A composition uses itself through group nodes or composition sources.
     CompositionUsesItself {
         /// A composition on the loop.
         composition: CompositionId,
     },
-    /// Compositions nest, through group nodes or composition sources, more than
-    /// [`crate::MAX_COMPOSITION_DEPTH`] deep.
+    /// Compositions nest, through group nodes, composition sources or time offset nodes, more
+    /// than [`crate::MAX_COMPOSITION_DEPTH`] deep.
     CompositionNestedTooDeep {
         /// The first such composition, in document order.
         composition: CompositionId,
@@ -424,7 +433,8 @@ pub enum ModelError {
         maximum: usize,
     },
     /// The compositions draw more than [`crate::MAX_INLINED_NODES`] nodes, counting each group
-    /// node and composition-source media node as the nodes it draws.
+    /// node and composition-source media node as the nodes it draws and each time offset node
+    /// as the nodes it draws again.
     TooManyInlinedNodes {
         /// Largest supported count.
         maximum: usize,
@@ -803,6 +813,7 @@ impl ModelError {
             | Self::InvalidNodeSource { composition, .. }
             | Self::InvalidCompositionPorts { composition }
             | Self::UnknownGroupComposition { composition, .. }
+            | Self::InvalidTimeOffset { composition, .. }
             | Self::CompositionUsesItself { composition }
             | Self::CompositionNestedTooDeep { composition, .. }
             | Self::UnknownNodeResource { composition, .. } => Composition(composition),
@@ -984,6 +995,14 @@ impl fmt::Display for ModelError {
                 formatter,
                 "group node {node} of composition {composition} names unknown composition {target}"
             ),
+            Self::InvalidTimeOffset {
+                composition,
+                node,
+                problem,
+            } => write!(
+                formatter,
+                "time offset node {node} of composition {composition} {problem}"
+            ),
             Self::CompositionUsesItself { composition } => {
                 write!(formatter, "composition {composition} uses itself")
             }
@@ -992,11 +1011,11 @@ impl fmt::Display for ModelError {
                 maximum,
             } => write!(
                 formatter,
-                "composition {composition} nests compositions more than {maximum} deep"
+                "composition {composition} nests compositions and time offsets more than {maximum} deep"
             ),
             Self::TooManyInlinedNodes { maximum } => write!(
                 formatter,
-                "compositions draw more than {maximum} nodes, counting each group and composition source as the nodes it draws"
+                "compositions draw more than {maximum} nodes, counting each group and composition source as the nodes it draws and each time offset as the nodes it draws again"
             ),
             Self::FrameDrawsTooManyNodes {
                 clip,

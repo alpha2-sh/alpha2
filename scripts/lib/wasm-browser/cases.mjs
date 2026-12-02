@@ -128,6 +128,7 @@ import {
   videoColorContract,
   yuvAnamorphic,
 } from "./video.mjs";
+import { shiftedClipRead } from "./time-offset.mjs";
 import { heavyEffectSplit, splitFrameRejectedSubmission } from "./watchdog.mjs";
 import { pluginSilenceLongTasks } from "./plugin-perf.mjs";
 
@@ -173,6 +174,7 @@ export const cases = {
   "hdr-hevc-source-degraded": () => hdrHevcSource({ degraded: true }),
   "export-survives-frozen-page": exportSurvivesFrozenPage,
   "sdr-chroma-siting": sdrChromaSiting,
+  "time-offset-shifted-read": shiftedClipRead,
   "audio-clock-tracking": () => audioClockTracking(48_000),
   "audio-clock-tracking-other-rate": () => audioClockTracking(44_100),
   "audio-worklet-other-rate": audioWorkletOtherRate,
@@ -315,5 +317,6 @@ export const videoImportCases = new Set([
   "video-color-contract",
   "browser-video-conversion",
   "sdr-chroma-siting",
+  "time-offset-shifted-read",
   "presentation-cache-resize",
 ]);

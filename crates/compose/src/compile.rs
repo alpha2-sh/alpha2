@@ -3957,7 +3957,9 @@ fn remap_inputs(op: &mut NodeOp, ids: &BTreeMap<NodeId, NodeId>) {
             rename(from);
             rename(to);
         }
-        NodeOp::Transform { input, .. } | NodeOp::ShapeMask { input, .. } => rename(input),
+        NodeOp::Transform { input, .. }
+        | NodeOp::ShapeMask { input, .. }
+        | NodeOp::TimeOffset { input, .. } => rename(input),
         NodeOp::Merge { layers } => layers.iter_mut().for_each(|layer| rename(&mut layer.input)),
         NodeOp::Matte { input, matte, .. } => {
             rename(input);

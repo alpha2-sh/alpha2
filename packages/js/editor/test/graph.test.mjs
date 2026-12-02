@@ -1170,3 +1170,84 @@ test("multi-pass groups save as presets with the images and effects their passes
   );
   assert.deepEqual(graphIssues(own, "clip", applied), []);
 });
+
+test("a time offset node reads one input, drawn again where the node shifts it", async () => {
+  const { inputKeys, neededInputs, inputOf, withInput, compositionReads } =
+    await import("../dist/index.js");
+  const op = { type: "time_offset", input: "clip", offset: -8000 };
+  assert.deepEqual(inputKeys(op), ["input"]);
+  assert.deepEqual(neededInputs({ id: "earlier", bypass: true, op }), [
+    "input",
+  ]);
+  assert.equal(inputOf(op, "input"), "clip");
+  assert.deepEqual(withInput(op, "input", null), { ...op, input: null });
+  const look = {
+    id: "look",
+    nodes: [
+      { id: "clip", op: { type: "clip" } },
+      { id: "earlier", op },
+    ],
+    output: "earlier",
+  };
+  assert.equal(compositionReads([look]).drawsClip("look"), true);
+
+  const e = createEditor({ document: document() });
+  e.dispatch({ type: "graph.create", clipId: "c" });
+  const added = e.dispatch({
+    type: "graph.node.add",
+    compositionId: "c-fx",
+    node: { id: "earlier", op: { type: "time_offset", offset: -8000 } },
+  });
+  assert.equal(added.ok, true);
+  for (const command of [
+    {
+      type: "graph.connect",
+      compositionId: "c-fx",
+      from: "clip",
+      to: "earlier",
+      input: "input",
+    },
+    { type: "graph.output", compositionId: "c-fx", nodeId: "earlier" },
+  ])
+    assert.equal(e.dispatch(command).ok, true);
+  assert.deepEqual(nodes(e).earlier.op, op);
+  assert.deepEqual(
+    graphIssues(e.document.project.compositions[0], "clip", e.document.project),
+    [],
+  );
+  const grouped = e.dispatch({
+    type: "graph.group",
+    compositionId: "c-fx",
+    ids: ["earlier"],
+  });
+  assert.equal(grouped.ok, false);
+  assert.match(grouped.error.message, /shifts a group input/);
+});
+
+test("a draft whose time offsets double what they draw is walked within what a project draws", () => {
+  const nodes = [{ id: "both0", op: { type: "clip" } }];
+  for (let level = 1; level <= 60; level += 1) {
+    const below = `both${level - 1}`;
+    nodes.push(
+      {
+        id: `left${level}`,
+        op: { type: "time_offset", input: below, offset: 4000 },
+      },
+      {
+        id: `right${level}`,
+        op: { type: "time_offset", input: below, offset: -4000 },
+      },
+      {
+        id: `both${level}`,
+        op: {
+          type: "merge",
+          layers: [{ input: `left${level}` }, { input: `right${level}` }],
+        },
+      },
+    );
+  }
+  assert.deepEqual(
+    graphIssues({ id: "ladder", nodes, output: "both60" }, "clip"),
+    [],
+  );
+});
