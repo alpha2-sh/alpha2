@@ -142,11 +142,7 @@ function documentedTag(variant) {
   return { ...variant, properties };
 }
 
-/**
- * The `data` value mode reads a data set and the `split` mode holds numbers, so their fields do
- * not depend on the value's type.
- */
-function isDataMode(variant) {
+function fieldsIgnoreValueType(variant) {
   return ["data", "split"].includes(variant?.properties?.mode?.const);
 }
 
@@ -186,7 +182,7 @@ function render(node, generic) {
     return variants
       .map(
         (variant) =>
-          `\n| ${render(documentedTag(variant), isDataMode(variant) ? undefined : generic)}`,
+          `\n| ${render(documentedTag(variant), fieldsIgnoreValueType(variant) ? undefined : generic)}`,
       )
       .join("");
   }

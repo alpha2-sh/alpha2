@@ -735,8 +735,6 @@ report({
 `;
 }
 
-// A clip's `audio.stream` and `audio.channel_map` in a browser: the mediabunny track a stream
-// names, uploaded per stream, mixed with the mapped channels.
 export function audioStreamSelection() {
   return `
 const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");

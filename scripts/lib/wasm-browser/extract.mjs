@@ -288,9 +288,6 @@ report({
 `;
 }
 
-// Every case of tests/cases/surface-conformance.json the page can run, which covers edits through
-// wasm, the digest fixture over each source this browser decodes (H.264 always), the packed
-// plugins' wasm artifacts, and timeline inputs drawn and mixed by the CPU renderer.
 export function pluginConformance() {
   return `${prelude}
 const { engineTimelineAudio, mediaAudioSupply } = await import("alpha2/extract");
