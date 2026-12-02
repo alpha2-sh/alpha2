@@ -56,7 +56,7 @@ pub const MAX_AUDIO_SENDS: usize = 8;
 /// Most bands one equalizer holds.
 pub const MAX_EQ_BANDS: usize = 16;
 
-/// The quietest compressor threshold or ducking depth, in decibels; both are at most 0 dB.
+/// The quietest compressor threshold or ducker depth, in decibels; both are at most 0 dB.
 pub const MIN_LEVEL_DB: f32 = -96.0;
 
 /// Longest compressor lookahead, in milliseconds.
@@ -104,9 +104,11 @@ impl EqBand {
     }
 }
 
-/// A serializable single-input audio effect applied to a clip or track bus.
+/// A serializable audio effect applied to a clip, a track, a bus or the master.
 ///
-/// Sidechain ducking takes a second input, so it is authored per track through [`Ducking`].
+/// An effect with a `sidechain` follows the level of that track or bus instead of its own
+/// input: its signal after its effects and before its fader and pan. A clip's effects take
+/// none.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -132,6 +134,22 @@ pub enum AudioEffect {
         /// Lookahead in milliseconds, at most [`MAX_LOOKAHEAD_MS`]. Reported as graph latency.
         #[serde(default)]
         lookahead_ms: f32,
+        /// The track or bus whose level drives the reduction; absent, the effect's own input.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sidechain: Option<AudioNodeRef>,
+    },
+    /// Lowers the signal while its key sounds.
+    Ducker {
+        /// The track or bus whose level drives the attenuation.
+        sidechain: AudioNodeRef,
+        /// Linear key level above which attenuation begins. Positive.
+        threshold: f32,
+        /// Maximum attenuation in decibels, from [`MIN_LEVEL_DB`] to 0.
+        depth_db: f32,
+        /// Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].
+        attack_ms: f32,
+        /// Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].
+        release_ms: f32,
     },
     /// Schroeder reverberation.
     Reverb {
@@ -150,7 +168,7 @@ impl AudioEffect {
     #[must_use]
     pub fn delay_ticks(&self) -> u64 {
         match self {
-            Self::Eq { .. } => 0,
+            Self::Eq { .. } | Self::Ducker { .. } => 0,
             Self::Compressor { .. } => self.lookahead_ticks(),
             Self::Reverb { .. } => u64::from(REVERB_DELAY_MS) * u64::from(TICKS_PER_MS),
         }
@@ -170,6 +188,16 @@ impl AudioEffect {
         }
     }
 
+    /// The track or bus this effect is keyed by, if any.
+    #[must_use]
+    pub const fn sidechain(&self) -> Option<&AudioNodeRef> {
+        match self {
+            Self::Compressor { sidechain, .. } => sidechain.as_ref(),
+            Self::Ducker { sidechain, .. } => Some(sidechain),
+            Self::Eq { .. } | Self::Reverb { .. } => None,
+        }
+    }
+
     pub(crate) fn is_valid(&self) -> bool {
         match self {
             Self::Eq { bands } => {
@@ -183,6 +211,7 @@ impl AudioEffect {
                 attack_ms,
                 release_ms,
                 lookahead_ms,
+                sidechain: _,
             } => {
                 threshold_db.is_finite()
                     && (MIN_LEVEL_DB..=0.0).contains(threshold_db)
@@ -197,35 +226,21 @@ impl AudioEffect {
                 damping,
                 mix,
             } => unit(*room_size) && unit(*damping) && unit(*mix),
+            Self::Ducker {
+                sidechain: _,
+                threshold,
+                depth_db,
+                attack_ms,
+                release_ms,
+            } => {
+                threshold.is_finite()
+                    && *threshold > 0.0
+                    && depth_db.is_finite()
+                    && (MIN_LEVEL_DB..=0.0).contains(depth_db)
+                    && positive_ms(*attack_ms)
+                    && positive_ms(*release_ms)
+            }
         }
-    }
-}
-
-/// Sidechain ducking authored on the track that is attenuated.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Ducking {
-    /// Track whose mixed output drives the envelope follower.
-    pub sidechain_track: TrackId,
-    /// Linear level above which attenuation begins. Positive.
-    pub threshold: f32,
-    /// Maximum attenuation in decibels, from [`MIN_LEVEL_DB`] to 0.
-    pub depth_db: f32,
-    /// Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].
-    pub attack_ms: f32,
-    /// Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].
-    pub release_ms: f32,
-}
-
-impl Ducking {
-    fn is_valid(&self) -> bool {
-        self.threshold.is_finite()
-            && self.threshold > 0.0
-            && self.depth_db.is_finite()
-            && (MIN_LEVEL_DB..=0.0).contains(&self.depth_db)
-            && positive_ms(self.attack_ms)
-            && positive_ms(self.release_ms)
     }
 }
 
@@ -276,7 +291,8 @@ pub struct AudioProperties {
     /// Silences this clip without removing it.
     #[serde(default)]
     pub muted: bool,
-    /// Ordered single-input effects applied before the track bus, at most [`MAX_CHAIN_EFFECTS`].
+    /// Ordered effects applied before the track bus, at most [`MAX_CHAIN_EFFECTS`]. None takes
+    /// a `sidechain`.
     #[serde(default)]
     #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_CHAIN_EFFECTS }>")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_CHAIN_EFFECTS)))]
@@ -340,7 +356,10 @@ impl AudioProperties {
             && self.fade_in.ticks() >= 0
             && self.fade_out.ticks() >= 0
             && self.effects.len() <= MAX_CHAIN_EFFECTS
-            && self.effects.iter().all(AudioEffect::is_valid)
+            && self
+                .effects
+                .iter()
+                .all(|effect| effect.is_valid() && effect.sidechain().is_none())
             && self.channels.as_deref().is_none_or(valid_channel_selection)
     }
 }
@@ -364,21 +383,18 @@ pub struct TrackAudio {
     /// Animated stereo position applied after the clip mix, from `-1` (left) to `1` (right).
     #[serde(default = "center_pan")]
     pub pan: Animated<f32>,
-    /// Silences this bus on its output and its sends.
+    /// Silences this bus on its output, its sends and as a key.
     #[serde(default)]
     pub muted: bool,
     /// Restricts the mix to what flows through soloed tracks and buses when any sets this.
     #[serde(default)]
     pub solo: bool,
-    /// Ordered single-input effects applied to the summed clip signal, at most
-    /// [`MAX_CHAIN_EFFECTS`].
+    /// Ordered effects applied to the summed clip signal, at most [`MAX_CHAIN_EFFECTS`].
     #[serde(default)]
     #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_CHAIN_EFFECTS }>")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_CHAIN_EFFECTS)))]
     pub effects: Vec<AudioEffect>,
-    /// Optional sidechain attenuation driven by another track.
-    #[serde(default)]
-    pub ducking: Option<Ducking>,
+
     /// The bus this track outputs to; absent is the master.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<BusId>,
@@ -397,7 +413,6 @@ impl Default for TrackAudio {
             muted: false,
             solo: false,
             effects: Vec::new(),
-            ducking: None,
             output: None,
             sends: Vec::new(),
         }
@@ -410,7 +425,6 @@ impl TrackAudio {
             && valid_pan(&self.pan)
             && self.effects.len() <= MAX_CHAIN_EFFECTS
             && self.effects.iter().all(AudioEffect::is_valid)
-            && self.ducking.as_ref().is_none_or(Ducking::is_valid)
             && self.sends.len() <= MAX_AUDIO_SENDS
     }
 }
@@ -540,8 +554,7 @@ pub struct MasterAudio {
     /// Animated linear master amplitude constrained to `0..=MAX_GAIN`.
     #[serde(default = "unit_gain")]
     pub gain: Animated<f32>,
-    /// Ordered single-input effects applied to the summed track buses, at most
-    /// [`MAX_CHAIN_EFFECTS`].
+    /// Ordered effects applied to what is routed to the master, at most [`MAX_CHAIN_EFFECTS`].
     #[serde(default)]
     #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_CHAIN_EFFECTS }>")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_CHAIN_EFFECTS)))]

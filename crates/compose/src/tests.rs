@@ -302,8 +302,11 @@ fn a_music_bed_ducks_under_the_body() {
     }));
     let tracks = tracks(&compiled);
     assert_eq!(
-        tracks[1]["audio"]["ducking"]["sidechain_track"],
-        tracks[0]["id"]
+        tracks[1]["audio"]["effects"],
+        json!([{
+            "type": "ducker", "sidechain": {"track": tracks[0]["id"]}, "threshold": 0.05,
+            "depth_db": -12.0, "attack_ms": 20.0, "release_ms": 300.0
+        }])
     );
     assert_eq!(tracks[1]["clips"][0]["timeline_range"]["end"], 10 * SECOND);
 }

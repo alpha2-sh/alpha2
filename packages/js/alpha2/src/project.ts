@@ -35,6 +35,7 @@ import { dataProblems } from "./project-data.js";
 import {
   routeAudio,
   type RoutedAudio,
+  type RoutedKey,
   type RoutedNode,
 } from "./audio-routing.js";
 import { shortestFloat32 } from "./float32.js";
@@ -348,8 +349,6 @@ function invariantProblems(value: unknown): string[] {
   const routed = routedAudio(project.audio, loads);
   for (const problem of routed.problems) problems.push(problem);
   for (const problem of audioEffectProblems(project.audio, loads, routed))
-    problems.push(problem);
-  for (const problem of duckingProblems(tracks, trackIds))
     problems.push(problem);
   return problems;
 }
@@ -824,30 +823,6 @@ function adjustmentTransitionProblems(
   return problems;
 }
 
-function duckingProblems(
-  tracks: readonly unknown[],
-  trackIds: ReadonlySet<string>,
-): string[] {
-  const problems: string[] = [];
-  const cyclic = duckingCycles(tracks as readonly Track[]);
-  for (const track of tracks) {
-    if (!isRecord(track)) continue;
-    const ducking = isRecord(track.audio) ? track.audio.ducking : undefined;
-    if (ducking == null) continue;
-    const trackId = text(track.id);
-    if (!validDucking(ducking)) {
-      problems.push(`track ${trackId} has invalid ducking settings`);
-    }
-    const sidechain = isRecord(ducking) ? text(ducking.sidechain_track) : "";
-    if (sidechain === trackId || cyclic.has(trackId)) {
-      problems.push(`track ${trackId} has an unusable ducking sidechain`);
-    } else if (!trackIds.has(sidechain)) {
-      problems.push(`track ${trackId} ducks from unknown track ${sidechain}`);
-    }
-  }
-  return problems;
-}
-
 // Validation caches. Deep-frozen plain data cannot change, so an edit pays only for what it
 // changed. Only passes are cached; problems are always rewalked.
 const immutable = new WeakSet<object>();
@@ -1040,8 +1015,7 @@ function invariantsHold(value: unknown): boolean {
     frameNodesOver(summaries.map((summary) => summary.frames)) === undefined &&
     busProblems(project.audio, tracks).length === 0 &&
     routed.problems.length === 0 &&
-    audioEffectProblems(project.audio, loads, routed).length === 0 &&
-    duckingProblems(tracks, trackIds).length === 0
+    audioEffectProblems(project.audio, loads, routed).length === 0
   );
 }
 
@@ -2498,7 +2472,7 @@ function audioProblems(clipId: string, audio: unknown): string[] {
   ) {
     problems.push(`clip ${clipId} has a negative fade`);
   }
-  if (!validEffects(audio.effects)) {
+  if (!validEffects(audio.effects) || effectKeys(audio.effects).length > 0) {
     problems.push(`clip ${clipId} has invalid audio effects`);
   }
   if (audio.channels != null && !validChannelSelection(audio.channels)) {
@@ -2971,6 +2945,7 @@ function validAudioEffect(effect: unknown): boolean {
     case "compressor": {
       const lookahead = optionalFinite(effect.lookahead_ms, 0);
       return (
+        (effect.sidechain == null || isRecord(effect.sidechain)) &&
         finiteNumber(effect.threshold_db) &&
         effect.threshold_db >= MIN_LEVEL_DB &&
         effect.threshold_db <= 0 &&
@@ -2986,9 +2961,40 @@ function validAudioEffect(effect: unknown): boolean {
       return [effect.room_size, effect.damping, effect.mix].every(
         (value) => finiteNumber(value) && value >= 0 && value <= 1,
       );
+    case "ducker":
+      return (
+        isRecord(effect.sidechain) &&
+        finiteNumber(effect.threshold) &&
+        effect.threshold > 0 &&
+        finiteNumber(effect.depth_db) &&
+        effect.depth_db >= MIN_LEVEL_DB &&
+        effect.depth_db <= 0 &&
+        positiveMs(effect.attack_ms) &&
+        positiveMs(effect.release_ms)
+      );
     default:
       return false;
   }
+}
+
+// Mirrors `AudioEffect::sidechain` over a chain, with the lookahead a key is aligned by.
+function effectKeys(effects: unknown): RoutedKey[] {
+  if (!Array.isArray(effects)) return [];
+  const keys: RoutedKey[] = [];
+  let lookaheadFromEffect = 0;
+  for (const effect of [...(effects as unknown[])].reverse()) {
+    if (!isRecord(effect)) continue;
+    lookaheadFromEffect += effectLookaheadTicks(effect);
+    const sidechain = effect.sidechain;
+    if (
+      !isRecord(sidechain) ||
+      (effect.type !== "compressor" && effect.type !== "ducker")
+    )
+      continue;
+    const kind = "track" in sidechain ? "track" : "bus";
+    keys.unshift({ kind, id: text(sidechain[kind]), lookaheadFromEffect });
+  }
+  return keys;
 }
 
 function validEffects(effects: unknown): boolean {
@@ -3032,6 +3038,7 @@ function chainLoad(effects: unknown): {
 }
 
 interface TrackAudioLoad {
+  readonly id: string;
   readonly count: number;
   readonly delay: number;
   readonly clips: readonly ClipEffectHold[];
@@ -3052,18 +3059,15 @@ interface AudioLoadEdge {
   readonly delay: number;
 }
 
-function routedNode(
-  label: string,
-  audio: unknown,
-  lookahead: number,
-): RoutedNode {
+function routedNode(label: string, audio: unknown): RoutedNode {
   const record = isRecord(audio) ? audio : {};
   const sends = Array.isArray(record.sends) ? record.sends : [];
   return {
     label,
     output: record.output == null ? undefined : text(record.output),
     sends: sends.map((send: unknown) => (isRecord(send) ? text(send.to) : "")),
-    lookahead,
+    lookahead: chainLoad(record.effects).lookahead,
+    keys: effectKeys(record.effects),
   };
 }
 
@@ -3077,13 +3081,16 @@ function routedAudio(
   tracks: readonly (TrackAudioLoad | undefined)[],
 ): RoutedAudio {
   const buses = audioBuses(master).filter(isRecord);
+  const masterEffects = isRecord(master) ? master.effects : undefined;
   return routeAudio(
-    tracks.map((track) => track?.route ?? routedNode("track ", undefined, 0)),
-    buses.map((bus) =>
-      routedNode(`bus ${text(bus.id)}`, bus, chainLoad(bus.effects).lookahead),
-    ),
+    tracks.map((track) => track?.route ?? routedNode("track ", undefined)),
+    tracks.map((track) => track?.id ?? ""),
+    buses.map((bus) => routedNode(`bus ${text(bus.id)}`, bus)),
     buses.map((bus) => text(bus.id)),
-    chainLoad(isRecord(master) ? master.effects : undefined).lookahead,
+    {
+      lookahead: chainLoad(masterEffects).lookahead,
+      keys: effectKeys(masterEffects),
+    },
   );
 }
 
@@ -3183,10 +3190,11 @@ function trackAudioLoad(track: unknown): TrackAudioLoad | undefined {
       });
     }
   return {
+    id: text(track.id),
     count: bus.count,
     delay: bus.delay,
     clips,
-    route: routedNode(`track ${text(track.id)}`, track.audio, bus.lookahead),
+    route: routedNode(`track ${text(track.id)}`, track.audio),
   };
 }
 
@@ -3258,19 +3266,6 @@ function audioEffectProblems(
   return problems;
 }
 
-function validDucking(ducking: unknown): boolean {
-  return (
-    isRecord(ducking) &&
-    finiteNumber(ducking.threshold) &&
-    ducking.threshold > 0 &&
-    finiteNumber(ducking.depth_db) &&
-    ducking.depth_db >= MIN_LEVEL_DB &&
-    ducking.depth_db <= 0 &&
-    positiveMs(ducking.attack_ms) &&
-    positiveMs(ducking.release_ms)
-  );
-}
-
 function validTrackAudio(audio: unknown): boolean {
   if (audio === undefined) return true;
   return (
@@ -3278,7 +3273,6 @@ function validTrackAudio(audio: unknown): boolean {
     validScalarAnimation(audio.gain, 0, MAX_GAIN) &&
     validScalarAnimation(audio.pan, -1, 1) &&
     validEffects(audio.effects) &&
-    (audio.ducking == null || validDucking(audio.ducking)) &&
     validSends(audio.sends)
   );
 }
@@ -5694,42 +5688,6 @@ function matteProblems(
     }
   }
   return problems;
-}
-
-// Tracks whose ducking sidechain leads back to themselves. Each track names at most one sidechain,
-// so each step is visited once over all walks. A repeated id means its first track, as in Rust.
-function duckingCycles(tracks: readonly Track[]): ReadonlySet<string> {
-  const sidechains = new Map<string, string | undefined>();
-  for (const track of tracks) {
-    if (!isRecord(track) || sidechains.has(text(track.id))) continue;
-    const audio = track.audio;
-    const ducking = isRecord(audio) ? audio.ducking : undefined;
-    sidechains.set(
-      text(track.id),
-      isRecord(ducking) ? text(ducking.sidechain_track) : undefined,
-    );
-  }
-  const cyclic = new Set<string>();
-  // A walk that meets its own mark has closed a cycle.
-  const walkOf = new Map<string, number>();
-  let walk = 0;
-  for (const start of sidechains.keys()) {
-    walk += 1;
-    let cursor: string | undefined = start;
-    const path: string[] = [];
-    while (cursor !== undefined && sidechains.has(cursor)) {
-      const seen = walkOf.get(cursor);
-      if (seen !== undefined) {
-        if (seen === walk)
-          for (const id of path.slice(path.indexOf(cursor))) cyclic.add(id);
-        break;
-      }
-      walkOf.set(cursor, walk);
-      path.push(cursor);
-      cursor = sidechains.get(cursor);
-    }
-  }
-  return cyclic;
 }
 
 /** What a {@link LintIssue} is about. */

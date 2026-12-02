@@ -302,7 +302,7 @@ pub enum ModelError {
         /// Clip containing the invalid audio data.
         clip: ClipId,
     },
-    /// A track bus has an invalid gain, pan, effect, or ducking parameter.
+    /// A track bus has an invalid gain, pan or effect parameter, or too many sends.
     InvalidTrackAudio {
         /// Track containing the invalid bus data.
         track: TrackId,
@@ -333,7 +333,7 @@ pub enum ModelError {
         /// The repeated id.
         bus: BusId,
     },
-    /// Outputs and sends lead from a track or bus back to itself.
+    /// Outputs, sends and effect keys lead from a track or bus back to itself.
     AudioRoutingCycle {
         /// The first track or bus, in document order, on a cycle.
         node: AudioNodeRef,
@@ -345,12 +345,12 @@ pub enum ModelError {
         /// Largest supported count.
         maximum: usize,
     },
-    /// A ducking sidechain names a missing track, itself, or forms a cycle.
-    InvalidDuckingSidechain {
-        /// Track whose ducking reference is unusable.
-        track: TrackId,
-        /// Referenced sidechain track.
-        sidechain: TrackId,
+    /// An effect's `sidechain` names a track or bus the project does not have.
+    UnknownAudioSidechain {
+        /// Track or bus whose effect it is; `None` is the master.
+        owner: Option<AudioNodeRef>,
+        /// The missing track or bus.
+        sidechain: AudioNodeRef,
     },
     /// A clip names an absent composition.
     UnknownComposition {
@@ -757,6 +757,7 @@ impl ModelError {
             | Self::TooManyAudioEffects { .. }
             | Self::TooMuchAudioDelay { .. }
             | Self::TooManyAudioBuses { .. }
+            | Self::UnknownAudioSidechain { owner: None, .. }
             | Self::ZeroCanvasDimension
             | Self::CanvasDimensionTooLarge { .. }
             | Self::CanvasPixelBudgetExceeded { .. }
@@ -797,13 +798,15 @@ impl ModelError {
             Self::InvalidAudioBus { bus } | Self::DuplicateAudioBus { bus } => Bus(bus),
             Self::InvalidAudioSend { from: node, .. }
             | Self::UnknownAudioBus { from: node, .. }
+            | Self::UnknownAudioSidechain {
+                owner: Some(node), ..
+            }
             | Self::AudioRoutingCycle { node } => match node {
                 AudioNodeRef::Track(track) => Track(track),
                 AudioNodeRef::Bus(bus) => Bus(bus),
             },
             Self::DuplicateTrackId(track)
             | Self::InvalidTrackAudio { track }
-            | Self::InvalidDuckingSidechain { track, .. }
             | Self::InvalidCaptions { track }
             | Self::UnknownCaptionStyle { track, .. }
             | Self::InvalidCaptionCueStyle { track, .. }
@@ -962,9 +965,16 @@ impl fmt::Display for ModelError {
                     "project has {found} audio buses; the maximum is {maximum}"
                 )
             }
-            Self::InvalidDuckingSidechain { track, sidechain } => write!(
+            Self::UnknownAudioSidechain {
+                owner: Some(owner),
+                sidechain,
+            } => write!(formatter, "{owner} keys an effect from unknown {sidechain}"),
+            Self::UnknownAudioSidechain {
+                owner: None,
+                sidechain,
+            } => write!(
                 formatter,
-                "track {track} cannot duck from sidechain track {sidechain}"
+                "the master bus keys an effect from unknown {sidechain}"
             ),
             Self::UnknownComposition { clip, composition } => {
                 write!(

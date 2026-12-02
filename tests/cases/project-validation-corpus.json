@@ -4351,9 +4351,9 @@
     "valid": false,
     "rejected_by": "model",
     "problems": [
-      "track t2 has an unusable ducking sidechain"
+      "track t2 is on an audio routing cycle"
     ],
-    "error": "track t2 cannot duck from sidechain track t2",
+    "error": "track t2 is on an audio routing cycle",
     "project": {
       "schema_version": 1,
       "id": "p1",
@@ -4443,13 +4443,18 @@
             ],
             "transitions": [],
             "audio": {
-              "ducking": {
-                "sidechain_track": "t2",
-                "threshold": 0.5,
-                "depth_db": -12,
-                "attack_ms": 10,
-                "release_ms": 100
-              }
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "t2"
+                  },
+                  "threshold": 0.5,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 100
+                }
+              ]
             }
           }
         ]
@@ -4461,9 +4466,9 @@
     "valid": false,
     "rejected_by": "model",
     "problems": [
-      "track t2 ducks from unknown track zz"
+      "track t2 keys an effect from unknown track zz"
     ],
-    "error": "track t2 cannot duck from sidechain track zz",
+    "error": "track t2 keys an effect from unknown track zz",
     "project": {
       "schema_version": 1,
       "id": "p1",
@@ -4553,13 +4558,18 @@
             ],
             "transitions": [],
             "audio": {
-              "ducking": {
-                "sidechain_track": "zz",
-                "threshold": 0.5,
-                "depth_db": -12,
-                "attack_ms": 10,
-                "release_ms": 100
-              }
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "zz"
+                  },
+                  "threshold": 0.5,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 100
+                }
+              ]
             }
           }
         ]
@@ -4658,13 +4668,18 @@
             ],
             "transitions": [],
             "audio": {
-              "ducking": {
-                "sidechain_track": "t1",
-                "threshold": 0.5,
-                "depth_db": -12,
-                "attack_ms": 10,
-                "release_ms": 100
-              }
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "t1"
+                  },
+                  "threshold": 0.5,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 100
+                }
+              ]
             }
           }
         ]
@@ -4676,10 +4691,10 @@
     "valid": false,
     "rejected_by": "model",
     "problems": [
-      "track t1 has an unusable ducking sidechain",
-      "track t2 has an unusable ducking sidechain"
+      "track t1 is on an audio routing cycle",
+      "track t2 is on an audio routing cycle"
     ],
-    "error": "track t1 cannot duck from sidechain track t2",
+    "error": "track t1 is on an audio routing cycle",
     "project": {
       "schema_version": 1,
       "id": "p1",
@@ -4749,13 +4764,18 @@
             ],
             "transitions": [],
             "audio": {
-              "ducking": {
-                "sidechain_track": "t2",
-                "threshold": 0.5,
-                "depth_db": -12,
-                "attack_ms": 10,
-                "release_ms": 100
-              }
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "t2"
+                  },
+                  "threshold": 0.5,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 100
+                }
+              ]
             }
           },
           {
@@ -4778,13 +4798,18 @@
             ],
             "transitions": [],
             "audio": {
-              "ducking": {
-                "sidechain_track": "t1",
-                "threshold": 0.5,
-                "depth_db": -12,
-                "attack_ms": 10,
-                "release_ms": 100
-              }
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "t1"
+                  },
+                  "threshold": 0.5,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 100
+                }
+              ]
             }
           }
         ]
@@ -7517,6 +7542,1507 @@
           ]
         }
       ]
+    }
+  },
+  {
+    "name": "audio-keys-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "output": "dialogue"
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": [],
+            "audio": {
+              "output": "music",
+              "effects": [
+                {
+                  "type": "compressor",
+                  "threshold_db": -18,
+                  "ratio": 3,
+                  "attack_ms": 5,
+                  "release_ms": 80,
+                  "lookahead_ms": 0,
+                  "sidechain": {
+                    "bus": "dialogue"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "ducker",
+            "sidechain": {
+              "bus": "dialogue"
+            },
+            "threshold": 0.1,
+            "depth_db": -12,
+            "attack_ms": 10,
+            "release_ms": 200
+          },
+          {
+            "type": "compressor",
+            "threshold_db": -18,
+            "ratio": 3,
+            "attack_ms": 5,
+            "release_ms": 80,
+            "lookahead_ms": 0,
+            "sidechain": {
+              "track": "t2"
+            }
+          }
+        ],
+        "buses": [
+          {
+            "id": "dialogue"
+          },
+          {
+            "id": "music",
+            "effects": [
+              {
+                "type": "compressor",
+                "threshold_db": -18,
+                "ratio": 3,
+                "attack_ms": 5,
+                "release_ms": 80,
+                "lookahead_ms": 5,
+                "sidechain": {
+                  "track": "t1"
+                }
+              },
+              {
+                "type": "ducker",
+                "sidechain": {
+                  "bus": "dialogue"
+                },
+                "threshold": 0.1,
+                "depth_db": -12,
+                "attack_ms": 10,
+                "release_ms": 200
+              },
+              {
+                "type": "compressor",
+                "threshold_db": -18,
+                "ratio": 3,
+                "attack_ms": 5,
+                "release_ms": 80,
+                "lookahead_ms": 10
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-key-unknown-bus",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track t2 keys an effect from unknown bus absent"
+    ],
+    "error": "track t2 keys an effect from unknown bus absent",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": [],
+            "audio": {
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "bus": "absent"
+                  },
+                  "threshold": 0.1,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 200
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-key-unknown-track-on-a-bus",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus a keys an effect from unknown track absent"
+    ],
+    "error": "bus a keys an effect from unknown track absent",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "effects": [
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "compressor",
+                "threshold_db": -18,
+                "ratio": 3,
+                "attack_ms": 5,
+                "release_ms": 80,
+                "lookahead_ms": 0,
+                "sidechain": {
+                  "track": "absent"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-key-unknown-on-the-master",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the master bus keys an effect from unknown bus absent"
+    ],
+    "error": "the master bus keys an effect from unknown bus absent",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "compressor",
+            "threshold_db": -18,
+            "ratio": 3,
+            "attack_ms": 5,
+            "release_ms": 80,
+            "lookahead_ms": 0,
+            "sidechain": {
+              "bus": "absent"
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-key-own-track",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track t1 is on an audio routing cycle"
+    ],
+    "error": "track t1 is on an audio routing cycle",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "effects": [
+                {
+                  "type": "compressor",
+                  "threshold_db": -18,
+                  "ratio": 3,
+                  "attack_ms": 5,
+                  "release_ms": 80,
+                  "lookahead_ms": 0,
+                  "sidechain": {
+                    "track": "t1"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-key-own-bus",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus a is on an audio routing cycle"
+    ],
+    "error": "bus a is on an audio routing cycle",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "effects": [
+              {
+                "type": "ducker",
+                "sidechain": {
+                  "bus": "a"
+                },
+                "threshold": 0.1,
+                "depth_db": -12,
+                "attack_ms": 10,
+                "release_ms": 200
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-key-cycle-through-an-output",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track t1 is on an audio routing cycle",
+      "bus a is on an audio routing cycle"
+    ],
+    "error": "track t1 is on an audio routing cycle",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "output": "a",
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "bus": "a"
+                  },
+                  "threshold": 0.1,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 200
+                }
+              ]
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-key-cycle-through-two-buses",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track t2 is on an audio routing cycle",
+      "bus a is on an audio routing cycle",
+      "bus b is on an audio routing cycle"
+    ],
+    "error": "track t2 is on an audio routing cycle",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": [],
+            "audio": {
+              "output": "a",
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "bus": "b"
+                  },
+                  "threshold": 0.1,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 200
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "output": "b"
+          },
+          {
+            "id": "b"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-key-on-a-clip-effect",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "clip c1 has invalid audio effects"
+    ],
+    "error": "clip c1 has invalid audio properties",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "effects": [
+                    {
+                      "type": "compressor",
+                      "threshold_db": -18,
+                      "ratio": 3,
+                      "attack_ms": 5,
+                      "release_ms": 80,
+                      "lookahead_ms": 0,
+                      "sidechain": {
+                        "track": "t2"
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-ducker-on-a-clip",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "clip c1 has invalid audio effects"
+    ],
+    "error": "clip c1 has invalid audio properties",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "effects": [
+                    {
+                      "type": "ducker",
+                      "sidechain": {
+                        "track": "t2"
+                      },
+                      "threshold": 0.1,
+                      "depth_db": -12,
+                      "attack_ms": 10,
+                      "release_ms": 200
+                    }
+                  ]
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-ducker-without-a-sidechain",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].audio.effects[0].sidechain is required"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "effects": [
+                {
+                  "type": "ducker",
+                  "threshold": 0.1,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 200
+                }
+              ]
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-sidechain-names-two-nodes",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].audio.effects[0].sidechain matches none of its allowed forms"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "t2",
+                    "bus": "a"
+                  },
+                  "threshold": 0.1,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 200
+                }
+              ]
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-track-ducking-field-is-gone",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].audio has unknown field \"ducking\""
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "ducking": null
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-ducker-depth-positive",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus a has invalid audio bus settings"
+    ],
+    "error": "bus a has invalid audio bus settings",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "effects": [
+              {
+                "type": "ducker",
+                "sidechain": {
+                  "track": "t1"
+                },
+                "threshold": 0.1,
+                "depth_db": 3,
+                "attack_ms": 10,
+                "release_ms": 200
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-master-ducker-threshold-zero",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the project master bus is invalid"
+    ],
+    "error": "the project master bus is invalid",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "ducker",
+            "sidechain": {
+              "track": "t1"
+            },
+            "threshold": 0,
+            "depth_db": -12,
+            "attack_ms": 10,
+            "release_ms": 200
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-key-after-a-lookahead-holds-no-delay-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": [],
+            "audio": {
+              "effects": [
+                {
+                  "type": "compressor",
+                  "threshold_db": -18,
+                  "ratio": 3,
+                  "attack_ms": 5,
+                  "release_ms": 80,
+                  "lookahead_ms": 100
+                },
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "t1"
+                  },
+                  "threshold": 0.1,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 200
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "$repeat": 62,
+            "item": {
+              "id": "bus-{i}",
+              "effects": [
+                {
+                  "$repeat": 12,
+                  "item": {
+                    "type": "reverb",
+                    "room_size": 0.5,
+                    "damping": 0.5,
+                    "mix": 0.25
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "last",
+            "effects": [
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-key-into-a-lookahead-holds-delay",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "project audio effects hold 120040 ms of delay at tick 0; the maximum at once is 120000 ms"
+    ],
+    "error": "project audio effects hold 120040 ms of delay at tick 0; the maximum at once is 120000 ms",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": [],
+            "audio": {
+              "effects": [
+                {
+                  "type": "compressor",
+                  "threshold_db": -18,
+                  "ratio": 3,
+                  "attack_ms": 5,
+                  "release_ms": 80,
+                  "lookahead_ms": 100,
+                  "sidechain": {
+                    "track": "t1"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "$repeat": 62,
+            "item": {
+              "id": "bus-{i}",
+              "effects": [
+                {
+                  "$repeat": 12,
+                  "item": {
+                    "type": "reverb",
+                    "room_size": 0.5,
+                    "damping": 0.5,
+                    "mix": 0.25
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "last",
+            "effects": [
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              },
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": 0.25
+              }
+            ]
+          }
+        ]
+      }
     }
   },
   {
@@ -33402,13 +34928,18 @@
             ],
             "transitions": [],
             "audio": {
-              "ducking": {
-                "sidechain_track": "narration",
-                "threshold": 0.5,
-                "depth_db": -12,
-                "attack_ms": 10,
-                "release_ms": 100
-              }
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "narration"
+                  },
+                  "threshold": 0.5,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 100
+                }
+              ]
             }
           },
           {
@@ -33431,13 +34962,18 @@
             ],
             "transitions": [],
             "audio": {
-              "ducking": {
-                "sidechain_track": "dialogue",
-                "threshold": 0.5,
-                "depth_db": -12,
-                "attack_ms": 10,
-                "release_ms": 100
-              }
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "dialogue"
+                  },
+                  "threshold": 0.5,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 100
+                }
+              ]
             }
           }
         ]
@@ -34101,8 +35637,7 @@
     "valid": false,
     "rejected_by": "model",
     "problems": [
-      "track t2 has invalid audio bus settings",
-      "track t2 has invalid ducking settings"
+      "track t2 has invalid audio bus settings"
     ],
     "error": "track t2 has invalid audio bus settings",
     "project": {
@@ -34215,13 +35750,18 @@
             ],
             "transitions": [],
             "audio": {
-              "ducking": {
-                "sidechain_track": "t1",
-                "threshold": 0,
-                "depth_db": -12,
-                "attack_ms": 10,
-                "release_ms": 100
-              }
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "t1"
+                  },
+                  "threshold": 0,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 100
+                }
+              ]
             }
           }
         ]
@@ -34233,8 +35773,7 @@
     "valid": false,
     "rejected_by": "model",
     "problems": [
-      "track t2 has invalid audio bus settings",
-      "track t2 has invalid ducking settings"
+      "track t2 has invalid audio bus settings"
     ],
     "error": "track t2 has invalid audio bus settings",
     "project": {
@@ -34347,13 +35886,18 @@
             ],
             "transitions": [],
             "audio": {
-              "ducking": {
-                "sidechain_track": "t1",
-                "threshold": 0.5,
-                "depth_db": 5,
-                "attack_ms": 10,
-                "release_ms": 100
-              }
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "t1"
+                  },
+                  "threshold": 0.5,
+                  "depth_db": 5,
+                  "attack_ms": 10,
+                  "release_ms": 100
+                }
+              ]
             }
           }
         ]
@@ -36204,8 +37748,7 @@
     "valid": false,
     "rejected_by": "model",
     "problems": [
-      "track t2 has invalid audio bus settings",
-      "track t2 has invalid ducking settings"
+      "track t2 has invalid audio bus settings"
     ],
     "error": "track t2 has invalid audio bus settings",
     "project": {
@@ -36318,13 +37861,18 @@
             ],
             "transitions": [],
             "audio": {
-              "ducking": {
-                "sidechain_track": "t1",
-                "threshold": 0.5,
-                "depth_db": -12,
-                "attack_ms": 10,
-                "release_ms": 1e-46
-              }
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "t1"
+                  },
+                  "threshold": 0.5,
+                  "depth_db": -12,
+                  "attack_ms": 10,
+                  "release_ms": 1e-46
+                }
+              ]
             }
           }
         ]

@@ -38,14 +38,19 @@ fn one_second_track(id: &str, source: &str) -> Track {
     )
 }
 
-fn latency(lookahead_ms: f32) -> AudioEffect {
+fn unity_compressor(lookahead_ms: f32, sidechain: Option<AudioNodeRef>) -> AudioEffect {
     AudioEffect::Compressor {
         threshold_db: 0.0,
         ratio: 1.0,
         attack_ms: 5.0,
         release_ms: 50.0,
         lookahead_ms,
+        sidechain,
     }
+}
+
+fn latency(lookahead_ms: f32) -> AudioEffect {
+    unity_compressor(lookahead_ms, None)
 }
 
 fn mix_in_blocks(
@@ -716,6 +721,7 @@ impl Lcg {
 }
 
 fn random_routing(random: &mut Lcg) -> (Project, Vec<bool>) {
+    let track_count = 1 + random.below(6);
     let bus_count = random.below(6);
     let mut feeds_only_later: Vec<usize> = (0..bus_count).collect();
     for index in (1..bus_count).rev() {
@@ -723,14 +729,22 @@ fn random_routing(random: &mut Lcg) -> (Project, Vec<bool>) {
     }
     let order = feeds_only_later;
     let name = |bus: usize| format!("bus-{bus}");
-    let effects = |random: &mut Lcg| {
+    let track_ref = |track: usize| track_key(&format!("track-{track}"));
+    #[allow(clippy::cast_precision_loss)]
+    let half_ms = |random: &mut Lcg, most: usize| random.below(most + 1) as f32 * 0.5;
+    let effects = |random: &mut Lcg, keys: &[AudioNodeRef]| {
+        let mut effects = Vec::new();
         if random.chance(2) {
-            #[allow(clippy::cast_precision_loss)]
-            let lookahead_ms = (1 + random.below(8)) as f32 * 0.5;
-            vec![latency(lookahead_ms)]
-        } else {
-            Vec::new()
+            effects.push(latency(0.5 + half_ms(random, 7)));
         }
+        if !keys.is_empty() && random.chance(3) {
+            let key = keys[random.below(keys.len())].clone();
+            effects.push(unity_compressor(half_ms(random, 4), Some(key)));
+            if random.chance(2) {
+                effects.push(latency(0.5 + half_ms(random, 3)));
+            }
+        }
+        effects
     };
     let taps = [SendTap::PostFader, SendTap::PreFader];
     let route = |random: &mut Lcg, later: &[usize]| {
@@ -744,23 +758,26 @@ fn random_routing(random: &mut Lcg) -> (Project, Vec<bool>) {
             .collect();
         (output.map(|bus| BusId::new(bus).expect("id")), sends)
     };
+    let every_track: Vec<AudioNodeRef> = (0..track_count).map(track_ref).collect();
     let mut buses: Vec<AudioBus> = (0..bus_count).map(|index| bus(&name(index))).collect();
     for (position, &index) in order.iter().enumerate() {
         let (output, sends) = route(random, &order[position + 1..]);
+        let earlier = order[..position].iter().map(|&bus| bus_key(&name(bus)));
+        let keys: Vec<AudioNodeRef> = every_track.iter().cloned().chain(earlier).collect();
         let bus = &mut buses[index];
         bus.output = output;
         bus.sends = sends;
-        bus.effects = effects(random);
+        bus.effects = effects(random, &keys);
         bus.muted = random.chance(8);
         bus.solo = random.chance(10);
     }
-    let tracks = (0..=random.below(6))
+    let tracks = (0..track_count)
         .map(|index| {
             let mut track = one_second_track(&format!("track-{index}"), &format!("s{index}"));
             let (output, sends) = route(random, &order);
             track.audio.output = output;
             track.audio.sends = sends;
-            track.audio.effects = effects(random);
+            track.audio.effects = effects(random, &every_track[..index]);
             track.audio.muted = random.chance(8);
             track.audio.solo = random.chance(10);
             track
@@ -769,8 +786,13 @@ fn random_routing(random: &mut Lcg) -> (Project, Vec<bool>) {
     let sources: Vec<String> = (0..tracks.len()).map(|index| format!("s{index}")).collect();
     let mut project = project(tracks, sources.iter().map(String::as_str).collect());
     project.settings.sample_rate = RATE_LOW;
+    let every_node: Vec<AudioNodeRef> = every_track
+        .iter()
+        .cloned()
+        .chain((0..bus_count).map(|bus| bus_key(&name(bus))))
+        .collect();
     project.audio.buses = buses;
-    project.audio.effects = effects(random);
+    project.audio.effects = effects(random, &every_node);
     let heard = project
         .audio_routing()
         .expect("an acyclic routing")
@@ -836,4 +858,268 @@ fn random_routings_mix_the_same_in_any_block_schedule() {
             }
         }
     }
+}
+
+const KEY_ONSET: usize = 2_000;
+
+fn track_key(id: &str) -> AudioNodeRef {
+    AudioNodeRef::Track(TrackId::new(id.to_owned()).expect("id"))
+}
+
+fn bus_key(id: &str) -> AudioNodeRef {
+    AudioNodeRef::Bus(bus_id(id))
+}
+
+fn sensitive_ducker(key: AudioNodeRef) -> AudioEffect {
+    AudioEffect::Ducker {
+        sidechain: key,
+        threshold: 1.0e-4,
+        depth_db: -18.0,
+        attack_ms: 2.0,
+        release_ms: 40.0,
+    }
+}
+
+fn keyed_compressor(key: AudioNodeRef) -> AudioEffect {
+    AudioEffect::Compressor {
+        threshold_db: -60.0,
+        ratio: 4.0,
+        attack_ms: 2.0,
+        release_ms: 40.0,
+        lookahead_ms: 0.0,
+        sidechain: Some(key),
+    }
+}
+
+fn voice_plane() -> Vec<f32> {
+    let mut plane = vec![0.0; RATE as usize];
+    plane[KEY_ONSET..KEY_ONSET + 6_000].fill(0.9);
+    plane
+}
+
+fn music_and_voice() -> Fixture {
+    let stereo = |id: &str, plane: Vec<f32>| {
+        (
+            SourceId::new(id.to_owned()).expect("id"),
+            AudioBlock {
+                start_sample: 0,
+                sample_rate: RATE,
+                speakers: SpeakerLayout::STEREO,
+                channels: vec![plane.clone(), plane],
+            },
+        )
+    };
+    Fixture {
+        blocks: vec![
+            stereo("music", vec![0.25; RATE as usize]),
+            stereo("voice", voice_plane()),
+        ],
+    }
+}
+
+fn ducked_by(program: &[f32], key: &[f32]) -> Vec<f32> {
+    let AudioEffect::Ducker {
+        threshold,
+        depth_db,
+        attack_ms,
+        release_ms,
+        ..
+    } = sensitive_ducker(track_key("voice"))
+    else {
+        unreachable!("a ducker")
+    };
+    let mut ducker = alpha2_audio::Ducker::new(threshold, depth_db, attack_ms, release_ms);
+    ducker.prepare(RATE, program.len());
+    let mut output = vec![0.0; program.len()];
+    ducker.process(
+        &ProcessCtx {
+            position: MediaTime::ZERO,
+            sample_position: 0,
+            sample_rate: RATE,
+            transport: TransportState::Playing,
+        },
+        &[program, key],
+        &mut [&mut output],
+    );
+    output
+}
+
+fn music_level() -> Vec<f32> {
+    vec![0.25; MIXED]
+}
+
+fn assert_same_bits(mixed: &[f32], expected: &[f32], what: &str) {
+    let differs = mixed
+        .iter()
+        .zip(expected)
+        .position(|(mixed, expected)| mixed.to_bits() != expected.to_bits());
+    assert_eq!(differs, None, "{what}");
+}
+
+fn music_and_silent_voice_tracks() -> (Track, Track) {
+    let music = one_second_track("music", "music");
+    let mut voice = one_second_track("voice", "voice");
+    voice.audio.gain = Animated::Constant { value: 0.0 };
+    (music, voice)
+}
+
+const MIXED: usize = 12_000;
+
+#[test]
+fn a_bus_keys_a_ducker() {
+    let (mut music, mut voice) = music_and_silent_voice_tracks();
+    music.audio.output = Some(bus_id("music"));
+    voice.audio.gain = Animated::Constant { value: 1.0 };
+    voice.audio.output = Some(bus_id("dialogue"));
+    let mut project = project(vec![music, voice], vec!["music", "voice"]);
+    let mut dialogue = bus("dialogue");
+    dialogue.gain = Animated::Constant { value: 0.0 };
+    let mut music_bus = bus("music");
+    music_bus.effects = vec![sensitive_ducker(bus_key("dialogue"))];
+    project.audio.buses = vec![music_bus, dialogue];
+    let mixed = left(project, &music_and_voice(), MIXED);
+    let expected = ducked_by(&music_level(), &voice_plane()[..MIXED]);
+    assert!(all_read(&mixed[..KEY_ONSET], 0.25), "before the key sounds");
+    assert!(
+        mixed[KEY_ONSET] < 0.25,
+        "ducked from the key's first sample"
+    );
+    assert_same_bits(&mixed, &expected, "the music bus under the dialogue bus");
+}
+
+#[test]
+fn a_key_is_read_before_the_fader_and_after_the_effects() {
+    let keyed_by_voice = |ducker: AudioEffect, voice_effects: Vec<AudioEffect>| {
+        let (mut music, mut voice) = music_and_silent_voice_tracks();
+        music.audio.effects = vec![ducker];
+        voice.audio.effects = voice_effects;
+        left(
+            project(vec![music, voice], vec!["music", "voice"]),
+            &music_and_voice(),
+            MIXED,
+        )
+    };
+    assert_same_bits(
+        &keyed_by_voice(sensitive_ducker(track_key("voice")), Vec::new()),
+        &ducked_by(&music_level(), &voice_plane()[..MIXED]),
+        "a key whose fader is at zero",
+    );
+
+    let releasing_fast = || AudioEffect::Ducker {
+        sidechain: track_key("voice"),
+        threshold: 0.05,
+        depth_db: -18.0,
+        attack_ms: 2.0,
+        release_ms: 2.0,
+    };
+    let high_pass = AudioEffect::Eq {
+        bands: vec![alpha2_model::EqBand {
+            kind: alpha2_model::EqBandKind::HighPass,
+            frequency_hz: 2_000.0,
+            q: 0.7,
+            gain_db: 0.0,
+        }],
+    };
+    let late = KEY_ONSET + 4_000;
+    let steady = keyed_by_voice(releasing_fast(), Vec::new());
+    assert!(steady[late] < 0.1, "{} under the steady key", steady[late]);
+    let high_passed = keyed_by_voice(releasing_fast(), vec![high_pass]);
+    assert!(
+        (high_passed[late] - 0.25).abs() < 1.0e-3,
+        "{} once the key's own filter has removed its steady level",
+        high_passed[late]
+    );
+}
+
+#[test]
+fn a_muted_key_does_not_duck_and_a_solo_elsewhere_still_does() {
+    let mix = |change: fn(&mut Project)| {
+        let (mut music, voice) = music_and_silent_voice_tracks();
+        music.audio.effects = vec![sensitive_ducker(track_key("voice"))];
+        let mut project = project(vec![music, voice], vec!["music", "voice"]);
+        change(&mut project);
+        left(project, &music_and_voice(), MIXED)
+    };
+    let ducked = mix(|_| {});
+    assert!(ducked[KEY_ONSET + 1_000] < 0.1);
+    let muted = mix(|project| project.timeline.tracks[1].audio.muted = true);
+    assert!(all_read(&muted, 0.25), "a muted key is silent");
+    let soloed = mix(|project| project.timeline.tracks[0].audio.solo = true);
+    assert_same_bits(&soloed, &ducked, "the soloed music still follows its key");
+}
+
+#[test]
+fn a_key_into_the_middle_of_a_chain_is_aligned_with_the_program_there() {
+    for after_ms in [0.0, 10.0, 3.5] {
+        let (mut music, voice) = music_and_silent_voice_tracks();
+        music.audio.output = Some(bus_id("music"));
+        let mut project = project(vec![music, voice], vec!["music", "voice"]);
+        let mut music_bus = bus("music");
+        music_bus.effects = vec![
+            latency(2.0),
+            keyed_compressor(track_key("voice")),
+            latency(after_ms),
+        ];
+        project.audio.buses = vec![music_bus];
+        let mixed = left(project, &music_and_voice(), MIXED);
+        let first_reduced = mixed
+            .iter()
+            .position(|sample| sample.to_bits() != 0.25_f32.to_bits());
+        assert_eq!(
+            first_reduced,
+            Some(KEY_ONSET),
+            "with {after_ms} ms of lookahead after the keyed compressor"
+        );
+    }
+}
+
+#[test]
+fn a_master_effect_takes_a_key() {
+    let (music, voice) = music_and_silent_voice_tracks();
+    let mut project = project(vec![music, voice], vec!["music", "voice"]);
+    project.audio.effects = vec![latency(5.0), sensitive_ducker(track_key("voice"))];
+    let mixed = left(project, &music_and_voice(), MIXED);
+    assert_same_bits(
+        &mixed,
+        &ducked_by(&music_level(), &voice_plane()[..MIXED]),
+        "the master ducked under the voice track",
+    );
+}
+
+#[test]
+fn a_ducked_key_is_read_after_its_own_ducker() {
+    let narration = {
+        let mut plane = vec![0.0; RATE as usize];
+        plane[KEY_ONSET + 2_000..KEY_ONSET + 4_000].fill(0.7);
+        plane
+    };
+    let mut sources = music_and_voice();
+    sources.blocks.push((
+        SourceId::new("narration").expect("id"),
+        AudioBlock {
+            start_sample: 0,
+            sample_rate: RATE,
+            speakers: SpeakerLayout::STEREO,
+            channels: vec![narration.clone(), narration.clone()],
+        },
+    ));
+    let (mut music, mut voice) = music_and_silent_voice_tracks();
+    music.audio.effects = vec![sensitive_ducker(track_key("voice"))];
+    voice.audio.effects = vec![sensitive_ducker(track_key("narration"))];
+    let mut silent_narration = one_second_track("narration", "narration");
+    silent_narration.audio.gain = Animated::Constant { value: 0.0 };
+    let mixed = left(
+        project(
+            vec![music, voice, silent_narration],
+            vec!["music", "voice", "narration"],
+        ),
+        &sources,
+        MIXED,
+    );
+    let ducked_voice = ducked_by(&voice_plane()[..MIXED], &narration[..MIXED]);
+    assert_same_bits(
+        &mixed,
+        &ducked_by(&music_level(), &ducked_voice),
+        "the music under the voice as the narration leaves it",
+    );
 }

@@ -98,6 +98,7 @@ fn seeking_restores_real_compression_attack_and_release_at_every_level() {
                 attack_ms: 50.0,
                 release_ms: 100.0,
                 lookahead_ms,
+                sidechain: None,
             };
             match place {
                 "master" => project.audio.effects.push(effect),

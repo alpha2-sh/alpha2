@@ -264,6 +264,9 @@ export const PROJECT_SHAPE: unknown = {
             lookahead_ms: { default: 0, format: "float", type: "number" },
             ratio: { format: "float", type: "number" },
             release_ms: { format: "float", type: "number" },
+            sidechain: {
+              anyOf: [{ $ref: "#/$defs/AudioNodeRef" }, { type: "null" }],
+            },
             threshold_db: { format: "float", type: "number" },
             type: { const: "compressor", type: "string" },
           },
@@ -279,12 +282,48 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            attack_ms: { format: "float", type: "number" },
+            depth_db: { format: "float", type: "number" },
+            release_ms: { format: "float", type: "number" },
+            sidechain: { $ref: "#/$defs/AudioNodeRef" },
+            threshold: { format: "float", type: "number" },
+            type: { const: "ducker", type: "string" },
+          },
+          required: [
+            "type",
+            "sidechain",
+            "threshold",
+            "depth_db",
+            "attack_ms",
+            "release_ms",
+          ],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
             damping: { format: "float", type: "number" },
             mix: { format: "float", type: "number" },
             room_size: { format: "float", type: "number" },
             type: { const: "reverb", type: "string" },
           },
           required: ["type", "room_size", "damping", "mix"],
+          type: "object",
+        },
+      ],
+    },
+    AudioNodeRef: {
+      oneOf: [
+        {
+          additionalProperties: false,
+          properties: { track: { $ref: "#/$defs/TrackId" } },
+          required: ["track"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: { bus: { $ref: "#/$defs/BusId" } },
+          required: ["bus"],
           type: "object",
         },
       ],
@@ -948,24 +987,6 @@ export const PROJECT_SHAPE: unknown = {
         { const: "flex", type: "string" },
         { const: "grid", type: "string" },
       ],
-    },
-    Ducking: {
-      additionalProperties: false,
-      properties: {
-        attack_ms: { format: "float", type: "number" },
-        depth_db: { format: "float", type: "number" },
-        release_ms: { format: "float", type: "number" },
-        sidechain_track: { $ref: "#/$defs/TrackId" },
-        threshold: { format: "float", type: "number" },
-      },
-      required: [
-        "sidechain_track",
-        "threshold",
-        "depth_db",
-        "attack_ms",
-        "release_ms",
-      ],
-      type: "object",
     },
     DynamicRange: {
       oneOf: [
@@ -3366,7 +3387,6 @@ export const PROJECT_SHAPE: unknown = {
         audio: {
           $ref: "#/$defs/TrackAudio",
           default: {
-            ducking: null,
             effects: [],
             gain: { mode: "constant", value: 1 },
             muted: false,
@@ -3400,10 +3420,6 @@ export const PROJECT_SHAPE: unknown = {
     TrackAudio: {
       additionalProperties: false,
       properties: {
-        ducking: {
-          anyOf: [{ $ref: "#/$defs/Ducking" }, { type: "null" }],
-          default: null,
-        },
         effects: {
           default: [],
           items: { $ref: "#/$defs/AudioEffect" },

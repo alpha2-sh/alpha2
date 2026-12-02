@@ -625,10 +625,10 @@ fn the_audio_is_the_sources_own_exactly_where_the_render_mixes_it_alone() {
                     json!({"id": "a", "name": "A", "kind": "audio",
                            "clips": [music_clip(0, SECOND)]}),
                 );
-                value["timeline"]["tracks"][0]["audio"] = json!({"ducking": {
-                    "sidechain_track": "a", "threshold": 0.01, "depth_db": -24.0,
-                    "attack_ms": 5.0, "release_ms": 2000.0
-                }});
+                value["timeline"]["tracks"][0]["audio"] = json!({"effects": [{
+                    "type": "ducker", "sidechain": {"track": "a"}, "threshold": 0.01,
+                    "depth_db": -24.0, "attack_ms": 5.0, "release_ms": 2000.0
+                }]});
             }),
         ),
         (

@@ -214,18 +214,12 @@ fn ducking_attenuates_from_the_sidechain_track() {
         ],
         vec!["tone", "voice"],
     );
-    base.timeline.tracks[0].audio.ducking = Some(Ducking {
-        sidechain_track: TrackId::new("voice".to_owned()).expect("id"),
-        threshold: 0.05,
-        depth_db: -24.0,
-        attack_ms: 1.0,
-        release_ms: 50.0,
-    });
+    duck(&mut base, 0, "voice");
     let loud = Fixture::new(vec![("tone", 0.5, 2), ("voice", 0.9, 2)]);
     let (ducked, _) = render(base.clone(), 512, &loud);
 
     let mut unducked_project = base;
-    unducked_project.timeline.tracks[0].audio.ducking = None;
+    unducked_project.timeline.tracks[0].audio.effects.clear();
     let (unducked, _) = render(unducked_project, 512, &loud);
 
     assert!(ducked.channel(0)[511].abs() < unducked.channel(0)[511].abs());

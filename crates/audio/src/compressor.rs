@@ -22,6 +22,7 @@ pub struct Compressor {
     cursor: usize,
     latency: u32,
     bypass: bool,
+    keyed: bool,
 }
 
 impl Compressor {
@@ -48,7 +49,16 @@ impl Compressor {
             cursor: 0,
             latency: 0,
             bypass: false,
+            keyed: false,
         }
+    }
+
+    /// Makes the level of a key drive the reduction instead of the program's own: the inputs are
+    /// then the program channels followed by matching key channels.
+    #[must_use]
+    pub const fn keyed(mut self) -> Self {
+        self.keyed = true;
+        self
     }
 
     /// Enables latency-preserving bypass.
@@ -58,6 +68,11 @@ impl Compressor {
 }
 
 impl Processor for Compressor {
+    /// The program, then the key when [`Compressor::keyed`].
+    fn inputs_per_output(&self) -> usize {
+        if self.keyed { 2 } else { 1 }
+    }
+
     fn prepare(&mut self, sample_rate: u32, _max_block: usize) {
         let rate = sample_rate.max(1) as f32;
         self.attack_coefficient = libm::expf(-1.0 / (self.attack_ms * 0.001 * rate));
@@ -74,10 +89,11 @@ impl Processor for Compressor {
     }
 
     fn process(&mut self, _ctx: &ProcessCtx, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
-        let channels = inputs.len().min(outputs.len()).min(2);
+        let planes = if self.keyed { 2 } else { 1 };
+        let channels = (inputs.len() / planes).min(outputs.len()).min(2);
         let frames = inputs
             .iter()
-            .take(channels)
+            .take(channels * planes)
             .map(|input| input.len())
             .chain(outputs.iter().take(channels).map(|output| output.len()))
             .min()
@@ -85,8 +101,9 @@ impl Processor for Compressor {
         if self.delay[0].is_empty() {
             return;
         }
+        let detector = if self.keyed { channels } else { 0 };
         for frame in 0..frames {
-            let peak = inputs[..channels]
+            let peak = inputs[detector..detector + channels]
                 .iter()
                 .map(|channel| finite(channel[frame], 0.0).abs())
                 .fold(0.0_f32, f32::max);

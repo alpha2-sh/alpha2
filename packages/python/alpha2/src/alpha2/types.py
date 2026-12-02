@@ -715,9 +715,27 @@ class AudioEffectCompressor(TypedDict):
     """Downward ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`."""
     release_ms: float
     """Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
+    sidechain: NotRequired[AudioNodeRef | None]
+    """The track or bus whose level drives the reduction; absent, the effect's own input."""
     threshold_db: float
     """Level above which gain reduction begins, in decibels from `MIN_LEVEL_DB` to 0."""
     type: Literal["compressor"]
+
+
+class AudioEffectDucker(TypedDict):
+    """Lowers the signal while its key sounds."""
+
+    attack_ms: float
+    """Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
+    depth_db: float
+    """Maximum attenuation in decibels, from `MIN_LEVEL_DB` to 0."""
+    release_ms: float
+    """Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
+    sidechain: AudioNodeRef
+    """The track or bus whose level drives the attenuation."""
+    threshold: float
+    """Linear key level above which attenuation begins. Positive."""
+    type: Literal["ducker"]
 
 
 class AudioEffectReverb(TypedDict):
@@ -732,11 +750,29 @@ class AudioEffectReverb(TypedDict):
     type: Literal["reverb"]
 
 
-AudioEffect: TypeAlias = "AudioEffectEq | AudioEffectCompressor | AudioEffectReverb"
-"""A serializable single-input audio effect applied to a clip or track bus.
+AudioEffect: TypeAlias = "AudioEffectEq | AudioEffectCompressor | AudioEffectDucker | AudioEffectReverb"
+"""A serializable audio effect applied to a clip, a track, a bus or the master.
 
-Sidechain ducking takes a second input, so it is authored per track through `Ducking`.
+An effect with a `sidechain` follows the level of that track or bus instead of its own
+input: its signal after its effects and before its fader and pan. A clip's effects take
+none.
 """
+
+
+class AudioNodeRefVariant1(TypedDict):
+    """A track."""
+
+    track: TrackId
+
+
+class AudioNodeRefVariant2(TypedDict):
+    """A bus."""
+
+    bus: BusId
+
+
+AudioNodeRef: TypeAlias = "AudioNodeRefVariant1 | AudioNodeRefVariant2"
+"""A track or a bus, named by its id."""
 
 
 class AudioProperties(TypedDict):
@@ -748,7 +784,8 @@ class AudioProperties(TypedDict):
     speaker position. At most two distinct indices.
     """
     effects: NotRequired[list[AudioEffect]]
-    """Ordered single-input effects applied before the track bus, at most `MAX_CHAIN_EFFECTS`.
+    """Ordered effects applied before the track bus, at most `MAX_CHAIN_EFFECTS`. None takes
+    a `sidechain`.
 
     Default: `[]`.
     """
@@ -1369,21 +1406,6 @@ class DataWord(TypedDict):
 
 Display: TypeAlias = Literal["flex", "grid"]
 """How a box lays its children out."""
-
-
-class Ducking(TypedDict):
-    """Sidechain ducking authored on the track that is attenuated."""
-
-    attack_ms: float
-    """Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
-    depth_db: float
-    """Maximum attenuation in decibels, from `MIN_LEVEL_DB` to 0."""
-    release_ms: float
-    """Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
-    sidechain_track: TrackId
-    """Track whose mixed output drives the envelope follower."""
-    threshold: float
-    """Linear level above which attenuation begins. Positive."""
 
 
 DynamicRange: TypeAlias = Literal["sdr", "hdr"]
@@ -2051,8 +2073,7 @@ class MasterAudio(TypedDict):
     `MAX_AUDIO_BUSES`.
     """
     effects: NotRequired[list[AudioEffect]]
-    """Ordered single-input effects applied to the summed track buses, at most
-    `MAX_CHAIN_EFFECTS`.
+    """Ordered effects applied to what is routed to the master, at most `MAX_CHAIN_EFFECTS`.
 
     Default: `[]`.
     """
@@ -3694,14 +3715,8 @@ class Track(TypedDict):
 class TrackAudio(TypedDict):
     """Per-track audio bus controls."""
 
-    ducking: NotRequired[Ducking | None]
-    """Optional sidechain attenuation driven by another track.
-
-    Default: `null`.
-    """
     effects: NotRequired[list[AudioEffect]]
-    """Ordered single-input effects applied to the summed clip signal, at most
-    `MAX_CHAIN_EFFECTS`.
+    """Ordered effects applied to the summed clip signal, at most `MAX_CHAIN_EFFECTS`.
 
     Default: `[]`.
     """
@@ -3711,7 +3726,7 @@ class TrackAudio(TypedDict):
     Default: `{"mode":"constant","value":1}`.
     """
     muted: NotRequired[bool]
-    """Silences this bus.
+    """Silences this bus on its output, its sends and as a key.
 
     Default: `false`.
     """
@@ -3725,7 +3740,7 @@ class TrackAudio(TypedDict):
     sends: NotRequired[list[AudioSend]]
     """Copies of this track's signal sent into buses, at most `MAX_AUDIO_SENDS`."""
     solo: NotRequired[bool]
-    """Restricts the mix to soloed buses when any track sets this.
+    """Restricts the mix to what flows through soloed tracks and buses when any sets this.
 
     Default: `false`.
     """

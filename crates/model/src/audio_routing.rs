@@ -1,10 +1,10 @@
-//! The graph that track and bus outputs and sends form, as validation, the effect budget and a
-//! mixer all read it.
+//! The graph that outputs, sends and effect keys form between tracks, buses and the master, as
+//! validation, the effect budget and a mixer all read it.
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
-use crate::{AudioNodeRef, AudioSend, BusId, ModelError, Project};
+use crate::{AudioEffect, AudioNodeRef, AudioSend, BusId, ModelError, Project};
 
 /// A track or a bus, by position.
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
@@ -22,6 +22,33 @@ pub enum AudioSink {
     Master,
     /// The input sum of the bus at this position of `audio.buses`.
     Bus(usize),
+    /// The key of the effect at position `effect` in the chain of `node`, or of the master for
+    /// `None`.
+    Key {
+        /// The track or bus whose effect it is.
+        node: Option<AudioNode>,
+        /// The effect's position in the chain.
+        effect: usize,
+    },
+}
+
+impl AudioSink {
+    /// The track or bus that reads the edge; `None` is the master.
+    #[must_use]
+    pub const fn consumer(self) -> Option<AudioNode> {
+        match self {
+            Self::Master => None,
+            Self::Bus(bus) => Some(AudioNode::Bus(bus)),
+            Self::Key { node, .. } => node,
+        }
+    }
+
+    const fn enters_chain_at(self) -> usize {
+        match self {
+            Self::Master | Self::Bus(_) => 0,
+            Self::Key { effect, .. } => effect,
+        }
+    }
 }
 
 /// Which of its source's signals an edge carries.
@@ -31,6 +58,8 @@ pub enum AudioEdgeKind {
     Output,
     /// The send at this position of the source's `sends`.
     Send(usize),
+    /// The source's signal after its effects and before its fader and pan, as an effect's key.
+    Key,
 }
 
 /// One connection of the routing graph.
@@ -45,15 +74,16 @@ pub struct AudioEdge {
 }
 
 /// A project's audio routing: every edge, and an order in which each node comes after the nodes
-/// that feed it.
+/// that feed or key it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AudioRouting {
-    /// Every track and bus, sources first: tracks in timeline order, then buses, each bus after
-    /// the buses that feed it, ties in document order.
+    /// Every track and bus, each after the nodes that feed or key it; among those ready, tracks
+    /// in timeline order before buses in document order.
     pub order: Vec<AudioNode>,
-    /// Every edge, grouped by what it feeds (buses in document order, then the master) and, in
-    /// one group, in the order the sums add them: from tracks in timeline order, then from buses
-    /// in document order; for one source, its output before its sends in their order.
+    /// Every edge, grouped by the node that reads it (tracks in timeline order, buses in
+    /// document order, then the master). In one group the edges a sum adds come first, in the
+    /// order it adds them: from tracks in timeline order, then from buses in document order; for
+    /// one source, its output before its sends in their order. Keys follow by effect position.
     pub edges: Vec<AudioEdge>,
 }
 
@@ -70,16 +100,20 @@ pub struct AudioAlignment {
     pub edge_needs: Vec<u64>,
 }
 
-/// Which edges carry signal and which nodes are heard, under mute and solo (see
+/// Which edges carry signal and which nodes a mixer runs, under mute and solo (see
 /// [`AudioRouting::liveness`]).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct AudioLiveness {
     /// Whether each edge carries signal, parallel to [`AudioRouting::edges`].
     pub edges: Vec<bool>,
-    /// Whether each track reaches the master over live edges, by timeline position.
+    /// Whether each track reaches the master over live outputs and sends, by timeline position.
     pub tracks: Vec<bool>,
     /// The same for each bus, by position in `audio.buses`.
     pub buses: Vec<bool>,
+    /// Whether each track is mixed: it is heard, or it forms the key of an effect that runs.
+    pub processed_tracks: Vec<bool>,
+    /// The same for each bus.
+    pub processed_buses: Vec<bool>,
 }
 
 impl AudioAlignment {
@@ -94,38 +128,49 @@ impl AudioAlignment {
 }
 
 impl AudioRouting {
-    /// Aligns every path to the output, given the delay of each effect chain: `chain_latency` of
-    /// a track or bus, or of the master for `None`.
-    ///
-    /// A consumer reads an edge ahead of the output by its own lead plus its chain's latency (the
-    /// master by its chain's latency alone). A node's lead is the largest such need among its
-    /// edges, so its longest path is read directly and each shorter one waits for the
-    /// difference.
-    #[must_use]
-    pub fn alignment(&self, chain_latency: impl Fn(Option<AudioNode>) -> u64) -> AudioAlignment {
-        let tracks = self
-            .order
+    fn track_count(&self) -> usize {
+        self.order
             .iter()
             .filter(|node| matches!(node, AudioNode::Track(_)))
-            .count();
+            .count()
+    }
+
+    fn edges_by_source(&self, tracks: usize) -> Vec<Vec<usize>> {
+        let mut edges_from = vec![Vec::new(); self.order.len()];
+        for (index, edge) in self.edges.iter().enumerate() {
+            edges_from[node_index(edge.from, tracks)].push(index);
+        }
+        edges_from
+    }
+
+    /// Aligns every path to the output, given the delay of each effect chain: `chain_latency`
+    /// of the chain of a track or bus, or of the master for `None`, from the effect at the given
+    /// position to its end.
+    ///
+    /// A consumer reads an edge ahead of the output by its own lead (none for the master) plus
+    /// the latency of its chain from where the edge enters it: the start for an output or a
+    /// send, the keyed effect for a key. A node's lead is the largest such need among its edges,
+    /// so its longest path is read directly and each shorter one waits for the difference.
+    #[must_use]
+    pub fn alignment(
+        &self,
+        chain_latency: impl Fn(Option<AudioNode>, usize) -> u64,
+    ) -> AudioAlignment {
+        let tracks = self.track_count();
         let mut alignment = AudioAlignment {
             track_leads: vec![0; tracks],
             bus_leads: vec![0; self.order.len() - tracks],
             edge_needs: vec![0; self.edges.len()],
         };
-        let mut edges_from: HashMap<AudioNode, Vec<usize>> = HashMap::new();
-        for (index, edge) in self.edges.iter().enumerate() {
-            edges_from.entry(edge.from).or_default().push(index);
-        }
-        let master = chain_latency(None);
+        let edges_from = self.edges_by_source(tracks);
         for &node in self.order.iter().rev() {
             let mut lead = 0;
-            for &index in edges_from.get(&node).map_or(&[][..], Vec::as_slice) {
-                let need = match self.edges[index].to {
-                    AudioSink::Master => master,
-                    AudioSink::Bus(bus) => alignment.bus_leads[bus]
-                        .saturating_add(chain_latency(Some(AudioNode::Bus(bus)))),
-                };
+            for &index in &edges_from[node_index(node, tracks)] {
+                let to = self.edges[index].to;
+                let consumer = to.consumer();
+                let need = consumer
+                    .map_or(0, |consumer| alignment.lead(consumer))
+                    .saturating_add(chain_latency(consumer, to.enters_chain_at()));
                 alignment.edge_needs[index] = need;
                 lead = lead.max(need);
             }
@@ -136,106 +181,127 @@ impl AudioRouting {
         }
         alignment
     }
-}
 
-impl AudioRouting {
-    /// Which edges of `project`, whose routing this is, carry signal.
+    /// Which edges of `project`, whose routing this is, carry signal, and which nodes are mixed.
     ///
-    /// A muted track or bus feeds nothing. With nothing soloed every other edge is live.
-    /// Otherwise an edge is live when its source is soloed or fed by a soloed node, or its
-    /// consumer is soloed or feeds one; the master is neither, so it hears a node only through
-    /// the first rule. An edge into a bus that reaches the master over no live edge is not live
-    /// either.
+    /// A muted track or bus feeds and keys nothing. With nothing soloed every other output and
+    /// send is live. Otherwise one is live when its source is soloed or fed by a soloed node, or
+    /// its consumer is soloed or feeds one; the master is neither, so it hears a node only
+    /// through the first rule. An output or send into a bus that reaches the master over no live
+    /// edge is not live either.
+    ///
+    /// Solo does not silence a key: a key is live when its source is unmuted and the keyed
+    /// effect runs, and a node mixed only to form a key takes every unmuted input. A bus that is
+    /// both heard under a solo and a key carries what the solo leaves it.
     #[must_use]
     pub fn liveness(&self, project: &Project) -> AudioLiveness {
         let tracks = project.timeline.tracks.len();
-        let index_of = |node: AudioNode| match node {
-            AudioNode::Track(track) => track,
-            AudioNode::Bus(bus) => tracks + bus,
-        };
-        let flags = |pick: fn(&crate::TrackAudio) -> bool, of_bus: fn(&crate::AudioBus) -> bool| {
+        let flags = |of_track: fn(&crate::TrackAudio) -> bool,
+                     of_bus: fn(&crate::AudioBus) -> bool| {
             project
                 .timeline
                 .tracks
                 .iter()
-                .map(|track| pick(&track.audio))
+                .map(|track| of_track(&track.audio))
                 .chain(project.audio.buses.iter().map(of_bus))
                 .collect::<Vec<_>>()
         };
         let muted = flags(|track| track.muted, |bus| bus.muted);
         let soloed = flags(|track| track.solo, |bus| bus.solo);
         let any_solo = soloed.contains(&true);
-        let mut edges_from = vec![Vec::new(); muted.len()];
-        for (index, edge) in self.edges.iter().enumerate() {
-            edges_from[index_of(edge.from)].push(index);
-        }
-        let consumer = |edge: usize| match self.edges[edge].to {
-            AudioSink::Master => None,
+        let edges_from = self.edges_by_source(tracks);
+        let summed_by = |edge: usize| match self.edges[edge].to {
             AudioSink::Bus(bus) => Some(tracks + bus),
+            AudioSink::Master | AudioSink::Key { .. } => None,
         };
 
         let mut fed_by_solo = soloed.clone();
         for &node in &self.order {
-            let node = index_of(node);
+            let node = node_index(node, tracks);
             if fed_by_solo[node] {
-                for consumer in edges_from[node].iter().filter_map(|&edge| consumer(edge)) {
-                    fed_by_solo[consumer] = true;
+                for bus in edges_from[node].iter().filter_map(|&edge| summed_by(edge)) {
+                    fed_by_solo[bus] = true;
                 }
             }
         }
         let mut feeds_solo = soloed;
         let mut heard = vec![false; muted.len()];
+        let mut processed = vec![false; muted.len()];
         let mut live = vec![false; self.edges.len()];
         for &node in self.order.iter().rev() {
-            let node = index_of(node);
-            for &edge in &edges_from[node] {
-                let consumer = consumer(edge);
-                if consumer.is_some_and(|consumer| feeds_solo[consumer]) {
-                    feeds_solo[node] = true;
-                }
+            let node = node_index(node, tracks);
+            if edges_from[node]
+                .iter()
+                .filter_map(|&edge| summed_by(edge))
+                .any(|bus| feeds_solo[bus])
+            {
+                feeds_solo[node] = true;
             }
             for &edge in &edges_from[node] {
-                let consumer = consumer(edge);
-                let in_solo = !any_solo
-                    || fed_by_solo[node]
-                    || consumer.is_some_and(|consumer| feeds_solo[consumer]);
-                live[edge] =
-                    !muted[node] && in_solo && consumer.is_none_or(|consumer| heard[consumer]);
-                heard[node] |= live[edge];
+                let to = self.edges[edge].to;
+                let consumer = to.consumer().map(|consumer| node_index(consumer, tracks));
+                if matches!(to, AudioSink::Key { .. }) {
+                    live[edge] = !muted[node] && consumer.is_none_or(|keyed| processed[keyed]);
+                } else {
+                    let in_solo = !any_solo
+                        || fed_by_solo[node]
+                        || consumer.is_some_and(|bus| feeds_solo[bus]);
+                    let audible = in_solo && consumer.is_none_or(|bus| heard[bus]);
+                    let forms_a_key = consumer.is_some_and(|bus| processed[bus] && !heard[bus]);
+                    live[edge] = !muted[node] && (audible || forms_a_key);
+                    heard[node] |= !muted[node] && audible;
+                }
+                processed[node] |= live[edge];
             }
         }
+        let processed_buses = processed.split_off(tracks);
         let buses = heard.split_off(tracks);
         AudioLiveness {
             edges: live,
             tracks: heard,
             buses,
+            processed_tracks: processed,
+            processed_buses,
         }
     }
 }
 
+const fn node_index(node: AudioNode, tracks: usize) -> usize {
+    match node {
+        AudioNode::Track(track) => track,
+        AudioNode::Bus(bus) => tracks + bus,
+    }
+}
+
 impl Project {
-    /// Resolves every output and send into the routing graph.
+    /// Resolves every output, send and effect key into the routing graph.
     ///
     /// # Errors
     /// Returns [`ModelError::DuplicateAudioBus`] for a bus id used twice,
-    /// [`ModelError::UnknownAudioBus`] for an output or send that names no bus, and
-    /// [`ModelError::AudioRoutingCycle`] when a bus feeds itself, directly or through others.
+    /// [`ModelError::UnknownAudioBus`] for an output or send that names no bus,
+    /// [`ModelError::UnknownAudioSidechain`] for a key that names no track or bus, and
+    /// [`ModelError::AudioRoutingCycle`] when a track or bus feeds or keys itself, directly or
+    /// through others.
     pub fn audio_routing(&self) -> Result<AudioRouting, ModelError> {
         let tracks = &self.timeline.tracks;
         let buses = &self.audio.buses;
-        let mut positions = HashMap::with_capacity(buses.len());
+        let mut bus_positions = HashMap::with_capacity(buses.len());
         for (position, bus) in buses.iter().enumerate() {
-            if positions.insert(&bus.id, position).is_some() {
+            if bus_positions.insert(&bus.id, position).is_some() {
                 return Err(ModelError::DuplicateAudioBus {
                     bus: bus.id.clone(),
                 });
             }
         }
+        let mut track_positions = HashMap::with_capacity(tracks.len());
+        for (position, track) in tracks.iter().enumerate() {
+            track_positions.entry(&track.id).or_insert(position);
+        }
 
         let mut edges = Vec::with_capacity(tracks.len() + buses.len());
         let mut connect = |from: AudioNode, output: Option<&BusId>, sends: &[AudioSend]| {
             let sink = |bus: &BusId| {
-                positions
+                bus_positions
                     .get(bus)
                     .map(|&position| AudioSink::Bus(position))
                     .ok_or_else(|| ModelError::UnknownAudioBus {
@@ -267,20 +333,54 @@ impl Project {
         for (position, bus) in buses.iter().enumerate() {
             connect(AudioNode::Bus(position), bus.output.as_ref(), &bus.sends)?;
         }
+
+        let mut key = |node: Option<AudioNode>, effects: &[AudioEffect]| {
+            for (effect, sidechain) in effects
+                .iter()
+                .enumerate()
+                .filter_map(|(effect, settings)| Some((effect, settings.sidechain()?)))
+            {
+                let from = match sidechain {
+                    AudioNodeRef::Track(track) => {
+                        track_positions.get(track).copied().map(AudioNode::Track)
+                    }
+                    AudioNodeRef::Bus(bus) => bus_positions.get(bus).copied().map(AudioNode::Bus),
+                };
+                edges.push(AudioEdge {
+                    from: from.ok_or_else(|| ModelError::UnknownAudioSidechain {
+                        owner: node.map(|node| self.audio_node_ref(node)),
+                        sidechain: sidechain.clone(),
+                    })?,
+                    to: AudioSink::Key { node, effect },
+                    kind: AudioEdgeKind::Key,
+                });
+            }
+            Ok::<(), ModelError>(())
+        };
+        for (position, track) in tracks.iter().enumerate() {
+            key(Some(AudioNode::Track(position)), &track.audio.effects)?;
+        }
+        for (position, bus) in buses.iter().enumerate() {
+            key(Some(AudioNode::Bus(position)), &bus.effects)?;
+        }
+        key(None, &self.audio.effects)?;
+
         edges.sort_by_key(|edge| {
-            let consumer = match edge.to {
-                AudioSink::Bus(bus) => bus,
-                AudioSink::Master => usize::MAX,
+            let consumer = match edge.to.consumer() {
+                Some(AudioNode::Track(track)) => (0, track),
+                Some(AudioNode::Bus(bus)) => (1, bus),
+                None => (2, 0),
             };
             let source = match edge.from {
                 AudioNode::Track(track) => (0, track),
                 AudioNode::Bus(bus) => (1, bus),
             };
-            let signal = match edge.kind {
-                AudioEdgeKind::Output => 0,
-                AudioEdgeKind::Send(send) => 1 + send,
+            let within_consumer = match (edge.kind, edge.to) {
+                (AudioEdgeKind::Output, _) => (0, source, 0),
+                (AudioEdgeKind::Send(send), _) => (0, source, 1 + send),
+                (AudioEdgeKind::Key, to) => (1, (0, to.enters_chain_at()), 0),
             };
-            (consumer, source, signal)
+            (consumer, within_consumer)
         });
 
         let order = self.audio_node_order(&edges)?;
@@ -290,10 +390,6 @@ impl Project {
     fn audio_node_order(&self, edges: &[AudioEdge]) -> Result<Vec<AudioNode>, ModelError> {
         let tracks = self.timeline.tracks.len();
         let nodes = tracks + self.audio.buses.len();
-        let index_of = |node: AudioNode| match node {
-            AudioNode::Track(track) => track,
-            AudioNode::Bus(bus) => tracks + bus,
-        };
         let node_at = |index: usize| {
             if index < tracks {
                 AudioNode::Track(index)
@@ -301,17 +397,14 @@ impl Project {
                 AudioNode::Bus(index - tracks)
             }
         };
-        let consumer = |edge: &AudioEdge| match edge.to {
-            AudioSink::Master => None,
-            AudioSink::Bus(bus) => Some(tracks + bus),
-        };
 
         let mut waiting = vec![0_usize; nodes];
         let mut consumers: Vec<Vec<usize>> = vec![Vec::new(); nodes];
         for edge in edges {
-            if let Some(consumer) = consumer(edge) {
+            if let Some(consumer) = edge.to.consumer() {
+                let consumer = node_index(consumer, tracks);
                 waiting[consumer] += 1;
-                consumers[index_of(edge.from)].push(consumer);
+                consumers[node_index(edge.from, tracks)].push(consumer);
             }
         }
         let mut ready = (0..nodes)

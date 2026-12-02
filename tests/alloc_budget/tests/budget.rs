@@ -116,6 +116,7 @@ const FRAME_NEEDS_PER_NEED: u64 = 2;
 const AUDIO_BLOCK_16_CLIPS: u64 = 0;
 const AUDIO_BLOCK_16_CLIPS_EFFECTS: u64 = 0;
 const AUDIO_BLOCK_METERED: u64 = 0;
+const AUDIO_BLOCK_ROUTED: u64 = 0;
 const LOUDNESS_METER_BLOCK: u64 = 0;
 
 #[test]
@@ -215,6 +216,40 @@ fn one_audio_block_stays_within_its_allocation_budget() {
             "seeks (effects {effects}) made {measured}, budget {budget} each"
         );
     }
+}
+
+#[test]
+fn a_routed_audio_block_with_keys_stays_within_its_allocation_budget() {
+    let snapshot = EngineProject::new(audio::routed(48_000, true)).expect("project");
+    let provider = audio::Sine::new(48_000);
+    let mut renderer = AudioRenderer::new(&snapshot, 2, 4_096).expect("renderer");
+    let mut start = 0_i64;
+    let mut block = || {
+        renderer
+            .render(&snapshot, start, 1_024, &provider, TransportState::Playing)
+            .expect("render");
+        start += 1_024;
+    };
+    block();
+    let measured = measure(16, &mut block);
+    println!("audio_render routed block=1024 {measured}");
+    assert!(
+        measured.within(AUDIO_BLOCK_ROUTED),
+        "routed blocks made {measured}, budget {AUDIO_BLOCK_ROUTED} each"
+    );
+    let mut seek = 0_i64;
+    let measured = measure(4, || {
+        seek += 48_000;
+        for (start, frames) in [(seek, 4_096), (seek + 4_096, 128)] {
+            renderer
+                .render(&snapshot, start, frames, &provider, TransportState::Playing)
+                .expect("render");
+        }
+    });
+    assert!(
+        measured.within(AUDIO_BLOCK_ROUTED),
+        "routed seeks made {measured}, budget {AUDIO_BLOCK_ROUTED} each"
+    );
 }
 
 #[test]

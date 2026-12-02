@@ -2,8 +2,8 @@
 
 use alpha2_media::{AudioBlock, AudioBlockProvider, AudioSpan, SourceId};
 use alpha2_model::{
-    Animated, AudioBus, AudioEffect, AudioSend, BusId, Clip, ClipId, EqBand, EqBandKind,
-    Interpolation, Keyframe, MasterAudio, MediaKind, MediaSource, Project, ProjectId,
+    Animated, AudioBus, AudioEffect, AudioNodeRef, AudioSend, BusId, Clip, ClipId, EqBand,
+    EqBandKind, Interpolation, Keyframe, MasterAudio, MediaKind, MediaSource, Project, ProjectId,
     ProjectSettings, SendTap, Timeline, Track, TrackId, TrackKind,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
@@ -137,25 +137,38 @@ pub fn lengthened(mut project: Project, seconds: i64) -> Project {
 /// Tracks every routed benchmark mixes.
 pub const ROUTED_TRACKS: usize = 32;
 
-/// [`ROUTED_TRACKS`] unity tracks with a reverb and a lookahead compressor: on buses the tracks
-/// output and send to, or without `buses` on the master and the first track, nothing routed.
+/// [`ROUTED_TRACKS`] unity tracks with a reverb, a keyed lookahead compressor and a ducker: on
+/// buses the tracks output and send to and keyed by buses, or without `buses` on the master and
+/// two tracks keyed by tracks, nothing routed.
 pub fn routed(rate: u32, buses: bool) -> Project {
     let reverb = AudioEffect::Reverb {
         room_size: 0.6,
         damping: 0.4,
         mix: if buses { 1.0 } else { 0.2 },
     };
-    let compressor = AudioEffect::Compressor {
+    let compressor = |key: AudioNodeRef| AudioEffect::Compressor {
         threshold_db: -30.0,
         ratio: 4.0,
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms: 5.0,
+        sidechain: Some(key),
+    };
+    let ducker = |key: AudioNodeRef| AudioEffect::Ducker {
+        sidechain: key,
+        threshold: 0.05,
+        depth_db: -12.0,
+        attack_ms: 10.0,
+        release_ms: 200.0,
     };
     let mut project = project(ROUTED_TRACKS, rate, false);
     if !buses {
+        let track = |index: usize| AudioNodeRef::Track(project.timeline.tracks[index].id.clone());
+        let on_tracks = [compressor(track(2)), ducker(track(3))];
         project.audio.effects.push(reverb);
-        project.timeline.tracks[0].audio.effects.push(compressor);
+        for (track, effect) in project.timeline.tracks.iter_mut().zip(on_tracks) {
+            track.audio.effects.push(effect);
+        }
         return project;
     }
     let id = |name: &str| BusId::new(name).expect("ID");
@@ -178,11 +191,16 @@ pub fn routed(rate: u32, buses: bool) -> Project {
             group
         })
         .collect();
+    buses[0]
+        .effects
+        .push(ducker(AudioNodeRef::Bus(id("group-1"))));
     let mut room = AudioBus::new(id("room"));
     room.effects.push(reverb);
     room.sends = vec![send("wide", 0.5, SendTap::PostFader)];
     let mut parallel = AudioBus::new(id("parallel"));
-    parallel.effects.push(compressor);
+    parallel
+        .effects
+        .push(compressor(AudioNodeRef::Bus(id("group-2"))));
     buses.extend([
         AudioBus::new(id("wide")),
         room,
@@ -231,6 +249,7 @@ pub fn project(clips: usize, rate: u32, effects: bool) -> Project {
                     attack_ms: 5.0,
                     release_ms: 80.0,
                     lookahead_ms: 0.0,
+                    sidechain: None,
                 });
             }
             track.clips.push(clip);

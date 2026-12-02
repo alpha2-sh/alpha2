@@ -8,7 +8,7 @@ use alpha2_audio::TransportState;
 use alpha2_engine::{AudioRenderer, EngineProject};
 use alpha2_media::{AudioBlock, AudioBlockProvider, AudioSpan, SourceId};
 use alpha2_model::{
-    Animated, AudioEffect, Clip, ClipId, CubicBezier, Ducking, EqBand, EqBandKind, FadeShape,
+    Animated, AudioEffect, AudioNodeRef, Clip, ClipId, CubicBezier, EqBand, EqBandKind, FadeShape,
     Interpolation, Keyframe, Limiter, LoopMode, MediaKind, MediaSource, Project, ProjectId,
     ProjectSettings, TimeMap, Timeline, Track, TrackId, TrackKind,
 };
@@ -554,6 +554,7 @@ fn project_at(rate: u32) -> Project {
             attack_ms: 10.0,
             release_ms: 120.0,
             lookahead_ms: 0.0,
+            sidechain: None,
         },
     ];
     project.audio.limiter = Some(Limiter {
@@ -696,9 +697,10 @@ fn music() -> Track {
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms: 5.0,
+        sidechain: None,
     }];
-    music.audio.ducking = Some(Ducking {
-        sidechain_track: id(TrackId::new, "voice"),
+    music.audio.effects.push(AudioEffect::Ducker {
+        sidechain: AudioNodeRef::Track(id(TrackId::new, "voice")),
         threshold: 0.1,
         depth_db: -12.0,
         attack_ms: 10.0,

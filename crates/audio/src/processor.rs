@@ -128,7 +128,7 @@ pub trait Processor: Send {
     fn process(&mut self, ctx: &ProcessCtx, inputs: &[&[f32]], outputs: &mut [&mut [f32]]);
 
     /// Input channels read per output channel: 1 for an effect, 2 with a second bus (sidechain or
-    /// crossfade). A [`crate::ProcessorChain`] accepts only processors that read one.
+    /// crossfade). A [`crate::ProcessorChain`] supplies a second bus as a key.
     fn inputs_per_output(&self) -> usize {
         1
     }

@@ -498,7 +498,7 @@ impl Project {
         }
         self.validate_audio_graph()?;
         crate::data_places::validate_data(self, &index.sources)?;
-        ensure_ducking_is_acyclic(&self.timeline)?;
+
         ensure_mattes_are_usable(&self.timeline, &index.sources)?;
         ensure_frames_fit(&self.timeline, &index.sources, &inlined)?;
         crate::time_bound::ensure_times_are_writable(self)
@@ -828,86 +828,6 @@ fn ensure_transition_effects_match_builtins(track: &crate::Track) -> Result<(), 
             })?;
     }
     Ok(())
-}
-
-/// Rejects sidechain references to missing tracks, the referencing track itself, or any
-/// cycle between ducked tracks.
-///
-/// Either track kind may duck or be ducked. The track reported is the first in document
-/// order with an unusable sidechain. Each track ID is looked up once, so the check is linear
-/// in the tracks however long the chains.
-fn ensure_ducking_is_acyclic(timeline: &Timeline) -> Result<(), ModelError> {
-    fn sidechain_of(track: &crate::Track) -> Option<&crate::TrackId> {
-        track
-            .audio
-            .ducking
-            .as_ref()
-            .map(|ducking| &ducking.sidechain_track)
-    }
-    // Track IDs are unique by now, so each names one position.
-    let positions = timeline
-        .tracks
-        .iter()
-        .enumerate()
-        .map(|(position, track)| (&track.id, position))
-        .collect::<HashMap<_, _>>();
-    let next = timeline
-        .tracks
-        .iter()
-        .map(|track| sidechain_of(track).and_then(|sidechain| positions.get(sidechain).copied()))
-        .collect::<Vec<_>>();
-    let cyclic = tracks_on_cycles(&next);
-    for ((track, next), on_cycle) in timeline.tracks.iter().zip(next).zip(cyclic) {
-        let Some(sidechain) = sidechain_of(track) else {
-            continue;
-        };
-        // A missing sidechain, or one that leads back to this track (itself included).
-        if next.is_none() || on_cycle {
-            return Err(ModelError::InvalidDuckingSidechain {
-                track: track.id.clone(),
-                sidechain: sidechain.clone(),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Which tracks lie on a sidechain cycle, given for each track the position of the track named
-/// as its sidechain.
-///
-/// Each track names at most one sidechain, so a track is on a cycle exactly when its own walk
-/// returns to it. Each walk stops at the first track an earlier walk reached, so every track
-/// is visited once overall.
-fn tracks_on_cycles(next: &[Option<usize>]) -> Vec<bool> {
-    const UNVISITED: usize = usize::MAX;
-    let mut cyclic = vec![false; next.len()];
-    // The walk that first reached each track; a walk that meets its own mark has closed a cycle.
-    let mut walk_of = vec![UNVISITED; next.len()];
-    for start in 0..next.len() {
-        let mut cursor = Some(start);
-        while let Some(position) = cursor {
-            match walk_of[position] {
-                UNVISITED => {
-                    walk_of[position] = start;
-                    cursor = next[position];
-                }
-                walk if walk == start => {
-                    // Mark the cycle by going round it once from where the walk closed it.
-                    let mut member = position;
-                    loop {
-                        cyclic[member] = true;
-                        match next[member] {
-                            Some(following) if following != position => member = following,
-                            _ => break,
-                        }
-                    }
-                    break;
-                }
-                _ => break,
-            }
-        }
-    }
-    cyclic
 }
 
 /// Rejects a matte that names no visual clip, the clip itself, a clip with its own matte, an

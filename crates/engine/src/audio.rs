@@ -10,9 +10,9 @@
 //! has a tail.
 //!
 //! Tracks and buses sum into the bus their output and sends name, or into the master bus, each
-//! sum in the model's routing order. A ducked track reads the *pre-duck* output of its sidechain
-//! track, so the mix never depends on track order. A bus nothing writes in a block is neither
-//! cleared nor summed.
+//! sum in the model's routing order. An effect with a sidechain reads that track's or bus's
+//! signal after its effects and before its fader, aligned with the effect's own input. A bus
+//! nothing writes in a block is neither cleared nor summed.
 
 use std::collections::HashMap;
 
@@ -36,8 +36,8 @@ mod edge;
 mod graph;
 mod stretch_read;
 
-use edge::{AfterFader, BlockRun, DelayedTap, ENVELOPE_PLANES, Edge, Input};
-use graph::MixGraph;
+use edge::{AfterFader, BlockRun, DelayedTap, ENVELOPE_PLANES, Edge, Input, KeyInput};
+use graph::{Format, MasterChain, MixGraph};
 use stretch_read::{StretchSlot, stretched_request, stretches};
 
 /// Cap on cached interpolation weights for a retimed read (256 KiB).
@@ -122,8 +122,7 @@ struct MixNode {
     gain: Animated<f32>,
     pan: Animated<f32>,
     chain: ProcessorChain,
-    ducker: Option<BusDucker>,
-    sidechain: Option<usize>,
+    keys: Vec<KeyInput>,
     /// The bus's samples for the block, valid only while [`Self::live`].
     output: [Vec<f32>; 2],
     after_fader: [Vec<f32>; 2],
@@ -139,20 +138,12 @@ struct MixNode {
     clips: Vec<ClipSlot>,
     /// How long before a seek target the bus chain must run to settle (see [`Leads`]).
     chain_lead: i64,
-    /// The same for the ducker, when one runs.
-    ducker_lead: i64,
     processed: bool,
     inputs: Vec<Input>,
     outputs: Vec<usize>,
 }
 
 impl MixNode {
-    /// The bus driving this bus's ducker, if any and not itself; `index` is this bus's own.
-    fn active_sidechain(&self, index: usize) -> Option<usize> {
-        self.ducker.as_ref()?;
-        self.sidechain.filter(|&sidechain| sidechain != index)
-    }
-
     /// Clears the first `frames` samples of `output` unless something already wrote the block.
     fn make_live(&mut self, channels: usize, frames: usize) {
         if self.live {
@@ -165,12 +156,6 @@ impl MixNode {
         #[cfg(test)]
         BUS_PLANES_CLEARED.set(BUS_PLANES_CLEARED.get() + channels);
     }
-}
-
-/// A track's ducker and its output buffer, held only by buses that duck.
-struct BusDucker {
-    ducker: Ducker,
-    output: [Vec<f32>; 2],
 }
 
 struct ClipSlot {
@@ -206,10 +191,10 @@ pub struct AudioRenderer {
     nodes: Vec<MixNode>,
     track_count: usize,
     edges: Vec<Edge>,
-    buses_sources_first: Vec<usize>,
+    nodes_sources_first: Vec<usize>,
     master_inputs: Vec<Input>,
+    master_keys: Vec<KeyInput>,
     nodes_with_delayed_taps: Vec<usize>,
-    tracks_feeding_taps: Vec<usize>,
     /// Buses by track ID, for clips evaluated from a different snapshot than the renderer's.
     bus_of_track: HashMap<TrackId, usize>,
     /// Clip slots by clip ID, `(bus, position)`, for the same case.
@@ -296,7 +281,7 @@ impl AudioRenderer {
         }
 
         let mut master_chain = ProcessorChain::new(layout);
-        push_effects(&mut master_chain, &project.audio.effects);
+        let master_layout = push_effects(&mut master_chain, &project.audio.effects);
         master_chain.prepare(sample_rate, max_block);
         let limiter = project.audio.limiter.map(|limiter| {
             let mut peak = PeakLimiter::new(limiter.threshold, limiter.release_ms);
@@ -304,7 +289,18 @@ impl AudioRenderer {
             peak
         });
         let master_latency = i64::from(master_chain.latency_samples());
-        let mut graph = MixGraph::new(project, layout, sample_rate, max_block, master_latency)?;
+        let mut graph = MixGraph::new(
+            project,
+            Format {
+                layout,
+                sample_rate,
+                max_block,
+            },
+            &MasterChain {
+                chain: &master_chain,
+                layout: &master_layout,
+            },
+        )?;
         let slot_of_clip = graph
             .nodes
             .iter()
@@ -331,10 +327,10 @@ impl AudioRenderer {
             nodes: graph.nodes,
             track_count: graph.track_count,
             edges: graph.edges,
-            buses_sources_first: graph.buses_sources_first,
+            nodes_sources_first: graph.nodes_sources_first,
             master_inputs: graph.master_inputs,
+            master_keys: graph.master_keys,
             nodes_with_delayed_taps: graph.nodes_with_delayed_taps,
-            tracks_feeding_taps: graph.tracks_feeding_taps,
             bus_of_track: graph.node_of_track,
             slot_of_clip,
             span_scratch: AudioSpanScratch::default(),
@@ -615,9 +611,6 @@ impl AudioRenderer {
         }
         for bus in &mut self.nodes {
             bus.chain.reset();
-            if let Some(ducking) = bus.ducker.as_mut() {
-                ducking.ducker.reset();
-            }
         }
         for &node in &self.nodes_with_delayed_taps {
             for tap in &mut self.nodes[node].delayed_taps {
@@ -1566,20 +1559,14 @@ impl AudioRenderer {
         stages: Stages,
         context: &SampleContext<'_>,
     ) {
-        for track in 0..self.track_count {
-            self.run_chain(track, start, transport, frames, stages);
-        }
-        self.apply_ducking(start, transport, frames, stages);
-        for position in 0..self.tracks_feeding_taps.len() {
-            let track = self.tracks_feeding_taps[position];
-            self.feed_delayed_taps(track, start, frames, stages, context);
-        }
-        for position in 0..self.buses_sources_first.len() {
-            let bus = self.buses_sources_first[position];
-            self.sum_into_bus(bus, start, frames, stages, context);
-            self.run_chain(bus, start, transport, frames, stages);
-            if self.nodes[bus].feeds_taps() {
-                self.feed_delayed_taps(bus, start, frames, stages, context);
+        for position in 0..self.nodes_sources_first.len() {
+            let node = self.nodes_sources_first[position];
+            if node >= self.track_count {
+                self.sum_into_bus(node, start, frames, stages, context);
+            }
+            self.run_chain(node, start, transport, frames, stages);
+            if self.nodes[node].feeds_taps() {
+                self.feed_delayed_taps(node, start, frames, stages, context);
             }
         }
     }
@@ -1609,22 +1596,19 @@ impl AudioRenderer {
         for channel in 0..channels {
             self.bus_in[channel][..frames].copy_from_slice(&bus.output[channel][..frames]);
         }
-        match channels {
-            1 => bus.chain.process(
-                ctx,
-                &[&self.bus_in[0][..frames]],
-                &mut [&mut bus.output[0][..frames]],
-            ),
-            2 => {
-                let (left, right) = bus.output.split_at_mut(1);
-                bus.chain.process(
-                    ctx,
-                    &[&self.bus_in[0][..frames], &self.bus_in[1][..frames]],
-                    &mut [&mut left[0][..frames], &mut right[0][..frames]],
-                );
-            }
-            _ => {}
+        if bus.keys.is_empty() {
+            let block = (&self.bus_in, &mut bus.output, frames);
+            process_block(&mut bus.chain, ctx, channels, &[], block);
+            return;
         }
+        let mut chain = std::mem::replace(&mut bus.chain, ProcessorChain::new(self.layout));
+        let mut output = std::mem::take(&mut bus.output);
+        let keys = edge::key_planes(&self.nodes[index].keys, &self.nodes, frames);
+        let block = (&self.bus_in, &mut output, frames);
+        process_block(&mut chain, ctx, channels, &keys, block);
+        let bus = &mut self.nodes[index];
+        bus.chain = chain;
+        bus.output = output;
     }
 
     fn sum_into_bus(
@@ -1691,71 +1675,6 @@ impl AudioRenderer {
         );
     }
 
-    /// Attenuates ducked buses from the pre-duck output of their sidechain.
-    ///
-    /// Every ducker writes its own buffer before any bus `output` changes, so a ducked sidechain
-    /// is read pre-duck regardless of track order.
-    fn apply_ducking(
-        &mut self,
-        start: i64,
-        transport: TransportState,
-        frames: usize,
-        stages: Stages,
-    ) {
-        let channels = self.layout.channels();
-        let ducks = |bus: &MixNode, index: usize| {
-            bus.active_sidechain(index).is_some() && stages.run(bus.ducker_lead)
-        };
-        for index in 0..self.track_count {
-            if !ducks(&self.nodes[index], index) {
-                continue;
-            }
-            let Some(sidechain) = self.nodes[index].active_sidechain(index) else {
-                continue;
-            };
-            // Either bus may be idle; the ducker still runs on silence.
-            self.nodes[sidechain].make_live(channels, frames);
-            for channel in 0..channels {
-                self.bus_in[channel][..frames]
-                    .copy_from_slice(&self.nodes[sidechain].output[channel][..frames]);
-            }
-            let ctx = &self.ctx(start + self.nodes[index].ahead_of_output, transport);
-            let bus = &mut self.nodes[index];
-            bus.make_live(channels, frames);
-            let Some(BusDucker { ducker, output }) = bus.ducker.as_mut() else {
-                continue;
-            };
-            match channels {
-                1 => ducker.process(
-                    ctx,
-                    &[&bus.output[0][..frames], &self.bus_in[0][..frames]],
-                    &mut [&mut output[0][..frames]],
-                ),
-                2 => {
-                    let (left, right) = output.split_at_mut(1);
-                    ducker.process(
-                        ctx,
-                        &[
-                            &bus.output[0][..frames],
-                            &bus.output[1][..frames],
-                            &self.bus_in[0][..frames],
-                            &self.bus_in[1][..frames],
-                        ],
-                        &mut [&mut left[0][..frames], &mut right[0][..frames]],
-                    );
-                }
-                _ => {}
-            }
-        }
-        for (index, bus) in self.nodes.iter_mut().enumerate() {
-            if ducks(bus, index)
-                && let Some(ducking) = bus.ducker.as_mut()
-            {
-                std::mem::swap(&mut bus.output, &mut ducking.output);
-            }
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn finish_master(
         &mut self,
@@ -1770,22 +1689,9 @@ impl AudioRenderer {
         let channels = self.layout.channels();
         let input_ctx = self.ctx(master_input, transport);
         let ctx = &self.ctx(start_sample, transport);
-        match channels {
-            1 => self.master_chain.process(
-                &input_ctx,
-                &[&self.mix[0][..frames]],
-                &mut [&mut self.output[0][..frames]],
-            ),
-            2 => {
-                let (left, right) = self.output.split_at_mut(1);
-                self.master_chain.process(
-                    &input_ctx,
-                    &[&self.mix[0][..frames], &self.mix[1][..frames]],
-                    &mut [&mut left[0][..frames], &mut right[0][..frames]],
-                );
-            }
-            _ => {}
-        }
+        let keys = edge::key_planes(&self.master_keys, &self.nodes, frames);
+        let block = (&self.mix, &mut self.output, frames);
+        process_block(&mut self.master_chain, &input_ctx, channels, &keys, block);
         if let Some(gain) = constant_value(&self.master.gain) {
             let gain = gain.clamp(0.0, MAX_GAIN);
             for channel in 0..channels {
@@ -1896,45 +1802,13 @@ fn clip_processors(
     chain
 }
 
-/// Gives every bus, ducker, and clip chain its lead, and returns the longest.
-///
-/// A stage's lead is its own history plus the lead of the stage consuming its output. A bus that
-/// feeds both the master sum and other buses' duckers takes the longest of their leads.
 fn assign_leads(graph: &mut MixGraph, master_lead: i64, settling: Settling) -> i64 {
     let mut longest = master_lead;
-    for position in (0..graph.buses_sources_first.len()).rev() {
-        let bus = graph.buses_sources_first[position];
-        let consumers = graph.settle_taps_and_longest_reader_lead(bus, master_lead, settling);
-        let node = &mut graph.nodes[bus];
-        node.chain_lead = settling.lead(consumers, node.chain.history_samples());
-        longest = longest.max(node.chain_lead);
-    }
-    let tracks = graph.track_count;
-    let consumers: Vec<i64> = (0..tracks)
-        .map(|track| graph.settle_taps_and_longest_reader_lead(track, master_lead, settling))
-        .collect();
-    let buses = &mut graph.nodes[..tracks];
-    let ducker_leads: Vec<Option<i64>> = buses
-        .iter()
-        .enumerate()
-        .map(|(index, bus)| {
-            let ducking = bus.ducker.as_ref()?;
-            bus.active_sidechain(index)?;
-            Some(settling.lead(consumers[index], ducking.ducker.history_samples()))
-        })
-        .collect();
-    for index in 0..buses.len() {
-        let sidechained = buses
-            .iter()
-            .enumerate()
-            .filter(|&(user, bus)| bus.active_sidechain(user) == Some(index))
-            .filter_map(|(user, _)| ducker_leads[user]);
-        let settled_from = sidechained
-            .chain(ducker_leads[index])
-            .fold(consumers[index], i64::max);
-        let bus = &mut buses[index];
-        bus.ducker_lead = ducker_leads[index].unwrap_or(0);
-        bus.chain_lead = settling.lead(settled_from, bus.chain.history_samples());
+    for position in (0..graph.nodes_sources_first.len()).rev() {
+        let index = graph.nodes_sources_first[position];
+        let readers = graph.settle_taps_and_longest_reader_lead(index, master_lead, settling);
+        let bus = &mut graph.nodes[index];
+        bus.chain_lead = settling.lead(readers, bus.chain.history_samples());
         longest = longest.max(bus.chain_lead);
         for clip in bus.clips.iter_mut().filter_map(|slot| slot.chain.as_mut()) {
             clip.lead = settling.lead(bus.chain_lead, clip.history);
@@ -1983,11 +1857,8 @@ impl Stages {
 /// Every distinct stage lead, longest first.
 fn stage_leads(graph: &MixGraph, master_lead: i64, limiter_lead: i64) -> Vec<i64> {
     let mut leads = vec![master_lead, limiter_lead];
-    for (index, bus) in graph.nodes.iter().enumerate() {
+    for bus in &graph.nodes {
         leads.push(bus.chain_lead);
-        if bus.active_sidechain(index).is_some() {
-            leads.push(bus.ducker_lead);
-        }
         leads.extend(
             bus.clips
                 .iter()
@@ -2011,8 +1882,34 @@ fn buffers(max_block: usize) -> [Vec<f32>; 2] {
     [vec![0.0; max_block], vec![0.0; max_block]]
 }
 
-fn push_effects(chain: &mut ProcessorChain, effects: &[AudioEffect]) {
+struct ChainLayout {
+    first_processor_of_effect: Vec<usize>,
+    key_slot_of_effect: Vec<Option<usize>>,
+    processors: usize,
+}
+
+impl ChainLayout {
+    fn first_processor(&self, effect: usize) -> usize {
+        self.first_processor_of_effect
+            .get(effect)
+            .copied()
+            .unwrap_or(self.processors)
+    }
+
+    fn key_slot(&self, effect: usize) -> Option<usize> {
+        self.key_slot_of_effect.get(effect).copied().flatten()
+    }
+}
+
+fn push_effects(chain: &mut ProcessorChain, effects: &[AudioEffect]) -> ChainLayout {
+    let mut layout = ChainLayout {
+        first_processor_of_effect: Vec::with_capacity(effects.len()),
+        key_slot_of_effect: Vec::with_capacity(effects.len()),
+        processors: 0,
+    };
     for effect in effects {
+        layout.first_processor_of_effect.push(layout.processors);
+        let mut key_slot = None;
         match effect {
             AudioEffect::Eq { bands } => {
                 for band in bands {
@@ -2030,6 +1927,7 @@ fn push_effects(chain: &mut ProcessorChain, effects: &[AudioEffect]) {
                         ),
                     );
                 }
+                layout.processors += bands.len();
             }
             AudioEffect::Compressor {
                 threshold_db,
@@ -2037,29 +1935,84 @@ fn push_effects(chain: &mut ProcessorChain, effects: &[AudioEffect]) {
                 attack_ms,
                 release_ms,
                 lookahead_ms,
-            } => push_effect(
-                chain,
-                Compressor::new(
+                sidechain,
+            } => {
+                let compressor = Compressor::new(
                     *threshold_db,
                     *ratio,
                     *attack_ms,
                     *release_ms,
                     *lookahead_ms,
-                ),
-            ),
+                );
+                if sidechain.is_some() {
+                    key_slot = Some(push_keyed_effect(chain, compressor.keyed()));
+                } else {
+                    push_effect(chain, compressor);
+                }
+                layout.processors += 1;
+            }
             AudioEffect::Reverb {
                 room_size,
                 damping,
                 mix,
-            } => push_effect(chain, SchroederReverb::new(*room_size, *damping, *mix)),
+            } => {
+                push_effect(chain, SchroederReverb::new(*room_size, *damping, *mix));
+                layout.processors += 1;
+            }
+            AudioEffect::Ducker {
+                sidechain: _,
+                threshold,
+                depth_db,
+                attack_ms,
+                release_ms,
+            } => {
+                let ducker = Ducker::new(*threshold, *depth_db, *attack_ms, *release_ms);
+                key_slot = Some(push_keyed_effect(chain, ducker));
+                layout.processors += 1;
+            }
         }
+        layout.key_slot_of_effect.push(key_slot);
     }
+    layout
 }
 
 fn push_effect(chain: &mut ProcessorChain, effect: impl Processor + 'static) {
     chain
         .push(effect)
         .expect("a model effect reads one input per output");
+}
+
+fn push_keyed_effect(chain: &mut ProcessorChain, effect: impl Processor + 'static) -> usize {
+    chain
+        .push_keyed(effect)
+        .expect("a keyed model effect reads its key as a second input")
+}
+
+fn process_block(
+    chain: &mut ProcessorChain,
+    ctx: &ProcessCtx,
+    channels: usize,
+    keys: &[[&[f32]; 2]],
+    (input, output, frames): (&[Vec<f32>; 2], &mut [Vec<f32>; 2], usize),
+) {
+    match channels {
+        1 => chain.process_keyed(
+            ctx,
+            &[&input[0][..frames]],
+            keys,
+            &mut [&mut output[0][..frames]],
+        ),
+        2 => {
+            let (left, right) = output.split_at_mut(1);
+            chain.process_keyed(
+                ctx,
+                &[&input[0][..frames], &input[1][..frames]],
+                keys,
+                &mut [&mut left[0][..frames], &mut right[0][..frames]],
+            );
+        }
+        _ => {}
+    }
 }
 
 fn ticks_at(sample: i64, sample_rate: u32) -> i64 {

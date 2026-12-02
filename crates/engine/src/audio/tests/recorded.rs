@@ -63,6 +63,7 @@ fn compressor(lookahead_ms: f32) -> AudioEffect {
         attack_ms: 4.0,
         release_ms: 60.0,
         lookahead_ms,
+        sidechain: None,
     }
 }
 
@@ -175,14 +176,24 @@ fn a_project_without_buses_mixes_the_bits_it_mixed() {
             ("processed", 0xb58e_1492_77b2_ebe5),
             ("muted", 0xa474_39db_be3b_430a),
             ("soloed", 0xdf5a_761b_9b9b_352e),
-            ("ducked", 0xa0fa_42aa_6896_2e6d),
-            ("ducked twice", 0x8ae1_5e0e_a42a_8b74),
-            ("ducked and soloed", 0xb852_cc2b_15ae_bd69),
         ],
         vec![
             ("processed", processed()),
             ("muted", muted),
             ("soloed", soloed),
+        ],
+    );
+}
+
+#[test]
+fn ducking_as_an_effect_is_the_bits_of_the_track_stage() {
+    assert_recorded(
+        &[
+            ("ducked", 0xa0fa_42aa_6896_2e6d),
+            ("ducked twice", 0x8ae1_5e0e_a42a_8b74),
+            ("ducked and soloed", 0xb852_cc2b_15ae_bd69),
+        ],
+        vec![
             ("ducked", ducked(&[(0, "voice")])),
             ("ducked twice", ducked(&[(0, "voice"), (2, "voice")])),
             ("ducked and soloed", {

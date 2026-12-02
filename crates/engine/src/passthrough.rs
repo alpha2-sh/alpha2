@@ -338,7 +338,6 @@ fn heard_untouched(project: &Project, track: &Track, clip: &Clip) -> Result<(), 
     if constant(&track.audio.gain) != Some(1.0)
         || constant(&track.audio.pan) != Some(0.0)
         || !track.audio.effects.is_empty()
-        || track.audio.ducking.is_some()
     {
         return Err(format!("track {}'s audio bus processes the clip", track.id));
     }

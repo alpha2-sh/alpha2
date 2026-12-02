@@ -72,6 +72,7 @@ fn validation_rejects_out_of_range_audio_values() {
                 attack_ms: 5.0,
                 release_ms: 80.0,
                 lookahead_ms: 0.0,
+                sidechain: None,
             }],
             ..crate::AudioProperties::default()
         },
@@ -136,6 +137,7 @@ fn the_project_bounds_the_audio_effects_it_holds_at_once() {
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms,
+        sidechain: None,
     };
     let mut delayed = with_clips(75);
     for clip in &mut delayed.timeline.tracks[1].clips {
@@ -221,6 +223,7 @@ fn effects_holding_state_at_once_are_bounded_where_they_overlap() {
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms: 50.0,
+        sidechain: None,
     };
     let mut looking = reverb_clips(2, start, 120_000 + margin + 1);
     assert_eq!(looking.audio_effect_load().effects, 1);
@@ -307,57 +310,166 @@ fn keyframed_gain_requires_ascending_finite_points() {
     project.validate().expect("ascending keyframes are valid");
 }
 
-#[test]
-fn ducking_rejects_self_missing_and_cyclic_sidechains() {
-    let ducking = |track: &str| crate::Ducking {
-        sidechain_track: id(TrackId::new, track),
+fn track_node(name: &str) -> crate::AudioNodeRef {
+    crate::AudioNodeRef::Track(id(TrackId::new, name))
+}
+
+fn ducker(key: crate::AudioNodeRef) -> crate::AudioEffect {
+    crate::AudioEffect::Ducker {
+        sidechain: key,
         threshold: 0.1,
         depth_db: -12.0,
         attack_ms: 5.0,
         release_ms: 120.0,
-    };
+    }
+}
 
-    let mut project = audio_project();
-    project.timeline.tracks[1].audio.ducking = Some(ducking("track-audio"));
-    assert!(matches!(
-        project.validate(),
-        Err(crate::ModelError::InvalidDuckingSidechain { .. })
-    ));
+fn keyed_compressor(key: crate::AudioNodeRef, lookahead_ms: f32) -> crate::AudioEffect {
+    crate::AudioEffect::Compressor {
+        threshold_db: -12.0,
+        ratio: 4.0,
+        attack_ms: 5.0,
+        release_ms: 80.0,
+        lookahead_ms,
+        sidechain: Some(key),
+    }
+}
 
-    let mut project = audio_project();
-    project.timeline.tracks[1].audio.ducking = Some(ducking("absent-track"));
-    assert!(matches!(
-        project.validate(),
-        Err(crate::ModelError::InvalidDuckingSidechain { .. })
-    ));
-
-    let mut project = audio_project();
-    project.timeline.tracks[1].audio.ducking = Some(ducking("track-a"));
-    project
-        .validate()
-        .expect("a visual track may drive a sidechain");
-
-    let mut project = audio_project();
-    let second = Track {
-        id: id(TrackId::new, "track-voice"),
-        name: "Voice".into(),
+fn empty_audio_track(name: &str) -> Track {
+    Track {
+        id: id(TrackId::new, name),
+        name: name.to_owned(),
         kind: TrackKind::Audio,
         clips: Vec::new(),
         transitions: Vec::new(),
-        audio: crate::TrackAudio {
-            ducking: Some(ducking("track-audio")),
-            ..crate::TrackAudio::default()
-        },
+        audio: crate::TrackAudio::default(),
         captions: None,
-    };
-    project.timeline.tracks.push(second);
-    project.validate().expect("one-way ducking is valid");
+    }
+}
 
-    project.timeline.tracks[1].audio.ducking = Some(ducking("track-voice"));
-    assert!(matches!(
-        project.validate(),
-        Err(crate::ModelError::InvalidDuckingSidechain { .. })
-    ));
+#[test]
+fn a_sidechain_must_name_another_node_that_exists() {
+    let unknown = |owner: Option<crate::AudioNodeRef>, sidechain: crate::AudioNodeRef| {
+        Err(crate::ModelError::UnknownAudioSidechain { owner, sidechain })
+    };
+    let on_cycle = |node: crate::AudioNodeRef| Err(crate::ModelError::AudioRoutingCycle { node });
+
+    let mut project = audio_project();
+    project.audio.buses = vec![bus("group")];
+    project.timeline.tracks[1].audio.effects = vec![ducker(track_node("track-a"))];
+    project.audio.buses[0].effects = vec![keyed_compressor(track_node("track-audio"), 0.0)];
+    project.audio.effects = vec![ducker(bus_node("group")), ducker(track_node("track-a"))];
+    project
+        .validate()
+        .expect("a track, a bus and the master keyed by nodes that exist");
+
+    let mut missing = project.clone();
+    missing.timeline.tracks[1].audio.effects = vec![ducker(track_node("absent"))];
+    assert_eq!(
+        missing.validate(),
+        unknown(Some(track_node("track-audio")), track_node("absent"))
+    );
+    let mut missing = project.clone();
+    missing.audio.buses[0].effects = vec![keyed_compressor(bus_node("absent"), 0.0)];
+    assert_eq!(
+        missing.validate(),
+        unknown(Some(bus_node("group")), bus_node("absent"))
+    );
+    let mut missing = project.clone();
+    missing.audio.effects = vec![ducker(bus_node("absent"))];
+    assert_eq!(missing.validate(), unknown(None, bus_node("absent")));
+    assert_eq!(
+        missing.validate().expect_err("refused").to_string(),
+        "the master bus keys an effect from unknown bus absent"
+    );
+
+    let mut own = project.clone();
+    own.timeline.tracks[1].audio.effects = vec![ducker(track_node("track-audio"))];
+    assert_eq!(own.validate(), on_cycle(track_node("track-audio")));
+    let mut own = project;
+    own.audio.buses[0].effects = vec![keyed_compressor(bus_node("group"), 0.0)];
+    assert_eq!(own.validate(), on_cycle(bus_node("group")));
+}
+
+#[test]
+fn a_key_cycle_is_refused() {
+    let on_cycle = |project: &Project| match project.validate() {
+        Err(crate::ModelError::AudioRoutingCycle { node }) => node.to_string(),
+        other => panic!("expected a routing cycle, got {other:?}"),
+    };
+    let mut project = audio_project();
+    project.timeline.tracks.push(empty_audio_track("voice"));
+    project.timeline.tracks[2].audio.effects = vec![ducker(track_node("track-audio"))];
+    project.validate().expect("one-way ducking is valid");
+    project.timeline.tracks[1].audio.effects = vec![ducker(track_node("voice"))];
+    assert_eq!(on_cycle(&project), "track track-audio");
+
+    let mut through_a_bus = audio_project();
+    through_a_bus.audio.buses = vec![bus("group")];
+    through_a_bus.timeline.tracks[1].audio.output = Some(bus_id("group"));
+    through_a_bus.timeline.tracks[1].audio.effects = vec![ducker(bus_node("group"))];
+    assert_eq!(
+        on_cycle(&through_a_bus),
+        "track track-audio",
+        "a track keyed by the bus it outputs to"
+    );
+    through_a_bus.timeline.tracks[1].audio.effects.clear();
+    through_a_bus.audio.effects = vec![ducker(bus_node("group"))];
+    through_a_bus
+        .validate()
+        .expect("the master may be keyed by what feeds it");
+}
+
+#[test]
+fn a_clip_effect_takes_no_key() {
+    for effect in [
+        ducker(track_node("track-a")),
+        keyed_compressor(track_node("track-a"), 0.0),
+    ] {
+        let mut project = audio_project();
+        project.timeline.tracks[1].clips[0].audio.effects = vec![effect.clone()];
+        assert_eq!(
+            project.validate(),
+            Err(crate::ModelError::InvalidAudioProperties {
+                clip: project.timeline.tracks[1].clips[0].id.clone()
+            })
+        );
+        project.timeline.tracks[1].clips[0].audio.effects.clear();
+        project.timeline.tracks[1].audio.effects = vec![effect];
+        project.validate().expect("the same effect on the track");
+    }
+}
+
+#[test]
+fn a_ducker_validates_its_settings() {
+    let invalid: [fn(&mut f32, &mut f32, &mut f32, &mut f32); 5] = [
+        |threshold, _, _, _| *threshold = 0.0,
+        |threshold, _, _, _| *threshold = f32::NAN,
+        |_, depth_db, _, _| *depth_db = 3.0,
+        |_, _, attack_ms, _| *attack_ms = 0.0,
+        |_, _, _, release_ms| *release_ms = crate::MAX_ENVELOPE_MS * 2.0,
+    ];
+    for change in invalid {
+        let mut effect = ducker(track_node("track-a"));
+        if let crate::AudioEffect::Ducker {
+            threshold,
+            depth_db,
+            attack_ms,
+            release_ms,
+            ..
+        } = &mut effect
+        {
+            change(threshold, depth_db, attack_ms, release_ms);
+        }
+        let mut project = audio_project();
+        project.timeline.tracks[1].audio.effects = vec![effect];
+        assert_eq!(
+            project.validate(),
+            Err(crate::ModelError::InvalidTrackAudio {
+                track: id(TrackId::new, "track-audio")
+            })
+        );
+    }
 }
 
 /// Audio tracks `name(index)` for `count` indices, each ducked by track `sidechain(index)`.
@@ -367,23 +479,13 @@ fn ducking_tracks(
     sidechain: impl Fn(usize) -> Option<usize>,
 ) -> Vec<Track> {
     (0..count)
-        .map(|index| Track {
-            id: id(TrackId::new, &name(index)),
-            name: "Duck".into(),
-            kind: TrackKind::Audio,
-            clips: Vec::new(),
-            transitions: Vec::new(),
-            audio: crate::TrackAudio {
-                ducking: sidechain(index).map(|other| crate::Ducking {
-                    sidechain_track: id(TrackId::new, &name(other)),
-                    threshold: 0.1,
-                    depth_db: -12.0,
-                    attack_ms: 5.0,
-                    release_ms: 120.0,
-                }),
-                ..crate::TrackAudio::default()
-            },
-            captions: None,
+        .map(|index| {
+            let mut track = empty_audio_track(&name(index));
+            track.audio.effects = sidechain(index)
+                .map(|other| ducker(track_node(&name(other))))
+                .into_iter()
+                .collect();
+            track
         })
         .collect()
 }
@@ -392,22 +494,27 @@ fn ducking_tracks(
 fn a_ducking_cycle_is_reported_on_its_first_track_however_it_is_reached() {
     let name = |index: usize| format!("track-{index}");
     let invalid_track = |project: &Project| match project.validate() {
-        Err(crate::ModelError::InvalidDuckingSidechain { track, .. }) => track.to_string(),
-        other => panic!("expected an invalid sidechain, got {other:?}"),
+        Err(
+            crate::ModelError::AudioRoutingCycle { node }
+            | crate::ModelError::UnknownAudioSidechain {
+                owner: Some(node), ..
+            },
+        ) => node.to_string(),
+        other => panic!("expected an unusable sidechain, got {other:?}"),
     };
     let mut project = project();
     // 0 -> 1 -> 2 -> 3 -> 2: the tracks before the cycle lead into it but are not on it.
     project.timeline.tracks = ducking_tracks(4, name, |index| Some([1, 2, 3, 2][index]));
-    assert_eq!(invalid_track(&project), "track-2");
+    assert_eq!(invalid_track(&project), "track track-2");
     // 0 -> 3 -> 0 and 1 -> 2 -> 1: the first track on a cycle, in document order.
     project.timeline.tracks = ducking_tracks(4, name, |index| Some([3, 2, 1, 0][index]));
-    assert_eq!(invalid_track(&project), "track-0");
+    assert_eq!(invalid_track(&project), "track track-0");
     // 0 -> 1 -> 2, 2 -> 2: a track ducked by itself, at the end of a chain.
     project.timeline.tracks = ducking_tracks(3, name, |index| Some((index + 1).min(2)));
-    assert_eq!(invalid_track(&project), "track-2");
+    assert_eq!(invalid_track(&project), "track track-2");
     // 0 -> 1 -> 2 -> (missing): the missing sidechain is reported on its own track.
     project.timeline.tracks = ducking_tracks(3, name, |index| Some(index + 1));
-    assert_eq!(invalid_track(&project), "track-2");
+    assert_eq!(invalid_track(&project), "track track-2");
     // 0 -> 1 -> 2 -> 3, 3 ducked by nothing: a chain is valid.
     project.timeline.tracks = ducking_tracks(4, name, |index| (index < 3).then_some(index + 1));
     project.validate().expect("a ducking chain is valid");
@@ -429,6 +536,158 @@ fn validating_a_ducking_chain_takes_work_in_proportion_to_its_tracks() {
         crate::MAX_TRACKS / alpha2_scaling_support::GROWTH,
         with_tracks,
         |project| project.validate().expect("a ducking chain is valid"),
+    );
+}
+
+#[test]
+fn keys_order_nodes_and_align_like_other_edges() {
+    use crate::AudioEdgeKind::{Key, Output};
+    use crate::AudioNode::{Bus, Track};
+    use crate::AudioSink;
+    let mut project = audio_project();
+    project.timeline.tracks[1].clips[0].audio.effects.clear();
+    project.audio.buses = vec![bus("music"), bus("dialogue")];
+    project.timeline.tracks[0].audio.output = Some(bus_id("dialogue"));
+    project.timeline.tracks[1].audio.output = Some(bus_id("music"));
+    project.timeline.tracks[1].audio.effects = vec![
+        lookahead_compressor(10.0),
+        ducker(bus_node("dialogue")),
+        lookahead_compressor(30.0),
+    ];
+    project.audio.effects = vec![
+        keyed_compressor(track_node("track-audio"), 50.0),
+        lookahead_compressor(20.0),
+    ];
+    project.validate().expect("valid keys");
+    let routing = project.audio_routing().expect("routing");
+    assert_eq!(
+        routing.order,
+        [Track(0), Bus(1), Track(1), Bus(0)],
+        "the music track waits for the dialogue bus that keys it"
+    );
+    let key_into_music_track = AudioSink::Key {
+        node: Some(Track(1)),
+        effect: 1,
+    };
+    let key_into_master = AudioSink::Key {
+        node: None,
+        effect: 0,
+    };
+    assert_eq!(
+        routing
+            .edges
+            .iter()
+            .map(|edge| (edge.to, edge.from, edge.kind))
+            .collect::<Vec<_>>(),
+        [
+            (key_into_music_track, Bus(1), Key),
+            (AudioSink::Bus(0), Track(1), Output),
+            (AudioSink::Bus(1), Track(0), Output),
+            (AudioSink::Master, Bus(0), Output),
+            (AudioSink::Master, Bus(1), Output),
+            (key_into_master, Track(1), Key),
+        ]
+    );
+
+    let lookahead = |effects: &[crate::AudioEffect]| -> u64 {
+        effects
+            .iter()
+            .map(crate::AudioEffect::lookahead_ticks)
+            .sum()
+    };
+    let alignment = routing.alignment(|node, from_effect| {
+        lookahead(match node {
+            None => &project.audio.effects[from_effect..],
+            Some(Track(track)) => &project.timeline.tracks[track].audio.effects[from_effect..],
+            Some(Bus(bus)) => &project.audio.buses[bus].effects[from_effect..],
+        })
+    });
+    let ms = |ticks: u64| ticks / 120;
+    assert_eq!(
+        alignment
+            .edge_needs
+            .iter()
+            .copied()
+            .map(ms)
+            .collect::<Vec<_>>(),
+        [70 + 30, 70, 100, 70, 70, 70],
+        "the key into the ducker is read after the track's first compressor, the master's key \
+         where the master is, and the dialogue bus's input as early as its key is needed"
+    );
+    assert_eq!(
+        (ms(alignment.track_leads[1]), ms(alignment.bus_leads[1])),
+        (70, 100),
+        "the dialogue bus leads by what its key needs, so its output waits 30 ms"
+    );
+    let load = project.audio_effect_load();
+    assert_eq!(load.delay_ms(), 10 + 30 + 50 + 20 + 30);
+}
+
+#[test]
+fn a_key_is_live_while_its_effect_runs_whatever_is_soloed() {
+    let mut project = audio_project();
+    project.timeline.tracks.push(empty_audio_track("voice"));
+    project.audio.buses = vec![bus("dialogue")];
+    project.timeline.tracks[2].audio.output = Some(bus_id("dialogue"));
+    project.timeline.tracks[1].audio.effects = vec![ducker(bus_node("dialogue"))];
+    let live = |project: &Project| {
+        let routing = project.audio_routing().expect("routing");
+        let liveness = routing.liveness(project);
+        let key = routing
+            .edges
+            .iter()
+            .position(|edge| edge.kind == crate::AudioEdgeKind::Key)
+            .expect("a key");
+        (
+            liveness.edges[key],
+            liveness.tracks,
+            liveness.processed_tracks,
+            liveness.processed_buses,
+        )
+    };
+    assert_eq!(
+        live(&project),
+        (true, vec![true; 3], vec![true; 3], vec![true])
+    );
+
+    let mut soloed = project.clone();
+    soloed.timeline.tracks[1].audio.solo = true;
+    assert_eq!(
+        live(&soloed),
+        (
+            true,
+            vec![false, true, false],
+            vec![false, true, true],
+            vec![true]
+        ),
+        "the soloed music still follows the dialogue bus, which is mixed from the voice but \
+         not heard"
+    );
+
+    let mut muted_key = soloed.clone();
+    muted_key.audio.buses[0].muted = true;
+    assert_eq!(
+        live(&muted_key),
+        (
+            false,
+            vec![false, true, false],
+            vec![false, true, false],
+            vec![false]
+        ),
+        "a muted key is silent, so nothing is mixed for it"
+    );
+
+    let mut unheard = project;
+    unheard.timeline.tracks[1].audio.muted = true;
+    assert_eq!(
+        live(&unheard),
+        (
+            false,
+            vec![true, false, true],
+            vec![true, false, true],
+            vec![true]
+        ),
+        "the key of an effect that does not run is not live"
     );
 }
 
@@ -502,6 +761,7 @@ fn lookahead_compressor(lookahead_ms: f32) -> crate::AudioEffect {
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms,
+        sidechain: None,
     }
 }
 

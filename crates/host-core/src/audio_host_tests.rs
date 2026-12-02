@@ -364,6 +364,7 @@ fn effects_project() -> EngineProject {
             attack_ms: 5.0,
             release_ms: 80.0,
             lookahead_ms: 0.0,
+            sidechain: None,
         }];
         project.audio = MasterAudio::default();
         project.audio.effects = vec![AudioEffect::Reverb {

@@ -150,6 +150,7 @@ fn the_effects_a_renderer_holds_at_once_are_within_the_models_count() {
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms,
+        sidechain: None,
     };
     let margin = i64::from(alpha2_model::AUDIO_EFFECT_STATE_MARGIN_MS) * 120;
     for rate in [8_000, 44_100] {
@@ -209,6 +210,7 @@ fn a_seek_replays_at_most_the_settling_cap_whatever_the_effects() {
         attack_ms: 1.0,
         release_ms: 10_000.0,
         lookahead_ms: 5.0,
+        sidechain: None,
     };
     let hour = TICKS_PER_SECOND * 3_600;
     let mut clip = audio_clip("clip", "tone", 0, hour);

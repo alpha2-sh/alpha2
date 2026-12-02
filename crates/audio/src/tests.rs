@@ -1404,3 +1404,204 @@ fn a_delay_line_saves_and_restores_what_it_holds() {
     restored.process(0, &[0.0; 6], &mut output);
     assert!(output.iter().all(|&sample| sample == 0.0));
 }
+
+fn keyed_chain(ducker: Ducker) -> ProcessorChain {
+    let mut chain = ProcessorChain::new(ChannelLayout::Stereo);
+    assert_eq!(chain.push_keyed(ducker), Ok(0));
+    chain.prepare(48_000, 64);
+    chain
+}
+
+fn program_and_key() -> ([Vec<f32>; 2], [Vec<f32>; 2]) {
+    let program = [
+        (0..300_u16)
+            .map(|index| f32::from(index % 37) / 40.0 - 0.4)
+            .collect(),
+        (0..300_u16)
+            .map(|index| f32::from(index % 23) / 30.0 - 0.3)
+            .collect(),
+    ];
+    let key = [
+        (0..300_u16)
+            .map(|index| if (80..200).contains(&index) { 0.8 } else { 0.0 })
+            .collect(),
+        (0..300_u16)
+            .map(|index| {
+                if (120..160).contains(&index) {
+                    -0.5
+                } else {
+                    0.0
+                }
+            })
+            .collect(),
+    ];
+    (program, key)
+}
+
+#[test]
+fn a_keyed_node_in_a_chain_is_the_processor_alone() {
+    let (program, key) = program_and_key();
+    let mut alone = Ducker::new(0.05, -18.0, 2.0, 30.0);
+    alone.prepare(48_000, 300);
+    let mut expected = [vec![0.0; 300], vec![0.0; 300]];
+    {
+        let [left, right] = &mut expected;
+        alone.process(
+            &context(0),
+            &[&program[0], &program[1], &key[0], &key[1]],
+            &mut [left, right],
+        );
+    }
+
+    let mut chain = keyed_chain(Ducker::new(0.05, -18.0, 2.0, 30.0));
+    assert_eq!(chain.key_slots(), 1);
+    let mut output = [vec![0.0; 300], vec![0.0; 300]];
+    for (start, end) in [(0, 100), (100, 101), (101, 300)] {
+        let [left, right] = &mut output;
+        chain.process_keyed(
+            &context(i64::try_from(start).expect("small")),
+            &[&program[0][start..end], &program[1][start..end]],
+            &[[&key[0][start..end], &key[1][start..end]]],
+            &mut [&mut left[start..end], &mut right[start..end]],
+        );
+    }
+    assert_eq!(output, expected);
+    assert!(
+        output[0][150].abs() < program[0][150].abs(),
+        "the key ducks the program"
+    );
+}
+
+#[test]
+fn a_missing_key_is_silence() {
+    let (program, key) = program_and_key();
+    let silent = [vec![0.0; 300], vec![0.0; 300]];
+    let run = |keys: &[[&[f32]; 2]]| {
+        let mut chain = keyed_chain(Ducker::new(0.05, -18.0, 2.0, 30.0));
+        let mut output = [vec![0.0; 300], vec![0.0; 300]];
+        let [left, right] = &mut output;
+        chain.process_keyed(
+            &context(0),
+            &[&program[0], &program[1]],
+            keys,
+            &mut [left, right],
+        );
+        output
+    };
+    let with_silence = run(&[[&silent[0], &silent[1]]]);
+    assert_eq!(
+        with_silence, program,
+        "a silent key leaves the program as it is"
+    );
+    assert_eq!(run(&[]), with_silence, "no key");
+    assert_eq!(
+        run(&[[&key[0][..10], &key[1][..10]]]),
+        with_silence,
+        "a key shorter than the block"
+    );
+
+    let mut unkeyed = keyed_chain(Ducker::new(0.05, -18.0, 2.0, 30.0));
+    let mut output = [vec![0.0; 300], vec![0.0; 300]];
+    let [left, right] = &mut output;
+    unkeyed.process(&context(0), &[&program[0], &program[1]], &mut [left, right]);
+    assert_eq!(output, with_silence, "`process` supplies no key");
+}
+
+#[test]
+fn a_chain_with_keys_saves_and_loads_its_state() {
+    let (program, key) = program_and_key();
+    let run = |chain: &mut ProcessorChain, range: core::ops::Range<usize>| {
+        let mut output = [vec![0.0; range.len()], vec![0.0; range.len()]];
+        let [left, right] = &mut output;
+        chain.process_keyed(
+            &context(i64::try_from(range.start).expect("small")),
+            &[&program[0][range.clone()], &program[1][range.clone()]],
+            &[[&key[0][range.clone()], &key[1][range]]],
+            &mut [left, right],
+        );
+        output
+    };
+    let mut first = keyed_chain(Ducker::new(0.05, -18.0, 2.0, 30.0));
+    run(&mut first, 0..130);
+    let state = first.save_state();
+    let continued = run(&mut first, 130..300);
+
+    let mut second = keyed_chain(Ducker::new(0.05, -18.0, 2.0, 30.0));
+    second.load_state(&state).expect("the same chain");
+    assert_eq!(run(&mut second, 130..300), continued);
+    let mut fresh = keyed_chain(Ducker::new(0.05, -18.0, 2.0, 30.0));
+    assert!(
+        run(&mut fresh, 130..300) != continued,
+        "the envelope was mid-release"
+    );
+}
+
+#[test]
+fn a_chain_takes_a_processor_by_the_inputs_it_reads() {
+    let mut chain = ProcessorChain::new(ChannelLayout::Stereo);
+    assert_eq!(
+        chain.push(Ducker::new(0.05, -18.0, 2.0, 30.0)),
+        Err(ChainError::MultipleInputs)
+    );
+    assert_eq!(chain.push_keyed(Gain::new(0.5)), Err(ChainError::NotKeyed));
+    assert_eq!(
+        chain.push_keyed(Compressor::new(-20.0, 4.0, 5.0, 50.0, 0.0)),
+        Err(ChainError::NotKeyed)
+    );
+    assert_eq!(
+        chain.push(Compressor::new(-20.0, 4.0, 5.0, 50.0, 2.0)),
+        Ok(())
+    );
+    assert_eq!(
+        chain.push_keyed(Compressor::new(-20.0, 4.0, 5.0, 50.0, 1.0).keyed()),
+        Ok(0)
+    );
+    assert_eq!(chain.push_keyed(Ducker::new(0.05, -18.0, 2.0, 30.0)), Ok(1));
+    assert_eq!(
+        chain.push(Compressor::new(-20.0, 4.0, 5.0, 50.0, 0.5)),
+        Ok(())
+    );
+    assert_eq!(chain.latency_from(0), 0, "unprepared");
+    chain.prepare(48_000, 64);
+    assert_eq!(chain.key_slots(), 2);
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(|index| chain.latency_from(index)),
+        [96 + 48 + 24, 48 + 24, 24, 24, 0]
+    );
+    assert_eq!(chain.latency_samples(), chain.latency_from(0));
+}
+
+#[test]
+fn a_keyed_compressor_follows_its_key_not_its_program() {
+    let quiet = vec![0.01_f32; 2_000];
+    let loud = vec![0.9_f32; 2_000];
+    let run = |compressor: Compressor, inputs: &[&[f32]]| {
+        let mut compressor = compressor;
+        compressor.prepare(48_000, 2_000);
+        let mut output = vec![0.0; 2_000];
+        compressor.process(&context(0), inputs, &mut [&mut output]);
+        output
+    };
+    let settings = || Compressor::new(-20.0, 4.0, 1.0, 50.0, 0.0);
+    assert_eq!(settings().keyed().inputs_per_output(), 2);
+    assert_eq!(settings().inputs_per_output(), 1);
+
+    let keyed_by_loud = run(settings().keyed(), &[&quiet, &loud]);
+    assert!(
+        keyed_by_loud[1_999] < 0.004,
+        "a quiet program under a loud key is reduced: {}",
+        keyed_by_loud[1_999]
+    );
+    let keyed_by_quiet = run(settings().keyed(), &[&loud, &quiet]);
+    assert_eq!(
+        keyed_by_quiet, loud,
+        "a loud program under a quiet key is not"
+    );
+
+    let own = run(settings(), &[&loud]);
+    assert_eq!(
+        run(settings().keyed(), &[&loud, &loud]),
+        own,
+        "keyed by its own program"
+    );
+}

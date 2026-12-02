@@ -633,7 +633,7 @@
       "type": "object"
     },
     "AudioEffect": {
-      "description": "A serializable single-input audio effect applied to a clip or track bus.\n\nSidechain ducking takes a second input, so it is authored per track through [`Ducking`].",
+      "description": "A serializable audio effect applied to a clip, a track, a bus or the master.\n\nAn effect with a `sidechain` follows the level of that track or bus instead of its own\ninput: its signal after its effects and before its fader and pan. A clip's effects take\nnone.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -683,6 +683,17 @@
               "format": "float",
               "type": "number"
             },
+            "sidechain": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AudioNodeRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The track or bus whose level drives the reduction; absent, the effect's own input."
+            },
             "threshold_db": {
               "description": "Level above which gain reduction begins, in decibels from [`MIN_LEVEL_DB`] to 0.",
               "format": "float",
@@ -697,6 +708,49 @@
             "type",
             "threshold_db",
             "ratio",
+            "attack_ms",
+            "release_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Lowers the signal while its key sounds.",
+          "properties": {
+            "attack_ms": {
+              "description": "Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "depth_db": {
+              "description": "Maximum attenuation in decibels, from [`MIN_LEVEL_DB`] to 0.",
+              "format": "float",
+              "type": "number"
+            },
+            "release_ms": {
+              "description": "Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "sidechain": {
+              "$ref": "#/$defs/AudioNodeRef",
+              "description": "The track or bus whose level drives the attenuation."
+            },
+            "threshold": {
+              "description": "Linear key level above which attenuation begins. Positive.",
+              "format": "float",
+              "type": "number"
+            },
+            "type": {
+              "const": "ducker",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sidechain",
+            "threshold",
+            "depth_db",
             "attack_ms",
             "release_ms"
           ],
@@ -736,6 +790,37 @@
         }
       ]
     },
+    "AudioNodeRef": {
+      "description": "A track or a bus, named by its id.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A track.",
+          "properties": {
+            "track": {
+              "$ref": "#/$defs/TrackId"
+            }
+          },
+          "required": [
+            "track"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A bus.",
+          "properties": {
+            "bus": {
+              "$ref": "#/$defs/BusId"
+            }
+          },
+          "required": [
+            "bus"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "AudioProperties": {
       "additionalProperties": false,
       "description": "Per-clip audio presentation controls.",
@@ -756,7 +841,7 @@
         },
         "effects": {
           "default": [],
-          "description": "Ordered single-input effects applied before the track bus, at most [`MAX_CHAIN_EFFECTS`].",
+          "description": "Ordered effects applied before the track bus, at most [`MAX_CHAIN_EFFECTS`]. None takes\na `sidechain`.",
           "items": {
             "$ref": "#/$defs/AudioEffect"
           },
@@ -2227,44 +2312,6 @@
           "type": "string"
         }
       ]
-    },
-    "Ducking": {
-      "additionalProperties": false,
-      "description": "Sidechain ducking authored on the track that is attenuated.",
-      "properties": {
-        "attack_ms": {
-          "description": "Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
-          "format": "float",
-          "type": "number"
-        },
-        "depth_db": {
-          "description": "Maximum attenuation in decibels, from [`MIN_LEVEL_DB`] to 0.",
-          "format": "float",
-          "type": "number"
-        },
-        "release_ms": {
-          "description": "Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
-          "format": "float",
-          "type": "number"
-        },
-        "sidechain_track": {
-          "$ref": "#/$defs/TrackId",
-          "description": "Track whose mixed output drives the envelope follower."
-        },
-        "threshold": {
-          "description": "Linear level above which attenuation begins. Positive.",
-          "format": "float",
-          "type": "number"
-        }
-      },
-      "required": [
-        "sidechain_track",
-        "threshold",
-        "depth_db",
-        "attack_ms",
-        "release_ms"
-      ],
-      "type": "object"
     },
     "DynamicRange": {
       "description": "Standard or high dynamic range; must agree with the transfer.",
@@ -4704,7 +4751,7 @@
         },
         "effects": {
           "default": [],
-          "description": "Ordered single-input effects applied to the summed track buses, at most\n[`MAX_CHAIN_EFFECTS`].",
+          "description": "Ordered effects applied to what is routed to the master, at most [`MAX_CHAIN_EFFECTS`].",
           "items": {
             "$ref": "#/$defs/AudioEffect"
           },
@@ -8141,7 +8188,6 @@
         "audio": {
           "$ref": "#/$defs/TrackAudio",
           "default": {
-            "ducking": null,
             "effects": [],
             "gain": {
               "mode": "constant",
@@ -8210,21 +8256,9 @@
       "additionalProperties": false,
       "description": "Per-track audio bus controls.",
       "properties": {
-        "ducking": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Ducking"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Optional sidechain attenuation driven by another track."
-        },
         "effects": {
           "default": [],
-          "description": "Ordered single-input effects applied to the summed clip signal, at most\n[`MAX_CHAIN_EFFECTS`].",
+          "description": "Ordered effects applied to the summed clip signal, at most [`MAX_CHAIN_EFFECTS`].",
           "items": {
             "$ref": "#/$defs/AudioEffect"
           },
@@ -8241,7 +8275,7 @@
         },
         "muted": {
           "default": false,
-          "description": "Silences this bus.",
+          "description": "Silences this bus on its output, its sends and as a key.",
           "type": "boolean"
         },
         "output": {
@@ -8273,7 +8307,7 @@
         },
         "solo": {
           "default": false,
-          "description": "Restricts the mix to soloed buses when any track sets this.",
+          "description": "Restricts the mix to what flows through soloed tracks and buses when any sets this.",
           "type": "boolean"
         }
       },

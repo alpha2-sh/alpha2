@@ -1,5 +1,13 @@
 // Mirrors the model's `audio_routing`.
 
+/** An effect's key, as the routing reads it. */
+export interface RoutedKey {
+  readonly kind: "track" | "bus";
+  readonly id: string;
+  /** The lookahead of the keyed effect and of those after it in its chain, in ticks. */
+  readonly lookaheadFromEffect: number;
+}
+
 /** One track or bus as the routing reads it. */
 export interface RoutedNode {
   /** `track <id>` or `bus <id>`. */
@@ -10,10 +18,11 @@ export interface RoutedNode {
   readonly sends: readonly string[];
   /** The lookahead of its effect chain, in ticks. */
   readonly lookahead: number;
+  readonly keys: readonly RoutedKey[];
 }
 
 export interface RoutedAudio {
-  /** Repeated bus ids, unknown buses and cycles, in that order. */
+  /** Repeated bus ids, unknown buses, unknown keys and cycles, in that order. */
   readonly problems: readonly string[];
   /**
    * How far ahead of the output each track's chain output sits, in ticks. The master's lookahead
@@ -29,20 +38,26 @@ type NodeIndex = number;
 interface Edge {
   readonly from: NodeIndex;
   readonly to: NodeIndex | "master";
+  readonly lookaheadFromWhereItEnters: number;
 }
 
 export function routeAudio(
   tracks: readonly RoutedNode[],
+  trackIds: readonly string[],
   buses: readonly RoutedNode[],
   busIds: readonly string[],
-  masterLookahead: number,
+  master: { readonly lookahead: number; readonly keys: readonly RoutedKey[] },
 ): RoutedAudio {
   const problems: string[] = [];
   const nodes = [...tracks, ...buses];
-  const positions = new Map<string, number>();
+  const busPositions = new Map<string, NodeIndex>();
   busIds.forEach((id, position) => {
-    if (positions.has(id)) problems.push(`duplicate bus id ${id}`);
-    else positions.set(id, tracks.length + position);
+    if (busPositions.has(id)) problems.push(`duplicate bus id ${id}`);
+    else busPositions.set(id, tracks.length + position);
+  });
+  const trackPositions = new Map<string, NodeIndex>();
+  trackIds.forEach((id, position) => {
+    if (!trackPositions.has(id)) trackPositions.set(id, position);
   });
 
   const edges: Edge[] = [];
@@ -51,25 +66,59 @@ export function routeAudio(
     const targets = [node.output, ...node.sends];
     targets.forEach((bus, index) => {
       if (bus === undefined) {
-        if (index === 0) edges.push({ from, to: "master" });
+        if (index === 0)
+          edges.push({
+            from,
+            to: "master",
+            lookaheadFromWhereItEnters: master.lookahead,
+          });
         return;
       }
-      const to = positions.get(bus);
+      const to = busPositions.get(bus);
       if (to === undefined) {
         problems.push(`${node.label} routes to unknown bus ${bus}`);
         resolved = false;
-      } else edges.push({ from, to });
+      } else
+        edges.push({
+          from,
+          to,
+          lookaheadFromWhereItEnters: nodes[to].lookahead,
+        });
     });
   });
+  const keyed: [string, NodeIndex | "master", readonly RoutedKey[]][] = [
+    ...nodes.map((node, index): [string, NodeIndex, readonly RoutedKey[]] => [
+      node.label,
+      index,
+      node.keys,
+    ]),
+    ["the master bus", "master", master.keys],
+  ];
+  for (const [label, to, keys] of keyed)
+    for (const key of keys) {
+      const positions = key.kind === "track" ? trackPositions : busPositions;
+      const from = positions.get(key.id);
+      if (from === undefined) {
+        problems.push(
+          `${label} keys an effect from unknown ${key.kind} ${key.id}`,
+        );
+        resolved = false;
+      } else
+        edges.push({
+          from,
+          to,
+          lookaheadFromWhereItEnters: key.lookaheadFromEffect,
+        });
+    }
 
-  const consumers: number[][] = nodes.map(() => []);
+  const consumers: NodeIndex[][] = nodes.map(() => []);
   const waiting = nodes.map(() => 0);
   for (const { from, to } of edges) {
     if (to === "master") continue;
     consumers[from].push(to);
     waiting[to] += 1;
   }
-  const order: number[] = [];
+  const order: NodeIndex[] = [];
   const ready = nodes.flatMap((_, node) => (waiting[node] === 0 ? [node] : []));
   for (let next = ready.pop(); next !== undefined; next = ready.pop()) {
     order.push(next);
@@ -86,7 +135,7 @@ export function routeAudio(
   if (!resolved)
     return {
       problems,
-      trackLeads: tracks.map(() => masterLookahead),
+      trackLeads: tracks.map(() => master.lookahead),
       edgeDelay: 0,
     };
 
@@ -95,8 +144,10 @@ export function routeAudio(
   const leads = nodes.map(() => 0);
   let edgeDelay = 0;
   for (const node of order.reverse()) {
-    const needs = edgesFrom[node].map(({ to }) =>
-      to === "master" ? masterLookahead : leads[to] + nodes[to].lookahead,
+    const needs = edgesFrom[node].map(
+      (edge) =>
+        (edge.to === "master" ? 0 : leads[edge.to]) +
+        edge.lookaheadFromWhereItEnters,
     );
     const lead = Math.max(0, ...needs);
     leads[node] = lead;

@@ -2,7 +2,7 @@
 
 use alpha2_audio::DelayLine;
 use alpha2_eval::{SampleContext, sample_scalar};
-use alpha2_model::{Animated, MAX_GAIN, SendTap};
+use alpha2_model::{Animated, MAX_CHAIN_EFFECTS, MAX_GAIN, SendTap};
 
 use super::{MixNode, Stages, constant_value, earliest, fill_envelope, next_keyframe, pan_gains};
 
@@ -15,22 +15,24 @@ pub(super) enum Sink {
 pub(super) enum EdgeSignal {
     Output,
     Send { gain: Animated<f32>, tap: SendTap },
+    Key,
 }
 
 impl EdgeSignal {
     pub(super) const fn reads_after_fader(&self) -> bool {
-        !matches!(
+        matches!(
             self,
-            Self::Send {
-                tap: SendTap::PreFader,
-                ..
-            }
+            Self::Output
+                | Self::Send {
+                    tap: SendTap::PostFader,
+                    ..
+                }
         )
     }
 
     const fn send_gain(&self) -> Option<&Animated<f32>> {
         match self {
-            Self::Output => None,
+            Self::Output | Self::Key => None,
             Self::Send { gain, .. } => Some(gain),
         }
     }
@@ -48,6 +50,11 @@ pub(super) struct Input {
     pub(super) edge: usize,
     pub(super) from: usize,
     pub(super) delayed_tap: Option<usize>,
+}
+
+pub(super) struct KeyInput {
+    pub(super) input: Input,
+    pub(super) slot: usize,
 }
 
 pub(super) struct DelayedTap {
@@ -274,6 +281,28 @@ pub(super) fn carries(input: Input, nodes: &[MixNode]) -> bool {
         Some(tap) => node.delayed_taps[tap].delayed_this_block,
         None => node.live,
     }
+}
+
+pub(super) fn key_planes<'a>(
+    keys: &[KeyInput],
+    nodes: &'a [MixNode],
+    frames: usize,
+) -> [[&'a [f32]; 2]; MAX_CHAIN_EFFECTS] {
+    let mut planes = [[&[][..]; 2]; MAX_CHAIN_EFFECTS];
+    for key in keys {
+        if !carries(key.input, nodes) {
+            continue;
+        }
+        let node = &nodes[key.input.from];
+        let source = match key.input.delayed_tap {
+            Some(tap) => &node.delayed_taps[tap].delayed,
+            None => &node.output,
+        };
+        if let Some(planes) = planes.get_mut(key.slot) {
+            *planes = [&source[0][..frames], &source[1][..frames]];
+        }
+    }
+    planes
 }
 
 pub(super) fn add_inputs(

@@ -603,6 +603,8 @@ const DEFAULT_LIMITER = { threshold: 1, release_ms: 50 } as const;
  *
  * @throws RangeError for a keyframed master gain. Use `configureEngineMixedAudio`, or pass the gain
  *   evaluated at the time being heard.
+ * @throws RangeError for a master effect with a `sidechain`: the worklet has no key input. Use
+ *   `configureEngineMixedAudio`.
  */
 export function encodeMasterAudio(master: MasterAudio | undefined): Uint8Array {
   const gain: NonNullable<MasterAudio["gain"]> = master?.gain ?? {
@@ -674,6 +676,14 @@ function encodeEffect(effect: AudioEffect): number[][] {
       ...float(band.q),
       ...float(band.gain_db ?? 0),
     ]);
+  }
+  if (
+    effect.type === "ducker" ||
+    (effect.type === "compressor" && effect.sidechain != null)
+  ) {
+    throw new RangeError(
+      "the worklet master record holds no key input, so a master effect with a sidechain cannot be encoded; preview it through configureEngineMixedAudio",
+    );
   }
   if (effect.type === "compressor") {
     return [

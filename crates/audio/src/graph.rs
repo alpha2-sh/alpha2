@@ -6,17 +6,21 @@ use crate::{ChannelLayout, ProcessCtx, Processor, StateBlob, StateError};
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum ChainError {
-    /// The processor reads a second bus ([`Processor::inputs_per_output`]), which a chain cannot
-    /// supply.
+    /// The processor reads a second bus ([`Processor::inputs_per_output`]), which
+    /// [`ProcessorChain::push`] cannot supply.
     MultipleInputs,
+    /// The processor does not read exactly one second bus for [`ProcessorChain::push_keyed`] to
+    /// supply as its key.
+    NotKeyed,
 }
 
 impl core::fmt::Display for ChainError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str(match self {
             Self::MultipleInputs => {
-                "a processor chain takes only processors that read one input per output"
+                "a processor that reads a second input per output is pushed with its key"
             }
+            Self::NotKeyed => "a keyed processor reads two inputs per output",
         })
     }
 }
@@ -122,6 +126,9 @@ enum Prepared {
 /// nodes (fades, automation) after a lookahead act on the audio they receive.
 pub struct ProcessorChain {
     processors: Vec<Box<dyn Processor>>,
+    key_slots: Vec<Option<usize>>,
+    keyed: usize,
+    silence: Vec<f32>,
     layout: ChannelLayout,
     scratch_a: [Vec<f32>; 2],
     scratch_b: [Vec<f32>; 2],
@@ -140,6 +147,9 @@ impl ProcessorChain {
     pub fn new(layout: ChannelLayout) -> Self {
         Self {
             processors: Vec::new(),
+            key_slots: Vec::new(),
+            keyed: 0,
+            silence: Vec::new(),
             layout,
             scratch_a: [Vec::new(), Vec::new()],
             scratch_b: [Vec::new(), Vec::new()],
@@ -161,8 +171,25 @@ impl ProcessorChain {
             return Err(ChainError::MultipleInputs);
         }
         self.processors.push(Box::new(processor));
+        self.key_slots.push(None);
         self.prepared = Prepared::No;
         Ok(())
+    }
+    /// Adds a processor that reads a key as its second bus, outside the realtime path, and
+    /// returns its key slot: its position among the chain's keyed processors, which
+    /// [`Self::process_keyed`] supplies keys by.
+    ///
+    /// # Errors
+    /// Returns [`ChainError::NotKeyed`] for a processor that does not read two inputs per output.
+    pub fn push_keyed(&mut self, processor: impl Processor + 'static) -> Result<usize, ChainError> {
+        if processor.inputs_per_output() != 2 {
+            return Err(ChainError::NotKeyed);
+        }
+        self.processors.push(Box::new(processor));
+        self.key_slots.push(Some(self.keyed));
+        self.keyed += 1;
+        self.prepared = Prepared::No;
+        Ok(self.keyed - 1)
     }
     /// Sets or clears bypass, outside the realtime path.
     ///
@@ -202,6 +229,7 @@ impl ProcessorChain {
         }
         // At least one, so any block length can run in pieces.
         self.max_block = max_block.max(1);
+        self.allocate_silence();
         self.prepared = Prepared::Full;
         if self.processors.is_empty() {
             self.scratch_a.iter_mut().for_each(Vec::clear);
@@ -220,6 +248,7 @@ impl ProcessorChain {
             processor.prepare(sample_rate, max_block);
         }
         self.max_block = max_block.max(1);
+        self.allocate_silence();
         for channel in self.scratch_a.iter_mut().chain(&mut self.scratch_b) {
             *channel = Vec::new();
         }
@@ -229,6 +258,12 @@ impl ProcessorChain {
         }
         self.dry
             .resize(self.delay_samples(), self.layout.channels());
+    }
+    fn allocate_silence(&mut self) {
+        self.silence.clear();
+        if self.keyed > 0 {
+            self.silence.resize(self.max_block, 0.0);
+        }
     }
     fn allocate_scratch(&mut self, both: bool) {
         for channel in 0..self.layout.channels() {
@@ -271,15 +306,26 @@ impl ProcessorChain {
             }
             self.dry.advance(frames);
             let mut upstream = 0_u32;
-            for processor in &mut self.processors {
+            for (processor, key_slot) in self.processors.iter_mut().zip(&self.key_slots) {
                 let node_ctx = ctx.offset_by(-i64::from(upstream));
-                process_processor(
-                    processor.as_mut(),
-                    &node_ctx,
-                    channels,
-                    (buffer, 0..frames),
-                    (spare, 0..frames),
-                );
+                if key_slot.is_some() {
+                    process_keyed_by_silence(
+                        processor.as_mut(),
+                        &node_ctx,
+                        channels,
+                        &self.silence,
+                        (buffer, 0..frames),
+                        (spare, 0..frames),
+                    );
+                } else {
+                    process_processor(
+                        processor.as_mut(),
+                        &node_ctx,
+                        channels,
+                        (buffer, 0..frames),
+                        (spare, 0..frames),
+                    );
+                }
                 core::mem::swap(buffer, spare);
                 upstream = upstream.saturating_add(processor.latency_samples());
             }
@@ -296,27 +342,31 @@ impl ProcessorChain {
             let mut upstream = 0_u32;
             for (index, processor) in self.processors.iter_mut().enumerate() {
                 let node_ctx = piece_ctx.offset_by(-i64::from(upstream));
+                let key = self.key_slots[index].map(|_| silent_key(&self.silence, count));
                 if index == 0 {
-                    process_processor(
+                    process_processor_with_key(
                         processor.as_mut(),
                         &node_ctx,
                         channels,
+                        key,
                         (buffer, start..end),
                         (spare, start..end),
                     );
                 } else if index % 2 == 1 {
-                    process_processor(
+                    process_processor_with_key(
                         processor.as_mut(),
                         &node_ctx,
                         channels,
+                        key,
                         (spare, start..end),
                         (&mut self.scratch_a, 0..count),
                     );
                 } else {
-                    process_processor(
+                    process_processor_with_key(
                         processor.as_mut(),
                         &node_ctx,
                         channels,
+                        key,
                         (&self.scratch_a, 0..count),
                         (spare, start..end),
                     );
@@ -341,6 +391,24 @@ impl ProcessorChain {
             total.saturating_add(processor.latency_samples())
         })
     }
+    /// Sum of the latencies of the nodes from `index` to the end; zero while unprepared.
+    #[must_use]
+    pub fn latency_from(&self, index: usize) -> u32 {
+        if self.prepared == Prepared::No {
+            return 0;
+        }
+        self.processors
+            .iter()
+            .skip(index)
+            .fold(0_u32, |total, processor| {
+                total.saturating_add(processor.latency_samples())
+            })
+    }
+    /// How many nodes were added with [`Self::push_keyed`].
+    #[must_use]
+    pub const fn key_slots(&self) -> usize {
+        self.keyed
+    }
     /// Sum of serial processor settling horizons, excluding their delays.
     #[must_use]
     pub fn history_samples(&self) -> u32 {
@@ -363,8 +431,19 @@ impl ProcessorChain {
     }
     /// Processes one block without allocating, covering the shortest input or output channel.
     /// Blocks longer than `max_block` run in pieces. With missing layout channels the outputs are
-    /// silenced.
+    /// silenced. Keyed nodes read silence as their key.
     pub fn process(&mut self, ctx: &ProcessCtx, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
+        self.process_keyed(ctx, inputs, &[], outputs);
+    }
+    /// As [`Self::process`], with the key of each keyed node by its key slot, one plane per
+    /// layout channel. A key that is missing or shorter than the block is silence.
+    pub fn process_keyed(
+        &mut self,
+        ctx: &ProcessCtx,
+        inputs: &[&[f32]],
+        keys: &[[&[f32]; 2]],
+        outputs: &mut [&mut [f32]],
+    ) {
         let channels = self.layout.channels();
         if inputs.len() < channels || outputs.len() < channels {
             for output in outputs.iter_mut() {
@@ -395,12 +474,24 @@ impl ProcessorChain {
             }
             let piece_ctx = ctx.offset_by(i64::try_from(start).unwrap_or(i64::MAX));
             let mut upstream = 0_u32;
-            for processor in &mut self.processors {
+            for (processor, key_slot) in self.processors.iter_mut().zip(&self.key_slots) {
                 let node_ctx = piece_ctx.offset_by(-i64::from(upstream));
-                process_processor(
+                let key = key_slot.map(|slot| {
+                    let silent = silent_key(&self.silence, count);
+                    keys.get(slot).map_or(silent, |planes| {
+                        let piece_of = |plane: usize| {
+                            planes[plane.min(channels - 1)]
+                                .get(start..end)
+                                .unwrap_or(silent[0])
+                        };
+                        [piece_of(0), piece_of(1)]
+                    })
+                });
+                process_processor_with_key(
                     processor.as_mut(),
                     &node_ctx,
                     channels,
+                    key,
                     (&self.scratch_a, 0..count),
                     (&mut self.scratch_b, 0..count),
                 );
@@ -544,6 +635,61 @@ fn process_processor(
             );
         }
         _ => {}
+    }
+}
+
+fn silent_key(silence: &[f32], count: usize) -> [&[f32]; 2] {
+    let plane = &silence[..count.min(silence.len())];
+    [plane, plane]
+}
+
+fn process_processor_with_key(
+    processor: &mut dyn Processor,
+    ctx: &ProcessCtx,
+    channels: usize,
+    key: Option<[&[f32]; 2]>,
+    (input, from): (&[Vec<f32>; 2], core::ops::Range<usize>),
+    (output, to): (&mut [Vec<f32>; 2], core::ops::Range<usize>),
+) {
+    let Some(key) = key else {
+        process_processor(processor, ctx, channels, (input, from), (output, to));
+        return;
+    };
+    match channels {
+        1 => processor.process(ctx, &[&input[0][from], key[0]], &mut [&mut output[0][to]]),
+        2 => {
+            let (left, right) = output.split_at_mut(1);
+            processor.process(
+                ctx,
+                &[&input[0][from.clone()], &input[1][from], key[0], key[1]],
+                &mut [&mut left[0][to.clone()], &mut right[0][to]],
+            );
+        }
+        _ => {}
+    }
+}
+
+fn process_keyed_by_silence(
+    processor: &mut dyn Processor,
+    ctx: &ProcessCtx,
+    channels: usize,
+    silence: &[f32],
+    (input, from): (&[Vec<f32>; 2], core::ops::Range<usize>),
+    (output, to): (&mut [Vec<f32>; 2], core::ops::Range<usize>),
+) {
+    let piece = silence.len().max(1);
+    let mut done = 0;
+    while done < from.len() {
+        let count = piece.min(from.len() - done);
+        process_processor_with_key(
+            processor,
+            &ctx.offset_by(i64::try_from(done).unwrap_or(i64::MAX)),
+            channels,
+            Some(silent_key(silence, count)),
+            (input, from.start + done..from.start + done + count),
+            (output, to.start + done..to.start + done + count),
+        );
+        done += count;
     }
 }
 

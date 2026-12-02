@@ -934,9 +934,11 @@ export interface AudioBus {
 }
 
 /**
- * A serializable single-input audio effect applied to a clip or track bus.
+ * A serializable audio effect applied to a clip, a track, a bus or the master.
  *
- * Sidechain ducking takes a second input, so it is authored per track through `Ducking`.
+ * An effect with a `sidechain` follows the level of that track or bus instead of its own
+ * input: its signal after its effects and before its fader and pan. A clip's effects take
+ * none.
  */
 export type AudioEffect =
   | {
@@ -969,6 +971,10 @@ export type AudioEffect =
        */
       readonly release_ms: number;
       /**
+       * The track or bus whose level drives the reduction; absent, the effect's own input.
+       */
+      readonly sidechain?: AudioNodeRef | null;
+      /**
        * Level above which gain reduction begins, in decibels from `MIN_LEVEL_DB` to 0.
        */
       readonly threshold_db: number;
@@ -976,6 +982,32 @@ export type AudioEffect =
        * Lookahead dynamic range compression.
        */
       readonly type: "compressor";
+    }
+  | {
+      /**
+       * Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
+       */
+      readonly attack_ms: number;
+      /**
+       * Maximum attenuation in decibels, from `MIN_LEVEL_DB` to 0.
+       */
+      readonly depth_db: number;
+      /**
+       * Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
+       */
+      readonly release_ms: number;
+      /**
+       * The track or bus whose level drives the attenuation.
+       */
+      readonly sidechain: AudioNodeRef;
+      /**
+       * Linear key level above which attenuation begins. Positive.
+       */
+      readonly threshold: number;
+      /**
+       * Lowers the signal while its key sounds.
+       */
+      readonly type: "ducker";
     }
   | {
       /**
@@ -997,6 +1029,17 @@ export type AudioEffect =
     };
 
 /**
+ * A track or a bus, named by its id.
+ */
+export type AudioNodeRef =
+  | {
+      readonly track: TrackId;
+    }
+  | {
+      readonly bus: BusId;
+    };
+
+/**
  * Per-clip audio presentation controls.
  */
 export interface AudioProperties {
@@ -1007,7 +1050,8 @@ export interface AudioProperties {
    */
   readonly channels?: readonly number[] | null;
   /**
-   * Ordered single-input effects applied before the track bus, at most `MAX_CHAIN_EFFECTS`.
+   * Ordered effects applied before the track bus, at most `MAX_CHAIN_EFFECTS`. None takes
+   * a `sidechain`.
    *
    * @defaultValue `[]`
    */
@@ -1843,32 +1887,6 @@ export interface DataWord {
  * How a box lays its children out.
  */
 export type Display = "flex" | "grid";
-
-/**
- * Sidechain ducking authored on the track that is attenuated.
- */
-export interface Ducking {
-  /**
-   * Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
-   */
-  readonly attack_ms: number;
-  /**
-   * Maximum attenuation in decibels, from `MIN_LEVEL_DB` to 0.
-   */
-  readonly depth_db: number;
-  /**
-   * Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
-   */
-  readonly release_ms: number;
-  /**
-   * Track whose mixed output drives the envelope follower.
-   */
-  readonly sidechain_track: TrackId;
-  /**
-   * Linear level above which attenuation begins. Positive.
-   */
-  readonly threshold: number;
-}
 
 /**
  * Standard or high dynamic range; must agree with the transfer.
@@ -2759,8 +2777,7 @@ export interface MasterAudio {
    */
   readonly buses?: readonly AudioBus[];
   /**
-   * Ordered single-input effects applied to the summed track buses, at most
-   * `MAX_CHAIN_EFFECTS`.
+   * Ordered effects applied to what is routed to the master, at most `MAX_CHAIN_EFFECTS`.
    *
    * @defaultValue `[]`
    */
@@ -4874,14 +4891,7 @@ export interface Track {
  */
 export interface TrackAudio {
   /**
-   * Optional sidechain attenuation driven by another track.
-   *
-   * @defaultValue `null`
-   */
-  readonly ducking?: Ducking | null;
-  /**
-   * Ordered single-input effects applied to the summed clip signal, at most
-   * `MAX_CHAIN_EFFECTS`.
+   * Ordered effects applied to the summed clip signal, at most `MAX_CHAIN_EFFECTS`.
    *
    * @defaultValue `[]`
    */
@@ -4893,7 +4903,7 @@ export interface TrackAudio {
    */
   readonly gain?: Animated<number>;
   /**
-   * Silences this bus.
+   * Silences this bus on its output, its sends and as a key.
    *
    * @defaultValue `false`
    */
@@ -4913,7 +4923,7 @@ export interface TrackAudio {
    */
   readonly sends?: readonly AudioSend[];
   /**
-   * Restricts the mix to soloed buses when any track sets this.
+   * Restricts the mix to what flows through soloed tracks and buses when any sets this.
    *
    * @defaultValue `false`
    */

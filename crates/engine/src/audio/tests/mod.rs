@@ -2,8 +2,8 @@ use super::*;
 
 use alpha2_media::{AudioSpan, SourceId, sample_ticks_floor};
 use alpha2_model::{
-    Animated, Clip, Ducking, Interpolation, Keyframe, Limiter, MediaKind, MediaSource, Project,
-    ProjectId, ProjectSettings, Timeline, Track, TrackId,
+    Animated, AudioNodeRef, Clip, Interpolation, Keyframe, Limiter, MediaKind, MediaSource,
+    Project, ProjectId, ProjectSettings, Timeline, Track, TrackId,
 };
 use alpha2_time::FrameRate;
 
@@ -181,14 +181,21 @@ fn render(
     (renderer, status)
 }
 
-fn duck(project: &mut Project, track: usize, key: &str) {
-    project.timeline.tracks[track].audio.ducking = Some(Ducking {
-        sidechain_track: TrackId::new(key.to_owned()).expect("id"),
+fn ducker(key: &str, depth_db: f32, attack_ms: f32, release_ms: f32) -> AudioEffect {
+    AudioEffect::Ducker {
+        sidechain: AudioNodeRef::Track(TrackId::new(key.to_owned()).expect("id")),
         threshold: 0.05,
-        depth_db: -24.0,
-        attack_ms: 1.0,
-        release_ms: 50.0,
-    });
+        depth_db,
+        attack_ms,
+        release_ms,
+    }
+}
+
+fn duck(project: &mut Project, track: usize, key: &str) {
+    project.timeline.tracks[track]
+        .audio
+        .effects
+        .push(ducker(key, -24.0, 1.0, 50.0));
 }
 
 /// A 1 kHz stereo sine at `amplitude` for `seconds`.
@@ -312,6 +319,7 @@ fn lookahead() -> alpha2_model::AudioEffect {
         attack_ms: 5.0,
         release_ms: 50.0,
         lookahead_ms: 10.0,
+        sidechain: None,
     }
 }
 
@@ -362,6 +370,7 @@ fn settling_project() -> EngineProject {
         attack_ms: 10.0,
         release_ms: 300.0,
         lookahead_ms: 0.0,
+        sidechain: None,
     }];
     comp.clips[0].audio.effects = vec![alpha2_model::AudioEffect::Eq {
         bands: vec![alpha2_model::EqBand {
@@ -372,13 +381,7 @@ fn settling_project() -> EngineProject {
         }],
     }];
     let mut duck = track("duck", vec![audio_clip("c3", "bursts", 0, seconds)]);
-    duck.audio.ducking = Some(Ducking {
-        sidechain_track: TrackId::new("comp").expect("id"),
-        threshold: 0.05,
-        depth_db: -12.0,
-        attack_ms: 10.0,
-        release_ms: 400.0,
-    });
+    duck.audio.effects = vec![ducker("comp", -12.0, 10.0, 400.0)];
     let mut project = project(vec![verb, comp, duck], vec!["bursts", "steady"]);
     project.settings = ProjectSettings::new(16, 16, FrameRate::new(30, 1).expect("rate"), RATE_LOW)
         .expect("settings");
@@ -388,6 +391,7 @@ fn settling_project() -> EngineProject {
         attack_ms: 5.0,
         release_ms: 100.0,
         lookahead_ms: 5.0,
+        sidechain: None,
     }];
     project.audio.limiter = Some(Limiter {
         threshold: 0.5,

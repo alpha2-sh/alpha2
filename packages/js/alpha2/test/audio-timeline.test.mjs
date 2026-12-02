@@ -459,6 +459,36 @@ test("a keyframed master gain is refused, not played at unity", () => {
   );
 });
 
+test("encodeMasterAudio refuses a keyed master effect", () => {
+  const keyed = [
+    {
+      type: "ducker",
+      sidechain: { bus: "dialogue" },
+      threshold: 0.1,
+      depth_db: -12,
+      attack_ms: 10,
+      release_ms: 200,
+    },
+    {
+      type: "compressor",
+      sidechain: { track: "voice" },
+      threshold_db: -18,
+      ratio: 3,
+      attack_ms: 5,
+      release_ms: 80,
+    },
+  ];
+  for (const effect of keyed)
+    assert.throws(
+      () => encodeMasterAudio({ effects: [effect] }),
+      (error) =>
+        error instanceof RangeError &&
+        /no key input/.test(error.message) &&
+        /configureEngineMixedAudio/.test(error.message),
+      effect.type,
+    );
+});
+
 test("every node kind keeps its layout", () => {
   // Same bytes as `EVERY_NODE_RECORD` in crates/audio-worklet/src/tests.rs.
   const bytes = encodeMasterAudio({

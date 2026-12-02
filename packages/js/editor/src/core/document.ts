@@ -15,6 +15,7 @@ import {
 import type { Canonical, CanonicalProject } from "alpha2/project";
 import { CAPTIONS_ASSET_KIND, validCaptionsAuthoring } from "./captions.js";
 import type {
+  AudioEffect,
   ClipTransition,
   MediaFingerprint,
   Project,
@@ -1005,16 +1006,15 @@ export function programEnd(document: EditorDocument): number {
 /**
  * The tracks the engine renders of `document`. A disabled track draws and plays nothing, but keeps
  * the clips enabled tracks name as mattes, muted. Mattes only set coverage and are never
- * composited, so nothing of the track draws. A track that ducks under a disabled track does not
- * duck. A clip only disabled clips name as their matte stays a matte: not drawn, still playing.
+ * composited, so nothing of the track draws. An effect keyed by a disabled track is left out, as
+ * its key is silent. A clip only disabled clips name as their matte stays a matte: not drawn,
+ * still playing.
  */
-function projectedTracks(document: EditorDocument): readonly Track[] {
+function projectedTracks(
+  document: EditorDocument,
+  disabled: ReadonlySet<string>,
+): readonly Track[] {
   const tracks = document.project.timeline.tracks;
-  const disabled = new Set(
-    tracks
-      .filter((t) => document.metadata.tracks[t.id]?.enabled === false)
-      .map((t) => t.id),
-  );
   if (!disabled.size) return tracks;
   const named = (enabled: boolean) =>
     new Set(
@@ -1056,14 +1056,24 @@ function projectedTracks(document: EditorDocument): readonly Track[] {
             : c,
         ),
       };
-    const sidechain = track.audio?.ducking?.sidechain_track;
-    if (sidechain != null && disabled.has(sidechain))
-      projected = {
-        ...projected,
-        audio: { ...projected.audio, ducking: null },
-      };
+    const effects = withoutKeysFrom(track.audio?.effects, disabled);
+    if (effects !== track.audio?.effects)
+      projected = { ...projected, audio: { ...projected.audio, effects } };
     return [projected];
   });
+}
+function withoutKeysFrom<Effects extends readonly AudioEffect[] | undefined>(
+  effects: Effects,
+  tracks: ReadonlySet<string>,
+): Effects | AudioEffect[] {
+  const keyed = (effect: AudioEffect) =>
+    (effect.type === "compressor" || effect.type === "ducker") &&
+    effect.sidechain != null &&
+    "track" in effect.sidechain &&
+    tracks.has(effect.sidechain.track);
+  return effects?.some(keyed)
+    ? effects.filter((effect) => !keyed(effect))
+    : effects;
 }
 /** A clip's visual properties when it has none (the engine's `VisualProperties::default`). */
 const DEFAULT_VISUAL: Required<Omit<VisualProperties, "correction">> = {
@@ -1074,13 +1084,28 @@ const DEFAULT_VISUAL: Required<Omit<VisualProperties, "correction">> = {
   opacity: { mode: "constant", value: 1 },
 };
 function compileProjection(document: EditorDocument): CompiledEditorDocument {
-  const tracks = projectedTracks(document);
+  const disabled = new Set(
+    document.project.timeline.tracks
+      .filter((t) => document.metadata.tracks[t.id]?.enabled === false)
+      .map((t) => t.id),
+  );
+  const tracks = projectedTracks(document, disabled);
+  const audio = document.project.audio;
+  const master = withoutKeysFrom(audio?.effects, disabled);
+  const buses = audio?.buses?.map((bus) => {
+    const effects = withoutKeysFrom(bus.effects, disabled);
+    return effects === bus.effects ? bus : { ...bus, effects };
+  });
+  const keyless =
+    master === audio?.effects &&
+    (buses ?? []).every((bus, index) => bus === audio?.buses?.[index]);
   const project =
     tracks === document.project.timeline.tracks
       ? document.project
       : {
           ...document.project,
           timeline: { ...document.project.timeline, tracks },
+          ...(keyless ? {} : { audio: { ...audio, effects: master, buses } }),
         };
   const diagnostics = (knownValid(project) ? [] : validateProject(project)).map(
     (message) => new EditorError("invalid_projection", message, "compile"),

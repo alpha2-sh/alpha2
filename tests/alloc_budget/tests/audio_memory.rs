@@ -59,6 +59,7 @@ fn long_timeline() -> Project {
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms: 14.0,
+        sidechain: None,
     };
     let tracks = (0..CLIPS.div_ceil(MAX_CLIPS_PER_TRACK))
         .map(|index| {

@@ -113,7 +113,8 @@ def test_a_spec_with_all_its_facts_compiles_without_a_host() -> None:
     }
     # The music ducks under the clip's sound and lasts as long as the video: 12 + 3 - 0.5 s.
     music = tracks[-1]
-    assert music["audio"]["ducking"]["sidechain_track"] == tracks[0]["id"]
+    assert music["audio"]["effects"][-1]["type"] == "ducker"
+    assert music["audio"]["effects"][-1]["sidechain"] == {"track": tracks[0]["id"]}
     assert music["clips"][0]["timeline_range"]["end"] == 29 * SECOND // 2
     options = compiled.export_options()
     assert options["loudness"] == compiled.loudness and options["fonts"] == [str(FONT)]
