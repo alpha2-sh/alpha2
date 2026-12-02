@@ -1239,6 +1239,68 @@ test("hiding a track another reads from keeps what it reads, and a file with one
   assert.equal(renamed.ok, true, renamed.error?.message);
 });
 
+test("an expander keyed by a hidden track is left out, as a compressor or a ducker is", () => {
+  const clip = (id) => ({
+    id,
+    source_id: "voice",
+    timeline_range: { start: 0, end: 120000 },
+    source_range: { start: 0, end: 120000 },
+  });
+  const expander = (sidechain) => ({
+    type: "expander",
+    ...(sidechain ? { sidechain } : {}),
+    threshold_db: { mode: "constant", value: -40 },
+    ratio: { mode: "constant", value: 4 },
+    attack_ms: 5,
+    release_ms: 80,
+  });
+  const document = createDocument({
+    schema_version: 1,
+    id: "p",
+    name: "Gated",
+    settings: {
+      width: 64,
+      height: 48,
+      frame_rate: { num: 30, den: 1 },
+      sample_rate: 48000,
+    },
+    sources: [{ id: "voice", kind: "audio", locator: "test://voice" }],
+    timeline: {
+      tracks: [
+        { id: "vo", name: "Voice", kind: "audio", clips: [clip("v")] },
+        {
+          id: "mus",
+          name: "Music",
+          kind: "audio",
+          clips: [clip("m")],
+          audio: {
+            effects: [expander({ track: "vo" }), expander()],
+            output: "group",
+          },
+        },
+      ],
+    },
+    audio: {
+      effects: [expander({ track: "vo" }), expander({ track: "mus" })],
+      buses: [{ id: "group", effects: [expander({ track: "vo" })] }],
+    },
+  });
+  const e = createEditor({ document });
+  const hidden = e.dispatch({
+    type: "track.metadata",
+    id: "vo",
+    patch: { enabled: false },
+  });
+  assert.equal(hidden.ok, true, hidden.error?.message);
+  const { project, diagnostics } = compileEditorDocument(e.document);
+  assert.deepEqual(diagnostics, []);
+  const [music] = project.timeline.tracks;
+  assert.equal(music.id, "mus");
+  assert.deepEqual(music.audio.effects, [expander()]);
+  assert.deepEqual(project.audio.effects, [expander({ track: "mus" })]);
+  assert.deepEqual(project.audio.buses[0].effects, []);
+});
+
 test("a clip only hidden clips use as their matte is still not drawn, and still plays", () => {
   const clip = (id, extra = {}) => ({
     id,

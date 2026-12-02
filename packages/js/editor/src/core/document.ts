@@ -1068,7 +1068,7 @@ function withoutKeysFrom<Effects extends readonly AudioEffect[] | undefined>(
   tracks: ReadonlySet<string>,
 ): Effects | AudioEffect[] {
   const keyed = (effect: AudioEffect) =>
-    (effect.type === "compressor" || effect.type === "ducker") &&
+    "sidechain" in effect &&
     effect.sidechain != null &&
     "track" in effect.sidechain &&
     tracks.has(effect.sidechain.track);
