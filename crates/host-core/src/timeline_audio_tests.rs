@@ -392,3 +392,86 @@ fn a_clip_without_decoded_audio_fails_the_block() {
         Err(OfflineAudioError::MissingSources(missing)) if !missing.is_empty()
     ));
 }
+
+fn a_pitched_voice_over_a_bed() -> EngineProject {
+    let constant = |value: f64| serde_json::json!({ "mode": "constant", "value": value });
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": 16, "height": 16, "frame_rate": { "num": 30, "den": 1 },
+                      "sample_rate": RATE },
+        "sources": [
+            { "id": "tone", "kind": "audio", "locator": "tone.wav" },
+            { "id": "bed", "kind": "audio", "locator": "bed.wav" }
+        ],
+        "audio": { "gain": constant(0.9), "limiter": { "threshold": 0.6, "release_ms": 50.0 } },
+        "timeline": { "tracks": [
+            { "id": "voice", "name": "Voice", "kind": "audio", "audio": { "gain": constant(0.8) },
+              "clips": [
+                { "id": "raised", "source_id": "tone",
+                  "timeline_range": { "start": 0, "end": 60_000 },
+                  "source_range": { "start": 12_000, "end": 72_000 },
+                  "audio": { "pitch_cents": 500, "fade_in": 6_000 } },
+                { "id": "lowered", "source_id": "tone",
+                  "timeline_range": { "start": 72_000, "end": 144_000 },
+                  "source_range": { "start": 0, "end": 90_000 },
+                  "time_map": { "type": "reverse" },
+                  "audio": { "pitch_cents": -300, "preserve_pitch": true,
+                             "pan": constant(-0.5) } }
+            ] },
+            { "id": "bed", "name": "Bed", "kind": "audio", "clips": [
+                { "id": "m", "source_id": "bed",
+                  "timeline_range": { "start": 0, "end": 180_000 },
+                  "source_range": { "start": 0, "end": 180_000 },
+                  "audio": { "gain": constant(0.5) } }
+            ] }
+        ] }
+    });
+    EngineProject::new(Project::from_json(&project.to_string()).expect("project"))
+        .expect("snapshot")
+}
+
+#[test]
+fn a_pitched_clip_is_supplied_as_the_export_mixes_it() {
+    let snapshot = a_pitched_voice_over_a_bed();
+    let total = usize::try_from(LAST_CLIP_END).expect("end");
+    let voice = AudioTap {
+        node: AudioNodeRef::Track(TrackId::new("voice").expect("id")),
+        point: TapPoint::PostFader,
+    };
+    let (mix, tapped) =
+        export_mix_and_taps_from_zero(&snapshot, total, std::slice::from_ref(&voice));
+    let unpitched = {
+        let mut project = snapshot.project().clone();
+        for clip in &mut project.timeline.tracks[0].clips {
+            clip.audio.pitch_cents = 0.0;
+        }
+        let snapshot = EngineProject::new(project).expect("snapshot");
+        export_mix_and_taps_from_zero(&snapshot, total, &[]).0
+    };
+    assert_ne!(mix.left, unpitched.left, "the shift is heard in the mix");
+    assert_ne!(tapped[0].left, mix.left, "the voice is not the mix");
+    for (tap, expected) in [(None, &mix), (Some(&voice), &tapped[0])] {
+        let mut supplier = supplier(&snapshot, tap, RATE);
+        let mut start = 0;
+        while start < total {
+            let count = 1_024.min(total - start);
+            let at = i64::try_from(start).expect("start");
+            let block = supplier
+                .block(at, frames(count), AudioChannels::Source)
+                .expect("block");
+            assert_block_is_bits_of(&block, expected, at, count);
+            start += count;
+        }
+        for (start, count) in [
+            (40_000, 4_800),
+            (1_000, 3_000),
+            (60_000, 9_000),
+            (28_000, 2_048),
+        ] {
+            let block = supplier
+                .block(start, frames(count), AudioChannels::Source)
+                .expect("block");
+            assert_block_is_bits_of(&block, expected, start, count);
+        }
+    }
+}
