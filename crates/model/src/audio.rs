@@ -9,8 +9,8 @@ const _: () = assert!(TICKS_PER_SECOND == 1_000 * TICKS_PER_MS as i64);
 pub const MAX_GAIN: f32 = 16.0;
 
 /// Most audio effects a project holds state for at once: the master's, the buses', the
-/// tracks', and those of clips holding state then (see [`AUDIO_EFFECT_STATE_MARGIN_MS`]). An equalizer is
-/// one effect regardless of bands.
+/// tracks', and those of clips holding state then (see [`AUDIO_EFFECT_STATE_MARGIN_MS`]). An
+/// equalizer is one effect regardless of bands.
 pub const MAX_AUDIO_EFFECTS: usize = 8_192;
 
 /// Most audio held in delay lines at once, in milliseconds, summed over the effects

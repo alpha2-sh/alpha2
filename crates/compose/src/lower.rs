@@ -196,7 +196,6 @@ pub(crate) enum AnimPrim<T> {
     Keys(Vec<KeyPrim<T>>, Sides),
 }
 
-/// What keys do before the first and after the last.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Sides {
     pub before: alpha2_model::Extrapolation,

@@ -2268,7 +2268,6 @@ fn a_zoom_runs_over_its_node_across_a_held_last_frame() {
     }
 }
 
-/// Each sounding clip's `(fade_in, fade_out, [fade_in_shape, fade_out_shape])`, track by track.
 fn sound_fades(compiled: &Value) -> Vec<(i64, i64, [String; 2])> {
     tracks(compiled)
         .iter()

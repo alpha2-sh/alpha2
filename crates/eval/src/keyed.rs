@@ -197,7 +197,6 @@ fn inside<K: Key>(keys: &[K], time: MediaTime) -> NumberSegment<'_, K> {
     let Some(right) = keys.get(next) else {
         return timed(Segment::At(left));
     };
-    // On a keyframe the value is the authored one, whatever the curve.
     if time == left.time() {
         return timed(Segment::At(left));
     }
