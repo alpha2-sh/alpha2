@@ -384,10 +384,10 @@ fn a_card_that_moves_and_turns_matches_its_golden() {
     assert_eq!(samples(&frame, 0).len(), 16);
     // GPUs round the sum's faint 8-bit edges a code apart, which grows where they meet the
     // background.
-    let rgba8 = |name, adapter_contains| alpha2_golden_support::Variant {
+    let rgba8 = |name, backend, adapter_contains| alpha2_golden_support::Variant {
         name,
         scope: alpha2_golden_support::Scope {
-            backend: None,
+            backend,
             adapter_contains,
             intermediate: Some("Rgba8Unorm"),
         },
@@ -396,9 +396,10 @@ fn a_card_that_moves_and_turns_matches_its_golden() {
         &golden_run(),
         &[
             alpha2_golden_support::Variant::everywhere("motion_blur"),
-            rgba8("motion_blur_rgba8", None),
-            rgba8("motion_blur_rgba8_llvmpipe", Some("llvmpipe")),
-            rgba8("motion_blur_rgba8_radv", Some("RADV")),
+            rgba8("motion_blur_rgba8", None, None),
+            rgba8("motion_blur_rgba8_llvmpipe", None, Some("llvmpipe")),
+            rgba8("motion_blur_rgba8_radv", None, Some("RADV")),
+            rgba8("motion_blur_rgba8_metal", Some("Metal"), None),
         ],
         GOLDEN_CANVAS,
         &["whole"],
