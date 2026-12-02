@@ -1204,6 +1204,15 @@ export const PROJECT_SHAPE: unknown = {
           required: ["type", "root"],
           type: "object",
         },
+        {
+          additionalProperties: false,
+          properties: {
+            effect: { $ref: "#/$defs/ClipEffect" },
+            type: { const: "effect", type: "string" },
+          },
+          required: ["type", "effect"],
+          type: "object",
+        },
       ],
     },
     GradientStop: {

@@ -443,6 +443,9 @@ function catalogOf(
   if (sources.size !== sourceList.length) {
     problems.push("source ids must be unique");
   }
+  const effectResources = new Set(
+    resourceList.map((resource) => text(isRecord(resource) ? resource.id : "")),
+  );
   for (const source of sourceList) {
     if (!isRecord(source)) {
       problems.push("each source must be an object");
@@ -504,6 +507,8 @@ function catalogOf(
     } else if (source.kind === "generated") {
       const issue = generatorShapeIssue(source.generator);
       const layout = generatorLayoutIssue(source.generator, canvas);
+      const effect = generatorEffect(source.generator);
+      const builtin = builtinEffectProblem(effect, "generator", undefined);
       if (issue) {
         problems.push(shapeProblem(`source ${sourceId}`, issue));
       } else if (layout) {
@@ -512,6 +517,10 @@ function catalogOf(
         problems.push(
           `source ${sourceId} has text run ${generatorRunIssue(source.generator)} with a style out of range`,
         );
+      } else if (effect && builtin !== undefined) {
+        problems.push(
+          `effect ${text(effect.id)} in source ${sourceId} ${builtin}`,
+        );
       } else if (
         !validGenerator(source.generator) ||
         text(source.locator).length > 0 ||
@@ -519,6 +528,15 @@ function catalogOf(
         source.has_audio === true
       ) {
         problems.push(`source ${sourceId} has an invalid generator`);
+      } else if (effect && isRecord(effect.resources)) {
+        const missing = Object.values(effect.resources).find(
+          (resource) => !effectResources.has(text(resource)),
+        );
+        if (missing !== undefined) {
+          problems.push(
+            `source ${sourceId} references unknown effect resource ${text(missing)}`,
+          );
+        }
       }
     } else if (source.generator != null) {
       problems.push(`source ${sourceId} has an invalid generator`);
@@ -538,9 +556,6 @@ function catalogOf(
     }
   }
 
-  const effectResources = new Set(
-    resourceList.map((resource) => text(isRecord(resource) ? resource.id : "")),
-  );
   if (effectResources.size !== resourceList.length) {
     problems.push("effect resource ids must be unique");
   }
@@ -2821,10 +2836,13 @@ function validClipEffect(effect: unknown): boolean {
   );
 }
 
-/** What validation reads of a built-in effect or transition, generated from its definition. */
+/**
+ * What validation reads of a built-in effect, transition or generator, generated from its
+ * definition.
+ */
 export interface BuiltinEffectRules {
   readonly version: number;
-  readonly kind: "effect" | "transition";
+  readonly kind: "effect" | "transition" | "generator";
   readonly inputs: readonly string[];
   readonly resources: readonly string[];
   readonly params: Readonly<
@@ -3914,7 +3932,19 @@ function validGenerator(generator: unknown): boolean {
       validTextContent(generator.text, new TextEncoder()) &&
       validTextStyle(generator.style ?? {}, MAX_TEXT_GENERATOR_FONT_SIZE)
     );
+  if (generator.type === "effect") return validClipEffect(generator.effect);
   return false;
+}
+
+function generatorEffect(
+  generator: unknown,
+): Record<string, unknown> | undefined {
+  return isRecord(generator) &&
+    generator.type === "effect" &&
+    isRecord(generator.effect) &&
+    validClipEffect(generator.effect)
+    ? generator.effect
+    : undefined;
 }
 
 interface ShapeIssue {
@@ -5442,6 +5472,8 @@ function compositionProblems(
           );
         } else if (!validGenerator(op.generator)) {
           invalid();
+        } else {
+          builtinProblem(generatorEffect(op.generator), "generator", undefined);
         }
         break;
       }
@@ -5528,7 +5560,12 @@ function compositionProblems(
           invalid();
         break;
     }
-    const effect = isRecord(op.effect) ? op.effect : undefined;
+    const effect =
+      op.type === "generator"
+        ? generatorEffect(op.generator)
+        : isRecord(op.effect)
+          ? op.effect
+          : undefined;
     if (effect && isRecord(effect.resources)) {
       for (const resource of Object.values(effect.resources)) {
         if (!effectResources.has(text(resource))) {

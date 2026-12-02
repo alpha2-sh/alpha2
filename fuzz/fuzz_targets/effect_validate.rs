@@ -7,8 +7,9 @@ use libfuzzer_sys::fuzz_target;
 use wgpu::naga;
 
 /// Functions the wrapper declares around an effect body; they cost nothing in the analysis.
-const WRAPPER_FUNCTIONS: [&str; 11] = [
+const WRAPPER_FUNCTIONS: [&str; 14] = [
     "alpha2_transition",
+    "alpha2_stored",
     "sample_src",
     "from_color",
     "to_color",
@@ -17,6 +18,8 @@ const WRAPPER_FUNCTIONS: [&str; 11] = [
     "time_ticks",
     "progress",
     "ratio",
+    "render_scale",
+    "render_scale_fixed",
     "max_filter_samples",
     "load_params",
 ];

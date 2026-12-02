@@ -1241,7 +1241,7 @@
     },
     "ClipEffect": {
       "additionalProperties": false,
-      "description": "One versioned effect invocation: a composition's effect or transition node, or a timeline\ntransition.",
+      "description": "One versioned effect invocation: a composition's effect or transition node, a timeline\ntransition, or an effect generator.",
       "properties": {
         "id": {
           "description": "Stable effect definition identifier. Ids under `alpha2.` name built-ins\n(`schema/effects.v1.json`): validation checks such an invocation's version, kind,\nparameters, inputs and resources against its definition.",
@@ -1252,7 +1252,7 @@
             "$ref": "#/$defs/Animated_EffectValue"
           },
           "default": {},
-          "description": "Named parameter values, constant or keyframed. Omitted entries use definition defaults.\n\nKeyframe times are composition times in a composition node and timeline times in a\ntimeline transition. A parameter's keyframes share one value type, and `enum` and `bool`\nkeyframes only hold. Interpolated overshoot is clamped to the parameter's range; an\nauthored value outside it is an error.",
+          "description": "Named parameter values, constant or keyframed. Omitted entries use definition defaults.\n\nKeyframe times are composition times in a composition node, timeline times in a\ntimeline transition and picture times in a generator, whose parameters take no data. A\nparameter's keyframes share one value type, and `enum` and `bool` keyframes only hold.\nInterpolated overshoot is clamped to the parameter's range; an authored value outside it\nis an error.",
           "type": "object"
         },
         "resources": {
@@ -2685,7 +2685,7 @@
       "type": "object"
     },
     "Generator": {
-      "description": "The picture of a generated source.\n\nA generated picture has the canvas's size and aspect. Positions are normalized, `(0, 0)`\ntop-left to `(1, 1)` bottom-right, and lengths are fractions of the shorter side, so the\npicture is the same at any render resolution. A fill never changes over time; text\nchanges only through its style's animators; shapes and layouts may change.",
+      "description": "The picture of a generated source.\n\nA generated picture has the canvas's size and aspect. Positions are normalized, `(0, 0)`\ntop-left to `(1, 1)` bottom-right, and lengths are fractions of the shorter side, so the\npicture is the same at any render resolution. A fill never changes over time; text\nchanges only through its style's animators; shapes, layouts and effects may change.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -2794,6 +2794,25 @@
           "required": [
             "type",
             "root"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A generator effect drawn over the whole picture: a built-in generator of\n`schema/effects.v1.json` or one the host registers.",
+          "properties": {
+            "effect": {
+              "$ref": "#/$defs/ClipEffect",
+              "description": "The versioned generator and its parameters, which may be keyframed in picture time\nand take no data."
+            },
+            "type": {
+              "const": "effect",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "effect"
           ],
           "type": "object"
         }

@@ -674,7 +674,7 @@ impl From<ValueIssue> for LayoutIssue {
 /// Why a generator is invalid.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GeneratorIssue {
-    /// A fill's or a text's field is out of range.
+    /// A fill's or a text's field is out of range, or an effect is malformed.
     Invalid,
     /// A text generator's run `run` has a style out of range, or draws past
     /// [`crate::MAX_TEXT_FONT_SELECTIONS`] font selections.
@@ -687,6 +687,13 @@ pub enum GeneratorIssue {
     Shape(ShapeIssue),
     /// A problem in a layout tree.
     Layout(LayoutIssue),
+    /// An effect generator that does not match its built-in definition.
+    Effect {
+        /// The effect id.
+        id: String,
+        /// How it fails its definition.
+        problem: crate::EffectProblem,
+    },
 }
 
 impl From<LayoutIssue> for GeneratorIssue {

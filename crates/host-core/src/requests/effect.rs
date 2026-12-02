@@ -16,7 +16,7 @@ pub struct EffectRequest {
     pub id: String,
     /// Bumped when the effect's output changes.
     pub version: u32,
-    /// An effect or a transition.
+    /// An effect, a transition or a generator.
     pub kind: EffectKindRequest,
     /// Images the effect samples besides its source, by name.
     #[serde(default)]
@@ -63,7 +63,7 @@ pub enum ResourceKindRequest {
     Lut3d,
 }
 
-/// Whether the effect draws one clip or the cut between two.
+/// Whether the effect draws one clip, the cut between two, or a picture from no input.
 #[derive(Copy, Clone, Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EffectKindRequest {
@@ -71,6 +71,8 @@ pub enum EffectKindRequest {
     Effect,
     /// Draws the cut between two clips.
     Transition,
+    /// Draws a picture from no input.
+    Generator,
 }
 
 /// The least capable GPU tier the effect runs on.
@@ -155,6 +157,7 @@ impl EffectRequest {
             kind: match self.kind {
                 EffectKindRequest::Effect => EffectKind::Effect,
                 EffectKindRequest::Transition => EffectKind::Transition,
+                EffectKindRequest::Generator => EffectKind::Generator,
             },
             inputs: self
                 .inputs

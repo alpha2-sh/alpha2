@@ -1,5 +1,5 @@
-//! Native ports of the built-in passes: one kernel per built-in effect, transition and internal
-//! pass, keyed by the identity and version of the [`EffectDef`] it ports.
+//! Native ports of the built-in passes: one kernel per built-in effect, transition, generator and
+//! internal pass, keyed by the identity and version of the [`EffectDef`] it ports.
 //!
 //! Kernels shade rows. [`KernelContext`] provides what the WGSL prelude (`registry.rs`
 //! `build_shader`) gives a shader: bilinear clamp-to-edge inputs, parameters with defaults, and
@@ -10,6 +10,7 @@ use crate::{EffectDef, EffectParams, EffectRuntime, ParamValue, RenderSize};
 
 mod effects;
 mod generator;
+mod generators;
 mod internal;
 mod prelude;
 mod transitions;
@@ -182,4 +183,5 @@ pub(crate) fn kernel(id: &str, version: u32) -> Option<&'static dyn CpuKernel> {
         .or_else(|| transitions::kernel(id))
         .or_else(|| internal::kernel(id))
         .or_else(|| generator::kernel(id))
+        .or_else(|| generators::kernel(id))
 }

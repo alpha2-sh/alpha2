@@ -3,8 +3,8 @@ import type { ChromaSiting } from "./hdr-frames.js";
 import type { EffectResourceKind } from "./project.js";
 import type { EngineVideoCodec } from "./rate-control.js";
 
-/** An effect filters one input; a transition blends two. */
-export type EffectKind = "effect" | "transition";
+/** An effect filters one input; a transition blends two; a generator draws from none. */
+export type EffectKind = "effect" | "transition" | "generator";
 /**
  * GPU tier: `a` is a full `WebGPU` adapter, `b` a downlevel one. Effects with `tierMin: "a"` do not
  * compile on tier `b`.
@@ -51,6 +51,7 @@ export interface BuiltinEffectCatalogEntry {
 export interface BuiltinEffectCatalog {
   readonly effects: readonly BuiltinEffectCatalogEntry[];
   readonly transitions: readonly BuiltinEffectCatalogEntry[];
+  readonly generators: readonly BuiltinEffectCatalogEntry[];
 }
 
 interface ParameterBase {
@@ -118,6 +119,18 @@ export interface EffectDefinition {
   /** Registered and referenced from projects as `id@version`. */
   readonly id: string;
   readonly version: number;
+  /**
+   * Which function `wgslBody` defines and where a project names the definition:
+   * - `"effect"`: `effect(uv: vec2f, src: vec4f) -> vec4f`, in an effect node.
+   * - `"transition"`: `transition(uv: vec2f) -> vec4f` over `from_color(uv)` and `to_color(uv)` at
+   *   `progress()`, in a transition.
+   * - `"generator"`: `generate(uv: vec2f) -> vec4f`, the whole picture from no input, as a
+   *   generated source's or a generator node's `{ type: "effect" }` generator. `time()` and
+   *   `time_ticks()` give the picture's time: the source time its clip selects, or composition
+   *   time in a node.
+   *
+   * `uv` is `(0, 0)` at the top left, and every color is premultiplied and sRGB-encoded.
+   */
   readonly kind: EffectKind;
   /**
    * Up to 8 extra images, for `kind: "effect"` only. The shader reads each with
@@ -128,7 +141,11 @@ export interface EffectDefinition {
   readonly inputs?: readonly EffectInputSpec[];
   readonly params?: readonly EffectParameter[];
   readonly resources?: readonly EffectResourceSpec[];
-  /** WGSL inserted into the engine's effect shader; compile errors reject registration. */
+  /**
+   * WGSL inserted into the engine's effect shader; compile errors reject registration. A body that
+   * never names `time`, `time_ticks` or `runtime` cannot read the time, so its result is reused
+   * across frames while its inputs and parameters stay the same.
+   */
   readonly wgslBody: string;
   readonly tierMin?: CapabilityTier;
   readonly license?: string;

@@ -180,6 +180,10 @@ test("the client reports the host's encode capabilities", async () => {
     );
   }
   assert.ok(capabilities.effectCatalog.effects.length > 0);
+  assert.deepEqual(
+    capabilities.effectCatalog.generators.map((entry) => entry.kind),
+    ["generator", "generator", "generator", "generator"],
+  );
   assert.ok(
     typeof capabilities.adapter === "string" && capabilities.adapter.length > 0,
   );
@@ -623,6 +627,69 @@ test("a still without an output comes back as the PNG it would have written", as
     await rm(scratch, { recursive: true, force: true });
   }
 });
+
+test(
+  "a generator definition sent with a request draws its source, and the host refuses the source without it",
+  { skip: skipWithoutGpuRenderer },
+  async () => {
+    const tinted = {
+      ...SOLID_PROJECT,
+      id: "generated",
+      sources: [
+        {
+          id: "red",
+          kind: "generated",
+          generator: {
+            type: "effect",
+            effect: {
+              id: "test.tinted",
+              version: 1,
+              params: {
+                tint: {
+                  mode: "constant",
+                  value: { type: "color", value: [0, 0, 1, 1] },
+                },
+              },
+            },
+          },
+        },
+      ],
+    };
+    const definition = {
+      id: "test.tinted",
+      version: 1,
+      kind: "generator",
+      params: [
+        { name: "tint", type: "color", default: [1, 1, 1, 1], unit: "color" },
+      ],
+      wgslBody:
+        "fn generate(uv: vec2f) -> vec4f { return vec4f(params.tint.rgb * params.tint.a, params.tint.a); }",
+    };
+    const result = await client.stills({
+      project: tinted,
+      assets: {},
+      effects: [definition],
+      stills: [{ time: 0 }],
+    });
+    const png = Buffer.from(result.stills[0].png);
+    const data = [];
+    for (let at = 8; at < png.length;) {
+      const length = png.readUInt32BE(at);
+      if (png.toString("ascii", at + 4, at + 8) === "IDAT")
+        data.push(png.subarray(at + 8, at + 8 + length));
+      at += 12 + length;
+    }
+    // No filter changes the first pixel of the first row.
+    assert.deepEqual(
+      [...inflateSync(Buffer.concat(data)).subarray(1, 5)],
+      [0, 0, 255, 255],
+    );
+    await assert.rejects(
+      client.stills({ project: tinted, assets: {}, stills: [{ time: 0 }] }),
+      /test\.tinted@1/,
+    );
+  },
+);
 
 test(
   "a failed readback reaches the client classified, at its frame, with the host's evidence",

@@ -288,3 +288,246 @@ pub(super) const SPECTRUM: [(f32, [f32; 4]); 4] = [
     (0.7, [0.2, 0.7, 0.95, 0.6]),
     (1.0, [0.5, 0.2, 0.9, 1.0]),
 ];
+
+fn builtin_generator(name: &str) -> crate::EffectId {
+    crate::EffectId::new(format!("alpha2.generator.{name}"), 1)
+}
+
+fn builtin_generators_renderer() -> Renderer {
+    let mut renderer = Renderer::new(gpu());
+    renderer.register_builtins().expect("built-ins compile");
+    renderer
+}
+
+fn drawn(
+    renderer: &Renderer,
+    name: &str,
+    size: RenderSize,
+    params: &EffectParams,
+    runtime: EffectRuntime,
+) -> Vec<u8> {
+    let output = renderer
+        .render_generator(&builtin_generator(name), size, params, runtime)
+        .expect("the generator renders");
+    read_rgba8(renderer, &output)
+}
+
+fn contact_sheet_generators() -> Vec<(&'static str, EffectParams<'static>)> {
+    vec![
+        ("fractal-noise", EffectParams::new()),
+        (
+            "fractal-noise",
+            EffectParams::new()
+                .with("kind", ParamValue::Enum(1))
+                .with("scale", ParamValue::Float(4.0))
+                .with("stretch", ParamValue::Vec2([2.0, 1.0]))
+                .with("rotation", ParamValue::Float(25.0))
+                .with("complexity", ParamValue::Float(5.5))
+                .with("evolution", ParamValue::Float(130.0))
+                .with("contrast", ParamValue::Float(1.5))
+                .with("seed", ParamValue::Float(9.0)),
+        ),
+        ("cellular-noise", EffectParams::new()),
+        (
+            "cellular-noise",
+            EffectParams::new()
+                .with("kind", ParamValue::Enum(1))
+                .with("scale", ParamValue::Float(5.0))
+                .with("jitter", ParamValue::Float(0.8))
+                .with("rotation", ParamValue::Float(-20.0))
+                .with("evolution", ParamValue::Float(200.0)),
+        ),
+        (
+            "cellular-noise",
+            EffectParams::new()
+                .with("kind", ParamValue::Enum(2))
+                .with("scale", ParamValue::Float(6.0))
+                .with("offset", ParamValue::Vec2([0.1, 0.2]))
+                .with("invert", ParamValue::Bool(true)),
+        ),
+        ("checkerboard", EffectParams::new()),
+        (
+            "checkerboard",
+            EffectParams::new()
+                .with("size", ParamValue::Float(0.2))
+                .with("color_a", ParamValue::Color([0.9, 0.3, 0.1, 0.8]))
+                .with("color_b", ParamValue::Color([0.1, 0.2, 0.7, 0.3]))
+                .with("offset", ParamValue::Vec2([0.1, 0.05]))
+                .with("rotation", ParamValue::Float(30.0)),
+        ),
+        ("grid", EffectParams::new()),
+        (
+            "grid",
+            EffectParams::new()
+                .with("size", ParamValue::Float(0.3))
+                .with("line_width", ParamValue::Float(0.04))
+                .with("color", ParamValue::Color([0.2, 0.8, 1.0, 0.7]))
+                .with("background", ParamValue::Color([0.4, 0.1, 0.3, 0.6]))
+                .with("offset", ParamValue::Vec2([0.05, -0.1]))
+                .with("rotation", ParamValue::Float(-15.0)),
+        ),
+    ]
+}
+
+#[test]
+fn no_builtin_generator_reads_the_time() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_generators_renderer();
+    let size = RenderSize::new(32, 16).expect("size");
+    for definition in crate::builtin_generator_definitions() {
+        assert!(
+            !crate::registry::body_reads_time(&definition.wgsl_body),
+            "{}",
+            definition.id
+        );
+        assert!(
+            !renderer.effect_reads_time(&crate::EffectId::new(definition.id.clone(), 1)),
+            "{}",
+            definition.id
+        );
+    }
+    for (name, params) in contact_sheet_generators() {
+        let at = |ticks: i64| {
+            drawn(
+                &renderer,
+                name,
+                size,
+                &params,
+                EffectRuntime {
+                    time: alpha2_time::MediaTime::from_ticks(ticks),
+                    ..EffectRuntime::default()
+                },
+            )
+        };
+        assert_eq!(at(870_000), at(0), "{name}");
+    }
+}
+
+#[test]
+fn a_generator_is_the_same_picture_at_half_the_render_size() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_generators_renderer();
+    let full = RenderSize::new(192, 128).expect("size");
+    let half = RenderSize::new(96, 64).expect("size");
+    let cases = [
+        (
+            "fractal-noise",
+            EffectParams::new()
+                .with("scale", ParamValue::Float(2.0))
+                .with("complexity", ParamValue::Float(2.0))
+                .with("rotation", ParamValue::Float(20.0)),
+        ),
+        (
+            "cellular-noise",
+            EffectParams::new()
+                .with("scale", ParamValue::Float(2.0))
+                .with("offset", ParamValue::Vec2([0.1, 0.0])),
+        ),
+        (
+            "checkerboard",
+            EffectParams::new()
+                .with("size", ParamValue::Float(0.23))
+                .with("offset", ParamValue::Vec2([0.07, 0.11]))
+                .with("color_a", ParamValue::Color([0.9, 0.9, 0.9, 1.0]))
+                .with("color_b", ParamValue::Color([0.2, 0.2, 0.2, 1.0])),
+        ),
+        (
+            "grid",
+            EffectParams::new()
+                .with("size", ParamValue::Float(0.3))
+                .with("line_width", ParamValue::Float(0.05))
+                .with("offset", ParamValue::Vec2([0.07, 0.11]))
+                .with("color", ParamValue::Color([0.9, 0.9, 0.9, 1.0]))
+                .with("background", ParamValue::Color([0.2, 0.2, 0.2, 1.0])),
+        ),
+    ];
+    for (name, params) in cases {
+        let at = |size: RenderSize, scale: f32| {
+            drawn(
+                &renderer,
+                name,
+                size,
+                &params,
+                EffectRuntime {
+                    scale,
+                    ..EffectRuntime::default()
+                },
+            )
+        };
+        let large = at(full, 1.0);
+        let averaged = (0..half.height)
+            .flat_map(|y| (0..half.width).map(move |x| (x, y)))
+            .flat_map(|(x, y)| {
+                let large = &large;
+                (0..4).map(move |channel| {
+                    let sample = |dx: u32, dy: u32| {
+                        let index = ((y * 2 + dy) * full.width + x * 2 + dx) as usize * 4 + channel;
+                        u32::from(large[index])
+                    };
+                    let sum = sample(0, 0) + sample(1, 0) + sample(0, 1) + sample(1, 1);
+                    u8::try_from((sum + 2) / 4).expect("a mean of bytes")
+                })
+            })
+            .collect::<Vec<_>>();
+        super::cpu_parity::assert_close(
+            &format!("generator-{name}-half-size"),
+            half,
+            super::cpu_parity::Tolerance::Edges,
+            &averaged,
+            &at(half, 0.5),
+        );
+    }
+}
+
+#[test]
+fn every_builtin_generator_draws_its_reviewed_picture() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_generators_renderer();
+    let tile = RenderSize::new(64, 48).expect("size");
+    let generators = contact_sheet_generators();
+    for definition in crate::builtin_generator_definitions() {
+        assert!(
+            generators
+                .iter()
+                .any(|(name, _)| builtin_generator(name).as_str() == definition.id),
+            "{} is missing from the contact sheet",
+            definition.id
+        );
+    }
+    let tiles = generators
+        .iter()
+        .map(|(name, params)| drawn(&renderer, name, tile, params, EffectRuntime::default()))
+        .collect::<Vec<_>>();
+    let row_bytes = tile.width as usize * 4;
+    let mut sheet = Vec::with_capacity(row_bytes * tiles.len() * tile.height as usize);
+    for row in 0..tile.height as usize {
+        for pixels in &tiles {
+            sheet.extend_from_slice(&pixels[row * row_bytes..(row + 1) * row_bytes]);
+        }
+    }
+    let labels = [
+        "fractal-noise",
+        "fractal-noise-turbulent",
+        "cellular-noise",
+        "cellular-noise-edges",
+        "cellular-noise-cells",
+        "checkerboard",
+        "checkerboard-turned",
+        "grid",
+        "grid-turned",
+    ];
+    assert_eq!(labels.len(), generators.len());
+    assert_rgba8_golden_tiles(
+        &[alpha2_golden_support::Variant::everywhere(
+            "builtin_generators",
+        )],
+        RenderSize::new(
+            tile.width * u32::try_from(tiles.len()).expect("a few tiles"),
+            tile.height,
+        )
+        .expect("size"),
+        &labels,
+        &sheet,
+        2,
+    );
+}

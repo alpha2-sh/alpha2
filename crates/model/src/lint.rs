@@ -337,36 +337,37 @@ impl Project {
 
     /// Every text animator that sets nothing, in text generators and layout text nodes.
     fn lint_text_animators(&self, issues: &mut Vec<LintIssue>) {
-        let lint =
-            |owner: &LintOwner, generator: &Generator, at: &str, issues: &mut Vec<LintIssue>| {
-                match generator {
-                    Generator::Text { text, style } => {
-                        empty_animators(
-                            owner,
-                            &style.animators,
-                            &format!("{at}style.animators"),
-                            issues,
-                        );
-                        if style.highlight.is_some()
-                            && text.runs().iter().all(|run| run.time.is_none())
-                        {
-                            issues.push(LintIssue::HighlightWithoutTimedRuns {
-                                owner: owner.clone(),
-                                at: format!("{at}style.highlight"),
-                            });
-                        }
+        let lint = |owner: &LintOwner,
+                    generator: &Generator,
+                    at: &str,
+                    issues: &mut Vec<LintIssue>| {
+            match generator {
+                Generator::Text { text, style } => {
+                    empty_animators(
+                        owner,
+                        &style.animators,
+                        &format!("{at}style.animators"),
+                        issues,
+                    );
+                    if style.highlight.is_some() && text.runs().iter().all(|run| run.time.is_none())
+                    {
+                        issues.push(LintIssue::HighlightWithoutTimedRuns {
+                            owner: owner.clone(),
+                            at: format!("{at}style.highlight"),
+                        });
                     }
-                    Generator::Layout { root } => root.walk(|path, node| {
-                        empty_animators(
-                            owner,
-                            &node.text_animators,
-                            &format!("{at}{path}.text_animators"),
-                            issues,
-                        );
-                    }),
-                    Generator::Fill { .. } | Generator::Shapes { .. } => {}
                 }
-            };
+                Generator::Layout { root } => root.walk(|path, node| {
+                    empty_animators(
+                        owner,
+                        &node.text_animators,
+                        &format!("{at}{path}.text_animators"),
+                        issues,
+                    );
+                }),
+                Generator::Fill { .. } | Generator::Shapes { .. } | Generator::Effect { .. } => {}
+            }
+        };
         for source in &self.sources {
             if let Some(generator) = &source.generator {
                 let owner = LintOwner::Source {
@@ -443,7 +444,10 @@ impl Project {
                         &mut check,
                     );
                 }
-                _ => {}
+                Some(Generator::Effect { effect }) => {
+                    effect_keyed(effect, "effect.params", &mut check);
+                }
+                Some(Generator::Fill { .. }) | None => {}
             }
         }
     }
@@ -461,7 +465,7 @@ impl Project {
                         lint_shape_items(owner, &shape.items, &format!("{at}.shape.items"), issues);
                     }
                 }),
-                Generator::Fill { .. } | Generator::Text { .. } => {}
+                Generator::Fill { .. } | Generator::Text { .. } | Generator::Effect { .. } => {}
             }
         };
         for source in &self.sources {
@@ -937,20 +941,12 @@ pub(crate) fn node_keyed(
     visit: &mut impl FnMut(&str, crate::animation::Keyed<'_>),
 ) {
     use crate::animation::{visit_keyed, visit_keyed_point};
-    let params = |effect: &crate::ClipEffect,
-                  visit: &mut dyn FnMut(&str, crate::animation::Keyed<'_>)| {
-        for (name, value) in &effect.params {
-            visit_keyed(&format!("effect.params.{name}"), value, &mut |at, keyed| {
-                visit(at, keyed);
-            });
-        }
-    };
     match op {
-        crate::NodeOp::Effect { effect, .. } => params(effect, visit),
+        crate::NodeOp::Effect { effect, .. } => effect_keyed(effect, "effect.params", visit),
         crate::NodeOp::Transition {
             effect, progress, ..
         } => {
-            params(effect, visit);
+            effect_keyed(effect, "effect.params", visit);
             visit_keyed("progress", progress, visit);
         }
         crate::NodeOp::Transform { transform, .. } => {
@@ -991,12 +987,25 @@ pub(crate) fn node_keyed(
                 "generator.style.animators",
                 visit,
             ),
+            Generator::Effect { effect } => {
+                effect_keyed(effect, "generator.effect.params", visit);
+            }
             Generator::Fill { .. } => {}
         },
         crate::NodeOp::Clip {}
         | crate::NodeOp::Media { .. }
         | crate::NodeOp::Matte { .. }
         | crate::NodeOp::GroupInput { .. } => {}
+    }
+}
+
+pub(crate) fn effect_keyed(
+    effect: &crate::ClipEffect,
+    at: &str,
+    visit: &mut impl FnMut(&str, crate::animation::Keyed<'_>),
+) {
+    for (name, value) in &effect.params {
+        crate::animation::visit_keyed(&format!("{at}.{name}"), value, visit);
     }
 }
 

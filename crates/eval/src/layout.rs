@@ -923,7 +923,9 @@ impl GeneratorPlan {
             alpha2_model::Generator::Layout { root } => {
                 Some(Self::Layout(LayoutPlan::new(root, canvas)))
             }
-            alpha2_model::Generator::Fill { .. } | alpha2_model::Generator::Text { .. } => None,
+            alpha2_model::Generator::Fill { .. }
+            | alpha2_model::Generator::Text { .. }
+            | alpha2_model::Generator::Effect { .. } => None,
         }
     }
 

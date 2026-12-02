@@ -36,6 +36,7 @@ mod cpu_bands;
 mod cpu_composite;
 mod cpu_determinism;
 mod cpu_effects;
+mod cpu_generators;
 mod cpu_parity;
 mod cpu_presentation;
 mod cpu_transitions;

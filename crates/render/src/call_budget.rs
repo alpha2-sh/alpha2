@@ -320,6 +320,7 @@ mod tests {
         let mut definitions = crate::builtins::internal_effect_definitions();
         definitions.extend(crate::builtin_effect_definitions());
         definitions.extend(crate::builtin_transition_definitions());
+        definitions.extend(crate::builtin_generator_definitions());
         let (most, id) = definitions
             .iter()
             .map(|definition| {

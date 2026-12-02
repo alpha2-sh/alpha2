@@ -56,6 +56,11 @@ def test_constructors_write_the_spec_as_plain_dicts() -> None:
         "effects": [{"effect": "invert"}],
         "opacity": 0.5,
     }
+    assert c.Generator("fractal-noise", scale=4, evolution=c.Ramp(0, 360), duration=3) == {
+        "type": "generator",
+        "generator": {"effect": "fractal-noise", "scale": 4, "evolution": {"from": 0, "to": 360}},
+        "duration": 3,
+    }
     assert c.Shape([{"shape": "ellipse"}], fill=c.ThemeColor("accent", 0.5)) == {
         "type": "shape",
         "shapes": [{"shape": "ellipse"}],
@@ -89,6 +94,19 @@ def test_constructors_write_the_spec_as_plain_dicts() -> None:
     assert video.spec["audio"] == [{"type": "music_bed", "path": "music.m4a"}]
     assert json.loads(video.to_json())["loudness"] == -14
     assert c.THEMES == ("clean-dark", "clean-light")
+
+
+def test_a_generator_node_compiles_to_a_generated_source() -> None:
+    video = c.Video(c.Generator("fractal-noise", scale=4, evolution=c.Ramp(0, 360), duration=2))
+    compiled = video.compile()
+    assert alpha2.validate_project(compiled.project) == []
+    (source,) = compiled.project["sources"]
+    effect = source["generator"]["effect"]
+    assert (source["generator"]["type"], effect["id"]) == (
+        "effect",
+        "alpha2.generator.fractal-noise",
+    )
+    assert sorted(effect["params"]) == ["evolution", "scale"]
 
 
 def test_a_spec_with_all_its_facts_compiles_without_a_host() -> None:
