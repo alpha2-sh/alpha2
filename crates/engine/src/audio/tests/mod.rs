@@ -21,6 +21,7 @@ mod mixing;
 mod needs;
 mod normalization;
 mod parameters;
+mod pitched;
 mod recorded;
 mod retiming;
 mod routing;

@@ -614,6 +614,65 @@ fn a_faster_video_keeps_its_pitch_unless_told_not_to() {
     );
 }
 
+#[test]
+fn a_video_shifts_its_pitch_where_it_plays() {
+    let cents = |media: Value| {
+        let project = compile(&json!({ "body": media }));
+        tracks(&project)
+            .iter()
+            .flat_map(|track| track["clips"].as_array().into_iter().flatten())
+            .map(|clip| {
+                (
+                    clip["time_map"]["type"]
+                        .as_str()
+                        .unwrap_or("forward")
+                        .to_owned(),
+                    clip["audio"]["pitch_cents"].as_f64(),
+                    clip["audio"]["preserve_pitch"].as_bool().unwrap_or(false),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let path = "talk.mp4";
+    assert_eq!(
+        cents(json!({"type": "media", "path": path, "pitch_cents": -300})),
+        [("forward".to_owned(), Some(-300.0), false)]
+    );
+    assert_eq!(
+        cents(json!({"type": "media", "path": path, "speed": 2, "pitch_cents": 700})),
+        [("forward".to_owned(), Some(700.0), true)]
+    );
+    assert_eq!(
+        cents(json!({"type": "media", "path": path, "duration": 80, "pitch_cents": 700})),
+        [
+            ("forward".to_owned(), Some(700.0), false),
+            ("freeze".to_owned(), None, false)
+        ]
+    );
+    assert_eq!(
+        cents(json!({"type": "media", "path": path, "pitch_cents": 0})),
+        [("forward".to_owned(), None, false)]
+    );
+    for (media, expected) in [
+        (
+            json!({"type": "media", "path": path, "pitch_cents": 2400.5}),
+            "spec.body.pitch_cents: 2400.5 is outside -2400..=2400 (cents)",
+        ),
+        (
+            json!({"type": "media", "path": path, "pitch_cents": -2401}),
+            "spec.body.pitch_cents: -2401 is outside -2400..=2400 (cents)",
+        ),
+        (
+            json!({"type": "media", "path": path, "loop": true, "duration": 80, "pitch_cents": 100}),
+            "spec.body.pitch_cents: a video that loops (loop, when_short loop or a longest_loop \
+             grid) keeps its pitch",
+        ),
+    ] {
+        let error = compile_error(&json!({ "body": media }));
+        assert!(error.starts_with(expected), "{error}");
+    }
+}
+
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/old-specs.golden.json");
 
 /// The pinned specs, `{facts, cases: [{spec, compiled}]}`.

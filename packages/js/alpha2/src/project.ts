@@ -154,6 +154,7 @@ import {
   MAX_LOOKAHEAD_MS,
   MAX_MAKEUP_DB,
   MAX_MATRIX_GAIN,
+  MAX_PITCH_CENTS,
   MIN_FONT_WEIGHT,
   MIN_LETTER_SPACING,
   MIN_LINE_HEIGHT,
@@ -2704,7 +2705,12 @@ function audioProblems(clipId: string, audio: unknown): string[] {
   if (!validEffects(audio.effects) || effectKeys(audio.effects).length > 0) {
     problems.push(`clip ${clipId} has invalid audio effects`);
   }
-  if (audio.channel_map != null && !validChannelMap(audio.channel_map)) {
+  const pitch = optionalFinite(audio.pitch_cents, 0);
+  if (
+    (audio.channel_map != null && !validChannelMap(audio.channel_map)) ||
+    pitch === undefined ||
+    Math.abs(Math.fround(pitch)) > MAX_PITCH_CENTS
+  ) {
     problems.push(`clip ${clipId} has invalid audio properties`);
   }
   return problems;
@@ -3492,9 +3498,15 @@ function busProblems(master: unknown, tracks: readonly unknown[]): string[] {
   return problems;
 }
 
+const CENTS_PER_OCTAVE = 1200;
+
 // Mirrors `Clip::stretches_audio`.
 function stretchesAudio(clip: Record<string, unknown>): boolean {
-  if (!isRecord(clip.audio) || clip.audio.preserve_pitch !== true) return false;
+  if (!isRecord(clip.audio)) return false;
+  const preserved = clip.audio.preserve_pitch === true;
+  const pitch = clip.audio.pitch_cents;
+  const cents = finiteNumber(pitch) ? Math.fround(pitch) : 0;
+  if (cents === 0 && !preserved) return false;
   const map = clip.time_map;
   if (
     map !== undefined &&
@@ -3508,7 +3520,17 @@ function stretchesAudio(clip: Record<string, unknown>): boolean {
     const { start, end } = range as { start: number; end: number };
     return end - start;
   };
-  return length(timeline) !== length(source);
+  if (cents === 0) return length(timeline) !== length(source);
+  // A pitch ratio is rational, and so can equal a speed, only at whole octaves.
+  const octaves = [-2, -1, 1, 2].find(
+    (octaves) => cents === CENTS_PER_OCTAVE * octaves,
+  );
+  return !(
+    preserved &&
+    octaves !== undefined &&
+    length(source) * 2 ** Math.max(0, -octaves) ===
+      length(timeline) * 2 ** Math.max(0, octaves)
+  );
 }
 
 function trackAudioLoad(track: unknown): TrackAudioLoad | undefined {

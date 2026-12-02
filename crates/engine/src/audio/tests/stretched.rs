@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn sine(seconds: usize) -> Plane {
+pub(super) fn sine(seconds: usize) -> Plane {
     Plane(AudioBlock {
         start_sample: 0,
         sample_rate: RATE,
@@ -161,9 +161,9 @@ fn blocks_and_seeks_give_a_preserved_clip_the_same_samples() {
 }
 
 /// Supplies `plane` only for reads inside `needs`.
-struct Within<'a> {
-    plane: &'a Plane,
-    needs: Vec<AudioNeed>,
+pub(super) struct Within<'a> {
+    pub(super) plane: &'a Plane,
+    pub(super) needs: Vec<AudioNeed>,
 }
 
 impl AudioBlockProvider for Within<'_> {

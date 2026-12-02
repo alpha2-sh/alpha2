@@ -12,6 +12,7 @@ import {
 
 import type { ChromaSiting } from "./chroma-siting.js";
 import { decodeFailureOf, withDecoderFallback } from "./decoder-fallback.js";
+import type { AudioTap, WasmCanvasRenderer } from "./effects.js";
 import {
   collectEmits,
   type ExtractContext,
@@ -86,6 +87,9 @@ export interface WasmExtractSession {
   ): void;
   supplyEnd(): void;
   supplyAudio(channels: number, samples: Float32Array, speakers?: string): void;
+  timelineMixWanted(): string;
+  supplyTimelineMix(left: Float32Array, right: Float32Array): void;
+  supplyTimelineAudio(): void;
   emit(emits: string): void;
   progress(): string;
   finish(madeFrom?: string): string;
@@ -108,6 +112,23 @@ export interface TimelineFrame {
   readonly rgba: Uint8Array;
 }
 
+/** A block of the timeline's stereo mix at the project rate. */
+export interface TimelineMixBlock {
+  readonly left: Float32Array;
+  readonly right: Float32Array;
+}
+
+/**
+ * Mixes `frames` samples of the timeline from project-rate sample `startSample` for a timeline
+ * audio input: the master output after the limiter, or `tap` when the run names a track or bus,
+ * under exact continuity and without an export's loudness normalization gain.
+ */
+export type TimelineAudio = (
+  startSample: bigint,
+  frames: number,
+  tap: AudioTap | undefined,
+) => Promise<TimelineMixBlock> | TimelineMixBlock;
+
 /** What {@link runExtractor} runs over. */
 export interface RunExtractorRequest {
   readonly binding: ExtractBinding;
@@ -126,6 +147,12 @@ export interface RunExtractorRequest {
     width: number,
     height: number,
   ) => Promise<TimelineFrame> | TimelineFrame;
+  /**
+   * Mixes the timeline's sound for a timeline audio input; {@link engineTimelineAudio} does, on
+   * an engine with the project loaded. The session converts the mix to the rate and channels
+   * the extractor reads.
+   */
+  readonly timelineAudio?: TimelineAudio;
   /** The original source's fingerprint, recorded as `made_from` on source-anchored data. */
   readonly madeFrom?: unknown;
   readonly signal?: AbortSignal;
@@ -407,14 +434,206 @@ interface Need {
   readonly frames?: number;
   readonly rate?: number;
   readonly channels?: "mono" | "source";
+  readonly tap?: AudioTap | null;
+}
+
+/** The engine calls {@link engineTimelineAudio} mixes with. */
+export type TimelineAudioEngine = Pick<
+  WasmCanvasRenderer,
+  | "renderAudio"
+  | "audioMissingSources"
+  | "setAudioTaps"
+  | "audioTapChannel"
+  | "setAudioContinuity"
+  | "setNormalizationGainDb"
+>;
+
+/**
+ * Uploads to the engine the audio its `audioNeeds(startSample, frames)` names, before that block
+ * is mixed. `again` lists the sources a mix of the block still lacked, to upload once more.
+ */
+export type TimelineAudioSupply = (
+  startSample: bigint,
+  frames: number,
+  again: readonly string[],
+) => Promise<void> | void;
+
+/**
+ * A {@link TimelineAudio} over `engine`, which has the run's project loaded and mixes nothing
+ * else meanwhile: its continuity is set to exact, its normalization gain to none and its taps to
+ * the run's. `supply` uploads what each block reads ({@link mediaAudioSupply} does, from files).
+ * A block the engine cannot mix after a second upload rejects with `MISSING_INPUT`.
+ */
+export function engineTimelineAudio(
+  engine: TimelineAudioEngine,
+  supply: TimelineAudioSupply,
+): TimelineAudio {
+  let prepared = false;
+  return async (startSample, frames, tap) => {
+    if (!prepared) {
+      engine.setAudioContinuity("exact");
+      engine.setNormalizationGainDb(0);
+      engine.setAudioTaps(JSON.stringify(tap === undefined ? [] : [tap]));
+      prepared = true;
+    }
+    const mix = (): { flat: Float32Array; missing: string[] } => ({
+      flat: engine.renderAudio(startSample, frames, false),
+      missing: JSON.parse(engine.audioMissingSources()) as string[],
+    });
+    await supply(startSample, frames, []);
+    let mixed = mix();
+    if (mixed.missing.length > 0) {
+      await supply(startSample, frames, mixed.missing);
+      mixed = mix();
+    }
+    if (mixed.missing.length > 0)
+      throw coded(
+        "MISSING_INPUT",
+        `the timeline's audio mix is missing sources: ${mixed.missing.join(", ")}`,
+      );
+    return tap === undefined
+      ? {
+          left: mixed.flat.subarray(0, frames),
+          right: mixed.flat.subarray(frames, 2 * frames),
+        }
+      : {
+          left: engine.audioTapChannel(0, 0),
+          right: engine.audioTapChannel(0, 1),
+        };
+  };
+}
+
+/** The engine calls {@link mediaAudioSupply} uploads with. */
+export type AudioSupplyEngine = Pick<
+  WasmCanvasRenderer,
+  | "audioNeeds"
+  | "audioSampleRate"
+  | "audioRetainedWindows"
+  | "uploadAudioBlock"
+  | "trimAudioBefore"
+>;
+
+const SUPPLY_AHEAD_TICKS = 2n * BigInt(TICKS_PER_SECOND);
+const KEEP_BEHIND_TICKS = 2n * BigInt(TICKS_PER_SECOND);
+const INTERPOLATION_MARGIN_SAMPLES = 2;
+
+/**
+ * A {@link TimelineAudioSupply} that decodes what `engine` asks for from `media`, the file of
+ * each audible source, with `binding`'s resampler, and uploads it at the project rate two
+ * seconds ahead of each read, dropping what lies two seconds behind the earliest. `close`
+ * releases the decoders. A source without a file rejects with `MISSING_INPUT`.
+ */
+export function mediaAudioSupply(
+  engine: AudioSupplyEngine,
+  media: Readonly<Record<string, MediabunnyInput>>,
+  binding: AudioResamplerBinding,
+  signal?: AbortSignal,
+): { readonly supply: TimelineAudioSupply; close(): void } {
+  const decoders = new Map<string, MediabunnyAudioDecoder>();
+  const rate = BigInt(engine.audioSampleRate());
+  const ticksPerSecond = BigInt(TICKS_PER_SECOND);
+  return {
+    async supply(startSample, frames, again) {
+      const needs = JSON.parse(engine.audioNeeds(startSample, frames)) as {
+        sourceId: string;
+        stream?: number;
+        startTicks: string;
+        endTicks: string;
+      }[];
+      const earliest = new Map<string, bigint>();
+      for (const need of needs) {
+        const start = BigInt(need.startTicks);
+        const known = earliest.get(need.sourceId);
+        if (known === undefined || start < known)
+          earliest.set(need.sourceId, start);
+      }
+      for (const [sourceId, start] of earliest)
+        if (start > KEEP_BEHIND_TICKS)
+          engine.trimAudioBefore(sourceId, start - KEEP_BEHIND_TICKS);
+      for (const need of needs) {
+        const start = BigInt(need.startTicks);
+        const end = BigInt(need.endTicks);
+        const first = Math.max(
+          0,
+          Number((start * rate) / ticksPerSecond) -
+            INTERPOLATION_MARGIN_SAMPLES,
+        );
+        const last =
+          Number((end * rate + ticksPerSecond - 1n) / ticksPerSecond) +
+          INTERPOLATION_MARGIN_SAMPLES;
+        const held = JSON.parse(
+          engine.audioRetainedWindows(need.sourceId, need.stream),
+        ) as { startSample: number; endSample: number }[];
+        if (
+          !again.includes(need.sourceId) &&
+          held.some(
+            (window) => window.startSample <= first && window.endSample >= last,
+          )
+        )
+          continue;
+        const lane =
+          need.stream === undefined
+            ? need.sourceId
+            : JSON.stringify([need.sourceId, need.stream]);
+        let decoder = decoders.get(lane);
+        if (decoder === undefined) {
+          const file = media[need.sourceId];
+          if (file === undefined)
+            throw coded(
+              "MISSING_INPUT",
+              `no media for source ${need.sourceId}`,
+            );
+          decoder = await MediabunnyAudioDecoder.open(
+            need.sourceId,
+            file,
+            binding,
+            need.stream === undefined ? {} : { stream: need.stream },
+          );
+          decoders.set(lane, decoder);
+        }
+        const block = await decoder.refill(
+          {
+            sourceId: need.sourceId,
+            startMediaTimeTicks: start,
+            endMediaTimeTicks: end + SUPPLY_AHEAD_TICKS,
+            generation: 0,
+          },
+          Number(rate),
+          signal,
+        );
+        const planes = new Float32Array(
+          block.channels.reduce((length, plane) => length + plane.length, 0),
+        );
+        let offset = 0;
+        for (const plane of block.channels) {
+          planes.set(plane, offset);
+          offset += plane.length;
+        }
+        engine.uploadAudioBlock(
+          need.sourceId,
+          block.startSample,
+          block.sampleRate,
+          block.speakers ?? block.channels.length,
+          planes,
+          false,
+          need.stream,
+        );
+      }
+    },
+    close() {
+      for (const decoder of decoders.values()) decoder.close();
+      decoders.clear();
+    },
+  };
 }
 
 /**
  * Runs `extractor` over `request.request` in the page or a worker: source frames are decoded in
  * software where the browser's software decoder reads the source, by the browser's own choice of
  * decoder otherwise, and presented by the engine exactly as the native hosts present them, so the
- * data matches theirs byte for byte; timeline frames come from `request.timelineFrame`. Resolves
- * with the data sets the session validated and, in `sourceDecode`, how each source was decoded.
+ * data matches theirs byte for byte; timeline frames come from `request.timelineFrame` and the
+ * timeline's sound from `request.timelineAudio`. Resolves with the data sets the session
+ * validated and, in `sourceDecode`, how each source was decoded.
  *
  * Rejects with `INVALID_INPUT` for a request the session refuses or params the descriptor's
  * `params_schema` does not take, `INVALID_EMIT` (with `details`) for output the session refuses,
@@ -447,6 +666,10 @@ export async function runExtractor(
       ...(JSON.parse(session.progress()) as Omit<ExtractProgress, "phase">),
     });
   };
+  const stopIfAborted = (): void => {
+    if (request.signal?.aborted === true)
+      throw coded("ABORTED", "the extraction was cancelled");
+  };
   const sources = new Map<string, SourceFrames>();
   const audio = new Map<string, MediabunnyAudioDecoder>();
   const resource = (id: string): MediabunnyInput => {
@@ -460,8 +683,7 @@ export async function runExtractor(
     report();
     await step(() => extractor.begin?.(context));
     for (;;) {
-      if (request.signal?.aborted === true)
-        throw coded("ABORTED", "the extraction was cancelled");
+      stopIfAborted();
       const next = JSON.parse(session.next()) as {
         step: "need" | "pass" | "video" | "audio" | "done";
         need?: Need;
@@ -558,10 +780,26 @@ export async function runExtractor(
               : JSON.stringify(block.speakers),
           );
         } else {
-          throw coded(
-            "INVALID_INPUT",
-            "timeline audio is not supplied in the browser yet; extract from the source",
-          );
+          if (request.timelineAudio === undefined)
+            throw coded(
+              "INVALID_INPUT",
+              "a timeline audio input needs request.timelineAudio",
+            );
+          for (;;) {
+            const wanted = JSON.parse(session.timelineMixWanted()) as {
+              startSample: number;
+              frames: number;
+            } | null;
+            if (wanted === null) break;
+            stopIfAborted();
+            const block = await request.timelineAudio(
+              BigInt(wanted.startSample),
+              wanted.frames,
+              need.tap ?? undefined,
+            );
+            session.supplyTimelineMix(block.left, block.right);
+          }
+          session.supplyTimelineAudio();
         }
         continue;
       }

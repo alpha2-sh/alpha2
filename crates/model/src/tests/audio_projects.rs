@@ -1581,3 +1581,145 @@ fn every_band_shape_and_the_new_effects_round_trip() {
         "an expander defaults to its whole range and no hold"
     );
 }
+
+fn pitched(cents: f32, preserve_pitch: bool) -> crate::AudioProperties {
+    crate::AudioProperties {
+        pitch_cents: cents,
+        preserve_pitch,
+        ..crate::AudioProperties::default()
+    }
+}
+
+fn span(ticks: i64) -> TimeRange {
+    TimeRange::new(MediaTime(0), MediaTime(ticks)).expect("ordered range")
+}
+
+#[test]
+fn pitch_cents_keep_within_two_octaves() {
+    for (cents, valid) in [
+        (0.0, true),
+        (700.0, true),
+        (-2_400.0, true),
+        (2_400.0, true),
+        (2_400.5, false),
+        (-2_400.5, false),
+        (f32::NAN, false),
+        (f32::INFINITY, false),
+    ] {
+        let mut project = audio_project();
+        project.timeline.tracks[1].clips[0].audio = pitched(cents, false);
+        assert_eq!(project.validate().is_ok(), valid, "{cents} cents");
+    }
+}
+
+#[test]
+fn zero_cents_are_left_out_of_the_document() {
+    let written = |cents| serde_json::to_value(pitched(cents, false)).expect("serialize");
+    assert!(written(0.0).get("pitch_cents").is_none());
+    assert_eq!(written(-350.0)["pitch_cents"], -350.0);
+    let read: crate::AudioProperties =
+        serde_json::from_value(serde_json::json!({ "pitch_cents": 1200 })).expect("deserialize");
+    assert_eq!(read, pitched(1_200.0, false));
+}
+
+#[test]
+fn a_clip_reads_through_the_stages_its_speed_and_pitch_leave() {
+    use crate::{AudioRead, TimeMap};
+    let second = 120_000;
+    let read = |cents, preserve_pitch, source: i64, time_map| {
+        pitched(cents, preserve_pitch).read(time_map, span(second), span(source))
+    };
+    for time_map in [TimeMap::Forward, TimeMap::Reverse] {
+        assert_eq!(read(0.0, false, second * 2, time_map), AudioRead::Resampled);
+        assert_eq!(read(0.0, true, second, time_map), AudioRead::Resampled);
+        assert_eq!(read(0.0, true, second * 2, time_map), AudioRead::Stretched);
+        assert_eq!(
+            read(1_200.0, true, second * 2, time_map),
+            AudioRead::Resampled
+        );
+        assert_eq!(
+            read(-2_400.0, true, second / 4, time_map),
+            AudioRead::Resampled
+        );
+        assert_eq!(
+            read(-1_200.0, false, second * 2, time_map),
+            AudioRead::Stretched
+        );
+        assert_eq!(
+            read(2_400.0, false, second / 4, time_map),
+            AudioRead::Stretched
+        );
+        assert_eq!(
+            read(1_200.0, true, second, time_map),
+            AudioRead::Pitched {
+                stretch: 0.5,
+                pitch: 2.0
+            }
+        );
+        assert_eq!(
+            read(1_200.0, false, second * 2, time_map),
+            AudioRead::Pitched {
+                stretch: 0.5,
+                pitch: 4.0
+            }
+        );
+        assert_eq!(
+            read(-1_200.0, true, second * 3, time_map),
+            AudioRead::Pitched {
+                stretch: 6.0,
+                pitch: 0.5
+            }
+        );
+        let AudioRead::Pitched { stretch, pitch } = read(700.0, false, second * 2, time_map) else {
+            panic!("a fifth is no whole octave");
+        };
+        let fifth = libm::exp2(700.0 / 1_200.0);
+        assert_eq!(pitch.to_bits(), (2.0 * fifth).to_bits());
+        assert_eq!(stretch.to_bits(), (2.0 / (2.0 * fifth)).to_bits());
+    }
+    for time_map in [
+        TimeMap::Loop {
+            mode: crate::LoopMode::Repeat,
+        },
+        TimeMap::Freeze {
+            source_time: MediaTime(0),
+        },
+    ] {
+        assert_eq!(
+            read(700.0, true, second * 2, time_map),
+            AudioRead::Resampled
+        );
+    }
+}
+
+#[test]
+fn a_clip_whose_read_stretches_counts_one_effect() {
+    let load = |cents, preserve_pitch, source: i64, time_map| {
+        let mut project = audio_project();
+        let clip = &mut project.timeline.tracks[1].clips[0];
+        clip.audio = pitched(cents, preserve_pitch);
+        clip.time_map = time_map;
+        clip.source_range = span(source);
+        let clip = clip.clone();
+        assert_eq!(clip.stretches_audio(), clip.audio_read().stretches());
+        project.audio_effect_load().effects
+    };
+    let second = 240_000;
+    let forward = crate::TimeMap::Forward;
+    let base = load(0.0, false, second, forward);
+    assert_eq!(load(500.0, false, second, forward), base + 1);
+    assert_eq!(load(-300.0, true, second * 2, forward), base + 1);
+    assert_eq!(load(-1_200.0, false, second * 2, forward), base + 1);
+    assert_eq!(load(1_200.0, true, second * 2, forward), base);
+    assert_eq!(
+        load(
+            500.0,
+            true,
+            second,
+            crate::TimeMap::Loop {
+                mode: crate::LoopMode::Repeat
+            }
+        ),
+        base
+    );
+}

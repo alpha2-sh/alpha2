@@ -413,6 +413,7 @@ def Media(
     trim_end: float | None = None,
     speed: float | None = None,
     preserve_pitch: bool | None = None,
+    pitch_cents: float | None = None,
     loop: bool | None = None,
     volume: float | None = None,
     muted: bool | None = None,
@@ -439,9 +440,11 @@ def Media(
     in a comparison grid. ``when_short`` (``freeze``, ``loop``, ``stretch``, ``blank``,
     ``error``) and ``when_long`` (``trim``, ``stretch``, ``error``) say what a video does when its
     node outlasts it or it outlasts its node. At a ``speed`` other than 1 its sound keeps its pitch
-    unless ``preserve_pitch`` is false; a video that loops (``loop``, ``when_short="loop"`` or a
-    ``longest_loop`` grid) takes only speed 1. ``motion_blur`` draws its movement (``enter``,
-    ``exit``, ``zoom``) averaged over the video's ``shutter``."""
+    unless ``preserve_pitch`` is false; ``pitch_cents`` (-2400 to 2400) shifts the pitch of its
+    sound without changing its length, which suits speech and intervals of a few semitones. A
+    video that loops (``loop``, ``when_short="loop"`` or a ``longest_loop`` grid) takes only speed
+    1 and no pitch shift. ``motion_blur`` draws its movement (``enter``, ``exit``, ``zoom``)
+    averaged over the video's ``shutter``."""
     return _node(
         "media",
         **_rename_loop(
@@ -452,6 +455,7 @@ def Media(
                 "trim_end": trim_end,
                 "speed": speed,
                 "preserve_pitch": preserve_pitch,
+                "pitch_cents": pitch_cents,
                 "loop_": loop,
                 "volume": volume,
                 "muted": muted,

@@ -80,7 +80,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-silence"
-version = "1.1.1"
+version = "1.2.0"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",
@@ -100,7 +100,7 @@ dependencies = [
 
 [[package]]
 name = "alpha2-plugin-transcribe"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "alpha2-plugin-abi",
  "alpha2-plugin-sdk",

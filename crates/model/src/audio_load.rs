@@ -15,8 +15,8 @@ use crate::{AUDIO_EFFECT_STATE_MARGIN_MS, AudioEffect, AudioNode, Project};
 /// ([`crate::AudioRouting::alignment`]). A clip's effects hold state from
 /// [`crate::AUDIO_EFFECT_STATE_MARGIN_MS`] plus its own, its track's and every later lookahead
 /// on its track's longest path short of the master's before its start (clamped at zero) to its
-/// end, both ends inclusive, so a clip ending where another starts overlaps it. A clip with
-/// pitch-preserving stretched audio ([`crate::Clip::stretches_audio`]) counts one effect more.
+/// end, both ends inclusive, so a clip ending where another starts overlaps it. A clip whose
+/// audio read time-stretches ([`crate::Clip::stretches_audio`]) counts one effect more.
 /// A project whose routing does not resolve counts no edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AudioEffectLoad {

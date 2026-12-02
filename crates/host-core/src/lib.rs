@@ -46,6 +46,8 @@ pub mod requests;
 pub mod reverse_window;
 pub mod stills;
 mod threads;
+#[cfg(feature = "engine")]
+pub mod timeline_audio;
 pub mod tools;
 pub mod video_stream;
 pub mod vt_sei;

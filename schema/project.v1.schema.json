@@ -1217,6 +1217,11 @@
           },
           "description": "Animated stereo position from `-1` (left) to `1` (right)."
         },
+        "pitch_cents": {
+          "description": "Shifts the clip's pitch by this many cents (100 to a semitone, 1,200 to an octave) without\nchanging its length, within [`MAX_PITCH_CENTS`] either way. With `preserve_pitch` the\nresult sits this far from the source's pitch; without it, this far from the pitch the\nclip's speed gives. The shift time-stretches and then resamples, so formants move with\nthe pitch: it suits speech and intervals of a few semitones, and sounds rougher on music\nand over wide intervals. No effect on loops or on freezes.",
+          "format": "float",
+          "type": "number"
+        },
         "preserve_pitch": {
           "description": "Keeps the clip's pitch when its speed is not 1 by time-stretching instead of resampling.\nNo effect at speed 1, on loops or on freezes.",
           "type": "boolean"

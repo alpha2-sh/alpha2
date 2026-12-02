@@ -102,8 +102,7 @@ await bridge.dispose();
 }
 
 // bridge.extract reads the timeline: the generated project's frames hash as every surface pins
-// them, a video clip on the timeline is drawn from its decoded frames, and timeline audio is
-// refused.
+// them, and a video clip on the timeline is drawn from its decoded frames.
 export function pluginEditorTimeline() {
   return `${prelude}
 const { dataHash } = await import("/scripts/lib/surface-conformance.mjs");
@@ -134,22 +133,71 @@ editor.dispatch({ type: "clip.insert", trackId: "t", clip: { id: "c", source_id:
 const video = await bridge.extract(fixture.request, { plugin });
 const set = /** @type {Extract<import("/packages/js/alpha2/dist/project.js").DataSet, { kind: "scalars" }>} */ (video.result.dataSets[0]);
 const distinct = new Set(set.values.map(String)).size;
-/** @type {import("/packages/js/alpha2/dist/extractor.js").ExtractRun} */
-const audioRun = { extractor: "com.example.level", version: 1,
-  input: { from: "timeline", range: { start: 0, end: 40000 } }, outputs: { level: "level" } };
-const audio = await codeOf(bridge.extract(audioRun, { extractor: {
-  describe: () => ({ id: "com.example.level", version: 1,
-    input: { media: "audio", from: ["timeline"], format: "f32" },
-    outputs: [{ name: "level", kind: "scalars", channels: ["a"] }] }),
-} }));
 await bridge.dispose();
 report({
   ok: found === fixture.sha256 && pageFound === found && inWorker && applied
     && capabilities.inputs.video.includes("timeline")
-    && !capabilities.inputs.audio.includes("timeline")
-    && set.times.length === 10 && distinct > 2 && set.anchor.type === "timeline"
-    && audio === "INVALID_INPUT",
-  found, pageFound, inWorker, applied, capabilities, times: set.times.length, distinct, audio,
+    && capabilities.inputs.audio.includes("timeline")
+    && set.times.length === 10 && distinct > 2 && set.anchor.type === "timeline",
+  found, pageFound, inWorker, applied, capabilities, times: set.times.length, distinct,
+});
+`;
+}
+
+export function pluginEditorTimelineAudio() {
+  return `${prelude}
+const { dataHash, digestValues } = await import("/scripts/lib/surface-conformance.mjs");
+const mixed = table.extract.find((c) => c.name === "digest-timeline-audio");
+const tapped = table.extract.find((c) => c.name === "digest-timeline-audio-tap");
+const refusal = table.extract.find((c) => c.name === "timeline-audio-unknown-node");
+const project = table.projects[mixed.project];
+const editor = createEditor({ document: createDocument({
+  ...project, sources: [],
+  timeline: { tracks: project.timeline.tracks.map((track) => ({ ...track, clips: [] })) },
+}) });
+const bridge = createBrowserBridge({ editor, runtimeAssets, audio: false });
+const speech = await (await fetch("/" + mixed.assets.a)).blob();
+const { assetIds: [id] } = await bridge.importFiles([new File([speech], "speech.wav", { type: "audio/wav" })]);
+for (const track of project.timeline.tracks)
+  for (const clip of track.clips) {
+    const placed = editor.dispatch({ type: "clip.insert", trackId: track.id, clip: { ...clip, source_id: id } });
+    if (placed.ok === false) throw placed.error;
+  }
+/** @type {import("/packages/js/alpha2/dist/extractor.js").Extractor} */
+const digest = {
+  describe: () => mixed.extractor.client,
+  audio(block, out) {
+    const { buffer, byteOffset, byteLength } = block.samples;
+    out.sample("digest", block.start, digestValues(new Uint8Array(buffer, byteOffset, byteLength)));
+  },
+};
+const found = {};
+for (const fixture of [mixed, tapped])
+  found[fixture.name] = await dataHash((await bridge.extract(fixture.request, { extractor: digest })).result.dataSets);
+const unknown = await bridge.extract(refusal.request, { extractor: digest })
+  .then(() => "resolved", (error) => error?.code + ": " + error?.message);
+
+const { loadPlugin } = await import("alpha2/plugins");
+const manifest = "/plugins/target/browser-fixtures/first-party/beats/manifest.json";
+const beats = await loadPlugin(manifest, await sha256(await (await fetch(manifest)).arrayBuffer()));
+/** @type {import("/packages/js/alpha2/dist/extractor.js").ExtractRun} */
+const beatsRun = { extractor: "alpha2.beats", version: 1,
+  input: { from: "timeline", range: mixed.request.input.range },
+  outputs: { beats: "beats", onsets: "onsets", envelope: "envelope" } };
+const onPage = await dataHash((await bridge.extract(beatsRun, { extractor: beats.extractor() })).result.dataSets);
+const before = workerMessages;
+const { result, read } = await bridge.extract(beatsRun, { plugin: beats });
+const inWorker = await dataHash(result.dataSets);
+const envelope = result.dataSets.find((set) => set.kind === "scalars")?.times.length ?? 0;
+const applied = editor.applyExtraction(result, { read }).ok;
+const capabilities = bridge.extractCapabilities();
+await bridge.dispose();
+report({
+  ok: found[mixed.name] === mixed.sha256 && found[tapped.name] === tapped.sha256
+    && unknown.startsWith("INVALID_INPUT") && unknown.includes(refusal.refused)
+    && inWorker === onPage && envelope > 0 && workerMessages > before && applied
+    && capabilities.inputs.audio.includes("timeline"),
+  found, unknown, onPage, inWorker, envelope, workerMessages: workerMessages - before, applied,
 });
 `;
 }

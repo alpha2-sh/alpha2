@@ -329,6 +329,46 @@ test("a faster clip can keep its pitch", () => {
   assert.deepEqual(validateProject(project), []);
 });
 
+test("a clip can shift its pitch", () => {
+  const builder = new ProjectBuilder({
+    name: "Pitch",
+    width: 640,
+    height: 360,
+    frameRate: { num: 30, den: 1 },
+  });
+  const voice = builder.source("audio", "asset://voice.m4a");
+  const track = builder.audioTrack();
+  track.clip({ source: voice, at: 0, duration: 2, pitchCents: -300 });
+  track.clip({
+    source: voice,
+    at: 2,
+    duration: 2,
+    sourceDuration: 3,
+    preservePitch: true,
+    pitchCents: 700,
+    with: { audio: { muted: false } },
+  });
+  const project = builder.build();
+  const [lowered, raised] = project.timeline.tracks[0].clips;
+  assert.deepEqual(lowered.audio, { pitch_cents: -300 });
+  assert.deepEqual(raised.audio, {
+    muted: false,
+    preserve_pitch: true,
+    pitch_cents: 700,
+  });
+  assert.deepEqual(validateProject(project), []);
+  const past = track.clip({
+    source: voice,
+    at: 4,
+    duration: 2,
+    pitchCents: 2400.5,
+  });
+  assert.throws(
+    () => builder.build(),
+    new RegExp(`clip ${past} has invalid audio properties`),
+  );
+});
+
 test("a composition graph echoes its clip through time offset nodes", () => {
   const builder = new ProjectBuilder({
     name: "Echo",

@@ -16,7 +16,7 @@ import pytest
 from conftest import ROOT, require_or_skip
 
 from alpha2 import Alpha2HostError, HostClient
-from alpha2.extract import Emitter, ExtractFrame
+from alpha2.extract import Emitter, ExtractAudio, ExtractFrame
 
 HOST = Path(
     os.environ.get("ALPHA2_HOST_BINARY")
@@ -84,6 +84,10 @@ class Digest:
     def video(self, frame: ExtractFrame, out: Emitter) -> None:
         value = fnv1a(frame.data)
         out.sample("digest", frame.time, [(value >> 16) / 65536, (value & 0xFFFF) / 65536])
+
+    def audio(self, block: ExtractAudio, out: Emitter) -> None:
+        value = fnv1a(struct.pack(f"<{len(block.samples)}f", *block.samples))
+        out.sample("digest", block.start, [(value >> 16) / 65536, (value & 0xFFFF) / 65536])
 
 
 @pytest.fixture(scope="module")

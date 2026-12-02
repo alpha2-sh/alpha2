@@ -44,6 +44,8 @@ fn request(
             stream: None,
             sample_rate: None,
             channels: None,
+            node: None,
+            tap: None,
         },
         outputs: descriptor
             .outputs
@@ -1279,4 +1281,110 @@ fn a_supplier_that_places_a_frame_of_another_length_fails_the_run() {
     };
     let result = drive(session, &mut placing, &mut Short(Fake::new(PTS.to_vec())));
     assert!(matches!(result, Err(DriveError::Supplier(_))), "{result:?}");
+}
+
+fn routed_project() -> Project {
+    Project::from_json(
+        &serde_json::json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
+            "sources": [{ "id": "a", "kind": "audio", "locator": "a.m4a" }],
+            "audio": { "buses": [{ "id": "music" }] },
+            "timeline": { "tracks": [
+                { "id": "voice", "name": "Voice", "kind": "audio", "clips": [] }
+            ] }
+        })
+        .to_string(),
+    )
+    .expect("project")
+}
+
+fn timeline_audio_request(input: serde_json::Value) -> ExtractRequest {
+    let mut input = input;
+    input["from"] = "timeline".into();
+    input["range"] = serde_json::json!({ "start": 0, "end": 12_000 });
+    serde_json::from_value(serde_json::json!({
+        "extractor": super::fixtures::DIGEST_ID, "version": 1,
+        "input": input, "outputs": { "digest": "set-digest" }
+    }))
+    .expect("request")
+}
+
+fn first_need(project: &Project, descriptor: &Descriptor, request: ExtractRequest) -> Need {
+    let mut session = ExtractSession::new(project, descriptor, request).expect("session");
+    loop {
+        if let Step::Need(need) = session.next() {
+            return need;
+        }
+    }
+}
+
+#[test]
+fn a_timeline_audio_need_names_the_track_or_bus_the_request_taps() {
+    use alpha2_model::{AudioNodeRef, BusId, TrackId};
+    let digest = Digest::new(audio_input(1_024));
+    let project = routed_project();
+    let tap_of = |input: serde_json::Value| match first_need(
+        &project,
+        digest.describe(),
+        timeline_audio_request(input),
+    ) {
+        Need::TimelineAudio { tap, .. } => tap,
+        other => panic!("not timeline audio: {other:?}"),
+    };
+    assert_eq!(tap_of(serde_json::json!({})), None);
+    assert_eq!(
+        tap_of(serde_json::json!({ "node": { "bus": "music" } })),
+        Some(crate::AudioTap {
+            node: AudioNodeRef::Bus(BusId::new("music").expect("id")),
+            point: crate::TapPoint::PostFader,
+        })
+    );
+    assert_eq!(
+        tap_of(serde_json::json!({ "node": { "track": "voice" }, "tap": "pre_fader" })),
+        Some(crate::AudioTap {
+            node: AudioNodeRef::Track(TrackId::new("voice").expect("id")),
+            point: crate::TapPoint::PreFader,
+        })
+    );
+}
+
+#[test]
+fn a_node_or_tap_the_input_cannot_take_is_refused() {
+    let project = routed_project();
+    let audio = Digest::new(audio_input(1_024));
+    let refusal = |descriptor: &Descriptor, request: ExtractRequest| match ExtractSession::new(
+        &project, descriptor, request,
+    ) {
+        Err(RequestError::InvalidInput(why)) => why,
+        other => panic!("not refused as input: {other:?}"),
+    };
+    let timeline = |input| refusal(audio.describe(), timeline_audio_request(input));
+    assert_eq!(
+        timeline(serde_json::json!({ "node": { "bus": "drums" } })),
+        "unknown bus drums"
+    );
+    assert_eq!(
+        timeline(serde_json::json!({ "node": { "track": "music" } })),
+        "unknown track music"
+    );
+    assert_eq!(
+        timeline(serde_json::json!({ "tap": "pre_fader" })),
+        "tap needs node"
+    );
+    let mut source = timeline_audio_request(serde_json::json!({ "node": { "bus": "music" } }));
+    source.input.from = InputFrom::Source;
+    source.input.source_id = Some(alpha2_media::SourceId::new("a").expect("id"));
+    assert_eq!(
+        refusal(audio.describe(), source),
+        "source input takes no node or tap"
+    );
+    let video = Digest::new(video_input(VideoFormat::Luma8, 64));
+    assert_eq!(
+        refusal(
+            video.describe(),
+            timeline_audio_request(serde_json::json!({ "node": { "bus": "music" } }))
+        ),
+        "video input takes no audio fields"
+    );
 }

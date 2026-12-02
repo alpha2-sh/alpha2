@@ -278,6 +278,9 @@ export const MAX_PDF_DOCUMENT_BYTES = 268435456;
 /** Mirrors `alpha2_model::MAX_PDF_PAGES`. */
 export const MAX_PDF_PAGES = 10000;
 
+/** Mirrors `alpha2_model::MAX_PITCH_CENTS`. */
+export const MAX_PITCH_CENTS = 2400;
+
 /** Mirrors `alpha2_model::MAX_POLYSTAR_POINTS`. */
 export const MAX_POLYSTAR_POINTS = 100;
 
@@ -1381,6 +1384,15 @@ export interface AudioProperties {
    * @defaultValue `{"mode":"constant","value":0}`
    */
   readonly pan?: Animated<number>;
+  /**
+   * Shifts the clip's pitch by this many cents (100 to a semitone, 1,200 to an octave) without
+   * changing its length, within `MAX_PITCH_CENTS` either way. With `preserve_pitch` the
+   * result sits this far from the source's pitch; without it, this far from the pitch the
+   * clip's speed gives. The shift time-stretches and then resamples, so formants move with
+   * the pitch: it suits speech and intervals of a few semitones, and sounds rougher on music
+   * and over wide intervals. No effect on loops or on freezes.
+   */
+  readonly pitch_cents?: number;
   /**
    * Keeps the clip's pitch when its speed is not 1 by time-stretching instead of resampling.
    * No effect at speed 1, on loops or on freezes.

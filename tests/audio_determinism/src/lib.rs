@@ -145,17 +145,23 @@ pub fn stretch_hash() -> u64 {
     )
 }
 
-/// Mix hash for clips that play their sources through channel maps: the six channels of a
-/// surround source folded with the map's own weights, a row that inverts polarity, terms that
-/// name one channel twice, and a map under a pitch-preserving stretch, played in
+/// Mix hash for clips that play their sources through channel maps and clips that shift their
+/// pitch: the six channels of a surround source folded with the map's own weights, a row that
+/// inverts polarity, terms that name one channel twice, a map under a pitch-preserving stretch,
+/// a clip raised by 500 cents, a clip at speed 0.8 that keeps its pitch and is lowered by 300
+/// cents, and a reversed, mapped clip at speed 1.5 raised by 200 cents, played in
 /// [`UNEVEN_BLOCKS`] with seeks.
 ///
 /// # Panics
 /// Panics if the engine refuses the fixed project.
 #[must_use]
-pub fn mapped_mix_hash() -> u64 {
+pub fn mapped_and_pitched_mix_hash() -> u64 {
+    mapped_playback_hash(mapped_and_pitched_project())
+}
+
+fn mapped_playback_hash(project: Project) -> u64 {
     mix_hash(
-        mapped_project(),
+        project,
         2,
         &[(0, 48_000), (72_000, 96_000), (24_000, 60_000)],
         0.0,
@@ -490,12 +496,12 @@ pub extern "C" fn alpha2_stretch_hash() -> u64 {
     stretch_hash()
 }
 
-/// The wasm entry point for [`mapped_mix_hash`].
+/// The wasm entry point for [`mapped_and_pitched_mix_hash`].
 #[cfg(target_arch = "wasm32")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub extern "C" fn alpha2_mapped_mix_hash() -> u64 {
-    mapped_mix_hash()
+pub extern "C" fn alpha2_mapped_and_pitched_mix_hash() -> u64 {
+    mapped_and_pitched_mix_hash()
 }
 
 /// The wasm entry point for [`tapped_bus_hash`].
@@ -1045,6 +1051,36 @@ fn mapped_project() -> Project {
     project
 }
 
+fn mapped_and_pitched_project() -> Project {
+    let mut project = mapped_project();
+    let track = |name: &str, source: &str, timeline, source_range, cents| {
+        let mut clip = Clip::new(
+            id(ClipId::new, name),
+            id(SourceId::new, source),
+            timeline,
+            source_range,
+        );
+        clip.audio.pitch_cents = cents;
+        let mut track = Track::new(id(TrackId::new, name), name, TrackKind::Audio);
+        track.clips = vec![clip];
+        track
+    };
+    let raised = track("raised", "noise", range(1, 12), range(0, 11), 500.0);
+    let mut lowered = track("lowered", "triangle", range(3, 18), range(0, 12), -300.0);
+    lowered.clips[0].audio.preserve_pitch = true;
+    let mut reversed = track("reversed", "surround", range(6, 16), range(2, 17), 200.0);
+    reversed.clips[0].time_map = TimeMap::Reverse;
+    reversed.clips[0].audio.channel_map = Some(ChannelMap {
+        left: vec![ChannelTerm::new(3), ChannelTerm::new(1)],
+        right: vec![ChannelTerm {
+            channel: 2,
+            gain: -0.75,
+        }],
+    });
+    project.timeline.tracks.extend([raised, lowered, reversed]);
+    project
+}
+
 fn time_map_project() -> Project {
     let mut project = project();
     let mut track = Track::new(id(TrackId::new, "mapped"), "Mapped", TrackKind::Audio);
@@ -1484,12 +1520,20 @@ mod tests {
     const EXPECTED_MAPPED_MIX: u64 = 0x383c_6685_9c93_09ec;
 
     #[test]
-    fn the_mapped_mix_hashes_to_the_same_value_everywhere() {
+    fn the_mapped_tracks_alone_hash_to_what_they_did_before_the_pitched_ones() {
+        let hash = super::mapped_playback_hash(super::mapped_project());
+        assert_eq!(hash, EXPECTED_MAPPED_MIX, "{hash:016x}");
+    }
+
+    const EXPECTED_MAPPED_AND_PITCHED_MIX: u64 = 0x017c_b8b4_4615_2941;
+
+    #[test]
+    fn the_mapped_and_pitched_mix_hashes_to_the_same_value_everywhere() {
         assert_eq!(
-            super::mapped_mix_hash(),
-            EXPECTED_MAPPED_MIX,
+            super::mapped_and_pitched_mix_hash(),
+            EXPECTED_MAPPED_AND_PITCHED_MIX,
             "{:016x}",
-            super::mapped_mix_hash()
+            super::mapped_and_pitched_mix_hash()
         );
     }
 
