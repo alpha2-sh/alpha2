@@ -326,3 +326,54 @@ fn a_ripple_keeps_what_a_propertys_range_cuts_off() {
         }
     }
 }
+
+#[test]
+fn a_ripple_keeps_steps_and_tables() {
+    let linear = json!({ "type": "linear" });
+    let stairs = json!({ "type": "steps", "count": 7, "position": "both" });
+    let coarse = json!({ "type": "steps", "count": 2 });
+    let table = json!({ "type": "points", "points": [
+        { "x": 0.2, "y": 0.9 }, { "x": 0.45, "y": 0.1 }, { "x": 0.5, "y": 0.6 }, { "x": 0.8, "y": 1.2 } ] });
+    let level =
+        json!({ "type": "points", "points": [{ "x": 0.3, "y": 1.0 }, { "x": 0.7, "y": 0.4 }] });
+    for (curve, before, after) in [
+        (
+            keys(&[(0, 0.2, &stairs), (300, 0.9, &linear)]),
+            "hold",
+            "hold",
+        ),
+        (
+            keys(&[(0, 0.2, &table), (300, 0.9, &linear)]),
+            "hold",
+            "hold",
+        ),
+        (
+            keys(&[(0, 0.2, &level), (300, 0.7, &coarse), (520, 0.3, &linear)]),
+            "hold",
+            "hold",
+        ),
+        (
+            keys(&[
+                (200, 0.3, &stairs),
+                (230, 0.6, &table),
+                (260, 0.32, &linear),
+            ]),
+            "ping_pong",
+            "repeat",
+        ),
+        (
+            keys(&[
+                (200, 0.3, &table),
+                (230, 0.35, &coarse),
+                (260, 0.4, &linear),
+            ]),
+            "ping_pong",
+            "repeat_offset",
+        ),
+    ] {
+        let project = gain_project(&extrapolated(curve, before, after));
+        for ranges in CUTS.into_iter().chain([&[(84, 90), (205, 215)][..]]) {
+            kept(&project, ranges);
+        }
+    }
+}

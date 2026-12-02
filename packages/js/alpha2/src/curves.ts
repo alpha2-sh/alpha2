@@ -2,7 +2,8 @@
  * Keyframe curves for editors.
  *
  * The curve arithmetic (`cubicBezierAt`, `valueCurveAt`, `curveValueAt`, `timeHandlesValid`,
- * `timingCurveBetween`, `valueCurveBetween`) runs in JavaScript and gives the engine's bits. The
+ * `timingCurveBetween`, `valueCurveBetween`, `stepsAt`, `pointsAt`) runs in JavaScript and gives
+ * the engine's bits. The
  * services below it are
  * computed in wasm by the evaluator's own code, so a graph editor draws and edits exactly what is
  * rendered: control points, speed, range, keyframes inserted without changing the curve,
@@ -25,10 +26,13 @@ import type {
 export {
   cubicBezierAt,
   curveValueAt,
+  pointsAt,
+  stepsAt,
   timeHandlesValid,
   timingCurveBetween,
   valueCurveAt,
   valueCurveBetween,
+  type StepsCurve,
   type TimingCurve,
   type ValueCurve,
   type ValueCurvePart,
@@ -76,9 +80,10 @@ export interface CurvePoint {
 export interface CurveSegment {
   /**
    * What draws the segment: the left keyframe's value then a step, a straight line, a
-   * `cubic_bezier` timing curve, or a `value_bezier` value curve.
+   * `cubic_bezier` timing curve, a `value_bezier` value curve, a `steps` staircase, or a `points`
+   * table of straight lines.
    */
-  readonly kind: "hold" | "linear" | "timing" | "value";
+  readonly kind: "hold" | "linear" | "timing" | "value" | "steps" | "points";
   readonly start: CurvePoint;
   readonly end: CurvePoint;
   /**
@@ -155,7 +160,8 @@ export function curveRange(
 
 /**
  * Adds a keyframe at `time` without changing the curve: the segment is cut in two and the new
- * keyframe takes the curve's value there.
+ * keyframe takes the curve's value there. A `steps` segment becomes `hold` keyframes, one where
+ * each value starts.
  *
  * @throws When `time` is on a keyframe or outside the keyframes (a time past an end needs a
  * keyframe of its own), or the value is not keyed or already holds the most keyframes it can.
@@ -195,7 +201,7 @@ export function insertPointKey(
 
 /**
  * Rewrites every `cubic_bezier` and `linear` segment of an animated number as the `value_bezier`
- * that draws the same line. `hold` segments stay.
+ * that draws the same line. `hold`, `steps` and `points` segments stay.
  */
 export function toValueCurves(
   binding: CurvesBinding,

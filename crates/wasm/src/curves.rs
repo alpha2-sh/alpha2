@@ -67,6 +67,8 @@ pub(crate) fn curve_segments(animation_json: &str) -> Result<String, String> {
                     SegmentKind::Linear => "linear",
                     SegmentKind::Timing => "timing",
                     SegmentKind::Value => "value",
+                    SegmentKind::Steps => "steps",
+                    SegmentKind::Points => "points",
                 },
                 "start": key(segment.start),
                 "end": key(segment.end),
@@ -215,6 +217,12 @@ pub(crate) fn parity_cases() -> Vec<(&'static str, String)> {
           "out_tangent": { "x": 0.1, "y": -0.3 } },
         { "time": 1000, "value": { "x": 0.8, "y": 0.5 }, "interpolation": { "type": "hold" },
           "in_tangent": { "x": -0.1, "y": -0.3 } } ] }"#;
+    let stepped = r#"{ "mode": "keyframes", "before": "ping_pong", "keyframes": [
+        { "time": 100, "value": 0.5,
+          "interpolation": { "type": "steps", "count": 3, "position": "start" } },
+        { "time": 160, "value": 2, "interpolation": { "type": "points", "points": [
+            { "x": 0.25, "y": 1.5 }, { "x": 0.625, "y": -0.5 } ] } },
+        { "time": 240, "value": 0.25, "interpolation": { "type": "linear" } } ] }"#;
     let valued = to_value_curves(number).expect("value curves");
     vec![
         ("curveSegments", curve_segments(number).expect("segments")),
@@ -228,6 +236,27 @@ pub(crate) fn parity_cases() -> Vec<(&'static str, String)> {
             curve_range(number, -1000.0, 12_000.0).expect("range"),
         ),
         ("insertKey", insert_key(number, 700.0).expect("a key")),
+        (
+            "steppedSegments",
+            curve_segments(stepped).expect("segments"),
+        ),
+        (
+            "steppedSamples",
+            sample_curve(stepped, &[40, 99, 100, 101, 120, 140, 159, 180, 210, 240])
+                .expect("samples"),
+        ),
+        (
+            "insertSteppedKey",
+            insert_key(stepped, 130.0).expect("held keys"),
+        ),
+        (
+            "insertTableKey",
+            insert_key(stepped, 200.0).expect("two tables"),
+        ),
+        (
+            "materializeStepped",
+            materialize_curve(stepped, 0.0, 240.0).expect("keyframes"),
+        ),
         ("insertValueKey", insert_key(number, 2000.0).expect("a key")),
         (
             "insertPointKey",

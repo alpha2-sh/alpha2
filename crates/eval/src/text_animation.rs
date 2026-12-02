@@ -319,10 +319,11 @@ fn segment_largest<T>(
         Interpolation::ValueBezier(curve) => {
             return curve.range(component(&left.value), component(&right.value))[1];
         }
-        Interpolation::Linear => [0.0, 1.0],
+        Interpolation::Linear | Interpolation::Steps(_) => [0.0, 1.0],
         Interpolation::CubicBezier(curve) => {
             bezier_output_range(f64::from(curve.y1), f64::from(curve.y2))
         }
+        Interpolation::Points { ref points } => alpha2_model::easing_points_range(points),
     };
     (from + (to - from) * low).max(from + (to - from) * high)
 }

@@ -1,7 +1,12 @@
 // Mirrors `alpha2_model::easing` and the scalar keyframe sampler of `alpha2_eval`.
 
 import { shortestFloat32 } from "./float32.js";
-import type { Interpolation, Keyframe } from "./generated/project-schema.js";
+import type {
+  EasingPoint,
+  Interpolation,
+  Keyframe,
+  StepPosition,
+} from "./generated/project-schema.js";
 
 /** The control points of a `cubic_bezier` timing curve. */
 export interface TimingCurve {
@@ -151,7 +156,169 @@ export function curveValueAt(
       return mix(from, to, Math.min(1, Math.max(0, progress)));
     case "cubic_bezier":
       return mix(from, to, cubicBezierAt(curve, progress));
+    case "points":
+      return mix(from, to, pointsAt(curve.points, progress));
+    case "steps": {
+      const length = right.time - left.time;
+      const elapsed = Math.round(progress * length);
+      return mix(
+        from,
+        to,
+        elapsed / length === progress
+          ? stepsAt(curve, elapsed, length)
+          : stepsAtProgress(curve, progress),
+      );
+    }
   }
+}
+
+/** A `steps` curve: its count and where it rises (`end` when left out). */
+export interface StepsCurve {
+  readonly count: number;
+  readonly position?: StepPosition | null;
+}
+
+/** `floor((a * b + add) / divisor)` for whole numbers that are not negative. */
+function wholeQuotient(
+  a: number,
+  b: number,
+  add: number,
+  divisor: number,
+): number {
+  const product = a * b + add;
+  if (Number.isSafeInteger(product))
+    return (product - (product % divisor)) / divisor;
+  return Number((BigInt(a) * BigInt(b) + BigInt(add)) / BigInt(divisor));
+}
+
+function stepIndex(steps: StepsCurve, elapsed: number, length: number): number {
+  if (elapsed <= 0) return 0;
+  return Math.min(
+    steps.count - 1,
+    wholeQuotient(elapsed, steps.count, 0, length),
+  );
+}
+
+function stepAmount(steps: StepsCurve, index: number): number {
+  switch (steps.position ?? "end") {
+    case "end":
+      return index / steps.count;
+    case "start":
+      return (index + 1) / steps.count;
+    case "none":
+      return index / (steps.count - 1);
+    case "both":
+      return (index + 1) / (steps.count + 1);
+  }
+}
+
+/**
+ * The output of a `steps` curve on the step that `elapsed` of `length` falls on (whole numbers
+ * of one unit, `length` positive), as the engine places a stepped keyframe segment by ticks: a
+ * step starts on the first tick at or after its exact time.
+ */
+export function stepsAt(
+  steps: StepsCurve,
+  elapsed: number,
+  length: number,
+): number {
+  return stepAmount(steps, stepIndex(steps, elapsed, length));
+}
+
+/** Mirrors `Steps::apply`. */
+function stepsAtProgress(steps: StepsCurve, progress: number): number {
+  if (progress >= 1) return 1;
+  if (!(progress >= 0)) return 0;
+  return stepAmount(
+    steps,
+    Math.min(steps.count - 1, Math.floor(progress * steps.count)),
+  );
+}
+
+function tablePiece(
+  points: readonly EasingPoint[],
+  progress: number,
+): [number, number, number, number] {
+  let next = 0;
+  for (let high = points.length; next < high;) {
+    const middle = (next + high) >> 1;
+    if (Math.fround(points[middle].x) <= progress) next = middle + 1;
+    else high = middle;
+  }
+  const before = points[next - 1];
+  const after = points[next];
+  return [
+    before ? Math.fround(before.x) : 0,
+    before ? Math.fround(before.y) : 0,
+    after ? Math.fround(after.x) : 1,
+    after ? Math.fround(after.y) : 1,
+  ];
+}
+
+/**
+ * The output of a `points` curve at linear `progress` (clamped to `0..=1`), bit for bit as the
+ * engine's: the straight line between its two neighbours among `(0, 0)`, the points and `(1, 1)`.
+ */
+export function pointsAt(
+  points: readonly EasingPoint[],
+  progress: number,
+): number {
+  if (!(progress > 0)) return 0;
+  if (progress >= 1) return 1;
+  const [xa, ya, xb, yb] = tablePiece(points, progress);
+  return ya + (yb - ya) * ((progress - xa) / (xb - xa));
+}
+
+/** Mirrors `easing_points_slope`. */
+export function pointsSlope(
+  points: readonly EasingPoint[],
+  progress: number,
+): number {
+  const [xa, ya, xb, yb] = tablePiece(
+    points,
+    progress > 1 ? 1 : progress < 0 ? 0 : progress,
+  );
+  return (yb - ya) / (xb - xa);
+}
+
+function risingPoints(points: readonly (readonly [number, number])[]) {
+  const rising: EasingPoint[] = [];
+  let previous = 0;
+  for (const [x, y] of points) {
+    const narrow = Math.fround(x);
+    if (!(narrow > previous && narrow < 1)) continue;
+    previous = narrow;
+    rising.push({
+      x: shortestFloat32(narrow),
+      y: shortestFloat32(narrowed(y)),
+    });
+  }
+  return rising;
+}
+
+/** Mirrors `easing_points_reversed`. */
+export function reversedPoints(points: readonly EasingPoint[]): EasingPoint[] {
+  return risingPoints(
+    [...points]
+      .reverse()
+      .map((point) => [1 - Math.fround(point.x), 1 - Math.fround(point.y)]),
+  );
+}
+
+/** Mirrors `easing_points_between`. */
+function pointsBetween(
+  points: readonly EasingPoint[],
+  start: number,
+  end: number,
+  output: (y: number) => number,
+): EasingPoint[] | undefined {
+  const inside = points
+    .map((point) => [Math.fround(point.x), output(Math.fround(point.y))])
+    .filter(([x]) => x > start && x < end)
+    .map(([x, y]): [number, number] => [(x - start) / (end - start), y]);
+  return inside.every(([, y]) => Number.isFinite(y))
+    ? risingPoints(inside)
+    : undefined;
 }
 
 function mix(from: number, to: number, amount: number): number {
@@ -441,6 +608,9 @@ export function segmentPartBetween(
         ? last
         : finiteFloat32(first + (last - first) * amount(progress));
   switch (interpolation.type) {
+    case "steps":
+    case "points":
+      throw new TypeError("a staircase or a table has no single part");
     case "hold":
       return { from: first, to: first, interpolation };
     case "linear":
@@ -493,4 +663,139 @@ export function segmentPartBetween(
       };
     }
   }
+}
+
+/** Mirrors `segment_value`: the number the engine samples at `tick` of the segment. */
+export function segmentValueAt(
+  left: Keyframe<number>,
+  right: Keyframe<number>,
+  tick: number,
+): number {
+  if (tick <= left.time) return Math.fround(left.value);
+  if (tick >= right.time) return Math.fround(right.value);
+  const curve = left.interpolation;
+  if (curve.type !== "steps")
+    return curveValueAt(
+      left,
+      right,
+      (tick - left.time) / (right.time - left.time),
+    );
+  const [from, to] = [Math.fround(left.value), Math.fround(right.value)];
+  return finiteFloat32(
+    from +
+      (to - from) * stepsAt(curve, tick - left.time, right.time - left.time),
+  );
+}
+
+const HOLD: Interpolation = { type: "hold" };
+
+/** Mirrors `stepped`: the ticks from `from` up to `to` where a staircase shows a new value. */
+export function steppedKeys(
+  left: Keyframe<number>,
+  right: Keyframe<number>,
+  steps: StepsCurve,
+  from: number,
+  to: number,
+): Keyframe<number>[] {
+  const start = left.time;
+  const length = right.time - start;
+  const ticks = [from];
+  if (from === start && to > start + 1) ticks.push(start + 1);
+  const first = stepIndex(steps, from - start, length);
+  const last = stepIndex(steps, to - 1 - start, length);
+  for (let index = first + 1; index <= last; index += 1) {
+    const tick =
+      start + wholeQuotient(index, length, steps.count - 1, steps.count);
+    if (tick > from && tick < to) ticks.push(tick);
+  }
+  ticks.sort((a, b) => a - b);
+  const keys: Keyframe<number>[] = [];
+  let previous: number | undefined;
+  let shown: number | undefined;
+  for (const tick of ticks) {
+    if (tick === previous) continue;
+    previous = tick;
+    const value = segmentValueAt(left, right, tick);
+    if (shown !== undefined && Object.is(shown, value)) continue;
+    shown = value;
+    keys.push({
+      time: tick,
+      value: shortestFloat32(value),
+      interpolation: HOLD,
+    });
+  }
+  return keys;
+}
+
+function tablePart(
+  left: Keyframe<number>,
+  right: Keyframe<number>,
+  points: readonly EasingPoint[],
+  from: number,
+  to: number,
+): Keyframe<number>[] {
+  const length = right.time - left.time;
+  const progress = (tick: number) => (tick - left.time) / length;
+  const low = segmentValueAt(left, right, from);
+  const high = segmentValueAt(left, right, to);
+  const key = (tick: number, interpolation: Interpolation) => ({
+    time: tick,
+    value: shortestFloat32(segmentValueAt(left, right, tick)),
+    interpolation,
+  });
+  const first = Math.fround(left.value);
+  const change = Math.fround(right.value) - first;
+  const rise = high - low;
+  const table = Object.is(low, high)
+    ? undefined
+    : pointsBetween(
+        points,
+        progress(from),
+        progress(to),
+        (y) => (first + change * y - low) / rise,
+      );
+  if (table) return [key(from, { type: "points", points: table })];
+  const ticks = [from];
+  for (const point of points) {
+    const tick = Math.floor(left.time + Math.fround(point.x) * length);
+    for (const near of [tick, tick + 1])
+      if (near > from && near < to) ticks.push(near);
+  }
+  ticks.sort((a, b) => a - b);
+  return ticks
+    .filter((tick, index) => index === 0 || ticks[index - 1] !== tick)
+    .map((tick) => key(tick, { type: "linear" }));
+}
+
+/**
+ * The keyframes that show the segment from `left` to `right` from tick `from` up to tick `to`:
+ * one at `from`, and those a `steps` or level `points` part needs after it (mirrors
+ * `part_keys`).
+ */
+export function partKeysBetween(
+  left: Keyframe<number>,
+  right: Keyframe<number>,
+  from: number,
+  to: number,
+): Keyframe<number>[] {
+  if (from === left.time && to === right.time) return [left];
+  const curve = left.interpolation;
+  if (curve.type === "steps") return steppedKeys(left, right, curve, from, to);
+  if (curve.type === "points")
+    return tablePart(left, right, curve.points, from, to);
+  const span = right.time - left.time;
+  const part = segmentPartBetween(
+    curve,
+    left.value,
+    right.value,
+    (from - left.time) / span,
+    (to - left.time) / span,
+  );
+  return [
+    {
+      time: from,
+      value: shortestFloat32(part.from),
+      interpolation: part.interpolation,
+    },
+  ];
 }

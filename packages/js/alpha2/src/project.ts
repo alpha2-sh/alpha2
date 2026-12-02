@@ -141,6 +141,8 @@ import {
   MAX_EQ_FREQUENCY_HZ,
   MAX_EQ_GAIN_DB,
   MAX_EQ_Q,
+  MAX_EASING_POINTS,
+  MAX_EASING_STEPS,
   MAX_GAIN,
   MAX_PROJECT_JSON_BYTES,
   MAX_SAMPLE_RATE,
@@ -2692,6 +2694,27 @@ function validCurve(curve: unknown): boolean {
     return (
       [curve.leave, curve.arrive].every(finiteNumber) && (unweighted || timed())
     );
+  }
+  if (curve.type === "steps") {
+    const least = curve.position === "none" ? 2 : 1;
+    return (
+      Number.isInteger(curve.count) &&
+      (curve.count as number) >= least &&
+      (curve.count as number) <= MAX_EASING_STEPS
+    );
+  }
+  if (curve.type === "points") {
+    const points = curve.points;
+    if (!Array.isArray(points) || points.length > MAX_EASING_POINTS)
+      return false;
+    let previous = 0;
+    for (const point of points as unknown[]) {
+      if (!isRecord(point) || !finiteNumber(point.x) || !finiteNumber(point.y))
+        return false;
+      const x = Math.fround(point.x);
+      if (!(x > previous && x < 1)) return false;
+      previous = x;
+    }
   }
   return true;
 }

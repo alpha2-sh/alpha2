@@ -124,6 +124,12 @@ MAX_DATA_WORDS = 200000
 MAX_DERIVED_CUES = 65536
 """Mirrors `alpha2_model::MAX_DERIVED_CUES`."""
 
+MAX_EASING_POINTS = 256
+"""Mirrors `alpha2_model::MAX_EASING_POINTS`."""
+
+MAX_EASING_STEPS = 65536
+"""Mirrors `alpha2_model::MAX_EASING_STEPS`."""
+
 MAX_EFFECT_INPUTS = 8
 """Mirrors `alpha2_model::MAX_EFFECT_INPUTS`."""
 
@@ -511,6 +517,9 @@ RUN_STATE_VALUES: tuple[RunState, ...] = ("upcoming", "active", "spoken")
 
 SPREAD_VALUES: tuple[Spread, ...] = ("pad", "repeat", "reflect")
 """Every `Spread`, in the model's order."""
+
+STEP_POSITION_VALUES: tuple[StepPosition, ...] = ("start", "end", "none", "both")
+"""Every `StepPosition`, in the model's order."""
 
 TEXT_ALIGN_VALUES: tuple[TextAlign, ...] = ("start", "center", "end")
 """Every `TextAlign`, in the model's order."""
@@ -1382,11 +1391,42 @@ class EasingCubicBezier(TypedDict):
     """Vertical coordinate of the second control point."""
 
 
-Easing: TypeAlias = "EasingLinear | EasingCubicBezier"
+class EasingSteps(TypedDict):
+    """Progress rises in equal steps, as CSS `steps()`."""
+
+    count: int
+    """How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`."""
+    position: NotRequired[StepPosition]
+    """Where the curve rises."""
+    type: Literal["steps"]
+
+
+class EasingPoints(TypedDict):
+    """Progress follows straight lines through a table of points, as CSS `linear()`: from
+    `(0, 0)` through each point to `(1, 1)`.
+    """
+
+    points: list[EasingPoint]
+    """The points between the two ends, rising strictly in `x`; at most
+    `MAX_EASING_POINTS`.
+    """
+    type: Literal["points"]
+
+
+Easing: TypeAlias = "EasingLinear | EasingCubicBezier | EasingSteps | EasingPoints"
 """A timing curve from linear progress to eased progress, without a hold.
 
 Transitions use it directly; keyframe `Interpolation` adds `hold`.
 """
+
+
+class EasingPoint(TypedDict):
+    """One point of a `points` curve."""
+
+    x: float
+    """Linear progress, strictly between 0 and 1."""
+    y: float
+    """The output there; it may leave `0..=1`."""
 
 
 class EffectResource(TypedDict):
@@ -1690,7 +1730,31 @@ class InterpolationValueBezier(TypedDict):
     """
 
 
-Interpolation: TypeAlias = "InterpolationHold | InterpolationLinear | InterpolationCubicBezier | InterpolationValueBezier"
+class InterpolationSteps(TypedDict):
+    """Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick
+    at or after its exact time.
+    """
+
+    count: int
+    """How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`."""
+    position: NotRequired[StepPosition]
+    """Where the curve rises."""
+    type: Literal["steps"]
+
+
+class InterpolationPoints(TypedDict):
+    """Move to the next value along straight lines through a table of points, as CSS
+    `linear()`: from `(0, 0)` through each point to `(1, 1)`.
+    """
+
+    points: list[EasingPoint]
+    """The points between the two ends, rising strictly in `x`; at most
+    `MAX_EASING_POINTS`.
+    """
+    type: Literal["points"]
+
+
+Interpolation: TypeAlias = "InterpolationHold | InterpolationLinear | InterpolationCubicBezier | InterpolationValueBezier | InterpolationSteps | InterpolationPoints"
 """Interpolation from one keyframe to the next.
 
 Values interpolate numerically: a rotation from 0 to 720 degrees turns twice. A host that
@@ -3071,6 +3135,10 @@ Spread: TypeAlias = Literal["pad", "repeat", "reflect"]
 """What a linear or radial gradient shows outside its first and last stops."""
 
 
+StepPosition: TypeAlias = Literal["start", "end", "none", "both"]
+"""Where a `steps` curve rises, as the CSS `steps()` positions."""
+
+
 class StreamTopology(TypedDict):
     """The streams a media file carries."""
 
@@ -3707,7 +3775,31 @@ class TimingInterpolationCubicBezier(TypedDict):
     """Vertical coordinate of the second control point."""
 
 
-TimingInterpolation: TypeAlias = "TimingInterpolationHold | TimingInterpolationLinear | TimingInterpolationCubicBezier"
+class TimingInterpolationSteps(TypedDict):
+    """Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick
+    at or after its exact time.
+    """
+
+    count: int
+    """How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`."""
+    position: NotRequired[StepPosition]
+    """Where the curve rises."""
+    type: Literal["steps"]
+
+
+class TimingInterpolationPoints(TypedDict):
+    """Move to the next value along straight lines through a table of points, as CSS
+    `linear()`: from `(0, 0)` through each point to `(1, 1)`.
+    """
+
+    points: list[EasingPoint]
+    """The points between the two ends, rising strictly in `x`; at most
+    `MAX_EASING_POINTS`.
+    """
+    type: Literal["points"]
+
+
+TimingInterpolation: TypeAlias = "TimingInterpolationHold | TimingInterpolationLinear | TimingInterpolationCubicBezier | TimingInterpolationSteps | TimingInterpolationPoints"
 """Interpolation from one keyframe to the next for a value that is not a number: every kind but
 the value curve.
 """

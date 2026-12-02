@@ -178,6 +178,14 @@ fn inside<K: Key>(keys: &[K], time: MediaTime) -> NumberSegment<'_, K> {
     if time == left.time() {
         return timed(Segment::At(left));
     }
+    if let Interpolation::Steps(steps) = left.interpolation() {
+        let start = i128::from(left.time().ticks());
+        let index = steps.index(
+            i128::from(time.ticks()) - start,
+            i128::from(right.time().ticks()) - start,
+        );
+        return timed(Segment::Between(left, right, steps.amount(index)));
+    }
     let progress = crate::animation::interpolation_amount(left.time(), right.time(), time);
     match left.interpolation().shape(progress) {
         SegmentShape::Amount(amount) => timed(Segment::Between(left, right, amount)),

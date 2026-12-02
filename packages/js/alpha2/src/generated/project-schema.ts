@@ -116,6 +116,12 @@ export const MAX_DATA_WORDS = 200000;
 /** Mirrors `alpha2_model::MAX_DERIVED_CUES`. */
 export const MAX_DERIVED_CUES = 65536;
 
+/** Mirrors `alpha2_model::MAX_EASING_POINTS`. */
+export const MAX_EASING_POINTS = 256;
+
+/** Mirrors `alpha2_model::MAX_EASING_STEPS`. */
+export const MAX_EASING_STEPS = 65536;
+
 /** Mirrors `alpha2_model::MAX_EFFECT_INPUTS`. */
 export const MAX_EFFECT_INPUTS = 8;
 
@@ -643,6 +649,14 @@ export const RUN_STATE_VALUES: readonly RunState[] = [
 
 /** Every {@link Spread}, in the model's order. */
 export const SPREAD_VALUES: readonly Spread[] = ["pad", "repeat", "reflect"];
+
+/** Every {@link StepPosition}, in the model's order. */
+export const STEP_POSITION_VALUES: readonly StepPosition[] = [
+  "start",
+  "end",
+  "none",
+  "both",
+];
 
 /** Every {@link TextAlign}, in the model's order. */
 export const TEXT_ALIGN_VALUES: readonly TextAlign[] = [
@@ -1880,7 +1894,47 @@ export type Easing =
        * Vertical coordinate of the second control point.
        */
       readonly y2: number;
+    }
+  | {
+      /**
+       * How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`.
+       */
+      readonly count: number;
+      /**
+       * Where the curve rises.
+       */
+      readonly position?: StepPosition;
+      /**
+       * Progress rises in equal steps, as CSS `steps()`.
+       */
+      readonly type: "steps";
+    }
+  | {
+      /**
+       * The points between the two ends, rising strictly in `x`; at most
+       * `MAX_EASING_POINTS`.
+       */
+      readonly points: readonly EasingPoint[];
+      /**
+       * Progress follows straight lines through a table of points, as CSS `linear()`: from
+       * `(0, 0)` through each point to `(1, 1)`.
+       */
+      readonly type: "points";
     };
+
+/**
+ * One point of a `points` curve.
+ */
+export interface EasingPoint {
+  /**
+   * Linear progress, strictly between 0 and 1.
+   */
+  readonly x: number;
+  /**
+   * The output there; it may leave `0..=1`.
+   */
+  readonly y: number;
+}
 
 /**
  * Host-resolved, non-media data consumed by one or more visual effects.
@@ -2251,6 +2305,33 @@ export type Interpolation =
        * all.
        */
       readonly x2?: number | null;
+    }
+  | {
+      /**
+       * How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`.
+       */
+      readonly count: number;
+      /**
+       * Where the curve rises.
+       */
+      readonly position?: StepPosition;
+      /**
+       * Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick
+       * at or after its exact time.
+       */
+      readonly type: "steps";
+    }
+  | {
+      /**
+       * The points between the two ends, rising strictly in `x`; at most
+       * `MAX_EASING_POINTS`.
+       */
+      readonly points: readonly EasingPoint[];
+      /**
+       * Move to the next value along straight lines through a table of points, as CSS
+       * `linear()`: from `(0, 0)` through each point to `(1, 1)`.
+       */
+      readonly type: "points";
     };
 
 /**
@@ -4036,6 +4117,11 @@ export type SourceId = string;
 export type Spread = "pad" | "repeat" | "reflect";
 
 /**
+ * Where a `steps` curve rises, as the CSS `steps()` positions.
+ */
+export type StepPosition = "start" | "end" | "none" | "both";
+
+/**
  * The streams a media file carries.
  */
 export interface StreamTopology {
@@ -4894,6 +4980,33 @@ export type TimingInterpolation =
        * Vertical coordinate of the second control point.
        */
       readonly y2: number;
+    }
+  | {
+      /**
+       * How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`.
+       */
+      readonly count: number;
+      /**
+       * Where the curve rises.
+       */
+      readonly position?: StepPosition;
+      /**
+       * Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick
+       * at or after its exact time.
+       */
+      readonly type: "steps";
+    }
+  | {
+      /**
+       * The points between the two ends, rising strictly in `x`; at most
+       * `MAX_EASING_POINTS`.
+       */
+      readonly points: readonly EasingPoint[];
+      /**
+       * Move to the next value along straight lines through a table of points, as CSS
+       * `linear()`: from `(0, 0)` through each point to `(1, 1)`.
+       */
+      readonly type: "points";
     };
 
 /**

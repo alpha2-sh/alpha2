@@ -2,10 +2,15 @@
 
 import {
   cubicBezierAt,
-  curveValueAt,
+  partKeysBetween,
+  pointsAt,
+  pointsSlope,
+  reversedPoints,
   reversedTimingCurve,
   reversedValueCurve,
-  segmentPartBetween,
+  segmentValueAt,
+  steppedKeys,
+  stepsAt,
   timingEndSlope,
   valueCurveAt,
   valueEndSlope,
@@ -99,6 +104,19 @@ function inside(keys: Keys, time: number): { wide: number; exact: boolean } {
         wide: from + (to - from) * cubicBezierAt(curve, progress),
         exact: false,
       };
+    case "steps":
+      return {
+        wide:
+          from +
+          (to - from) *
+            stepsAt(curve, time - left.time, right.time - left.time),
+        exact: false,
+      };
+    case "points":
+      return {
+        wide: from + (to - from) * pointsAt(curve.points, progress),
+        exact: false,
+      };
   }
 }
 
@@ -117,11 +135,13 @@ function beyond(keys: Keys, ticks: number): { wide: number; exact: boolean } {
       exact: false,
     };
   const slope =
-    curve.type === "hold"
+    curve.type === "hold" || curve.type === "steps"
       ? 0
       : curve.type === "linear"
         ? 1
-        : timingEndSlope(curve, atEnd);
+        : curve.type === "points"
+          ? pointsSlope(curve.points, atEnd ? 1 : 0)
+          : timingEndSlope(curve, atEnd);
   return slope !== 0
     ? {
         wide: from + (to - from) * ((atEnd ? 1 : 0) + slope * outside),
@@ -187,14 +207,9 @@ function forward(
       spelled.push([time, HOLD]);
       return;
     }
-    const leading = segmentPartBetween(
-      key.interpolation,
-      key.value,
-      last.value,
-      0,
-      (length - 1) / length,
-    );
-    spelled.push([time, leading.interpolation], [time + length - 1, HOLD]);
+    for (const part of partKeysBetween(key, last, key.time, last.time - 1))
+      spelled.push([part.time + shift, part.interpolation]);
+    spelled.push([time + length - 1, HOLD]);
   });
 }
 
@@ -208,6 +223,23 @@ function mirrored(spelled: Spelled, keys: Keys, base: number): void {
       case "hold":
         spelled.push([time, HOLD]);
         if (right.time - left.time > 1) spelled.push([time + 1, HOLD]);
+        break;
+      case "steps": {
+        spelled.push([time, HOLD]);
+        const risers = steppedKeys(left, right, curve, left.time, right.time);
+        let next = right.time;
+        for (const riser of risers.reverse()) {
+          const shown = base + end - next + 1;
+          if (shown < base + end - left.time) spelled.push([shown, HOLD]);
+          next = riser.time;
+        }
+        break;
+      }
+      case "points":
+        spelled.push([
+          time,
+          { type: "points", points: reversedPoints(curve.points) },
+        ]);
         break;
       case "linear":
         spelled.push([time, LINEAR]);
@@ -394,24 +426,16 @@ export function keysWithin(
       return;
     }
     const [start, end] = [left.time, right.time];
-    const progress = (tick: number) => (tick - start) / (end - start);
-    const value = (tick: number) =>
-      tick <= start
-        ? Math.fround(left.value)
-        : tick >= end
-          ? Math.fround(right.value)
-          : curveValueAt(left, right, progress(tick));
+    const value = (tick: number) => segmentValueAt(left, right, tick);
     const cubic = cubicOf(left, right);
+    const corners =
+      left.interpolation.type === "points" ? left.interpolation.points : [];
     const turns = (cubic ? turnsOf(cubic) : [])
-      .map((u) =>
-        Math.min(
-          end,
-          Math.max(
-            start,
-            Math.floor(start + progressAt(cubic!, u) * (end - start)),
-          ),
-        ),
+      .map((u) => start + progressAt(cubic!, u) * (end - start))
+      .concat(
+        corners.map((point) => start + Math.fround(point.x) * (end - start)),
       )
+      .map((time) => Math.min(end, Math.max(start, Math.floor(time))))
       .concat(end)
       .sort((a, b) => a - b);
     const stretches: [number, Side][] = [];
@@ -455,14 +479,8 @@ export function keysWithin(
         out.push(key(first, value(first), HOLD));
         return;
       }
-      const part = segmentPartBetween(
-        left.interpolation,
-        left.value,
-        right.value,
-        progress(first),
-        progress(last),
-      );
-      out.push(key(first, value(first), part.interpolation));
+      for (const part of partKeysBetween(left, right, first, last))
+        out.push(key(part.time, part.value, part.interpolation));
       if (last !== end) out.push(key(last, value(last), HOLD));
     });
   });

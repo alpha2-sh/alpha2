@@ -2334,8 +2334,78 @@
             "y2"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Progress rises in equal steps, as CSS `steps()`.",
+          "properties": {
+            "count": {
+              "description": "How many steps: 1 to [`MAX_EASING_STEPS`], and at least 2 where `position` is `none`.",
+              "format": "uint32",
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "position": {
+              "$ref": "#/$defs/StepPosition",
+              "description": "Where the curve rises."
+            },
+            "type": {
+              "const": "steps",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Progress follows straight lines through a table of points, as CSS `linear()`: from\n`(0, 0)` through each point to `(1, 1)`.",
+          "properties": {
+            "points": {
+              "description": "The points between the two ends, rising strictly in `x`; at most\n`MAX_EASING_POINTS`.",
+              "items": {
+                "$ref": "#/$defs/EasingPoint"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            "type": {
+              "const": "points",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "points"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "EasingPoint": {
+      "additionalProperties": false,
+      "description": "One point of a `points` curve.",
+      "properties": {
+        "x": {
+          "description": "Linear progress, strictly between 0 and 1.",
+          "format": "float",
+          "type": "number"
+        },
+        "y": {
+          "description": "The output there; it may leave `0..=1`.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
     },
     "EffectResource": {
       "additionalProperties": false,
@@ -3137,6 +3207,55 @@
             "type",
             "leave",
             "arrive"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick\nat or after its exact time.",
+          "properties": {
+            "count": {
+              "description": "How many steps: 1 to [`MAX_EASING_STEPS`], and at least 2 where `position` is `none`.",
+              "format": "uint32",
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "position": {
+              "$ref": "#/$defs/StepPosition",
+              "description": "Where the curve rises."
+            },
+            "type": {
+              "const": "steps",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along straight lines through a table of points, as CSS\n`linear()`: from `(0, 0)` through each point to `(1, 1)`.",
+          "properties": {
+            "points": {
+              "description": "The points between the two ends, rising strictly in `x`; at most\n`MAX_EASING_POINTS`.",
+              "items": {
+                "$ref": "#/$defs/EasingPoint"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            "type": {
+              "const": "points",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "points"
           ],
           "type": "object"
         }
@@ -6975,6 +7094,31 @@
         }
       ]
     },
+    "StepPosition": {
+      "description": "Where a `steps` curve rises, as the CSS `steps()` positions.",
+      "oneOf": [
+        {
+          "const": "start",
+          "description": "The first rise is at the start, so the curve never shows 0 (`jump-start`).",
+          "type": "string"
+        },
+        {
+          "const": "end",
+          "description": "The last rise is at the end, so the curve never shows 1 before it (`jump-end`).",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No rise at either end: the first step shows 0 and the last shows 1 (`jump-none`).",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "A rise at both ends: the curve shows neither 0 nor 1 (`jump-both`).",
+          "type": "string"
+        }
+      ]
+    },
     "StreamTopology": {
       "additionalProperties": false,
       "description": "The streams a media file carries.",
@@ -8376,6 +8520,55 @@
             "y1",
             "x2",
             "y2"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick\nat or after its exact time.",
+          "properties": {
+            "count": {
+              "description": "How many steps: 1 to [`MAX_EASING_STEPS`], and at least 2 where `position` is `none`.",
+              "format": "uint32",
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "position": {
+              "$ref": "#/$defs/StepPosition",
+              "description": "Where the curve rises."
+            },
+            "type": {
+              "const": "steps",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along straight lines through a table of points, as CSS\n`linear()`: from `(0, 0)` through each point to `(1, 1)`.",
+          "properties": {
+            "points": {
+              "description": "The points between the two ends, rising strictly in `x`; at most\n`MAX_EASING_POINTS`.",
+              "items": {
+                "$ref": "#/$defs/EasingPoint"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            "type": {
+              "const": "points",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "points"
           ],
           "type": "object"
         }

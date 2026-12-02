@@ -1,7 +1,7 @@
 //! Keyframes rewritten so that each holds a value inside a range, for a property whose range is
 //! applied after its curve.
 
-use super::{Cubic, coordinate, eased, narrow, part, span};
+use super::{Cubic, coordinate, part_keys, segment_value, span};
 use alpha2_model::{Domain, Interpolation, Keyframe};
 use alpha2_time::MediaTime;
 
@@ -18,26 +18,17 @@ struct Segment<'a> {
 }
 
 impl Segment<'_> {
-    fn progress(&self, tick: i64) -> f64 {
-        crate::animation::interpolation_amount(self.left.time, self.right.time, MediaTime(tick))
-    }
-
     fn value(&self, tick: i64) -> f32 {
-        let (from, to) = (self.left.value, self.right.value);
-        let progress = self.progress(tick);
-        match self.left.interpolation {
-            Interpolation::Hold => from,
-            Interpolation::Linear => eased(from, to, progress, |progress| progress),
-            Interpolation::CubicBezier(curve) => {
-                eased(from, to, progress, |progress| curve.apply(progress))
-            }
-            Interpolation::ValueBezier(curve) => narrow(curve.value(from, to, progress)),
-        }
+        segment_value(self.left, self.right, tick)
     }
 
     fn turns(&self) -> Vec<i64> {
         let (start, end) = (self.left.time.ticks(), self.right.time.ticks());
         let length = span(self.left.time, self.right.time);
+        let corners = match &self.left.interpolation {
+            Interpolation::Points { points } => points.as_slice(),
+            _ => &[],
+        };
         let mut ticks: Vec<i64> = Cubic::of(self.left, self.right)
             .into_iter()
             .flat_map(|cubic| {
@@ -46,6 +37,11 @@ impl Segment<'_> {
                     .map(|u| coordinate(self.left.time) + cubic.progress_at(u) * length)
                     .collect::<Vec<_>>()
             })
+            .chain(
+                corners
+                    .iter()
+                    .map(|point| coordinate(self.left.time) + f64::from(point.x) * length),
+            )
             .map(|time| {
                 #[expect(clippy::cast_possible_truncation, reason = "a time inside the segment")]
                 let tick = time.floor() as i64;
@@ -148,14 +144,11 @@ pub(crate) fn keys_within(keys: &[Keyframe<f32>], domain: Domain) -> Vec<Keyfram
                 out.push(key(*first, segment.value(*first), Interpolation::Hold));
                 continue;
             }
-            let (_, _, interpolation) = part(
-                &left.interpolation,
-                left.value,
-                right.value,
-                segment.progress(*first),
-                segment.progress(last),
+            out.extend(
+                part_keys(left, right, *first, last)
+                    .into_iter()
+                    .map(|part| key(part.time.ticks(), part.value, part.interpolation)),
             );
-            out.push(key(*first, segment.value(*first), interpolation));
             if last != end {
                 out.push(key(last, segment.value(last), Interpolation::Hold));
             }

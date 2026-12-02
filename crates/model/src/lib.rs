@@ -80,7 +80,11 @@ pub use data::{
     SuppliedFile, valid_interval, valid_word, value_in_bounds,
 };
 pub use domain::Domain;
-pub use easing::{CubicBezier, Easing, ValueBezier, time_handles_valid};
+pub use easing::{
+    CubicBezier, Easing, EasingPoint, MAX_EASING_POINTS, MAX_EASING_STEPS, StepPosition, Steps,
+    ValueBezier, easing_points_at, easing_points_between, easing_points_range,
+    easing_points_reversed, easing_points_slope, easing_points_valid, time_handles_valid,
+};
 pub use effect::{ClipBlendMode, ClipEffect, EffectValue};
 pub use effect_spec::{
     BUILTIN_EFFECT_PREFIX, EffectKind, EffectParamSpec, EffectParamType, EffectParamUnit,

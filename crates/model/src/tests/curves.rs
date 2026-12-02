@@ -334,11 +334,18 @@ fn the_schema_offers_value_curves_only_where_the_model_takes_them() {
     };
     assert_eq!(
         kinds("Interpolation"),
-        ["hold", "linear", "cubic_bezier", "value_bezier"]
+        [
+            "hold",
+            "linear",
+            "cubic_bezier",
+            "value_bezier",
+            "steps",
+            "points"
+        ]
     );
     assert_eq!(
         kinds("TimingInterpolation"),
-        ["hold", "linear", "cubic_bezier"]
+        ["hold", "linear", "cubic_bezier", "steps", "points"]
     );
     let takes = [
         ("Keyframe_float", 0.0_f32.takes_value_curve()),

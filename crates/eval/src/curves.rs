@@ -30,7 +30,7 @@ pub enum CurveError {
     /// A keyframe already lies at the time.
     OnAKey,
     /// A part of the segment has no timing curve: its amount is the same at both ends, or the
-    /// segment is a value curve.
+    /// segment is a value curve or a staircase.
     LevelSegment,
     /// The result would hold more than [`MAX_KEYFRAMES`] keyframes.
     TooManyKeys,
@@ -66,6 +66,10 @@ pub enum SegmentKind {
     Timing,
     /// A `value_bezier` value curve.
     Value,
+    /// A `steps` staircase.
+    Steps,
+    /// A `points` table of straight lines.
+    Points,
 }
 
 /// One segment in (ticks, value): its two ends and, for a Bezier kind, its two control points.
@@ -127,7 +131,10 @@ impl Cubic {
     fn of(left: &Keyframe<f32>, right: &Keyframe<f32>) -> Option<Self> {
         let (from, to) = (f64::from(left.value), f64::from(right.value));
         match left.interpolation {
-            Interpolation::Hold | Interpolation::Linear => None,
+            Interpolation::Hold
+            | Interpolation::Linear
+            | Interpolation::Steps(_)
+            | Interpolation::Points { .. } => None,
             Interpolation::CubicBezier(curve) => Some(Self {
                 x1: f64::from(curve.x1),
                 x2: f64::from(curve.x2),
@@ -226,6 +233,8 @@ pub fn segments(animation: &Animated<f32>) -> Vec<ControlSegment> {
                     Interpolation::Linear => SegmentKind::Linear,
                     Interpolation::CubicBezier(_) => SegmentKind::Timing,
                     Interpolation::ValueBezier(_) => SegmentKind::Value,
+                    Interpolation::Steps(_) => SegmentKind::Steps,
+                    Interpolation::Points { .. } => SegmentKind::Points,
                 },
             }
         })
@@ -266,7 +275,10 @@ fn per_second(slope: f64, left: &Keyframe<f32>, right: &Keyframe<f32>) -> f64 {
 fn slope_at(left: &Keyframe<f32>, right: &Keyframe<f32>, progress: f64) -> f64 {
     let change = f64::from(right.value) - f64::from(left.value);
     let slope = match left.interpolation {
-        Interpolation::Hold => 0.0,
+        Interpolation::Hold | Interpolation::Steps(_) => 0.0,
+        Interpolation::Points { ref points } => {
+            alpha2_model::easing_points_slope(points, progress) * change
+        }
         Interpolation::Linear => change,
         Interpolation::CubicBezier(curve) => {
             let slope = curve.slope(progress) * change;
@@ -379,12 +391,21 @@ fn keyed_bounds(keyframes: &[Keyframe<f32>], from: i64, to: i64, bounds: &mut Bo
         if start >= from || (held && end > from) {
             bounds.add(f64::from(left.value));
         }
-        let Some(cubic) = Cubic::of(left, right) else {
-            continue;
-        };
         let length = span(left.time, right.time);
         #[expect(clippy::cast_precision_loss, reason = "ticks as coordinates")]
         let (low, high) = (from as f64, to as f64);
+        if let Interpolation::Points { points } = &left.interpolation {
+            let change = f64::from(right.value) - f64::from(left.value);
+            for point in points {
+                let time = coordinate(left.time) + f64::from(point.x) * length;
+                if time >= low && time <= high {
+                    bounds.add(f64::from(left.value) + change * f64::from(point.y));
+                }
+            }
+        }
+        let Some(cubic) = Cubic::of(left, right) else {
+            continue;
+        };
         for u in cubic.turns() {
             let time = coordinate(left.time) + cubic.progress_at(u) * length;
             if time >= low && time <= high {
@@ -475,14 +496,15 @@ fn eased(from: f32, to: f32, progress: f64, amount: impl Fn(f64) -> f64) -> f32 
     }
 }
 
-pub(crate) fn part(
+fn part(
     interpolation: &Interpolation,
     from: f32,
     to: f32,
     start: f64,
     end: f64,
-) -> (f32, f32, Interpolation) {
-    match interpolation {
+) -> Option<(f32, f32, Interpolation)> {
+    Some(match interpolation {
+        Interpolation::Steps(_) | Interpolation::Points { .. } => return None,
         Interpolation::Hold => (from, from, Interpolation::Hold),
         Interpolation::Linear => (
             eased(from, to, start, |progress| progress),
@@ -513,6 +535,149 @@ pub(crate) fn part(
                 }
             }
         }
+    })
+}
+
+pub(crate) fn segment_value(left: &Keyframe<f32>, right: &Keyframe<f32>, tick: i64) -> f32 {
+    let (start, end) = (left.time.ticks(), right.time.ticks());
+    if tick <= start {
+        return left.value;
+    }
+    if tick >= end {
+        return right.value;
+    }
+    let (from, to) = (left.value, right.value);
+    let progress = crate::animation::interpolation_amount(left.time, right.time, MediaTime(tick));
+    match &left.interpolation {
+        Interpolation::Hold => from,
+        Interpolation::Linear => eased(from, to, progress, |progress| progress),
+        Interpolation::CubicBezier(curve) => {
+            eased(from, to, progress, |progress| curve.apply(progress))
+        }
+        Interpolation::ValueBezier(curve) => narrow(curve.value(from, to, progress)),
+        Interpolation::Steps(steps) => {
+            let index = steps.index(i128::from(tick - start), i128::from(end - start));
+            narrow(f64::from(from) + (f64::from(to) - f64::from(from)) * steps.amount(index))
+        }
+        Interpolation::Points { points } => eased(from, to, progress, |progress| {
+            alpha2_model::easing_points_at(points, progress)
+        }),
+    }
+}
+
+pub(crate) fn stepped(
+    left: &Keyframe<f32>,
+    right: &Keyframe<f32>,
+    steps: alpha2_model::Steps,
+    from: i64,
+    to: i64,
+) -> Vec<Keyframe<f32>> {
+    let start = left.time.ticks();
+    let length = i128::from(right.time.ticks() - start);
+    let count = i128::from(steps.count);
+    let mut ticks = vec![from];
+    if from == start && to > start + 1 {
+        ticks.push(start + 1);
+    }
+    let first = steps.index(i128::from(from - start), length);
+    let last = steps.index(i128::from(to - 1 - start), length);
+    for index in first + 1..=last {
+        let rise = (index * length + count - 1).div_euclid(count);
+        let tick = start + i64::try_from(rise).unwrap_or_default();
+        if tick > from && tick < to {
+            ticks.push(tick);
+        }
+    }
+    ticks.sort_unstable();
+    ticks.dedup();
+    let mut keys: Vec<Keyframe<f32>> = Vec::new();
+    for tick in ticks {
+        let value = segment_value(left, right, tick);
+        if keys
+            .last()
+            .is_none_or(|key| key.value.to_bits() != value.to_bits())
+        {
+            keys.push(Keyframe {
+                time: MediaTime(tick),
+                value,
+                interpolation: Interpolation::Hold,
+            });
+        }
+    }
+    keys
+}
+
+fn table_part(
+    left: &Keyframe<f32>,
+    right: &Keyframe<f32>,
+    points: &[alpha2_model::EasingPoint],
+    from: i64,
+    to: i64,
+) -> Vec<Keyframe<f32>> {
+    let progress =
+        |tick: i64| crate::animation::interpolation_amount(left.time, right.time, MediaTime(tick));
+    let (low, high) = (
+        segment_value(left, right, from),
+        segment_value(left, right, to),
+    );
+    let key = |tick: i64, interpolation: Interpolation| Keyframe {
+        time: MediaTime(tick),
+        value: segment_value(left, right, tick),
+        interpolation,
+    };
+    let change = f64::from(right.value) - f64::from(left.value);
+    let rise = f64::from(high) - f64::from(low);
+    let table = (low.to_bits() != high.to_bits())
+        .then(|| {
+            alpha2_model::easing_points_between(points, progress(from), progress(to), |y| {
+                (f64::from(left.value) + change * y - f64::from(low)) / rise
+            })
+        })
+        .flatten();
+    if let Some(points) = table {
+        return vec![key(from, Interpolation::Points { points })];
+    }
+    let length = span(left.time, right.time);
+    let mut ticks = vec![from];
+    for point in points {
+        #[expect(clippy::cast_possible_truncation, reason = "a time inside the segment")]
+        let tick = (coordinate(left.time) + f64::from(point.x) * length).floor() as i64;
+        ticks.extend(
+            [tick, tick + 1]
+                .into_iter()
+                .filter(|tick| *tick > from && *tick < to),
+        );
+    }
+    ticks.sort_unstable();
+    ticks.dedup();
+    ticks
+        .into_iter()
+        .map(|tick| key(tick, Interpolation::Linear))
+        .collect()
+}
+
+pub(crate) fn part_keys(
+    left: &Keyframe<f32>,
+    right: &Keyframe<f32>,
+    from: i64,
+    to: i64,
+) -> Vec<Keyframe<f32>> {
+    if from == left.time.ticks() && to == right.time.ticks() {
+        return vec![left.clone()];
+    }
+    let progress =
+        |tick: i64| crate::animation::interpolation_amount(left.time, right.time, MediaTime(tick));
+    match &left.interpolation {
+        Interpolation::Steps(steps) => stepped(left, right, *steps, from, to),
+        Interpolation::Points { points } => table_part(left, right, points, from, to),
+        other => part(other, left.value, right.value, progress(from), progress(to))
+            .map(|(value, _, interpolation)| Keyframe {
+                time: MediaTime(from),
+                value,
+                interpolation,
+            })
+            .into_iter()
+            .collect(),
     }
 }
 
@@ -559,6 +724,8 @@ fn between_keys(
 
 /// Adds a keyframe at `time` without changing the curve: the segment it falls in is cut by de
 /// Casteljau subdivision and the new keyframe takes the curve's value there, rounded to `f32`.
+/// A `steps` segment becomes held keyframes, one where each value starts, and a `points`
+/// segment two tables, or straight lines between keyframes where a part ends level.
 ///
 /// # Errors
 ///
@@ -569,19 +736,14 @@ pub fn insert_key(animation: &mut Animated<f32>, time: MediaTime) -> Result<(), 
     let Animated::Keyframes { keyframes, .. } = animation else {
         return Err(CurveError::NotKeyed);
     };
-    let (index, progress) = between_keys(keyframes.iter().map(|key| key.time), time)?;
+    let (index, _) = between_keys(keyframes.iter().map(|key| key.time), time)?;
     let (left, right) = (&keyframes[index], &keyframes[index + 1]);
-    let (_, value, leading) = part(&left.interpolation, left.value, right.value, 0.0, progress);
-    let (_, _, trailing) = part(&left.interpolation, left.value, right.value, progress, 1.0);
-    keyframes[index].interpolation = leading;
-    keyframes.insert(
-        index + 1,
-        Keyframe {
-            time,
-            value,
-            interpolation: trailing,
-        },
-    );
+    let mut parts = part_keys(left, right, left.time.ticks(), time.ticks());
+    parts.extend(part_keys(left, right, time.ticks(), right.time.ticks()));
+    if keyframes.len() - 1 + parts.len() > MAX_KEYFRAMES {
+        return Err(CurveError::TooManyKeys);
+    }
+    keyframes.splice(index..=index, parts);
     Ok(())
 }
 
@@ -602,7 +764,24 @@ fn timing_parts(
                 )
             })
             .ok_or(CurveError::LevelSegment),
-        Interpolation::ValueBezier(_) => Err(CurveError::LevelSegment),
+        Interpolation::Points { points } => {
+            let cut = alpha2_model::easing_points_at(points, progress);
+            let part = |start: f64, end: f64, low: f64, high: f64| {
+                let rise = high - low;
+                (rise != 0.0)
+                    .then(|| {
+                        alpha2_model::easing_points_between(points, start, end, |y| {
+                            (y - low) / rise
+                        })
+                    })
+                    .flatten()
+                    .map(|points| Interpolation::Points { points })
+            };
+            part(0.0, progress, 0.0, cut)
+                .zip(part(progress, 1.0, cut, 1.0))
+                .ok_or(CurveError::LevelSegment)
+        }
+        Interpolation::ValueBezier(_) | Interpolation::Steps(_) => Err(CurveError::LevelSegment),
     }
 }
 
@@ -668,7 +847,10 @@ pub fn insert_point_key(
         }
         Interpolation::Linear => progress,
         Interpolation::CubicBezier(curve) => curve.apply(progress),
-        Interpolation::ValueBezier(_) => return Err(CurveError::LevelSegment),
+        Interpolation::Points { ref points } => alpha2_model::easing_points_at(points, progress),
+        Interpolation::ValueBezier(_) | Interpolation::Steps(_) => {
+            return Err(CurveError::LevelSegment);
+        }
     };
     if !(0.0..=1.0).contains(&amount) {
         return Err(CurveError::OffThePath);
@@ -716,7 +898,7 @@ pub fn insert_point_key(
 }
 
 /// Rewrites every timing curve and straight line of a keyed number as the value curve that
-/// draws the same line. Held segments stay.
+/// draws the same line. Held, stepped and table segments stay.
 pub fn to_value_curves(animation: &mut Animated<f32>) {
     let Animated::Keyframes { keyframes, .. } = animation else {
         return;
@@ -735,7 +917,7 @@ pub(crate) fn as_value_curve(
     to: f32,
 ) -> Option<ValueBezier> {
     match interpolation {
-        Interpolation::Hold => None,
+        Interpolation::Hold | Interpolation::Steps(_) | Interpolation::Points { .. } => None,
         Interpolation::Linear => {
             let third = (f64::from(to) - f64::from(from)) / 3.0;
             Some(ValueBezier::unweighted(narrow(third), narrow(0.0 - third)))

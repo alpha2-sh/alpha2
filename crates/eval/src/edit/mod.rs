@@ -717,23 +717,7 @@ fn part_keys(keys: &[Keyframe<f32>], from: i64, to: i64) -> Vec<Keyframe<f32>> {
     ) else {
         return Vec::new();
     };
-    if from == start.time.ticks() && to == end.time.ticks() {
-        return vec![start.clone()];
-    }
-    let progress =
-        |tick: i64| crate::animation::interpolation_amount(start.time, end.time, MediaTime(tick));
-    let (value, _, interpolation) = curves::part(
-        &start.interpolation,
-        start.value,
-        end.value,
-        progress(from),
-        progress(to),
-    );
-    vec![Keyframe {
-        time: MediaTime(from),
-        value,
-        interpolation,
-    }]
+    curves::part_keys(start, end, from, to)
 }
 
 /// The parts each processed clip became, as `(old range, new id)`. A clip removed whole has none.

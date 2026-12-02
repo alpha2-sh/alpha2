@@ -575,7 +575,7 @@ test("audio tracks may overlay while visual tracks need transitions", () => {
   stacked.timeline.tracks[0].transitions[0].easing = { type: "bounce" };
   assert.match(
     validateProject(stacked)[0],
-    /^project\.timeline\.tracks\[0\]\.transitions\[0\]\.easing\.type must be one of "linear", "cubic_bezier"$/,
+    /^project\.timeline\.tracks\[0\]\.transitions\[0\]\.easing\.type must be one of "linear", "cubic_bezier", "steps", "points"$/,
   );
 });
 

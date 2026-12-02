@@ -1,6 +1,6 @@
 use super::*;
 use crate::sample_point;
-use alpha2_model::time_handles_valid;
+use alpha2_model::{EasingPoint, SegmentShape, StepPosition, Steps, time_handles_valid};
 
 const NONE: SampleContext<'static> = SampleContext::NONE;
 
@@ -125,9 +125,35 @@ impl Seeded {
     }
 
     fn interpolation(&mut self) -> Interpolation {
-        match self.whole(0, 5) {
+        match self.whole(0, 7) {
             0 => Interpolation::Hold,
             1 => Interpolation::Linear,
+            5 => {
+                let position = [
+                    StepPosition::End,
+                    StepPosition::Start,
+                    StepPosition::None,
+                    StepPosition::Both,
+                ][usize::try_from(self.whole(0, 4)).expect("an index")];
+                let least = if position == StepPosition::None { 2 } else { 1 };
+                Interpolation::Steps(Steps {
+                    count: u32::try_from(self.whole(least, 9)).expect("a count"),
+                    position,
+                })
+            }
+            6 => {
+                let mut x = 0.0;
+                let points = (0..self.whole(0, 5))
+                    .map(|_| {
+                        x += self.within(0.05, 0.19);
+                        EasingPoint {
+                            x,
+                            y: self.within(-0.5, 1.5),
+                        }
+                    })
+                    .collect();
+                Interpolation::Points { points }
+            }
             2 => {
                 let (x1, x2) = self.time_handles();
                 timing(x1, self.within(-1.0, 2.0), x2, self.within(-1.0, 2.0))
@@ -249,7 +275,8 @@ fn inserting_a_key_changes_no_sampled_value() {
         };
         let mut after = before.clone();
         insert_key(&mut after, MediaTime(time)).expect("a time between two keys");
-        assert_eq!(keys_of(&after).len(), keys_of(&before).len() + 1);
+        assert!(keys_of(&after).len() > keys_of(&before).len());
+        assert!(keys_of(&after).iter().any(|key| key.time.ticks() == time));
         assert!(well_formed(&after), "{after:?}");
         assert_eq!(
             at(&after, time).to_bits(),
@@ -338,11 +365,12 @@ fn a_part_that_ends_where_it_began_keeps_its_bulge() {
         .find(|progress| *progress > 0.5 && overshoot.apply(*progress) <= 1.0)
         .expect("the curve comes back to its end value");
     let low = eased(0.0, 1.0, returns, |progress| overshoot.apply(progress));
-    let (from, to, shape) = part(&Interpolation::CubicBezier(overshoot), low, low, 0.0, 1.0);
+    let (from, to, shape) =
+        part(&Interpolation::CubicBezier(overshoot), low, low, 0.0, 1.0).expect("a curve kind");
     assert_eq!((from, to), (low, low));
     assert!(matches!(shape, Interpolation::ValueBezier(_)));
     let whole = Interpolation::CubicBezier(overshoot);
-    let (from, to, shape) = part(&whole, 0.0, 1.0, 0.25, 0.75);
+    let (from, to, shape) = part(&whole, 0.0, 1.0, 0.25, 0.75).expect("a curve kind");
     let Interpolation::CubicBezier(curve) = shape else {
         panic!("a part that moves keeps its timing curve: {shape:?}");
     };
@@ -967,6 +995,38 @@ fn the_range_of_more_passes_than_keys_can_spell_is_still_bounded() {
     assert!(high >= at(&climbing, end - 1) && high < at(&climbing, end - 1) + 0.5);
 }
 
+fn stepped_curve() -> Vec<(i64, f32, Interpolation)> {
+    vec![
+        (
+            100,
+            0.5,
+            Interpolation::Steps(Steps {
+                count: 3,
+                position: StepPosition::Start,
+            }),
+        ),
+        (
+            105,
+            2.0,
+            Interpolation::Points {
+                points: vec![
+                    EasingPoint { x: 0.25, y: 1.5 },
+                    EasingPoint { x: 0.625, y: -0.5 },
+                ],
+            },
+        ),
+        (
+            110,
+            0.25,
+            Interpolation::Steps(Steps {
+                count: 2,
+                position: StepPosition::None,
+            }),
+        ),
+        (112, 3.0, Interpolation::Linear),
+    ]
+}
+
 fn short_curve() -> Vec<(i64, f32, Interpolation)> {
     vec![
         (100, 0.5, timing(0.42, 0.0, 0.58, 1.0)),
@@ -984,9 +1044,13 @@ fn short_curve() -> Vec<(i64, f32, Interpolation)> {
 
 #[test]
 fn materialized_extrapolation_samples_as_the_live_one() {
-    for before in MODES {
-        for after in MODES {
-            let live = extrapolated(&short_curve(), before, after);
+    for (curve, before, after) in [short_curve(), stepped_curve()]
+        .iter()
+        .flat_map(|curve| MODES.map(|before| MODES.map(|after| (curve, before, after))))
+        .flatten()
+    {
+        {
+            let live = extrapolated(curve, before, after);
             let mut spelled = live.clone();
             materialize(&mut spelled, ticks(64, 149)).expect("a few passes");
             let Animated::Keyframes {
@@ -1209,5 +1273,152 @@ fn keys_within_a_range_show_the_same_once_the_range_is_applied() {
         keyed_from(keys_within(keys_of(&inside), Domain::UNIT)),
         inside,
         "keys inside the range are left alone, whatever the curve between them does"
+    );
+}
+
+#[test]
+fn inserting_a_key_in_steps_and_tables_writes_what_each_shows() {
+    let stepped = keyed(&[
+        (
+            0,
+            0.0,
+            Interpolation::Steps(Steps {
+                count: 4,
+                position: StepPosition::End,
+            }),
+        ),
+        (100, 4.0, Interpolation::Linear),
+    ]);
+    let mut cut = stepped.clone();
+    insert_key(&mut cut, MediaTime(60)).expect("a time between two keys");
+    let held: Vec<(i64, f32)> = keys_of(&cut)
+        .iter()
+        .map(|key| (key.time.ticks(), key.value))
+        .collect();
+    assert_eq!(
+        held,
+        [
+            (0, 0.0),
+            (25, 1.0),
+            (50, 2.0),
+            (60, 2.0),
+            (75, 3.0),
+            (100, 4.0)
+        ]
+    );
+    assert!(
+        keys_of(&cut)[..5]
+            .iter()
+            .all(|key| key.interpolation == Interpolation::Hold)
+    );
+    for tick in 0..=100 {
+        assert_eq!(
+            at(&cut, tick).to_bits(),
+            at(&stepped, tick).to_bits(),
+            "{tick}"
+        );
+    }
+    assert_eq!(segments(&stepped)[0].kind, SegmentKind::Steps);
+
+    let table = Interpolation::Points {
+        points: vec![
+            EasingPoint { x: 0.25, y: 1.5 },
+            EasingPoint { x: 0.5, y: -0.5 },
+            EasingPoint { x: 0.75, y: 1.0 },
+        ],
+    };
+    let listed = keyed(&[(0, 1.0, table), (400, 3.0, Interpolation::Linear)]);
+    assert_eq!(segments(&listed)[0].kind, SegmentKind::Points);
+    assert_eq!(range(&listed, ticks(0, 401)), [0.0, 4.0]);
+    let velocity = sample(&listed, &[MediaTime(50), MediaTime(150), MediaTime(400)]);
+    assert!((velocity[0].velocity - 3600.0).abs() < 1e-6);
+    assert!((velocity[1].velocity + 4800.0).abs() < 1e-6);
+    assert!(velocity[2].velocity.abs() < 1e-6);
+    let mut cut = listed.clone();
+    insert_key(&mut cut, MediaTime(150)).expect("a time between two keys");
+    assert_eq!(keys_of(&cut).len(), 3);
+    let tables: Vec<usize> = keys_of(&cut)[..2]
+        .iter()
+        .map(|key| match &key.interpolation {
+            Interpolation::Points { points } => points.len(),
+            other => panic!("a table: {other:?}"),
+        })
+        .collect();
+    assert_eq!(tables, [1, 2]);
+    let mut level = listed.clone();
+    insert_key(&mut level, MediaTime(300)).expect("a part that ends level");
+    assert!(
+        keys_of(&level)
+            .iter()
+            .any(|key| key.interpolation == Interpolation::Linear),
+        "a part between equal values is written as straight lines: {level:?}"
+    );
+    for tick in 0..=400 {
+        assert!((at(&cut, tick) - at(&listed, tick)).abs() < 1e-5, "{tick}");
+        assert!(
+            (at(&level, tick) - at(&listed, tick)).abs() < 1e-5,
+            "{tick}"
+        );
+    }
+    let mut converted = listed.clone();
+    to_value_curves(&mut converted);
+    assert_eq!(converted, listed, "a table is not a single curve");
+    auto_tangents(&mut converted, AutoTangent::Smooth, None);
+    assert_eq!(converted, listed);
+}
+
+#[test]
+fn a_key_without_a_value_axis_cuts_a_table_and_refuses_a_staircase() {
+    let table = Interpolation::Points {
+        points: vec![
+            EasingPoint { x: 0.25, y: 0.75 },
+            EasingPoint { x: 0.75, y: 0.5 },
+        ],
+    };
+    let words = |interpolation: Interpolation| {
+        Animated::keyed(vec![
+            Keyframe {
+                time: MediaTime(0),
+                value: 1_u8,
+                interpolation,
+            },
+            Keyframe {
+                time: MediaTime(100),
+                value: 2_u8,
+                interpolation: Interpolation::Linear,
+            },
+        ])
+    };
+    let mut cut = words(table.clone());
+    insert_eased_key(&mut cut, MediaTime(50), 3).expect("a cut");
+    let Animated::Keyframes { keyframes, .. } = &cut else {
+        panic!("a keyed value");
+    };
+    let amount = |progress: f64| {
+        let SegmentShape::Amount(amount) = table.shape(progress) else {
+            panic!("an amount");
+        };
+        amount
+    };
+    let middle = amount(0.5);
+    for (key, start, low, high) in [
+        (&keyframes[0], 0.0, 0.0, middle),
+        (&keyframes[1], 0.5, middle, 1.0),
+    ] {
+        for step in 0..=20 {
+            let local = f64::from(step) / 20.0;
+            let SegmentShape::Amount(part) = key.interpolation.shape(local) else {
+                panic!("an amount");
+            };
+            assert!((low + (high - low) * part - amount(start + 0.5 * local)).abs() < 1e-6);
+        }
+    }
+    let mut stepped = words(Interpolation::Steps(Steps {
+        count: 4,
+        position: StepPosition::End,
+    }));
+    assert_eq!(
+        insert_eased_key(&mut stepped, MediaTime(50), 3),
+        Err(CurveError::LevelSegment)
     );
 }

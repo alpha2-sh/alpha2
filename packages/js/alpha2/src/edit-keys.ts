@@ -1,6 +1,6 @@
 // Bus automation under timeline edits, mirroring `shift_keys` in `alpha2_eval::edit`.
 
-import { segmentPartBetween } from "./curve-kernel.js";
+import { partKeysBetween } from "./curve-kernel.js";
 import {
   keyedValueAt,
   keysWithin,
@@ -38,22 +38,7 @@ function partKeys(keys: Keys, from: number, to: number): Keyframe<number>[] {
   const start = keys[next - 1];
   const end = keys[next];
   if (!start || !end) return [];
-  if (from === start.time && to === end.time) return [start];
-  const span = end.time - start.time;
-  const part = segmentPartBetween(
-    start.interpolation,
-    start.value,
-    end.value,
-    (from - start.time) / span,
-    (to - start.time) / span,
-  );
-  return [
-    {
-      time: from,
-      value: shortestFloat32(part.from),
-      interpolation: part.interpolation,
-    },
-  ];
+  return partKeysBetween(start, end, from, to);
 }
 
 /** Sorted, disjoint, non-empty `[start, end)` tick ranges. */

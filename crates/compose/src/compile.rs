@@ -2645,10 +2645,9 @@ impl<'a> Context<'a> {
                 .filter(|ramp| affects(ramp) && ramp.start < b && ramp.end > a);
             match (active.next(), active.next()) {
                 (None, _) => Segment::Eased(Interpolation::Linear),
-                (Some(ramp), None) if !base_changes => Segment::Eased(match ramp.easing {
-                    Easing::Linear => Interpolation::Linear,
-                    Easing::CubicBezier(curve) => Interpolation::CubicBezier(curve),
-                }),
+                (Some(ramp), None) if !base_changes => {
+                    Segment::Eased(Interpolation::from(ramp.easing.clone()))
+                }
                 (Some(first), second) => {
                     if matches!(first.easing, Easing::Linear)
                         && second.is_none_or(|ramp| matches!(ramp.easing, Easing::Linear))
@@ -2755,10 +2754,7 @@ impl<'a> Context<'a> {
         let (width, height) = self.canvas_px();
         let frame = self.rate.frame_start(1).map_or(1, MediaTime::ticks).max(1);
         let count = counter.count.unwrap_or(len - frame).clamp(1, len.max(1));
-        let ease = |progress: f64| match counter.easing {
-            Easing::Linear => progress,
-            Easing::CubicBezier(curve) => curve.apply(progress),
-        };
+        let ease = |progress: f64| counter.easing.apply(progress);
         let value_at = |picture: i64| {
             #[allow(clippy::cast_precision_loss)]
             let progress = (picture as f64 / count as f64).clamp(0.0, 1.0);
@@ -3970,11 +3966,8 @@ fn remap_inputs(op: &mut NodeOp, ids: &BTreeMap<NodeId, NodeId>) {
     }
 }
 
-const fn interpolation(easing: &Easing) -> Interpolation {
-    match easing {
-        Easing::Linear => Interpolation::Linear,
-        Easing::CubicBezier(curve) => Interpolation::CubicBezier(*curve),
-    }
+fn interpolation(easing: &Easing) -> Interpolation {
+    Interpolation::from(easing.clone())
 }
 
 const fn linear<T>(time: MediaTime, value: T) -> Keyframe<T> {
@@ -4119,10 +4112,7 @@ impl Ramp {
             return 1.0;
         }
         let linear = (time - self.start) as f64 / (self.end - self.start) as f64;
-        match self.easing {
-            Easing::Linear => linear,
-            Easing::CubicBezier(curve) => curve.apply(linear),
-        }
+        self.easing.apply(linear)
     }
 
     fn mix(&self, [from, to]: [f32; 2], time: i64) -> f64 {

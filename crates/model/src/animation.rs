@@ -1,4 +1,4 @@
-use crate::{CubicBezier, DataBinding, Easing, ValueBezier};
+use crate::{CubicBezier, DataBinding, Easing, EasingPoint, Steps, ValueBezier};
 use serde::{Deserialize, Serialize};
 
 /// A two-dimensional value in normalized output coordinates.
@@ -749,6 +749,16 @@ pub enum Interpolation {
     /// Move to the next value along a value curve, which can move between equal values. Numbers
     /// only: an animated number, or an effect parameter between `float` keyframes.
     ValueBezier(ValueBezier),
+    /// Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick
+    /// at or after its exact time.
+    Steps(Steps),
+    /// Move to the next value along straight lines through a table of points, as CSS
+    /// `linear()`: from `(0, 0)` through each point to `(1, 1)`.
+    Points {
+        /// The points between the two ends, rising strictly in `x`; at most
+        /// [`crate::MAX_EASING_POINTS`].
+        points: Vec<EasingPoint>,
+    },
 }
 
 #[cfg(feature = "schema")]
@@ -793,6 +803,18 @@ pub(crate) enum InterpolationWire {
     /// Move to the next value along a value curve, which can move between equal values. Numbers
     /// only: an animated number, or an effect parameter between `float` keyframes.
     ValueBezier(ValueBezier),
+    /// Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick
+    /// at or after its exact time.
+    Steps(Steps),
+    /// Move to the next value along straight lines through a table of points, as CSS
+    /// `linear()`: from `(0, 0)` through each point to `(1, 1)`.
+    Points {
+        /// The points between the two ends, rising strictly in `x`; at most
+        /// `MAX_EASING_POINTS`.
+        #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_EASING_POINTS }>")]
+        #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_EASING_POINTS)))]
+        points: Vec<EasingPoint>,
+    },
 }
 
 impl From<InterpolationWire> for Interpolation {
@@ -802,6 +824,19 @@ impl From<InterpolationWire> for Interpolation {
             InterpolationWire::Linear {} => Self::Linear,
             InterpolationWire::CubicBezier(curve) => Self::CubicBezier(curve),
             InterpolationWire::ValueBezier(curve) => Self::ValueBezier(curve),
+            InterpolationWire::Steps(steps) => Self::Steps(steps),
+            InterpolationWire::Points { points } => Self::Points { points },
+        }
+    }
+}
+
+impl From<Easing> for Interpolation {
+    fn from(easing: Easing) -> Self {
+        match easing {
+            Easing::Linear => Self::Linear,
+            Easing::CubicBezier(curve) => Self::CubicBezier(curve),
+            Easing::Steps(steps) => Self::Steps(steps),
+            Easing::Points { points } => Self::Points { points },
         }
     }
 }
@@ -818,7 +853,8 @@ pub enum SegmentShape {
 }
 
 impl Interpolation {
-    /// What the segment does at linear `progress` (clamped to `0..=1` for an amount).
+    /// What the segment does at linear `progress` (clamped to `0..=1` for an amount). The
+    /// keyframe sampler places `steps` by whole ticks instead ([`Steps::index`]).
     #[must_use]
     pub fn shape(&self, progress: f64) -> SegmentShape {
         match self {
@@ -826,6 +862,10 @@ impl Interpolation {
             Self::Linear => SegmentShape::Amount(Easing::Linear.apply(progress)),
             Self::CubicBezier(curve) => SegmentShape::Amount(curve.apply(progress)),
             Self::ValueBezier(curve) => SegmentShape::Value(*curve),
+            Self::Steps(steps) => SegmentShape::Amount(steps.apply(progress)),
+            Self::Points { points } => {
+                SegmentShape::Amount(crate::easing_points_at(points, progress))
+            }
         }
     }
 
@@ -835,10 +875,14 @@ impl Interpolation {
     #[must_use]
     pub fn end_slope(&self, at_end: bool) -> Option<f64> {
         match self {
-            Self::Hold => Some(0.0),
+            Self::Hold | Self::Steps(_) => Some(0.0),
             Self::Linear => Some(1.0),
             Self::CubicBezier(curve) => Some(curve.end_slope(at_end)),
             Self::ValueBezier(_) => None,
+            Self::Points { points } => Some(crate::easing_points_slope(
+                points,
+                if at_end { 1.0 } else { 0.0 },
+            )),
         }
     }
 
@@ -849,6 +893,8 @@ impl Interpolation {
             Self::Hold | Self::Linear => true,
             Self::CubicBezier(curve) => curve.is_valid(),
             Self::ValueBezier(curve) => curve.is_valid(),
+            Self::Steps(steps) => steps.is_valid(),
+            Self::Points { points } => crate::easing_points_valid(points),
         }
     }
 }

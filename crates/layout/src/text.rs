@@ -850,6 +850,18 @@ fn feed_highlight(feed: &mut impl FnMut(&[u8]), highlight: &alpha2_model::TextHi
                 feed(&value.to_bits().to_le_bytes());
             }
         }
+        alpha2_model::Easing::Steps(steps) => {
+            feed(&[2, steps.position as u8]);
+            feed(&steps.count.to_le_bytes());
+        }
+        alpha2_model::Easing::Points { ref points } => {
+            feed(&[3]);
+            feed(&(points.len() as u64).to_le_bytes());
+            for point in points {
+                feed(&point.x.to_bits().to_le_bytes());
+                feed(&point.y.to_bits().to_le_bytes());
+            }
+        }
     }
     feed(&[highlight.gap as u8]);
 }

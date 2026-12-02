@@ -654,6 +654,52 @@ fn progress_is_continuous_between_frames_and_eased_after_centring() {
 }
 
 #[test]
+fn a_transition_takes_steps_and_a_table() {
+    use alpha2_model::{Easing, EasingPoint, StepPosition, Steps};
+    let rate = FrameRate::new(30, 1).expect("rate");
+    let frames = 8;
+    let (mut project, _) = transition_project(rate, frames);
+    let table = Easing::Points {
+        points: vec![
+            EasingPoint { x: 0.25, y: 0.75 },
+            EasingPoint { x: 0.5, y: 0.5 },
+        ],
+    };
+    for easing in [
+        Easing::Steps(Steps {
+            count: 4,
+            position: StepPosition::Start,
+        }),
+        Easing::Steps(Steps {
+            count: 3,
+            position: StepPosition::None,
+        }),
+        table,
+    ] {
+        project.timeline.tracks[0].transitions[0].easing = easing.clone();
+        project.validate().expect("a valid transition");
+        for offset in 0..frames {
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            let expected = easing.apply((offset as f64 + 0.5) / frames as f64) as f32;
+            let shown = progress_at(
+                &project,
+                rate.frame_start(3 + offset).expect("frame").ticks(),
+            );
+            assert_eq!(
+                shown.to_bits(),
+                expected.to_bits(),
+                "{easing:?} frame {offset}"
+            );
+        }
+    }
+    project.timeline.tracks[0].transitions[0].easing = Easing::Steps(Steps {
+        count: 0,
+        position: StepPosition::End,
+    });
+    assert!(project.validate().is_err());
+}
+
+#[test]
 fn extreme_keyframe_times_and_values_remain_finite() {
     let mut project = project();
     let clip = &mut project.timeline.tracks[0].clips[0];

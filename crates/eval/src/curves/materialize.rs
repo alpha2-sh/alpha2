@@ -1,6 +1,6 @@
 //! A repeating or continued curve spelled out as keyframes.
 
-use super::{CurveError, part};
+use super::{CurveError, part_keys, stepped};
 use crate::{SampleContext, sample_scalar};
 use alpha2_model::{Animated, Extrapolation, Interpolation, Keyframe, MAX_KEYFRAMES};
 use alpha2_time::{MediaTime, TimeRange};
@@ -48,19 +48,9 @@ impl Spelled {
                 self.push(time, Interpolation::Hold)?;
                 continue;
             }
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "ticks as a fraction of a segment"
-            )]
-            let end = (length - 1) as f64 / length as f64;
-            let (_, _, leading) = part(
-                &keyframe.interpolation,
-                keyframe.value,
-                last.value,
-                0.0,
-                end,
-            );
-            self.push(time, leading)?;
+            for part in part_keys(keyframe, last, keyframe.time.ticks(), last.time.ticks() - 1) {
+                self.push(i128::from(part.time.ticks()) + shift, part.interpolation)?;
+            }
             self.push(time + length - 1, Interpolation::Hold)?;
         }
         Ok(())
@@ -79,6 +69,24 @@ impl Spelled {
                         self.push(time + 1, Interpolation::Hold)?;
                     }
                 }
+                Interpolation::Steps(steps) => {
+                    self.push(time, Interpolation::Hold)?;
+                    let risers = stepped(left, right, steps, left.time.ticks(), right.time.ticks());
+                    let mut next = right.time.ticks();
+                    for riser in risers.iter().rev() {
+                        let shown = base + end - i128::from(next) + 1;
+                        if shown < base + end - i128::from(left.time.ticks()) {
+                            self.push(shown, Interpolation::Hold)?;
+                        }
+                        next = riser.time.ticks();
+                    }
+                }
+                Interpolation::Points { ref points } => self.push(
+                    time,
+                    Interpolation::Points {
+                        points: alpha2_model::easing_points_reversed(points),
+                    },
+                )?,
                 Interpolation::Linear => self.push(time, Interpolation::Linear)?,
                 Interpolation::CubicBezier(curve) => {
                     self.push(time, Interpolation::CubicBezier(curve.reversed()))?;

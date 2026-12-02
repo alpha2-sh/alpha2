@@ -987,3 +987,169 @@ fn a_split_effect_vector_samples_its_channels_as_an_interpolated_value() {
         }
     );
 }
+
+use alpha2_model::{EasingPoint, StepPosition, Steps};
+
+const fn stepped(count: u32, position: StepPosition) -> Interpolation {
+    Interpolation::Steps(Steps { count, position })
+}
+
+#[test]
+fn a_step_lands_on_its_own_tick() {
+    let thirds = keyed(&[
+        (100, 0.0_f32, stepped(3, StepPosition::End)),
+        (110, 3.0, Interpolation::Linear),
+    ]);
+    let shown: Vec<f32> = (100..=110).map(|tick| scalar(&thirds, tick)).collect();
+    assert_eq!(
+        shown,
+        [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0],
+        "a step starts on the first tick at or after its exact time"
+    );
+    let start = keyed(&[
+        (100, 0.0_f32, stepped(2, StepPosition::Start)),
+        (104, 4.0, Interpolation::Linear),
+    ]);
+    let shown: Vec<f32> = (100..=104).map(|tick| scalar(&start, tick)).collect();
+    assert_eq!(
+        shown,
+        [0.0, 2.0, 4.0, 4.0, 4.0],
+        "the keyframe itself shows its own value"
+    );
+}
+
+#[test]
+fn every_tick_of_a_stepped_segment_is_on_a_step() {
+    for count in 1..=9_u32 {
+        for length in 1..=40_i64 {
+            for position in [
+                StepPosition::End,
+                StepPosition::Start,
+                StepPosition::None,
+                StepPosition::Both,
+            ] {
+                let steps = Steps { count, position };
+                if !steps.is_valid() {
+                    continue;
+                }
+                let animation = keyed(&[
+                    (0, 0.0_f32, Interpolation::Steps(steps)),
+                    (length, 1.0, Interpolation::Linear),
+                ]);
+                let jumps = f64::from(match position {
+                    StepPosition::End | StepPosition::Start => count,
+                    StepPosition::None => count - 1,
+                    StepPosition::Both => count + 1,
+                });
+                for tick in 1..length {
+                    #[allow(clippy::cast_precision_loss)]
+                    let index = (tick as f64 * f64::from(count) / length as f64).floor();
+                    let rises = match position {
+                        StepPosition::End | StepPosition::None => index,
+                        StepPosition::Start | StepPosition::Both => index + 1.0,
+                    };
+                    #[allow(clippy::cast_possible_truncation)]
+                    let expected = (rises / jumps) as f32;
+                    assert_eq!(
+                        scalar(&animation, tick).to_bits(),
+                        expected.to_bits(),
+                        "steps({count}, {position:?}) over {length} ticks at {tick}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hold_equals_one_step_at_the_end() {
+    let points = [(1000, 0.25_f32), (1600, 2.0), (1601, -1.0), (2400, 0.5)];
+    let with = |interpolation: &Interpolation| {
+        keyed(
+            &points
+                .iter()
+                .map(|(time, value)| (*time, *value, interpolation.clone()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (held, stepped) = (
+        with(&Interpolation::Hold),
+        with(&stepped(1, StepPosition::End)),
+    );
+    for tick in 900..2500 {
+        assert_eq!(
+            scalar(&held, tick).to_bits(),
+            scalar(&stepped, tick).to_bits(),
+            "{tick}"
+        );
+    }
+}
+
+#[test]
+fn a_table_segment_follows_its_lines_and_continues_at_its_end_slopes() {
+    let table = Interpolation::Points {
+        points: vec![
+            EasingPoint { x: 0.25, y: 1.5 },
+            EasingPoint { x: 0.5, y: -0.5 },
+        ],
+    };
+    let animation = extrapolated(
+        &[(0, 2.0_f32, table), (400, 4.0, Interpolation::Linear)],
+        Extrapolation::Linear,
+        Extrapolation::Linear,
+    );
+    let near = |tick: i64, expected: f32| {
+        assert!(
+            (scalar(&animation, tick) - expected).abs() < 1e-5,
+            "{tick}: {}",
+            scalar(&animation, tick)
+        );
+    };
+    near(50, 3.5);
+    near(100, 5.0);
+    near(150, 3.0);
+    near(200, 1.0);
+    near(300, 2.5);
+    near(400, 4.0);
+    near(-100, -1.0);
+    near(500, 5.5);
+    let stepped = extrapolated(
+        &[
+            (0, 2.0_f32, stepped(4, StepPosition::Both)),
+            (400, 4.0, Interpolation::Linear),
+        ],
+        Extrapolation::Linear,
+        Extrapolation::Linear,
+    );
+    assert_eq!(scalar(&stepped, -50).to_bits(), 2.0_f32.to_bits());
+    assert_eq!(scalar(&stepped, 450).to_bits(), 4.0_f32.to_bits());
+}
+
+#[test]
+fn every_sampler_takes_steps_and_tables() {
+    let table = Interpolation::Points {
+        points: vec![EasingPoint { x: 0.5, y: 0.25 }],
+    };
+    for (interpolation, at_150, x_at_300) in [
+        (stepped(2, StepPosition::End), 0.0_f32, 2.0_f32),
+        (table, 0.0625, 1.0),
+    ] {
+        let amount = keyed(&[
+            (100, 0.0_f32, interpolation.clone()),
+            (500, 1.0, Interpolation::Linear),
+        ]);
+        assert!(
+            (scalar(&amount, 150) - at_150).abs() < 1e-6,
+            "{interpolation:?}"
+        );
+        let vector = keyed(&[
+            (100, Vec2::new(0.0, 10.0), interpolation.clone()),
+            (500, Vec2::new(4.0, 20.0), Interpolation::Linear),
+        ]);
+        let sampled = sample_vec2(&vector, MediaTime(300), &NONE);
+        assert!(
+            (sampled.x - x_at_300).abs() < 1e-5,
+            "{interpolation:?}: {sampled:?}"
+        );
+    }
+}

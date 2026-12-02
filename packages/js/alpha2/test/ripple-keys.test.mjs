@@ -55,6 +55,16 @@ const curves = {
     x2: 0.4,
     arrive: 0.15,
   },
+  stairs: { type: "steps", count: 7, position: "both" },
+  table: {
+    type: "points",
+    points: [
+      { x: 0.2, y: 0.9 },
+      { x: 0.45, y: 0.1 },
+      { x: 0.5, y: 0.6 },
+      { x: 0.8, y: 1.2 },
+    ],
+  },
 };
 /** What the bus values do outside their keys; a pan, which has a narrow range, never offsets. */
 const extrapolations = {
