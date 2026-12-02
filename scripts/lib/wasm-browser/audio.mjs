@@ -538,10 +538,11 @@ if (typeof AudioEncoder === "undefined") {
       const tracks = await input.getTracks();
       const audio = await input.getPrimaryAudioTrack();
       const duration = await audio.computeDuration();
-      // One encoder frame at the rate it runs at: 1 024 samples of AAC, 960 of Opus.
+      // An encoder pads its last frame and may add one more to flush its delay: frames of 1 024
+      // samples of AAC, 960 of Opus.
       const expected = RANGE.frames / fixture.sampleRate;
       written[container] = tracks.length === 1 && tracks[0].type === "audio" && audio.codec === codec
-        && Math.abs(duration - expected) <= 1024 / sampleRate + 1e-3
+        && Math.abs(duration - expected) <= 2048 / sampleRate + 1e-3
         ? "ok" : { tracks: tracks.map((track) => track.type), codec: audio.codec, duration, expected };
     } finally {
       input.dispose();
