@@ -335,6 +335,7 @@ impl AudioProperties {
                                 _ => false,
                             })
                 }
+                Animated::Split { .. } => false,
                 Animated::Data(_) => true,
             }
     }
@@ -526,6 +527,7 @@ fn valid_range(animation: &Animated<f32>, domain: crate::Domain) -> bool {
             crate::animation::valid_keyframes(keyframes, *before, *after)
                 && keyframes.iter().all(|keyframe| valid(keyframe.value))
         }
+        Animated::Split { .. } => false,
         Animated::Data(_) => true,
     }
 }

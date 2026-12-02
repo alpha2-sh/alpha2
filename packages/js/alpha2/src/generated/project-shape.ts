@@ -52,6 +52,20 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            channels: {
+              items: { $ref: "#/$defs/Animated_float" },
+              maxItems: 2,
+              minItems: 2,
+              type: "array",
+            },
+            mode: { const: "split", type: "string" },
+          },
+          required: ["mode", "channels"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
             mode: { const: "data", type: "string" },
@@ -99,6 +113,20 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            channels: {
+              items: { $ref: "#/$defs/Animated_float" },
+              maxItems: 4,
+              minItems: 2,
+              type: "array",
+            },
+            mode: { const: "split", type: "string" },
+          },
+          required: ["mode", "channels"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
             mode: { const: "data", type: "string" },
@@ -141,6 +169,20 @@ export const PROJECT_SHAPE: unknown = {
             mode: { const: "keyframes", type: "string" },
           },
           required: ["mode", "keyframes"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            channels: {
+              items: { $ref: "#/$defs/Animated_float" },
+              maxItems: 2,
+              minItems: 2,
+              type: "array",
+            },
+            mode: { const: "split", type: "string" },
+          },
+          required: ["mode", "channels"],
           type: "object",
         },
         {

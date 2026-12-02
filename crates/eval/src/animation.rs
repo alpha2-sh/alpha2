@@ -32,6 +32,10 @@ fn evaluate_vec2(animation: &Animated<Vec2>, time: MediaTime, context: &SampleCo
         Animated::Data(binding) => {
             crate::data::bound_vec2(binding, time, context).unwrap_or_default()
         }
+        Animated::Split { channels } => {
+            let [x, y] = channel_values(channels, time, context);
+            Vec2::new(x, y)
+        }
         Animated::Keyframes {
             keyframes,
             before,
@@ -90,6 +94,7 @@ fn evaluate_scalar(animation: &Animated<f32>, time: MediaTime, context: &SampleC
     match animation {
         Animated::Constant { value } => *value,
         Animated::Data(binding) => crate::data::bound_scalar(binding, time, context).unwrap_or(0.0),
+        Animated::Split { .. } => 0.0,
         Animated::Keyframes {
             keyframes,
             before,
@@ -108,6 +113,18 @@ fn evaluate_scalar(animation: &Animated<f32>, time: MediaTime, context: &SampleC
             }
         }
     }
+}
+
+fn channel_values<const N: usize>(
+    channels: &[Animated<f32>],
+    time: MediaTime,
+    context: &SampleContext<'_>,
+) -> [f32; N] {
+    std::array::from_fn(|index| {
+        channels
+            .get(index)
+            .map_or(0.0, |channel| evaluate_scalar(channel, time, context))
+    })
 }
 
 fn timed_number<T>(segment: &Segment<'_, Keyframe<T>>, read: impl Fn(&T) -> f32) -> f64 {
@@ -170,6 +187,10 @@ pub fn sample_point(
         AnimatedPoint::Constant { value } => *value,
         AnimatedPoint::Data(binding) => {
             crate::data::bound_vec2(binding, time, context).unwrap_or_default()
+        }
+        AnimatedPoint::Split { channels } => {
+            let [x, y] = channel_values(channels, time, context);
+            Vec2::new(x, y)
         }
         AnimatedPoint::Keyframes {
             keyframes,
@@ -241,7 +262,7 @@ pub fn sample_path(animation: &Animated<Path>, time: MediaTime) -> alpha2_geomet
     use alpha2_geometry::{EvaluatedPath, EvaluatedSubpath, EvaluatedVertex};
     match animation {
         Animated::Constant { value } => EvaluatedPath::from(value),
-        Animated::Data(_) => EvaluatedPath::default(),
+        Animated::Data(_) | Animated::Split { .. } => EvaluatedPath::default(),
         Animated::Keyframes {
             keyframes,
             before,
@@ -295,7 +316,7 @@ pub fn sample_path(animation: &Animated<Path>, time: MediaTime) -> alpha2_geomet
 pub fn sample_paint(animation: &Animated<Paint>, time: MediaTime) -> Paint {
     match animation {
         Animated::Constant { value } => value.clone(),
-        Animated::Data(_) => Paint::Solid {
+        Animated::Data(_) | Animated::Split { .. } => Paint::Solid {
             color: alpha2_model::Rgba::new(0.0, 0.0, 0.0, 0.0),
         },
         Animated::Keyframes {
@@ -456,6 +477,11 @@ pub fn sample_effect_param(
             }
         }
         Animated::Constant { value } => authored(*value),
+        Animated::Split { channels } => interpolated(if channels.len() == 4 {
+            EffectValue::Vec4(channel_values(channels, time, context))
+        } else {
+            EffectValue::Vec2(channel_values(channels, time, context))
+        }),
         Animated::Keyframes {
             keyframes,
             before,
@@ -556,7 +582,7 @@ pub fn sample_rgba(
     time: MediaTime,
 ) -> alpha2_model::Rgba {
     match animation {
-        Animated::Data(_) => alpha2_model::Rgba::new(0.0, 0.0, 0.0, 0.0),
+        Animated::Data(_) | Animated::Split { .. } => alpha2_model::Rgba::new(0.0, 0.0, 0.0, 0.0),
         Animated::Constant { value } => *value,
         Animated::Keyframes {
             keyframes,
@@ -627,7 +653,7 @@ pub(crate) fn interpolate_f32(start: f32, end: f32, amount: f64) -> f32 {
 pub fn sample_insets(animation: &Animated<Insets>, time: MediaTime) -> [f32; 4] {
     match animation {
         Animated::Constant { value } => value.sides().map(LayoutSize::value),
-        Animated::Data(_) => [0.0; 4],
+        Animated::Data(_) | Animated::Split { .. } => [0.0; 4],
         Animated::Keyframes {
             keyframes,
             before,
@@ -650,7 +676,7 @@ pub fn sample_insets(animation: &Animated<Insets>, time: MediaTime) -> [f32; 4] 
 pub fn sample_size(animation: &Animated<LayoutSize>, time: MediaTime) -> f32 {
     match animation {
         Animated::Constant { value } => value.value(),
-        Animated::Data(_) => 0.0,
+        Animated::Data(_) | Animated::Split { .. } => 0.0,
         Animated::Keyframes {
             keyframes,
             before,
@@ -671,7 +697,7 @@ pub fn sample_offset(animation: &Animated<LayoutOffset>, time: MediaTime) -> Vec
     let vector = |offset: &LayoutOffset| Vec2::new(offset.x.value(), offset.y.value());
     match animation {
         Animated::Constant { value } => vector(value),
-        Animated::Data(_) => Vec2::default(),
+        Animated::Data(_) | Animated::Split { .. } => Vec2::default(),
         Animated::Keyframes {
             keyframes,
             before,
@@ -692,7 +718,7 @@ pub fn sample_offset(animation: &Animated<LayoutOffset>, time: MediaTime) -> Vec
 pub fn sample_length(animation: &Animated<LayoutLength>, time: MediaTime) -> LayoutLength {
     match animation {
         Animated::Constant { value } => *value,
-        Animated::Data(_) => LayoutLength::Fraction(0.0),
+        Animated::Data(_) | Animated::Split { .. } => LayoutLength::Fraction(0.0),
         Animated::Keyframes {
             keyframes,
             before,
@@ -715,7 +741,7 @@ pub fn sample_length(animation: &Animated<LayoutLength>, time: MediaTime) -> Lay
 pub fn sample_hold<T: Clone + Default>(animation: &Animated<T>, time: MediaTime) -> T {
     match animation {
         Animated::Constant { value } => value.clone(),
-        Animated::Data(_) => T::default(),
+        Animated::Data(_) | Animated::Split { .. } => T::default(),
         Animated::Keyframes {
             keyframes,
             before,

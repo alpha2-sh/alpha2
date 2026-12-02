@@ -266,6 +266,7 @@ function generatorBindings(
           value,
           { kind: "param", type: paramType(String(effect.id), name) },
         ]);
+      found.push(...channelBindings(value, `${prefix}.${name}`));
     }
     return;
   }
@@ -277,6 +278,21 @@ function generatorBindings(
 
 function slotOf(kind: "point" | "vec2" | "scalar"): Slot {
   return { kind };
+}
+
+function channelBindings(value: unknown, at: string): [string, Json, Slot][] {
+  if (
+    !isRecord(value) ||
+    value.mode !== "split" ||
+    !Array.isArray(value.channels)
+  )
+    return [];
+  return value.channels.flatMap(
+    (channel: unknown, index): [string, Json, Slot][] =>
+      isData(channel)
+        ? [[`${at}.channels[${index}]`, channel, slotOf("scalar")]]
+        : [],
+  );
 }
 
 /** Each data binding of a clip mask or composition shape mask's geometry and feather. */
@@ -291,6 +307,7 @@ function maskBindings(
     const at = `${prefix}masks[${index}]`;
     const shape = isRecord(mask.shape) ? mask.shape : {};
     for (const [field, value] of Object.entries(shape)) {
+      found.push(...channelBindings(value, `${at}.shape.${field}`));
       if (!isData(value)) continue;
       const kind =
         field === "center" ? "point" : field === "size" ? "vec2" : "scalar";
@@ -317,6 +334,7 @@ function visualBindings(
   for (const [field, kind] of fields) {
     const value = visual[field];
     if (isData(value)) found.push([`${prefix}.${field}`, value, slotOf(kind)]);
+    found.push(...channelBindings(value, `${prefix}.${field}`));
   }
 }
 
@@ -464,6 +482,19 @@ function walkPlaces(
         ? transition.effect.params
         : {};
       for (const [name, value] of Object.entries(params)) {
+        for (const [at, binding, slot] of channelBindings(
+          value,
+          `effect.params.${name}`,
+        ))
+          visit({
+            use: "binding",
+            owner,
+            at,
+            binding,
+            clock: timelineClock,
+            slot,
+            follower: undefined,
+          });
         if (!isData(value)) continue;
         visit({
           use: "binding",
@@ -559,6 +590,7 @@ function walkPlaces(
               value,
               { kind: "param", type: paramType(String(effect.id), name) },
             ]);
+          found.push(...channelBindings(value, `effect.params.${name}`));
         }
       };
       switch (op.type) {
@@ -603,6 +635,7 @@ function walkPlaces(
           const controls = isRecord(op.controls) ? op.controls : {};
           const group = compositions.get(String(op.composition));
           for (const [name, value] of Object.entries(controls)) {
+            found.push(...channelBindings(value, `controls.${name}`));
             if (!isData(value)) continue;
             const control = (
               Array.isArray(group?.controls) ? group.controls : []

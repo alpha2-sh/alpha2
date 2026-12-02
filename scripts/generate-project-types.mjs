@@ -14,6 +14,7 @@ import {
   pythonComposeTypes,
   pythonProjectTypes,
 } from "./lib/python-project-types.mjs";
+import { withWidestSplit } from "./lib/split-mode.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const schemaPath = join(root, "schema/project.v1.schema.json");
@@ -59,7 +60,8 @@ const PRIMITIVE_ARGUMENTS = new Map([
 
 const schema = JSON.parse(readFileSync(schemaPath, "utf8"));
 const limits = JSON.parse(readFileSync(limitsPath, "utf8"));
-const defs = schema.$defs ?? {};
+const typedSchema = withWidestSplit(schema, GENERICS);
+const defs = typedSchema.$defs ?? {};
 
 function refName(ref) {
   const prefix = "#/$defs/";
@@ -131,9 +133,12 @@ function documentedTag(variant) {
   return { ...variant, properties };
 }
 
-/** The `data` value mode reads a data set, so its fields do not depend on the value's type. */
+/**
+ * The `data` value mode reads a data set and the `split` mode holds numbers, so their fields do
+ * not depend on the value's type.
+ */
 function isDataMode(variant) {
-  return variant?.properties?.mode?.const === "data";
+  return ["data", "split"].includes(variant?.properties?.mode?.const);
 }
 
 function isIdentifier(name) {
@@ -454,12 +459,15 @@ const outputs = [
   [outPath, source],
   [builtinEffectsPath, builtinEffectsSource],
   [shapePath, shapeSource],
-  [pythonPath, pythonProjectTypes(schema, limits)],
+  [pythonPath, pythonProjectTypes(typedSchema, limits)],
   [
     pythonComposePath,
     pythonComposeTypes(
-      JSON.parse(readFileSync(composeSchemaPath, "utf8")),
-      schema,
+      withWidestSplit(
+        JSON.parse(readFileSync(composeSchemaPath, "utf8")),
+        GENERICS,
+      ),
+      typedSchema,
     ),
   ],
 ];

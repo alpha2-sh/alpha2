@@ -721,8 +721,16 @@ fn keyframe_bytes<T>(value: &Animated<T>) -> usize {
     match value {
         Animated::Constant { .. } => 0,
         Animated::Keyframes { keyframes, .. } => keyframes.len() * size_of::<Keyframe<T>>(),
+        Animated::Split { channels } => channel_bytes(channels),
         Animated::Data(binding) => binding.channel.len(),
     }
+}
+
+fn channel_bytes(channels: &[Animated<f32>]) -> usize {
+    channels
+        .iter()
+        .map(|channel| size_of::<Animated<f32>>() + keyframe_bytes(channel))
+        .sum()
 }
 
 fn effect_bytes(effect: &ClipEffect) -> usize {
@@ -755,6 +763,7 @@ fn mask_bytes(mask: &ShapeMask) -> usize {
 fn point_bytes(point: &AnimatedPoint) -> usize {
     match point {
         AnimatedPoint::Constant { .. } | AnimatedPoint::Data(_) => 0,
+        AnimatedPoint::Split { channels } => channel_bytes(channels),
         AnimatedPoint::Keyframes { keyframes, .. } => {
             keyframes.len() * size_of::<alpha2_model::PointKeyframe>()
         }
@@ -767,7 +776,7 @@ fn path_bytes(path: &Animated<alpha2_model::Path>) -> usize {
             + path.vertex_count() * size_of::<alpha2_model::PathVertex>()
     };
     match path {
-        Animated::Data(_) => 0,
+        Animated::Data(_) | Animated::Split { .. } => 0,
         Animated::Constant { value } => one(value),
         Animated::Keyframes { keyframes, .. } => keyframes
             .iter()
@@ -816,7 +825,7 @@ fn paint_bytes(paint: &Paint) -> usize {
 
 fn animated_paint_bytes(paint: &Animated<Paint>) -> usize {
     match paint {
-        Animated::Data(_) => 0,
+        Animated::Data(_) | Animated::Split { .. } => 0,
         Animated::Constant { value } => paint_bytes(value),
         Animated::Keyframes { keyframes, .. } => keyframes
             .iter()

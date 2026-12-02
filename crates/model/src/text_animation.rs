@@ -312,7 +312,7 @@ impl TextRunStyle {
     pub const fn is_static(&self) -> bool {
         !matches!(
             self.font_scale,
-            Some(Animated::Keyframes { .. } | Animated::Data(_))
+            Some(Animated::Keyframes { .. } | Animated::Split { .. } | Animated::Data(_))
         )
     }
 
@@ -657,6 +657,9 @@ impl TextAnimatorProperties {
                         .iter()
                         .all(|keyframe| check(keyframe.value.x) && check(keyframe.value.y))
             }
+            Animated::Split { channels } => {
+                crate::animation::valid_channels(channels, 2..=2, check)
+            }
             Animated::Data(_) => true,
         };
         let color = |animation: &Animated<Rgba>| match animation {
@@ -669,7 +672,7 @@ impl TextAnimatorProperties {
                 valid_keyframes(keyframes, *before, *after)
                     && keyframes.iter().all(|key| key.value.is_valid())
             }
-            Animated::Data(_) => false,
+            Animated::Data(_) | Animated::Split { .. } => false,
         };
         self.offset
             .as_ref()

@@ -578,6 +578,16 @@ class AnimatedKeyframes(TypedDict, Generic[T]):
     mode: Literal["keyframes"]
 
 
+class AnimatedSplit(TypedDict):
+    """One animated number per component, each with its own keyframes, curves and
+    extrapolation, or its own data binding.
+    """
+
+    channels: list[Animated[float]]
+    """The components in order: `x` then `y`, or an effect vector's components."""
+    mode: Literal["split"]
+
+
 class AnimatedData(TypedDict):
     """A channel of a data set, followed at render time."""
 
@@ -598,8 +608,10 @@ class AnimatedData(TypedDict):
     """
 
 
-Animated: TypeAlias = "AnimatedConstant[T] | AnimatedKeyframes[T] | AnimatedData"
-"""A value that is constant, controlled by sorted keyframes, or following a data set."""
+Animated: TypeAlias = "AnimatedConstant[T] | AnimatedKeyframes[T] | AnimatedSplit | AnimatedData"
+"""A value that is constant, controlled by sorted keyframes, split into one animated number per
+component, or following a data set.
+"""
 
 
 class AnimatedPointConstant(TypedDict):
@@ -626,6 +638,17 @@ class AnimatedPointKeyframes(TypedDict):
     mode: Literal["keyframes"]
 
 
+class AnimatedPointSplit(TypedDict):
+    """One animated number per axis, each with its own keyframes, curves and extrapolation, or
+    its own data binding. The value has no spatial path of its own: it is wherever the two
+    numbers put it.
+    """
+
+    channels: list[Animated[float]]
+    """The `x` value, then the `y` value."""
+    mode: Literal["split"]
+
+
 class AnimatedPointData(TypedDict):
     """A channel of a data set, followed at render time."""
 
@@ -646,7 +669,7 @@ class AnimatedPointData(TypedDict):
     """
 
 
-AnimatedPoint: TypeAlias = "AnimatedPointConstant | AnimatedPointKeyframes | AnimatedPointData"
+AnimatedPoint: TypeAlias = "AnimatedPointConstant | AnimatedPointKeyframes | AnimatedPointSplit | AnimatedPointData"
 """A position that can move along curves between its keyframes.
 
 Its JSON is an `Animated<Vec2>` plus optional spatial tangents per keyframe. With them,

@@ -1,7 +1,7 @@
 //! Where data can be bound. A value's type decides the kinds it can follow, and the clock its
 //! keyframes are on decides the anchors.
 
-use crate::animation::{Keyed, PlaceType, visit_keyed};
+use crate::animation::{Keyed, PlaceType, bindings_of, point_bindings_of, visit_keyed};
 use crate::{
     BindingProblem, Clip, ClipId, Composition, CompositionId, DataAnchor, DataBinding, DataKind,
     DataOwner, DataSet, DataSetId, DataSpace, DataVia, EffectParamType, Generator, MediaKind,
@@ -124,12 +124,8 @@ fn visual_bindings<'v>(
     visual: &'v VisualProperties,
     visit: &mut dyn FnMut(&str, &'v DataBinding, PlaceType),
 ) {
-    if let Some(binding) = visual.position.data() {
-        visit(&format!("{prefix}.position"), binding, PlaceType::Point);
-    }
-    if let Some(binding) = visual.scale.data() {
-        visit(&format!("{prefix}.scale"), binding, PlaceType::Vec2);
-    }
+    point_bindings_of(&format!("{prefix}.position"), &visual.position, visit);
+    bindings_of(&format!("{prefix}.scale"), &visual.scale, visit);
     if let Some(binding) = visual.rotation_degrees.data() {
         visit(
             &format!("{prefix}.rotation_degrees"),
@@ -218,9 +214,17 @@ impl<'a> Places<'a> {
                     to: transition.to_clip.clone(),
                 };
                 for (name, value) in &transition.effect.params {
-                    if let Some(binding) = value.data() {
-                        let slot = Slot::Param(param_type(&transition.effect, name));
-                        let at = format!("effect.params.{name}");
+                    let mut found = Vec::new();
+                    bindings_of(
+                        &format!("effect.params.{name}"),
+                        value,
+                        &mut |at, binding, place| found.push((at.to_owned(), binding, place)),
+                    );
+                    for (at, binding, place) in found {
+                        let slot = match place {
+                            PlaceType::Effect => Slot::Param(param_type(&transition.effect, name)),
+                            other => slot_of(other),
+                        };
                         self.check(&owner, &at, Clock::Timeline, slot, binding, None)?;
                     }
                 }

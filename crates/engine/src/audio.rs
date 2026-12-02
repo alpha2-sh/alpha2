@@ -2700,7 +2700,7 @@ fn next_fade_edge(clip: &ActiveAudioClip, ticks: i64) -> Option<i64> {
 fn constant_value(animation: &Animated<f32>) -> Option<f32> {
     match animation {
         Animated::Constant { value } => Some(*value),
-        Animated::Data(_) => None,
+        Animated::Data(_) | Animated::Split { .. } => None,
         Animated::Keyframes { keyframes, .. } => match keyframes.as_slice() {
             [only] => Some(only.value),
             _ => None,

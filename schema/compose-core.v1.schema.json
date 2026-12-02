@@ -92,7 +92,7 @@
       "description": "A value over a node's time: a constant, a ramp from one value to another, or keys. Times are\nseconds from the node's start."
     },
     "Animated_EffectValue": {
-      "description": "A value that is constant, controlled by sorted keyframes, or following a data set.",
+      "description": "A value that is constant, controlled by sorted keyframes, split into one animated number per\ncomponent, or following a data set.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -129,6 +129,156 @@
               "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_EffectValue"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "mode": {
+              "const": "keyframes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "keyframes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One animated number per component, each with its own keyframes, curves and\nextrapolation, or its own data binding.",
+          "properties": {
+            "channels": {
+              "description": "The components in order: `x` then `y`, or an effect vector's components.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 4,
+              "minItems": 2,
+              "type": "array"
+            },
+            "mode": {
+              "const": "split",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "channels"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A channel of a data set, followed at render time.",
+          "properties": {
+            "channel": {
+              "description": "The channel followed.",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/DataSetId",
+              "description": "The data set, a `points` or `scalars` one."
+            },
+            "mode": {
+              "const": "data",
+              "type": "string"
+            },
+            "offset": {
+              "description": "`[x, y]` added after the space mapping, in that space's normalized units (points only).",
+              "items": {
+                "format": "float",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "remap": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DataRemap"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A linear map of the value (scalars only)."
+            },
+            "space": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DataSpace"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where a point is read (points with `via` only, where it is required)."
+            },
+            "via": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DataVia"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The reader whose time map gives source time: required for a source-anchored set,\nforbidden for a timeline-anchored one."
+            }
+          },
+          "required": [
+            "mode",
+            "data",
+            "channel"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Animated_float": {
+      "description": "A value that is constant, controlled by sorted keyframes, split into one animated number per\ncomponent, or following a data set.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A value without animation.",
+          "properties": {
+            "mode": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "description": "Value used at every timestamp.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "mode",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Values evaluated from their keyframe sequence.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "Strictly ascending keyframes.",
+              "items": {
+                "$ref": "#/$defs/Keyframe_float"
               },
               "maxItems": 100000,
               "type": "array"
@@ -7186,6 +7336,31 @@
         "value": {
           "$ref": "#/$defs/EffectValue",
           "description": "Value at `time`."
+        }
+      },
+      "required": [
+        "time",
+        "value",
+        "interpolation"
+      ],
+      "type": "object"
+    },
+    "Keyframe_float": {
+      "additionalProperties": false,
+      "description": "One timestamped control value.",
+      "properties": {
+        "interpolation": {
+          "$ref": "#/$defs/Interpolation",
+          "description": "Interpolation from this keyframe to its successor."
+        },
+        "time": {
+          "$ref": "#/$defs/MediaTime",
+          "description": "Timestamp of this value. Timeline time, except composition time in a composition node's\nsettings and picture time in a shapes or layout generator's tree."
+        },
+        "value": {
+          "description": "Value at `time`.",
+          "format": "float",
+          "type": "number"
         }
       },
       "required": [

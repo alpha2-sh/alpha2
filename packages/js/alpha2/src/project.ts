@@ -2734,7 +2734,21 @@ function validVec2(value: unknown): boolean {
   return isRecord(value) && finiteNumber(value.x) && finiteNumber(value.y);
 }
 
+function splitChannels(animation: unknown): readonly unknown[] | undefined {
+  return isRecord(animation) &&
+    animation.mode === "split" &&
+    Array.isArray(animation.channels)
+    ? (animation.channels as readonly unknown[])
+    : undefined;
+}
+
 function validVec2Animation(animation: unknown): boolean {
+  const channels = splitChannels(animation);
+  if (channels !== undefined)
+    return (
+      channels.length === 2 &&
+      channels.every((channel) => validScalarAnimation(channel))
+    );
   const values = animationValues<unknown>(animation);
   return values !== undefined && values.every(validVec2);
 }
@@ -2794,6 +2808,12 @@ function validEffectValue(value: unknown): boolean {
 // All values share one type, and `enum` and `bool` keyframes must hold.
 function validEffectParam(param: unknown): boolean {
   if (isRecord(param) && param.mode === "data") return true;
+  const channels = splitChannels(param);
+  if (channels !== undefined)
+    return (
+      (channels.length === 2 || channels.length === 4) &&
+      channels.every((channel) => validScalarAnimation(channel))
+    );
   const values = animationValues<unknown>(param);
   if (values === undefined || !values.every(validEffectValue)) return false;
   const types = new Set(
@@ -2922,11 +2942,20 @@ function acceptsBuiltinParam(
   if (isRecord(animation) && animation.mode === "data") {
     return param.type === "float" || param.type === "vec2";
   }
-  const values = animationValues<unknown>(animation) ?? [];
   const scalar = (value: unknown): boolean =>
     finiteNumber(value) &&
     (param.min === undefined || Math.fround(value) >= param.min) &&
     (param.max === undefined || Math.fround(value) <= param.max);
+  const channels = splitChannels(animation);
+  if (channels !== undefined)
+    return (
+      channels.length ===
+        (param.type === "vec2" ? 2 : param.type === "vec4" ? 4 : -1) &&
+      channels.every((channel) =>
+        (animationValues<unknown>(channel) ?? []).every(scalar),
+      )
+    );
+  const values = animationValues<unknown>(animation) ?? [];
   return values.every((held) => {
     if (!isRecord(held) || held.type !== param.type) return false;
     const value = held.value;
@@ -3690,6 +3719,12 @@ function validAnimatorProperties(properties: unknown): boolean {
   if (!isRecord(properties)) return false;
   const vec2 = (animation: unknown, low: number, high: number) => {
     if (animation === undefined) return true;
+    const channels = splitChannels(animation);
+    if (channels !== undefined)
+      return (
+        channels.length === 2 &&
+        channels.every((channel) => validScalarAnimation(channel, low, high))
+      );
     const values = animationValues<unknown>(animation);
     return (
       values !== undefined &&
@@ -4265,6 +4300,25 @@ function layoutAnimatedIssue(
     : { at, problem: LAYOUT_PROBLEM.outOfRange };
 }
 
+function layoutVec2Issue(
+  animation: unknown,
+  at: string,
+): LayoutIssue | undefined {
+  const channels = splitChannels(animation);
+  if (channels === undefined)
+    return layoutAnimatedIssue(animation, at, validVec2);
+  if (channels.length !== 2) return { at, problem: LAYOUT_PROBLEM.outOfRange };
+  for (const [index, channel] of channels.entries()) {
+    const issue = layoutScalarIssue(
+      channel,
+      `${at}.channels[${index}]`,
+      () => true,
+    );
+    if (issue) return issue;
+  }
+  return undefined;
+}
+
 function layoutScalarIssue(
   animation: unknown,
   at: string,
@@ -4423,7 +4477,7 @@ function layoutFieldsIssue(
         lengthInBounds(y)
       );
     }) ??
-    layoutAnimatedIssue(node.scale, field("scale"), validVec2) ??
+    layoutVec2Issue(node.scale, field("scale")) ??
     layoutScalarIssue(
       node.rotation_degrees,
       field("rotation_degrees"),
@@ -4781,6 +4835,9 @@ function shapeVec2Issue(
   check: (value: Vec2) => boolean,
 ): ShapeIssue | undefined {
   if (animation === undefined) return undefined;
+  const channels = splitChannels(animation);
+  if (channels !== undefined)
+    return splitIssue(channels, at, (value) => check({ x: value, y: value }));
   const values = animationValues<unknown>(animation);
   if (values === undefined) {
     return { at, problem: SHAPE_PROBLEM.invalidKeyframes };
@@ -4788,6 +4845,24 @@ function shapeVec2Issue(
   return values.every((value) => validVec2(value) && check(value as Vec2))
     ? undefined
     : { at, problem: SHAPE_PROBLEM.outOfRange };
+}
+
+/** Mirrors `split` in the model's value checks. */
+function splitIssue(
+  channels: readonly unknown[],
+  at: string,
+  check: (value: number) => boolean,
+): ShapeIssue | undefined {
+  if (channels.length !== 2) return { at, problem: SHAPE_PROBLEM.outOfRange };
+  for (const [index, channel] of channels.entries()) {
+    const values = animationValues<unknown>(channel);
+    const here = `${at}.channels[${index}]`;
+    if (values === undefined)
+      return { at: here, problem: SHAPE_PROBLEM.invalidKeyframes };
+    if (!values.every((value) => finiteNumber(value) && check(value)))
+      return { at: here, problem: SHAPE_PROBLEM.outOfRange };
+  }
+  return undefined;
 }
 
 /** Mirrors `valid_point_animation`. */
@@ -4800,6 +4875,8 @@ function shapePointIssue(
   at: string,
 ): ShapeIssue | undefined {
   if (animation === undefined) return undefined;
+  const channels = splitChannels(animation);
+  if (channels !== undefined) return splitIssue(channels, at, () => true);
   const values = animationValues<unknown>(animation);
   if (values === undefined) {
     return { at, problem: SHAPE_PROBLEM.invalidKeyframes };

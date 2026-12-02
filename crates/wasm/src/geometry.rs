@@ -223,6 +223,21 @@ pub(crate) fn motion_path(point_json: &str, width: u32, height: u32) -> Result<S
             f64::from(value.y) * scale.y,
         )
     };
+    if let AnimatedPoint::Split { channels } = &point {
+        let polyline: Vec<Value> = split_motion_times(channels)
+            .into_iter()
+            .map(|time| {
+                let at = alpha2_eval::sample_point(
+                    &point,
+                    time,
+                    aspect(size),
+                    &alpha2_eval::SampleContext::NONE,
+                );
+                json!({ "x": at.x, "y": at.y })
+            })
+            .collect();
+        return to_text(&polyline);
+    }
     let keys: Vec<_> = match &point {
         AnimatedPoint::Constant { value } => vec![(
             pixel(*value).to_point(),
@@ -239,13 +254,43 @@ pub(crate) fn motion_path(point_json: &str, width: u32, height: u32) -> Result<S
                 )
             })
             .collect(),
-        AnimatedPoint::Data(_) => Vec::new(),
+        AnimatedPoint::Data(_) | AnimatedPoint::Split { .. } => Vec::new(),
     };
     let polyline: Vec<Value> = alpha2_geometry::spatial::motion_polyline(&keys, MOTION_SAMPLES)
         .into_iter()
         .map(|at| json!({ "x": at.x / scale.x, "y": at.y / scale.y }))
         .collect();
     to_text(&polyline)
+}
+
+fn split_motion_times(channels: &[alpha2_model::Animated<f32>]) -> Vec<MediaTime> {
+    let mut keys: Vec<i64> = channels
+        .iter()
+        .filter_map(|channel| match channel {
+            alpha2_model::Animated::Keyframes { keyframes, .. } => Some(keyframes),
+            _ => None,
+        })
+        .flatten()
+        .map(|keyframe| keyframe.time.ticks())
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let Some(last) = keys.last().copied() else {
+        return vec![MediaTime::ZERO];
+    };
+    let mut times = Vec::new();
+    for pair in keys.windows(2) {
+        let span = i128::from(pair[1]) - i128::from(pair[0]);
+        for step in 0..MOTION_SAMPLES {
+            let offset = span * i128::from(step) / i128::from(MOTION_SAMPLES);
+            times.push(MediaTime(
+                i64::try_from(i128::from(pair[0]) + offset).unwrap_or(pair[0]),
+            ));
+        }
+    }
+    times.push(MediaTime(last));
+    times.dedup();
+    times
 }
 
 /// Geometry queries on fixed inputs that the browser module must also answer

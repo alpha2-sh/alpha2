@@ -1838,6 +1838,9 @@ impl<'a> Context<'a> {
         let position = match &moved.position {
             AnimatedPoint::Constant { value } => Animated::Constant { value: *value },
             AnimatedPoint::Data(binding) => Animated::Data(binding.clone()),
+            AnimatedPoint::Split { channels } => Animated::Split {
+                channels: channels.clone(),
+            },
             AnimatedPoint::Keyframes { keyframes, .. } => Animated::keyed(
                 keyframes
                     .iter()
@@ -2699,7 +2702,9 @@ impl<'a> Context<'a> {
                 Vec2::new(value.x * factor, value.y * factor)
             };
             let breakpoints = match &base {
-                Animated::Constant { .. } | Animated::Data(_) => Vec::new(),
+                Animated::Constant { .. } | Animated::Data(_) | Animated::Split { .. } => {
+                    Vec::new()
+                }
                 Animated::Keyframes { keyframes, .. } => keyframes
                     .iter()
                     .map(|keyframe| keyframe.time.ticks())
@@ -3372,6 +3377,7 @@ fn map_animated<T, U>(animation: Animated<T>, map: impl Fn(T) -> U) -> Animated<
     match animation {
         Animated::Constant { value } => Animated::Constant { value: map(value) },
         Animated::Data(binding) => Animated::Data(binding),
+        Animated::Split { channels } => Animated::Split { channels },
         Animated::Keyframes { keyframes, .. } => Animated::keyed(
             keyframes
                 .into_iter()
@@ -3401,7 +3407,9 @@ fn windowed(opacity: &Animated<f32>, start: i64, end: i64, len: i64) -> Animated
     }
     match opacity {
         Animated::Constant { value } => keyframes.push(hold(start, *value)),
-        Animated::Data(_) => keyframes.push(hold(start, sample_scalar(opacity, start))),
+        Animated::Data(_) | Animated::Split { .. } => {
+            keyframes.push(hold(start, sample_scalar(opacity, start)));
+        }
         Animated::Keyframes { keyframes: own, .. } => {
             let inside = own
                 .iter()
@@ -3431,7 +3439,7 @@ fn windowed(opacity: &Animated<f32>, start: i64, end: i64, len: i64) -> Animated
 fn sample_scalar(animation: &Animated<f32>, time: i64) -> f32 {
     match animation {
         Animated::Constant { value } => *value,
-        Animated::Data(_) => 0.0,
+        Animated::Data(_) | Animated::Split { .. } => 0.0,
         Animated::Keyframes { keyframes, .. } => {
             let after = keyframes.partition_point(|keyframe| keyframe.time.ticks() <= time);
             match (
@@ -4029,7 +4037,7 @@ fn keyed<T: Clone + PartialEq>(
 fn sample_linear(animation: &Animated<Vec2>, time: i64) -> Vec2 {
     match animation {
         Animated::Constant { value } => *value,
-        Animated::Data(_) => Vec2::default(),
+        Animated::Data(_) | Animated::Split { .. } => Vec2::default(),
         Animated::Keyframes { keyframes, .. } => {
             let after = keyframes.partition_point(|keyframe| keyframe.time.ticks() <= time);
             match (

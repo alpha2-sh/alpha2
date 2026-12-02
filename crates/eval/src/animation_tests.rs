@@ -856,3 +856,134 @@ fn a_value_that_only_holds_repeats_like_a_held_number() {
     assert_eq!(sample_hold(&continued, MediaTime(FIRST - 50)), "0.125");
     assert_eq!(sample_hold(&continued, MediaTime(LAST + 50)), "0.75");
 }
+
+fn ramp(from: f32, to: f32, start: i64, end: i64) -> Animated<f32> {
+    keyed(&[
+        (start, from, Interpolation::Linear),
+        (end, to, Interpolation::Hold),
+    ])
+}
+
+#[test]
+fn a_split_value_samples_each_channel_at_its_own_keys() {
+    let x = ramp(0.0, 1.0, 0, 100);
+    let y = extrapolated(
+        &[
+            (50, 2.0, value_curve(ValueBezier::unweighted(1.5, 1.5))),
+            (70, 2.0, Interpolation::Hold),
+        ],
+        Extrapolation::Hold,
+        Extrapolation::Repeat,
+    );
+    let scale: Animated<Vec2> = Animated::Split {
+        channels: vec![x.clone(), y.clone()],
+    };
+    for time in [-10, 0, 25, 50, 60, 70, 85, 100, 130] {
+        assert_eq!(
+            sample_vec2(&scale, MediaTime(time), &NONE),
+            Vec2::new(scalar(&x, time), scalar(&y, time)),
+            "{time}"
+        );
+    }
+    assert!(sample_vec2(&scale, MediaTime(60), &NONE).y > 2.0);
+    let partial: Animated<Vec2> = Animated::Split {
+        channels: vec![x.clone()],
+    };
+    assert_eq!(
+        sample_vec2(&partial, MediaTime(50), &NONE),
+        Vec2::new(0.5, 0.0)
+    );
+    assert_eq!(
+        scalar(
+            &Animated::Split {
+                channels: vec![x, y]
+            },
+            50
+        )
+        .to_bits(),
+        0.0_f32.to_bits()
+    );
+}
+
+#[test]
+fn a_split_position_has_no_spatial_path() {
+    let x = ramp(0.0, 1.0, 0, 100);
+    let y = ramp(0.0, 1.0, 0, 100);
+    let split = AnimatedPoint::Split {
+        channels: vec![x, y],
+    };
+    let curved = AnimatedPoint::keyed(vec![
+        point_key(0, Vec2::new(0.0, 0.0), Vec2::new(0.0, 0.8), Vec2::default()),
+        point_key(
+            100,
+            Vec2::new(1.0, 1.0),
+            Vec2::default(),
+            Vec2::new(-0.8, 0.0),
+        ),
+    ]);
+    for aspect in [1.0, 16.0 / 9.0] {
+        for time in [0, 25, 50, 75, 100] {
+            let at = sample_point(&split, MediaTime(time), aspect, &NONE);
+            #[expect(clippy::cast_precision_loss, reason = "a small time")]
+            let straight = time as f32 / 100.0;
+            assert_eq!(at, Vec2::new(straight, straight), "{time}");
+        }
+    }
+    let bowed = sample_point(&curved, MediaTime(50), 1.0, &NONE);
+    assert!((bowed.x - bowed.y).abs() > 0.1, "{bowed:?}");
+}
+
+#[test]
+fn a_split_scale_with_keys_at_the_same_times_matches_per_component_curves() {
+    let ease = Interpolation::CubicBezier(CubicBezier::new(0.25, 0.1, 0.25, 1.0));
+    let together = keyed(&[
+        (0, Vec2::new(1.0, 3.0), ease.clone()),
+        (200, Vec2::new(2.0, -1.0), Interpolation::Linear),
+        (300, Vec2::new(0.5, 0.5), Interpolation::Hold),
+    ]);
+    let channel = |read: fn(Vec2) -> f32| {
+        keyed(&[
+            (0, read(Vec2::new(1.0, 3.0)), ease.clone()),
+            (200, read(Vec2::new(2.0, -1.0)), Interpolation::Linear),
+            (300, read(Vec2::new(0.5, 0.5)), Interpolation::Hold),
+        ])
+    };
+    let split: Animated<Vec2> = Animated::Split {
+        channels: vec![channel(|value| value.x), channel(|value| value.y)],
+    };
+    for time in -20..=320 {
+        assert_eq!(
+            sample_vec2(&split, MediaTime(time), &NONE),
+            sample_vec2(&together, MediaTime(time), &NONE),
+            "{time}"
+        );
+    }
+}
+
+#[test]
+fn a_split_effect_vector_samples_its_channels_as_an_interpolated_value() {
+    let channels = vec![
+        ramp(0.0, 1.0, 0, 100),
+        Animated::Constant { value: 0.25 },
+        ramp(1.0, 0.0, 0, 100),
+        Animated::Constant { value: 0.75 },
+    ];
+    let pair: Animated<EffectValue> = Animated::Split {
+        channels: channels[..2].to_vec(),
+    };
+    assert_eq!(
+        sample_effect_param(&pair, MediaTime(50), &NONE),
+        EffectParamValue {
+            value: EffectValue::Vec2([0.5, 0.25]),
+            interpolated: true,
+        }
+    );
+    let four: Animated<EffectValue> = Animated::Split { channels };
+    assert_eq!(
+        sample_effect_param(&four, MediaTime(25), &NONE),
+        EffectParamValue {
+            value: EffectValue::Vec4([0.25, 0.25, 0.75, 0.75]),
+            interpolated: true,
+        }
+    );
+}

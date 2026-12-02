@@ -241,7 +241,14 @@ pub fn advance_headroom(animators: &[TextAnimator], runs: &[TextRun]) -> f32 {
         else {
             continue;
         };
-        let largest_scale = largest(scale, |value| value.x, *ANIMATOR_SCALE.end()).max(0.0);
+        let widest = *ANIMATOR_SCALE.end();
+        let largest_scale = match scale {
+            Animated::Split { channels } => channels
+                .first()
+                .map_or(f64::from(widest), |x| largest(x, |value| *value, widest)),
+            scale => largest(scale, |value| value.x, widest),
+        }
+        .max(0.0);
         let selection = match &animator.selector {
             TextSelector::Range { amount, .. } => {
                 largest(amount, |value| *value, 1.0).clamp(0.0, 1.0)
@@ -292,7 +299,7 @@ fn largest<T>(animated: &Animated<T>, component: impl Fn(&T) -> f32, bound: f32)
             .zip(keyframes.iter().skip(1).map(Some).chain([None]))
             .map(|(left, right)| segment_largest(left, right, &component))
             .fold(f64::NEG_INFINITY, f64::max),
-        Animated::Data(_) => f64::from(bound),
+        Animated::Data(_) | Animated::Split { .. } => f64::from(bound),
     }
 }
 

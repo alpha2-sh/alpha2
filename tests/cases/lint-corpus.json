@@ -410,6 +410,119 @@
     ]
   },
   {
+    "name": "an-unreached-keyframe-names-its-split-channel",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "visual": {
+                  "position": {
+                    "mode": "split",
+                    "channels": [
+                      {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": 0.5,
+                            "interpolation": { "type": "linear" }
+                          },
+                          {
+                            "time": 60000,
+                            "value": 0.5,
+                            "interpolation": { "type": "linear" }
+                          }
+                        ]
+                      },
+                      {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": 0.5,
+                            "interpolation": { "type": "linear" }
+                          },
+                          {
+                            "time": 200000,
+                            "value": 0.5,
+                            "interpolation": { "type": "linear" }
+                          },
+                          {
+                            "time": 300000,
+                            "value": 0.5,
+                            "interpolation": { "type": "linear" }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "anchor": { "x": 0.5, "y": 0.5 },
+                  "scale": {
+                    "mode": "split",
+                    "channels": [
+                      { "mode": "constant", "value": 1 },
+                      {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 150000,
+                            "value": 0.5,
+                            "interpolation": { "type": "linear" }
+                          },
+                          {
+                            "time": 160000,
+                            "value": 0.5,
+                            "interpolation": { "type": "linear" }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "rotation_degrees": { "mode": "constant", "value": 0 },
+                  "opacity": { "mode": "constant", "value": 1 }
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": [
+      {
+        "kind": "unreached_keyframe",
+        "owner": { "type": "clip", "clip": "c1" },
+        "property": "visual.position.channels[1]",
+        "time": 300000
+      },
+      {
+        "kind": "unreached_keyframe",
+        "owner": { "type": "clip", "clip": "c1" },
+        "property": "visual.scale.channels[1]",
+        "time": 160000
+      }
+    ]
+  },
+  {
     "name": "clips-under-an-opaque-fill",
     "project": {
       "schema_version": 1,

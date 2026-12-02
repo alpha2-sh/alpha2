@@ -1161,10 +1161,50 @@ mod schema {
                 ("master", Via),
             ]
         );
-        assert_eq!(
-            project.audio.gain.via_clip().map(crate::ClipId::as_str),
-            Some("renamed")
-        );
+        let mut read_through = Vec::new();
+        project
+            .audio
+            .gain
+            .via_clips(&mut |clip| read_through.push(clip.as_str().to_owned()));
+        assert_eq!(read_through, ["renamed"]);
+    }
+
+    #[test]
+    fn the_reference_walker_reaches_bindings_in_split_channels() {
+        use crate::TimelineValue;
+        let mut project = every_timeline_place();
+        let through = |clip: &str| {
+            crate::Animated::<f32>::Data(Box::new(
+                serde_json::from_value(
+                    json!({ "data": "d", "channel": "c", "via": { "clip": clip } }),
+                )
+                .expect("binding"),
+            ))
+        };
+        let visual = &mut project.timeline.tracks[0].clips[0].visual;
+        visual.position = crate::AnimatedPoint::Split {
+            channels: vec![through("x"), through("y")],
+        };
+        visual.scale = crate::Animated::Split {
+            channels: vec![crate::Animated::Constant { value: 1.0 }, through("z")],
+        };
+        let mut found = Vec::new();
+        project.for_each_clip_reference_mut(&mut |_, kind, clip| {
+            if kind == crate::ClipReference::Via {
+                found.push(clip.as_str().to_owned());
+                *clip = crate::ClipId::new(format!("{}-part", clip.as_str())).expect("id");
+            }
+        });
+        assert_eq!(found, ["x", "y", "z"]);
+        let mut renamed = Vec::new();
+        let visual = &project.timeline.tracks[0].clips[0].visual;
+        visual
+            .position
+            .via_clips(&mut |clip| renamed.push(clip.as_str().to_owned()));
+        visual
+            .scale
+            .via_clips(&mut |clip| renamed.push(clip.as_str().to_owned()));
+        assert_eq!(renamed, ["x-part", "y-part", "z-part"]);
     }
 
     #[test]

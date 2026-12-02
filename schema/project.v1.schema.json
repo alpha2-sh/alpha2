@@ -120,6 +120,30 @@
         },
         {
           "additionalProperties": false,
+          "description": "One animated number per axis, each with its own keyframes, curves and extrapolation, or\nits own data binding. The value has no spatial path of its own: it is wherever the two\nnumbers put it.",
+          "properties": {
+            "channels": {
+              "description": "The `x` value, then the `y` value.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "mode": {
+              "const": "split",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "channels"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A channel of a data set, followed at render time.",
           "properties": {
             "channel": {
@@ -191,7 +215,7 @@
       ]
     },
     "Animated_EffectValue": {
-      "description": "A value that is constant, controlled by sorted keyframes, or following a data set.",
+      "description": "A value that is constant, controlled by sorted keyframes, split into one animated number per\ncomponent, or following a data set.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -240,6 +264,30 @@
           "required": [
             "mode",
             "keyframes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One animated number per component, each with its own keyframes, curves and\nextrapolation, or its own data binding.",
+          "properties": {
+            "channels": {
+              "description": "The components in order: `x` then `y`, or an effect vector's components.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 4,
+              "minItems": 2,
+              "type": "array"
+            },
+            "mode": {
+              "const": "split",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "channels"
           ],
           "type": "object"
         },
@@ -316,7 +364,7 @@
       ]
     },
     "Animated_Vec2": {
-      "description": "A value that is constant, controlled by sorted keyframes, or following a data set.",
+      "description": "A value that is constant, controlled by sorted keyframes, split into one animated number per\ncomponent, or following a data set.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -365,6 +413,30 @@
           "required": [
             "mode",
             "keyframes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One animated number per component, each with its own keyframes, curves and\nextrapolation, or its own data binding.",
+          "properties": {
+            "channels": {
+              "description": "The components in order: `x` then `y`, or an effect vector's components.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "mode": {
+              "const": "split",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "channels"
           ],
           "type": "object"
         },
@@ -441,7 +513,7 @@
       ]
     },
     "Animated_float": {
-      "description": "A value that is constant, controlled by sorted keyframes, or following a data set.",
+      "description": "A value that is constant, controlled by sorted keyframes, split into one animated number per\ncomponent, or following a data set.",
       "oneOf": [
         {
           "additionalProperties": false,

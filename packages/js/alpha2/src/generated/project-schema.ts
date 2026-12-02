@@ -767,7 +767,8 @@ export type AlignContent =
 export type AlignItems = "start" | "center" | "end" | "stretch";
 
 /**
- * A value that is constant, controlled by sorted keyframes, or following a data set.
+ * A value that is constant, controlled by sorted keyframes, split into one animated number per
+ * component, or following a data set.
  */
 export type Animated<T> =
   | {
@@ -797,6 +798,17 @@ export type Animated<T> =
        * Values evaluated from their keyframe sequence.
        */
       readonly mode: "keyframes";
+    }
+  | {
+      /**
+       * The components in order: `x` then `y`, or an effect vector's components.
+       */
+      readonly channels: readonly Animated<number>[];
+      /**
+       * One animated number per component, each with its own keyframes, curves and
+       * extrapolation, or its own data binding.
+       */
+      readonly mode: "split";
     }
   | {
       /**
@@ -868,6 +880,18 @@ export type AnimatedPoint =
        * Values evaluated from their keyframe sequence.
        */
       readonly mode: "keyframes";
+    }
+  | {
+      /**
+       * The `x` value, then the `y` value.
+       */
+      readonly channels: readonly [Animated<number>, Animated<number>];
+      /**
+       * One animated number per axis, each with its own keyframes, curves and extrapolation, or
+       * its own data binding. The value has no spatial path of its own: it is wherever the two
+       * numbers put it.
+       */
+      readonly mode: "split";
     }
   | {
       /**
