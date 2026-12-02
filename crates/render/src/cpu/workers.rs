@@ -4,6 +4,8 @@
 /// Approximate pixels per band: enough to amortize scheduling, small enough to stay in cache.
 const BAND_PIXELS: usize = 16_384;
 
+const BANDS_WANTED_PER_THREAD: usize = 2;
+
 type Progress = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 std::thread_local! {
@@ -174,6 +176,23 @@ impl Workers {
         self.chunks_with(pixels, rows.saturating_mul(width), rows, init, draw);
     }
 
+    pub(crate) fn weighted_bands_with<T: Send, S: Send>(
+        &self,
+        pixels: &mut [T],
+        width: usize,
+        row_work_pixels: usize,
+        init: impl Fn() -> S + Sync + Send,
+        draw: impl Fn(&mut S, usize, &mut [T]) + Sync + Send,
+    ) {
+        if width == 0 || pixels.is_empty() {
+            return;
+        }
+        let rows = self.fixed_rows.unwrap_or_else(|| {
+            weighted_band_rows(self.threads, width, pixels.len() / width, row_work_pixels)
+        });
+        self.chunks_with(pixels, rows.saturating_mul(width), rows, init, draw);
+    }
+
     /// As [`Self::bands_with`] over `items` that each cover `item_pixels` pixels (one row of
     /// chroma, say): bands hold whole items, `draw` gets the index of its first item.
     pub(crate) fn items_with<T: Send, S: Send>(
@@ -206,7 +225,7 @@ impl Workers {
             draw(scratch, row, chunk);
         };
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(pool) = &self.pool {
+        if let Some(pool) = self.pool.as_ref().filter(|_| items.len() > length) {
             use rayon::prelude::*;
             use std::sync::{Mutex, TryLockError};
             // The last slot serves a caller outside the pool.
@@ -273,6 +292,17 @@ fn band_rows(width: usize) -> usize {
     (BAND_PIXELS / width).clamp(1, 64)
 }
 
+fn weighted_band_rows(threads: usize, width: usize, rows: usize, row_work_pixels: usize) -> usize {
+    let unweighted = band_rows(width);
+    let bands_wanted = threads * BANDS_WANTED_PER_THREAD;
+    if threads == 1 || rows.div_ceil(unweighted) >= bands_wanted {
+        return unweighted;
+    }
+    let rows_of_one_band_of_work = (BAND_PIXELS / row_work_pixels.max(1)).max(1);
+    let rows_of_the_bands_wanted = rows.div_ceil(bands_wanted);
+    unweighted.min(rows_of_one_band_of_work.max(rows_of_the_bands_wanted))
+}
+
 impl crate::layout_pack::Bands for Workers {
     fn rows_per_band(&self, _chroma_rows: usize, row_pixels: usize) -> usize {
         self.band_rows(row_pixels)
@@ -308,5 +338,51 @@ mod tests {
             workers.bands(&mut pixels, width, |_, chunk| chunk.fill(3));
             assert_eq!(reported.load(Ordering::Relaxed), 18, "the report ended");
         }
+    }
+
+    #[test]
+    fn rows_that_cost_more_than_their_pixels_get_lower_bands_only_while_threads_lack_bands() {
+        for width in [1, 100, 204, 256, 1280, 1920, 3840, 20_000] {
+            let unweighted = band_rows(width);
+            for rows in [1, 7, 64, 113, 720, 1080, 2160] {
+                for threads in [1, 2, 8, 24, 64] {
+                    assert_eq!(
+                        weighted_band_rows(threads, width, rows, width),
+                        unweighted,
+                        "rows that cost their pixels: {width} x {rows} on {threads} threads"
+                    );
+                    for row_work in [width * 2, width * 64, width * 4096] {
+                        let weighted = weighted_band_rows(threads, width, rows, row_work);
+                        assert!((1..=unweighted).contains(&weighted));
+                        let bands_wanted = threads * BANDS_WANTED_PER_THREAD;
+                        if threads == 1 || rows.div_ceil(unweighted) >= bands_wanted {
+                            assert_eq!(weighted, unweighted);
+                        } else {
+                            assert!(rows.div_ceil(weighted) <= bands_wanted);
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(weighted_band_rows(24, 204, 113, 204 * 8 * 64), 3);
+        assert_eq!(weighted_band_rows(8, 204, 113, 204 * 8 * 64), 8);
+        assert_eq!(weighted_band_rows(24, 204, 113, 204 * 4), 20);
+    }
+
+    #[test]
+    fn one_band_is_drawn_on_the_calling_thread() {
+        let workers = Workers::new(4);
+        let caller = std::thread::current().id();
+        let mut pixels = vec![0_u8; 64];
+        workers.bands_with(
+            &mut pixels,
+            8,
+            || (),
+            |(), _, chunk| {
+                assert_eq!(std::thread::current().id(), caller);
+                chunk.fill(1);
+            },
+        );
+        assert!(pixels.iter().all(|pixel| *pixel == 1));
     }
 }

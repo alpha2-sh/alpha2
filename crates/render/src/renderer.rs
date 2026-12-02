@@ -410,9 +410,6 @@ impl QualityState {
 }
 
 impl Renderer {
-    /// Most layers an 8-bit intermediate sums as equal shares of one picture.
-    pub const EIGHT_BIT_SUMMED_LAYERS: u32 = 8;
-
     pub(crate) fn uniform_alignment(&self) -> u64 {
         u64::from(self.limits.min_uniform_buffer_offset_alignment.max(1))
     }
@@ -1053,16 +1050,6 @@ impl Renderer {
             IntermediateFormat::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
             _ => wgpu::TextureFormat::Rgba8Unorm,
         }
-    }
-
-    /// Most layers one composite may sum as equal shares of a picture (plus-lighter at an opacity
-    /// of one over their number): `None` on a half-float intermediate,
-    /// [`Self::EIGHT_BIT_SUMMED_LAYERS`] on an 8-bit one, which rounds every stored pass, so its
-    /// sum can be a few 8-bit codes from the exact one and differ between devices.
-    #[must_use]
-    pub fn max_summed_layers(&self) -> Option<u32> {
-        (self.intermediate_format() == wgpu::TextureFormat::Rgba8Unorm)
-            .then_some(Self::EIGHT_BIT_SUMMED_LAYERS)
     }
 
     /// Returns allocation and reuse counters for intermediate render targets.

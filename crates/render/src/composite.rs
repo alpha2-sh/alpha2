@@ -403,7 +403,7 @@ impl Renderer {
             || label.to_owned(),
             || {
                 crate::gpu_errors::create_checked(self.gpu.device(), || {
-                    composite_pipeline(
+                    stored_format_pipeline(
                         self.gpu.device(),
                         [&cached.bind_group_layout, &self.linear_sampler.layout],
                         &cached.shader,
@@ -428,10 +428,18 @@ impl Renderer {
 
     /// Drawn layers by index with their reachable target pixels and tier; skips layers that miss
     /// or have zero opacity.
-    #[cfg_attr(not(test), allow(clippy::unused_self))]
     pub(crate) fn drawn_layers(
         &self,
         visuals: impl Iterator<Item = LayerTransform>,
+        size: RenderSize,
+    ) -> Vec<(usize, PixelRect, LayerTier)> {
+        self.drawn_content_layers(visuals.map(|visual| (visual, None)), size)
+    }
+
+    #[cfg_attr(not(test), allow(clippy::unused_self))]
+    pub(crate) fn drawn_content_layers(
+        &self,
+        layers: impl Iterator<Item = (LayerTransform, Option<PixelRect>)>,
         size: RenderSize,
     ) -> Vec<(usize, PixelRect, LayerTier)> {
         #[cfg(test)]
@@ -440,13 +448,18 @@ impl Renderer {
             .load(std::sync::atomic::Ordering::Relaxed);
         #[cfg(not(test))]
         let full_frame = false;
-        visuals
+        layers
             .enumerate()
-            .filter_map(|(index, visual)| {
+            .filter_map(|(index, (visual, content))| {
                 if is_degenerate(visual) || is_invisible(visual) {
                     return None;
                 }
-                let bounds = layer_bounds(visual, size);
+                let bounds = layer_bounds(visual, size).and_then(|bounds| match content {
+                    None => Some(bounds),
+                    Some(content) => {
+                        Some(bounds.intersection(content)).filter(|shared| shared.area() > 0)
+                    }
+                });
                 // Drawn full-frame in tests, a layer keeps its bounded tier so the pipeline
                 // matches.
                 let tier = LayerTier::of(bounds.unwrap_or(PixelRect::EMPTY), size);
@@ -629,6 +642,37 @@ struct BatchPreparationContext<'a> {
     background: [f32; 4],
 }
 
+pub(crate) const LAYER_SLOT_FLOATS: usize = 16;
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "pixel coordinates far below 2^24"
+)]
+pub(crate) fn layer_slot(
+    visual: LayerTransform,
+    blend_mode: f32,
+    bounds: PixelRect,
+) -> [f32; LAYER_SLOT_FLOATS] {
+    [
+        visual.position[0],
+        visual.position[1],
+        visual.anchor[0],
+        visual.anchor[1],
+        visual.scale[0],
+        visual.scale[1],
+        visual.rotation_degrees.to_radians(),
+        visual.opacity,
+        blend_mode,
+        0.0,
+        0.0,
+        0.0,
+        bounds.x as f32,
+        bounds.y as f32,
+        (bounds.x + bounds.width) as f32,
+        (bounds.y + bounds.height) as f32,
+    ]
+}
+
 /// Writes a batch's `BatchParams` and binds its textures, filling unused slots with the first
 /// layer's. Without `backdrop` the batch composites over the background.
 fn prepare_batch(
@@ -655,30 +699,12 @@ fn prepare_batch(
         context.background[3],
     ];
     values[..controls.len()].copy_from_slice(&controls);
-    for ((layer, bounds, _), slot) in batch
-        .iter()
-        .zip(values[controls.len()..].as_chunks_mut::<16>().0)
-    {
-        let visual = layer.visual;
-        #[allow(clippy::cast_precision_loss)]
-        slot.copy_from_slice(&[
-            visual.position[0],
-            visual.position[1],
-            visual.anchor[0],
-            visual.anchor[1],
-            visual.scale[0],
-            visual.scale[1],
-            visual.rotation_degrees.to_radians(),
-            visual.opacity,
-            layer.blend_mode.shader_value(),
-            0.0,
-            0.0,
-            0.0,
-            bounds.x as f32,
-            bounds.y as f32,
-            (bounds.x + bounds.width) as f32,
-            (bounds.y + bounds.height) as f32,
-        ]);
+    for ((layer, bounds, _), slot) in batch.iter().zip(
+        values[controls.len()..]
+            .as_chunks_mut::<LAYER_SLOT_FLOATS>()
+            .0,
+    ) {
+        *slot = layer_slot(layer.visual, layer.blend_mode.shader_value(), *bounds);
     }
     let uniform = uniforms.write(bytemuck::cast_slice(&values))?;
     let texture = |slot: usize| {
@@ -712,7 +738,11 @@ fn prepare_batch(
 
 /// Clears `target` to `stored`, a value its format holds exactly, so the clear matches what a
 /// layer pass writes for the same background.
-fn clear_target(encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, stored: [f32; 4]) {
+pub(crate) fn clear_target(
+    encoder: &mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    stored: [f32; 4],
+) {
     let color = stored_color(stored);
     let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("alpha2 layer clear pass"),
@@ -733,10 +763,10 @@ fn clear_target(encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, 
 }
 
 #[derive(Copy, Clone)]
-struct PassTarget {
-    load: wgpu::LoadOp<wgpu::Color>,
+pub(crate) struct PassTarget {
+    pub(crate) load: wgpu::LoadOp<wgpu::Color>,
     /// Only these pixels are drawn; the whole target when `None`.
-    scissor: Option<PixelRect>,
+    pub(crate) scissor: Option<PixelRect>,
 }
 
 impl PassTarget {
@@ -754,7 +784,7 @@ fn stored_color(stored: [f32; 4]) -> wgpu::Color {
 }
 
 /// Draws one batch into `target`, full-frame or scissored, after loading or clearing it.
-fn encode_batch(
+pub(crate) fn encode_batch(
     encoder: &mut wgpu::CommandEncoder,
     pipeline: &wgpu::RenderPipeline,
     (bind_group, sampler): (&OffsetBindGroup<1>, &crate::bind_group::LinearSampler),
@@ -863,7 +893,7 @@ impl PixelRect {
         }
     }
 
-    fn union(self, other: Self) -> Self {
+    pub(crate) fn union(self, other: Self) -> Self {
         let x = self.x.min(other.x);
         let y = self.y.min(other.y);
         let right = (self.x + self.width).max(other.x + other.width);
@@ -948,7 +978,7 @@ pub(crate) fn stored_background(
 }
 
 const BACKDROP_BINDING: u32 = 8;
-const UNIFORM_BINDING: u32 = 9;
+pub(crate) const UNIFORM_BINDING: u32 = 9;
 
 /// Composite pass layout: a texture per layer slot, backdrop and batch uniform.
 fn batch_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
@@ -978,7 +1008,7 @@ fn batch_uniform_binding() -> wgpu::BindingType {
     }
 }
 
-fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -991,7 +1021,7 @@ fn texture_entry(binding: u32, filterable: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn composite_pipeline(
+pub(crate) fn stored_format_pipeline(
     device: &wgpu::Device,
     [layout, sampler_layout]: [&wgpu::BindGroupLayout; 2],
     shader: &wgpu::ShaderModule,

@@ -263,7 +263,14 @@ impl crate::Renderer {
             rotation_degrees: 0.0,
             opacity: 0.5,
         };
-        let prepared = self.prepare_composite(std::iter::once((visual, size)), size);
+        let prepared = self.prepare_composite(
+            std::iter::once(crate::prepared_frame::PlacedLayer {
+                visual,
+                texture: size,
+                content: None,
+            }),
+            size,
+        );
         let layers = [crate::CompositeLayer {
             texture: source.view(),
             visual,

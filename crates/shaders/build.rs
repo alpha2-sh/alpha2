@@ -20,7 +20,10 @@ const ENTRY_POINTS: &[&str] = &[
 ];
 
 /// Extra builds with one WESL feature enabled: (entry, feature, output name).
-const VARIANTS: &[(&str, &str, &str)] = &[("yuv-to-linear", "u16_planes", "yuv16-to-linear")];
+const VARIANTS: &[(&str, &str, &str)] = &[
+    ("yuv-to-linear", "u16_planes", "yuv16-to-linear"),
+    ("composite", "sum", "composite-sum"),
+];
 
 fn main() {
     println!("cargo:rerun-if-changed=shaders/build");

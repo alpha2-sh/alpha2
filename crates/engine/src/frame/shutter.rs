@@ -9,6 +9,9 @@ use alpha2_time::MediaTime;
 
 use super::{identity_layer, layer_transform};
 
+const _: () =
+    assert!(alpha2_model::MAX_SHUTTER_SAMPLES as usize <= alpha2_render::MAX_SUM_PLACEMENTS);
+
 #[derive(Copy, Clone, Debug)]
 pub(super) struct FrameMotion {
     shutter: Option<FrameShutter>,
@@ -30,12 +33,12 @@ pub(super) enum Placement {
 }
 
 impl FrameMotion {
-    pub(super) fn new(frame: &FrameDesc<'_>, size: RenderSize, most_samples: u32) -> Self {
+    pub(super) fn new(frame: &FrameDesc<'_>, size: RenderSize) -> Self {
         let (width, height) = frame.canvas.unwrap_or((size.width, size.height));
         Self {
             shutter: frame
                 .shutter
-                .and_then(|shutter| shutter.capped(most_samples)),
+                .and_then(|shutter| shutter.capped(alpha2_model::MAX_SHUTTER_SAMPLES)),
             canvas_pixels: (f64::from(width), f64::from(height)),
         }
     }
@@ -165,15 +168,15 @@ impl Placement {
         source: RenderNodeId,
         opacity_unit: f32,
     ) -> Result<RenderNodeId, RenderError> {
-        let layers = match self {
+        match self {
             Self::Plain(visual) => {
                 let mut visual = layer_transform(*visual);
                 visual.opacity = (visual.opacity / opacity_unit).min(1.0);
-                vec![GraphLayer {
+                graph.add_composite(vec![GraphLayer {
                     source,
                     visual,
                     blend_mode: BlendMode::Normal,
-                }]
+                }])
             }
             Self::Averaged(samples) => {
                 debug_assert!(samples.len().is_power_of_two());
@@ -182,22 +185,19 @@ impl Placement {
                     reason = "a shutter has at most 64 samples"
                 )]
                 let share = 1.0 / samples.len() as f32;
-                samples
-                    .iter()
-                    .map(|sample| {
-                        let mut visual = layer_transform(*sample);
-                        visual.opacity = (visual.opacity / opacity_unit).min(1.0) * share;
-                        GraphLayer {
-                            source,
-                            visual,
-                            blend_mode: BlendMode::PlusLighter,
-                        }
-                    })
-                    .collect()
+                graph.add_sum(
+                    source,
+                    samples
+                        .iter()
+                        .map(|sample| {
+                            let mut visual = layer_transform(*sample);
+                            visual.opacity = (visual.opacity / opacity_unit).min(1.0) * share;
+                            visual
+                        })
+                        .collect(),
+                )
             }
-        };
-        graph
-            .add_composite(layers)
-            .map_err(GraphError::into_render_error)
+        }
+        .map_err(GraphError::into_render_error)
     }
 }

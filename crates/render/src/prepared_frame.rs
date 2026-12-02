@@ -3,6 +3,7 @@
 use crate::composite::{LayerTier, PixelRect};
 use crate::graph::{RenderGraph, RenderNode, RenderNodeId};
 use crate::registry::RegisteredEffect;
+use crate::sum::{PreparedSum, SUM_UNIFORM_FLOATS, is_identity_placement, sum_bounds};
 use crate::uniform::{
     BATCH_UNIFORM_FLOATS, RUNTIME_UNIFORM_WORDS, aligned_uniform_end, float_uniform_bytes,
     param_uniform_bytes,
@@ -18,6 +19,7 @@ pub(crate) enum PreparedNode {
     Nothing,
     Effect(Option<Shared<RegisteredEffect>>),
     Composite(PreparedComposite),
+    Sum(PreparedSum),
     Vector {
         scene: Option<Result<Box<crate::vector::PreparedVector>, crate::RenderError>>,
     },
@@ -96,6 +98,13 @@ impl PreparedFrame {
         }
     }
 
+    pub(crate) fn sum(&self, node: RenderNodeId) -> Option<&PreparedSum> {
+        match self.node(node) {
+            PreparedNode::Sum(sum) => Some(sum),
+            _ => None,
+        }
+    }
+
     pub(crate) fn uniform_capacity(
         &self,
         sources: &[SourceWorkTicket<'_>],
@@ -117,10 +126,15 @@ impl PreparedFrame {
                 PreparedNode::Composite(composite) => {
                     composite_uniform_end(cursor, composite, alignment)
                 }
+                PreparedNode::Sum(sum) if !sum.drawn.is_empty() => {
+                    aligned_uniform_end(cursor, float_uniform_bytes(SUM_UNIFORM_FLOATS), alignment)
+                }
                 PreparedNode::Vector {
                     scene: Some(Ok(scene)),
                 } => aligned_uniform_end(cursor, scene.uniform_bytes(alignment), alignment),
-                PreparedNode::Nothing | PreparedNode::Vector { .. } => cursor,
+                PreparedNode::Nothing | PreparedNode::Sum(_) | PreparedNode::Vector { .. } => {
+                    cursor
+                }
             });
         match pack {
             FramePack::Nothing => cursor,
@@ -195,14 +209,21 @@ impl Renderer {
                 | RenderNode::Generator { effect, .. } => {
                     PreparedNode::Effect(self.effects().get(effect))
                 }
-                RenderNode::Composite { layers, .. } => PreparedNode::Composite(
-                    self.prepare_composite(
-                        layers
-                            .iter()
-                            .map(|layer| (layer.visual, layer_texture_size(graph, layer.source))),
+                RenderNode::Composite { layers, .. } => {
+                    PreparedNode::Composite(self.prepare_composite(
+                        layers.iter().map(|layer| PlacedLayer {
+                            visual: layer.visual,
+                            texture: layer_texture_size(graph, layer.source),
+                            content: layer_content(graph, layer),
+                        }),
                         graph.size,
-                    ),
-                ),
+                    ))
+                }
+                RenderNode::Sum { source, placements } => PreparedNode::Sum(self.prepare_sum(
+                    placements,
+                    layer_texture_size(graph, *source),
+                    graph.size,
+                )),
                 RenderNode::Vector { .. } => PreparedNode::Vector { scene: None },
             };
         }
@@ -211,11 +232,14 @@ impl Renderer {
 
     pub(crate) fn prepare_composite(
         &self,
-        layers: impl Iterator<Item = (crate::LayerTransform, RenderSize)> + Clone,
+        layers: impl Iterator<Item = PlacedLayer>,
         size: RenderSize,
     ) -> PreparedComposite {
-        let drawn = self.drawn_layers(layers.clone().map(|(visual, _)| visual), size);
-        let textures = layers.collect::<Vec<_>>();
+        let layers = layers.collect::<Vec<_>>();
+        let drawn = self.drawn_content_layers(
+            layers.iter().map(|layer| (layer.visual, layer.content)),
+            size,
+        );
         let max_filter_samples = self.quality_controls().max_filter_samples;
         let batches = crate::composite::composite_batches(&drawn, self.composite_batch_layers())
             .into_iter()
@@ -224,7 +248,9 @@ impl Renderer {
                 let mut work =
                     crate::FrameCost::of(crate::composite::COMPOSITE_PASS_COST, region.area());
                 for (index, layer_bounds, _) in &drawn[range.clone()] {
-                    let (visual, texture) = textures[*index];
+                    let PlacedLayer {
+                        visual, texture, ..
+                    } = layers[*index];
                     let samples =
                         crate::composite::layer_samples(visual, texture, size, max_filter_samples);
                     work.add_cost(crate::FrameCost::of(
@@ -247,6 +273,22 @@ impl Renderer {
             batches,
             pass: crate::submission_pilot::PassKind::Composite.key(size.pixels()),
         }
+    }
+}
+
+#[derive(Copy, Clone)]
+pub(crate) struct PlacedLayer {
+    pub(crate) visual: crate::LayerTransform,
+    pub(crate) texture: RenderSize,
+    pub(crate) content: Option<PixelRect>,
+}
+
+fn layer_content(graph: &RenderGraph<'_>, layer: &crate::GraphLayer) -> Option<PixelRect> {
+    match &graph.nodes[layer.source.index] {
+        RenderNode::Sum { placements, .. } if is_identity_placement(layer.visual) => {
+            Some(sum_bounds(placements, graph.size).unwrap_or(PixelRect::EMPTY))
+        }
+        _ => None,
     }
 }
 

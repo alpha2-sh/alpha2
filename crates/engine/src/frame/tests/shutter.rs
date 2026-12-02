@@ -27,7 +27,7 @@ fn point(x: f32, y: f32) -> String {
 }
 
 fn panning(travel: f32, canvas_width: u32) -> String {
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a canvas width far below 2^24")]
     let half = travel * 60.0 / canvas_width as f32;
     format!(
         r#""position": {}"#,
@@ -172,16 +172,7 @@ fn over_transparency(project: &EngineProject, time: i64) -> FrameDesc<'_> {
 }
 
 fn placement(frame: &FrameDesc<'_>, clip: usize, size: RenderSize) -> Placement {
-    placement_of_at_most(alpha2_model::MAX_SHUTTER_SAMPLES, frame, clip, size)
-}
-
-fn placement_of_at_most(
-    most_samples: u32,
-    frame: &FrameDesc<'_>,
-    clip: usize,
-    size: RenderSize,
-) -> Placement {
-    let motion = FrameMotion::new(frame, size, most_samples);
+    let motion = FrameMotion::new(frame, size);
     let clip = &frame.visual[clip];
     motion.placement(
         clip.visual.expect("a visual clip"),
@@ -194,9 +185,8 @@ fn placement_of_at_most(
     )
 }
 
-fn samples(renderer: &Renderer, frame: &FrameDesc<'_>, clip: usize) -> Vec<EvaluatedVisual> {
-    let most = crate::capabilities::max_shutter_samples(renderer);
-    match placement_of_at_most(most, frame, clip, size()) {
+fn samples(frame: &FrameDesc<'_>, clip: usize) -> Vec<EvaluatedVisual> {
+    match placement(frame, clip, size()) {
         Placement::Averaged(samples) => samples,
         Placement::Plain(visual) => panic!("not averaged: {visual:?}"),
     }
@@ -219,7 +209,7 @@ fn encoded(light: f32) -> f32 {
 }
 
 fn mean(pictures: &[Vec<u8>], linear_light: bool) -> Vec<u8> {
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a count of at most 64 pictures")]
     let share = 1.0 / pictures.len() as f32;
     let mut sums = vec![[0.0_f32; 4]; pictures[0].len() / 4];
     for picture in pictures {
@@ -237,7 +227,11 @@ fn mean(pictures: &[Vec<u8>], linear_light: bool) -> Vec<u8> {
             sum[3] += share * alpha;
         }
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a value clamped to 0..=255"
+    )]
     let code = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     sums.iter()
         .flat_map(|sum| {
@@ -280,10 +274,13 @@ fn mean_of_placements(
     )
 }
 
-// An 8-bit render target rounds every stored pass.
+// An 8-bit render target rounds each placement drawn alone and the sum to a code.
 fn close(renderer: &Renderer) -> u8 {
-    if rgba8_intermediate(renderer) { 3 } else { 1 }
+    if rgba8_intermediate(renderer) { 2 } else { 1 }
 }
+
+// A faint edge stored premultiplied in 8 bits loses colour before it meets a backdrop.
+const EIGHT_BIT_OVER_A_BACKGROUND: u8 = 10;
 
 fn worst_difference(actual: &[u8], expected: &[u8]) -> u8 {
     assert_eq!(actual.len(), expected.len());
@@ -335,7 +332,7 @@ fn a_moving_layer_is_the_average_of_its_placements() {
     let renderer = gpu_renderer();
     let project = one_card(&panning(6.0, W), "");
     let frame = over_transparency(&project, AT);
-    let samples = samples(&renderer, &frame, 0);
+    let samples = samples(&frame, 0);
     assert_eq!(samples.len(), 8);
     let blurred = draw(&renderer, &frame, size());
     let reference = mean_of_placements(&frame, 0, &samples, |fixed| draw(&renderer, fixed, size()));
@@ -384,11 +381,9 @@ fn a_card_that_moves_and_turns_matches_its_golden() {
     let renderer = gpu_renderer();
     let project = card_that_moves_and_turns();
     let frame = frame_at(&project, AT);
-    assert_eq!(
-        samples(&renderer, &frame, 0).len(),
-        if rgba8_intermediate(&renderer) { 8 } else { 16 }
-    );
-    // An 8-bit intermediate rounds each sample's pass, and GPUs round those apart.
+    assert_eq!(samples(&frame, 0).len(), 16);
+    // GPUs round the sum's faint 8-bit edges a code apart, which grows where they meet the
+    // background.
     let rgba8 = |name, adapter_contains| alpha2_golden_support::Variant {
         name,
         scope: alpha2_golden_support::Scope {
@@ -435,7 +430,7 @@ fn the_average_is_taken_in_the_projects_blend_space() {
     });
     let frame = over_transparency(&project, AT);
     assert_eq!(frame.blend_space, alpha2_model::BlendSpace::SrgbEncoded);
-    let samples = samples(&renderer, &frame, 0);
+    let samples = samples(&frame, 0);
     let blurred = draw(&renderer, &frame, size());
     let pictures = samples
         .iter()
@@ -467,11 +462,8 @@ fn rotation_and_scale_blur_as_translation_does() {
         "",
     );
     let frame = over_transparency(&project, AT);
-    let samples = samples(&renderer, &frame, 0);
-    assert_eq!(
-        samples.len(),
-        if rgba8_intermediate(&renderer) { 8 } else { 16 }
-    );
+    let samples = samples(&frame, 0);
+    assert_eq!(samples.len(), 16);
     assert!(samples.windows(2).all(|pair| {
         pair[0].rotation_degrees < pair[1].rotation_degrees && pair[0].scale.x < pair[1].scale.x
     }));
@@ -493,7 +485,7 @@ fn opacity_is_averaged_with_the_placement() {
         &format!(r#"{}, "opacity": {}"#, panning(1.5, W), linear("0", "1")),
     );
     let frame = over_transparency(&project, 16_000);
-    let samples = samples(&renderer, &frame, 0);
+    let samples = samples(&frame, 0);
     assert_eq!(samples.len(), 8);
     assert!(samples[0].opacity < 0.055 && samples[7].opacity > 0.078);
     let blurred = draw(&renderer, &frame, size());
@@ -536,12 +528,12 @@ fn a_layer_past_its_last_keyframe_or_on_a_value_curve_blurs_at_sub_frame_times()
 
     let continued = one_card(&position(r#", "after": "linear""#), "");
     let frame = over_transparency(&continued, past_the_last_key);
-    let straight = samples(&renderer, &frame, 0);
+    let straight = samples(&frame, 0);
     assert_eq!(straight.len(), 4);
     let shutter = frame.shutter.expect("a shutter");
     for (index, sample) in straight.iter().enumerate() {
         let time = shutter.sample_time(frame.time, u32::try_from(index).expect("few"), 4);
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss, reason = "tick counts far below 2^24")]
         let expected = 0.2 + 1.2 * (time.ticks() - 60_000) as f32 / 60_000.0;
         assert!((sample.position.x - expected).abs() < 1e-4, "{sample:?}");
     }
@@ -556,7 +548,7 @@ fn a_layer_past_its_last_keyframe_or_on_a_value_curve_blurs_at_sub_frame_times()
 
     let curved = one_card(turning, "");
     let frame = over_transparency(&curved, AT);
-    let turned = samples(&renderer, &frame, 0);
+    let turned = samples(&frame, 0);
     assert!(turned.len() >= 4);
     assert!(
         turned
@@ -581,6 +573,87 @@ fn a_layer_past_its_last_keyframe_or_on_a_value_curve_blurs_at_sub_frame_times()
     assert!(
         worst <= close(&renderer) + 1,
         "{worst} codes from the mean of the placements"
+    );
+}
+
+#[test]
+fn a_layer_turning_along_its_path_and_a_stepped_one_are_sampled_between_frames() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let along_a_path = r#""position": { "mode": "path",
+        "path": { "subpaths": [ { "closed": false, "vertices": [
+            { "point": { "x": 0.23, "y": 0.27 }, "out_tangent": { "x": 0.3, "y": 0 } },
+            { "point": { "x": 0.77, "y": 0.73 }, "in_tangent": { "x": 0, "y": -0.26 } } ] } ] },
+        "distance": { "mode": "keyframes", "keyframes": [
+            { "time": 0, "value": 0, "interpolation": { "type": "linear" } },
+            { "time": 60000, "value": 1, "interpolation": { "type": "hold" } } ] } },
+        "orient": "path""#;
+    let oriented = one_card(along_a_path, "");
+    let frame = over_transparency(&oriented, 30_000);
+    let shutter = frame.shutter.expect("a shutter");
+    let aspect = f64::from(W) / f64::from(H);
+    let at_its_own_time = |frame: &FrameDesc<'_>, index: usize, count: usize| {
+        let time = shutter.sample_time(
+            frame.time,
+            u32::try_from(index).expect("few"),
+            u32::try_from(count).expect("few"),
+        );
+        let visual = alpha2_eval::sample_visual(
+            frame.visual[0].motion.expect("marked"),
+            time,
+            aspect,
+            &frame.visual[0].data,
+        );
+        (time, visual)
+    };
+    let turned = samples(&frame, 0);
+    assert!(turned.len() >= 4);
+    for (index, sample) in turned.iter().enumerate() {
+        assert_eq!(*sample, at_its_own_time(&frame, index, turned.len()).1);
+    }
+    assert!(turned.windows(2).all(|pair| {
+        (pair[0].rotation_degrees - pair[1].rotation_degrees).abs() > 0.05
+            && pair[0].position != pair[1].position
+    }));
+    let blurred = draw(&renderer, &frame, size());
+    let reference = mean_of_placements(&frame, 0, &turned, |fixed| draw(&renderer, fixed, size()));
+    let worst = worst_difference(&blurred, &reference);
+    assert!(
+        worst <= close(&renderer) + 1,
+        "{worst} codes from the mean of the turned placements"
+    );
+
+    let stepped = one_card(
+        &format!(
+            r#""position": {{ "mode": "keyframes", "keyframes": [
+                {{ "time": 0, "value": {}, "interpolation":
+                  {{ "type": "steps", "count": 4, "position": "end" }} }},
+                {{ "time": {END}, "value": {}, "interpolation": {{ "type": "hold" }} }} ] }}"#,
+            point(0.3, 0.5),
+            point(0.7, 0.5)
+        ),
+        "",
+    );
+    let jump = 120_000;
+    let frame = over_transparency(&stepped, jump);
+    let jumped = samples(&frame, 0);
+    assert!(jumped.len() >= 2);
+    let (before, after) = (jumped[0], jumped[jumped.len() - 1]);
+    assert!(
+        after.position.x - before.position.x > 0.09,
+        "{before:?} {after:?}"
+    );
+    for (index, sample) in jumped.iter().enumerate() {
+        let (time, visual) = at_its_own_time(&frame, index, jumped.len());
+        assert_eq!(*sample, visual);
+        assert_eq!(*sample, if time.ticks() < jump { before } else { after });
+    }
+    let blurred = draw(&renderer, &frame, size());
+    let reference = mean_of_placements(&frame, 0, &jumped, |fixed| draw(&renderer, fixed, size()));
+    let worst = worst_difference(&blurred, &reference);
+    assert!(
+        worst <= close(&renderer),
+        "{worst} codes from the mean of the two steps"
     );
 }
 
@@ -622,7 +695,7 @@ fn the_picture_averaged_is_the_one_at_the_frame_time() {
         ..Document::default()
     });
     let frame = frame_at(&project, AT);
-    assert_eq!(samples(&renderer, &frame, 0).len(), 8);
+    assert_eq!(samples(&frame, 0).len(), 8);
     let green = rgba_texture(&renderer, [0, 200, 0, 255]);
     let red = rgba_texture(&renderer, [200, 0, 0, 255]);
     let pictures = TimedPictures {
@@ -670,7 +743,7 @@ fn a_marked_clip_of_a_generator_effect_places_the_generators_picture_of_the_fram
         ..Document::default()
     });
     let frame = over_transparency(&project, AT);
-    let samples = samples(&renderer, &frame, 0);
+    let samples = samples(&frame, 0);
     assert_eq!(samples.len(), 8);
     let blurred = draw(&renderer, &frame, size());
     let reference = mean_of_placements(&frame, 0, &samples, |fixed| draw(&renderer, fixed, size()));
@@ -919,7 +992,7 @@ fn an_adjustment_clips_coverage_blurs_and_the_backdrop_does_not_move() {
     });
     let frame = frame_at(&adjusted, AT);
     assert!(frame.visual[1].adjustment);
-    let samples = samples(&renderer, &frame, 1);
+    let samples = samples(&frame, 1);
     assert_eq!(samples.len(), 8);
     let blurred = draw(&renderer, &frame, size());
     let pictures = samples
@@ -1044,7 +1117,7 @@ fn the_cpu_renderer_averages_as_the_gpu_does() {
             ..Document::default()
         });
         let frame = frame_at(&project, AT);
-        assert!(samples(&renderer, &frame, 1).len() >= 8);
+        assert!(samples(&frame, 1).len() >= 8);
         assert_edges(&draw_on_cpu(&frame), &draw(&renderer, &frame, size()));
     }
 }
@@ -1117,35 +1190,18 @@ fn a_quality_profile_caps_the_samples_and_zero_turns_the_shutter_off() {
 }
 
 #[test]
-fn an_eight_bit_intermediate_averages_at_most_eight_samples() {
-    use crate::{CapabilityReport, Runtime};
+fn an_eight_bit_intermediate_sums_every_sample_and_rounds_once() {
     let _lock = gpu_test_lock();
     let renderer = gpu_renderer();
     let mut eight = Renderer::new(gpu().with_rgba8_intermediate());
     eight.register_builtins().expect("built-ins compile");
-    let reported = |renderer: &Renderer| {
-        CapabilityReport::new(Runtime::Native, renderer)
-            .gpu
-            .max_shutter_samples
-    };
-    assert_eq!(eight.max_summed_layers(), Some(8));
-    assert_eq!(reported(&eight), 8);
-    assert_eq!(
-        CapabilityReport::cpu(Runtime::Native, &CpuRenderer::new(1))
-            .gpu
-            .max_shutter_samples,
-        64
-    );
     let half_float = !rgba8_intermediate(&renderer);
-    if half_float {
-        assert_eq!(renderer.max_summed_layers(), None);
-        assert_eq!(reported(&renderer), 64);
-    }
 
     for (scale, opacity, background) in [
         (1.0, 1.0, false),
         (0.4, 1.0, false),
-        (1.0, 0.06, true),
+        (1.0, 0.06, false),
+        (1.0, 1.0, true),
         (0.4, 0.06, true),
     ] {
         let visual = format!(
@@ -1162,28 +1218,29 @@ fn an_eight_bit_intermediate_averages_at_most_eight_samples() {
         if !background {
             frame.background = None;
         }
-        assert!(matches!(
-            placement(&frame, 0, size()),
-            Placement::Averaged(samples) if samples.len() == 64
-        ));
+        assert_eq!(samples(&frame, 0).len(), 64);
         let mut of_eight = frame.clone();
         of_eight.shutter = frame.shutter.and_then(|shutter| shutter.capped(8));
         let stored = draw(&eight, &frame, size());
-        assert_eq!(stored, draw(&eight, &of_eight, size()));
+        assert_ne!(stored, draw(&eight, &of_eight, size()));
         if half_float {
-            let exact = draw(&renderer, &of_eight, size());
-            let worst = worst_difference(&stored, &exact);
+            let worst = worst_difference(&stored, &draw(&renderer, &frame, size()));
             assert!(
-                worst <= 2,
-                "scale {scale}, opacity {opacity}: {worst} codes from the half-float average"
+                worst
+                    <= if background {
+                        EIGHT_BIT_OVER_A_BACKGROUND
+                    } else {
+                        1
+                    },
+                "scale {scale}, opacity {opacity}, background {background}: {worst} codes from \
+                 the half-float sum"
             );
-            assert_ne!(draw(&renderer, &frame, size()), exact);
         }
     }
 }
 
 fn looping(travel: f32) -> String {
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a canvas width far below 2^24")]
     let half = travel * 30.0 / W as f32;
     let (from, to) = (point(0.5 - half, 0.5), point(0.5 + half, 0.5));
     format!(
@@ -1203,9 +1260,9 @@ fn the_averaged_layer_is_found_again_when_motion_and_picture_repeat() {
     let project = one_card(&looping(6.0), "");
     let first_pass = frame_at(&project, 40_000);
     let second_pass = frame_at(&project, 160_000);
-    let first_samples = samples(&renderer, &first_pass, 0);
+    let first_samples = samples(&first_pass, 0);
     assert_eq!(first_samples.len(), 8);
-    assert_eq!(first_samples, samples(&renderer, &second_pass, 0));
+    assert_eq!(first_samples, samples(&second_pass, 0));
 
     let first = draw(&renderer, &first_pass, size());
     let after_first = renderer.result_cache_stats();

@@ -2,28 +2,29 @@ import package::fullscreen::{VertexOutput, fullscreen_vertex_flipped};
 
 // Layers per pass, each with its own texture binding; with the backdrop that is nine, within
 // WebGL2's 16. Must match `COMPOSITE_BATCH_LAYERS` in crates/render/src/composite.rs.
-const BATCH_LAYERS: u32 = 8u;
+@if(!sum) const BATCH_LAYERS: u32 = 8u;
+@if(sum) const BATCH_LAYERS: u32 = 64u;
 
 // Intermediate storage format (0 as is, 1 half float, 2 8-bit unorm), fixed per pipeline.
 override STORED_FORMAT: u32 = 1u;
 
 @group(0) @binding(0)
 var source_0: texture_2d<f32>;
-@group(0) @binding(1)
+@group(0) @binding(1) @if(!sum)
 var source_1: texture_2d<f32>;
-@group(0) @binding(2)
+@group(0) @binding(2) @if(!sum)
 var source_2: texture_2d<f32>;
-@group(0) @binding(3)
+@group(0) @binding(3) @if(!sum)
 var source_3: texture_2d<f32>;
-@group(0) @binding(4)
+@group(0) @binding(4) @if(!sum)
 var source_4: texture_2d<f32>;
-@group(0) @binding(5)
+@group(0) @binding(5) @if(!sum)
 var source_5: texture_2d<f32>;
-@group(0) @binding(6)
+@group(0) @binding(6) @if(!sum)
 var source_6: texture_2d<f32>;
-@group(0) @binding(7)
+@group(0) @binding(7) @if(!sum)
 var source_7: texture_2d<f32>;
-@group(0) @binding(8)
+@group(0) @binding(8) @if(!sum)
 var backdrop_texture: texture_2d<f32>;
 @group(1) @binding(0)
 var source_sampler: sampler;
@@ -251,7 +252,7 @@ fn rectangle_coverage(uv: vec2f, footprint: vec2f) -> f32 {
 
 // Layer `index`'s texture size and samples. The switch keeps the surrounding code compiled once
 // for every layer; the one-layer entry point folds it to the first texture.
-fn layer_dimensions(index: u32) -> vec2u {
+@if(!sum) fn layer_dimensions(index: u32) -> vec2u {
     switch index {
         case 0u: { return textureDimensions(source_0); }
         case 1u: { return textureDimensions(source_1); }
@@ -264,7 +265,11 @@ fn layer_dimensions(index: u32) -> vec2u {
     }
 }
 
-fn layer_sample(index: u32, point: vec2f) -> vec4f {
+@if(sum) fn layer_dimensions(index: u32) -> vec2u {
+    return textureDimensions(source_0);
+}
+
+@if(!sum) fn layer_sample(index: u32, point: vec2f) -> vec4f {
     switch index {
         case 0u: { return textureSampleLevel(source_0, source_sampler, point, 0.0); }
         case 1u: { return textureSampleLevel(source_1, source_sampler, point, 0.0); }
@@ -275,6 +280,10 @@ fn layer_sample(index: u32, point: vec2f) -> vec4f {
         case 6u: { return textureSampleLevel(source_6, source_sampler, point, 0.0); }
         default: { return textureSampleLevel(source_7, source_sampler, point, 0.0); }
     }
+}
+
+@if(sum) fn layer_sample(index: u32, point: vec2f) -> vec4f {
+    return textureSampleLevel(source_0, source_sampler, point, 0.0);
 }
 
 fn filtered_source(index: u32, uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
@@ -386,7 +395,7 @@ fn stored_backdrop(value: vec4f) -> vec4f {
 //
 // `looped` is true in `fs`, where a layer runs only on 2 x 2 quads overlapping its bounds. It
 // is false in `fs_layer`, for a large layer alone.
-fn composite_layer(
+@if(!sum) fn composite_layer(
     input: VertexOutput,
     backdrop: vec4f,
     index: u32,
@@ -408,7 +417,7 @@ fn composite_layer(
 }
 
 // The canvas background in the first pass (so no clear is needed), else the backdrop texture.
-fn pass_backdrop(input: VertexOutput) -> vec4f {
+@if(!sum) fn pass_backdrop(input: VertexOutput) -> vec4f {
     var backdrop = batch.background;
     if batch.controls.w < 0.5 {
         backdrop = textureLoad(backdrop_texture, vec2i(input.position.xy), 0);
@@ -418,7 +427,7 @@ fn pass_backdrop(input: VertexOutput) -> vec4f {
 
 // Small layers (under half the target), one to `BATCH_LAYERS` per pass. The count is a uniform
 // so single layers and batches run identical code and store identical bits.
-@fragment
+@fragment @if(!sum)
 fn fs(input: VertexOutput) -> @location(0) vec4f {
     var color = pass_backdrop(input);
     let count = min(u32(batch.controls.z + 0.5), BATCH_LAYERS);
@@ -430,9 +439,40 @@ fn fs(input: VertexOutput) -> @location(0) vec4f {
 
 // A large layer (half the target or more) alone, without the loop's bounds tests, so software
 // rasterizers that execute every branch pay for one step.
-@fragment
+@fragment @if(!sum)
 fn fs_layer(input: VertexOutput) -> @location(0) vec4f {
     return composite_layer(input, pass_backdrop(input), 0u, false);
+}
+
+@if(sum) fn summed(premultiplied: vec3f, alpha: f32, linear_light: bool) -> vec4f {
+    let output_alpha = min(1.0, alpha);
+    if output_alpha <= 0.000001 { return vec4f(0.0); }
+    let clamped = min(vec3f(1.0), premultiplied);
+    var output_color = clamp(clamped / output_alpha, vec3f(0.0), vec3f(1.0));
+    if linear_light { output_color = linear_to_srgb(output_color); }
+    return vec4f(output_color * output_alpha, output_alpha);
+}
+
+@fragment @if(sum)
+fn fs_sum(input: VertexOutput) -> @location(0) vec4f {
+    let linear_light = batch.controls.x < 0.5;
+    let quad = floor(input.position.xy * 0.5) * 2.0;
+    let count = min(u32(batch.controls.z + 0.5), BATCH_LAYERS);
+    var premultiplied = vec3f(0.0);
+    var alpha = 0.0;
+    for (var index = 0u; index < count; index++) {
+        let bounds = batch.layers[index].bounds;
+        if any(quad + 2.0 <= bounds.xy) || any(quad >= bounds.zw) {
+            continue;
+        }
+        let source = sample_source(input, index, true);
+        if source.coverage <= 0.0 || source.color.a <= 0.0 {
+            continue;
+        }
+        premultiplied += straight(source.color, linear_light) * source.color.a;
+        alpha += source.color.a;
+    }
+    return stored(summed(premultiplied, alpha, linear_light));
 }
 
 @vertex
