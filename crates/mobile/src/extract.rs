@@ -413,8 +413,6 @@ impl TimelineAudio {
     }
 }
 
-/// Source needs from the platform's decoders, timeline frames from the still path, timeline
-/// audio from the project mixer.
 struct MobileSupplier<'a> {
     reader: ReaderSupplier<'a, VideoStream, AudioStream>,
     timeline: Option<TimelineFrames>,

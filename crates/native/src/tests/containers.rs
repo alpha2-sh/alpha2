@@ -408,7 +408,6 @@ fn exports_every_container_codec_pair_and_reads_it_back() {
         }
     }
     if pinned() {
-        // The pinned SDK reaches every container that holds video, WebM included.
         for container in with_video() {
             assert!(
                 cases.iter().any(|case| case.container == container),

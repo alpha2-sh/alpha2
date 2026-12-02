@@ -60,7 +60,6 @@ pub(crate) fn request(table: &Value, case: &Value) -> ExtractRequest {
     }
 }
 
-/// The digest fixture as an app writes it: each frame's or block's FNV-1a as two scalars.
 pub(crate) struct Digest {
     descriptor: String,
     /// Cancels this handle from the first frame on, once set.

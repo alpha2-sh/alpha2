@@ -211,8 +211,6 @@ pub(crate) fn to_path(
     to_text(&document_path(&query::to_path(&evaluated, size)))
 }
 
-/// The normalized polyline a position's spatial curves draw between keyframes, or the path of
-/// a `path` position: `[{ x, y }]`.
 pub(crate) fn motion_path(point_json: &str, width: u32, height: u32) -> Result<String, String> {
     let point: AnimatedPoint =
         serde_json::from_str(point_json).map_err(|error| format!("invalid position: {error}"))?;
