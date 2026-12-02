@@ -229,8 +229,6 @@ impl Biquad {
         self.step(channel, input, self.coefficients, true)
     }
 
-    /// Filters one sample of `channel`. When `guarded`, a non-finite input, or an output or
-    /// state that overflows, plays as silence and clears the state.
     #[inline]
     fn step(&mut self, channel: usize, input: f32, coefficients: [f64; 5], guarded: bool) -> f32 {
         let [b0, b1, b2, a1, a2] = coefficients;
