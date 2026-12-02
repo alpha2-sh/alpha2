@@ -329,7 +329,6 @@ pub trait GpuFrameRenderer: FrameRenderer<Image = RenderedTexture> {
 /// [`FrameRenderer::build_frame_graph`] for any renderer; only the effect catalog differs.
 fn build_frame_graph<'a>(
     catalog: &dyn EffectCatalog,
-    most_shutter_samples: u32,
     size: RenderSize,
     frame: &'a FrameDesc<'a>,
     frames: &'a dyn FrameProvider,
@@ -345,7 +344,7 @@ fn build_frame_graph<'a>(
     }
     attach_texts(&mut available, frames, size);
     let captions = caption_layers(frame, frames, size)?;
-    let motion = shutter::FrameMotion::new(frame, size, most_shutter_samples);
+    let motion = shutter::FrameMotion::new(frame, size);
     let graph = frame_graph(catalog, size, frame, motion, &available, &captions)?;
     Ok(FrameGraph {
         report,
@@ -363,13 +362,7 @@ impl FrameRenderer for Renderer {
         frame: &'a FrameDesc<'a>,
         frames: &'a dyn FrameProvider,
     ) -> Result<FrameGraph<'a>, RenderError> {
-        build_frame_graph(
-            self,
-            crate::capabilities::max_shutter_samples(self),
-            size,
-            frame,
-            frames,
-        )
+        build_frame_graph(self, size, frame, frames)
     }
 
     fn render_frame_graph(
@@ -450,7 +443,7 @@ impl FrameRenderer for CpuRenderer {
         frame: &'a FrameDesc<'a>,
         frames: &'a dyn FrameProvider,
     ) -> Result<FrameGraph<'a>, RenderError> {
-        build_frame_graph(self, alpha2_model::MAX_SHUTTER_SAMPLES, size, frame, frames)
+        build_frame_graph(self, size, frame, frames)
     }
 
     fn render_frame_graph(
