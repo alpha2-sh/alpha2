@@ -17,25 +17,27 @@
 use std::collections::HashMap;
 
 use alpha2_audio::{
-    Biquad, BiquadKind, ChannelLayout, Compressor, Ducker, Interpolator, LoudnessMeter,
+    Biquad, BiquadKind, ChannelLayout, Compressor, Controls, Ducker, Interpolator, LoudnessMeter,
     LoudnessReport, PeakLimiter, ProcessCtx, Processor, ProcessorChain, SchroederReverb, Stretch,
     TransportState,
 };
 use alpha2_eval::{ActiveAudioClip, AudioSpanScratch, SampleContext, sample_scalar};
 use alpha2_media::{AudioBlock, AudioBlockProvider, SourceId, SpeakerLayout};
 use alpha2_model::{
-    Animated, AudioEffect, ClipId, EqBandKind, LOOP_FADE_SECONDS, LoopMode, MAX_GAIN, MasterAudio,
-    TimeMap, TrackId,
+    Animated, AudioEffect, ClipId, Domain, EqBandKind, LOOP_FADE_SECONDS, LoopMode, MAX_GAIN,
+    MasterAudio, TimeMap, TrackId,
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND, TimeRange};
 
 use crate::downmix::{ChannelMix, Downmix};
 use crate::{EngineError, EngineProject};
 
+mod control;
 mod edge;
 mod graph;
 mod stretch_read;
 
+use control::{ChainControl, Param, Retuned};
 use edge::{AfterFader, BlockRun, DelayedTap, ENVELOPE_PLANES, Edge, Input, KeyInput};
 use graph::{Format, MasterChain, MixGraph};
 use stretch_read::{StretchSlot, stretched_request, stretches};
@@ -122,6 +124,7 @@ struct MixNode {
     gain: Animated<f32>,
     pan: Animated<f32>,
     chain: ProcessorChain,
+    control: ChainControl,
     keys: Vec<KeyInput>,
     /// The bus's samples for the block, valid only while [`Self::live`].
     output: [Vec<f32>; 2],
@@ -170,7 +173,7 @@ struct ClipSlot {
 /// ([`alpha2_model::Project::audio_effect_load`]), not by the whole timeline.
 struct ClipChain {
     effects: Vec<AudioEffect>,
-    chain: Option<ProcessorChain>,
+    chain: Option<(ProcessorChain, ChainControl)>,
     /// The block that last ran the chain.
     ran_in: u64,
     /// Samples the chain delays its input by.
@@ -201,6 +204,7 @@ pub struct AudioRenderer {
     slot_of_clip: HashMap<ClipId, (usize, usize)>,
     span_scratch: AudioSpanScratch,
     master_chain: ProcessorChain,
+    master_control: ChainControl,
     /// Samples the master chain delays its input by.
     master_latency: i64,
     /// The longest latency from any clip's source to the output.
@@ -281,8 +285,14 @@ impl AudioRenderer {
         }
 
         let mut master_chain = ProcessorChain::new(layout);
-        let master_layout = push_effects(&mut master_chain, &project.audio.effects);
+        let mut master_layout =
+            push_effects(&mut master_chain, &project.audio.effects, sample_rate);
         master_chain.prepare(sample_rate, max_block);
+        let master_control = ChainControl::new(
+            std::mem::take(&mut master_layout.retuned),
+            &master_chain,
+            max_block,
+        );
         let limiter = project.audio.limiter.map(|limiter| {
             let mut peak = PeakLimiter::new(limiter.threshold, limiter.release_ms);
             peak.prepare(sample_rate, max_block);
@@ -335,6 +345,7 @@ impl AudioRenderer {
             slot_of_clip,
             span_scratch: AudioSpanScratch::default(),
             master_chain,
+            master_control,
             master_latency,
             lookahead,
             history,
@@ -603,7 +614,7 @@ impl AudioRenderer {
         // Built chains stay allocated; the next block drops the ones it does not mix.
         for &(bus, position) in &self.live_chains {
             if let Some(clip) = self.nodes[bus].clips[position].chain.as_mut() {
-                if let Some(chain) = clip.chain.as_mut() {
+                if let Some((chain, _)) = clip.chain.as_mut() {
                     chain.reset();
                 }
                 clip.next_input = None;
@@ -845,7 +856,7 @@ impl AudioRenderer {
                 missing_sources.push(clip.source_id.clone());
             }
             if let Some(slot) = read.slot {
-                self.apply_clip_chain(slot, read.first, transport, window.count);
+                self.apply_clip_chain(slot, read.first, transport, window.count, &context);
             }
             self.mix_clip_into_bus(
                 clip,
@@ -1439,6 +1450,7 @@ impl AudioRenderer {
         input: i64,
         transport: TransportState,
         count: usize,
+        context: &SampleContext<'_>,
     ) {
         let ctx = self.ctx(input, transport);
         let (layout, sample_rate, max_block) = (self.layout, self.sample_rate, self.max_block);
@@ -1449,7 +1461,7 @@ impl AudioRenderer {
             self.live_chains.push((bus, position));
         }
         let effects = &clip_chain.effects;
-        let chain = clip_chain
+        let (chain, control) = clip_chain
             .chain
             .get_or_insert_with(|| clip_processors(effects, layout, sample_rate, max_block));
         clip_chain.ran_in = self.blocks_mixed;
@@ -1457,7 +1469,14 @@ impl AudioRenderer {
             chain.reset();
         }
         clip_chain.next_input = Some(input + i64::try_from(count).unwrap_or(0));
-        chain.process_in_place(&ctx, &mut self.clip_a, &mut self.clip_b, count);
+        let controls = control.fill(input, count, sample_rate, context);
+        chain.process_in_place_controlled(
+            &ctx,
+            &controls,
+            &mut self.clip_a,
+            &mut self.clip_b,
+            count,
+        );
         #[cfg(test)]
         self.note_held();
     }
@@ -1564,7 +1583,7 @@ impl AudioRenderer {
             if node >= self.track_count {
                 self.sum_into_bus(node, start, frames, stages, context);
             }
-            self.run_chain(node, start, transport, frames, stages);
+            self.run_chain(node, start, transport, frames, stages, context);
             if self.nodes[node].feeds_taps() {
                 self.feed_delayed_taps(node, start, frames, stages, context);
             }
@@ -1578,6 +1597,7 @@ impl AudioRenderer {
         transport: TransportState,
         frames: usize,
         stages: Stages,
+        context: &SampleContext<'_>,
     ) {
         let channels = self.layout.channels();
         let sample_rate = self.sample_rate;
@@ -1597,17 +1617,21 @@ impl AudioRenderer {
             self.bus_in[channel][..frames].copy_from_slice(&bus.output[channel][..frames]);
         }
         if bus.keys.is_empty() {
+            let controls = bus.control.fill(input, frames, sample_rate, context);
             let block = (&self.bus_in, &mut bus.output, frames);
-            process_block(&mut bus.chain, ctx, channels, &[], block);
+            process_block(&mut bus.chain, ctx, channels, &[], &controls, block);
             return;
         }
         let mut chain = std::mem::replace(&mut bus.chain, ProcessorChain::new(self.layout));
+        let mut control = std::mem::replace(&mut bus.control, ChainControl::none());
         let mut output = std::mem::take(&mut bus.output);
         let keys = edge::key_planes(&self.nodes[index].keys, &self.nodes, frames);
+        let controls = control.fill(input, frames, sample_rate, context);
         let block = (&self.bus_in, &mut output, frames);
-        process_block(&mut chain, ctx, channels, &keys, block);
+        process_block(&mut chain, ctx, channels, &keys, &controls, block);
         let bus = &mut self.nodes[index];
         bus.chain = chain;
+        bus.control = control;
         bus.output = output;
     }
 
@@ -1690,8 +1714,18 @@ impl AudioRenderer {
         let input_ctx = self.ctx(master_input, transport);
         let ctx = &self.ctx(start_sample, transport);
         let keys = edge::key_planes(&self.master_keys, &self.nodes, frames);
+        let controls = self
+            .master_control
+            .fill(master_input, frames, self.sample_rate, context);
         let block = (&self.mix, &mut self.output, frames);
-        process_block(&mut self.master_chain, &input_ctx, channels, &keys, block);
+        process_block(
+            &mut self.master_chain,
+            &input_ctx,
+            channels,
+            &keys,
+            &controls,
+            block,
+        );
         if let Some(gain) = constant_value(&self.master.gain) {
             let gain = gain.clamp(0.0, MAX_GAIN);
             for channel in 0..channels {
@@ -1775,7 +1809,8 @@ fn clip_slots(
             id: clip.id.clone(),
             chain: (!clip.audio.effects.is_empty()).then(|| {
                 // Built once to measure latency and history, then dropped.
-                let chain = clip_processors(&clip.audio.effects, layout, sample_rate, max_block);
+                let (chain, _) =
+                    clip_processors(&clip.audio.effects, layout, sample_rate, max_block);
                 ClipChain {
                     effects: clip.audio.effects.clone(),
                     chain: None,
@@ -1795,11 +1830,12 @@ fn clip_processors(
     layout: ChannelLayout,
     sample_rate: u32,
     max_block: usize,
-) -> ProcessorChain {
+) -> (ProcessorChain, ChainControl) {
     let mut chain = ProcessorChain::new(layout);
-    push_effects(&mut chain, effects);
+    let retuned = push_effects(&mut chain, effects, sample_rate).retuned;
     chain.prepare_nodes(sample_rate, max_block);
-    chain
+    let control = ChainControl::new(retuned, &chain, max_block);
+    (chain, control)
 }
 
 fn assign_leads(graph: &mut MixGraph, master_lead: i64, settling: Settling) -> i64 {
@@ -1886,6 +1922,7 @@ struct ChainLayout {
     first_processor_of_effect: Vec<usize>,
     key_slot_of_effect: Vec<Option<usize>>,
     processors: usize,
+    retuned: Vec<Retuned>,
 }
 
 impl ChainLayout {
@@ -1899,13 +1936,27 @@ impl ChainLayout {
     fn key_slot(&self, effect: usize) -> Option<usize> {
         self.key_slot_of_effect.get(effect).copied().flatten()
     }
+
+    fn retune(&mut self, params: Vec<Param>) {
+        if control::varies(&params) {
+            self.retuned.push(Retuned {
+                processor: self.processors,
+                params,
+            });
+        }
+    }
 }
 
-fn push_effects(chain: &mut ProcessorChain, effects: &[AudioEffect]) -> ChainLayout {
+fn push_effects(
+    chain: &mut ProcessorChain,
+    effects: &[AudioEffect],
+    sample_rate: u32,
+) -> ChainLayout {
     let mut layout = ChainLayout {
         first_processor_of_effect: Vec::with_capacity(effects.len()),
         key_slot_of_effect: Vec::with_capacity(effects.len()),
         processors: 0,
+        retuned: Vec::new(),
     };
     for effect in effects {
         layout.first_processor_of_effect.push(layout.processors);
@@ -1913,21 +1964,23 @@ fn push_effects(chain: &mut ProcessorChain, effects: &[AudioEffect]) -> ChainLay
         match effect {
             AudioEffect::Eq { bands } => {
                 for band in bands {
-                    push_effect(
-                        chain,
-                        Biquad::new(
-                            match band.kind {
-                                EqBandKind::Peaking => BiquadKind::Peaking,
-                                EqBandKind::LowPass => BiquadKind::LowPass,
-                                EqBandKind::HighPass => BiquadKind::HighPass,
-                            },
-                            band.frequency_hz,
-                            band.q,
-                            band.gain_db,
-                        ),
-                    );
+                    let kind = match band.kind {
+                        EqBandKind::Peaking => BiquadKind::Peaking,
+                        EqBandKind::LowPass => BiquadKind::LowPass,
+                        EqBandKind::HighPass => BiquadKind::HighPass,
+                    };
+                    let params = vec![
+                        Param::new(&band.frequency_hz, Domain::EQ_FREQUENCY_HZ),
+                        Param::new(&band.q, Domain::EQ_Q),
+                        Param::new(&band.gain_db, Domain::EQ_GAIN_DB),
+                    ];
+                    let filter = control::slowest_to_settle(&params, sample_rate, |values| {
+                        Biquad::new(kind, values[0], values[1], values[2])
+                    });
+                    push_effect(chain, filter);
+                    layout.retune(params);
+                    layout.processors += 1;
                 }
-                layout.processors += bands.len();
             }
             AudioEffect::Compressor {
                 threshold_db,
@@ -1937,18 +1990,19 @@ fn push_effects(chain: &mut ProcessorChain, effects: &[AudioEffect]) -> ChainLay
                 lookahead_ms,
                 sidechain,
             } => {
-                let compressor = Compressor::new(
-                    *threshold_db,
-                    *ratio,
-                    *attack_ms,
-                    *release_ms,
-                    *lookahead_ms,
-                );
+                let params = vec![
+                    Param::new(threshold_db, Domain::LEVEL_DB),
+                    Param::new(ratio, Domain::COMPRESSOR_RATIO),
+                ];
+                let compressor = control::slowest_to_settle(&params, sample_rate, |values| {
+                    Compressor::new(values[0], values[1], *attack_ms, *release_ms, *lookahead_ms)
+                });
                 if sidechain.is_some() {
                     key_slot = Some(push_keyed_effect(chain, compressor.keyed()));
                 } else {
                     push_effect(chain, compressor);
                 }
+                layout.retune(params);
                 layout.processors += 1;
             }
             AudioEffect::Reverb {
@@ -1956,7 +2010,12 @@ fn push_effects(chain: &mut ProcessorChain, effects: &[AudioEffect]) -> ChainLay
                 damping,
                 mix,
             } => {
-                push_effect(chain, SchroederReverb::new(*room_size, *damping, *mix));
+                let params = vec![Param::new(mix, Domain::UNIT)];
+                let reverb = control::slowest_to_settle(&params, sample_rate, |values| {
+                    SchroederReverb::new(*room_size, *damping, values[0])
+                });
+                push_effect(chain, reverb);
+                layout.retune(params);
                 layout.processors += 1;
             }
             AudioEffect::Ducker {
@@ -1966,8 +2025,15 @@ fn push_effects(chain: &mut ProcessorChain, effects: &[AudioEffect]) -> ChainLay
                 attack_ms,
                 release_ms,
             } => {
-                let ducker = Ducker::new(*threshold, *depth_db, *attack_ms, *release_ms);
+                let params = vec![
+                    Param::new(threshold, Domain::POSITIVE),
+                    Param::new(depth_db, Domain::LEVEL_DB),
+                ];
+                let ducker = control::slowest_to_settle(&params, sample_rate, |values| {
+                    Ducker::new(values[0], values[1], *attack_ms, *release_ms)
+                });
                 key_slot = Some(push_keyed_effect(chain, ducker));
+                layout.retune(params);
                 layout.processors += 1;
             }
         }
@@ -1993,21 +2059,24 @@ fn process_block(
     ctx: &ProcessCtx,
     channels: usize,
     keys: &[[&[f32]; 2]],
+    controls: &Controls<'_>,
     (input, output, frames): (&[Vec<f32>; 2], &mut [Vec<f32>; 2], usize),
 ) {
     match channels {
-        1 => chain.process_keyed(
+        1 => chain.process_controlled(
             ctx,
             &[&input[0][..frames]],
             keys,
+            controls,
             &mut [&mut output[0][..frames]],
         ),
         2 => {
             let (left, right) = output.split_at_mut(1);
-            chain.process_keyed(
+            chain.process_controlled(
                 ctx,
                 &[&input[0][..frames], &input[1][..frames]],
                 keys,
+                controls,
                 &mut [&mut left[0][..frames], &mut right[0][..frames]],
             );
         }
@@ -2594,6 +2663,7 @@ fn fill_envelope<const N: usize>(
 thread_local! {
     /// How many times [`fill_envelope`] evaluated an envelope on this thread.
     static ENVELOPE_POINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LANES_FILLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Bus channels cleared and summed on this thread.
     static BUS_PLANES_CLEARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static BUS_PLANES_SUMMED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

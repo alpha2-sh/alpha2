@@ -1,4 +1,4 @@
-use crate::{Animated, BusId, Extrapolation, Interpolation, TrackId};
+use crate::{Animated, BusId, Domain, Extrapolation, Interpolation, TrackId};
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 use serde::{Deserialize, Serialize};
 
@@ -79,29 +79,133 @@ pub enum EqBandKind {
 }
 
 /// A single equalizer section stored independently from its DSP implementation.
-#[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct EqBand {
     /// Filter shape.
     pub kind: EqBandKind,
-    /// Center or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].
-    pub frequency_hz: f32,
-    /// Resonance, within [`EQ_Q_RANGE`]. Larger values produce narrower bands.
-    pub q: f32,
-    /// Peaking gain in decibels, at most [`MAX_EQ_GAIN_DB`] either way. Ignored by the pass
-    /// filters.
-    #[serde(default)]
-    pub gain_db: f32,
+    /// Animated center or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].
+    pub frequency_hz: Animated<f32>,
+    /// Animated resonance, within [`EQ_Q_RANGE`]. Larger values produce narrower bands.
+    pub q: Animated<f32>,
+    /// Animated peaking gain in decibels, at most [`MAX_EQ_GAIN_DB`] either way. Ignored by the
+    /// pass filters.
+    #[serde(default = "zero")]
+    pub gain_db: Animated<f32>,
 }
 
-impl EqBand {
-    fn is_valid(self) -> bool {
-        EQ_FREQUENCY_RANGE_HZ.contains(&self.frequency_hz)
-            && EQ_Q_RANGE.contains(&self.q)
-            && self.gain_db.is_finite()
-            && self.gain_db.abs() <= MAX_EQ_GAIN_DB
+/// One parameter of an audio effect that animates.
+#[derive(Clone, Copy, Debug)]
+pub struct AudioEffectParam<V> {
+    /// The equalizer band that holds it, for a band's parameter.
+    pub band: Option<usize>,
+    /// Its field name.
+    pub name: &'static str,
+    /// Its place in the JSON schema, as `Type.field` or `Type[tag].field`.
+    pub place: &'static str,
+    /// The values it takes. A constant or a keyframe outside is refused; an interpolated or
+    /// bound value is clamped.
+    pub domain: Domain,
+    /// The value.
+    pub value: V,
+}
+
+impl<V> AudioEffectParam<V> {
+    /// Its path below the effect: `threshold_db`, `bands[1].gain_db`.
+    #[must_use]
+    pub fn path(&self) -> String {
+        match self.band {
+            Some(band) => format!("bands[{band}].{}", self.name),
+            None => self.name.to_owned(),
+        }
     }
+}
+
+macro_rules! effect_params {
+    ($effect:expr, $visit:expr, $bands:ident) => {{
+        let mut visit = |band, name, place, domain, value| {
+            $visit(AudioEffectParam {
+                band,
+                name,
+                place,
+                domain,
+                value,
+            });
+        };
+        match $effect {
+            AudioEffect::Eq { bands } => {
+                for (index, band) in bands.$bands().enumerate() {
+                    let at = Some(index);
+                    let EqBand {
+                        kind: _,
+                        frequency_hz,
+                        q,
+                        gain_db,
+                    } = band;
+                    visit(
+                        at,
+                        "frequency_hz",
+                        "EqBand.frequency_hz",
+                        Domain::EQ_FREQUENCY_HZ,
+                        frequency_hz,
+                    );
+                    visit(at, "q", "EqBand.q", Domain::EQ_Q, q);
+                    visit(at, "gain_db", "EqBand.gain_db", Domain::EQ_GAIN_DB, gain_db);
+                }
+            }
+            AudioEffect::Compressor {
+                threshold_db,
+                ratio,
+                attack_ms: _,
+                release_ms: _,
+                lookahead_ms: _,
+                sidechain: _,
+            } => {
+                visit(
+                    None,
+                    "threshold_db",
+                    "AudioEffect[compressor].threshold_db",
+                    Domain::LEVEL_DB,
+                    threshold_db,
+                );
+                visit(
+                    None,
+                    "ratio",
+                    "AudioEffect[compressor].ratio",
+                    Domain::COMPRESSOR_RATIO,
+                    ratio,
+                );
+            }
+            AudioEffect::Ducker {
+                sidechain: _,
+                threshold,
+                depth_db,
+                attack_ms: _,
+                release_ms: _,
+            } => {
+                visit(
+                    None,
+                    "threshold",
+                    "AudioEffect[ducker].threshold",
+                    Domain::POSITIVE,
+                    threshold,
+                );
+                visit(
+                    None,
+                    "depth_db",
+                    "AudioEffect[ducker].depth_db",
+                    Domain::LEVEL_DB,
+                    depth_db,
+                );
+            }
+            AudioEffect::Reverb {
+                room_size: _,
+                damping: _,
+                mix,
+            } => visit(None, "mix", "AudioEffect[reverb].mix", Domain::UNIT, mix),
+        }
+    }};
 }
 
 /// A serializable audio effect applied to a clip, a track, a bus or the master.
@@ -109,6 +213,10 @@ impl EqBand {
 /// An effect with a `sidechain` follows the level of that track or bus instead of its own
 /// input: its signal after its effects and before its fader and pan. A clip's effects take
 /// none.
+///
+/// A parameter documented as animated is keyed in timeline time and takes effect at every 32nd
+/// sample of the effect's own input, counted from timeline zero; the value holds until the
+/// next such sample.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -123,10 +231,11 @@ pub enum AudioEffect {
     },
     /// Lookahead dynamic range compression.
     Compressor {
-        /// Level above which gain reduction begins, in decibels from [`MIN_LEVEL_DB`] to 0.
-        threshold_db: f32,
-        /// Downward ratio, from one (unity) to [`MAX_COMPRESSOR_RATIO`].
-        ratio: f32,
+        /// Animated level above which gain reduction begins, in decibels from [`MIN_LEVEL_DB`]
+        /// to 0.
+        threshold_db: Animated<f32>,
+        /// Animated downward ratio, from one (unity) to [`MAX_COMPRESSOR_RATIO`].
+        ratio: Animated<f32>,
         /// Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].
         attack_ms: f32,
         /// Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].
@@ -142,10 +251,10 @@ pub enum AudioEffect {
     Ducker {
         /// The track or bus whose level drives the attenuation.
         sidechain: AudioNodeRef,
-        /// Linear key level above which attenuation begins. Positive.
-        threshold: f32,
-        /// Maximum attenuation in decibels, from [`MIN_LEVEL_DB`] to 0.
-        depth_db: f32,
+        /// Animated linear key level above which attenuation begins. Positive.
+        threshold: Animated<f32>,
+        /// Animated maximum attenuation in decibels, from [`MIN_LEVEL_DB`] to 0.
+        depth_db: Animated<f32>,
         /// Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].
         attack_ms: f32,
         /// Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].
@@ -157,8 +266,8 @@ pub enum AudioEffect {
         room_size: f32,
         /// High-frequency damping, in `0..=1`.
         damping: f32,
-        /// Wet mix, in `0..=1`.
-        mix: f32,
+        /// Animated wet mix, in `0..=1`.
+        mix: Animated<f32>,
     },
 }
 
@@ -198,49 +307,63 @@ impl AudioEffect {
         }
     }
 
+    /// Calls `visit` with each parameter that animates, in the effect's field order, band by
+    /// band for an equalizer.
+    pub fn for_each_param<'a>(
+        &'a self,
+        visit: &mut dyn FnMut(AudioEffectParam<&'a Animated<f32>>),
+    ) {
+        effect_params!(self, visit, iter);
+    }
+
+    /// [`Self::for_each_param`], to change the values.
+    pub fn for_each_param_mut<'a>(
+        &'a mut self,
+        visit: &mut dyn FnMut(AudioEffectParam<&'a mut Animated<f32>>),
+    ) {
+        effect_params!(self, visit, iter_mut);
+    }
+
     pub(crate) fn is_valid(&self) -> bool {
-        match self {
-            Self::Eq { bands } => {
-                !bands.is_empty()
-                    && bands.len() <= MAX_EQ_BANDS
-                    && bands.iter().copied().all(EqBand::is_valid)
+        let mut params_valid = true;
+        self.for_each_param(&mut |param| {
+            params_valid &= valid_range(param.value, param.domain);
+        });
+        params_valid
+            && match self {
+                Self::Eq { bands } => !bands.is_empty() && bands.len() <= MAX_EQ_BANDS,
+                Self::Compressor {
+                    threshold_db: _,
+                    ratio: _,
+                    attack_ms,
+                    release_ms,
+                    lookahead_ms,
+                    sidechain: _,
+                } => {
+                    positive_ms(*attack_ms)
+                        && positive_ms(*release_ms)
+                        && lookahead_ms.is_finite()
+                        && (0.0..=MAX_LOOKAHEAD_MS).contains(lookahead_ms)
+                }
+                Self::Reverb {
+                    room_size,
+                    damping,
+                    mix: _,
+                } => unit(*room_size) && unit(*damping),
+                Self::Ducker {
+                    sidechain: _,
+                    threshold: _,
+                    depth_db: _,
+                    attack_ms,
+                    release_ms,
+                } => positive_ms(*attack_ms) && positive_ms(*release_ms),
             }
-            Self::Compressor {
-                threshold_db,
-                ratio,
-                attack_ms,
-                release_ms,
-                lookahead_ms,
-                sidechain: _,
-            } => {
-                threshold_db.is_finite()
-                    && (MIN_LEVEL_DB..=0.0).contains(threshold_db)
-                    && (1.0..=MAX_COMPRESSOR_RATIO).contains(ratio)
-                    && positive_ms(*attack_ms)
-                    && positive_ms(*release_ms)
-                    && lookahead_ms.is_finite()
-                    && (0.0..=MAX_LOOKAHEAD_MS).contains(lookahead_ms)
-            }
-            Self::Reverb {
-                room_size,
-                damping,
-                mix,
-            } => unit(*room_size) && unit(*damping) && unit(*mix),
-            Self::Ducker {
-                sidechain: _,
-                threshold,
-                depth_db,
-                attack_ms,
-                release_ms,
-            } => {
-                threshold.is_finite()
-                    && *threshold > 0.0
-                    && depth_db.is_finite()
-                    && (MIN_LEVEL_DB..=0.0).contains(depth_db)
-                    && positive_ms(*attack_ms)
-                    && positive_ms(*release_ms)
-            }
-        }
+    }
+}
+
+impl From<f32> for Animated<f32> {
+    fn from(value: f32) -> Self {
+        Self::Constant { value }
     }
 }
 
@@ -639,6 +762,10 @@ fn default_limiter() -> Option<Limiter> {
     Some(Limiter::default())
 }
 
+fn zero() -> Animated<f32> {
+    Animated::Constant { value: 0.0 }
+}
+
 fn unit_gain() -> Animated<f32> {
     Animated::Constant { value: 1.0 }
 }
@@ -656,14 +783,14 @@ fn positive_ms(value: f32) -> bool {
 }
 
 fn valid_gain(gain: &Animated<f32>) -> bool {
-    valid_range(gain, crate::Domain::GAIN)
+    valid_range(gain, Domain::GAIN)
 }
 
 fn valid_pan(pan: &Animated<f32>) -> bool {
-    valid_range(pan, crate::Domain::PAN)
+    valid_range(pan, Domain::PAN)
 }
 
-fn valid_range(animation: &Animated<f32>, domain: crate::Domain) -> bool {
+fn valid_range(animation: &Animated<f32>, domain: Domain) -> bool {
     let valid = |value: f32| domain.contains(value);
     match animation {
         Animated::Constant { value } => valid(*value),

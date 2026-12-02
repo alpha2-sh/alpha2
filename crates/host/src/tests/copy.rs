@@ -395,8 +395,8 @@ fn a_copy_shows_and_sounds_as_the_render_of_its_range() {
             &|value| {
                 add_track(value, json!({"id": "a", "name": "A", "kind": "audio"}));
                 value["timeline"]["tracks"][0]["audio"] = json!({"effects": [{
-                    "type": "ducker", "sidechain": {"track": "a"}, "threshold": 0.01,
-                    "depth_db": -24.0, "attack_ms": 5.0, "release_ms": 200.0
+                    "type": "ducker", "sidechain": {"track": "a"}, "threshold": { "mode": "constant", "value": 0.01 },
+                    "depth_db": { "mode": "constant", "value": -24.0 }, "attack_ms": 5.0, "release_ms": 200.0
                 }]});
             },
             "audio bus processes",

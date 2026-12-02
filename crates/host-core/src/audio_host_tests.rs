@@ -353,14 +353,14 @@ fn effects_project() -> EngineProject {
         clip.audio.effects = vec![AudioEffect::Eq {
             bands: vec![EqBand {
                 kind: EqBandKind::Peaking,
-                frequency_hz: 1_000.0,
-                q: 0.7,
-                gain_db: 3.0,
+                frequency_hz: 1_000.0.into(),
+                q: 0.7.into(),
+                gain_db: 3.0.into(),
             }],
         }];
         track.audio.effects = vec![AudioEffect::Compressor {
-            threshold_db: -30.0,
-            ratio: 4.0,
+            threshold_db: (-30.0).into(),
+            ratio: 4.0.into(),
             attack_ms: 5.0,
             release_ms: 80.0,
             lookahead_ms: 0.0,
@@ -370,7 +370,7 @@ fn effects_project() -> EngineProject {
         project.audio.effects = vec![AudioEffect::Reverb {
             room_size: 0.6,
             damping: 0.4,
-            mix: 0.2,
+            mix: 0.2.into(),
         }];
     })
 }

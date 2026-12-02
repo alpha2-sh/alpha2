@@ -431,7 +431,7 @@ await init();
 const engine = await gpuEngine(WebEffectRegistry);
 const results = [];
 for (const place of ["clip", "track", "master"]) {
-  const effect = { type: "compressor", threshold_db: -18, ratio: 4, attack_ms: 50, release_ms: 100, lookahead_ms: 10 };
+  const effect = { type: "compressor", threshold_db: { mode: "constant", value: -18 }, ratio: { mode: "constant", value: 4 }, attack_ms: 50, release_ms: 100, lookahead_ms: 10 };
   const clip = { id: "c", source_id: "tone", timeline_range: { start: 0, end: 120000 }, source_range: { start: 0, end: 120000 }, audio: { effects: place === "clip" ? [effect] : [] } };
   const track = { id: "t", name: "t", kind: "audio", clips: [clip], audio: { effects: place === "track" ? [effect] : [] } };
   engine.loadProject(JSON.stringify({
@@ -461,7 +461,7 @@ const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/w
 await init();
 const engine = await gpuEngine(WebEffectRegistry);
 const load = () => {
-  const effect = { type: "compressor", threshold_db: -18, ratio: 4, attack_ms: 50, release_ms: 100, lookahead_ms: 10 };
+  const effect = { type: "compressor", threshold_db: { mode: "constant", value: -18 }, ratio: { mode: "constant", value: 4 }, attack_ms: 50, release_ms: 100, lookahead_ms: 10 };
   const clip = { id: "c", source_id: "tone", timeline_range: { start: 0, end: 120000 }, source_range: { start: 0, end: 120000 }, audio: { effects: [] } };
   const track = { id: "t", name: "t", kind: "audio", clips: [clip], audio: { effects: [effect] } };
   engine.loadProject(JSON.stringify({

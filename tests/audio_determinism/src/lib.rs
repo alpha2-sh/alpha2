@@ -546,11 +546,11 @@ fn project_at(rate: u32) -> Project {
         AudioEffect::Reverb {
             room_size: 0.4,
             damping: 0.5,
-            mix: 0.1,
+            mix: 0.1.into(),
         },
         AudioEffect::Compressor {
-            threshold_db: -12.0,
-            ratio: 2.0,
+            threshold_db: (-12.0).into(),
+            ratio: 2.0.into(),
             attack_ms: 10.0,
             release_ms: 120.0,
             lookahead_ms: 0.0,
@@ -682,16 +682,16 @@ fn music() -> Track {
         .into_iter()
         .map(|(kind, frequency_hz, gain_db)| EqBand {
             kind,
-            frequency_hz,
-            q: 0.7,
-            gain_db,
+            frequency_hz: frequency_hz.into(),
+            q: 0.7.into(),
+            gain_db: gain_db.into(),
         })
         .collect(),
     }];
     music.clips.push(bed);
     music.audio.effects = vec![AudioEffect::Compressor {
-        threshold_db: -20.0,
-        ratio: 4.0,
+        threshold_db: (-20.0).into(),
+        ratio: 4.0.into(),
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms: 5.0,
@@ -699,8 +699,8 @@ fn music() -> Track {
     }];
     music.audio.effects.push(AudioEffect::Ducker {
         sidechain: AudioNodeRef::Track(id(TrackId::new, "voice")),
-        threshold: 0.1,
-        depth_db: -12.0,
+        threshold: 0.1.into(),
+        depth_db: (-12.0).into(),
         attack_ms: 10.0,
         release_ms: 200.0,
     });
@@ -737,7 +737,7 @@ fn voice() -> Track {
     voice.audio.effects = vec![AudioEffect::Reverb {
         room_size: 0.7,
         damping: 0.3,
-        mix: 0.3,
+        mix: 0.3.into(),
     }];
     voice.audio.pan = Animated::Constant { value: 0.25 };
     voice.audio.gain = Animated::keyed(vec![

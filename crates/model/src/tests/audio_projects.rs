@@ -67,8 +67,8 @@ fn validation_rejects_out_of_range_audio_values() {
         },
         crate::AudioProperties {
             effects: vec![crate::AudioEffect::Compressor {
-                threshold_db: -12.0,
-                ratio: 0.5,
+                threshold_db: (-12.0).into(),
+                ratio: 0.5.into(),
                 attack_ms: 5.0,
                 release_ms: 80.0,
                 lookahead_ms: 0.0,
@@ -98,9 +98,9 @@ fn the_project_bounds_the_audio_effects_it_holds_at_once() {
     let eq = crate::AudioEffect::Eq {
         bands: vec![crate::EqBand {
             kind: crate::EqBandKind::Peaking,
-            frequency_hz: 1_000.0,
-            q: 1.0,
-            gain_db: 3.0,
+            frequency_hz: 1_000.0.into(),
+            q: 1.0.into(),
+            gain_db: 3.0.into(),
         }],
     };
     // Every clip is within its own sixteen effects; only the project's total is over.
@@ -132,8 +132,8 @@ fn the_project_bounds_the_audio_effects_it_holds_at_once() {
     );
 
     let compressor = |lookahead_ms| crate::AudioEffect::Compressor {
-        threshold_db: -12.0,
-        ratio: 4.0,
+        threshold_db: (-12.0).into(),
+        ratio: 4.0.into(),
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms,
@@ -218,8 +218,8 @@ fn effects_holding_state_at_once_are_bounded_where_they_overlap() {
 
     // A clip's effects count from its lookahead, its track's and its own, before the margin.
     let compressor = crate::AudioEffect::Compressor {
-        threshold_db: -12.0,
-        ratio: 4.0,
+        threshold_db: (-12.0).into(),
+        ratio: 4.0.into(),
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms: 50.0,
@@ -244,9 +244,9 @@ fn effects_holding_state_at_once_are_bounded_where_they_overlap() {
     let eq = crate::AudioEffect::Eq {
         bands: vec![crate::EqBand {
             kind: crate::EqBandKind::Peaking,
-            frequency_hz: 1_000.0,
-            q: 1.0,
-            gain_db: 3.0,
+            frequency_hz: 1_000.0.into(),
+            q: 1.0.into(),
+            gain_db: 3.0.into(),
         }],
     };
     let with_eqs = |period| {
@@ -313,8 +313,8 @@ fn track_node(name: &str) -> crate::AudioNodeRef {
 fn ducker(key: crate::AudioNodeRef) -> crate::AudioEffect {
     crate::AudioEffect::Ducker {
         sidechain: key,
-        threshold: 0.1,
-        depth_db: -12.0,
+        threshold: 0.1.into(),
+        depth_db: (-12.0).into(),
         attack_ms: 5.0,
         release_ms: 120.0,
     }
@@ -322,8 +322,8 @@ fn ducker(key: crate::AudioNodeRef) -> crate::AudioEffect {
 
 fn keyed_compressor(key: crate::AudioNodeRef, lookahead_ms: f32) -> crate::AudioEffect {
     crate::AudioEffect::Compressor {
-        threshold_db: -12.0,
-        ratio: 4.0,
+        threshold_db: (-12.0).into(),
+        ratio: 4.0.into(),
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms,
@@ -438,10 +438,12 @@ fn a_clip_effect_takes_no_key() {
 
 #[test]
 fn a_ducker_validates_its_settings() {
-    let invalid: [fn(&mut f32, &mut f32, &mut f32, &mut f32); 5] = [
-        |threshold, _, _, _| *threshold = 0.0,
-        |threshold, _, _, _| *threshold = f32::NAN,
-        |_, depth_db, _, _| *depth_db = 3.0,
+    type Value = crate::Animated<f32>;
+    type Change = fn(&mut Value, &mut Value, &mut f32, &mut f32);
+    let invalid: [Change; 5] = [
+        |threshold, _, _, _| *threshold = 0.0.into(),
+        |threshold, _, _, _| *threshold = f32::NAN.into(),
+        |_, depth_db, _, _| *depth_db = 3.0.into(),
         |_, _, attack_ms, _| *attack_ms = 0.0,
         |_, _, _, release_ms| *release_ms = crate::MAX_ENVELOPE_MS * 2.0,
     ];
@@ -752,8 +754,8 @@ fn bus_node(name: &str) -> crate::AudioNodeRef {
 
 fn lookahead_compressor(lookahead_ms: f32) -> crate::AudioEffect {
     crate::AudioEffect::Compressor {
-        threshold_db: -12.0,
-        ratio: 4.0,
+        threshold_db: (-12.0).into(),
+        ratio: 4.0.into(),
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms,
@@ -969,9 +971,9 @@ fn bus_effects_count_toward_the_effect_budget_throughout() {
     let eq = crate::AudioEffect::Eq {
         bands: vec![crate::EqBand {
             kind: crate::EqBandKind::Peaking,
-            frequency_hz: 1_000.0,
-            q: 1.0,
-            gain_db: 3.0,
+            frequency_hz: 1_000.0.into(),
+            q: 1.0.into(),
+            gain_db: 3.0.into(),
         }],
     };
     let with_bus_effects = |each: usize| {
@@ -996,7 +998,7 @@ fn bus_effects_count_toward_the_effect_budget_throughout() {
             crate::AudioEffect::Reverb {
                 room_size: 0.5,
                 damping: 0.5,
-                mix: 1.0,
+                mix: 1.0.into(),
             };
             12
         ];
@@ -1212,4 +1214,149 @@ fn mute_and_solo_decide_which_edges_are_live() {
         ),
         "a muted solo feeds nothing and still silences the other track"
     );
+}
+
+fn animating_effects() -> Vec<crate::AudioEffect> {
+    vec![
+        crate::AudioEffect::Eq {
+            bands: vec![crate::EqBand {
+                kind: crate::EqBandKind::Peaking,
+                frequency_hz: 1_000.0.into(),
+                q: 1.0.into(),
+                gain_db: 3.0.into(),
+            }],
+        },
+        crate::AudioEffect::Compressor {
+            threshold_db: (-12.0).into(),
+            ratio: 4.0.into(),
+            attack_ms: 5.0,
+            release_ms: 80.0,
+            lookahead_ms: 0.0,
+            sidechain: None,
+        },
+        ducker(track_node("track-a")),
+        crate::AudioEffect::Reverb {
+            room_size: 0.5,
+            damping: 0.5,
+            mix: 0.25.into(),
+        },
+    ]
+}
+
+fn with_parameter(
+    effect: usize,
+    position: usize,
+    value: &crate::Animated<f32>,
+) -> (Project, String) {
+    let mut project = audio_project();
+    let mut effects = animating_effects();
+    let mut at = 0;
+    let mut path = String::new();
+    effects[effect].for_each_param_mut(&mut |param| {
+        if at == position {
+            path = param.path();
+            param.value.clone_from(value);
+        }
+        at += 1;
+    });
+    project.timeline.tracks[1].audio.effects = effects;
+    (project, path)
+}
+
+fn two_keys(values: [f32; 2]) -> crate::Animated<f32> {
+    crate::Animated::keyed(
+        [(0, values[0]), (120_000, values[1])]
+            .into_iter()
+            .map(|(time, value)| crate::Keyframe {
+                time: MediaTime(time),
+                value,
+                interpolation: crate::Interpolation::Linear,
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn an_animating_effect_parameter_keeps_to_its_range_as_a_constant_and_at_every_keyframe() {
+    let mut parameters = Vec::new();
+    for (index, effect) in animating_effects().iter().enumerate() {
+        let mut position = 0;
+        effect.for_each_param(&mut |param| {
+            let crate::Animated::Constant { value } = *param.value else {
+                panic!("a constant to start from");
+            };
+            parameters.push((index, position, param.domain, value));
+            position += 1;
+        });
+    }
+    assert_eq!(parameters.len(), 8, "every animating parameter");
+    let refused = Err(crate::ModelError::InvalidTrackAudio {
+        track: id(TrackId::new, "track-audio"),
+    });
+    for (effect, position, domain, inside) in parameters {
+        let below = if domain.min > 0.0 && domain.min < 1.0e-30 {
+            0.0
+        } else {
+            domain.min - 0.5
+        };
+        let above = if domain.max.is_finite() {
+            domain.max + 0.5
+        } else {
+            f32::INFINITY
+        };
+        for outside in [below, above] {
+            let (project, path) = with_parameter(effect, position, &outside.into());
+            assert_eq!(
+                project.validate(),
+                refused,
+                "{path} as the constant {outside}"
+            );
+            let (project, _) = with_parameter(effect, position, &two_keys([inside, outside]));
+            assert_eq!(project.validate(), refused, "{path} keyed to {outside}");
+        }
+        let ends = [domain.min, domain.max.min(f32::MAX)];
+        let (project, path) = with_parameter(effect, position, &two_keys(ends));
+        assert_eq!(project.validate(), Ok(()), "{path} keyed across its range");
+    }
+}
+
+#[test]
+fn an_effect_parameter_follows_data_it_can_name() {
+    let binding = |data: &str| -> crate::Animated<f32> {
+        serde_json::from_value(serde_json::json!({ "mode": "data", "data": data, "channel": "a" }))
+            .expect("a binding")
+    };
+    let levels: Vec<crate::DataSet> = serde_json::from_value(serde_json::json!([{
+        "id": "levels", "anchor": { "type": "timeline" }, "kind": "scalars",
+        "interpolation": "hold", "channels": ["a"], "times": [0], "values": [0.5]
+    }]))
+    .expect("a data set");
+    let (mut bound, _) = with_parameter(0, 2, &binding("levels"));
+    bound.data.clone_from(&levels);
+    assert_eq!(bound.validate(), Ok(()));
+    let (mut unknown, path) = with_parameter(0, 2, &binding("absent"));
+    unknown.data = levels;
+    assert_eq!(
+        unknown.validate(),
+        Err(crate::ModelError::InvalidDataBinding {
+            owner: crate::DataOwner::Track(id(TrackId::new, "track-audio")),
+            at: format!("audio.effects[0].{path}"),
+            problem: crate::BindingProblem::UnknownData,
+        })
+    );
+    assert_eq!(path, "bands[0].gain_db");
+}
+
+#[test]
+fn a_bare_number_is_not_an_animating_effect_parameter() {
+    let mut value = serde_json::to_value(audio_project()).expect("a project");
+    value["audio"]["effects"] = serde_json::json!([
+        { "type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": 0.25 }
+    ]);
+    assert!(serde_json::from_value::<Project>(value.clone()).is_err());
+    value["audio"]["effects"][0]["mix"] = serde_json::json!({ "mode": "constant", "value": 0.25 });
+    serde_json::from_value::<Project>(value)
+        .expect("the tagged form")
+        .validate()
+        .expect("a valid master");
 }

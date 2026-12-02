@@ -42,15 +42,15 @@ fn eq() -> AudioEffect {
         bands: vec![
             alpha2_model::EqBand {
                 kind: alpha2_model::EqBandKind::HighPass,
-                frequency_hz: 120.0,
-                q: 0.7,
-                gain_db: 0.0,
+                frequency_hz: 120.0.into(),
+                q: 0.7.into(),
+                gain_db: 0.0.into(),
             },
             alpha2_model::EqBand {
                 kind: alpha2_model::EqBandKind::Peaking,
-                frequency_hz: 2_500.0,
-                q: 1.4,
-                gain_db: 4.5,
+                frequency_hz: 2_500.0.into(),
+                q: 1.4.into(),
+                gain_db: 4.5.into(),
             },
         ],
     }
@@ -58,8 +58,8 @@ fn eq() -> AudioEffect {
 
 fn compressor(lookahead_ms: f32) -> AudioEffect {
     AudioEffect::Compressor {
-        threshold_db: -20.0,
-        ratio: 3.0,
+        threshold_db: (-20.0).into(),
+        ratio: 3.0.into(),
         attack_ms: 4.0,
         release_ms: 60.0,
         lookahead_ms,
@@ -71,7 +71,7 @@ fn reverb() -> AudioEffect {
     AudioEffect::Reverb {
         room_size: 0.4,
         damping: 0.5,
-        mix: 0.3,
+        mix: 0.3.into(),
     }
 }
 

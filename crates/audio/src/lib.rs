@@ -3,6 +3,7 @@
 mod automation;
 mod biquad;
 mod compressor;
+mod control;
 mod crossfade;
 mod ducking;
 mod fade;
@@ -21,6 +22,7 @@ pub use biquad::{
     Biquad, BiquadKind, MAX_FREQUENCY_FRACTION, MAX_PEAKING_GAIN_DB, MIN_FREQUENCY_HZ, Q_RANGE,
 };
 pub use compressor::{Compressor, MAX_RATIO};
+pub use control::{CONTROL_INTERVAL, ControlLane, ControlSpan, Controls};
 pub use crossfade::EqualPowerCrossfade;
 pub use ducking::{Ducker, EnvelopeFollower};
 pub use fade::{FadeDirection, LinearFade};
@@ -47,5 +49,7 @@ pub use waveform::{
     MAX_WAVEFORM_LEVELS, Waveform, WaveformBucket, WaveformError, WaveformLevel, WaveformSummary,
 };
 
+#[cfg(test)]
+mod control_tests;
 #[cfg(test)]
 mod tests;

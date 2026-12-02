@@ -56,9 +56,9 @@ fn a_block_clears_and_sums_only_the_buses_it_reaches() {
         .push(AudioEffect::Eq {
             bands: vec![alpha2_model::EqBand {
                 kind: alpha2_model::EqBandKind::Peaking,
-                frequency_hz: 1_000.0,
-                q: 0.7,
-                gain_db: 3.0,
+                frequency_hz: 1_000.0.into(),
+                q: 0.7.into(),
+                gain_db: 3.0.into(),
             }],
         });
     let snapshot = EngineProject::new(project).expect("valid project");
@@ -107,7 +107,7 @@ fn idle_buses_mix_as_buses_of_silence() {
             .push(AudioEffect::Reverb {
                 room_size: 0.8,
                 damping: 0.3,
-                mix: 0.5,
+                mix: 0.5.into(),
             });
         if !filled {
             for index in 0..8 {

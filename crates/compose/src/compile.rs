@@ -4575,8 +4575,8 @@ fn assemble(
             };
             track.audio.effects.push(AudioEffect::Ducker {
                 sidechain: AudioNodeRef::Track(sidechain),
-                threshold: 0.05,
-                depth_db: *depth,
+                threshold: 0.05.into(),
+                depth_db: (*depth).into(),
                 attack_ms: 20.0,
                 release_ms: 300.0,
             });

@@ -605,6 +605,8 @@ const DEFAULT_LIMITER = { threshold: 1, release_ms: 50 } as const;
  *   evaluated at the time being heard.
  * @throws RangeError for a master effect with a `sidechain`: the worklet has no key input. Use
  *   `configureEngineMixedAudio`.
+ * @throws RangeError for a master effect parameter that is not a constant: the record holds one
+ *   value for each. Use `configureEngineMixedAudio`.
  */
 export function encodeMasterAudio(master: MasterAudio | undefined): Uint8Array {
   const gain: NonNullable<MasterAudio["gain"]> = master?.gain ?? {
@@ -668,13 +670,25 @@ function encodeEffect(effect: AudioEffect): number[][] {
     new DataView(bytes.buffer).setFloat32(0, value, true);
     return [...bytes];
   };
+  const constant = (
+    value: NonNullable<MasterAudio["gain"]> | undefined,
+    absent = 0,
+  ): number[] => {
+    if (value === undefined) return float(absent);
+    if (value.mode !== "constant") {
+      throw new RangeError(
+        "the worklet master record holds one value for each effect parameter, so a master effect with an animated parameter cannot be encoded; preview it through configureEngineMixedAudio",
+      );
+    }
+    return float(value.value);
+  };
   if (effect.type === "eq") {
     return effect.bands.map((band) => [
       EFFECT_EQ_BAND,
       BAND_KINDS[band.kind] ?? 0,
-      ...float(band.frequency_hz),
-      ...float(band.q),
-      ...float(band.gain_db ?? 0),
+      ...constant(band.frequency_hz),
+      ...constant(band.q),
+      ...constant(band.gain_db),
     ]);
   }
   if (
@@ -689,8 +703,8 @@ function encodeEffect(effect: AudioEffect): number[][] {
     return [
       [
         EFFECT_COMPRESSOR,
-        ...float(effect.threshold_db),
-        ...float(effect.ratio),
+        ...constant(effect.threshold_db),
+        ...constant(effect.ratio),
         ...float(effect.attack_ms),
         ...float(effect.release_ms),
         ...float(effect.lookahead_ms ?? 0),
@@ -702,7 +716,7 @@ function encodeEffect(effect: AudioEffect): number[][] {
       EFFECT_REVERB,
       ...float(effect.room_size),
       ...float(effect.damping),
-      ...float(effect.mix),
+      ...constant(effect.mix),
     ],
   ];
 }

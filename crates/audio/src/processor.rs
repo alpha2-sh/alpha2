@@ -133,6 +133,18 @@ pub trait Processor: Send {
         1
     }
 
+    /// How many values [`Self::control`] takes; 0 for a processor with nothing to retune.
+    fn control_params(&self) -> usize {
+        0
+    }
+
+    /// Retunes for the next [`Self::process`] call without clearing signal history: that block
+    /// starts `span.phase` samples into a control interval and moves from the interval's first
+    /// settings toward its last. Each value is clamped as the constructor clamps it. A steady
+    /// span of the values already in effect changes nothing; a span of fewer values than
+    /// [`Self::control_params`] is ignored.
+    fn control(&mut self, _span: &crate::ControlSpan<'_>) {}
+
     /// Clears signal history without changing authored parameters.
     fn reset(&mut self);
 

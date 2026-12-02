@@ -4449,8 +4449,14 @@
                   "sidechain": {
                     "track": "t2"
                   },
-                  "threshold": 0.5,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.5
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 100
                 }
@@ -4564,8 +4570,14 @@
                   "sidechain": {
                     "track": "zz"
                   },
-                  "threshold": 0.5,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.5
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 100
                 }
@@ -4674,8 +4686,14 @@
                   "sidechain": {
                     "track": "t1"
                   },
-                  "threshold": 0.5,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.5
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 100
                 }
@@ -4770,8 +4788,14 @@
                   "sidechain": {
                     "track": "t2"
                   },
-                  "threshold": 0.5,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.5
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 100
                 }
@@ -4804,8 +4828,14 @@
                   "sidechain": {
                     "track": "t1"
                   },
-                  "threshold": 0.5,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.5
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 100
                 }
@@ -4908,8 +4938,14 @@
             "effects": [
               {
                 "type": "compressor",
-                "threshold_db": -12,
-                "ratio": 4,
+                "threshold_db": {
+                  "mode": "constant",
+                  "value": -12
+                },
+                "ratio": {
+                  "mode": "constant",
+                  "value": 4
+                },
                 "attack_ms": 5,
                 "release_ms": 80,
                 "lookahead_ms": 10
@@ -4940,7 +4976,10 @@
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               }
             ],
             "output": "mix"
@@ -6743,7 +6782,10 @@
                     "type": "reverb",
                     "room_size": 0.5,
                     "damping": 0.5,
-                    "mix": 0.25
+                    "mix": {
+                      "mode": "constant",
+                      "value": 0.25
+                    }
                   }
                 }
               ]
@@ -6758,7 +6800,10 @@
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 }
               }
             ]
@@ -6839,7 +6884,10 @@
                     "type": "reverb",
                     "room_size": 0.5,
                     "damping": 0.5,
-                    "mix": 0.25
+                    "mix": {
+                      "mode": "constant",
+                      "value": 0.25
+                    }
                   }
                 }
               ]
@@ -6854,7 +6902,10 @@
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 }
               }
             ]
@@ -6916,9 +6967,18 @@
                           "bands": [
                             {
                               "kind": "peaking",
-                              "frequency_hz": 1000,
-                              "q": 1,
-                              "gain_db": 3
+                              "frequency_hz": {
+                                "mode": "constant",
+                                "value": 1000
+                              },
+                              "q": {
+                                "mode": "constant",
+                                "value": 1
+                              },
+                              "gain_db": {
+                                "mode": "constant",
+                                "value": 3
+                              }
                             }
                           ]
                         }
@@ -6945,9 +7005,18 @@
                     "bands": [
                       {
                         "kind": "peaking",
-                        "frequency_hz": 1000,
-                        "q": 1,
-                        "gain_db": 3
+                        "frequency_hz": {
+                          "mode": "constant",
+                          "value": 1000
+                        },
+                        "q": {
+                          "mode": "constant",
+                          "value": 1
+                        },
+                        "gain_db": {
+                          "mode": "constant",
+                          "value": 3
+                        }
                       }
                     ]
                   }
@@ -7017,9 +7086,18 @@
                           "bands": [
                             {
                               "kind": "peaking",
-                              "frequency_hz": 1000,
-                              "q": 1,
-                              "gain_db": 3
+                              "frequency_hz": {
+                                "mode": "constant",
+                                "value": 1000
+                              },
+                              "q": {
+                                "mode": "constant",
+                                "value": 1
+                              },
+                              "gain_db": {
+                                "mode": "constant",
+                                "value": 3
+                              }
                             }
                           ]
                         }
@@ -7046,9 +7124,18 @@
                     "bands": [
                       {
                         "kind": "peaking",
-                        "frequency_hz": 1000,
-                        "q": 1,
-                        "gain_db": 3
+                        "frequency_hz": {
+                          "mode": "constant",
+                          "value": 1000
+                        },
+                        "q": {
+                          "mode": "constant",
+                          "value": 1
+                        },
+                        "gain_db": {
+                          "mode": "constant",
+                          "value": 3
+                        }
                       }
                     ]
                   }
@@ -7130,7 +7217,10 @@
                     "type": "reverb",
                     "room_size": 0.5,
                     "damping": 0.5,
-                    "mix": 0.25
+                    "mix": {
+                      "mode": "constant",
+                      "value": 0.25
+                    }
                   }
                 }
               ]
@@ -7143,36 +7233,57 @@
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "compressor",
-                "threshold_db": -12,
-                "ratio": 4,
+                "threshold_db": {
+                  "mode": "constant",
+                  "value": -12
+                },
+                "ratio": {
+                  "mode": "constant",
+                  "value": 4
+                },
                 "attack_ms": 5,
                 "release_ms": 80,
                 "lookahead_ms": 100
@@ -7262,7 +7373,10 @@
                     "type": "reverb",
                     "room_size": 0.5,
                     "damping": 0.5,
-                    "mix": 0.25
+                    "mix": {
+                      "mode": "constant",
+                      "value": 0.25
+                    }
                   }
                 }
               ]
@@ -7275,36 +7389,57 @@
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "compressor",
-                "threshold_db": -12,
-                "ratio": 4,
+                "threshold_db": {
+                  "mode": "constant",
+                  "value": -12
+                },
+                "ratio": {
+                  "mode": "constant",
+                  "value": 4
+                },
                 "attack_ms": 5,
                 "release_ms": 80,
                 "lookahead_ms": 100
@@ -7603,8 +7738,14 @@
               "effects": [
                 {
                   "type": "compressor",
-                  "threshold_db": -18,
-                  "ratio": 3,
+                  "threshold_db": {
+                    "mode": "constant",
+                    "value": -18
+                  },
+                  "ratio": {
+                    "mode": "constant",
+                    "value": 3
+                  },
                   "attack_ms": 5,
                   "release_ms": 80,
                   "lookahead_ms": 0,
@@ -7624,15 +7765,27 @@
             "sidechain": {
               "bus": "dialogue"
             },
-            "threshold": 0.1,
-            "depth_db": -12,
+            "threshold": {
+              "mode": "constant",
+              "value": 0.1
+            },
+            "depth_db": {
+              "mode": "constant",
+              "value": -12
+            },
             "attack_ms": 10,
             "release_ms": 200
           },
           {
             "type": "compressor",
-            "threshold_db": -18,
-            "ratio": 3,
+            "threshold_db": {
+              "mode": "constant",
+              "value": -18
+            },
+            "ratio": {
+              "mode": "constant",
+              "value": 3
+            },
             "attack_ms": 5,
             "release_ms": 80,
             "lookahead_ms": 0,
@@ -7650,8 +7803,14 @@
             "effects": [
               {
                 "type": "compressor",
-                "threshold_db": -18,
-                "ratio": 3,
+                "threshold_db": {
+                  "mode": "constant",
+                  "value": -18
+                },
+                "ratio": {
+                  "mode": "constant",
+                  "value": 3
+                },
                 "attack_ms": 5,
                 "release_ms": 80,
                 "lookahead_ms": 5,
@@ -7664,15 +7823,27 @@
                 "sidechain": {
                   "bus": "dialogue"
                 },
-                "threshold": 0.1,
-                "depth_db": -12,
+                "threshold": {
+                  "mode": "constant",
+                  "value": 0.1
+                },
+                "depth_db": {
+                  "mode": "constant",
+                  "value": -12
+                },
                 "attack_ms": 10,
                 "release_ms": 200
               },
               {
                 "type": "compressor",
-                "threshold_db": -18,
-                "ratio": 3,
+                "threshold_db": {
+                  "mode": "constant",
+                  "value": -18
+                },
+                "ratio": {
+                  "mode": "constant",
+                  "value": 3
+                },
                 "attack_ms": 5,
                 "release_ms": 80,
                 "lookahead_ms": 10
@@ -7746,8 +7917,14 @@
                   "sidechain": {
                     "bus": "absent"
                   },
-                  "threshold": 0.1,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.1
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 200
                 }
@@ -7833,12 +8010,21 @@
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "compressor",
-                "threshold_db": -18,
-                "ratio": 3,
+                "threshold_db": {
+                  "mode": "constant",
+                  "value": -18
+                },
+                "ratio": {
+                  "mode": "constant",
+                  "value": 3
+                },
                 "attack_ms": 5,
                 "release_ms": 80,
                 "lookahead_ms": 0,
@@ -7915,8 +8101,14 @@
         "effects": [
           {
             "type": "compressor",
-            "threshold_db": -18,
-            "ratio": 3,
+            "threshold_db": {
+              "mode": "constant",
+              "value": -18
+            },
+            "ratio": {
+              "mode": "constant",
+              "value": 3
+            },
             "attack_ms": 5,
             "release_ms": 80,
             "lookahead_ms": 0,
@@ -7981,8 +8173,14 @@
               "effects": [
                 {
                   "type": "compressor",
-                  "threshold_db": -18,
-                  "ratio": 3,
+                  "threshold_db": {
+                    "mode": "constant",
+                    "value": -18
+                  },
+                  "ratio": {
+                    "mode": "constant",
+                    "value": 3
+                  },
                   "attack_ms": 5,
                   "release_ms": 80,
                   "lookahead_ms": 0,
@@ -8073,8 +8271,14 @@
                 "sidechain": {
                   "bus": "a"
                 },
-                "threshold": 0.1,
-                "depth_db": -12,
+                "threshold": {
+                  "mode": "constant",
+                  "value": 0.1
+                },
+                "depth_db": {
+                  "mode": "constant",
+                  "value": -12
+                },
                 "attack_ms": 10,
                 "release_ms": 200
               }
@@ -8142,8 +8346,14 @@
                   "sidechain": {
                     "bus": "a"
                   },
-                  "threshold": 0.1,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.1
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 200
                 }
@@ -8234,8 +8444,14 @@
                   "sidechain": {
                     "bus": "b"
                   },
-                  "threshold": 0.1,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.1
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 200
                 }
@@ -8307,8 +8523,14 @@
                   "effects": [
                     {
                       "type": "compressor",
-                      "threshold_db": -18,
-                      "ratio": 3,
+                      "threshold_db": {
+                        "mode": "constant",
+                        "value": -18
+                      },
+                      "ratio": {
+                        "mode": "constant",
+                        "value": 3
+                      },
                       "attack_ms": 5,
                       "release_ms": 80,
                       "lookahead_ms": 0,
@@ -8386,8 +8608,14 @@
                       "sidechain": {
                         "track": "t2"
                       },
-                      "threshold": 0.1,
-                      "depth_db": -12,
+                      "threshold": {
+                        "mode": "constant",
+                        "value": 0.1
+                      },
+                      "depth_db": {
+                        "mode": "constant",
+                        "value": -12
+                      },
                       "attack_ms": 10,
                       "release_ms": 200
                     }
@@ -8460,8 +8688,14 @@
               "effects": [
                 {
                   "type": "ducker",
-                  "threshold": 0.1,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.1
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 200
                 }
@@ -8535,8 +8769,14 @@
                     "track": "t2",
                     "bus": "a"
                   },
-                  "threshold": 0.1,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.1
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 200
                 }
@@ -8693,8 +8933,14 @@
                 "sidechain": {
                   "track": "t1"
                 },
-                "threshold": 0.1,
-                "depth_db": 3,
+                "threshold": {
+                  "mode": "constant",
+                  "value": 0.1
+                },
+                "depth_db": {
+                  "mode": "constant",
+                  "value": 3
+                },
                 "attack_ms": 10,
                 "release_ms": 200
               }
@@ -8770,8 +9016,14 @@
             "sidechain": {
               "track": "t1"
             },
-            "threshold": 0,
-            "depth_db": -12,
+            "threshold": {
+              "mode": "constant",
+              "value": 0
+            },
+            "depth_db": {
+              "mode": "constant",
+              "value": -12
+            },
             "attack_ms": 10,
             "release_ms": 200
           }
@@ -8834,8 +9086,14 @@
               "effects": [
                 {
                   "type": "compressor",
-                  "threshold_db": -18,
-                  "ratio": 3,
+                  "threshold_db": {
+                    "mode": "constant",
+                    "value": -18
+                  },
+                  "ratio": {
+                    "mode": "constant",
+                    "value": 3
+                  },
                   "attack_ms": 5,
                   "release_ms": 80,
                   "lookahead_ms": 100
@@ -8845,8 +9103,14 @@
                   "sidechain": {
                     "track": "t1"
                   },
-                  "threshold": 0.1,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.1
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 200
                 }
@@ -8868,7 +9132,10 @@
                     "type": "reverb",
                     "room_size": 0.5,
                     "damping": 0.5,
-                    "mix": 0.25
+                    "mix": {
+                      "mode": "constant",
+                      "value": 0.25
+                    }
                   }
                 }
               ]
@@ -8881,31 +9148,46 @@
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               }
             ]
           }
@@ -8973,8 +9255,14 @@
               "effects": [
                 {
                   "type": "compressor",
-                  "threshold_db": -18,
-                  "ratio": 3,
+                  "threshold_db": {
+                    "mode": "constant",
+                    "value": -18
+                  },
+                  "ratio": {
+                    "mode": "constant",
+                    "value": 3
+                  },
                   "attack_ms": 5,
                   "release_ms": 80,
                   "lookahead_ms": 100,
@@ -9000,7 +9288,10 @@
                     "type": "reverb",
                     "room_size": 0.5,
                     "damping": 0.5,
-                    "mix": 0.25
+                    "mix": {
+                      "mode": "constant",
+                      "value": 0.25
+                    }
                   }
                 }
               ]
@@ -9013,31 +9304,46 @@
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               },
               {
                 "type": "reverb",
                 "room_size": 0.5,
                 "damping": 0.5,
-                "mix": 0.25
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.25
+                }
               }
             ]
           }
@@ -37270,7 +37576,10 @@
               "type": "reverb",
               "room_size": 0.5,
               "damping": 0.5,
-              "mix": 0.25
+              "mix": {
+                "mode": "constant",
+                "value": 0.25
+              }
             }
           }
         ]
@@ -37294,7 +37603,10 @@
                       "type": "reverb",
                       "room_size": 0.5,
                       "damping": 0.5,
-                      "mix": 0.25
+                      "mix": {
+                        "mode": "constant",
+                        "value": 0.25
+                      }
                     }
                   }
                 ]
@@ -37313,85 +37625,127 @@
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 }
               ]
             }
@@ -37429,7 +37783,10 @@
               "type": "reverb",
               "room_size": 0.5,
               "damping": 0.5,
-              "mix": 0.25
+              "mix": {
+                "mode": "constant",
+                "value": 0.25
+              }
             }
           }
         ]
@@ -37453,7 +37810,10 @@
                       "type": "reverb",
                       "room_size": 0.5,
                       "damping": 0.5,
-                      "mix": 0.25
+                      "mix": {
+                        "mode": "constant",
+                        "value": 0.25
+                      }
                     }
                   }
                 ]
@@ -37472,91 +37832,136 @@
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 }
               ]
             }
@@ -37627,7 +38032,10 @@
                         "type": "reverb",
                         "room_size": 0.5,
                         "damping": 0.5,
-                        "mix": 0.25
+                        "mix": {
+                          "mode": "constant",
+                          "value": 0.25
+                        }
                       }
                     ]
                   }
@@ -37697,7 +38105,10 @@
                         "type": "reverb",
                         "room_size": 0.5,
                         "damping": 0.5,
-                        "mix": 0.25
+                        "mix": {
+                          "mode": "constant",
+                          "value": 0.25
+                        }
                       }
                     ]
                   }
@@ -37770,9 +38181,18 @@
                           "bands": [
                             {
                               "kind": "peaking",
-                              "frequency_hz": 1000,
-                              "q": 1,
-                              "gain_db": 3
+                              "frequency_hz": {
+                                "mode": "constant",
+                                "value": 1000
+                              },
+                              "q": {
+                                "mode": "constant",
+                                "value": 1
+                              },
+                              "gain_db": {
+                                "mode": "constant",
+                                "value": 3
+                              }
                             }
                           ]
                         }
@@ -37853,9 +38273,18 @@
                           "bands": [
                             {
                               "kind": "peaking",
-                              "frequency_hz": 1000,
-                              "q": 1,
-                              "gain_db": 3
+                              "frequency_hz": {
+                                "mode": "constant",
+                                "value": 1000
+                              },
+                              "q": {
+                                "mode": "constant",
+                                "value": 1
+                              },
+                              "gain_db": {
+                                "mode": "constant",
+                                "value": 3
+                              }
                             }
                           ]
                         }
@@ -37895,7 +38324,10 @@
               "type": "reverb",
               "room_size": 0.5,
               "damping": 0.5,
-              "mix": 0.25
+              "mix": {
+                "mode": "constant",
+                "value": 0.25
+              }
             }
           }
         ]
@@ -37925,7 +38357,10 @@
                       "type": "reverb",
                       "room_size": 0.5,
                       "damping": 0.5,
-                      "mix": 0.25
+                      "mix": {
+                        "mode": "constant",
+                        "value": 0.25
+                      }
                     }
                   }
                 ]
@@ -37944,73 +38379,109 @@
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 }
               ]
             }
@@ -38037,7 +38508,10 @@
                       "type": "reverb",
                       "room_size": 0.5,
                       "damping": 0.5,
-                      "mix": 0.25
+                      "mix": {
+                        "mode": "constant",
+                        "value": 0.25
+                      }
                     }
                   ]
                 }
@@ -38059,7 +38533,10 @@
                       "type": "reverb",
                       "room_size": 0.5,
                       "damping": 0.5,
-                      "mix": 0.25
+                      "mix": {
+                        "mode": "constant",
+                        "value": 0.25
+                      }
                     }
                   ]
                 }
@@ -38070,8 +38547,14 @@
               "effects": [
                 {
                   "type": "compressor",
-                  "threshold_db": -12,
-                  "ratio": 4,
+                  "threshold_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
+                  "ratio": {
+                    "mode": "constant",
+                    "value": 4
+                  },
                   "attack_ms": 10,
                   "release_ms": 100,
                   "lookahead_ms": 0.3
@@ -38112,7 +38595,10 @@
               "type": "reverb",
               "room_size": 0.5,
               "damping": 0.5,
-              "mix": 0.25
+              "mix": {
+                "mode": "constant",
+                "value": 0.25
+              }
             }
           }
         ]
@@ -38142,7 +38628,10 @@
                       "type": "reverb",
                       "room_size": 0.5,
                       "damping": 0.5,
-                      "mix": 0.25
+                      "mix": {
+                        "mode": "constant",
+                        "value": 0.25
+                      }
                     }
                   }
                 ]
@@ -38161,73 +38650,109 @@
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 }
               ]
             }
@@ -38254,7 +38779,10 @@
                       "type": "reverb",
                       "room_size": 0.5,
                       "damping": 0.5,
-                      "mix": 0.25
+                      "mix": {
+                        "mode": "constant",
+                        "value": 0.25
+                      }
                     }
                   ]
                 }
@@ -38276,7 +38804,10 @@
                       "type": "reverb",
                       "room_size": 0.5,
                       "damping": 0.5,
-                      "mix": 0.25
+                      "mix": {
+                        "mode": "constant",
+                        "value": 0.25
+                      }
                     }
                   ]
                 }
@@ -38287,8 +38818,14 @@
               "effects": [
                 {
                   "type": "compressor",
-                  "threshold_db": -12,
-                  "ratio": 4,
+                  "threshold_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
+                  "ratio": {
+                    "mode": "constant",
+                    "value": 4
+                  },
                   "attack_ms": 10,
                   "release_ms": 100,
                   "lookahead_ms": 0.3
@@ -38324,7 +38861,10 @@
               "type": "reverb",
               "room_size": 0.5,
               "damping": 0.5,
-              "mix": 0.25
+              "mix": {
+                "mode": "constant",
+                "value": 0.25
+              }
             }
           }
         ]
@@ -38348,7 +38888,10 @@
                       "type": "reverb",
                       "room_size": 0.5,
                       "damping": 0.5,
-                      "mix": 0.25
+                      "mix": {
+                        "mode": "constant",
+                        "value": 0.25
+                      }
                     }
                   }
                 ]
@@ -38367,92 +38910,143 @@
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "reverb",
                   "room_size": 0.5,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 },
                 {
                   "type": "compressor",
-                  "threshold_db": -12,
-                  "ratio": 4,
+                  "threshold_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
+                  "ratio": {
+                    "mode": "constant",
+                    "value": 4
+                  },
                   "attack_ms": 10,
                   "release_ms": 100,
                   "lookahead_ms": 100
                 },
                 {
                   "type": "compressor",
-                  "threshold_db": -12,
-                  "ratio": 4,
+                  "threshold_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
+                  "ratio": {
+                    "mode": "constant",
+                    "value": 4
+                  },
                   "attack_ms": 10,
                   "release_ms": 100,
                   "lookahead_ms": 60.000001
@@ -38487,9 +39081,18 @@
             "bands": [
               {
                 "kind": "peaking",
-                "frequency_hz": 10,
-                "q": 0.05,
-                "gain_db": -36
+                "frequency_hz": {
+                  "mode": "constant",
+                  "value": 10
+                },
+                "q": {
+                  "mode": "constant",
+                  "value": 0.05
+                },
+                "gain_db": {
+                  "mode": "constant",
+                  "value": -36
+                }
               }
             ]
           },
@@ -38498,16 +39101,31 @@
             "bands": [
               {
                 "kind": "peaking",
-                "frequency_hz": 47040,
-                "q": 50,
-                "gain_db": 36
+                "frequency_hz": {
+                  "mode": "constant",
+                  "value": 47040
+                },
+                "q": {
+                  "mode": "constant",
+                  "value": 50
+                },
+                "gain_db": {
+                  "mode": "constant",
+                  "value": 36
+                }
               }
             ]
           },
           {
             "type": "compressor",
-            "threshold_db": -12,
-            "ratio": 100,
+            "threshold_db": {
+              "mode": "constant",
+              "value": -12
+            },
+            "ratio": {
+              "mode": "constant",
+              "value": 100
+            },
             "attack_ms": 10,
             "release_ms": 100
           }
@@ -38547,9 +39165,18 @@
             "bands": [
               {
                 "kind": "peaking",
-                "frequency_hz": 60,
-                "q": 1,
-                "gain_db": -40
+                "frequency_hz": {
+                  "mode": "constant",
+                  "value": 60
+                },
+                "q": {
+                  "mode": "constant",
+                  "value": 1
+                },
+                "gain_db": {
+                  "mode": "constant",
+                  "value": -40
+                }
               }
             ]
           }
@@ -38589,9 +39216,18 @@
             "bands": [
               {
                 "kind": "peaking",
-                "frequency_hz": 60,
-                "q": 100,
-                "gain_db": -12
+                "frequency_hz": {
+                  "mode": "constant",
+                  "value": 60
+                },
+                "q": {
+                  "mode": "constant",
+                  "value": 100
+                },
+                "gain_db": {
+                  "mode": "constant",
+                  "value": -12
+                }
               }
             ]
           }
@@ -38631,9 +39267,18 @@
             "bands": [
               {
                 "kind": "peaking",
-                "frequency_hz": 60,
-                "q": 0.01,
-                "gain_db": -12
+                "frequency_hz": {
+                  "mode": "constant",
+                  "value": 60
+                },
+                "q": {
+                  "mode": "constant",
+                  "value": 0.01
+                },
+                "gain_db": {
+                  "mode": "constant",
+                  "value": -12
+                }
               }
             ]
           }
@@ -38673,9 +39318,18 @@
             "bands": [
               {
                 "kind": "high_pass",
-                "frequency_hz": 5,
-                "q": 0.707,
-                "gain_db": 0
+                "frequency_hz": {
+                  "mode": "constant",
+                  "value": 5
+                },
+                "q": {
+                  "mode": "constant",
+                  "value": 0.707
+                },
+                "gain_db": {
+                  "mode": "constant",
+                  "value": 0
+                }
               }
             ]
           }
@@ -38715,9 +39369,18 @@
             "bands": [
               {
                 "kind": "low_pass",
-                "frequency_hz": 50000,
-                "q": 0.707,
-                "gain_db": 0
+                "frequency_hz": {
+                  "mode": "constant",
+                  "value": 50000
+                },
+                "q": {
+                  "mode": "constant",
+                  "value": 0.707
+                },
+                "gain_db": {
+                  "mode": "constant",
+                  "value": 0
+                }
               }
             ]
           }
@@ -38754,8 +39417,14 @@
         "effects": [
           {
             "type": "compressor",
-            "threshold_db": -12,
-            "ratio": 1000,
+            "threshold_db": {
+              "mode": "constant",
+              "value": -12
+            },
+            "ratio": {
+              "mode": "constant",
+              "value": 1000
+            },
             "attack_ms": 10,
             "release_ms": 100
           }
@@ -38764,6 +39433,2216 @@
       "sources": [],
       "timeline": {
         "tracks": []
+      }
+    }
+  },
+  {
+    "name": "audio-effect-parameters-keyframed-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": [],
+            "audio": {
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "t1"
+                  },
+                  "threshold": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 0,
+                        "value": 0.01,
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 60000,
+                        "value": 4,
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      }
+                    ]
+                  },
+                  "depth_db": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 0,
+                        "value": -96,
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 60000,
+                        "value": 0,
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      }
+                    ]
+                  },
+                  "attack_ms": 5,
+                  "release_ms": 120
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "eq",
+            "bands": [
+              {
+                "kind": "peaking",
+                "frequency_hz": {
+                  "mode": "keyframes",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "value": 200,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 60000,
+                      "value": 8000,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                },
+                "q": {
+                  "mode": "keyframes",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "value": 0.05,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 60000,
+                      "value": 50,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                },
+                "gain_db": {
+                  "mode": "keyframes",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "value": -36,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 60000,
+                      "value": 36,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "type": "compressor",
+            "threshold_db": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": -96,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 60000,
+                  "value": 0,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                }
+              ]
+            },
+            "ratio": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": 1,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 60000,
+                  "value": 100,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                }
+              ]
+            },
+            "attack_ms": 10,
+            "release_ms": 100
+          },
+          {
+            "type": "reverb",
+            "room_size": 0.5,
+            "damping": 0.5,
+            "mix": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": 0,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 60000,
+                  "value": 1,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-effect-parameter-single-keyframe-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "reverb",
+            "room_size": 0.5,
+            "damping": 0.5,
+            "mix": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": 0.5,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-compressor-threshold-above-zero",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the project master bus is invalid"
+    ],
+    "error": "the project master bus is invalid",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "compressor",
+            "threshold_db": {
+              "mode": "constant",
+              "value": 1
+            },
+            "ratio": {
+              "mode": "constant",
+              "value": 4
+            },
+            "attack_ms": 10,
+            "release_ms": 100
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-compressor-threshold-below-what-renders",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the project master bus is invalid"
+    ],
+    "error": "the project master bus is invalid",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "compressor",
+            "threshold_db": {
+              "mode": "constant",
+              "value": -97
+            },
+            "ratio": {
+              "mode": "constant",
+              "value": 4
+            },
+            "attack_ms": 10,
+            "release_ms": 100
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-reverb-mix-above-one",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the project master bus is invalid"
+    ],
+    "error": "the project master bus is invalid",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "reverb",
+            "room_size": 0.5,
+            "damping": 0.5,
+            "mix": {
+              "mode": "constant",
+              "value": 1.5
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-eq-frequency-keyframe-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the project master bus is invalid"
+    ],
+    "error": "the project master bus is invalid",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "eq",
+            "bands": [
+              {
+                "kind": "peaking",
+                "frequency_hz": {
+                  "mode": "keyframes",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "value": 1000,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 60000,
+                      "value": 5,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                },
+                "q": {
+                  "mode": "constant",
+                  "value": 1
+                },
+                "gain_db": {
+                  "mode": "constant",
+                  "value": 3
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-eq-q-keyframe-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the project master bus is invalid"
+    ],
+    "error": "the project master bus is invalid",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "eq",
+            "bands": [
+              {
+                "kind": "peaking",
+                "frequency_hz": {
+                  "mode": "constant",
+                  "value": 1000
+                },
+                "q": {
+                  "mode": "keyframes",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "value": 1,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 60000,
+                      "value": 51,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                },
+                "gain_db": {
+                  "mode": "constant",
+                  "value": 3
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-eq-gain-keyframe-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the project master bus is invalid"
+    ],
+    "error": "the project master bus is invalid",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "eq",
+            "bands": [
+              {
+                "kind": "peaking",
+                "frequency_hz": {
+                  "mode": "constant",
+                  "value": 1000
+                },
+                "q": {
+                  "mode": "constant",
+                  "value": 1
+                },
+                "gain_db": {
+                  "mode": "keyframes",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "value": 3,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 60000,
+                      "value": 37,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-compressor-threshold-keyframe-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the project master bus is invalid"
+    ],
+    "error": "the project master bus is invalid",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "compressor",
+            "threshold_db": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": -12,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 60000,
+                  "value": 1,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                }
+              ]
+            },
+            "ratio": {
+              "mode": "constant",
+              "value": 4
+            },
+            "attack_ms": 10,
+            "release_ms": 100
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-compressor-ratio-keyframe-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the project master bus is invalid"
+    ],
+    "error": "the project master bus is invalid",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "compressor",
+            "threshold_db": {
+              "mode": "constant",
+              "value": -12
+            },
+            "ratio": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": 4,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 60000,
+                  "value": 0.5,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                }
+              ]
+            },
+            "attack_ms": 10,
+            "release_ms": 100
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-ducker-threshold-keyframe-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track t2 has invalid audio bus settings"
+    ],
+    "error": "track t2 has invalid audio bus settings",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": [],
+            "audio": {
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "t1"
+                  },
+                  "threshold": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 0,
+                        "value": 0.1,
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 60000,
+                        "value": 0,
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      }
+                    ]
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
+                  "attack_ms": 5,
+                  "release_ms": 120
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-ducker-depth-keyframe-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track t2 has invalid audio bus settings"
+    ],
+    "error": "track t2 has invalid audio bus settings",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": [],
+            "audio": {
+              "effects": [
+                {
+                  "type": "ducker",
+                  "sidechain": {
+                    "track": "t1"
+                  },
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.1
+                  },
+                  "depth_db": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 0,
+                        "value": -12,
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 60000,
+                        "value": 1,
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      }
+                    ]
+                  },
+                  "attack_ms": 5,
+                  "release_ms": 120
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-reverb-mix-keyframe-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the project master bus is invalid"
+    ],
+    "error": "the project master bus is invalid",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "reverb",
+            "room_size": 0.5,
+            "damping": 0.5,
+            "mix": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": 0.25,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 60000,
+                  "value": -0.1,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-effect-parameter-keyframes-out-of-order",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the project master bus is invalid"
+    ],
+    "error": "the project master bus is invalid",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "reverb",
+            "room_size": 0.5,
+            "damping": 0.5,
+            "mix": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 60000,
+                  "value": 0.25,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 0,
+                  "value": 0.5,
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-clip-effect-parameter-keyframe-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "clip c1 has invalid audio effects"
+    ],
+    "error": "clip c1 has invalid audio properties",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "effects": [
+                    {
+                      "type": "reverb",
+                      "room_size": 0.5,
+                      "damping": 0.5,
+                      "mix": {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": 0.25,
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          },
+                          {
+                            "time": 60000,
+                            "value": 2,
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-bus-effect-parameter-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus a has invalid audio bus settings"
+    ],
+    "error": "bus a has invalid audio bus settings",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "effects": [
+              {
+                "type": "reverb",
+                "room_size": 0.5,
+                "damping": 0.5,
+                "mix": {
+                  "mode": "constant",
+                  "value": -1
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-effect-parameters-bound-to-data-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "effects": [
+                    {
+                      "type": "reverb",
+                      "room_size": 0.5,
+                      "damping": 0.5,
+                      "mix": {
+                        "mode": "data",
+                        "data": "levels",
+                        "channel": "a"
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "effects": [
+                {
+                  "type": "compressor",
+                  "threshold_db": {
+                    "mode": "data",
+                    "data": "levels",
+                    "channel": "a"
+                  },
+                  "ratio": {
+                    "mode": "constant",
+                    "value": 4
+                  },
+                  "attack_ms": 10,
+                  "release_ms": 100
+                }
+              ]
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "eq",
+            "bands": [
+              {
+                "kind": "peaking",
+                "frequency_hz": {
+                  "mode": "constant",
+                  "value": 1000
+                },
+                "q": {
+                  "mode": "constant",
+                  "value": 1
+                },
+                "gain_db": {
+                  "mode": "data",
+                  "data": "levels",
+                  "channel": "a"
+                }
+              }
+            ]
+          }
+        ],
+        "buses": [
+          {
+            "id": "a",
+            "effects": [
+              {
+                "type": "eq",
+                "bands": [
+                  {
+                    "kind": "peaking",
+                    "frequency_hz": {
+                      "mode": "data",
+                      "data": "levels",
+                      "channel": "a"
+                    },
+                    "q": {
+                      "mode": "constant",
+                      "value": 1
+                    },
+                    "gain_db": {
+                      "mode": "constant",
+                      "value": 3
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "levels",
+          "anchor": {
+            "type": "timeline"
+          },
+          "kind": "scalars",
+          "interpolation": "hold",
+          "channels": [
+            "a"
+          ],
+          "times": [
+            0
+          ],
+          "values": [
+            0.5
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "audio-master-effect-parameter-binds-unknown-data",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the master bus audio.effects[0].bands[0].gain_db names an unknown data set"
+    ],
+    "error": "the master bus audio.effects[0].bands[0].gain_db names an unknown data set",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "eq",
+            "bands": [
+              {
+                "kind": "peaking",
+                "frequency_hz": {
+                  "mode": "constant",
+                  "value": 1000
+                },
+                "q": {
+                  "mode": "constant",
+                  "value": 1
+                },
+                "gain_db": {
+                  "mode": "data",
+                  "data": "absent",
+                  "channel": "a"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "levels",
+          "anchor": {
+            "type": "timeline"
+          },
+          "kind": "scalars",
+          "interpolation": "hold",
+          "channels": [
+            "a"
+          ],
+          "times": [
+            0
+          ],
+          "values": [
+            0.5
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "audio-track-effect-parameter-binds-unknown-data",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track t1 audio.effects[0].ratio names an unknown data set"
+    ],
+    "error": "track t1 audio.effects[0].ratio names an unknown data set",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": [],
+            "audio": {
+              "effects": [
+                {
+                  "type": "compressor",
+                  "threshold_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
+                  "ratio": {
+                    "mode": "data",
+                    "data": "absent",
+                    "channel": "a"
+                  },
+                  "attack_ms": 10,
+                  "release_ms": 100
+                }
+              ]
+            }
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "levels",
+          "anchor": {
+            "type": "timeline"
+          },
+          "kind": "scalars",
+          "interpolation": "hold",
+          "channels": [
+            "a"
+          ],
+          "times": [
+            0
+          ],
+          "values": [
+            0.5
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "audio-clip-effect-parameter-binds-unknown-data",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "clip c1 audio.effects[0].mix names an unknown data set"
+    ],
+    "error": "clip c1 audio.effects[0].mix names an unknown data set",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "effects": [
+                    {
+                      "type": "reverb",
+                      "room_size": 0.5,
+                      "damping": 0.5,
+                      "mix": {
+                        "mode": "data",
+                        "data": "absent",
+                        "channel": "a"
+                      }
+                    }
+                  ]
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "levels",
+          "anchor": {
+            "type": "timeline"
+          },
+          "kind": "scalars",
+          "interpolation": "hold",
+          "channels": [
+            "a"
+          ],
+          "times": [
+            0
+          ],
+          "values": [
+            0.5
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "audio-bus-effect-parameter-binds-unknown-data",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "bus a effects[0].bands[0].q names an unknown data set"
+    ],
+    "error": "bus a effects[0].bands[0].q names an unknown data set",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "buses": [
+          {
+            "id": "a",
+            "effects": [
+              {
+                "type": "eq",
+                "bands": [
+                  {
+                    "kind": "peaking",
+                    "frequency_hz": {
+                      "mode": "constant",
+                      "value": 1000
+                    },
+                    "q": {
+                      "mode": "data",
+                      "data": "absent",
+                      "channel": "a"
+                    },
+                    "gain_db": {
+                      "mode": "constant",
+                      "value": 3
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "levels",
+          "anchor": {
+            "type": "timeline"
+          },
+          "kind": "scalars",
+          "interpolation": "hold",
+          "channels": [
+            "a"
+          ],
+          "times": [
+            0
+          ],
+          "values": [
+            0.5
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "audio-effect-parameter-bare-number",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.audio.effects[0].mix matches none of its allowed forms"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [],
+            "transitions": []
+          }
+        ]
+      },
+      "audio": {
+        "effects": [
+          {
+            "type": "reverb",
+            "room_size": 0.5,
+            "damping": 0.5,
+            "mix": 0.25
+          }
+        ]
       }
     }
   },
@@ -38848,8 +41727,14 @@
                   "sidechain": {
                     "track": "narration"
                   },
-                  "threshold": 0.5,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.5
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 100
                 }
@@ -38882,8 +41767,14 @@
                   "sidechain": {
                     "track": "dialogue"
                   },
-                  "threshold": 0.5,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.5
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 100
                 }
@@ -39273,7 +42164,10 @@
                   "type": "reverb",
                   "room_size": 2,
                   "damping": 0.5,
-                  "mix": 0.25
+                  "mix": {
+                    "mode": "constant",
+                    "value": 0.25
+                  }
                 }
               ]
             }
@@ -39406,7 +42300,10 @@
                     "type": "reverb",
                     "room_size": 0.5,
                     "damping": 0.5,
-                    "mix": 0.25
+                    "mix": {
+                      "mode": "constant",
+                      "value": 0.25
+                    }
                   }
                 }
               ]
@@ -39536,7 +42433,10 @@
                     "type": "reverb",
                     "room_size": 0.5,
                     "damping": 0.5,
-                    "mix": 0.25
+                    "mix": {
+                      "mode": "constant",
+                      "value": 0.25
+                    }
                   }
                 }
               ]
@@ -39670,8 +42570,14 @@
                   "sidechain": {
                     "track": "t1"
                   },
-                  "threshold": 0,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 100
                 }
@@ -39806,8 +42712,14 @@
                   "sidechain": {
                     "track": "t1"
                   },
-                  "threshold": 0.5,
-                  "depth_db": 5,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.5
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": 5
+                  },
                   "attack_ms": 10,
                   "release_ms": 100
                 }
@@ -41781,8 +44693,14 @@
                   "sidechain": {
                     "track": "t1"
                   },
-                  "threshold": 0.5,
-                  "depth_db": -12,
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.5
+                  },
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
                   "attack_ms": 10,
                   "release_ms": 1e-46
                 }

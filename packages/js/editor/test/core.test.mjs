@@ -1121,17 +1121,22 @@ test("hiding a track another reads from keeps what it reads, and a file with one
   const ducker = {
     type: "ducker",
     sidechain: { track: "vo" },
-    threshold: 0.1,
-    depth_db: -12,
+    threshold: { mode: "constant", value: 0.1 },
+    depth_db: { mode: "constant", value: -12 },
     attack_ms: 10,
     release_ms: 200,
   };
-  const reverb = { type: "reverb", room_size: 0.5, damping: 0.5, mix: 0.2 };
+  const reverb = {
+    type: "reverb",
+    room_size: 0.5,
+    damping: 0.5,
+    mix: { mode: "constant", value: 0.2 },
+  };
   const keyed = (track) => ({
     type: "compressor",
     sidechain: { track },
-    threshold_db: -18,
-    ratio: 3,
+    threshold_db: { mode: "constant", value: -18 },
+    ratio: { mode: "constant", value: 3 },
     attack_ms: 5,
     release_ms: 80,
   });

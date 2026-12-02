@@ -98,6 +98,40 @@ pub fn automated(mut project: Project, interpolation: &Interpolation) -> Project
     project
 }
 
+/// Gives every clip one peaking band, constant or swept in frequency and gain over the project.
+pub fn banded(mut project: Project, swept: bool) -> Project {
+    let over_the_project = |from: f32, to: f32| {
+        if !swept {
+            return Animated::Constant { value: from };
+        }
+        Animated::keyed(vec![
+            Keyframe {
+                time: MediaTime::ZERO,
+                value: from,
+                interpolation: Interpolation::Linear,
+            },
+            Keyframe {
+                time: MediaTime::from_ticks(SECONDS * TICKS_PER_SECOND),
+                value: to,
+                interpolation: Interpolation::Hold,
+            },
+        ])
+    };
+    for track in &mut project.timeline.tracks {
+        for clip in &mut track.clips {
+            clip.audio.effects = vec![AudioEffect::Eq {
+                bands: vec![EqBand {
+                    kind: EqBandKind::Peaking,
+                    frequency_hz: over_the_project(300.0, 3_000.0),
+                    q: 2.0.into(),
+                    gain_db: over_the_project(6.0, -6.0),
+                }],
+            }];
+        }
+    }
+    project
+}
+
 /// Staggers the clips so only `active` sound at a time and the other buses stay idle.
 pub fn staggered(mut project: Project, active: usize) -> Project {
     let tracks = project.timeline.tracks.len();
@@ -144,11 +178,11 @@ pub fn routed(rate: u32, buses: bool) -> Project {
     let reverb = AudioEffect::Reverb {
         room_size: 0.6,
         damping: 0.4,
-        mix: if buses { 1.0 } else { 0.2 },
+        mix: (if buses { 1.0 } else { 0.2 }).into(),
     };
     let compressor = |key: AudioNodeRef| AudioEffect::Compressor {
-        threshold_db: -30.0,
-        ratio: 4.0,
+        threshold_db: (-30.0).into(),
+        ratio: 4.0.into(),
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms: 5.0,
@@ -156,8 +190,8 @@ pub fn routed(rate: u32, buses: bool) -> Project {
     };
     let ducker = |key: AudioNodeRef| AudioEffect::Ducker {
         sidechain: key,
-        threshold: 0.05,
-        depth_db: -12.0,
+        threshold: 0.05.into(),
+        depth_db: (-12.0).into(),
         attack_ms: 10.0,
         release_ms: 200.0,
     };
@@ -237,15 +271,15 @@ pub fn project(clips: usize, rate: u32, effects: bool) -> Project {
                 clip.audio.effects.push(AudioEffect::Eq {
                     bands: vec![EqBand {
                         kind: EqBandKind::Peaking,
-                        frequency_hz: 1_000.0,
-                        q: 0.7,
-                        gain_db: 3.0,
+                        frequency_hz: 1_000.0.into(),
+                        q: 0.7.into(),
+                        gain_db: 3.0.into(),
                     }],
                 });
                 // Below the -20 dBFS sine, so the compressor works on every sample.
                 track.audio.effects.push(AudioEffect::Compressor {
-                    threshold_db: -30.0,
-                    ratio: 4.0,
+                    threshold_db: (-30.0).into(),
+                    ratio: 4.0.into(),
                     attack_ms: 5.0,
                     release_ms: 80.0,
                     lookahead_ms: 0.0,
@@ -261,7 +295,7 @@ pub fn project(clips: usize, rate: u32, effects: bool) -> Project {
         audio.effects.push(AudioEffect::Reverb {
             room_size: 0.6,
             damping: 0.4,
-            mix: 0.2,
+            mix: 0.2.into(),
         });
     }
     Project {

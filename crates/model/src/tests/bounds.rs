@@ -18,7 +18,7 @@ fn document() -> Value {
         "shadows": [{ "color": "#000", "offset": { "x": 0, "y": 0.01 }, "blur": 0.01 }],
         "animators": [{ "selector": { "type": "class", "class": "k" },
                         "properties": { "opacity": constant(&json!(0.5)) } }] });
-    let eq = json!({ "type": "eq", "bands": [{ "kind": "peaking", "frequency_hz": 1000, "q": 1, "gain_db": 3 }] });
+    let eq = json!({ "type": "eq", "bands": [{ "kind": "peaking", "frequency_hz": { "mode": "constant", "value": 1000 }, "q": { "mode": "constant", "value": 1 }, "gain_db": { "mode": "constant", "value": 3 } }] });
     json!({
         "schema_version": 1, "id": "p", "name": "P",
         "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48000 },

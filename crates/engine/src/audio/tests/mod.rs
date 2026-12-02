@@ -19,6 +19,7 @@ mod lookahead_and_settling;
 mod mixing;
 mod needs;
 mod normalization;
+mod parameters;
 mod recorded;
 mod retiming;
 mod routing;
@@ -184,8 +185,8 @@ fn render(
 fn ducker(key: &str, depth_db: f32, attack_ms: f32, release_ms: f32) -> AudioEffect {
     AudioEffect::Ducker {
         sidechain: AudioNodeRef::Track(TrackId::new(key.to_owned()).expect("id")),
-        threshold: 0.05,
-        depth_db,
+        threshold: 0.05.into(),
+        depth_db: depth_db.into(),
         attack_ms,
         release_ms,
     }
@@ -314,8 +315,8 @@ fn render_all(
 /// A 10 ms lookahead compressor that never compresses, adding only latency.
 fn lookahead() -> alpha2_model::AudioEffect {
     alpha2_model::AudioEffect::Compressor {
-        threshold_db: 0.0,
-        ratio: 1.0,
+        threshold_db: 0.0.into(),
+        ratio: 1.0.into(),
         attack_ms: 5.0,
         release_ms: 50.0,
         lookahead_ms: 10.0,
@@ -361,12 +362,12 @@ fn settling_project() -> EngineProject {
     verb.audio.effects = vec![alpha2_model::AudioEffect::Reverb {
         room_size: 0.9,
         damping: 0.1,
-        mix: 0.5,
+        mix: 0.5.into(),
     }];
     let mut comp = track("comp", vec![audio_clip("c2", "steady", 0, seconds)]);
     comp.audio.effects = vec![alpha2_model::AudioEffect::Compressor {
-        threshold_db: -20.0,
-        ratio: 4.0,
+        threshold_db: (-20.0).into(),
+        ratio: 4.0.into(),
         attack_ms: 10.0,
         release_ms: 300.0,
         lookahead_ms: 0.0,
@@ -375,9 +376,9 @@ fn settling_project() -> EngineProject {
     comp.clips[0].audio.effects = vec![alpha2_model::AudioEffect::Eq {
         bands: vec![alpha2_model::EqBand {
             kind: alpha2_model::EqBandKind::Peaking,
-            frequency_hz: 700.0,
-            q: 1.0,
-            gain_db: 6.0,
+            frequency_hz: 700.0.into(),
+            q: 1.0.into(),
+            gain_db: 6.0.into(),
         }],
     }];
     let mut duck = track("duck", vec![audio_clip("c3", "bursts", 0, seconds)]);
@@ -386,8 +387,8 @@ fn settling_project() -> EngineProject {
     project.settings = ProjectSettings::new(16, 16, FrameRate::new(30, 1).expect("rate"), RATE_LOW)
         .expect("settings");
     project.audio.effects = vec![alpha2_model::AudioEffect::Compressor {
-        threshold_db: -12.0,
-        ratio: 2.0,
+        threshold_db: (-12.0).into(),
+        ratio: 2.0.into(),
         attack_ms: 5.0,
         release_ms: 100.0,
         lookahead_ms: 5.0,

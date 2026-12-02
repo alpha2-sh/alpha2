@@ -270,12 +270,12 @@ export const PROJECT_SHAPE: unknown = {
           properties: {
             attack_ms: { format: "float", type: "number" },
             lookahead_ms: { default: 0, format: "float", type: "number" },
-            ratio: { format: "float", type: "number" },
+            ratio: { $ref: "#/$defs/Animated_float" },
             release_ms: { format: "float", type: "number" },
             sidechain: {
               anyOf: [{ $ref: "#/$defs/AudioNodeRef" }, { type: "null" }],
             },
-            threshold_db: { format: "float", type: "number" },
+            threshold_db: { $ref: "#/$defs/Animated_float" },
             type: { const: "compressor", type: "string" },
           },
           required: [
@@ -291,10 +291,10 @@ export const PROJECT_SHAPE: unknown = {
           additionalProperties: false,
           properties: {
             attack_ms: { format: "float", type: "number" },
-            depth_db: { format: "float", type: "number" },
+            depth_db: { $ref: "#/$defs/Animated_float" },
             release_ms: { format: "float", type: "number" },
             sidechain: { $ref: "#/$defs/AudioNodeRef" },
-            threshold: { format: "float", type: "number" },
+            threshold: { $ref: "#/$defs/Animated_float" },
             type: { const: "ducker", type: "string" },
           },
           required: [
@@ -311,7 +311,7 @@ export const PROJECT_SHAPE: unknown = {
           additionalProperties: false,
           properties: {
             damping: { format: "float", type: "number" },
-            mix: { format: "float", type: "number" },
+            mix: { $ref: "#/$defs/Animated_float" },
             room_size: { format: "float", type: "number" },
             type: { const: "reverb", type: "string" },
           },
@@ -1117,10 +1117,13 @@ export const PROJECT_SHAPE: unknown = {
     EqBand: {
       additionalProperties: false,
       properties: {
-        frequency_hz: { format: "float", type: "number" },
-        gain_db: { default: 0, format: "float", type: "number" },
+        frequency_hz: { $ref: "#/$defs/Animated_float" },
+        gain_db: {
+          $ref: "#/$defs/Animated_float",
+          default: { mode: "constant", value: 0 },
+        },
         kind: { $ref: "#/$defs/EqBandKind" },
-        q: { format: "float", type: "number" },
+        q: { $ref: "#/$defs/Animated_float" },
       },
       required: ["kind", "frequency_hz", "q"],
       type: "object",

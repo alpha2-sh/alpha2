@@ -11,7 +11,8 @@ use alpha2_model::{
 
 use super::edge::{AfterFader, DelayedTap, Edge, EdgeSignal, Input, KeyInput, Sink};
 use super::{
-    ChainLayout, ClipSlot, MixNode, Settling, buffers, clip_slots, constant_value, push_effects,
+    ChainControl, ChainLayout, ClipSlot, MixNode, Settling, buffers, clip_slots, constant_value,
+    push_effects,
 };
 use crate::EngineError;
 
@@ -51,8 +52,10 @@ impl MixNode {
             max_block,
         } = format;
         let mut chain = ProcessorChain::new(layout);
-        let chain_layout = push_effects(&mut chain, effects);
+        let mut chain_layout = push_effects(&mut chain, effects, sample_rate);
         chain.prepare(sample_rate, max_block);
+        let control =
+            ChainControl::new(std::mem::take(&mut chain_layout.retuned), &chain, max_block);
         let latency = i64::from(chain.latency_samples());
         let clips: Vec<ClipSlot> = track.map_or_else(Vec::new, |track| {
             clip_slots(&track.clips, layout, sample_rate, max_block)
@@ -62,6 +65,7 @@ impl MixNode {
             gain: gain.clone(),
             pan: pan.clone(),
             chain,
+            control,
             keys: Vec::new(),
             output: buffers(max_block),
             after_fader: [Vec::new(), Vec::new()],

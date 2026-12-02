@@ -1,6 +1,9 @@
 #![allow(clippy::needless_range_loop)]
 
-use crate::{ChannelLayout, ProcessCtx, Processor, StateBlob, StateError};
+use crate::{
+    CONTROL_INTERVAL, ChannelLayout, ControlLane, Controls, ProcessCtx, Processor, StateBlob,
+    StateError,
+};
 
 /// Why a [`ProcessorChain`] refuses a processor.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -290,6 +293,17 @@ impl ProcessorChain {
         spare: &mut [Vec<f32>; 2],
         frames: usize,
     ) {
+        self.process_in_place_controlled(ctx, &Controls::default(), buffer, spare, frames);
+    }
+    /// As [`Self::process_in_place`], retuning the nodes `controls` holds a lane for.
+    pub fn process_in_place_controlled(
+        &mut self,
+        ctx: &ProcessCtx,
+        controls: &Controls<'_>,
+        buffer: &mut [Vec<f32>; 2],
+        spare: &mut [Vec<f32>; 2],
+        frames: usize,
+    ) {
         let channels = self.layout.channels();
         if self.processors.is_empty() || self.prepared == Prepared::No {
             return;
@@ -306,22 +320,27 @@ impl ProcessorChain {
             }
             self.dry.advance(frames);
             let mut upstream = 0_u32;
-            for (processor, key_slot) in self.processors.iter_mut().zip(&self.key_slots) {
+            let mut lanes = Lanes::of(controls);
+            for (index, processor) in self.processors.iter_mut().enumerate() {
                 let node_ctx = ctx.offset_by(-i64::from(upstream));
-                if key_slot.is_some() {
+                let retune = lanes.take(index);
+                if self.key_slots[index].is_some() {
                     process_keyed_by_silence(
                         processor.as_mut(),
                         &node_ctx,
                         channels,
                         &self.silence,
+                        retune,
                         (buffer, 0..frames),
                         (spare, 0..frames),
                     );
                 } else {
-                    process_processor(
+                    process_node(
                         processor.as_mut(),
                         &node_ctx,
                         channels,
+                        None,
+                        retune,
                         (buffer, 0..frames),
                         (spare, 0..frames),
                     );
@@ -340,33 +359,38 @@ impl ProcessorChain {
             let count = end - start;
             let piece_ctx = ctx.offset_by(i64::try_from(start).unwrap_or(i64::MAX));
             let mut upstream = 0_u32;
+            let mut lanes = Lanes::of(controls);
             for (index, processor) in self.processors.iter_mut().enumerate() {
                 let node_ctx = piece_ctx.offset_by(-i64::from(upstream));
                 let key = self.key_slots[index].map(|_| silent_key(&self.silence, count));
+                let retune = lanes.take(index);
                 if index == 0 {
-                    process_processor_with_key(
+                    process_node(
                         processor.as_mut(),
                         &node_ctx,
                         channels,
                         key,
+                        retune,
                         (buffer, start..end),
                         (spare, start..end),
                     );
                 } else if index % 2 == 1 {
-                    process_processor_with_key(
+                    process_node(
                         processor.as_mut(),
                         &node_ctx,
                         channels,
                         key,
+                        retune,
                         (spare, start..end),
                         (&mut self.scratch_a, 0..count),
                     );
                 } else {
-                    process_processor_with_key(
+                    process_node(
                         processor.as_mut(),
                         &node_ctx,
                         channels,
                         key,
+                        retune,
                         (&self.scratch_a, 0..count),
                         (spare, start..end),
                     );
@@ -444,6 +468,18 @@ impl ProcessorChain {
         keys: &[[&[f32]; 2]],
         outputs: &mut [&mut [f32]],
     ) {
+        self.process_controlled(ctx, inputs, keys, &Controls::default(), outputs);
+    }
+    /// As [`Self::process_keyed`], retuning the nodes `controls` holds a lane for. A retuned
+    /// node's key is cut at the same samples as its program.
+    pub fn process_controlled(
+        &mut self,
+        ctx: &ProcessCtx,
+        inputs: &[&[f32]],
+        keys: &[[&[f32]; 2]],
+        controls: &Controls<'_>,
+        outputs: &mut [&mut [f32]],
+    ) {
         let channels = self.layout.channels();
         if inputs.len() < channels || outputs.len() < channels {
             for output in outputs.iter_mut() {
@@ -474,9 +510,10 @@ impl ProcessorChain {
             }
             let piece_ctx = ctx.offset_by(i64::try_from(start).unwrap_or(i64::MAX));
             let mut upstream = 0_u32;
-            for (processor, key_slot) in self.processors.iter_mut().zip(&self.key_slots) {
+            let mut lanes = Lanes::of(controls);
+            for (index, processor) in self.processors.iter_mut().enumerate() {
                 let node_ctx = piece_ctx.offset_by(-i64::from(upstream));
-                let key = key_slot.map(|slot| {
+                let key = self.key_slots[index].map(|slot| {
                     let silent = silent_key(&self.silence, count);
                     keys.get(slot).map_or(silent, |planes| {
                         let piece_of = |plane: usize| {
@@ -487,11 +524,12 @@ impl ProcessorChain {
                         [piece_of(0), piece_of(1)]
                     })
                 });
-                process_processor_with_key(
+                process_node(
                     processor.as_mut(),
                     &node_ctx,
                     channels,
                     key,
+                    lanes.take(index),
                     (&self.scratch_a, 0..count),
                     (&mut self.scratch_b, 0..count),
                 );
@@ -674,6 +712,7 @@ fn process_keyed_by_silence(
     ctx: &ProcessCtx,
     channels: usize,
     silence: &[f32],
+    retune: Option<Retune<'_>>,
     (input, from): (&[Vec<f32>; 2], core::ops::Range<usize>),
     (output, to): (&mut [Vec<f32>; 2], core::ops::Range<usize>),
 ) {
@@ -681,15 +720,82 @@ fn process_keyed_by_silence(
     let mut done = 0;
     while done < from.len() {
         let count = piece.min(from.len() - done);
-        process_processor_with_key(
+        process_node(
             processor,
             &ctx.offset_by(i64::try_from(done).unwrap_or(i64::MAX)),
             channels,
             Some(silent_key(silence, count)),
+            retune,
             (input, from.start + done..from.start + done + count),
             (output, to.start + done..to.start + done + count),
         );
         done += count;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Retune<'a> {
+    lane: &'a ControlLane,
+    controls: &'a Controls<'a>,
+}
+
+struct Lanes<'a> {
+    controls: &'a Controls<'a>,
+    next: usize,
+}
+
+impl<'a> Lanes<'a> {
+    const fn of(controls: &'a Controls<'a>) -> Self {
+        Self { controls, next: 0 }
+    }
+
+    fn take(&mut self, node: usize) -> Option<Retune<'a>> {
+        let lane = self
+            .controls
+            .lanes
+            .get(self.next)
+            .filter(|lane| lane.node == node)?;
+        self.next += 1;
+        Some(Retune {
+            lane,
+            controls: self.controls,
+        })
+    }
+}
+
+fn process_node(
+    processor: &mut dyn Processor,
+    ctx: &ProcessCtx,
+    channels: usize,
+    key: Option<[&[f32]; 2]>,
+    retune: Option<Retune<'_>>,
+    (input, from): (&[Vec<f32>; 2], core::ops::Range<usize>),
+    (output, to): (&mut [Vec<f32>; 2], core::ops::Range<usize>),
+) {
+    let Some(Retune { lane, controls }) = retune else {
+        process_processor_with_key(processor, ctx, channels, key, (input, from), (output, to));
+        return;
+    };
+    let params = processor.control_params();
+    let count = from.len();
+    let mut done = 0;
+    while done < count {
+        let offset = i64::try_from(done).unwrap_or(i64::MAX);
+        let sample = ctx.sample_position.saturating_add(offset);
+        let next_point = (sample.div_euclid(CONTROL_INTERVAL) + 1).saturating_mul(CONTROL_INTERVAL);
+        let run = usize::try_from(next_point - sample)
+            .unwrap_or(count)
+            .clamp(1, count - done);
+        processor.control(&controls.span_at(lane, sample, params));
+        process_processor_with_key(
+            processor,
+            &ctx.offset_by(offset),
+            channels,
+            key.map(|key| key.map(|plane| plane.get(done..done + run).unwrap_or(&[]))),
+            (input, from.start + done..from.start + done + run),
+            (output, to.start + done..to.start + done + run),
+        );
+        done += run;
     }
 }
 

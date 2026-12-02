@@ -732,14 +732,16 @@ class AudioEffectCompressor(TypedDict):
 
     Default: `0`.
     """
-    ratio: float
-    """Downward ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`."""
+    ratio: Animated[float]
+    """Animated downward ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`."""
     release_ms: float
     """Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
     sidechain: NotRequired[AudioNodeRef | None]
     """The track or bus whose level drives the reduction; absent, the effect's own input."""
-    threshold_db: float
-    """Level above which gain reduction begins, in decibels from `MIN_LEVEL_DB` to 0."""
+    threshold_db: Animated[float]
+    """Animated level above which gain reduction begins, in decibels from `MIN_LEVEL_DB`
+    to 0.
+    """
     type: Literal["compressor"]
 
 
@@ -748,14 +750,14 @@ class AudioEffectDucker(TypedDict):
 
     attack_ms: float
     """Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
-    depth_db: float
-    """Maximum attenuation in decibels, from `MIN_LEVEL_DB` to 0."""
+    depth_db: Animated[float]
+    """Animated maximum attenuation in decibels, from `MIN_LEVEL_DB` to 0."""
     release_ms: float
     """Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
     sidechain: AudioNodeRef
     """The track or bus whose level drives the attenuation."""
-    threshold: float
-    """Linear key level above which attenuation begins. Positive."""
+    threshold: Animated[float]
+    """Animated linear key level above which attenuation begins. Positive."""
     type: Literal["ducker"]
 
 
@@ -764,8 +766,8 @@ class AudioEffectReverb(TypedDict):
 
     damping: float
     """High-frequency damping, in `0..=1`."""
-    mix: float
-    """Wet mix, in `0..=1`."""
+    mix: Animated[float]
+    """Animated wet mix, in `0..=1`."""
     room_size: float
     """Room size, in `0..=1`."""
     type: Literal["reverb"]
@@ -777,6 +779,10 @@ AudioEffect: TypeAlias = "AudioEffectEq | AudioEffectCompressor | AudioEffectDuc
 An effect with a `sidechain` follows the level of that track or bus instead of its own
 input: its signal after its effects and before its fader and pan. A clip's effects take
 none.
+
+A parameter documented as animated is keyed in timeline time and takes effect at every 32nd
+sample of the effect's own input, counted from timeline zero; the value holds until the
+next such sample.
 """
 
 
@@ -1531,18 +1537,18 @@ EffectValue: TypeAlias = "EffectValueFloat | EffectValueVec2 | EffectValueVec4 |
 class EqBand(TypedDict):
     """A single equalizer section stored independently from its DSP implementation."""
 
-    frequency_hz: float
-    """Center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`."""
-    gain_db: NotRequired[float]
-    """Peaking gain in decibels, at most `MAX_EQ_GAIN_DB` either way. Ignored by the pass
-    filters.
+    frequency_hz: Animated[float]
+    """Animated center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`."""
+    gain_db: NotRequired[Animated[float]]
+    """Animated peaking gain in decibels, at most `MAX_EQ_GAIN_DB` either way. Ignored by the
+    pass filters.
 
-    Default: `0`.
+    Default: `{"mode":"constant","value":0}`.
     """
     kind: EqBandKind
     """Filter shape."""
-    q: float
-    """Resonance, within `EQ_Q_RANGE`. Larger values produce narrower bands."""
+    q: Animated[float]
+    """Animated resonance, within `EQ_Q_RANGE`. Larger values produce narrower bands."""
 
 
 EqBandKind: TypeAlias = Literal["peaking", "low_pass", "high_pass"]

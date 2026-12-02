@@ -977,6 +977,10 @@ export interface AudioBus {
  * An effect with a `sidechain` follows the level of that track or bus instead of its own
  * input: its signal after its effects and before its fader and pan. A clip's effects take
  * none.
+ *
+ * A parameter documented as animated is keyed in timeline time and takes effect at every 32nd
+ * sample of the effect's own input, counted from timeline zero; the value holds until the
+ * next such sample.
  */
 export type AudioEffect =
   | {
@@ -1001,9 +1005,9 @@ export type AudioEffect =
        */
       readonly lookahead_ms?: number;
       /**
-       * Downward ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`.
+       * Animated downward ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`.
        */
-      readonly ratio: number;
+      readonly ratio: Animated<number>;
       /**
        * Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
        */
@@ -1013,9 +1017,10 @@ export type AudioEffect =
        */
       readonly sidechain?: AudioNodeRef | null;
       /**
-       * Level above which gain reduction begins, in decibels from `MIN_LEVEL_DB` to 0.
+       * Animated level above which gain reduction begins, in decibels from `MIN_LEVEL_DB`
+       * to 0.
        */
-      readonly threshold_db: number;
+      readonly threshold_db: Animated<number>;
       /**
        * Lookahead dynamic range compression.
        */
@@ -1027,9 +1032,9 @@ export type AudioEffect =
        */
       readonly attack_ms: number;
       /**
-       * Maximum attenuation in decibels, from `MIN_LEVEL_DB` to 0.
+       * Animated maximum attenuation in decibels, from `MIN_LEVEL_DB` to 0.
        */
-      readonly depth_db: number;
+      readonly depth_db: Animated<number>;
       /**
        * Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
        */
@@ -1039,9 +1044,9 @@ export type AudioEffect =
        */
       readonly sidechain: AudioNodeRef;
       /**
-       * Linear key level above which attenuation begins. Positive.
+       * Animated linear key level above which attenuation begins. Positive.
        */
-      readonly threshold: number;
+      readonly threshold: Animated<number>;
       /**
        * Lowers the signal while its key sounds.
        */
@@ -1053,9 +1058,9 @@ export type AudioEffect =
        */
       readonly damping: number;
       /**
-       * Wet mix, in `0..=1`.
+       * Animated wet mix, in `0..=1`.
        */
-      readonly mix: number;
+      readonly mix: Animated<number>;
       /**
        * Room size, in `0..=1`.
        */
@@ -2048,24 +2053,24 @@ export type EffectValue =
  */
 export interface EqBand {
   /**
-   * Center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`.
+   * Animated center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`.
    */
-  readonly frequency_hz: number;
+  readonly frequency_hz: Animated<number>;
   /**
-   * Peaking gain in decibels, at most `MAX_EQ_GAIN_DB` either way. Ignored by the pass
-   * filters.
+   * Animated peaking gain in decibels, at most `MAX_EQ_GAIN_DB` either way. Ignored by the
+   * pass filters.
    *
-   * @defaultValue `0`
+   * @defaultValue `{"mode":"constant","value":0}`
    */
-  readonly gain_db?: number;
+  readonly gain_db?: Animated<number>;
   /**
    * Filter shape.
    */
   readonly kind: EqBandKind;
   /**
-   * Resonance, within `EQ_Q_RANGE`. Larger values produce narrower bands.
+   * Animated resonance, within `EQ_Q_RANGE`. Larger values produce narrower bands.
    */
-  readonly q: number;
+  readonly q: Animated<number>;
 }
 
 /**

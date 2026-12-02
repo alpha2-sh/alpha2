@@ -852,6 +852,14 @@ mod schema {
         ("AudioBus.gain", "timeline"),
         ("AudioBus.pan", "timeline"),
         ("AudioSend.gain", "timeline"),
+        ("EqBand.frequency_hz", "timeline"),
+        ("EqBand.q", "timeline"),
+        ("EqBand.gain_db", "timeline"),
+        ("AudioEffect[compressor].threshold_db", "timeline"),
+        ("AudioEffect[compressor].ratio", "timeline"),
+        ("AudioEffect[ducker].threshold", "timeline"),
+        ("AudioEffect[ducker].depth_db", "timeline"),
+        ("AudioEffect[reverb].mix", "timeline"),
         (
             "VisualProperties.position",
             "holder: clip timeline, transform node composition",
@@ -1110,6 +1118,15 @@ mod schema {
         .expect("buses");
         project.timeline.tracks[0].audio.sends =
             serde_json::from_value(json!([{ "to": "a" }])).expect("sends");
+        project.audio.effects = serde_json::from_value(json!([
+            { "type": "eq", "bands": [{ "kind": "peaking", "frequency_hz": number, "q": number }] },
+            { "type": "compressor", "threshold_db": number, "ratio": number, "attack_ms": 1.0,
+              "release_ms": 1.0 },
+            { "type": "ducker", "sidechain": { "bus": "a" }, "threshold": number,
+              "depth_db": number, "attack_ms": 1.0, "release_ms": 1.0 },
+            { "type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": number }
+        ]))
+        .expect("effects");
         project
     }
 

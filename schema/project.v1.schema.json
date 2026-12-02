@@ -665,7 +665,7 @@
       "type": "object"
     },
     "AudioEffect": {
-      "description": "A serializable audio effect applied to a clip, a track, a bus or the master.\n\nAn effect with a `sidechain` follows the level of that track or bus instead of its own\ninput: its signal after its effects and before its fader and pan. A clip's effects take\nnone.",
+      "description": "A serializable audio effect applied to a clip, a track, a bus or the master.\n\nAn effect with a `sidechain` follows the level of that track or bus instead of its own\ninput: its signal after its effects and before its fader and pan. A clip's effects take\nnone.\n\nA parameter documented as animated is keyed in timeline time and takes effect at every 32nd\nsample of the effect's own input, counted from timeline zero; the value holds until the\nnext such sample.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -706,9 +706,8 @@
               "type": "number"
             },
             "ratio": {
-              "description": "Downward ratio, from one (unity) to [`MAX_COMPRESSOR_RATIO`].",
-              "format": "float",
-              "type": "number"
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated downward ratio, from one (unity) to [`MAX_COMPRESSOR_RATIO`]."
             },
             "release_ms": {
               "description": "Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
@@ -727,9 +726,8 @@
               "description": "The track or bus whose level drives the reduction; absent, the effect's own input."
             },
             "threshold_db": {
-              "description": "Level above which gain reduction begins, in decibels from [`MIN_LEVEL_DB`] to 0.",
-              "format": "float",
-              "type": "number"
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated level above which gain reduction begins, in decibels from [`MIN_LEVEL_DB`]\nto 0."
             },
             "type": {
               "const": "compressor",
@@ -755,9 +753,8 @@
               "type": "number"
             },
             "depth_db": {
-              "description": "Maximum attenuation in decibels, from [`MIN_LEVEL_DB`] to 0.",
-              "format": "float",
-              "type": "number"
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated maximum attenuation in decibels, from [`MIN_LEVEL_DB`] to 0."
             },
             "release_ms": {
               "description": "Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
@@ -769,9 +766,8 @@
               "description": "The track or bus whose level drives the attenuation."
             },
             "threshold": {
-              "description": "Linear key level above which attenuation begins. Positive.",
-              "format": "float",
-              "type": "number"
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated linear key level above which attenuation begins. Positive."
             },
             "type": {
               "const": "ducker",
@@ -798,9 +794,8 @@
               "type": "number"
             },
             "mix": {
-              "description": "Wet mix, in `0..=1`.",
-              "format": "float",
-              "type": "number"
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated wet mix, in `0..=1`."
             },
             "room_size": {
               "description": "Room size, in `0..=1`.",
@@ -2596,24 +2591,24 @@
       "description": "A single equalizer section stored independently from its DSP implementation.",
       "properties": {
         "frequency_hz": {
-          "description": "Center or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Animated_float",
+          "description": "Animated center or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`]."
         },
         "gain_db": {
-          "default": 0.0,
-          "description": "Peaking gain in decibels, at most [`MAX_EQ_GAIN_DB`] either way. Ignored by the pass\nfilters.",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Animated_float",
+          "default": {
+            "mode": "constant",
+            "value": 0.0
+          },
+          "description": "Animated peaking gain in decibels, at most [`MAX_EQ_GAIN_DB`] either way. Ignored by the\npass filters."
         },
         "kind": {
           "$ref": "#/$defs/EqBandKind",
           "description": "Filter shape."
         },
         "q": {
-          "description": "Resonance, within [`EQ_Q_RANGE`]. Larger values produce narrower bands.",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Animated_float",
+          "description": "Animated resonance, within [`EQ_Q_RANGE`]. Larger values produce narrower bands."
         }
       },
       "required": [

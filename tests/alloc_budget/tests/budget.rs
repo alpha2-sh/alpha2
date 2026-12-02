@@ -253,6 +253,31 @@ fn a_routed_audio_block_with_keys_stays_within_its_allocation_budget() {
 }
 
 #[test]
+fn a_block_with_animated_effect_parameters_stays_within_its_allocation_budget() {
+    let mut project = audio::banded(audio::routed(48_000, true), true);
+    let swept_band = project.timeline.tracks[0].clips[0].audio.effects[0].clone();
+    project.audio.buses[0].effects.push(swept_band.clone());
+    project.audio.effects.push(swept_band);
+    let snapshot = EngineProject::new(project).expect("project");
+    let provider = audio::Sine::new(48_000);
+    let mut renderer = AudioRenderer::new(&snapshot, 2, 4_096).expect("renderer");
+    let mut start = 0_i64;
+    let mut block = || {
+        renderer
+            .render(&snapshot, start, 1_000, &provider, TransportState::Playing)
+            .expect("render");
+        start += 1_000;
+    };
+    block();
+    let measured = measure(16, &mut block);
+    println!("audio_render retuned block=1000 {measured}");
+    assert!(
+        measured.within(AUDIO_BLOCK_ROUTED),
+        "blocks with retuned effects made {measured}, budget {AUDIO_BLOCK_ROUTED} each"
+    );
+}
+
+#[test]
 fn a_metered_audio_block_stays_within_its_allocation_budget() {
     // Export metering allocates when it starts, so a long mix does not grow it.
     let snapshot = EngineProject::new(audio::project(16, 48_000, true)).expect("project");

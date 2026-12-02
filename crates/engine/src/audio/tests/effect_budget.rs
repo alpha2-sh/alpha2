@@ -87,7 +87,7 @@ fn a_seek_drops_the_clip_effects_it_leaves_before_building_others() {
     let reverb = AudioEffect::Reverb {
         room_size: 0.5,
         damping: 0.5,
-        mix: 0.25,
+        mix: 0.25.into(),
     };
     let mut project = clips_with_effects(RATE, 2, TICKS_PER_SECOND, 0, TICKS_PER_SECOND, &[reverb]);
     let later = &mut project.timeline.tracks[0].clips[1];
@@ -118,7 +118,7 @@ fn clips_one_after_another_hold_one_clip_of_effects_at_96_khz() {
     let reverb = AudioEffect::Reverb {
         room_size: 0.9,
         damping: 0.2,
-        mix: 0.5,
+        mix: 0.5.into(),
     };
     let rate = 96_000;
     let period = TICKS_PER_SECOND / 10;
@@ -142,11 +142,11 @@ fn the_effects_a_renderer_holds_at_once_are_within_the_models_count() {
     let reverb = AudioEffect::Reverb {
         room_size: 0.5,
         damping: 0.5,
-        mix: 0.25,
+        mix: 0.25.into(),
     };
     let compressor = |lookahead_ms| AudioEffect::Compressor {
-        threshold_db: -12.0,
-        ratio: 4.0,
+        threshold_db: (-12.0).into(),
+        ratio: 4.0.into(),
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms,
@@ -202,11 +202,11 @@ fn a_seek_replays_at_most_the_settling_cap_whatever_the_effects() {
     let reverb = AudioEffect::Reverb {
         room_size: 1.0,
         damping: 0.999_999_94,
-        mix: 0.5,
+        mix: 0.5.into(),
     };
     let compressor = AudioEffect::Compressor {
-        threshold_db: -12.0,
-        ratio: 4.0,
+        threshold_db: (-12.0).into(),
+        ratio: 4.0.into(),
         attack_ms: 1.0,
         release_ms: 10_000.0,
         lookahead_ms: 5.0,

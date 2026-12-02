@@ -303,8 +303,8 @@ test("group nodes are checked against their target's controls in time linear in 
 const ducker = (track) => ({
   type: "ducker",
   sidechain: { track },
-  threshold: 0.1,
-  depth_db: -12,
+  threshold: { mode: "constant", value: 0.1 },
+  depth_db: { mode: "constant", value: -12 },
   attack_ms: 5,
   release_ms: 100,
 });
@@ -470,7 +470,14 @@ test("audio gain and pan are range checked like the engine checks them", () => {
     },
     pan: constant(-0.5),
     fade_in: 12000,
-    effects: [{ type: "reverb", room_size: 0.5, damping: 0.5, mix: 0.2 }],
+    effects: [
+      {
+        type: "reverb",
+        room_size: 0.5,
+        damping: 0.5,
+        mix: { mode: "constant", value: 0.2 },
+      },
+    ],
   };
   assert.deepEqual(validateProject(valid), []);
 });
@@ -478,7 +485,14 @@ test("audio gain and pan are range checked like the engine checks them", () => {
 test("the audio effects a project holds at once are bounded, as the engine bounds them", () => {
   const eq = {
     type: "eq",
-    bands: [{ kind: "peaking", frequency_hz: 1000, q: 1, gain_db: 3 }],
+    bands: [
+      {
+        kind: "peaking",
+        frequency_hz: { mode: "constant", value: 1000 },
+        q: { mode: "constant", value: 1 },
+        gain_db: { mode: "constant", value: 3 },
+      },
+    ],
   };
   const start = 10 * TICKS_PER_SECOND;
   const withClips = (count, period, effects) => {
@@ -516,7 +530,14 @@ test("the audio effects a project holds at once are bounded, as the engine bound
     validateProject(withClips(MAX_AUDIO_EFFECTS / 16 + 1, apart, eqs)),
     [],
   );
-  const reverb = [{ type: "reverb", room_size: 0.5, damping: 0.5, mix: 0.25 }];
+  const reverb = [
+    {
+      type: "reverb",
+      room_size: 0.5,
+      damping: 0.5,
+      mix: { mode: "constant", value: 0.25 },
+    },
+  ];
   assert.deepEqual(validateProject(withClips(751, apart, reverb)), []);
   assert.deepEqual(validateProject(withClips(2000, apart, reverb)), []);
   assert.deepEqual(validateProject(withClips(751, 0, reverb)), [

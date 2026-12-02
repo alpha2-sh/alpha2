@@ -3002,6 +3002,17 @@ function f32Within(value: unknown, min: number, max: number): boolean {
   return single >= min && single <= max;
 }
 
+// Mirrors the model's `valid_range` over an animating effect parameter: a constant and every
+// keyframe value within the range as 32-bit floats; a binding holds no authored value.
+function paramWithin(animation: unknown, min: number, max: number): boolean {
+  const values = animationValues<unknown>(animation);
+  return (
+    values !== undefined && values.every((value) => f32Within(value, min, max))
+  );
+}
+
+const SMALLEST_POSITIVE_F32 = 2 ** -149;
+
 function validAudioEffect(effect: unknown): boolean {
   if (!isRecord(effect)) return false;
   switch (effect.type) {
@@ -3011,30 +3022,26 @@ function validAudioEffect(effect: unknown): boolean {
         Array.isArray(bands) &&
         bands.length > 0 &&
         bands.length <= MAX_EQ_BANDS &&
-        bands.every((band: unknown) => {
-          if (!isRecord(band)) return false;
-          const gainDb = optionalFinite(band.gain_db, 0);
-          return (
-            f32Within(
+        bands.every(
+          (band: unknown) =>
+            isRecord(band) &&
+            paramWithin(
               band.frequency_hz,
               MIN_EQ_FREQUENCY_HZ,
               MAX_EQ_FREQUENCY_HZ,
             ) &&
-            f32Within(band.q, MIN_EQ_Q, MAX_EQ_Q) &&
-            gainDb !== undefined &&
-            f32Within(gainDb, -MAX_EQ_GAIN_DB, MAX_EQ_GAIN_DB)
-          );
-        })
+            paramWithin(band.q, MIN_EQ_Q, MAX_EQ_Q) &&
+            (band.gain_db === undefined ||
+              paramWithin(band.gain_db, -MAX_EQ_GAIN_DB, MAX_EQ_GAIN_DB)),
+        )
       );
     }
     case "compressor": {
       const lookahead = optionalFinite(effect.lookahead_ms, 0);
       return (
         (effect.sidechain == null || isRecord(effect.sidechain)) &&
-        finiteNumber(effect.threshold_db) &&
-        effect.threshold_db >= MIN_LEVEL_DB &&
-        effect.threshold_db <= 0 &&
-        f32Within(effect.ratio, 1, MAX_COMPRESSOR_RATIO) &&
+        paramWithin(effect.threshold_db, MIN_LEVEL_DB, 0) &&
+        paramWithin(effect.ratio, 1, MAX_COMPRESSOR_RATIO) &&
         positiveMs(effect.attack_ms) &&
         positiveMs(effect.release_ms) &&
         lookahead !== undefined &&
@@ -3043,17 +3050,16 @@ function validAudioEffect(effect: unknown): boolean {
       );
     }
     case "reverb":
-      return [effect.room_size, effect.damping, effect.mix].every(
-        (value) => finiteNumber(value) && value >= 0 && value <= 1,
+      return (
+        [effect.room_size, effect.damping].every(
+          (value) => finiteNumber(value) && value >= 0 && value <= 1,
+        ) && paramWithin(effect.mix, 0, 1)
       );
     case "ducker":
       return (
         isRecord(effect.sidechain) &&
-        finiteNumber(effect.threshold) &&
-        effect.threshold > 0 &&
-        finiteNumber(effect.depth_db) &&
-        effect.depth_db >= MIN_LEVEL_DB &&
-        effect.depth_db <= 0 &&
+        paramWithin(effect.threshold, SMALLEST_POSITIVE_F32, Infinity) &&
+        paramWithin(effect.depth_db, MIN_LEVEL_DB, 0) &&
         positiveMs(effect.attack_ms) &&
         positiveMs(effect.release_ms)
       );

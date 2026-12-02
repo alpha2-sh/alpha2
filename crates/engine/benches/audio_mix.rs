@@ -1,6 +1,6 @@
 //! Standalone benchmark for the timeline audio mixer. Prints one line per case; times are
-//! recorded, never gated. An argument (`mix`, `seek`, `routed`, `nudge`, `hold`, or a full case
-//! name) filters the cases by substring.
+//! recorded, never gated. An argument (`mix`, `seek`, `routed`, `band`, `nudge`, `hold`, or a full
+//! case name) filters the cases by substring.
 
 use std::{hint::black_box, time::Instant};
 
@@ -12,7 +12,8 @@ mod audio;
 
 use alpha2_model::{CubicBezier, Interpolation};
 use audio::{
-    ROUTED_TRACKS, SECONDS, Sine, automated, lengthened, project, retimed, routed, staggered,
+    ROUTED_TRACKS, SECONDS, Sine, automated, banded, lengthened, project, retimed, routed,
+    staggered,
 };
 
 fn main() {
@@ -43,6 +44,11 @@ fn main() {
     if runs("audio_routed") {
         for buses in [false, true] {
             routed_case(buses);
+        }
+    }
+    if runs("audio_band") {
+        for swept in [false, true] {
+            band_case(swept);
         }
     }
     if runs("audio_nudge") {
@@ -261,7 +267,7 @@ fn seek(clips: usize, effects: bool, one_reverb: bool) {
             .push(alpha2_model::AudioEffect::Reverb {
                 room_size: 0.8,
                 damping: 0.3,
-                mix: 0.3,
+                mix: 0.3.into(),
             });
     }
     let snapshot = EngineProject::new(project).expect("valid project");
@@ -346,6 +352,39 @@ fn run(clips: usize, rate: u32, effects: bool, block: usize, retime: Option<i64>
                     Some(0) => "1.25",
                     Some(_) => "1.25+1tick",
                 },
+                per_block * 1e6,
+            );
+        }
+    }
+}
+
+fn band_case(swept: bool) {
+    const CLIPS: usize = 16;
+    const BLOCK: usize = 1_024;
+    let rate = 48_000;
+    let snapshot =
+        EngineProject::new(banded(project(CLIPS, rate, false), swept)).expect("valid project");
+    let provider = Sine::new(rate);
+    let mut renderer = AudioRenderer::new(&snapshot, 2, BLOCK).expect("renderer");
+    let total = usize::try_from(SECONDS).expect("small") * rate as usize;
+    let blocks = total / BLOCK;
+    for pass in 0..2 {
+        renderer.reset();
+        let started = Instant::now();
+        for index in 0..blocks {
+            let start = i64::try_from(index * BLOCK).expect("small");
+            let status = renderer
+                .render(&snapshot, start, BLOCK, &provider, TransportState::Playing)
+                .expect("render");
+            assert!(status.is_complete(), "every source is supplied");
+            black_box(renderer.channel(0));
+        }
+        if pass == 1 {
+            #[allow(clippy::cast_precision_loss)]
+            let per_block = started.elapsed().as_secs_f64() / blocks as f64;
+            println!(
+                "audio_band clips={CLIPS} rate={rate} block={BLOCK} band={} us_per_block={:.2}",
+                if swept { "swept" } else { "constant" },
                 per_block * 1e6,
             );
         }

@@ -6,6 +6,9 @@ use crate::{ProcessCtx, Processor, StateBlob, StateError};
 pub const MAX_RATIO: f32 = 100.0;
 
 /// Linked-channel compressor with deterministic lookahead and soft attack/release.
+///
+/// Retuned ([`Processor::control`]), its threshold and ratio move in a straight line from one
+/// control point's values to the next's.
 #[derive(Clone, Debug)]
 pub struct Compressor {
     threshold_db: f32,
@@ -23,6 +26,33 @@ pub struct Compressor {
     latency: u32,
     bypass: bool,
     keyed: bool,
+    ramp: Option<CurveRamp>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Curve {
+    threshold_db: f32,
+    ratio: f32,
+    unity_at_or_under: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CurveRamp {
+    from: [f32; 2],
+    change: [f32; 2],
+    unity_at_or_under: f32,
+    phase: usize,
+}
+
+impl CurveRamp {
+    fn at(&self, frame: usize) -> Curve {
+        let progress = crate::control::progress(self.phase, frame);
+        Curve {
+            threshold_db: self.from[0] + self.change[0] * progress,
+            ratio: self.from[1] + self.change[1] * progress,
+            unity_at_or_under: self.unity_at_or_under,
+        }
+    }
 }
 
 impl Compressor {
@@ -36,8 +66,8 @@ impl Compressor {
         lookahead_ms: f32,
     ) -> Self {
         Self {
-            threshold_db: finite(threshold_db, -12.0).clamp(-96.0, 0.0),
-            ratio: finite(ratio, 4.0).clamp(1.0, MAX_RATIO),
+            threshold_db: clamped_threshold(threshold_db),
+            ratio: clamped_ratio(ratio),
             attack_ms: positive(attack_ms, 10.0),
             release_ms: positive(release_ms, 100.0),
             lookahead_ms: finite(lookahead_ms, 0.0).clamp(0.0, 100.0),
@@ -50,6 +80,7 @@ impl Compressor {
             latency: 0,
             bypass: false,
             keyed: false,
+            ramp: None,
         }
     }
 
@@ -67,28 +98,13 @@ impl Compressor {
     }
 }
 
-impl Processor for Compressor {
-    /// The program, then the key when [`Compressor::keyed`].
-    fn inputs_per_output(&self) -> usize {
-        if self.keyed { 2 } else { 1 }
-    }
-
-    fn prepare(&mut self, sample_rate: u32, _max_block: usize) {
-        let rate = sample_rate.max(1) as f32;
-        self.attack_coefficient = libm::expf(-1.0 / (self.attack_ms * 0.001 * rate));
-        self.release_coefficient = libm::expf(-1.0 / (self.release_ms * 0.001 * rate));
-        // Rounded down slightly so the decibel comparison below still decides borderline cases.
-        self.threshold_amplitude = libm::exp10f(self.threshold_db / 20.0) * (1.0 - 1.0e-4);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        {
-            self.latency = (self.lookahead_ms * 0.001 * rate).round() as u32;
-        }
-        let size = usize::try_from(self.latency).unwrap_or(0).max(1);
-        self.delay = [vec![0.0; size], vec![0.0; size]];
-        self.cursor = 0;
-    }
-
-    fn process(&mut self, _ctx: &ProcessCtx, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
+impl Compressor {
+    fn run(
+        &mut self,
+        inputs: &[&[f32]],
+        outputs: &mut [&mut [f32]],
+        curve_at_frame: impl Fn(usize) -> Curve,
+    ) -> usize {
         let planes = if self.keyed { 2 } else { 1 };
         let channels = (inputs.len() / planes).min(outputs.len()).min(2);
         let frames = inputs
@@ -99,10 +115,11 @@ impl Processor for Compressor {
             .min()
             .unwrap_or(0);
         if self.delay[0].is_empty() {
-            return;
+            return 0;
         }
         let detector = if self.keyed { channels } else { 0 };
         for frame in 0..frames {
+            let curve = curve_at_frame(frame);
             let peak = inputs[detector..detector + channels]
                 .iter()
                 .map(|channel| finite(channel[frame], 0.0).abs())
@@ -122,12 +139,12 @@ impl Processor for Compressor {
             }
             // Under the threshold the gain is exactly one. Over it, `exp10f` is as portable as
             // `powf(10, x)` and about nine times cheaper.
-            let reduction_db = if self.envelope <= self.threshold_amplitude {
+            let reduction_db = if self.envelope <= curve.unity_at_or_under {
                 0.0
             } else {
                 let level_db = 20.0 * libm::log10f(self.envelope.max(1.0e-12));
-                if level_db > self.threshold_db {
-                    (self.threshold_db + (level_db - self.threshold_db) / self.ratio) - level_db
+                if level_db > curve.threshold_db {
+                    (curve.threshold_db + (level_db - curve.threshold_db) / curve.ratio) - level_db
                 } else {
                     0.0
                 }
@@ -150,6 +167,79 @@ impl Processor for Compressor {
             }
             if self.latency != 0 {
                 self.cursor = (self.cursor + 1) % self.delay[0].len();
+            }
+        }
+        frames
+    }
+}
+
+impl Processor for Compressor {
+    /// The program, then the key when [`Compressor::keyed`].
+    fn inputs_per_output(&self) -> usize {
+        if self.keyed { 2 } else { 1 }
+    }
+
+    /// The threshold in decibels and the ratio.
+    fn control_params(&self) -> usize {
+        2
+    }
+
+    fn control(&mut self, span: &crate::ControlSpan<'_>) {
+        let (&[threshold_db, ratio], &[next_threshold_db, next_ratio]) = (span.from, span.to)
+        else {
+            return;
+        };
+        let from = [clamped_threshold(threshold_db), clamped_ratio(ratio)];
+        if span.is_steady() {
+            if from[0].to_bits() != self.threshold_db.to_bits() {
+                self.threshold_amplitude = threshold_amplitude(from[0]);
+            }
+            [self.threshold_db, self.ratio] = from;
+            self.ramp = None;
+            return;
+        }
+        let to = [
+            clamped_threshold(next_threshold_db),
+            clamped_ratio(next_ratio),
+        ];
+        self.ramp = Some(CurveRamp {
+            from,
+            change: [to[0] - from[0], to[1] - from[1]],
+            unity_at_or_under: threshold_amplitude(from[0].min(to[0])),
+            phase: span.phase,
+        });
+    }
+
+    fn prepare(&mut self, sample_rate: u32, _max_block: usize) {
+        let rate = sample_rate.max(1) as f32;
+        self.attack_coefficient = libm::expf(-1.0 / (self.attack_ms * 0.001 * rate));
+        self.release_coefficient = libm::expf(-1.0 / (self.release_ms * 0.001 * rate));
+        self.threshold_amplitude = threshold_amplitude(self.threshold_db);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            self.latency = (self.lookahead_ms * 0.001 * rate).round() as u32;
+        }
+        let size = usize::try_from(self.latency).unwrap_or(0).max(1);
+        self.delay = [vec![0.0; size], vec![0.0; size]];
+        self.cursor = 0;
+    }
+
+    fn process(&mut self, _ctx: &ProcessCtx, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
+        match self.ramp {
+            None => {
+                let steady = Curve {
+                    threshold_db: self.threshold_db,
+                    ratio: self.ratio,
+                    unity_at_or_under: self.threshold_amplitude,
+                };
+                self.run(inputs, outputs, |_| steady);
+            }
+            Some(ramp) => {
+                let frames = self.run(inputs, outputs, |frame| ramp.at(frame));
+                self.ramp = Some(CurveRamp {
+                    phase: ramp.phase.saturating_add(frames),
+                    ..ramp
+                });
             }
         }
     }
@@ -222,6 +312,16 @@ impl Processor for Compressor {
 
 fn finite(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }
+}
+fn clamped_threshold(threshold_db: f32) -> f32 {
+    finite(threshold_db, -12.0).clamp(-96.0, 0.0)
+}
+fn clamped_ratio(ratio: f32) -> f32 {
+    finite(ratio, 4.0).clamp(1.0, MAX_RATIO)
+}
+fn threshold_amplitude(threshold_db: f32) -> f32 {
+    // Rounded down slightly so the decibel comparison below still decides borderline cases.
+    libm::exp10f(threshold_db / 20.0) * (1.0 - 1.0e-4)
 }
 fn positive(value: f32, fallback: f32) -> f32 {
     let value = finite(value, fallback);

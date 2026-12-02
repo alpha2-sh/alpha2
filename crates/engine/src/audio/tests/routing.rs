@@ -40,8 +40,8 @@ fn one_second_track(id: &str, source: &str) -> Track {
 
 fn unity_compressor(lookahead_ms: f32, sidechain: Option<AudioNodeRef>) -> AudioEffect {
     AudioEffect::Compressor {
-        threshold_db: 0.0,
-        ratio: 1.0,
+        threshold_db: 0.0.into(),
+        ratio: 1.0.into(),
         attack_ms: 5.0,
         release_ms: 50.0,
         lookahead_ms,
@@ -140,7 +140,7 @@ fn routed_project() -> Project {
     room.effects = vec![AudioEffect::Reverb {
         room_size: 0.5,
         damping: 0.4,
-        mix: 1.0,
+        mix: 1.0.into(),
     }];
     room.gain = Animated::Constant { value: 0.5 };
     let mut music_bus = bus("music");
@@ -873,8 +873,8 @@ fn bus_key(id: &str) -> AudioNodeRef {
 fn sensitive_ducker(key: AudioNodeRef) -> AudioEffect {
     AudioEffect::Ducker {
         sidechain: key,
-        threshold: 1.0e-4,
-        depth_db: -18.0,
+        threshold: 1.0e-4.into(),
+        depth_db: (-18.0).into(),
         attack_ms: 2.0,
         release_ms: 40.0,
     }
@@ -882,8 +882,8 @@ fn sensitive_ducker(key: AudioNodeRef) -> AudioEffect {
 
 fn keyed_compressor(key: AudioNodeRef) -> AudioEffect {
     AudioEffect::Compressor {
-        threshold_db: -60.0,
-        ratio: 4.0,
+        threshold_db: (-60.0).into(),
+        ratio: 4.0.into(),
         attack_ms: 2.0,
         release_ms: 40.0,
         lookahead_ms: 0.0,
@@ -919,14 +919,14 @@ fn music_and_voice() -> Fixture {
 
 fn ducked_by(program: &[f32], key: &[f32]) -> Vec<f32> {
     let AudioEffect::Ducker {
-        threshold,
-        depth_db,
+        threshold: Animated::Constant { value: threshold },
+        depth_db: Animated::Constant { value: depth_db },
         attack_ms,
         release_ms,
         ..
     } = sensitive_ducker(track_key("voice"))
     else {
-        unreachable!("a ducker")
+        unreachable!("a ducker with constant settings")
     };
     let mut ducker = alpha2_audio::Ducker::new(threshold, depth_db, attack_ms, release_ms);
     ducker.prepare(RATE, program.len());
@@ -1007,17 +1007,17 @@ fn a_key_is_read_before_the_fader_and_after_the_effects() {
 
     let releasing_fast = || AudioEffect::Ducker {
         sidechain: track_key("voice"),
-        threshold: 0.05,
-        depth_db: -18.0,
+        threshold: 0.05.into(),
+        depth_db: (-18.0).into(),
         attack_ms: 2.0,
         release_ms: 2.0,
     };
     let high_pass = AudioEffect::Eq {
         bands: vec![alpha2_model::EqBand {
             kind: alpha2_model::EqBandKind::HighPass,
-            frequency_hz: 2_000.0,
-            q: 0.7,
-            gain_db: 0.0,
+            frequency_hz: 2_000.0.into(),
+            q: 0.7.into(),
+            gain_db: 0.0.into(),
         }],
     };
     let late = KEY_ONSET + 4_000;

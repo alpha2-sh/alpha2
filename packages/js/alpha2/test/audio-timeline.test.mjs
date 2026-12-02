@@ -388,10 +388,21 @@ test("the master record matches the layout the worklet decodes", () => {
     gain: { mode: "constant", value: 0.5 },
     limiter: { threshold: 1, release_ms: 50 },
     effects: [
-      { type: "reverb", room_size: 0.5, damping: 0.25, mix: 0.125 },
+      {
+        type: "reverb",
+        room_size: 0.5,
+        damping: 0.25,
+        mix: { mode: "constant", value: 0.125 },
+      },
       {
         type: "eq",
-        bands: [{ kind: "high_pass", frequency_hz: 120, q: 0.7 }],
+        bands: [
+          {
+            kind: "high_pass",
+            frequency_hz: { mode: "constant", value: 120 },
+            q: { mode: "constant", value: 0.7 },
+          },
+        ],
       },
     ],
   });
@@ -464,16 +475,16 @@ test("encodeMasterAudio refuses a keyed master effect", () => {
     {
       type: "ducker",
       sidechain: { bus: "dialogue" },
-      threshold: 0.1,
-      depth_db: -12,
+      threshold: { mode: "constant", value: 0.1 },
+      depth_db: { mode: "constant", value: -12 },
       attack_ms: 10,
       release_ms: 200,
     },
     {
       type: "compressor",
       sidechain: { track: "voice" },
-      threshold_db: -18,
-      ratio: 3,
+      threshold_db: { mode: "constant", value: -18 },
+      ratio: { mode: "constant", value: 3 },
       attack_ms: 5,
       release_ms: 80,
     },
@@ -489,6 +500,53 @@ test("encodeMasterAudio refuses a keyed master effect", () => {
     );
 });
 
+test("encodeMasterAudio reads constant parameters and refuses animated ones", () => {
+  const constant = (value) => ({ mode: "constant", value });
+  const moving = {
+    mode: "keyframes",
+    keyframes: [
+      { time: 0, value: 0, interpolation: { type: "linear" } },
+      { time: 120000, value: 1, interpolation: { type: "linear" } },
+    ],
+  };
+  const bound = { mode: "data", data: "levels", channel: "a" };
+  const reverb = (mix) => ({
+    type: "reverb",
+    room_size: 0.5,
+    damping: 0.25,
+    mix,
+  });
+  const bytes = encodeMasterAudio({ effects: [reverb(constant(0.125))] });
+  assert.equal(
+    new DataView(bytes.buffer).getFloat32(bytes.length - 4, true),
+    0.125,
+  );
+  const animated = [
+    reverb(moving),
+    reverb(bound),
+    {
+      type: "compressor",
+      threshold_db: moving,
+      ratio: constant(3),
+      attack_ms: 5,
+      release_ms: 80,
+    },
+    {
+      type: "eq",
+      bands: [{ kind: "peaking", frequency_hz: constant(1000), q: bound }],
+    },
+  ];
+  for (const effect of animated)
+    assert.throws(
+      () => encodeMasterAudio({ effects: [effect] }),
+      (error) =>
+        error instanceof RangeError &&
+        /animated parameter/.test(error.message) &&
+        /configureEngineMixedAudio/.test(error.message),
+      effect.type,
+    );
+});
+
 test("every node kind keeps its layout", () => {
   // Same bytes as `EVERY_NODE_RECORD` in crates/audio-worklet/src/tests.rs.
   const bytes = encodeMasterAudio({
@@ -497,8 +555,8 @@ test("every node kind keeps its layout", () => {
     effects: [
       {
         type: "compressor",
-        threshold_db: -18,
-        ratio: 3,
+        threshold_db: { mode: "constant", value: -18 },
+        ratio: { mode: "constant", value: 3 },
         attack_ms: 5,
         release_ms: 120,
         lookahead_ms: 2.5,
@@ -506,14 +564,35 @@ test("every node kind keeps its layout", () => {
       {
         type: "eq",
         bands: [
-          { kind: "peaking", frequency_hz: 1000, q: 1.5, gain_db: 6 },
-          { kind: "low_pass", frequency_hz: 8192, q: 0.5, gain_db: -3 },
+          {
+            kind: "peaking",
+            frequency_hz: { mode: "constant", value: 1000 },
+            q: { mode: "constant", value: 1.5 },
+            gain_db: { mode: "constant", value: 6 },
+          },
+          {
+            kind: "low_pass",
+            frequency_hz: { mode: "constant", value: 8192 },
+            q: { mode: "constant", value: 0.5 },
+            gain_db: { mode: "constant", value: -3 },
+          },
         ],
       },
-      { type: "reverb", room_size: 0.5, damping: 0.25, mix: 0.125 },
+      {
+        type: "reverb",
+        room_size: 0.5,
+        damping: 0.25,
+        mix: { mode: "constant", value: 0.125 },
+      },
       {
         type: "eq",
-        bands: [{ kind: "high_pass", frequency_hz: 120, q: 0.75 }],
+        bands: [
+          {
+            kind: "high_pass",
+            frequency_hz: { mode: "constant", value: 120 },
+            q: { mode: "constant", value: 0.75 },
+          },
+        ],
       },
     ],
   });

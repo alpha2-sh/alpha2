@@ -207,6 +207,7 @@ impl<'a> Places<'a> {
                         Some(&clip.id),
                     )?;
                 }
+                self.check_effects(&owner, "audio.effects", &clip.audio.effects)?;
                 if let Some(correction) = &clip.visual.correction {
                     self.check_correction(&owner, clip, &correction.data)?;
                 }
@@ -235,6 +236,7 @@ impl<'a> Places<'a> {
                 }
             }
             self.check_sends(&owner, "audio.sends", &track.audio.sends)?;
+            self.check_effects(&owner, "audio.effects", &track.audio.effects)?;
             if let Some(captions) = &track.captions {
                 let mut found = collect(|visit| {
                     crate::text_animation::for_each_keyed_animator(
@@ -270,6 +272,7 @@ impl<'a> Places<'a> {
                 None,
             )?;
         }
+        self.check_effects(&DataOwner::Master, "audio.effects", &project.audio.effects)?;
         for bus in &project.audio.buses {
             let owner = DataOwner::Bus(bus.id.clone());
             for (at, value) in [("gain", &bus.gain), ("pan", &bus.pan)] {
@@ -278,6 +281,28 @@ impl<'a> Places<'a> {
                 }
             }
             self.check_sends(&owner, "sends", &bus.sends)?;
+            self.check_effects(&owner, "effects", &bus.effects)?;
+        }
+        Ok(())
+    }
+
+    fn check_effects(
+        &mut self,
+        owner: &DataOwner,
+        at: &str,
+        effects: &'a [crate::AudioEffect],
+    ) -> Result<(), ModelError> {
+        for (index, effect) in effects.iter().enumerate() {
+            let mut bound = Vec::new();
+            effect.for_each_param(&mut |param| {
+                if let Some(binding) = param.value.data() {
+                    bound.push((param.path(), binding));
+                }
+            });
+            for (path, binding) in bound {
+                let at = format!("{at}[{index}].{path}");
+                self.check(owner, &at, Clock::Timeline, Slot::Scalar, binding, None)?;
+            }
         }
         Ok(())
     }

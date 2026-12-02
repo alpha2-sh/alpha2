@@ -33,17 +33,48 @@ pub enum BiquadKind {
 /// `2 * pi * f / rate` of the unit circle, which `f32` cannot resolve (a 10 Hz low-pass at 96 kHz
 /// passes DC at +1.2 dB, and at 384 kHz the poles reach the circle). In `f64` every band up to
 /// 768 kHz is stable and within 0.1 dB of its design.
+///
+/// Retuned ([`Processor::control`]), it moves its coefficients in a straight line from those of
+/// one control point's settings to those of the next. Every filter on that line is stable.
 #[derive(Clone, Debug)]
 pub struct Biquad {
     kind: BiquadKind,
     frequency: f32,
     q: f32,
     gain_db: f32,
+    sample_rate: u32,
     /// `b0, b1, b2, a1, a2`, normalized by `a0`.
     coefficients: [f64; 5],
+    ramp: Option<CoefficientRamp>,
+    recent: [Tuning; 2],
     z1: [f64; 2],
     z2: [f64; 2],
 }
+
+#[derive(Clone, Copy, Debug)]
+struct CoefficientRamp {
+    from: [f64; 5],
+    change: [f64; 5],
+    phase: usize,
+}
+
+impl CoefficientRamp {
+    fn at(&self, frame: usize) -> [f64; 5] {
+        let progress = f64::from(crate::control::progress(self.phase, frame));
+        core::array::from_fn(|index| self.from[index] + self.change[index] * progress)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Tuning {
+    settings: [u32; 3],
+    coefficients: [f64; 5],
+}
+
+const UNTUNED: Tuning = Tuning {
+    settings: [u32::MAX; 3],
+    coefficients: [1.0, 0.0, 0.0, 0.0, 0.0],
+};
 
 impl Biquad {
     /// Creates a parametric filter.
@@ -57,83 +88,144 @@ impl Biquad {
             frequency,
             q,
             gain_db,
+            sample_rate: 0,
             coefficients: [1.0, 0.0, 0.0, 0.0, 0.0],
+            ramp: None,
+            recent: [UNTUNED; 2],
             z1: [0.0; 2],
             z2: [0.0; 2],
         }
     }
 
-    fn update(&mut self, sample_rate: u32) {
-        // Below about 21 Hz the Nyquist cap falls under the floor; the floor wins so `clamp`
-        // cannot panic.
-        let ceiling = (sample_rate as f32 * MAX_FREQUENCY_FRACTION).max(MIN_FREQUENCY_HZ);
-        let frequency = finite(self.frequency, 1_000.0).clamp(MIN_FREQUENCY_HZ, ceiling);
-        let q = finite(self.q, 0.707).clamp(*Q_RANGE.start(), *Q_RANGE.end());
-        let omega = 2.0 * PI * f64::from(frequency) / f64::from(sample_rate.max(1));
-        let (sin, cos) = libm::sincos(omega);
-        // 1 - cos(omega) = 2 sin^2(omega / 2), avoiding cancellation at low frequencies.
-        let half_sin = libm::sin(omega / 2.0);
-        let one_minus_cos = 2.0 * half_sin * half_sin;
-        let alpha = sin / (2.0 * f64::from(q));
-        let (b0, b1, b2, a0, a1, a2) = match self.kind {
-            BiquadKind::LowPass => (
-                one_minus_cos / 2.0,
-                one_minus_cos,
-                one_minus_cos / 2.0,
-                1.0 + alpha,
-                -2.0 * cos,
-                1.0 - alpha,
-            ),
-            BiquadKind::HighPass => (
-                1.0_f64.midpoint(cos),
-                -(1.0 + cos),
-                1.0_f64.midpoint(cos),
-                1.0 + alpha,
-                -2.0 * cos,
-                1.0 - alpha,
-            ),
-            BiquadKind::Peaking => {
-                let amplitude = libm::pow(
-                    10.0,
-                    f64::from(
-                        finite(self.gain_db, 0.0).clamp(-MAX_PEAKING_GAIN_DB, MAX_PEAKING_GAIN_DB),
-                    ) / 40.0,
-                );
-                (
-                    1.0 + alpha * amplitude,
-                    -2.0 * cos,
-                    1.0 - alpha * amplitude,
-                    1.0 + alpha / amplitude,
-                    -2.0 * cos,
-                    1.0 - alpha / amplitude,
-                )
-            }
-        };
-        self.coefficients = [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0];
+    fn tuned(&mut self, settings: &[f32]) -> [f64; 5] {
+        let key = [settings[0], settings[1], settings[2]].map(f32::to_bits);
+        if let Some(tuning) = self.recent.iter().find(|tuning| tuning.settings == key) {
+            return tuning.coefficients;
+        }
+        let coefficients = coefficients(
+            self.kind,
+            settings[0],
+            settings[1],
+            settings[2],
+            self.sample_rate,
+        );
+        self.recent = [
+            self.recent[1],
+            Tuning {
+                settings: key,
+                coefficients,
+            },
+        ];
+        coefficients
     }
 }
 
+fn coefficients(
+    kind: BiquadKind,
+    frequency: f32,
+    q: f32,
+    gain_db: f32,
+    sample_rate: u32,
+) -> [f64; 5] {
+    // Below about 21 Hz the Nyquist cap falls under the floor; the floor wins so `clamp`
+    // cannot panic.
+    let ceiling = (sample_rate as f32 * MAX_FREQUENCY_FRACTION).max(MIN_FREQUENCY_HZ);
+    let frequency = finite(frequency, 1_000.0).clamp(MIN_FREQUENCY_HZ, ceiling);
+    let q = finite(q, 0.707).clamp(*Q_RANGE.start(), *Q_RANGE.end());
+    let omega = 2.0 * PI * f64::from(frequency) / f64::from(sample_rate.max(1));
+    let (sin, cos) = libm::sincos(omega);
+    // 1 - cos(omega) = 2 sin^2(omega / 2), avoiding cancellation at low frequencies.
+    let half_sin = libm::sin(omega / 2.0);
+    let one_minus_cos = 2.0 * half_sin * half_sin;
+    let alpha = sin / (2.0 * f64::from(q));
+    let (b0, b1, b2, a0, a1, a2) = match kind {
+        BiquadKind::LowPass => (
+            one_minus_cos / 2.0,
+            one_minus_cos,
+            one_minus_cos / 2.0,
+            1.0 + alpha,
+            -2.0 * cos,
+            1.0 - alpha,
+        ),
+        BiquadKind::HighPass => (
+            1.0_f64.midpoint(cos),
+            -(1.0 + cos),
+            1.0_f64.midpoint(cos),
+            1.0 + alpha,
+            -2.0 * cos,
+            1.0 - alpha,
+        ),
+        BiquadKind::Peaking => {
+            let amplitude = libm::pow(
+                10.0,
+                f64::from(finite(gain_db, 0.0).clamp(-MAX_PEAKING_GAIN_DB, MAX_PEAKING_GAIN_DB))
+                    / 40.0,
+            );
+            (
+                1.0 + alpha * amplitude,
+                -2.0 * cos,
+                1.0 - alpha * amplitude,
+                1.0 + alpha / amplitude,
+                -2.0 * cos,
+                1.0 - alpha / amplitude,
+            )
+        }
+    };
+    [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0]
+}
+
 impl Biquad {
-    /// Runs one channel's block. When `guarded`, non-finite inputs and outputs that overflow
-    /// `f32` play as silence and clear the state.
+    /// Filters one sample of `channel`. When `guarded`, a non-finite input, or an output or
+    /// state that overflows, plays as silence and clears the state.
+    #[inline]
+    fn step(&mut self, channel: usize, input: f32, coefficients: [f64; 5], guarded: bool) -> f32 {
+        let [b0, b1, b2, a1, a2] = coefficients;
+        let input = f64::from(if guarded { finite(input, 0.0) } else { input });
+        let value = flush_denormal_f64(input * b0 + self.z1[channel]);
+        let z1 = flush_denormal_f64(input * b1 + self.z2[channel] - a1 * value);
+        let z2 = flush_denormal_f64(input * b2 - a2 * value);
+        let sample = value as f32;
+        if guarded && !(sample.is_finite() && z1.is_finite() && z2.is_finite()) {
+            self.z1[channel] = 0.0;
+            self.z2[channel] = 0.0;
+            0.0
+        } else {
+            self.z1[channel] = z1;
+            self.z2[channel] = z2;
+            sample
+        }
+    }
+
     fn run(&mut self, channel: usize, input: &[f32], output: &mut [f32], guarded: bool) {
-        let [b0, b1, b2, a1, a2] = self.coefficients;
+        let coefficients = self.coefficients;
         for (&input, output) in input.iter().zip(output.iter_mut()) {
-            let input = f64::from(if guarded { finite(input, 0.0) } else { input });
-            let value = flush_denormal_f64(input * b0 + self.z1[channel]);
-            let z1 = flush_denormal_f64(input * b1 + self.z2[channel] - a1 * value);
-            let z2 = flush_denormal_f64(input * b2 - a2 * value);
-            let sample = value as f32;
-            if guarded && !(sample.is_finite() && z1.is_finite() && z2.is_finite()) {
-                self.z1[channel] = 0.0;
-                self.z2[channel] = 0.0;
-                *output = 0.0;
-            } else {
-                self.z1[channel] = z1;
-                self.z2[channel] = z2;
-                *output = sample;
+            *output = self.step(channel, input, coefficients, guarded);
+        }
+    }
+
+    fn run_ramped(
+        &mut self,
+        ramp: &CoefficientRamp,
+        inputs: &[&[f32]],
+        outputs: &mut [&mut [f32]],
+        (channels, frames): (usize, usize),
+        guarded: bool,
+    ) {
+        for frame in 0..frames {
+            let coefficients = ramp.at(frame);
+            for channel in 0..channels {
+                outputs[channel][frame] =
+                    self.step(channel, inputs[channel][frame], coefficients, guarded);
             }
         }
+    }
+
+    fn settled(&self, outputs: &[&mut [f32]], channel: usize, frames: usize) -> bool {
+        outputs[channel][..frames]
+            .iter()
+            .all(|sample| sample.is_finite())
+            && self.z1[channel].is_finite()
+            && self.z2[channel].is_finite()
     }
 }
 
@@ -152,24 +244,69 @@ impl Processor for Biquad {
     }
 
     fn prepare(&mut self, sample_rate: u32, _max_block: usize) {
-        self.update(sample_rate);
+        self.sample_rate = sample_rate;
+        self.coefficients =
+            coefficients(self.kind, self.frequency, self.q, self.gain_db, sample_rate);
+        self.ramp = None;
+        self.recent = [UNTUNED; 2];
+    }
+
+    /// The frequency in hertz, the resonance and the gain in decibels.
+    fn control_params(&self) -> usize {
+        3
+    }
+
+    fn control(&mut self, span: &crate::ControlSpan<'_>) {
+        if span.from.len() != 3 || span.to.len() != 3 {
+            return;
+        }
+        let from = self.tuned(span.from);
+        if span.is_steady() {
+            self.coefficients = from;
+            self.ramp = None;
+            return;
+        }
+        let to = self.tuned(span.to);
+        self.ramp = Some(CoefficientRamp {
+            from,
+            change: core::array::from_fn(|index| to[index] - from[index]),
+            phase: span.phase,
+        });
     }
 
     fn process(&mut self, _ctx: &ProcessCtx, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
-        for channel in 0..inputs.len().min(outputs.len()).min(2) {
-            let state = (self.z1[channel], self.z2[channel]);
-            self.run(channel, inputs[channel], outputs[channel], false);
-            // A non-finite or overflowing sample would poison the recursion, so rerun the block
-            // with such samples silenced.
-            let outputs_finite = outputs[channel]
-                [..inputs[channel].len().min(outputs[channel].len())]
-                .iter()
-                .all(|sample| sample.is_finite());
-            if !(outputs_finite && self.z1[channel].is_finite() && self.z2[channel].is_finite()) {
-                (self.z1[channel], self.z2[channel]) = state;
-                self.run(channel, inputs[channel], outputs[channel], true);
+        let channels = inputs.len().min(outputs.len()).min(2);
+        let Some(ramp) = self.ramp else {
+            for channel in 0..channels {
+                let state = (self.z1[channel], self.z2[channel]);
+                self.run(channel, inputs[channel], outputs[channel], false);
+                let frames = inputs[channel].len().min(outputs[channel].len());
+                // A non-finite or overflowing sample would poison the recursion, so rerun the
+                // block with such samples silenced.
+                if !self.settled(outputs, channel, frames) {
+                    (self.z1[channel], self.z2[channel]) = state;
+                    self.run(channel, inputs[channel], outputs[channel], true);
+                }
             }
+            return;
+        };
+        let frames = inputs
+            .iter()
+            .take(channels)
+            .map(|input| input.len())
+            .chain(outputs.iter().take(channels).map(|output| output.len()))
+            .min()
+            .unwrap_or(0);
+        let state = (self.z1, self.z2);
+        self.run_ramped(&ramp, inputs, outputs, (channels, frames), false);
+        if !(0..channels).all(|channel| self.settled(outputs, channel, frames)) {
+            (self.z1, self.z2) = state;
+            self.run_ramped(&ramp, inputs, outputs, (channels, frames), true);
         }
+        self.ramp = Some(CoefficientRamp {
+            phase: ramp.phase.saturating_add(frames),
+            ..ramp
+        });
     }
 
     fn reset(&mut self) {

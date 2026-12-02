@@ -310,7 +310,7 @@ fn every_change_rendering_makes_is_refused_and_named() {
         (
             "a clip effect",
             Box::new(
-                |value| clip(value)["audio"] = json!({"effects": [{"type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": 0.3}]}),
+                |value| clip(value)["audio"] = json!({"effects": [{"type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": { "mode": "constant", "value": 0.3 }}]}),
             ),
             "audio is processed",
         ),
@@ -333,7 +333,7 @@ fn every_change_rendering_makes_is_refused_and_named() {
         (
             "a track effect",
             Box::new(|value| {
-                value["timeline"]["tracks"][0]["audio"] = json!({"effects": [{"type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": 0.3}]});
+                value["timeline"]["tracks"][0]["audio"] = json!({"effects": [{"type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": { "mode": "constant", "value": 0.3 }}]});
             }),
             "bus processes",
         ),
@@ -348,7 +348,7 @@ fn every_change_rendering_makes_is_refused_and_named() {
         (
             "a master effect",
             Box::new(|value| {
-                value["audio"] = json!({"limiter": null, "effects": [{"type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": 0.3}]});
+                value["audio"] = json!({"limiter": null, "effects": [{"type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": { "mode": "constant", "value": 0.3 }}]});
             }),
             "master bus",
         ),
@@ -626,8 +626,8 @@ fn the_audio_is_the_sources_own_exactly_where_the_render_mixes_it_alone() {
                            "clips": [music_clip(0, SECOND)]}),
                 );
                 value["timeline"]["tracks"][0]["audio"] = json!({"effects": [{
-                    "type": "ducker", "sidechain": {"track": "a"}, "threshold": 0.01,
-                    "depth_db": -24.0, "attack_ms": 5.0, "release_ms": 2000.0
+                    "type": "ducker", "sidechain": {"track": "a"}, "threshold": { "mode": "constant", "value": 0.01 },
+                    "depth_db": { "mode": "constant", "value": -24.0 }, "attack_ms": 5.0, "release_ms": 2000.0
                 }]});
             }),
         ),
@@ -638,7 +638,7 @@ fn the_audio_is_the_sources_own_exactly_where_the_render_mixes_it_alone() {
                 add_track(
                     value,
                     json!({"id": "a", "name": "A", "kind": "audio",
-                           "audio": {"effects": [{"type": "reverb", "room_size": 0.9, "damping": 0.1, "mix": 1.0}]},
+                           "audio": {"effects": [{"type": "reverb", "room_size": 0.9, "damping": 0.1, "mix": { "mode": "constant", "value": 1.0 }}]},
                            "clips": [music_clip(0, SECOND)]}),
                 );
             }),
