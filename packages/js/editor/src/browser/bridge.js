@@ -2630,7 +2630,6 @@ export function createBrowserBridge(options) {
         facts: map.get(source.id).audioDecodeFacts ?? null,
       }));
   }
-  /** Throws the refusal of an export or extraction whose audio this browser cannot decode. */
   function refuseUndecodableAudio(undecodable, operation = "export") {
     const [first] = undecodable;
     const names = undecodable.map((source) => source.name).join(", ");

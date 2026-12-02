@@ -2716,10 +2716,7 @@ function audioProblems(clipId: string, audio: unknown): string[] {
   return problems;
 }
 
-/**
- * Mirrors `ChannelMap::is_valid`: a term in at least one row, and every term a stream channel
- * in range with a gain within the bound.
- */
+/** Mirrors `ChannelMap::is_valid`. */
 function validChannelMap(map: unknown): boolean {
   if (!isRecord(map)) return false;
   const rows = [map.left, map.right];
@@ -3220,8 +3217,7 @@ function f32Within(value: unknown, min: number, max: number): boolean {
   return single >= min && single <= max;
 }
 
-// Mirrors the model's `valid_range` over an animating effect parameter: a constant and every
-// keyframe value within the range as 32-bit floats; a binding holds no authored value.
+// Mirrors the model's `valid_range` over an animating effect parameter.
 function paramWithin(animation: unknown, min: number, max: number): boolean {
   const values = animationValues<unknown>(animation);
   return (
@@ -3329,7 +3325,7 @@ function validAudioEffect(effect: unknown): boolean {
   }
 }
 
-// Mirrors `AudioEffect::sidechain` over a chain, with the lookahead a key is aligned by.
+// Mirrors `AudioEffect::sidechain` over a chain.
 function effectKeys(effects: unknown): RoutedKey[] {
   if (!Array.isArray(effects)) return [];
   const keys: RoutedKey[] = [];
@@ -3360,7 +3356,7 @@ function validEffects(effects: unknown): boolean {
 
 const TICKS_PER_MS = TICKS_PER_SECOND / 1000;
 
-// Mirrors the model's `ms_ticks`: whole ticks, rounded up, so sums match the model in any order.
+// Mirrors the model's `ms_ticks`.
 function msTicks(milliseconds: unknown): number {
   if (!finiteNumber(milliseconds)) return 0;
   const single = Math.fround(milliseconds);
@@ -3572,13 +3568,7 @@ function trackAudioLoad(track: unknown): TrackAudioLoad | undefined {
   };
 }
 
-/**
- * Mirrors `Project::audio_effect_load`. Master, bus and track effects hold state throughout, as
- * does each routing edge that waits for a longer path; a clip's hold from
- * {@link AUDIO_EFFECT_STATE_MARGIN_MS} plus lookahead before its start to its end. Each limit
- * reports its peak and the earliest tick it is reached, in whole ticks, to match the native
- * result.
- */
+/** Mirrors `Project::audio_effect_load`. */
 function audioEffectProblems(
   master: unknown,
   tracks: readonly (TrackAudioLoad | undefined)[],

@@ -1,4 +1,4 @@
-// Bus automation under timeline edits, mirroring `shift_keys` in `alpha2_eval::edit`.
+// Mirrors `shift_keys` in `alpha2_eval::edit`.
 
 import { partKeysBetween } from "./curve-kernel.js";
 import {
@@ -28,10 +28,7 @@ export type MovedKeys = Animated<number> | undefined | typeof TOO_MANY_KEYS;
 const HOLD: Interpolation = { type: "hold" };
 const LINEAR: Interpolation = { type: "linear" };
 
-/**
- * The keys that show the old curve from `from` to `to`, which lie in one segment; none outside
- * every segment (mirrors `part_keys`).
- */
+/** Mirrors `part_keys`. */
 function partKeys(keys: Keys, from: number, to: number): Keyframe<number>[] {
   let next = 0;
   while (next < keys.length && keys[next].time <= from) next += 1;
@@ -44,7 +41,6 @@ function partKeys(keys: Keys, from: number, to: number): Keyframe<number>[] {
 /** Sorted, disjoint, non-empty `[start, end)` tick ranges. */
 type Removal = readonly (readonly [number, number])[];
 
-/** The least and greatest value a property takes; its curve is cut off there. */
 type Range = readonly [min: number, max: number];
 
 function shiftOf(tick: number, removal: Removal): number {
@@ -57,11 +53,6 @@ function shiftOf(tick: number, removal: Removal): number {
 const repeats = (side: Extrapolation) =>
   side === "repeat" || side === "repeat_offset" || side === "ping_pong";
 
-/**
- * The keys an edit works on. A side that repeats, and a `linear` side the edit reaches
- * (`cutBefore`, `cutAfter`), is first written out as keyframes over `0..end`: an edit changes the
- * keyed range a repetition is measured by and leaves no segment to continue a slope from.
- */
 function spelledOut(
   animation: KeyedAnimation,
   cutBefore: boolean,

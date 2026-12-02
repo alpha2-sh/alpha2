@@ -66,7 +66,6 @@ const curves = {
     ],
   },
 };
-/** What the bus values do outside their keys; a pan, which has a narrow range, never offsets. */
 const extrapolations = {
   hold: {},
   repeating: { after: "repeat" },

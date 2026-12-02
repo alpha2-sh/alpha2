@@ -1,4 +1,4 @@
-// Mirrors `alpha2_eval::keyed`, the scalar keyframe sampler, and `alpha2_eval::curves::materialize`.
+// Mirrors `alpha2_eval::keyed` and `alpha2_eval::curves::materialize`.
 
 import {
   cubicBezierAt,
@@ -36,7 +36,7 @@ function finiteFloat32(value: number): number {
 const euclid = (value: number, modulus: number) =>
   ((value % modulus) + modulus) % modulus;
 
-/** Mirrors `placed`: where `at` reads inside the keys, or how far beyond a `linear` end. */
+/** Mirrors `placed`. */
 function placed(
   start: number,
   end: number,
@@ -74,7 +74,6 @@ function placed(
   }
 }
 
-/** The value inside the keys at `time`, before it is rounded; `exact` on a held or keyed value. */
 function inside(keys: Keys, time: number): { wide: number; exact: boolean } {
   let next = 0;
   for (let high = keys.length; next < high;) {
@@ -120,7 +119,6 @@ function inside(keys: Keys, time: number): { wide: number; exact: boolean } {
   }
 }
 
-/** The value a `linear` end continues to, `ticks` beyond it. */
 function beyond(keys: Keys, ticks: number): { wide: number; exact: boolean } {
   const atEnd = ticks > 0;
   const left = atEnd ? keys[keys.length - 2] : keys[0];
@@ -326,7 +324,7 @@ export function materializedKeys(
   };
 }
 
-/** A Bezier segment as a cubic in (progress, value); mirrors `Cubic`. */
+/** Mirrors `Cubic`. */
 interface Cubic {
   readonly x1: number;
   readonly x2: number;
@@ -363,7 +361,6 @@ function cubicOf(
   };
 }
 
-/** The parameters strictly inside the segment where the value turns. */
 function turnsOf(cubic: Cubic): number[] {
   const change = cubic.to - cubic.from;
   const c = 3 * cubic.leave;

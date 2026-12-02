@@ -178,7 +178,6 @@ export interface StepsCurve {
   readonly position?: StepPosition | null;
 }
 
-/** `floor((a * b + add) / divisor)` for whole numbers that are not negative. */
 function wholeQuotient(
   a: number,
   b: number,
