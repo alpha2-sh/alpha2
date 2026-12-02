@@ -483,7 +483,7 @@ fn a_layer_past_its_last_keyframe_or_on_a_value_curve_blurs_at_sub_frame_times()
     assert!(
         turned
             .windows(2)
-            .all(|pair| pair[0].rotation_degrees != pair[1].rotation_degrees)
+            .all(|pair| (pair[0].rotation_degrees - pair[1].rotation_degrees).abs() > 1e-3)
     );
     for (index, sample) in turned.iter().enumerate() {
         let count = u32::try_from(turned.len()).expect("few");
