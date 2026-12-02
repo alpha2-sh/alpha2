@@ -346,6 +346,78 @@ fn a_moving_layer_is_the_average_of_its_placements() {
     assert!(worst_difference(&blurred, &sharp) > 60);
 }
 
+const GOLDEN_CANVAS: (u32, u32) = (192, 108);
+
+fn card_that_moves_and_turns() -> EngineProject {
+    project(&Document {
+        canvas: GOLDEN_CANVAS,
+        settings: r#", "background": { "red": 0.08, "green": 0.09, "blue": 0.12 }"#,
+        tracks: &[track(
+            "cards",
+            &[moving(
+                &format!(
+                    r#""position": {}, "rotation_degrees": {}"#,
+                    linear(&point(0.2, 0.4), &point(0.8, 0.6)),
+                    linear("0", "720")
+                ),
+                "",
+            )],
+            "",
+        )],
+        ..Document::default()
+    })
+}
+
+fn golden_size() -> RenderSize {
+    RenderSize::new(GOLDEN_CANVAS.0, GOLDEN_CANVAS.1).expect("size")
+}
+
+#[test]
+fn a_card_that_moves_and_turns_matches_its_golden() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let project = card_that_moves_and_turns();
+    let frame = frame_at(&project, AT);
+    assert_eq!(
+        samples(&renderer, &frame, 0).len(),
+        if rgba8_intermediate(&renderer) { 8 } else { 16 }
+    );
+    // An 8-bit intermediate rounds each sample's pass, and GPUs round those apart.
+    let rgba8 = |name, adapter_contains| alpha2_golden_support::Variant {
+        name,
+        scope: alpha2_golden_support::Scope {
+            backend: None,
+            adapter_contains,
+            intermediate: Some("Rgba8Unorm"),
+        },
+    };
+    alpha2_golden_support::assert_rgba8_golden_tiles(
+        &golden_run(),
+        &[
+            alpha2_golden_support::Variant::everywhere("motion_blur"),
+            rgba8("motion_blur_rgba8", None),
+            rgba8("motion_blur_rgba8_llvmpipe", Some("llvmpipe")),
+            rgba8("motion_blur_rgba8_radv", Some("RADV")),
+        ],
+        GOLDEN_CANVAS,
+        &["whole"],
+        &draw(&renderer, &frame, golden_size()),
+        2,
+    );
+}
+
+#[test]
+fn a_card_that_moves_and_turns_matches_its_golden_on_the_cpu() {
+    let project = card_that_moves_and_turns();
+    let drawn = CpuRenderer::new(2)
+        .render_frame(golden_size(), &frame_at(&project, AT), &MissingFrames)
+        .expect("frame renders")
+        .texture
+        .expect("a complete frame")
+        .read_rgba8();
+    assert_cpu_golden("motion_blur", GOLDEN_CANVAS, &drawn, 2);
+}
+
 #[test]
 fn the_average_is_taken_in_the_projects_blend_space() {
     let _lock = gpu_test_lock();
