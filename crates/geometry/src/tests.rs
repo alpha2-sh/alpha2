@@ -709,3 +709,146 @@ fn a_far_shape_in_a_box_covers_the_canvas_it_covers() {
         [true; 6]
     );
 }
+
+fn quarter_circle() -> Vec<kurbo::PathSeg> {
+    // The usual cubic for a quarter of a circle: handles 4/3 * (sqrt(2) - 1) of the radius.
+    let handle = 4.0 / 3.0 * (std::f64::consts::SQRT_2 - 1.0);
+    vec![kurbo::PathSeg::Cubic(kurbo::CubicBez::new(
+        Point::new(0.0, 0.0),
+        Point::new(handle, 0.0),
+        Point::new(1.0, 1.0 - handle),
+        Point::new(1.0, 1.0),
+    ))]
+}
+
+#[test]
+fn a_fraction_along_a_path_is_a_fraction_of_its_length() {
+    let bend = vec![
+        kurbo::PathSeg::Cubic(kurbo::CubicBez::new(
+            Point::new(0.0, 0.0),
+            Point::new(0.0, 0.0),
+            Point::new(3.0, 0.0),
+            Point::new(3.0, 0.0),
+        )),
+        kurbo::PathSeg::Cubic(kurbo::CubicBez::new(
+            Point::new(3.0, 0.0),
+            Point::new(3.0, 0.0),
+            Point::new(3.0, 1.0),
+            Point::new(3.0, 1.0),
+        )),
+    ];
+    let near = |fraction: f64, x: f64, y: f64, direction: (f64, f64)| {
+        let (point, heading) = spatial::along_path(&bend, false, fraction);
+        assert!(
+            (point.x - x).abs() < 1e-6 && (point.y - y).abs() < 1e-6,
+            "{fraction}: {point:?}"
+        );
+        assert!(
+            (heading.x - direction.0).abs() < 1e-9 && (heading.y - direction.1).abs() < 1e-9,
+            "{fraction}: {heading:?}"
+        );
+    };
+    near(0.0, 0.0, 0.0, (1.0, 0.0));
+    near(0.25, 1.0, 0.0, (1.0, 0.0));
+    near(0.5, 2.0, 0.0, (1.0, 0.0));
+    near(0.875, 3.0, 0.5, (0.0, 1.0));
+    near(1.0, 3.0, 1.0, (0.0, 1.0));
+    near(-2.0, 0.0, 0.0, (1.0, 0.0));
+    near(7.5, 3.0, 1.0, (0.0, 1.0));
+
+    let arc = quarter_circle();
+    let mut previous = spatial::along_path(&arc, false, 0.0).0;
+    let mut steps = Vec::new();
+    for step in 1..=16 {
+        let point = spatial::along_path(&arc, false, f64::from(step) / 16.0).0;
+        steps.push(crate::affine::length(point - previous));
+        previous = point;
+    }
+    let (least, most) = steps
+        .iter()
+        .fold((f64::MAX, 0.0_f64), |(least, most), step| {
+            (least.min(*step), most.max(*step))
+        });
+    assert!(
+        most - least < 1e-4,
+        "equal fractions are equal lengths: {steps:?}"
+    );
+    let diagonal = std::f64::consts::FRAC_1_SQRT_2;
+    for (fraction, direction) in [
+        (0.0, Vec2::new(1.0, 0.0)),
+        (0.5, Vec2::new(diagonal, diagonal)),
+        (1.0, Vec2::new(0.0, 1.0)),
+    ] {
+        let heading = spatial::along_path(&arc, false, fraction).1;
+        assert!(
+            crate::affine::length(heading - direction) < 1e-5,
+            "{fraction}: {heading:?}"
+        );
+    }
+}
+
+#[test]
+fn a_closed_path_wraps_and_an_empty_one_stays_put() {
+    let side = |from: (f64, f64), to: (f64, f64)| {
+        let (from, to) = (Point::new(from.0, from.1), Point::new(to.0, to.1));
+        kurbo::PathSeg::Cubic(kurbo::CubicBez::new(from, from, to, to))
+    };
+    let square = vec![
+        side((0.0, 0.0), (1.0, 0.0)),
+        side((1.0, 0.0), (1.0, 1.0)),
+        side((1.0, 1.0), (0.0, 1.0)),
+        side((0.0, 1.0), (0.0, 0.0)),
+    ];
+    for (fraction, x, y) in [
+        (0.125, 0.5, 0.0),
+        (1.125, 0.5, 0.0),
+        (-0.875, 0.5, 0.0),
+        (0.625, 0.5, 1.0),
+        (2.0, 0.0, 0.0),
+        (-0.25, 0.0, 1.0),
+    ] {
+        let point = spatial::along_path(&square, true, fraction).0;
+        assert!(
+            (point.x - x).abs() < 1e-6 && (point.y - y).abs() < 1e-6,
+            "{fraction}: {point:?}"
+        );
+    }
+    let open = spatial::along_path(&square, false, 1.125).0;
+    assert!(open.x.abs() < 1e-6 && open.y.abs() < 1e-6, "{open:?}");
+    let dot = vec![side((2.0, 3.0), (2.0, 3.0))];
+    assert_eq!(
+        spatial::along_path(&dot, true, 0.4),
+        (Point::new(2.0, 3.0), Vec2::ZERO)
+    );
+    assert_eq!(
+        spatial::along_path(&[], false, 0.4),
+        (Point::ZERO, Vec2::ZERO)
+    );
+    assert_eq!(
+        spatial::along_path(&square, true, f64::NAN).0,
+        Point::new(0.0, 0.0)
+    );
+}
+
+#[test]
+fn a_segments_direction_is_its_tangent_or_its_chord() {
+    let (from, to) = (Point::new(0.0, 0.0), Point::new(4.0, 0.0));
+    let straight = spatial::direction_along(from, Vec2::ZERO, Vec2::ZERO, to, 0.3);
+    assert_eq!(straight, Some(Vec2::new(1.0, 0.0)));
+    let arched = |amount: f64| {
+        spatial::direction_along(from, Vec2::new(0.0, -2.0), Vec2::new(0.0, -2.0), to, amount)
+            .expect("a segment with length")
+    };
+    assert!(crate::affine::length(arched(0.0) - Vec2::new(0.0, -1.0)) < 1e-9);
+    assert!(crate::affine::length(arched(0.5) - Vec2::new(1.0, 0.0)) < 1e-6);
+    assert!(crate::affine::length(arched(1.0) - Vec2::new(0.0, 1.0)) < 1e-9);
+    assert!(
+        crate::affine::length(arched(-3.0) - arched(0.0)) < 1e-12,
+        "an amount is clamped"
+    );
+    assert!(crate::affine::length(arched(9.0) - arched(1.0)) < 1e-12);
+    assert_eq!(
+        spatial::direction_along(from, Vec2::ZERO, Vec2::ZERO, from, 0.5),
+        None
+    );
+}

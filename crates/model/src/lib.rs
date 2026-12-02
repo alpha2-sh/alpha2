@@ -18,6 +18,7 @@ mod data_places;
 mod data_tests;
 mod domain;
 mod easing;
+pub mod easing_presets;
 mod effect;
 mod effect_spec;
 mod error;
@@ -48,7 +49,8 @@ mod timeline_values;
 
 pub use animation::{
     Animated, AnimatedPoint, AnimatedValue, Extrapolation, Interpolation, Keyframe, MAX_KEYFRAMES,
-    PointKeyframe, SegmentShape, Vec2, VisualProperties,
+    MAX_MOTION_PATH_VERTICES, MotionPath, Orient, PointKeyframe, SegmentShape, Vec2,
+    VisualProperties,
 };
 pub use audio::{
     AUDIO_EFFECT_STATE_MARGIN_MS, AudioBus, AudioEffect, AudioEffectParam, AudioNodeRef,
@@ -89,7 +91,11 @@ pub use data::{
     SuppliedFile, valid_interval, valid_word, value_in_bounds,
 };
 pub use domain::Domain;
-pub use easing::{CubicBezier, Easing, ValueBezier, time_handles_valid};
+pub use easing::{
+    CubicBezier, Easing, EasingPoint, MAX_EASING_POINTS, MAX_EASING_STEPS, StepPosition, Steps,
+    ValueBezier, easing_points_at, easing_points_between, easing_points_range,
+    easing_points_reversed, easing_points_slope, easing_points_valid, time_handles_valid,
+};
 pub use effect::{ClipBlendMode, ClipEffect, EffectValue};
 pub use effect_spec::{
     BUILTIN_EFFECT_PREFIX, EffectKind, EffectParamSpec, EffectParamType, EffectParamUnit,
@@ -132,7 +138,10 @@ pub use provider::{
 };
 pub use resource::{EffectResource, EffectResourceKind};
 #[cfg(feature = "schema")]
-pub use schema::{PROJECT_SCHEMA_ID, finish_json_schema, project_json_schema, project_limits_json};
+pub use schema::{
+    PROJECT_SCHEMA_ID, easing_presets_json, finish_json_schema, project_json_schema,
+    project_limits_json,
+};
 pub use shapes::{
     Dash, EllipseGeometry, FillRule, LineCap, LineJoin, MAX_DASH_ENTRIES, MAX_PATH_SUBPATHS,
     MAX_PATH_VERTICES, MAX_POLYSTAR_POINTS, MAX_SHAPE_DEPTH, MAX_SHAPE_ITEMS, MIN_POLYSTAR_POINTS,

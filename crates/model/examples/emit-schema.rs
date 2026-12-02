@@ -1,4 +1,5 @@
-//! Writes `<dir>/project.v1.schema.json` and `<dir>/project-limits.v1.json`.
+//! Writes `<dir>/project.v1.schema.json`, `<dir>/project-limits.v1.json` and
+//! `<dir>/easing-presets.v1.json`.
 //!
 //! `cargo run -p alpha2-model --features schema --example emit-schema -- <dir>`
 
@@ -17,6 +18,10 @@ fn main() -> std::io::Result<()> {
         (
             "project-limits.v1.json",
             alpha2_model::project_limits_json(),
+        ),
+        (
+            "easing-presets.v1.json",
+            alpha2_model::easing_presets_json(),
         ),
     ] {
         let mut text = serde_json::to_string_pretty(&value)?;

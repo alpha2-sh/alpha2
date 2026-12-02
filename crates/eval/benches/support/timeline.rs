@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 
 use alpha2_media::SourceId;
 use alpha2_model::{
-    Animated, Clip, ClipComposition, ClipEffect, ClipId, ClipTransition, Composition,
-    CompositionId, CompositionNode, CubicBezier, Easing, EffectValue, Interpolation, Keyframe,
-    MasterAudio, MediaKind, MediaSource, NodeId, NodeOp, Project, ProjectId, ProjectSettings,
-    Timeline, Track, TrackId, TrackKind, Vec2,
+    Animated, AnimatedPoint, Clip, ClipComposition, ClipEffect, ClipId, ClipTransition,
+    Composition, CompositionId, CompositionNode, CubicBezier, Easing, EffectValue, Extrapolation,
+    Interpolation, Keyframe, MasterAudio, MediaKind, MediaSource, MotionPath, NodeId, NodeOp, Path,
+    PathVertex, Project, ProjectId, ProjectSettings, Subpath, Timeline, Track, TrackId, TrackKind,
+    ValueBezier, Vec2,
 };
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 
@@ -27,16 +28,41 @@ pub enum Load {
     Keyframes,
     /// Each track holds two overlapping clips joined by a transition.
     Transitions,
+    /// [`Self::Keyframes`] keyed one span earlier and repeated.
+    Repeating,
+    /// Position and scale split in two, rotation and opacity: six numbers on straight segments
+    /// between eight points.
+    Channels,
+    /// [`Self::Channels`] on cubic Bezier easings.
+    EasedChannels,
+    /// [`Self::Channels`] on value curves with weighted handles.
+    ValueCurves,
+    /// [`Self::Channels`] on value curves with handles at thirds.
+    UnweightedValueCurves,
+    /// Position alone, keyframed at eight points.
+    Position,
+    /// Position alone, split in two.
+    SplitPosition,
+    /// Position along a path of 256 vertices.
+    PathPosition,
 }
 
 impl Load {
     /// Every load, in report order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 13] = [
         Self::Plain,
         Self::Effects,
         Self::AnimatedEffects,
         Self::Keyframes,
         Self::Transitions,
+        Self::Repeating,
+        Self::Channels,
+        Self::EasedChannels,
+        Self::ValueCurves,
+        Self::UnweightedValueCurves,
+        Self::Position,
+        Self::SplitPosition,
+        Self::PathPosition,
     ];
 
     /// The name printed for this load.
@@ -47,6 +73,14 @@ impl Load {
             Self::AnimatedEffects => "animated_effects",
             Self::Keyframes => "keyframes",
             Self::Transitions => "transitions",
+            Self::Repeating => "repeating",
+            Self::Channels => "channels",
+            Self::EasedChannels => "eased_channels",
+            Self::ValueCurves => "value_curves",
+            Self::UnweightedValueCurves => "unweighted_value_curves",
+            Self::Position => "position",
+            Self::SplitPosition => "split_position",
+            Self::PathPosition => "path_position",
         }
     }
 }
@@ -77,8 +111,8 @@ pub fn project(tracks: usize, load: Load) -> Project {
                             CompositionId::new(format!("look-{name}-{index}")).expect("ID"),
                         ));
                     }
-                    Load::Keyframes => keyframes(&mut clip),
                     Load::Plain | Load::Transitions => {}
+                    load => curves(&mut clip, load),
                 }
                 clip
             };
@@ -210,31 +244,68 @@ fn animated_effects() -> Vec<ClipEffect> {
     effects
 }
 
-fn keyframes(clip: &mut Clip) {
+fn curves(clip: &mut Clip, load: Load) {
+    match load {
+        Load::Keyframes => keyframes(clip, 0, Extrapolation::Hold),
+        Load::Repeating => keyframes(clip, -SPAN_TICKS, Extrapolation::Repeat),
+        Load::Channels => channels(clip, &Interpolation::Linear),
+        Load::EasedChannels => channels(
+            clip,
+            &Interpolation::CubicBezier(CubicBezier::new(0.42, 0.0, 0.58, 1.0)),
+        ),
+        Load::ValueCurves => channels(
+            clip,
+            &Interpolation::ValueBezier(ValueBezier::weighted(0.42, 0.0, 0.58, 0.0)),
+        ),
+        Load::UnweightedValueCurves => channels(
+            clip,
+            &Interpolation::ValueBezier(ValueBezier::unweighted(0.02, -0.02)),
+        ),
+        Load::Position => {
+            clip.visual.position = AnimatedPoint::from(pair(&numbers(0.0, 1.0)));
+        }
+        Load::SplitPosition => {
+            clip.visual.position = split(&numbers(0.0, 1.0));
+        }
+        Load::PathPosition => clip.visual.position = winding_path(),
+        Load::Plain | Load::Effects | Load::AnimatedEffects | Load::Transitions => {}
+    }
+}
+
+fn keyframes(clip: &mut Clip, first: i64, after: Extrapolation) {
     let frames = |value: &dyn Fn(i64) -> f32| {
         (0..8)
             .map(|step| Keyframe {
-                time: MediaTime::from_ticks(step * SPAN_TICKS / 8),
+                time: MediaTime::from_ticks(first + step * SPAN_TICKS / 8),
                 value: value(step),
                 interpolation: Interpolation::Linear,
             })
             .collect::<Vec<_>>()
     };
+    let keyed = |keyframes| Animated::Keyframes {
+        keyframes,
+        before: Extrapolation::Hold,
+        after,
+    };
     #[allow(clippy::cast_precision_loss)]
     let scalar = |step: i64| step as f32 / 8.0;
-    clip.visual.opacity = Animated::keyed(frames(&scalar));
-    clip.visual.position = alpha2_model::AnimatedPoint::from(Animated::keyed(
-        frames(&scalar)
+    clip.visual.opacity = keyed(frames(&scalar));
+    clip.visual.position = AnimatedPoint::Keyframes {
+        keyframes: frames(&scalar)
             .into_iter()
-            .map(|keyframe| Keyframe {
+            .map(|keyframe| alpha2_model::PointKeyframe {
                 time: keyframe.time,
                 value: Vec2::new(keyframe.value, 1.0 - keyframe.value),
                 interpolation: keyframe.interpolation,
+                in_tangent: Vec2::default(),
+                out_tangent: Vec2::default(),
             })
             .collect(),
-    ));
-    clip.visual.scale = Animated::keyed(
-        frames(&|step| 1.0 + scalar(step))
+        before: Extrapolation::Hold,
+        after,
+    };
+    clip.visual.scale = Animated::Keyframes {
+        keyframes: frames(&|step| 1.0 + scalar(step))
             .into_iter()
             .map(|keyframe| Keyframe {
                 time: keyframe.time,
@@ -242,5 +313,99 @@ fn keyframes(clip: &mut Clip) {
                 interpolation: keyframe.interpolation,
             })
             .collect(),
-    );
+        before: Extrapolation::Hold,
+        after,
+    };
+}
+
+fn numbers(from: f32, to: f32) -> Vec<Keyframe<f32>> {
+    (0..8_u8)
+        .map(|step| Keyframe {
+            time: MediaTime::from_ticks(i64::from(step) * SPAN_TICKS / 8),
+            value: from + (to - from) * f32::from(step) / 8.0,
+            interpolation: Interpolation::Linear,
+        })
+        .collect()
+}
+
+fn eased(mut keyframes: Vec<Keyframe<f32>>, interpolation: &Interpolation) -> Animated<f32> {
+    for keyframe in &mut keyframes {
+        keyframe.interpolation = interpolation.clone();
+    }
+    Animated::keyed(keyframes)
+}
+
+fn pair(keyframes: &[Keyframe<f32>]) -> Animated<Vec2> {
+    Animated::keyed(
+        keyframes
+            .iter()
+            .map(|keyframe| Keyframe {
+                time: keyframe.time,
+                value: Vec2::new(keyframe.value, 1.0 - keyframe.value),
+                interpolation: keyframe.interpolation.clone(),
+            })
+            .collect(),
+    )
+}
+
+fn split(keyframes: &[Keyframe<f32>]) -> AnimatedPoint {
+    let mirrored = keyframes
+        .iter()
+        .map(|keyframe| Keyframe {
+            value: 1.0 - keyframe.value,
+            ..keyframe.clone()
+        })
+        .collect();
+    AnimatedPoint::Split {
+        channels: vec![
+            Animated::keyed(keyframes.to_vec()),
+            Animated::keyed(mirrored),
+        ],
+    }
+}
+
+fn channels(clip: &mut Clip, interpolation: &Interpolation) {
+    let number = |from: f32, to: f32| eased(numbers(from, to), interpolation);
+    clip.visual.position = AnimatedPoint::Split {
+        channels: vec![number(0.0, 1.0), number(1.0, 0.0)],
+    };
+    clip.visual.scale = Animated::Split {
+        channels: vec![number(1.0, 2.0), number(1.0, 2.0)],
+    };
+    clip.visual.rotation_degrees = number(0.0, 90.0);
+    clip.visual.opacity = number(0.2, 0.9);
+}
+
+fn winding_path() -> AnimatedPoint {
+    let vertices = (0..=255_u8)
+        .map(|index| {
+            let along = f32::from(index) / 255.0;
+            let side = if index % 2 == 0 { 0.4 } else { 0.6 };
+            PathVertex {
+                point: Vec2::new(along, side),
+                in_tangent: Vec2::new(-0.001, 0.0),
+                out_tangent: Vec2::new(0.001, 0.0),
+            }
+        })
+        .collect();
+    AnimatedPoint::Path(Box::new(MotionPath {
+        path: Path {
+            subpaths: vec![Subpath {
+                closed: false,
+                vertices,
+            }],
+        },
+        distance: Animated::keyed(vec![
+            Keyframe {
+                time: MediaTime::ZERO,
+                value: 0.0,
+                interpolation: Interpolation::Linear,
+            },
+            Keyframe {
+                time: MediaTime::from_ticks(SPAN_TICKS),
+                value: 1.0,
+                interpolation: Interpolation::Hold,
+            },
+        ]),
+    }))
 }

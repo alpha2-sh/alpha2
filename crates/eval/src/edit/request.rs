@@ -288,6 +288,14 @@ pub enum EditError {
         /// The most it holds.
         maximum: usize,
     },
+    /// A bus value whose repetition the edit writes out as keyframes would hold more keyframes
+    /// than a value holds.
+    TooManyKeyframes {
+        /// The value, such as `TrackAudio.gain of track t`.
+        of: String,
+        /// The most a value holds.
+        maximum: usize,
+    },
     /// The edited project failed validation, which is a bug.
     InvalidResult(ModelError),
 }
@@ -354,6 +362,10 @@ impl fmt::Display for EditError {
                 alpha2_model::MAX_DERIVED_CUES,
                 alpha2_model::MAX_DATA_WORDS
             ),
+            Self::TooManyKeyframes { of, maximum } => write!(
+                formatter,
+                "the edit writes the repetition of {of} out as more than {maximum} keyframes"
+            ),
             Self::InvalidResult(error) => {
                 write!(formatter, "the edited project is invalid: {error}")
             }
@@ -367,7 +379,8 @@ impl EditError {
     /// The refusal in snake case, as every binding reports it: `unknown_data`, `wrong_kind`,
     /// `unknown_target`, `empty_target`, `missing_anchor`, `invalid_range`, `nothing_to_bake`,
     /// `correction_not_bakeable`, `unbounded_parameter`, `matte_source`, `read_through`,
-    /// `in_transition`, `in_fade`, `too_many_clips`, `too_many_cues` or `invalid_result`.
+    /// `in_transition`, `in_fade`, `too_many_clips`, `too_many_cues`, `result_too_large` or
+    /// `invalid_result`.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
@@ -386,6 +399,7 @@ impl EditError {
             Self::InFade { .. } => "in_fade",
             Self::TooManyClips { .. } => "too_many_clips",
             Self::TooManyCues { .. } => "too_many_cues",
+            Self::TooManyKeyframes { .. } => "result_too_large",
             Self::InvalidResult(_) => "invalid_result",
         }
     }

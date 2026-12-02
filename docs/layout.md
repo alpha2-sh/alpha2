@@ -78,7 +78,7 @@ Lines are `line_height` font sizes apart, baseline to baseline. Each line's em b
 }
 ```
 
-A text may be empty (it then takes no room) and may change over time, but its keyframes must all `hold`: strings do not interpolate.
+A text may be empty (it then takes no room) and may change over time, but its keyframes must all `hold`: strings do not interpolate. They may repeat (`after: "repeat"` or `"ping_pong"`, see [Keyframes and curves](animation.md)).
 
 A text is a string or runs, as in captions and text generators. A run's `style` sets its own `font_family`, `font_weight`, `font_style` (`normal`, `italic`, `oblique`), `font_scale` (its size as a multiple of the box's font size, CSS `em`, from 0.1 to 10), `letter_spacing`, `fill`, `strokes`, `background_color`, `underline` and `line_through` over the box's inherited text style, as a CSS inline box sets its own properties. A run of another size, face or spacing is shaped apart and its words wrap with the rest: a larger run makes its line taller (each line is as tall as its largest run, at least the box's font size, CSS 2.1 10.8) and can push words to the next line. A family without an italic face is slanted by 14 degrees; color emoji stay upright. Underline and line-through take the run's font's own position and thickness and are drawn without skipping descenders (CSS `text-decoration-skip-ink: none`). In a layout box a run takes `style` only, with a constant `font_scale`: no `class` or `time`, which only captions and text generators use.
 

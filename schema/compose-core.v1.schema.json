@@ -92,7 +92,7 @@
       "description": "A value over a node's time: a constant, a ramp from one value to another, or keys. Times are\nseconds from the node's start."
     },
     "Animated_EffectValue": {
-      "description": "A value that is constant, controlled by sorted keyframes, or following a data set.",
+      "description": "A value that is constant, controlled by sorted keyframes, split into one animated number per\ncomponent, or following a data set.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -129,6 +129,156 @@
               "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_EffectValue"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "mode": {
+              "const": "keyframes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "keyframes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One animated number per component, each with its own keyframes, curves and\nextrapolation, or its own data binding.",
+          "properties": {
+            "channels": {
+              "description": "The components in order: `x` then `y`, or an effect vector's components.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 4,
+              "minItems": 2,
+              "type": "array"
+            },
+            "mode": {
+              "const": "split",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "channels"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A channel of a data set, followed at render time.",
+          "properties": {
+            "channel": {
+              "description": "The channel followed.",
+              "type": "string"
+            },
+            "data": {
+              "$ref": "#/$defs/DataSetId",
+              "description": "The data set, a `points` or `scalars` one."
+            },
+            "mode": {
+              "const": "data",
+              "type": "string"
+            },
+            "offset": {
+              "description": "`[x, y]` added after the space mapping, in that space's normalized units (points only).",
+              "items": {
+                "format": "float",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "remap": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DataRemap"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A linear map of the value (scalars only)."
+            },
+            "space": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DataSpace"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where a point is read (points with `via` only, where it is required)."
+            },
+            "via": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DataVia"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The reader whose time map gives source time: required for a source-anchored set,\nforbidden for a timeline-anchored one."
+            }
+          },
+          "required": [
+            "mode",
+            "data",
+            "channel"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Animated_float": {
+      "description": "A value that is constant, controlled by sorted keyframes, split into one animated number per\ncomponent, or following a data set.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A value without animation.",
+          "properties": {
+            "mode": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "description": "Value used at every timestamp.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "mode",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Values evaluated from their keyframe sequence.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "Strictly ascending keyframes.",
+              "items": {
+                "$ref": "#/$defs/Keyframe_float"
               },
               "maxItems": 100000,
               "type": "array"
@@ -858,26 +1008,106 @@
             "y2"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Progress rises in equal steps, as CSS `steps()`.",
+          "properties": {
+            "count": {
+              "description": "How many steps: 1 to [`MAX_EASING_STEPS`], and at least 2 where `position` is `none`.",
+              "format": "uint32",
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "position": {
+              "$ref": "#/$defs/StepPosition",
+              "description": "Where the curve rises."
+            },
+            "type": {
+              "const": "steps",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Progress follows straight lines through a table of points, as CSS `linear()`: from\n`(0, 0)` through each point to `(1, 1)`.",
+          "properties": {
+            "points": {
+              "description": "The points between the two ends, rising strictly in `x`; at most\n`MAX_EASING_POINTS`.",
+              "items": {
+                "$ref": "#/$defs/EasingPoint"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            "type": {
+              "const": "points",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "points"
+          ],
+          "type": "object"
         }
       ]
     },
     "EasingChoice": {
       "anyOf": [
         {
-          "description": "`linear`, `ease`, `ease-in`, `ease-out` or `ease-in-out`, with the CSS curves.",
+          "description": "A name or a CSS easing function. The names are `linear`, `ease`, `ease-in`, `ease-out`,\n`ease-in-out`, `step-start`, `step-end`, and `ease-in-`, `ease-out-` or `ease-in-out-`\nbefore `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`, `elastic` or\n`bounce`. The functions are `cubic-bezier(x1, y1, x2, y2)`, `steps(count)`,\n`steps(count, position)` with a CSS position word, and `linear(...)` whose points start\nat 0, end at 1 and rise in input.",
           "type": "string"
+        },
+        {
+          "$ref": "#/$defs/SpringChoice",
+          "description": "A spring."
         },
         {
           "$ref": "#/$defs/Easing",
           "description": "A project easing."
         }
       ],
-      "description": "A timing curve: `linear`, a CSS name (`ease`, `ease-in`, `ease-out`, `ease-in-out`) or a\nproject easing object."
+      "description": "A timing curve: a name, a CSS easing function, a spring or a project easing object."
+    },
+    "EasingPoint": {
+      "additionalProperties": false,
+      "description": "One point of a `points` curve.",
+      "properties": {
+        "x": {
+          "description": "Linear progress, strictly between 0 and 1.",
+          "format": "float",
+          "type": "number"
+        },
+        "y": {
+          "description": "The output there; it may leave `0..=1`.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
     },
     "EffectKeys_bool": {
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -912,6 +1142,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -946,6 +1182,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -980,6 +1222,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -1014,6 +1262,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -1053,6 +1307,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -7103,6 +7363,55 @@
             "arrive"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick\nat or after its exact time.",
+          "properties": {
+            "count": {
+              "description": "How many steps: 1 to [`MAX_EASING_STEPS`], and at least 2 where `position` is `none`.",
+              "format": "uint32",
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "position": {
+              "$ref": "#/$defs/StepPosition",
+              "description": "Where the curve rises."
+            },
+            "type": {
+              "const": "steps",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along straight lines through a table of points, as CSS\n`linear()`: from `(0, 0)` through each point to `(1, 1)`.",
+          "properties": {
+            "points": {
+              "description": "The points between the two ends, rising strictly in `x`; at most\n`MAX_EASING_POINTS`.",
+              "items": {
+                "$ref": "#/$defs/EasingPoint"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            "type": {
+              "const": "points",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "points"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7199,10 +7508,57 @@
       ],
       "type": "object"
     },
+    "Keyframe_float": {
+      "additionalProperties": false,
+      "description": "One timestamped control value.",
+      "properties": {
+        "interpolation": {
+          "$ref": "#/$defs/Interpolation",
+          "description": "Interpolation from this keyframe to its successor."
+        },
+        "time": {
+          "$ref": "#/$defs/MediaTime",
+          "description": "Timestamp of this value. Timeline time, except composition time in a composition node's\nsettings and picture time in a shapes or layout generator's tree."
+        },
+        "value": {
+          "description": "Value at `time`.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "time",
+        "value",
+        "interpolation"
+      ],
+      "type": "object"
+    },
     "Keys": {
       "additionalProperties": false,
       "description": "Values at times; the value holds before the first and after the last.",
       "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Extrapolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the value does after the last key."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Extrapolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the value does before the first key: `hold` (the default), `linear`, `repeat`,\n`repeat_offset` or `ping_pong`."
+        },
         "keys": {
           "description": "The keys, in increasing time; at least one.",
           "items": {
@@ -7220,6 +7576,28 @@
       "additionalProperties": false,
       "description": "Values at times; the value holds before the first and after the last.",
       "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Extrapolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the value does after the last key."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Extrapolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the value does before the first key: `hold` (the default), `linear`, `repeat`,\n`repeat_offset` or `ping_pong`."
+        },
         "keys": {
           "description": "The keys, in increasing time; at least one.",
           "items": {
@@ -11433,6 +11811,83 @@
         }
       },
       "type": "object"
+    },
+    "SpringChoice": {
+      "additionalProperties": false,
+      "description": "A mass on a damped spring, released toward its target. The easing is the spring's motion\nover the time it takes to stay within a thousandth of the target; an entrance or exit\nwithout a `duration` lasts that long.",
+      "properties": {
+        "damping": {
+          "description": "The damping coefficient, above 0.",
+          "format": "double",
+          "type": "number"
+        },
+        "mass": {
+          "description": "The mass, above 0. Default 1.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "stiffness": {
+          "description": "The spring constant, above 0.",
+          "format": "double",
+          "type": "number"
+        },
+        "type": {
+          "$ref": "#/$defs/SpringKind",
+          "description": "`spring`."
+        },
+        "velocity": {
+          "description": "The velocity at the start, in distances to the target per second. Default 0.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "stiffness",
+        "damping"
+      ],
+      "type": "object"
+    },
+    "SpringKind": {
+      "description": "The tag of a [`SpringChoice`].",
+      "oneOf": [
+        {
+          "const": "spring",
+          "description": "A spring.",
+          "type": "string"
+        }
+      ]
+    },
+    "StepPosition": {
+      "description": "Where a `steps` curve rises, as the CSS `steps()` positions.",
+      "oneOf": [
+        {
+          "const": "start",
+          "description": "The first rise is at the start, so the curve never shows 0 (`jump-start`).",
+          "type": "string"
+        },
+        {
+          "const": "end",
+          "description": "The last rise is at the end, so the curve never shows 1 before it (`jump-end`).",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No rise at either end: the first step shows 0 and the last shows 1 (`jump-none`).",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "A rise at both ends: the curve shows neither 0 nor 1 (`jump-both`).",
+          "type": "string"
+        }
+      ]
     },
     "Stop": {
       "anyOf": [

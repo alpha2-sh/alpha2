@@ -145,6 +145,7 @@ const EDITOR_FAILURE_CODES: Readonly<Record<string, ExportFailureCode>> =
     invalid_asset: "INVALID_INPUT",
     invalid_captions: "INVALID_INPUT",
     invalid_command: "INVALID_INPUT",
+    invalid_curve: "INVALID_INPUT",
     invalid_document: "INVALID_INPUT",
     invalid_effect: "INVALID_INPUT",
     invalid_effect_resource: "INVALID_INPUT",
@@ -1082,6 +1083,7 @@ const DEFAULT_VISUAL: Required<Omit<VisualProperties, "correction">> = {
   scale: { mode: "constant", value: { x: 1, y: 1 } },
   rotation_degrees: { mode: "constant", value: 0 },
   opacity: { mode: "constant", value: 1 },
+  orient: "none",
 };
 function compileProjection(document: EditorDocument): CompiledEditorDocument {
   const disabled = new Set(

@@ -1,62 +1,51 @@
 // Bus automation under timeline edits, mirroring `shift_keys` in `alpha2_eval::edit`.
 
-import { curveValueAt, timingCurveBetween } from "./curve-kernel.js";
+import { partKeysBetween } from "./curve-kernel.js";
+import {
+  keyedValueAt,
+  keysWithin,
+  materializedKeys,
+  type KeyedNumber,
+} from "./curve-keys.js";
 import { shortestFloat32 } from "./float32.js";
-import type {
-  Animated,
-  Interpolation,
-  Keyframe,
+import {
+  MAX_KEYFRAMES,
+  type Animated,
+  type Extrapolation,
+  type Interpolation,
+  type Keyframe,
 } from "./generated/project-schema.js";
 
 type Keys = readonly Keyframe<number>[];
+type KeyedAnimation = Extract<Animated<number>, { readonly mode: "keyframes" }>;
 
-/** The value of keyframes `keys` at `tick` (mirrors the scalar keyframe sampler). */
-function valueAt(keys: Keys, tick: number): number {
-  let next = 0;
-  for (let high = keys.length; next < high;) {
-    const middle = (next + high) >> 1;
-    if (keys[middle].time <= tick) next = middle + 1;
-    else high = middle;
-  }
-  if (next === 0) return Math.fround(keys[0].value);
-  const left = keys[next - 1];
-  const right = keys[next];
-  if (!right || tick === left.time) return Math.fround(left.value);
-  return curveValueAt(
-    left,
-    right,
-    (tick - left.time) / (right.time - left.time),
-  );
-}
+/** The edit would write more keyframes than a value holds. */
+export const TOO_MANY_KEYS = "too_many_keys";
 
-/** The interpolation showing the old curve from `from` to `to` (mirrors `part_of_curve`). */
-function partOfCurve(
-  keys: Keys,
-  from: number,
-  to: number,
-): Interpolation | undefined {
+/** Bus keyframes after an edit, or {@link TOO_MANY_KEYS}. */
+export type MovedKeys = Animated<number> | undefined | typeof TOO_MANY_KEYS;
+
+const HOLD: Interpolation = { type: "hold" };
+const LINEAR: Interpolation = { type: "linear" };
+
+/**
+ * The keys that show the old curve from `from` to `to`, which lie in one segment; none outside
+ * every segment (mirrors `part_keys`).
+ */
+function partKeys(keys: Keys, from: number, to: number): Keyframe<number>[] {
   let next = 0;
   while (next < keys.length && keys[next].time <= from) next += 1;
   const start = keys[next - 1];
   const end = keys[next];
-  if (!start || !end) return undefined;
-  const interpolation = start.interpolation;
-  if (interpolation.type !== "cubic_bezier") return interpolation;
-  if (from === start.time && to === end.time) return interpolation;
-  const span = end.time - start.time;
-  return (
-    timingCurveBetween(
-      interpolation,
-      (from - start.time) / span,
-      (to - start.time) / span,
-    ) ?? {
-      type: "linear",
-    }
-  );
+  if (!start || !end) return [];
+  return partKeysBetween(start, end, from, to);
 }
 
 /** Sorted, disjoint, non-empty `[start, end)` tick ranges. */
 type Removal = readonly (readonly [number, number])[];
+
+/** The least and greatest value a property takes; its curve is cut off there. */
+type Range = readonly [min: number, max: number];
 
 function shiftOf(tick: number, removal: Removal): number {
   let shift = 0;
@@ -65,17 +54,80 @@ function shiftOf(tick: number, removal: Removal): number {
   return shift;
 }
 
+const repeats = (side: Extrapolation) =>
+  side === "repeat" || side === "repeat_offset" || side === "ping_pong";
+
 /**
- * Bus keyframes after `removal` leaves a rippled timeline: keys inside go, the rest move, the
- * value at each cut is keyed on both sides, and every key takes the part of the old curve up to
- * the next key (mirrors `shift_keys`).
+ * The keys an edit works on. A side that repeats, and a `linear` side the edit reaches
+ * (`cutBefore`, `cutAfter`), is first written out as keyframes over `0..end`: an edit changes the
+ * keyed range a repetition is measured by and leaves no segment to continue a slope from.
+ */
+function spelledOut(
+  animation: KeyedAnimation,
+  cutBefore: boolean,
+  cutAfter: boolean,
+  end: number,
+): KeyedNumber | undefined {
+  const keyed: KeyedNumber = {
+    keyframes: animation.keyframes,
+    before: animation.before ?? "hold",
+    after: animation.after ?? "hold",
+  };
+  const reached = (side: Extrapolation, cut: boolean) =>
+    repeats(side) || (side === "linear" && cut);
+  return (reached(keyed.before, cutBefore) || reached(keyed.after, cutAfter)) &&
+    end >= 0
+    ? materializedKeys(keyed, 0, end)
+    : keyed;
+}
+
+function withKeys(
+  animation: KeyedAnimation,
+  keyed: KeyedNumber,
+  moved: Keyframe<number>[],
+  [min, max]: Range,
+): MovedKeys {
+  const keyframes = keysWithin(moved, min, max);
+  if (keyframes.length > MAX_KEYFRAMES) return TOO_MANY_KEYS;
+  const sides = (name: "before" | "after") =>
+    (animation[name] ?? "hold") === keyed[name]
+      ? animation[name] === undefined
+        ? {}
+        : { [name]: animation[name] }
+      : keyed[name] === "hold"
+        ? {}
+        : { [name]: keyed[name] };
+  return {
+    mode: "keyframes",
+    keyframes,
+    ...sides("before"),
+    ...sides("after"),
+  };
+}
+
+/**
+ * Bus keyframes after `removal` leaves a rippled timeline that ended at `end`: keys inside go,
+ * the rest move, the value at each cut is keyed on both sides, and every key takes the part of
+ * the old curve up to the next key, with its value inside `range` (mirrors `shift_keys`).
  */
 export function closeKeys(
   animation: Animated<number> | undefined,
   removal: Removal,
-): Animated<number> | undefined {
+  end: number,
+  range: Range,
+): MovedKeys {
   if (animation?.mode !== "keyframes" || !removal.length) return animation;
-  const old = animation.keyframes;
+  if (!animation.keyframes.length) return animation;
+  const first = animation.keyframes[0].time;
+  const last = animation.keyframes[animation.keyframes.length - 1].time;
+  const keyed = spelledOut(
+    animation,
+    removal.some(([from]) => from <= first),
+    removal.some(([, to]) => to > last),
+    end,
+  );
+  if (!keyed) return TOO_MANY_KEYS;
+  const old = keyed.keyframes;
   const removed = (tick: number) =>
     removal.some(([from, to]) => from <= tick && tick < to);
   const at: [number, number | undefined][] = [];
@@ -94,66 +146,89 @@ export function closeKeys(
   const unique = at.filter(
     (entry, index) => index === 0 || at[index - 1][0] !== entry[0],
   );
-  const keyframes = unique.map(([tick, kept], position): Keyframe<number> => {
+  const moved = (tick: number) => tick - shiftOf(tick, removal);
+  const keyframes = unique.flatMap(([tick, kept], position) => {
     const next = unique[position + 1]?.[0];
-    const own = kept === undefined ? undefined : old[kept].interpolation;
-    const interpolation: Interpolation =
-      next === undefined
-        ? (own ?? { type: "linear" })
-        : removal.some(([from, to]) => tick < from && to <= next)
-          ? { type: "hold" }
-          : (partOfCurve(old, tick, next) ?? own ?? { type: "linear" });
-    return {
-      time: tick - shiftOf(tick, removal),
-      value:
-        kept === undefined
-          ? shortestFloat32(valueAt(old, tick))
-          : old[kept].value,
-      interpolation,
-    };
+    const own = kept === undefined ? undefined : old[kept];
+    const acrossACut =
+      next !== undefined &&
+      removal.some(([from, to]) => tick < from && to <= next);
+    const part =
+      next === undefined || acrossACut ? [] : partKeys(old, tick, next);
+    const interpolation: Interpolation = acrossACut
+      ? HOLD
+      : part.length
+        ? part[0].interpolation
+        : !own || own.interpolation.type === "value_bezier"
+          ? LINEAR
+          : own.interpolation;
+    return [
+      {
+        time: moved(tick),
+        value: own
+          ? own.value
+          : shortestFloat32(keyedValueAt(old, keyed.before, keyed.after, tick)),
+        interpolation,
+      },
+      ...part.slice(1).map((key) => ({ ...key, time: moved(key.time) })),
+    ];
   });
-  return { ...animation, keyframes };
+  return withKeys(animation, keyed, keyframes, range);
 }
 
 /**
- * Bus keyframes after `length` ticks open at `pivot`: keys at or after it move right, and when
- * keys lie on both sides the value at `pivot` is held across the opening, so every moment outside
- * it reads as before.
+ * Bus keyframes after `length` ticks open at `pivot` on a timeline that ended at `end`: keys at
+ * or after it move right, and when keys lie on both sides the value at `pivot` is held across the
+ * opening, so every moment outside it reads as before.
  */
 export function openKeys(
   animation: Animated<number> | undefined,
   pivot: number,
   length: number,
-): Animated<number> | undefined {
+  end: number,
+  range: Range,
+): MovedKeys {
   if (animation?.mode !== "keyframes" || !length) return animation;
-  const old = animation.keyframes;
+  if (!animation.keyframes.length) return animation;
+  const keyed = spelledOut(
+    animation,
+    pivot <= animation.keyframes[0].time,
+    pivot > animation.keyframes[animation.keyframes.length - 1].time,
+    end,
+  );
+  if (!keyed) return TOO_MANY_KEYS;
+  const old = keyed.keyframes;
   const before = old.filter((key) => key.time < pivot);
   const after = old.filter((key) => key.time >= pivot);
-  const moved = after.map((key) => ({ ...key, time: key.time + length }));
+  const later = (key: Keyframe<number>) => ({
+    ...key,
+    time: key.time + length,
+  });
+  const moved = after.map(later);
   if (!before.length || !after.length)
-    return { ...animation, keyframes: [...before, ...moved] };
-  const held = shortestFloat32(valueAt(old, pivot));
+    return withKeys(animation, keyed, [...before, ...moved], range);
+  const held = shortestFloat32(
+    keyedValueAt(old, keyed.before, keyed.after, pivot),
+  );
   const last = before[before.length - 1];
-  const head = before.slice(0, -1);
+  const leading = partKeys(old, last.time, pivot);
   const keyframes: Keyframe<number>[] = [
-    ...head,
-    {
-      ...last,
-      interpolation: partOfCurve(old, last.time, pivot) ?? last.interpolation,
-    },
-    { time: pivot, value: held, interpolation: { type: "hold" } },
+    ...before.slice(0, -1),
+    { ...last, interpolation: leading[0]?.interpolation ?? last.interpolation },
+    ...leading.slice(1),
+    { time: pivot, value: held, interpolation: HOLD },
   ];
-  if (after[0].time === pivot) keyframes.push(...moved);
-  else
+  if (after[0].time !== pivot) {
+    const trailing = partKeys(old, pivot, after[0].time);
     keyframes.push(
       {
         time: pivot + length,
         value: held,
-        interpolation: partOfCurve(old, pivot, after[0].time) ?? {
-          type: "linear",
-        },
+        interpolation: trailing[0]?.interpolation ?? LINEAR,
       },
-      ...moved,
+      ...trailing.slice(1).map(later),
     );
-  return { ...animation, keyframes };
+  }
+  keyframes.push(...moved);
+  return withKeys(animation, keyed, keyframes, range);
 }

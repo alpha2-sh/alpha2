@@ -27,6 +27,7 @@ const [
   nativeBusMix,
   nativeTappedBus,
   nativeMappedAndPitchedMix,
+  nativeCurvedMix,
 ] = cargo(["run", "--quiet", "--release", "-p", "alpha2-audio-determinism"])
   .trim()
   .split("\n");
@@ -185,4 +186,15 @@ assert.equal(
 );
 console.log(
   `verified the mapped and pitched mix hashes to ${nativeMappedAndPitchedMix} natively and as wasm`,
+);
+const wasmCurvedMix = BigInt.asUintN(64, hashes.alpha2_curved_mix_hash())
+  .toString(16)
+  .padStart(16, "0");
+assert.equal(
+  wasmCurvedMix,
+  nativeCurvedMix,
+  `wasm curved mix ${wasmCurvedMix} != native ${nativeCurvedMix}`,
+);
+console.log(
+  `verified the mix with curves on its faders hashes to ${nativeCurvedMix} natively and as wasm`,
 );

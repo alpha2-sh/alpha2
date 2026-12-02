@@ -831,7 +831,7 @@ pub(crate) fn layout_bytes(
                     + keyframe.value.len()
             })
             .sum(),
-        Animated::Data(_) => 0,
+        Animated::Data(_) | Animated::Split { .. } => 0,
     });
     let style = node.font_family.as_ref().map_or(0, String::len) + keys(node.font_size.as_ref());
     let tracks = [
@@ -848,7 +848,7 @@ pub(crate) fn layout_bytes(
         Some(Animated::Keyframes { keyframes, .. }) => {
             keyframes.len() * size_of::<alpha2_model::Keyframe<Paint>>()
         }
-        Some(Animated::Constant { .. } | Animated::Data(_)) | None => 0,
+        Some(Animated::Constant { .. } | Animated::Data(_) | Animated::Split { .. }) | None => 0,
     };
     let inset = node.inset.as_ref().map_or(0, |inset| {
         [&inset.left, &inset.top, &inset.right, &inset.bottom]

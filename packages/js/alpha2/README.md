@@ -139,6 +139,35 @@ const { project, assets, loudness, warnings } = compileCompose(compose, spec, { 
 - `templateDataSchema` gives the JSON Schema of a template's data, for a form, an API or a model to fill in, and `lintTemplate` lists a template's problems (`{ path, code, message, severity }`).
 - A spec, template or data that does not compile or bind throws an `Error` whose message is `path: problem`, with `path` and `problem` as properties.
 
+## Keyframes and curves
+
+`alpha2/project` has constructors for the curve kinds of a keyframe and for what a value does outside its keyframes. A value curve states its handles in the value's own unit, so it can move between two equal keyframes; `after` repeats the keys:
+
+```ts
+import { EASING_PRESETS, HOLD, keyed, split, valueBezier } from "alpha2/project";
+
+// Swells to about 1.15 and back every second, forever.
+const breathing = keyed(
+  [
+    { time: 0, value: 1, interpolation: valueBezier(0.2, 0.2) },
+    { time: 120_000, value: 1, interpolation: HOLD },
+  ],
+  { after: "repeat" },
+);
+const visual = {
+  rotation_degrees: keyed(
+    [
+      { time: 0, value: -5, interpolation: EASING_PRESETS.easeInOutSine },
+      { time: 60_000, value: 5, interpolation: HOLD },
+    ],
+    { after: "ping_pong" },
+  ),
+  scale: split(breathing, breathing),
+};
+```
+
+`steps(count, position)` and `easingPoints(points)` are CSS `steps()` and `linear()`, and `EASING_PRESETS` holds 37 named easings. [Keyframes and curves](https://github.com/alpha2-sh/alpha2/blob/main/docs/animation.md) says what every kind and mode means; `alpha2/curves` has what a graph editor needs.
+
 ## Preview in a worker
 
 `alpha2/worker` runs the engine in a worker that owns the GPU device and an `OffscreenCanvas` (`installRenderWorker`, `createWasmRenderWorkerHost`), and `WorkerRenderBackend` drives it from the page. The host's `renderer` option is `"auto"` (WebGPU, else WebGL2, on a hardware adapter, else the CPU renderer), `"gpu"` (any adapter, software ones included) or `"cpu"`; `WorkerRenderBackend.rendererChoice` says which renderer the worker made and why it draws on the CPU, as the native host's `renderer` and `rendererReason` do. `Alpha2Player` in `alpha2/player` presents times through such a backend: it serializes presentations (one runs and only the latest request waits), asks for the frames a presentation lacks and shows them once they arrive, and recovers a lost GPU through `GpuRecoveryLadder` (`alpha2/gpu-recovery`): the GPU again after a first external loss, the CPU renderer once the loss was the work's own (`GPU_DEVICE_HUNG`), recurred at the same frame, or the page has lost the GPU twice (the browser withdraws GPU access after its next reset). A recovery that needs a new canvas takes one from the player's `replaceSurface` option; `@alpha2-sh/react` supplies it.
@@ -157,7 +186,7 @@ const { project, assets, loudness, warnings } = compileCompose(compose, spec, { 
 | `alpha2/compose`, `alpha2/compose-wasm` | Compose specs and templates (`loadCompose`, `composeRequirements`, `compileCompose`, `bindTemplate`, `templateDataSchema`, `lintTemplate`, `builtinTemplates`), and the wasm module they load. See [Compose](#compose). |
 | `alpha2/captions` | SRT and WebVTT import into caption tracks; `<b>`, `<i>` and `<u>` become bold, italic and underlined runs. |
 | `alpha2/geometry` | Shape geometry for editors, from the engine's own code: item bounds, hit tests, nearest points, path lengths, trims, resampling, convert to path, motion paths. |
-| `alpha2/curves` | Keyframe curve arithmetic bit for bit as the engine's, for displays of keyframed values: `cubicBezierAt`, `valueCurveAt`, `curveValueAt` and `timeHandlesValid`. |
+| `alpha2/curves` | Keyframe curves for editors. Curve arithmetic bit for bit as the engine's (`cubicBezierAt`, `valueCurveAt`, `curveValueAt`, `stepsAt`, `pointsAt`, `timeHandlesValid`, `timingCurveBetween`, `valueCurveBetween`), and services from the engine's own code: control points, value and velocity, range, inserting a keyframe without changing the curve, timing curve and value curve conversions, computed tangents, handles from other tools' numbers, extrapolation written out as keyframes, the angle of a position's path, named easings and springs. |
 | `alpha2/layout` | Layout generators: `measureLayout` (where every box lies and what overflows, laid out with the engine's fonts, pixels those of the project canvas) and a builder from CSS-like props, flexbox and grid. See [docs/layout.md](https://github.com/alpha2-sh/alpha2/blob/main/docs/layout.md). |
 | `alpha2/effects` | Effect, transition and generator definitions and the built-in catalog's types; `RuntimeEffectRegistry`, a typed wrapper for registering WGSL effects and effect resources at run time. |
 | `alpha2/extensions`, `alpha2/extensions-wasm`, `alpha2/extensions-pdf-wasm` | SVG, animated image, Lottie, OpenEXR, image sequence, LaTeX and PDF sources, from their own WebAssembly modules (`loadExtensions`). After an abort a module restarts asynchronously; `ready()` resolves once it takes calls again. |

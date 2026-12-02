@@ -24,4 +24,5 @@ fn main() {
         "{:016x}",
         alpha2_audio_determinism::mapped_and_pitched_mix_hash()
     );
+    println!("{:016x}", alpha2_audio_determinism::curved_mix_hash());
 }

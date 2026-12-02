@@ -1355,6 +1355,7 @@ test("a clip only hidden clips use as their matte is still not drawn, and still 
     scale: { mode: "constant", value: { x: 1, y: 1 } },
     rotation_degrees: { mode: "constant", value: 0 },
     opacity: { mode: "constant", value: 0 },
+    orient: "none",
   });
   assert.equal(tracks.hm, undefined);
   assert.equal(tracks.fg, undefined);

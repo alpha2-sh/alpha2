@@ -505,20 +505,30 @@
     "EasingChoice": {
       "anyOf": [
         {
-          "description": "`linear`, `ease`, `ease-in`, `ease-out` or `ease-in-out`, with the CSS curves.",
+          "description": "A name or a CSS easing function. The names are `linear`, `ease`, `ease-in`, `ease-out`,\n`ease-in-out`, `step-start`, `step-end`, and `ease-in-`, `ease-out-` or `ease-in-out-`\nbefore `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`, `elastic` or\n`bounce`. The functions are `cubic-bezier(x1, y1, x2, y2)`, `steps(count)`,\n`steps(count, position)` with a CSS position word, and `linear(...)` whose points start\nat 0, end at 1 and rise in input.",
           "type": "string"
+        },
+        {
+          "$ref": "#/$defs/SpringChoice",
+          "description": "A spring."
         },
         {
           "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Easing",
           "description": "A project easing."
         }
       ],
-      "description": "A timing curve: `linear`, a CSS name (`ease`, `ease-in`, `ease-out`, `ease-in-out`) or a\nproject easing object."
+      "description": "A timing curve: a name, a CSS easing function, a spring or a project easing object."
     },
     "EffectKeys_bool": {
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -553,6 +563,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -587,6 +603,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -621,6 +643,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -655,6 +683,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -694,6 +728,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -6517,6 +6557,28 @@
       "additionalProperties": false,
       "description": "Values at times; the value holds before the first and after the last.",
       "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the value does after the last key."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the value does before the first key: `hold` (the default), `linear`, `repeat`,\n`repeat_offset` or `ping_pong`."
+        },
         "keys": {
           "description": "The keys, in increasing time; at least one.",
           "items": {
@@ -6534,6 +6596,28 @@
       "additionalProperties": false,
       "description": "Values at times; the value holds before the first and after the last.",
       "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the value does after the last key."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the value does before the first key: `hold` (the default), `linear`, `repeat`,\n`repeat_offset` or `ping_pong`."
+        },
         "keys": {
           "description": "The keys, in increasing time; at least one.",
           "items": {
@@ -10734,6 +10818,58 @@
         }
       },
       "type": "object"
+    },
+    "SpringChoice": {
+      "additionalProperties": false,
+      "description": "A mass on a damped spring, released toward its target. The easing is the spring's motion\nover the time it takes to stay within a thousandth of the target; an entrance or exit\nwithout a `duration` lasts that long.",
+      "properties": {
+        "damping": {
+          "description": "The damping coefficient, above 0.",
+          "format": "double",
+          "type": "number"
+        },
+        "mass": {
+          "description": "The mass, above 0. Default 1.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "stiffness": {
+          "description": "The spring constant, above 0.",
+          "format": "double",
+          "type": "number"
+        },
+        "type": {
+          "$ref": "#/$defs/SpringKind",
+          "description": "`spring`."
+        },
+        "velocity": {
+          "description": "The velocity at the start, in distances to the target per second. Default 0.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "stiffness",
+        "damping"
+      ],
+      "type": "object"
+    },
+    "SpringKind": {
+      "description": "The tag of a [`SpringChoice`].",
+      "oneOf": [
+        {
+          "const": "spring",
+          "description": "A spring.",
+          "type": "string"
+        }
+      ]
     },
     "Stop": {
       "anyOf": [

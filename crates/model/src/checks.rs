@@ -1,6 +1,6 @@
 //! Value checks shared by the shapes and layout validators.
 
-use crate::animation::{valid_keyframes, valid_point_animation};
+use crate::animation::{channel_path, valid_keyframes, valid_point_animation};
 use crate::{Animated, AnimatedPoint, Keyframe, Paint, Vec2};
 
 /// What is wrong with one value.
@@ -62,6 +62,7 @@ pub(crate) fn animated<T: crate::AnimatedValue>(
             }
             keyframes.iter().all(|keyframe| check(&keyframe.value))
         }
+        Animated::Split { .. } => false,
         Animated::Data(_) => true,
     };
     values_valid
@@ -74,12 +75,30 @@ pub(crate) fn scalar(animation: &Animated<f32>, at: &str, check: fn(f32) -> bool
 }
 
 pub(crate) fn vec2(animation: &Animated<Vec2>, at: &str, check: fn(Vec2) -> bool) -> Checked {
+    if let Animated::Split { channels } = animation {
+        return split(channels, at, |value| check(Vec2::new(value, value)));
+    }
     animated(animation, at, |value| {
         value.x.is_finite() && value.y.is_finite() && check(*value)
     })
 }
 
+fn split(channels: &[Animated<f32>], at: &str, check: impl Fn(f32) -> bool) -> Checked {
+    if channels.len() != 2 {
+        return Err(ValueIssue::new(at, ValueProblem::OutOfRange));
+    }
+    for (index, channel) in channels.iter().enumerate() {
+        animated(channel, &channel_path(at, index), |value| {
+            value.is_finite() && check(*value)
+        })?;
+    }
+    Ok(())
+}
+
 pub(crate) fn point(animation: &AnimatedPoint, at: &str) -> Checked {
+    if let AnimatedPoint::Split { channels } = animation {
+        return split(channels, at, |_| true);
+    }
     if let AnimatedPoint::Keyframes { keyframes, .. } = animation
         && (keyframes.is_empty()
             || keyframes

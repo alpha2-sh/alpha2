@@ -139,6 +139,12 @@ MAX_DELAY_MS = 2000
 MAX_DERIVED_CUES = 65536
 """Mirrors `alpha2_model::MAX_DERIVED_CUES`."""
 
+MAX_EASING_POINTS = 256
+"""Mirrors `alpha2_model::MAX_EASING_POINTS`."""
+
+MAX_EASING_STEPS = 65536
+"""Mirrors `alpha2_model::MAX_EASING_STEPS`."""
+
 MAX_EFFECT_INPUTS = 8
 """Mirrors `alpha2_model::MAX_EFFECT_INPUTS`."""
 
@@ -264,6 +270,9 @@ MAX_MATRIX_GAIN = 4
 
 MAX_MERGE_LAYERS = 32
 """Mirrors `alpha2_model::MAX_MERGE_LAYERS`."""
+
+MAX_MOTION_PATH_VERTICES = 256
+"""Mirrors `alpha2_model::MAX_MOTION_PATH_VERTICES`."""
 
 MAX_PATH_SUBPATHS = 256
 """Mirrors `alpha2_model::MAX_PATH_SUBPATHS`."""
@@ -536,6 +545,9 @@ MEDIA_KIND_VALUES: tuple[MediaKind, ...] = ("video", "audio", "image", "generate
 MISSING_FRAMES_VALUES: tuple[MissingFrames, ...] = ("reject", "hold", "blank")
 """Every `MissingFrames`, in the model's order."""
 
+ORIENT_VALUES: tuple[Orient, ...] = ("none", "path")
+"""Every `Orient`, in the model's order."""
+
 OVERFLOW_VALUES: tuple[Overflow, ...] = ("visible", "hidden")
 """Every `Overflow`, in the model's order."""
 
@@ -559,6 +571,9 @@ SEND_TAP_VALUES: tuple[SendTap, ...] = ("post_fader", "pre_fader")
 
 SPREAD_VALUES: tuple[Spread, ...] = ("pad", "repeat", "reflect")
 """Every `Spread`, in the model's order."""
+
+STEP_POSITION_VALUES: tuple[StepPosition, ...] = ("start", "end", "none", "both")
+"""Every `StepPosition`, in the model's order."""
 
 TEXT_ALIGN_VALUES: tuple[TextAlign, ...] = ("start", "center", "end")
 """Every `TextAlign`, in the model's order."""
@@ -626,6 +641,16 @@ class AnimatedKeyframes(TypedDict, Generic[T]):
     mode: Literal["keyframes"]
 
 
+class AnimatedSplit(TypedDict):
+    """One animated number per component, each with its own keyframes, curves and
+    extrapolation, or its own data binding.
+    """
+
+    channels: list[Animated[float]]
+    """The components in order: `x` then `y`, or an effect vector's components."""
+    mode: Literal["split"]
+
+
 class AnimatedData(TypedDict):
     """A channel of a data set, followed at render time."""
 
@@ -646,8 +671,10 @@ class AnimatedData(TypedDict):
     """
 
 
-Animated: TypeAlias = "AnimatedConstant[T] | AnimatedKeyframes[T] | AnimatedData"
-"""A value that is constant, controlled by sorted keyframes, or following a data set."""
+Animated: TypeAlias = "AnimatedConstant[T] | AnimatedKeyframes[T] | AnimatedSplit | AnimatedData"
+"""A value that is constant, controlled by sorted keyframes, split into one animated number per
+component, or following a data set.
+"""
 
 
 class AnimatedPointConstant(TypedDict):
@@ -674,6 +701,50 @@ class AnimatedPointKeyframes(TypedDict):
     mode: Literal["keyframes"]
 
 
+class AnimatedPointSplit(TypedDict):
+    """One animated number per axis, each with its own keyframes, curves and extrapolation, or
+    its own data binding. The value has no spatial path of its own: it is wherever the two
+    numbers put it.
+    """
+
+    channels: list[Animated[float]]
+    """The `x` value, then the `y` value."""
+    mode: Literal["split"]
+
+
+class AnimatedPointPathPathSubpathsItem(TypedDict):
+    closed: NotRequired[bool]
+    """Whether a segment joins the last vertex back to the first.
+
+    Default: `false`.
+    """
+    vertices: list[PathVertex]
+    """The vertices, in order."""
+
+
+class AnimatedPointPathPath(TypedDict):
+    """The path, in the position's own space: one subpath of 2 to
+    `MAX_MOTION_PATH_VERTICES` vertices.
+    """
+
+    subpaths: list[AnimatedPointPathPathSubpathsItem]
+
+
+class AnimatedPointPath(TypedDict):
+    """A point a fraction of the way along a path."""
+
+    distance: Animated[float]
+    """The fraction of the path's length travelled, measured as it shows on screen. Clamped to
+    `0..=1` on an open path; on a closed one it wraps, so 1.25 is a quarter of the way
+    round again.
+    """
+    mode: Literal["path"]
+    path: AnimatedPointPathPath
+    """The path, in the position's own space: one subpath of 2 to
+    `MAX_MOTION_PATH_VERTICES` vertices.
+    """
+
+
 class AnimatedPointData(TypedDict):
     """A channel of a data set, followed at render time."""
 
@@ -694,7 +765,7 @@ class AnimatedPointData(TypedDict):
     """
 
 
-AnimatedPoint: TypeAlias = "AnimatedPointConstant | AnimatedPointKeyframes | AnimatedPointData"
+AnimatedPoint: TypeAlias = "AnimatedPointConstant | AnimatedPointKeyframes | AnimatedPointSplit | AnimatedPointPath | AnimatedPointData"
 """A position that can move along curves between its keyframes.
 
 Its JSON is an `Animated<Vec2>` plus optional spatial tangents per keyframe. With them,
@@ -1663,11 +1734,42 @@ class EasingCubicBezier(TypedDict):
     """Vertical coordinate of the second control point."""
 
 
-Easing: TypeAlias = "EasingLinear | EasingCubicBezier"
+class EasingSteps(TypedDict):
+    """Progress rises in equal steps, as CSS `steps()`."""
+
+    count: int
+    """How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`."""
+    position: NotRequired[StepPosition]
+    """Where the curve rises."""
+    type: Literal["steps"]
+
+
+class EasingPoints(TypedDict):
+    """Progress follows straight lines through a table of points, as CSS `linear()`: from
+    `(0, 0)` through each point to `(1, 1)`.
+    """
+
+    points: list[EasingPoint]
+    """The points between the two ends, rising strictly in `x`; at most
+    `MAX_EASING_POINTS`.
+    """
+    type: Literal["points"]
+
+
+Easing: TypeAlias = "EasingLinear | EasingCubicBezier | EasingSteps | EasingPoints"
 """A timing curve from linear progress to eased progress, without a hold.
 
 Transitions use it directly; keyframe `Interpolation` adds `hold`.
 """
+
+
+class EasingPoint(TypedDict):
+    """One point of a `points` curve."""
+
+    x: float
+    """Linear progress, strictly between 0 and 1."""
+    y: float
+    """The output there; it may leave `0..=1`."""
 
 
 class EffectResource(TypedDict):
@@ -1971,7 +2073,31 @@ class InterpolationValueBezier(TypedDict):
     """
 
 
-Interpolation: TypeAlias = "InterpolationHold | InterpolationLinear | InterpolationCubicBezier | InterpolationValueBezier"
+class InterpolationSteps(TypedDict):
+    """Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick
+    at or after its exact time.
+    """
+
+    count: int
+    """How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`."""
+    position: NotRequired[StepPosition]
+    """Where the curve rises."""
+    type: Literal["steps"]
+
+
+class InterpolationPoints(TypedDict):
+    """Move to the next value along straight lines through a table of points, as CSS
+    `linear()`: from `(0, 0)` through each point to `(1, 1)`.
+    """
+
+    points: list[EasingPoint]
+    """The points between the two ends, rising strictly in `x`; at most
+    `MAX_EASING_POINTS`.
+    """
+    type: Literal["points"]
+
+
+Interpolation: TypeAlias = "InterpolationHold | InterpolationLinear | InterpolationCubicBezier | InterpolationValueBezier | InterpolationSteps | InterpolationPoints"
 """Interpolation from one keyframe to the next.
 
 Values interpolate numerically: a rotation from 0 to 720 degrees turns twice. A host that
@@ -2707,6 +2833,10 @@ Animated settings are keyed in composition time (see `ClipComposition`).
 """
 
 
+Orient: TypeAlias = Literal["none", "path"]
+"""How a transform turns with its position."""
+
+
 Overflow: TypeAlias = Literal["visible", "hidden"]
 """Whether content past a box's padding box is drawn."""
 
@@ -3414,6 +3544,10 @@ Spread: TypeAlias = Literal["pad", "repeat", "reflect"]
 """What a linear or radial gradient shows outside its first and last stops."""
 
 
+StepPosition: TypeAlias = Literal["start", "end", "none", "both"]
+"""Where a `steps` curve rises, as the CSS `steps()` positions."""
+
+
 class StreamTopology(TypedDict):
     """The streams a media file carries."""
 
@@ -4050,7 +4184,31 @@ class TimingInterpolationCubicBezier(TypedDict):
     """Vertical coordinate of the second control point."""
 
 
-TimingInterpolation: TypeAlias = "TimingInterpolationHold | TimingInterpolationLinear | TimingInterpolationCubicBezier"
+class TimingInterpolationSteps(TypedDict):
+    """Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick
+    at or after its exact time.
+    """
+
+    count: int
+    """How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`."""
+    position: NotRequired[StepPosition]
+    """Where the curve rises."""
+    type: Literal["steps"]
+
+
+class TimingInterpolationPoints(TypedDict):
+    """Move to the next value along straight lines through a table of points, as CSS
+    `linear()`: from `(0, 0)` through each point to `(1, 1)`.
+    """
+
+    points: list[EasingPoint]
+    """The points between the two ends, rising strictly in `x`; at most
+    `MAX_EASING_POINTS`.
+    """
+    type: Literal["points"]
+
+
+TimingInterpolation: TypeAlias = "TimingInterpolationHold | TimingInterpolationLinear | TimingInterpolationCubicBezier | TimingInterpolationSteps | TimingInterpolationPoints"
 """Interpolation from one keyframe to the next for a value that is not a number: every kind but
 the value curve.
 """
@@ -4182,6 +4340,8 @@ class VisualProperties(TypedDict):
 
     Default: `{"mode":"constant","value":1}`.
     """
+    orient: NotRequired[Orient]
+    """Whether the rotation follows the direction of the position's path."""
     position: NotRequired[AnimatedPoint]
     """Animated normalized canvas translation, along spatial curves where keyframes have
     tangents.

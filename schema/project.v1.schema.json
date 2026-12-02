@@ -120,6 +120,88 @@
         },
         {
           "additionalProperties": false,
+          "description": "One animated number per axis, each with its own keyframes, curves and extrapolation, or\nits own data binding. The value has no spatial path of its own: it is wherever the two\nnumbers put it.",
+          "properties": {
+            "channels": {
+              "description": "The `x` value, then the `y` value.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "mode": {
+              "const": "split",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "channels"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A point a fraction of the way along a path.",
+          "properties": {
+            "distance": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "The fraction of the path's length travelled, measured as it shows on screen. Clamped to\n`0..=1` on an open path; on a closed one it wraps, so 1.25 is a quarter of the way\nround again."
+            },
+            "mode": {
+              "const": "path",
+              "type": "string"
+            },
+            "path": {
+              "additionalProperties": false,
+              "description": "The path, in the position's own space: one subpath of 2 to\n[`MAX_MOTION_PATH_VERTICES`] vertices.",
+              "properties": {
+                "subpaths": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "closed": {
+                        "default": false,
+                        "description": "Whether a segment joins the last vertex back to the first.",
+                        "type": "boolean"
+                      },
+                      "vertices": {
+                        "description": "The vertices, in order.",
+                        "items": {
+                          "$ref": "#/$defs/PathVertex"
+                        },
+                        "maxItems": 256,
+                        "minItems": 2,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "vertices"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 1,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "subpaths"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "mode",
+            "path",
+            "distance"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A channel of a data set, followed at render time.",
           "properties": {
             "channel": {
@@ -191,7 +273,7 @@
       ]
     },
     "Animated_EffectValue": {
-      "description": "A value that is constant, controlled by sorted keyframes, or following a data set.",
+      "description": "A value that is constant, controlled by sorted keyframes, split into one animated number per\ncomponent, or following a data set.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -240,6 +322,30 @@
           "required": [
             "mode",
             "keyframes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One animated number per component, each with its own keyframes, curves and\nextrapolation, or its own data binding.",
+          "properties": {
+            "channels": {
+              "description": "The components in order: `x` then `y`, or an effect vector's components.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 4,
+              "minItems": 2,
+              "type": "array"
+            },
+            "mode": {
+              "const": "split",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "channels"
           ],
           "type": "object"
         },
@@ -316,7 +422,7 @@
       ]
     },
     "Animated_Vec2": {
-      "description": "A value that is constant, controlled by sorted keyframes, or following a data set.",
+      "description": "A value that is constant, controlled by sorted keyframes, split into one animated number per\ncomponent, or following a data set.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -365,6 +471,30 @@
           "required": [
             "mode",
             "keyframes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One animated number per component, each with its own keyframes, curves and\nextrapolation, or its own data binding.",
+          "properties": {
+            "channels": {
+              "description": "The components in order: `x` then `y`, or an effect vector's components.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "mode": {
+              "const": "split",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "channels"
           ],
           "type": "object"
         },
@@ -441,7 +571,7 @@
       ]
     },
     "Animated_float": {
-      "description": "A value that is constant, controlled by sorted keyframes, or following a data set.",
+      "description": "A value that is constant, controlled by sorted keyframes, split into one animated number per\ncomponent, or following a data set.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -2686,8 +2816,78 @@
             "y2"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Progress rises in equal steps, as CSS `steps()`.",
+          "properties": {
+            "count": {
+              "description": "How many steps: 1 to [`MAX_EASING_STEPS`], and at least 2 where `position` is `none`.",
+              "format": "uint32",
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "position": {
+              "$ref": "#/$defs/StepPosition",
+              "description": "Where the curve rises."
+            },
+            "type": {
+              "const": "steps",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Progress follows straight lines through a table of points, as CSS `linear()`: from\n`(0, 0)` through each point to `(1, 1)`.",
+          "properties": {
+            "points": {
+              "description": "The points between the two ends, rising strictly in `x`; at most\n`MAX_EASING_POINTS`.",
+              "items": {
+                "$ref": "#/$defs/EasingPoint"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            "type": {
+              "const": "points",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "points"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "EasingPoint": {
+      "additionalProperties": false,
+      "description": "One point of a `points` curve.",
+      "properties": {
+        "x": {
+          "description": "Linear progress, strictly between 0 and 1.",
+          "format": "float",
+          "type": "number"
+        },
+        "y": {
+          "description": "The output there; it may leave `0..=1`.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
     },
     "EffectResource": {
       "additionalProperties": false,
@@ -3514,6 +3714,55 @@
             "type",
             "leave",
             "arrive"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick\nat or after its exact time.",
+          "properties": {
+            "count": {
+              "description": "How many steps: 1 to [`MAX_EASING_STEPS`], and at least 2 where `position` is `none`.",
+              "format": "uint32",
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "position": {
+              "$ref": "#/$defs/StepPosition",
+              "description": "Where the curve rises."
+            },
+            "type": {
+              "const": "steps",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along straight lines through a table of points, as CSS\n`linear()`: from `(0, 0)` through each point to `(1, 1)`.",
+          "properties": {
+            "points": {
+              "description": "The points between the two ends, rising strictly in `x`; at most\n`MAX_EASING_POINTS`.",
+              "items": {
+                "$ref": "#/$defs/EasingPoint"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            "type": {
+              "const": "points",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "points"
           ],
           "type": "object"
         }
@@ -6076,6 +6325,21 @@
         }
       ]
     },
+    "Orient": {
+      "description": "How a transform turns with its position.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "It does not.",
+          "type": "string"
+        },
+        {
+          "const": "path",
+          "description": "The direction of the position's path where the position is, is added to the rotation:\nthat of its spatial curve between keyframes, or of the path of a `path` position. A\nposition with no path adds nothing.",
+          "type": "string"
+        }
+      ]
+    },
     "Overflow": {
       "description": "Whether content past a box's padding box is drawn.",
       "oneOf": [
@@ -7437,6 +7701,31 @@
         {
           "const": "reflect",
           "description": "The gradient runs back and forth.",
+          "type": "string"
+        }
+      ]
+    },
+    "StepPosition": {
+      "description": "Where a `steps` curve rises, as the CSS `steps()` positions.",
+      "oneOf": [
+        {
+          "const": "start",
+          "description": "The first rise is at the start, so the curve never shows 0 (`jump-start`).",
+          "type": "string"
+        },
+        {
+          "const": "end",
+          "description": "The last rise is at the end, so the curve never shows 1 before it (`jump-end`).",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No rise at either end: the first step shows 0 and the last shows 1 (`jump-none`).",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "A rise at both ends: the curve shows neither 0 nor 1 (`jump-both`).",
           "type": "string"
         }
       ]
@@ -8844,6 +9133,55 @@
             "y2"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick\nat or after its exact time.",
+          "properties": {
+            "count": {
+              "description": "How many steps: 1 to [`MAX_EASING_STEPS`], and at least 2 where `position` is `none`.",
+              "format": "uint32",
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "position": {
+              "$ref": "#/$defs/StepPosition",
+              "description": "Where the curve rises."
+            },
+            "type": {
+              "const": "steps",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along straight lines through a table of points, as CSS\n`linear()`: from `(0, 0)` through each point to `(1, 1)`.",
+          "properties": {
+            "points": {
+              "description": "The points between the two ends, rising strictly in `x`; at most\n`MAX_EASING_POINTS`.",
+              "items": {
+                "$ref": "#/$defs/EasingPoint"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            "type": {
+              "const": "points",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "points"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -9135,6 +9473,10 @@
             "value": 1.0
           },
           "description": "Animated opacity constrained to `0..=1`."
+        },
+        "orient": {
+          "$ref": "#/$defs/Orient",
+          "description": "Whether the rotation follows the direction of the position's path."
         },
         "position": {
           "$ref": "#/$defs/AnimatedPoint",

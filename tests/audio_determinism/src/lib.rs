@@ -9,9 +9,10 @@ use alpha2_engine::{AudioRenderer, AudioTap, EngineProject, TapPoint};
 use alpha2_media::{AudioBlock, AudioBlockProvider, AudioSpan, SourceId};
 use alpha2_model::{
     Animated, AudioBus, AudioEffect, AudioNodeRef, AudioSend, BusId, ChannelMap, ChannelTerm, Clip,
-    ClipId, CubicBezier, Detector, DetectorFilter, EqBand, EqBandKind, FadeShape, Interpolation,
-    Keyframe, Limiter, LoopMode, MediaKind, MediaSource, Project, ProjectId, ProjectSettings,
-    SendTap, TimeMap, Timeline, Track, TrackId, TrackKind,
+    ClipId, CubicBezier, Detector, DetectorFilter, EqBand, EqBandKind, Extrapolation, FadeShape,
+    Interpolation, Keyframe, Limiter, LoopMode, MediaKind, MediaSource, Project, ProjectId,
+    ProjectSettings, SendTap, StepPosition, Steps, TimeMap, Timeline, Track, TrackId, TrackKind,
+    ValueBezier,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 
@@ -178,6 +179,24 @@ fn mapped_playback_hash(project: Project) -> u64 {
 pub fn bus_mix_hash() -> u64 {
     mix_hash(
         bus_project(),
+        2,
+        &PLAYBACK_44K,
+        NORMALIZATION_GAIN_DB,
+        &UNEVEN_BLOCKS,
+    )
+}
+
+/// Mix hash of [`bus_mix_hash`]'s project with curves on its faders: a clip gain on value
+/// curves between equal keyframes, a bus pan that goes back and forth through a held keyframe,
+/// a track gain that repeats in steps, a master gain that repeats from where it ended and a
+/// send that repeats before its first keyframe, played as that mix is.
+///
+/// # Panics
+/// Panics if the engine refuses the fixed project.
+#[must_use]
+pub fn curved_mix_hash() -> u64 {
+    mix_hash(
+        curved_project(),
         2,
         &PLAYBACK_44K,
         NORMALIZATION_GAIN_DB,
@@ -493,6 +512,14 @@ pub extern "C" fn alpha2_tapped_bus_hash() -> u64 {
     tapped_bus_hash()
 }
 
+/// The wasm entry point for [`curved_mix_hash`].
+#[cfg(target_arch = "wasm32")]
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn alpha2_curved_mix_hash() -> u64 {
+    curved_mix_hash()
+}
+
 /// The wasm entry point for [`bus_mix_hash`].
 #[cfg(target_arch = "wasm32")]
 #[allow(unsafe_code)]
@@ -744,6 +771,84 @@ fn bus_project() -> Project {
     }];
 
     project.audio.buses = vec![dialogue_bus(), music_bus(), room_bus()];
+    project
+}
+
+fn curved_project() -> Project {
+    let keyed = |keys: &[(i64, f32, Interpolation)], before, after| Animated::Keyframes {
+        keyframes: keys
+            .iter()
+            .map(|(time, value, interpolation)| Keyframe {
+                time: MediaTime(*time),
+                value: *value,
+                interpolation: interpolation.clone(),
+            })
+            .collect(),
+        before,
+        after,
+    };
+    let tenth = TICKS_PER_SECOND / 10;
+    let mut project = bus_project();
+    let [music, voice, ..] = &mut project.timeline.tracks[..] else {
+        unreachable!("four tracks");
+    };
+    voice.clips[0].audio.gain = keyed(
+        &[
+            (
+                5 * tenth,
+                0.7,
+                Interpolation::ValueBezier(ValueBezier::unweighted(0.6, -0.4)),
+            ),
+            (
+                8 * tenth + 3,
+                0.7,
+                Interpolation::ValueBezier(ValueBezier::weighted(0.2, -0.3, 0.7, 0.5)),
+            ),
+            (11 * tenth, 0.7, Interpolation::Hold),
+        ],
+        Extrapolation::Hold,
+        Extrapolation::Repeat,
+    );
+    voice.audio.sends[0].gain = keyed(
+        &[
+            (5 * tenth, 0.2, Interpolation::Linear),
+            (7 * tenth, 0.8, Interpolation::Hold),
+        ],
+        Extrapolation::Repeat,
+        Extrapolation::PingPong,
+    );
+    music.audio.gain = keyed(
+        &[
+            (
+                0,
+                0.4,
+                Interpolation::Steps(Steps {
+                    count: 6,
+                    position: StepPosition::Both,
+                }),
+            ),
+            (3_601, 1.0, Interpolation::Hold),
+        ],
+        Extrapolation::Hold,
+        Extrapolation::Repeat,
+    );
+    project.audio.buses[1].pan = keyed(
+        &[
+            (tenth, -0.6, Interpolation::Linear),
+            (2 * tenth + 7, 0.6, Interpolation::Hold),
+            (3 * tenth, 0.2, Interpolation::Linear),
+        ],
+        Extrapolation::PingPong,
+        Extrapolation::PingPong,
+    );
+    project.audio.gain = keyed(
+        &[
+            (2 * tenth, 0.5, Interpolation::Linear),
+            (3 * tenth, 0.52, Interpolation::Linear),
+        ],
+        Extrapolation::RepeatOffset,
+        Extrapolation::RepeatOffset,
+    );
     project
 }
 
@@ -1384,6 +1489,31 @@ mod tests {
             EXPECTED_BUS_MIX,
             "{:016x}",
             super::bus_mix_hash()
+        );
+    }
+
+    const EXPECTED_CURVED_MIX: u64 = 0x3a43_76d8_27ad_09cc;
+
+    #[test]
+    fn the_curved_mix_hashes_to_the_same_value_everywhere() {
+        let project = super::curved_project();
+        assert_eq!(project.validate(), Ok(()));
+        assert_eq!(
+            super::curved_mix_hash(),
+            EXPECTED_CURVED_MIX,
+            "{:016x}",
+            super::curved_mix_hash()
+        );
+        let in_even_blocks = super::mix_hash(
+            project,
+            2,
+            &super::PLAYBACK_44K,
+            super::NORMALIZATION_GAIN_DB,
+            &[super::BLOCK],
+        );
+        assert_eq!(
+            in_even_blocks, EXPECTED_CURVED_MIX,
+            "whatever the block schedule"
         );
     }
 

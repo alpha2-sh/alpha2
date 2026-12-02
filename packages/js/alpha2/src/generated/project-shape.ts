@@ -52,6 +52,55 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            channels: {
+              items: { $ref: "#/$defs/Animated_float" },
+              maxItems: 2,
+              minItems: 2,
+              type: "array",
+            },
+            mode: { const: "split", type: "string" },
+          },
+          required: ["mode", "channels"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            distance: { $ref: "#/$defs/Animated_float" },
+            mode: { const: "path", type: "string" },
+            path: {
+              additionalProperties: false,
+              properties: {
+                subpaths: {
+                  items: {
+                    additionalProperties: false,
+                    properties: {
+                      closed: { default: false, type: "boolean" },
+                      vertices: {
+                        items: { $ref: "#/$defs/PathVertex" },
+                        maxItems: 256,
+                        minItems: 2,
+                        type: "array",
+                      },
+                    },
+                    required: ["vertices"],
+                    type: "object",
+                  },
+                  maxItems: 1,
+                  minItems: 1,
+                  type: "array",
+                },
+              },
+              required: ["subpaths"],
+              type: "object",
+            },
+          },
+          required: ["mode", "path", "distance"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
             mode: { const: "data", type: "string" },
@@ -99,6 +148,20 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            channels: {
+              items: { $ref: "#/$defs/Animated_float" },
+              maxItems: 4,
+              minItems: 2,
+              type: "array",
+            },
+            mode: { const: "split", type: "string" },
+          },
+          required: ["mode", "channels"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
             mode: { const: "data", type: "string" },
@@ -141,6 +204,20 @@ export const PROJECT_SHAPE: unknown = {
             mode: { const: "keyframes", type: "string" },
           },
           required: ["mode", "keyframes"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            channels: {
+              items: { $ref: "#/$defs/Animated_float" },
+              maxItems: 2,
+              minItems: 2,
+              type: "array",
+            },
+            mode: { const: "split", type: "string" },
+          },
+          required: ["mode", "channels"],
           type: "object",
         },
         {
@@ -1139,7 +1216,44 @@ export const PROJECT_SHAPE: unknown = {
           required: ["type", "x1", "y1", "x2", "y2"],
           type: "object",
         },
+        {
+          additionalProperties: false,
+          properties: {
+            count: {
+              format: "uint32",
+              maximum: 65536,
+              minimum: 1,
+              type: "integer",
+            },
+            position: { $ref: "#/$defs/StepPosition" },
+            type: { const: "steps", type: "string" },
+          },
+          required: ["type", "count"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            points: {
+              items: { $ref: "#/$defs/EasingPoint" },
+              maxItems: 256,
+              type: "array",
+            },
+            type: { const: "points", type: "string" },
+          },
+          required: ["type", "points"],
+          type: "object",
+        },
       ],
+    },
+    EasingPoint: {
+      additionalProperties: false,
+      properties: {
+        x: { format: "float", type: "number" },
+        y: { format: "float", type: "number" },
+      },
+      required: ["x", "y"],
+      type: "object",
     },
     EffectResource: {
       additionalProperties: false,
@@ -1504,6 +1618,34 @@ export const PROJECT_SHAPE: unknown = {
             x2: { format: "float", type: ["number", "null"] },
           },
           required: ["type", "leave", "arrive"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            count: {
+              format: "uint32",
+              maximum: 65536,
+              minimum: 1,
+              type: "integer",
+            },
+            position: { $ref: "#/$defs/StepPosition" },
+            type: { const: "steps", type: "string" },
+          },
+          required: ["type", "count"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            points: {
+              items: { $ref: "#/$defs/EasingPoint" },
+              maxItems: 256,
+              type: "array",
+            },
+            type: { const: "points", type: "string" },
+          },
+          required: ["type", "points"],
           type: "object",
         },
       ],
@@ -2515,6 +2657,12 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
+    Orient: {
+      oneOf: [
+        { const: "none", type: "string" },
+        { const: "path", type: "string" },
+      ],
+    },
     Overflow: {
       oneOf: [
         { const: "visible", type: "string" },
@@ -3110,6 +3258,14 @@ export const PROJECT_SHAPE: unknown = {
         { const: "reflect", type: "string" },
       ],
     },
+    StepPosition: {
+      oneOf: [
+        { const: "start", type: "string" },
+        { const: "end", type: "string" },
+        { const: "none", type: "string" },
+        { const: "both", type: "string" },
+      ],
+    },
     StreamTopology: {
       additionalProperties: false,
       properties: {
@@ -3631,6 +3787,34 @@ export const PROJECT_SHAPE: unknown = {
           required: ["type", "x1", "y1", "x2", "y2"],
           type: "object",
         },
+        {
+          additionalProperties: false,
+          properties: {
+            count: {
+              format: "uint32",
+              maximum: 65536,
+              minimum: 1,
+              type: "integer",
+            },
+            position: { $ref: "#/$defs/StepPosition" },
+            type: { const: "steps", type: "string" },
+          },
+          required: ["type", "count"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            points: {
+              items: { $ref: "#/$defs/EasingPoint" },
+              maxItems: 256,
+              type: "array",
+            },
+            type: { const: "points", type: "string" },
+          },
+          required: ["type", "points"],
+          type: "object",
+        },
       ],
     },
     Track: {
@@ -3762,6 +3946,7 @@ export const PROJECT_SHAPE: unknown = {
           $ref: "#/$defs/Animated_float",
           default: { mode: "constant", value: 1 },
         },
+        orient: { $ref: "#/$defs/Orient" },
         position: {
           $ref: "#/$defs/AnimatedPoint",
           default: { mode: "constant", value: { x: 0.5, y: 0.5 } },

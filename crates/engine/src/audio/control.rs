@@ -51,13 +51,13 @@ impl Param {
                 break;
             };
             match &keyframe.interpolation {
-                Interpolation::Hold | Interpolation::Linear => {}
+                Interpolation::Hold | Interpolation::Linear | Interpolation::Steps(_) => {}
                 Interpolation::ValueBezier(curve) => {
                     for end in curve.range(keyframe.value, next.value) {
                         widen(end);
                     }
                 }
-                Interpolation::CubicBezier(_) => return whole,
+                Interpolation::CubicBezier(_) | Interpolation::Points { .. } => return whole,
             }
         }
         #[expect(

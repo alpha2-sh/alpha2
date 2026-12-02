@@ -197,13 +197,16 @@ def visual(
     | None = None,
     rotation: float | Animated[float] | None = None,
     opacity: float | Animated[float] | None = None,
+    orient: Literal["none", "path"] | None = None,
 ) -> VisualProperties:
     """A clip's ``visual`` with only the given fields; the rest default to centred, unscaled,
     unrotated and opaque.
 
     ``position`` (normalized canvas coordinates) and ``anchor`` (normalized source coordinates)
     take ``(x, y)``; ``scale`` takes a number or ``(x, y)``; ``rotation`` is clockwise degrees.
-    Every field but ``anchor`` may be animated (:func:`alpha2.keyframes`, in timeline time).
+    Every field but ``anchor`` may be animated (:func:`alpha2.keyframes`, in timeline time), and
+    ``position`` and ``scale`` may be :func:`alpha2.split`. ``orient="path"`` adds the direction
+    of the position's path to the rotation.
     """
     from .values import map_values, point  # here: values imports this module
 
@@ -223,6 +226,8 @@ def visual(
         properties["rotation_degrees"] = map_values(rotation, lambda degrees: degrees)
     if opacity is not None:
         properties["opacity"] = map_values(opacity, lambda alpha: alpha)
+    if orient is not None and orient != "none":
+        properties["orient"] = orient
     return cast("VisualProperties", properties)
 
 
