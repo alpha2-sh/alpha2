@@ -635,6 +635,152 @@ fn a_motion_blurred_transform_under_an_offset_is_sampled_around_the_shifted_time
     );
 }
 
+fn board(id: &str, offset: &str) -> String {
+    format!(
+        r#"{{ "id": "{id}", "op": {{ "type": "generator", "generator": {{ "type": "effect", "effect": {{
+              "id": "alpha2.generator.checkerboard", "version": 1, "params": {{
+                "size": {}, "offset": {offset} }} }} }} }} }}"#,
+        constant(r#"{ "type": "float", "value": 0.25 }"#),
+    )
+}
+
+fn board_sliding_from(start: i64) -> String {
+    format!(
+        r#"{{ "mode": "keyframes", "keyframes": [
+            {{ "time": {start}, "value": {{ "type": "vec2", "value": [0, 0] }},
+               "interpolation": {{ "type": "linear" }} }},
+            {{ "time": {}, "value": {{ "type": "vec2", "value": [0.25, 0] }},
+               "interpolation": {{ "type": "hold" }} }} ] }}"#,
+        start + 60_000
+    )
+}
+
+fn moved(input: &str, motion_blur: bool) -> String {
+    format!(
+        r#"{{ "id": "moved", "op": {{ "type": "transform", "input": "{input}", "motion_blur": {motion_blur},
+              "transform": {{ "position": {}, "scale": {} }} }} }}"#,
+        sliding(30_000),
+        constant(r#"{ "x": 0.25, "y": 0.25 }"#)
+    )
+}
+
+#[test]
+fn a_generator_node_under_a_blurred_transform_under_an_offset_is_drawn_as_it_was() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let drawn = |motion_blur: bool, output: &str| {
+        project(
+            "",
+            &look(
+                &[
+                    board("board", &board_sliding_from(0)),
+                    moved("board", motion_blur),
+                    offset("board-earlier", "board", -8_000),
+                    offset("earlier", "moved", -8_000),
+                ],
+                output,
+            ),
+            &shows_look("white", ""),
+        )
+    };
+    assert_shows_the_other_time(
+        &renderer,
+        &drawn(false, "board-earlier"),
+        80_000,
+        &drawn(false, "board"),
+        72_000,
+    );
+    assert_shows_the_other_time(
+        &renderer,
+        &drawn(true, "earlier"),
+        80_000,
+        &drawn(true, "moved"),
+        72_000,
+    );
+    assert_ne!(
+        on_cpu(&drawn(true, "earlier"), 80_000),
+        on_cpu(&drawn(false, "earlier"), 80_000),
+        "the move is blurred"
+    );
+}
+
+#[test]
+fn a_blurred_transform_over_an_offset_places_the_earlier_picture_around_the_frame_time() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let over_the_offset = |motion_blur: bool| {
+        project(
+            "",
+            &look(
+                &[
+                    board("board", &board_sliding_from(0)),
+                    offset("board-earlier", "board", -8_000),
+                    moved("board-earlier", motion_blur),
+                ],
+                "moved",
+            ),
+            &shows_look("white", ""),
+        )
+    };
+    let over_a_later_board = project(
+        "",
+        &look(
+            &[
+                board("late-board", &board_sliding_from(8_000)),
+                moved("late-board", true),
+            ],
+            "moved",
+        ),
+        &shows_look("white", ""),
+    );
+    let blurred = on_cpu(&over_the_offset(true), 80_000);
+    assert_eq!(blurred, on_cpu(&over_a_later_board, 80_000));
+    assert_ne!(blurred, on_cpu(&over_the_offset(false), 80_000));
+    assert_eq!(
+        on_gpu(&renderer, &over_the_offset(true), 80_000),
+        on_gpu(&renderer, &over_a_later_board, 80_000)
+    );
+}
+
+#[test]
+fn a_still_generator_node_under_any_offset_has_one_key() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    renderer.set_result_cache_budget(1 << 24);
+    let under_offset = |ticks: i64| {
+        project(
+            "",
+            &look(
+                &[
+                    board(
+                        "board",
+                        &constant(r#"{ "type": "vec2", "value": [0.1, 0] }"#),
+                    ),
+                    offset("earlier", "board", ticks),
+                ],
+                "earlier",
+            ),
+            &shows_look("white", ""),
+        )
+    };
+    let drawn_nodes = |project: &EngineProject, time: i64| {
+        let before = renderer.diagnostics().graph_nodes;
+        on_gpu(&renderer, project, time);
+        renderer.diagnostics().graph_nodes - before
+    };
+    assert!(drawn_nodes(&under_offset(-8_000), 120_000) > 0);
+    assert_eq!(
+        drawn_nodes(&under_offset(-8_000), 124_000),
+        0,
+        "another frame time"
+    );
+    assert_eq!(
+        drawn_nodes(&under_offset(-16_000), 120_000),
+        0,
+        "another offset"
+    );
+}
+
 #[test]
 fn a_clip_marked_for_motion_blur_blurs_what_its_composition_shows_from_its_motion_at_the_frame_time()
  {

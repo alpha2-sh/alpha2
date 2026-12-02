@@ -644,4 +644,23 @@ fn a_keyframe_only_an_offset_reaches_is_reached() {
         unreached(&through_groups),
         [early_key_of("read-now", "moved")]
     );
+
+    let noise = |id: &str| {
+        format!(
+            r#"{{ "id": "{id}", "op": {{ "type": "generator", "generator": {{ "type": "effect", "effect": {{
+                 "id": "alpha2.generator.fractal-noise", "version": 1, "params": {{
+                   "evolution": {{ "mode": "keyframes", "keyframes": [
+                     {{ "time": -48000, "value": {{ "type": "float", "value": 0 }}, "interpolation": {{ "type": "linear" }} }},
+                     {{ "time": 0, "value": {{ "type": "float", "value": 90 }}, "interpolation": {{ "type": "hold" }} }} ] }} }} }} }} }} }}"#
+        )
+    };
+    let generators = format!(
+        r#"{{ "id": "look", "nodes": [ {}, {},
+             {{ "id": "earlier", "op": {{ "type": "time_offset", "input": "evolving", "offset": -60000 }} }},
+             {{ "id": "all", "op": {{ "type": "merge", "layers": [ {{ "input": "earlier" }}, {{ "input": "plain" }} ] }} }}
+           ], "output": "all" }}"#,
+        noise("evolving"),
+        noise("plain")
+    );
+    assert_eq!(unreached(&generators), [early_key_of("look", "plain")]);
 }

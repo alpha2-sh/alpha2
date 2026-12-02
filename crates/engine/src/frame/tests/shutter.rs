@@ -100,6 +100,12 @@ fn project(document: &Document<'_>) -> EngineProject {
                 "size": {{ "mode": "constant", "value": {{ "x": 0.4, "y": 0.8 }} }} }},
               {{ "type": "fill", "paint": {{ "mode": "constant", "value": {{ "type": "solid",
                 "color": {{ "red": 1, "green": 1, "blue": 1, "alpha": 1 }} }} }} }} ] }} }},
+            {{ "id": "racing-board", "kind": "generated", "generator": {{ "type": "effect", "effect": {{
+              "id": "alpha2.generator.checkerboard", "version": 1, "params": {{
+                "size": {{ "mode": "constant", "value": {{ "type": "float", "value": 0.25 }} }},
+                "offset": {{ "mode": "keyframes", "keyframes": [
+                  {{ "time": 0, "value": {{ "type": "vec2", "value": [0, 0] }}, "interpolation": {{ "type": "linear" }} }},
+                  {{ "time": {END}, "value": {{ "type": "vec2", "value": [30, 0] }}, "interpolation": {{ "type": "hold" }} }} ] }} }} }} }} }},
             {{ "id": "adjust", "kind": "adjustment" }},
             {{ "id": "video", "kind": "video", "locator": "video.mp4" }}
           ],
@@ -641,6 +647,39 @@ fn the_picture_averaged_is_the_one_at_the_frame_time() {
     );
     assert!(pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[0] == 0));
     assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[1] > 150));
+}
+
+#[test]
+fn a_marked_clip_of_a_generator_effect_places_the_generators_picture_of_the_frame_time() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let project = project(&Document {
+        tracks: &[track(
+            "boards",
+            &[clip(
+                "board",
+                "racing-board",
+                &format!(
+                    r#", "motion_blur": true, "visual": {{ {},
+                        "scale": {{ "mode": "constant", "value": {{ "x": 0.5, "y": 0.5 }} }} }}"#,
+                    panning(6.0, W)
+                ),
+            )],
+            "",
+        )],
+        ..Document::default()
+    });
+    let frame = over_transparency(&project, AT);
+    let samples = samples(&renderer, &frame, 0);
+    assert_eq!(samples.len(), 8);
+    let blurred = draw(&renderer, &frame, size());
+    let reference = mean_of_placements(&frame, 0, &samples, |fixed| draw(&renderer, fixed, size()));
+    let worst = worst_difference(&blurred, &reference);
+    assert!(
+        worst <= close(&renderer),
+        "{worst} codes from the mean of the placements of the board at the frame time"
+    );
+    assert_edges(&draw_on_cpu(&frame), &blurred);
 }
 
 fn counts(samples: u32, size: RenderSize) -> Vec<usize> {

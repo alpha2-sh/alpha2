@@ -1044,6 +1044,51 @@ fn a_group_marked_for_motion_blur_lowers_to_a_marked_transform() {
 }
 
 #[test]
+fn a_generator_in_a_group_marked_for_motion_blur_is_read_under_the_marked_transform() {
+    let compiled = compile(&json!({
+        "canvas": "youtube-1080p",
+        "duration": 4,
+        "body": {
+            "type": "group",
+            "transform": {"rotation": {"from": 0, "to": 90}, "motion_blur": true},
+            "children": [{"type": "generator", "generator": {
+                "effect": "checkerboard", "offset": {"from": [0, 0], "to": [1, 0]},
+            }}],
+        },
+    }));
+    let project = &compiled["project"];
+    alpha2_model::Project::from_json(&project.to_string()).expect("a valid project");
+    let group = composition(&compiled, &tracks(&compiled)[0]["clips"][0]);
+    let nodes = group["nodes"].as_array().expect("nodes");
+    let output = nodes
+        .iter()
+        .find(|node| node["id"] == group["output"])
+        .expect("the output node");
+    assert_eq!(
+        (&output["op"]["type"], &output["op"]["motion_blur"]),
+        (&json!("transform"), &json!(true))
+    );
+    let read = nodes
+        .iter()
+        .find(|node| node["op"]["type"] == "media")
+        .expect("the generator's picture is read by a media node");
+    let board = project["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .find(|source| source["id"] == read["op"]["source_id"])
+        .expect("the source read");
+    assert_eq!(
+        board["generator"]["effect"]["id"],
+        "alpha2.generator.checkerboard"
+    );
+    assert_eq!(
+        board["generator"]["effect"]["params"]["offset"]["mode"],
+        "keyframes"
+    );
+}
+
+#[test]
 fn a_video_in_a_group_keeps_its_sound_outside_the_picture() {
     let compiled = compile(&json!({
         "duration": 3,

@@ -132,7 +132,7 @@ the content box for a shape inside a layout box), so it has no default.
 | --- | --- | --- |
 | A clip's `visual`, its masks, a transition | Timeline time, from the project's start | They place the clip on the timeline. |
 | A composition's settings (a clip's `effects`) | Composition time, from the clip's start | The composition moves with the clip that shows it. |
-| Shapes and layout generators | Picture time: the source time a clip selects | A generated picture is a source, trimmed and placed by its clips as a video file is. |
+| Shapes, layout and effect generators | Picture time: the source time a clip selects | A generated picture is a source, trimmed and placed by its clips as a video file is. |
 
 A composition's `time_offset` node shows its input as it is `offset` ticks of composition time
 later (earlier when negative): what the input is drawn from is sampled at that time, and a `clip`
@@ -368,7 +368,9 @@ alpha2.export(compiled, "summer.mp4")
   `Scale`, timed from the node's own start and back from its own end; `Stack` and `Grid` take
   `stagger=` to move children one after another; `Text` takes `reveal=Reveal("word")` (or
   `"line"`); `Counter(0, 1200, thousands=",")` counts on the frame grid. Easings are CSS names
-  (`"ease-out"`) or easing objects. All of it compiles to ordinary keyframes.
+  (`"ease-out"`) or easing objects. All of it compiles to ordinary keyframes. `motion_blur=True`
+  on `Media`, `Text` or a `Group`'s transform draws that movement averaged over the video's
+  shutter (`Video(shutter={"angle_degrees": 180, "samples": 16})`).
 - Helpers for hand-built projects: `alpha2.frames(30).snap(1.234)` (frame-exact seconds),
   `alpha2.EASING_PRESETS`, `alpha2.linear_gradient` and `alpha2.radial_gradient`.
 - Compiling needs each file's size and length. `compile` asks the host's `conform` for them (no
