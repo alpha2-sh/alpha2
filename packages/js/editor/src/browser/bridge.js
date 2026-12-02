@@ -2823,7 +2823,7 @@ export function createBrowserBridge(options) {
               openExportOutput({
                 jobId: `${jobId}-stem-${index}`,
                 name: audioFileName(
-                  `${project.name}.${stem.node.track ?? stem.node.bus}`,
+                  `${project.name}.${stem.node.track ?? stem.node.bus}${stem.tap === "pre_fader" ? ".pre" : ""}`,
                   container,
                 ),
                 container,

@@ -289,7 +289,11 @@ export interface BrowserExportStem {
   readonly audioCodec?: "aac" | "opus" | "pcm-f32" | "pcm-s24" | "pcm-s16";
   /** Defaults to the export's `audioQuality`. Does not apply to PCM. */
   readonly audioQuality?: string;
-  /** Where the stem is written; as {@link BrowserExportOptions.output}. */
+  /**
+   * Where the stem is written; as {@link BrowserExportOptions.output}. Its file is named
+   * `<project>.<track or bus id>`, with `.pre` for a pre-fader stem, and the container's audio
+   * extension.
+   */
   readonly output?: ExportOutputTarget;
 }
 /** Options of `BrowserBridge.startExport`. */
