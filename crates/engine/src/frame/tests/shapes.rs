@@ -321,7 +321,7 @@ fn arrow_on_a_quarter_turn() -> EngineProject {
             &format!(
                 r#", "visual": {{ "position": {position}, "anchor": {{ "x": 0.5, "y": 0.5 }},
                     "scale": {}, "rotation_degrees": {}, "opacity": {}, "orient": "path" }}"#,
-                constant(r#"{ "x": 0.19, "y": 0.37 }"#),
+                constant(r#"{ "x": 0.25, "y": 0.37 }"#),
                 constant("0"),
                 constant("1")
             ),
