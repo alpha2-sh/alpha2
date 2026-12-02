@@ -82,6 +82,7 @@ impl Renderer {
         let mut effects = Vec::<EffectId>::new();
         let mut seen = HashSet::<EffectId>::new();
         let mut needs_composite = false;
+        let mut needs_sum = false;
         let mut composite_layers = Vec::<usize>::new();
         let mut vector_spaces = Vec::<crate::BlendSpace>::new();
         for graph in graphs {
@@ -101,6 +102,9 @@ impl Renderer {
                         needs_composite = true;
                         composite_layers.push(layers.len());
                     }
+                    RenderNode::Sum { placements, .. } => {
+                        needs_sum |= !placements.is_empty();
+                    }
                     RenderNode::Vector { .. } => {
                         let space = graph.blend_space.unwrap_or(self.blend_space);
                         if !vector_spaces.contains(&space) {
@@ -116,12 +120,17 @@ impl Renderer {
         for layers in composite_layers {
             self.warm_composite(layers).map_err(failed)?;
         }
+        if needs_sum {
+            self.sum_pipeline().map_err(failed)?;
+        }
         for space in &vector_spaces {
             self.warm_vector(*space).map_err(failed)?;
         }
         Ok(WarmupReport {
             runtime_effects: effects.len(),
-            builtins: usize::from(needs_composite) + usize::from(!vector_spaces.is_empty()),
+            builtins: usize::from(needs_composite)
+                + usize::from(needs_sum)
+                + usize::from(!vector_spaces.is_empty()),
         })
     }
 
@@ -176,7 +185,7 @@ impl Renderer {
         predicted.add_cost(conversions);
         for node in drawn() {
             let work = node_work(&graph.nodes[node.index], prepared.node(*node), pixels);
-            if prepared.composite(*node).is_some() {
+            if prepared.composite(*node).is_some() || prepared.sum(*node).is_some() {
                 composites.add_cost(work);
             }
             predicted.add_cost(work);
@@ -460,6 +469,30 @@ impl Renderer {
                         )?);
                     Some(RenderedTexture::pooled(graph.size, format, target))
                 }
+                RenderNode::Sum { source, placements } => {
+                    let prepared_sum = prepared
+                        .sum(node_id)
+                        .ok_or(GraphError::Render(crate::RenderError::InvalidGraph))?;
+                    let source_view = graph_view(graph, &outputs, *source)?;
+                    let target = self.textures.acquire(
+                        self.gpu.device(),
+                        graph.size,
+                        format,
+                        "alpha2 graph sum target",
+                    );
+                    encoded_render_passes =
+                        encoded_render_passes.saturating_add(self.encode_sum_pass(
+                            encoder,
+                            graph.size,
+                            source_view,
+                            placements,
+                            prepared_sum,
+                            graph.blend_space.unwrap_or(self.blend_space),
+                            target.view(),
+                            &mut uniforms,
+                        )?);
+                    Some(RenderedTexture::pooled(graph.size, format, target))
+                }
             };
             if let Some((epoch, started)) = started
                 && !matches!(graph.nodes[node_id.index], RenderNode::Source(_))
@@ -558,6 +591,7 @@ fn planned_passes<'a>(
             Some(alpha2_gpu::PassKey::new(registered.pass_id, frame_pixels)),
         )),
         PreparedNode::Composite(composite) => Some((composite.work(), Some(composite.pass))),
+        PreparedNode::Sum(sum) => Some((sum.work, Some(sum.pass))),
         PreparedNode::Vector {
             scene: Some(Ok(scene)),
         } => Some((scene.work(), Some(PassKind::Vector.key(frame_pixels)))),
@@ -572,6 +606,7 @@ fn node_work(node: &RenderNode<'_>, prepared: &PreparedNode, pixels: u64) -> cra
             crate::FrameCost::of(registered.cost, pixels)
         }
         (_, PreparedNode::Composite(composite)) => composite.work(),
+        (_, PreparedNode::Sum(sum)) => sum.work,
         (
             _,
             PreparedNode::Vector {

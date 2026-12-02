@@ -47,27 +47,7 @@ pub(crate) fn composite(
     settings: CompositeSettings,
 ) -> Result<CpuImage, RenderError> {
     let size = settings.size;
-    for layer in layers {
-        crate::composite::validate_visual(layer.visual)?;
-    }
-    let prepared = layers
-        .iter()
-        .filter(|layer| {
-            !crate::composite::is_degenerate(layer.visual)
-                && !crate::composite::is_invisible(layer.visual)
-        })
-        .filter_map(|layer| {
-            let bounds = crate::composite::layer_bounds(layer.visual, size)?;
-            let bounds = PixelBox {
-                x: bounds.x,
-                y: bounds.y,
-                width: bounds.width,
-                height: bounds.height,
-            };
-            let bounds = bounds.intersect(content_bounds(layer, settings.size)?);
-            (!bounds.is_empty()).then(|| PreparedLayer::new(layer, bounds, settings))
-        })
-        .collect::<Vec<_>>();
+    let prepared = prepared_layers(layers, settings)?;
     let background =
         crate::composite::stored_background(settings.background, wgpu::TextureFormat::Rgba16Float);
     let bounds = if settings.background.is_some() {
@@ -104,6 +84,33 @@ pub(crate) fn composite(
         }
     });
     Ok(CpuImage::pooled(size, bounds, pixels, frames))
+}
+
+pub(super) fn prepared_layers<'a>(
+    layers: &[LayerInput<'a>],
+    settings: CompositeSettings,
+) -> Result<Vec<PreparedLayer<'a>>, RenderError> {
+    for layer in layers {
+        crate::composite::validate_visual(layer.visual)?;
+    }
+    Ok(layers
+        .iter()
+        .filter(|layer| {
+            !crate::composite::is_degenerate(layer.visual)
+                && !crate::composite::is_invisible(layer.visual)
+        })
+        .filter_map(|layer| {
+            let bounds = crate::composite::layer_bounds(layer.visual, settings.size)?;
+            let bounds = PixelBox {
+                x: bounds.x,
+                y: bounds.y,
+                width: bounds.width,
+                height: bounds.height,
+            };
+            let bounds = bounds.intersect(content_bounds(layer, settings.size)?);
+            (!bounds.is_empty()).then(|| PreparedLayer::new(layer, bounds, settings))
+        })
+        .collect())
 }
 
 /// Output pixels a layer's samples can reach: its content rect mapped as `layer_bounds` maps the
@@ -197,7 +204,7 @@ impl AxisTaps {
 
 /// A layer's source rows filtered horizontally per output column, built on first read.
 #[derive(Default)]
-struct RowCache {
+pub(super) struct RowCache {
     rows: Vec<(u32, Vec<[f32; 4]>)>,
     decoded: Vec<[f32; 4]>,
     /// Buffers of rows forgotten by [`Self::reset`], refilled by [`Self::ensure`].
@@ -206,7 +213,7 @@ struct RowCache {
 
 impl RowCache {
     /// Forgets every row, keeping the buffers.
-    fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.spare
             .extend(self.rows.drain(..).map(|(_, filtered)| filtered));
     }
@@ -264,14 +271,14 @@ struct General {
     footprint: [f32; 2],
 }
 
-struct PreparedLayer<'a> {
+pub(super) struct PreparedLayer<'a> {
     image: &'a CpuImage,
     texels: Texels<'a>,
     /// Every half float's value, for reading the backdrop.
     halves: &'static [f32; 65_536],
     blend_mode: BlendMode,
     opacity: f32,
-    bounds: PixelBox,
+    pub(super) bounds: PixelBox,
     sampler: Sampler,
 }
 
@@ -378,6 +385,19 @@ impl<'a> PreparedLayer<'a> {
         cache: &mut RowCache,
         linear_light: bool,
     ) {
+        self.sample_row(y, cache, |x, color| {
+            let out = &mut line[(x - bounds.x) as usize];
+            *out = self.composite_source(*out, self.at_opacity(color), linear_light);
+        });
+    }
+
+    #[inline]
+    pub(super) fn sample_row(
+        &self,
+        y: u32,
+        cache: &mut RowCache,
+        mut put: impl FnMut(u32, [f32; 4]),
+    ) {
         if y < self.bounds.y || y >= self.bounds.bottom() {
             return;
         }
@@ -410,8 +430,7 @@ impl<'a> PreparedLayer<'a> {
                             color[channel] += value[channel] * row_weight;
                         }
                     }
-                    let out = &mut line[(x - bounds.x) as usize];
-                    *out = self.composite_pixel(*out, color, linear_light);
+                    put(x, color);
                 }
             }
             Sampler::General(general) => {
@@ -419,17 +438,25 @@ impl<'a> PreparedLayer<'a> {
                     let Some(color) = general.sample(&self.texels, x, y) else {
                         continue;
                     };
-                    let out = &mut line[(x - bounds.x) as usize];
-                    *out = self.composite_pixel(*out, color, linear_light);
+                    put(x, color);
                 }
             }
         }
     }
 
+    #[inline]
+    pub(super) fn at_opacity(&self, color: [f32; 4]) -> [f32; 4] {
+        color.map(|value| value * self.opacity)
+    }
+
     #[inline(always)]
     #[allow(clippy::inline_always)]
-    fn composite_pixel(&self, backdrop: [u16; 4], color: [f32; 4], linear_light: bool) -> [u16; 4] {
-        let source = color.map(|value| value * self.opacity);
+    pub(super) fn composite_source(
+        &self,
+        backdrop: [u16; 4],
+        source: [f32; 4],
+        linear_light: bool,
+    ) -> [u16; 4] {
         // A transparent source leaves the backdrop (the curve round trip is identity up to `pow`).
         if source[3] <= 0.0 {
             return backdrop;

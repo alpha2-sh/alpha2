@@ -159,6 +159,18 @@ impl CpuRenderer {
                         },
                     )?)
                 }
+                RenderNode::Sum { source, placements } => Arc::new(super::sum::sum(
+                    &self.workers,
+                    &self.frame_pool,
+                    output(&outputs, *source),
+                    placements,
+                    CompositeSettings {
+                        size: graph.size,
+                        background: None,
+                        blend_space,
+                        max_filter_samples: quality.max_filter_samples,
+                    },
+                )?),
             };
             let stage = match &graph.nodes[node.index] {
                 RenderNode::Source(_) => None,
@@ -166,7 +178,9 @@ impl CpuRenderer {
                 | RenderNode::Transition { .. }
                 | RenderNode::Generator { .. } => Some(&self.stats.kernel_micros),
                 RenderNode::Vector { .. } => Some(&self.stats.vector_micros),
-                RenderNode::Composite { .. } => Some(&self.stats.composite_micros),
+                RenderNode::Composite { .. } | RenderNode::Sum { .. } => {
+                    Some(&self.stats.composite_micros)
+                }
             };
             if let Some(counter) = stage {
                 add_elapsed(counter, node_started);

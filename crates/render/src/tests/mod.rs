@@ -63,6 +63,7 @@ mod single_pass;
 mod source_presentation;
 mod stalls;
 mod submissions;
+mod sum;
 mod texture_pool;
 mod threads;
 mod transition_quality;

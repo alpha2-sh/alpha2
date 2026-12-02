@@ -21,6 +21,7 @@ pub struct WarmupReport {
 #[derive(Debug, Default)]
 pub(crate) struct PipelineCache {
     pub(crate) composite: OnceLock<CachedCompositePipeline>,
+    pub(crate) sum: OnceLock<CachedPipeline>,
     pub(crate) layout_pack: OnceLock<CachedLayoutPackPipeline>,
     /// Test-only: the full-screen quad.
     #[cfg(test)]
@@ -171,6 +172,7 @@ impl PipelineCache {
         #[cfg(not(test))]
         let quad = 0;
         usize::from(self.composite.get().is_some())
+            + usize::from(self.sum.get().is_some())
             + quad
             + usize::from(self.yuv.get().is_some())
             + usize::from(self.yuv16.get().is_some())

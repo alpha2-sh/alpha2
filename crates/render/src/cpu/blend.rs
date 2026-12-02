@@ -11,7 +11,7 @@ type Rgb = [f32; 3];
 
 /// The straight color of `encoded`, in linear light when `linear_light`.
 #[inline]
-fn straight(encoded: [f32; 4], linear_light: bool) -> Rgb {
+pub(crate) fn straight(encoded: [f32; 4], linear_light: bool) -> Rgb {
     if encoded[3] <= 0.000_001 {
         return [0.0; 3];
     }
@@ -194,14 +194,33 @@ fn plus_lighter(
     source_alpha: f32,
     linear_light: bool,
 ) -> [f32; 4] {
-    let output_alpha = (source_alpha + backdrop_alpha).min(1.0);
+    summed(
+        [
+            source[0] * source_alpha + backdrop[0] * backdrop_alpha,
+            source[1] * source_alpha + backdrop[1] * backdrop_alpha,
+            source[2] * source_alpha + backdrop[2] * backdrop_alpha,
+            source_alpha + backdrop_alpha,
+        ],
+        linear_light,
+    )
+}
+
+#[inline]
+pub(crate) fn premultiplied_in_blend_space(encoded: [f32; 4], linear_light: bool) -> [f32; 4] {
+    let color = straight(encoded, linear_light);
+    let alpha = encoded[3];
+    [color[0] * alpha, color[1] * alpha, color[2] * alpha, alpha]
+}
+
+#[inline]
+pub(crate) fn summed(total: [f32; 4], linear_light: bool) -> [f32; 4] {
+    let output_alpha = total[3].min(1.0);
     if output_alpha <= 0.000_001 {
         return [0.0; 4];
     }
     let mut out = [0.0; 4];
     for channel in 0..3 {
-        let premultiplied =
-            (source[channel] * source_alpha + backdrop[channel] * backdrop_alpha).min(1.0);
+        let premultiplied = total[channel].min(1.0);
         let mut color = (premultiplied / output_alpha).clamp(0.0, 1.0);
         if linear_light {
             color = linear_to_srgb(color);
