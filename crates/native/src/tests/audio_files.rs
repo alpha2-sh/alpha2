@@ -203,6 +203,7 @@ fn an_integer_wav_reads_back_within_half_a_step() {
         while let DecodeEvent::Audio(block) = decoder.decode_next(&cancel).expect("decode") {
             read.extend_from_slice(&block.channels[0]);
         }
+        drop(decoder);
         fs::remove_file(&path).expect("cleanup");
         assert_eq!(read.len(), 4_800);
         for (index, (read, written)) in read.iter().zip(&written.channels[0]).enumerate() {
