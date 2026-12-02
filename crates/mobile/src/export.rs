@@ -97,13 +97,21 @@ pub(crate) fn failed(code: &str, reason: impl Into<String>) -> Alpha2Error {
 }
 
 /// The writer of `container` into `file`.
-fn writer(container: Container, file: std::fs::File) -> Box<dyn alpha2_container::ContainerWriter> {
-    match container {
+fn writer(
+    container: Container,
+    file: std::fs::File,
+) -> Result<Box<dyn alpha2_container::ContainerWriter>, Alpha2Error> {
+    Ok(match container {
         Container::Mp4 => Box::new(Mp4Writer::create(file, Mp4Flavor::Mp4)),
         Container::Mov => Box::new(Mp4Writer::create(file, Mp4Flavor::Mov)),
         Container::Mkv => Box::new(MatroskaWriter::create(file, MatroskaFlavor::Matroska)),
         Container::Webm => Box::new(MatroskaWriter::create(file, MatroskaFlavor::WebM)),
-    }
+        Container::Wav => {
+            return Err(Alpha2Error::invalid(
+                alpha2_media::ContainerError::VideoNotOffered { container }.to_string(),
+            ));
+        }
+    })
 }
 
 /// Registers the project's effect resources (3D LUTs) from their asset files with `drawing`.
@@ -236,25 +244,34 @@ fn attempt(
     let snapshot = EngineProject::new(project.clone())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let output = PathBuf::from(&request.output_path);
-    let (container, video_codec, audio_codec) = alpha2_media::resolve_export_format(
-        request
+    let format = alpha2_media::resolve_export_format(&alpha2_media::ExportFormatRequest {
+        container: request
             .container
             .as_deref()
             .map(parse_container)
             .transpose()?,
-        output.extension().and_then(std::ffi::OsStr::to_str),
-        request
+        output_extension: output.extension().and_then(std::ffi::OsStr::to_str),
+        video: request
             .video_codec
             .as_deref()
             .map(parse_video)
             .transpose()?,
-        request
+        audio: request
             .audio_codec
             .as_deref()
             .map(parse_audio)
-            .transpose()?,
-    )
+            .transpose()?
+            .map(Into::into),
+        ..alpha2_media::ExportFormatRequest::default()
+    })
     .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+    let container = format.container;
+    let (Some(video_codec), Some(audio_codec)) = (format.video, format.audio.encoded()) else {
+        return Err(Alpha2Error::invalid(
+            alpha2_media::ContainerError::VideoNotOffered { container }.to_string(),
+        )
+        .into());
+    };
     let pixels = alpha2_media::resolve_pixels(video_codec, container, OutputPixels::default())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let settings = &project.settings;
@@ -359,7 +376,7 @@ fn attempt(
     let audio_encoder_name = audio.as_ref().map(|(encoder, _)| encoder.name().to_owned());
     let audio_bitrate = audio.as_ref().map(|(encoder, _)| encoder.bitrate());
     let mut sink = EncodeSink::new(
-        writer(container, file),
+        writer(container, file)?,
         video_encoder,
         video_config,
         audio,

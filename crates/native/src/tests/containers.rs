@@ -1,7 +1,7 @@
 //! Exports into every container the policy offers, with the pinned SDK's software
 //! VP9, AV1 and Opus encoders.
 
-use alpha2_media::{AudioCodec, Container};
+use alpha2_media::{AudioCodec, Container, ExportAudioCodec};
 
 use super::*;
 
@@ -68,9 +68,12 @@ fn every_policy_pair_matches_the_muxer() {
         alpha2_media::VideoCodec::Mpeg4Part2 => ffi::AV_CODEC_ID_MPEG4,
         alpha2_media::VideoCodec::ProRes => ffi::AV_CODEC_ID_PRORES,
     };
-    let audio_id = |codec: AudioCodec| match codec {
-        AudioCodec::Aac => ffi::AV_CODEC_ID_AAC,
-        AudioCodec::Opus => ffi::AV_CODEC_ID_OPUS,
+    let audio_id = |codec: ExportAudioCodec| match codec {
+        ExportAudioCodec::Aac => ffi::AV_CODEC_ID_AAC,
+        ExportAudioCodec::Opus => ffi::AV_CODEC_ID_OPUS,
+        ExportAudioCodec::PcmF32 => ffi::AV_CODEC_ID_PCM_F32LE,
+        ExportAudioCodec::PcmS24 => ffi::AV_CODEC_ID_PCM_S24LE,
+        ExportAudioCodec::PcmS16 => ffi::AV_CODEC_ID_PCM_S16LE,
     };
     for container in Container::ALL {
         let muxer = crate::convert::muxer_name(container);
@@ -358,11 +361,16 @@ fn exports_every_container_codec_pair_and_reads_it_back() {
         FrameRate::new(25, 1).expect("rate"),
     ];
     let mut cases = Vec::new();
-    for container in Container::ALL {
+    let with_video = || {
+        Container::ALL
+            .into_iter()
+            .filter(|container| !container.video_codecs().is_empty())
+    };
+    for container in with_video() {
         let audio_codecs = container
             .audio_codecs()
             .iter()
-            .filter_map(|codec| encodes_audio(*codec))
+            .filter_map(|codec| encodes_audio(codec.encoded()?))
             .collect::<Vec<_>>();
         // These cases write RGBA frames converted to YUV420P; `ProRes` takes
         // only packed 10-bit frames.
@@ -400,8 +408,8 @@ fn exports_every_container_codec_pair_and_reads_it_back() {
         }
     }
     if pinned() {
-        // The pinned SDK reaches every container, WebM included.
-        for container in Container::ALL {
+        // The pinned SDK reaches every container that holds video, WebM included.
+        for container in with_video() {
             assert!(
                 cases.iter().any(|case| case.container == container),
                 "{container}"
@@ -707,6 +715,9 @@ fn a_copy_into_matroska_or_mov_keeps_every_packet() {
 fn a_turned_picture_reads_back_turned_from_every_container() {
     crate::require_pinned_ffmpeg_for_tests();
     for container in Container::ALL {
+        if container.video_codecs().is_empty() {
+            continue;
+        }
         let codec = if container == Container::Webm {
             NativeVideoCodec::Vp9
         } else {

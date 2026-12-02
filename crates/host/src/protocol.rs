@@ -258,6 +258,7 @@ pub struct HostError {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ProgressPhase {
     Frames,
+    Samples,
     /// Encoders flushing and the container being written; the output is not complete until the
     /// response.
     Finalizing,
@@ -267,6 +268,7 @@ impl ProgressPhase {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Frames => "frames",
+            Self::Samples => "samples",
             Self::Finalizing => "finalizing",
         }
     }
@@ -309,6 +311,15 @@ impl Progress {
     pub const fn frames(completed: u64, total: u64) -> Self {
         Self {
             phase: ProgressPhase::Frames,
+            completed,
+            total,
+            restarted: false,
+        }
+    }
+
+    pub const fn samples(completed: u64, total: u64) -> Self {
+        Self {
+            phase: ProgressPhase::Samples,
             completed,
             total,
             restarted: false,
@@ -577,9 +588,10 @@ pub fn codec_capabilities_json() -> Value {
         "containers": Container::ALL.into_iter().map(|container| json!({
             "id": container.as_str(),
             "extensions": container.extensions(),
+            "audioOnlyExtensions": container.audio_only_extensions(),
             "video": container.video_codecs().iter().map(|codec| codec.as_str()).collect::<Vec<_>>(),
             "audio": container.audio_codecs().iter().map(|codec| codec.as_str()).collect::<Vec<_>>(),
-            "defaultVideoCodec": container.default_video_codec().as_str(),
+            "defaultVideoCodec": container.default_video_codec().map(alpha2_media::VideoCodec::as_str),
             "defaultAudioCodec": container.default_audio_codec().as_str(),
         })).collect::<Vec<_>>(),
         "video": capabilities.video.into_iter().map(|capability| {

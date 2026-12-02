@@ -1698,6 +1698,7 @@ fn capabilities_are_the_shared_capability_report() {
             json!({
                 "id": entry["id"],
                 "extensions": entry["extensions"],
+                "audioOnlyExtensions": entry["audioOnlyExtensions"],
                 "video": entry["video"],
                 "audio": entry["audio"],
                 "defaultVideoCodec": entry["defaultVideoCodec"],

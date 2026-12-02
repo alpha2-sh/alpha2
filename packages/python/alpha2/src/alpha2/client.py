@@ -1055,7 +1055,8 @@ class HostClient:
             resolved_container, resolved_codec, _ = _native.resolve_export_format(
                 container, os.path.splitext(output_text)[1][1:], video_codec, audio_codec
             )
-            _native.resolve_pixels(resolved_codec, resolved_container, bit_depth, alpha)
+            if resolved_codec is not None:
+                _native.resolve_pixels(resolved_codec, resolved_container, bit_depth, alpha)
         except ValueError as error:
             raise _invalid(str(error)) from None
         if video_encoder is not None and (not isinstance(video_encoder, str) or not video_encoder):

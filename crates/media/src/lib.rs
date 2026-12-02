@@ -17,7 +17,10 @@ pub use color::{
     ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, DynamicRange, TransferFunction,
     YcbcrLevels, YuvEncoding,
 };
-pub use container::{Container, ContainerError, resolve_export_format};
+pub use container::{
+    Container, ContainerError, ExportAudioCodec, ExportFormat, ExportFormatRequest,
+    resolve_export_format,
+};
 pub use failure::FailureClass;
 pub use ids::{IdError, SourceId};
 pub use io::{

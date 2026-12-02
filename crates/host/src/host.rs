@@ -753,12 +753,20 @@ impl Host {
             output,
             overwrite,
             remote_content_hash,
+            stems,
             ..
         } = request;
         let output = OutputTarget {
             path: output,
             existing: existing_output(overwrite),
         };
+        let stem_outputs = stems
+            .iter()
+            .map(|stem| stem.output.as_path())
+            .collect::<Vec<_>>();
+        let outputs = std::iter::once(output.path.as_path())
+            .chain(stem_outputs)
+            .collect::<Vec<_>>();
         let project = project.text();
         self.begin_export(
             &ExportRequestFacts {
@@ -792,7 +800,7 @@ impl Host {
                 remote_content_hash,
             },
             media,
-            &[&output.path],
+            &outputs,
         )?;
         self.input_policy = input_policy;
         self.strategy = strategy;
@@ -808,9 +816,19 @@ impl Host {
             )
         });
         self.provider_files = provider_files;
+        let stems_cancel = crate::termination::export_cancel();
         let exported = self
-            .set_fonts(&font_files)
-            .and_then(|fonts| {
+            .render_stems(
+                project,
+                &resolved.paths,
+                (start_ticks, end_ticks, frame_rate),
+                stems,
+                audio_quality,
+                output.existing,
+                &stems_cancel,
+            )
+            .and_then(|stems| Ok((stems, self.set_fonts(&font_files)?)))
+            .and_then(|(mut stems, fonts)| {
                 // An SVG's text draws with these bytes, so no provider open reads a font file.
                 self.provider_files.fonts = fonts;
                 self.export(
@@ -830,6 +848,11 @@ impl Host {
                     &output,
                     progress,
                 )
+                .and_then(|mut result| {
+                    stems.publish(&stems_cancel, std::slice::from_ref(&output.path))?;
+                    result["stems"] = stems.to_json();
+                    Ok(result)
+                })
             })
             .map(|mut result| {
                 result["media"] = Value::Object(selections);
@@ -1886,6 +1909,54 @@ impl Host {
             "EFFECT_ERROR",
             format!("project requires unregistered effect {id}@{version}"),
         ))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the request's audio settings, one by one"
+    )]
+    fn render_stems(
+        &self,
+        project: &str,
+        assets: &HashMap<String, alpha2_host_core::remote::SourceLocation>,
+        (start_ticks, end_ticks, frame_rate): (i64, i64, RateRequest),
+        stems: Vec<alpha2_host_core::requests::StemRequest>,
+        audio_quality: AudioQualityRequest,
+        existing: ExistingOutput,
+        cancel: &CancelToken,
+    ) -> Result<crate::audio_export::Stems, String> {
+        if stems.is_empty() {
+            return Ok(crate::audio_export::Stems::none());
+        }
+        let project = Project::from_json(project).map_err(error_message)?;
+        let snapshot = EngineProject::new(project.clone()).map_err(error_message)?;
+        let rate = FrameRate::new(frame_rate.num, frame_rate.den).map_err(error_message)?;
+        let range = TimeRange::new(
+            MediaTime::from_ticks(start_ticks),
+            MediaTime::from_ticks(end_ticks),
+        )
+        .map_err(error_message)?;
+        let effective_range =
+            alpha2_engine::export_effective_range(range, rate).map_err(error_message)?;
+        let window =
+            alpha2_engine::export_audio_window(effective_range, project.settings.sample_rate)
+                .map_err(error_message)?;
+        crate::audio_export::render_stems(
+            &crate::audio_export::AudioPass {
+                snapshot: &snapshot,
+                project: &project,
+                assets,
+                start_sample: window.start_sample,
+                frames: window.frames,
+                audio_window_bytes: self.memory.audio_window.byte_budget(),
+                decoding: std::sync::Arc::new(self.failure.decoding().unreported()),
+                cancel,
+            },
+            stems,
+            audio_quality,
+            existing,
+            &self.failure,
+        )
     }
 
     /// Adds `vulkanImportTickets` when frames can be imported.
@@ -3106,6 +3177,12 @@ impl Host {
                     }
                     let mut block = renderer.block(&status);
                     block.start_sample = i64::try_from(audio_produced).unwrap_or(i64::MAX);
+                    #[cfg(test)]
+                    CAPTURE_ENCODED_AUDIO.with(|captured| {
+                        if let Some(blocks) = captured.borrow_mut().as_mut() {
+                            blocks.push(block.clone());
+                        }
+                    });
                     pending_media.push_back(PendingMedia::Audio(block));
                     audio_produced += count;
                     if exporter.pending_time().is_none() && pending_videos == 0 {
@@ -3363,6 +3440,7 @@ impl Host {
         let mut result = self.response_metadata(elapsed.as_secs_f64() * 1_000.0);
         result["frames"] = json!(encode_state.completed_video);
         result["audio"] = json!(has_audio);
+        result["audioFrames"] = json!(audio_frames);
         result["videoCodec"] = json!(video_codec.as_str());
         result["videoEncoder"] = json!(selection.encoder_name);
         result["videoEncoderClass"] = json!(selection.class.as_str());
@@ -3861,6 +3939,8 @@ thread_local! {
     /// Makes the next cleanup after a published output on this thread fail like a GPU wait timeout.
     pub static INJECT_CLEANUP_FAILURE: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    pub static CAPTURE_ENCODED_AUDIO: std::cell::RefCell<Option<Vec<alpha2_media::AudioBlock>>> =
+        const { std::cell::RefCell::new(None) };
     /// Counts this many more software-decoded frames in the next export's strict-mode check.
     pub static INJECT_SOFTWARE_FRAMES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Makes the next readback export on this thread spend this long on each video frame before
@@ -4080,7 +4160,7 @@ pub fn conform_hardware(policy: VideoDecodePolicy) -> HardwareVideoDecode {
     clippy::too_many_arguments,
     reason = "a request's media inputs, one by one"
 )]
-fn request_media(
+pub(crate) fn request_media(
     project: &str,
     assets: &HashMap<String, alpha2_host_core::requests::MediaLocation>,
     proxies: &HashMap<String, Vec<ProxyRequest>>,
@@ -4157,7 +4237,9 @@ fn extension_features() -> Vec<(String, alpha2_engine::Feature)> {
         .collect()
 }
 
-fn media_selections(report: &alpha2_assets::ConformReport) -> serde_json::Map<String, Value> {
+pub(crate) fn media_selections(
+    report: &alpha2_assets::ConformReport,
+) -> serde_json::Map<String, Value> {
     report
         .sources
         .iter()
