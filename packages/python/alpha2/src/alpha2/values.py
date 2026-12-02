@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, overload
 
 from .builder import Time, to_ticks
+from .easing_presets import EASING_PRESETS
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -199,16 +200,6 @@ def point_keyframes(*keys: PointKeyframe) -> AnimatedPointKeyframes:
 def cubic_bezier(x1: float, y1: float, x2: float, y2: float) -> Easing:
     """A CSS ``cubic-bezier(x1, y1, x2, y2)`` easing; ``x1`` and ``x2`` lie in ``0..=1``."""
     return {"type": "cubic_bezier", "x1": x1, "y1": y1, "x2": x2, "y2": y2}
-
-
-EASING_PRESETS: Mapping[str, Easing] = {
-    "linear": {"type": "linear"},
-    "ease": cubic_bezier(0.25, 0.1, 0.25, 1.0),
-    "ease_in": cubic_bezier(0.42, 0.0, 1.0, 1.0),
-    "ease_out": cubic_bezier(0.0, 0.0, 0.58, 1.0),
-    "ease_in_out": cubic_bezier(0.42, 0.0, 0.58, 1.0),
-}
-"""The CSS Easing Functions Level 1 named curves."""
 
 
 def _stops(colors: Sequence[Any]) -> list[GradientStop]:

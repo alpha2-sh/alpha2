@@ -1107,7 +1107,7 @@ impl<'a> Context<'a> {
         }
         let base = match &adjustment.opacity {
             AnimPrim::Value(opacity) => *opacity,
-            keys @ AnimPrim::Keys(_) => {
+            keys @ AnimPrim::Keys(..) => {
                 node = graph.add(NodeOp::KeyMix {
                     backdrop: Some(picture.clone()),
                     input: Some(node),
@@ -2856,8 +2856,8 @@ impl<'a> Context<'a> {
         let scale = match &visual.zoom {
             None => constant(fitted.scale),
             Some(AnimPrim::Value(zoom)) => constant(scaled(*zoom)),
-            Some(AnimPrim::Keys(keys)) => Animated::keyed(
-                resolve_keys(keys, span)
+            Some(AnimPrim::Keys(keys, sides)) => Animated::Keyframes {
+                keyframes: resolve_keys(keys, span)
                     .into_iter()
                     .map(|(time, zoom, easing)| Keyframe {
                         time,
@@ -2865,7 +2865,9 @@ impl<'a> Context<'a> {
                         interpolation: interpolation(&easing),
                     })
                     .collect(),
-            ),
+                before: sides.before,
+                after: sides.after,
+            },
         };
         VisualProperties {
             correction: None,
@@ -2898,7 +2900,7 @@ impl<'a> Context<'a> {
         let keys = match &visual.zoom {
             None => vec![(span.start(), 1.0, Easing::Linear)],
             Some(AnimPrim::Value(zoom)) => vec![(span.start(), *zoom, Easing::Linear)],
-            Some(AnimPrim::Keys(keys)) => resolve_keys(keys, span),
+            Some(AnimPrim::Keys(keys, _)) => resolve_keys(keys, span),
         };
         let overflows = |zoom: f32| {
             fitted.displayed.0 * zoom > rect.width * 1.0001
@@ -3335,7 +3337,7 @@ fn key_ticks<T>(keys: &[KeyPrim<T>], length: i64) -> impl Iterator<Item = i64> +
 pub(crate) fn last_key<T>(anim: &AnimPrim<T>, length: i64) -> Option<i64> {
     match anim {
         AnimPrim::Value(_) => None,
-        AnimPrim::Keys(keys) => key_ticks(keys, length).last(),
+        AnimPrim::Keys(keys, _) => key_ticks(keys, length).last(),
     }
 }
 
@@ -3356,8 +3358,8 @@ fn keys_fit(
 fn animated<T: Copy>(anim: &AnimPrim<T>, clip: TimeRange) -> Animated<T> {
     match anim {
         AnimPrim::Value(value) => constant(*value),
-        AnimPrim::Keys(keys) => Animated::keyed(
-            resolve_keys(keys, clip)
+        AnimPrim::Keys(keys, sides) => Animated::Keyframes {
+            keyframes: resolve_keys(keys, clip)
                 .into_iter()
                 .map(|(time, value, easing)| Keyframe {
                     time,
@@ -3365,7 +3367,9 @@ fn animated<T: Copy>(anim: &AnimPrim<T>, clip: TimeRange) -> Animated<T> {
                     interpolation: interpolation(&easing),
                 })
                 .collect(),
-        ),
+            before: sides.before,
+            after: sides.after,
+        },
     }
 }
 
@@ -3687,17 +3691,25 @@ fn layout_animation(
         .map_err(|error| ComposeError::new(path, error.to_string()))?;
     Ok(match Context::anim(path, &anim, |_| true)? {
         AnimPrim::Value(value) => json!({"mode": "constant", "value": value}),
-        AnimPrim::Keys(keys) => json!({
-            "mode": "keyframes",
-            "keyframes": resolve_keys(&keys, range(0, len))
-                .into_iter()
-                .map(|(time, value, easing)| json!({
-                    "time": time.ticks(),
-                    "value": value,
-                    "interpolation": to_json(&interpolation(&easing)),
-                }))
-                .collect::<Vec<_>>(),
-        }),
+        AnimPrim::Keys(keys, sides) => {
+            let mut keyed = json!({
+                "mode": "keyframes",
+                "keyframes": resolve_keys(&keys, range(0, len))
+                    .into_iter()
+                    .map(|(time, value, easing)| json!({
+                        "time": time.ticks(),
+                        "value": value,
+                        "interpolation": to_json(&interpolation(&easing)),
+                    }))
+                    .collect::<Vec<_>>(),
+            });
+            for (name, side) in [("before", sides.before), ("after", sides.after)] {
+                if !side.is_hold() {
+                    keyed[name] = to_json(&side);
+                }
+            }
+            keyed
+        }
     })
 }
 

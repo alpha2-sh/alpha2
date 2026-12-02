@@ -187,6 +187,9 @@ REVEAL_KIND_VALUES: tuple[RevealKind, ...] = ("fade", "rise")
 REVEAL_UNIT_VALUES: tuple[RevealUnit, ...] = ("word", "line")
 """Every `RevealUnit`, in the model's order."""
 
+SPRING_KIND_VALUES: tuple[SpringKind, ...] = ("spring",)
+"""Every `SpringKind`, in the model's order."""
+
 TEXT_ROLE_VALUES: tuple[TextRole, ...] = ("title", "subtitle", "body", "label")
 """Every `TextRole`, in the model's order."""
 
@@ -356,10 +359,8 @@ Direction: TypeAlias = Literal["up", "down", "left", "right"]
 """A direction of travel on the canvas."""
 
 
-EasingChoice: TypeAlias = "str | Easing"
-"""A timing curve: `linear`, a CSS name (`ease`, `ease-in`, `ease-out`, `ease-in-out`) or a
-project easing object.
-"""
+EasingChoice: TypeAlias = "str | SpringChoice | Easing"
+"""A timing curve: a name, a CSS easing function, a spring or a project easing object."""
 
 
 class EffectKeys_boolKeysItem(TypedDict):
@@ -371,6 +372,8 @@ class EffectKeys_boolKeysItem(TypedDict):
 class EffectKeys_bool(TypedDict):
     """Values at seconds from the node's start."""
 
+    after: NotRequired[Extrapolation]
+    before: NotRequired[Extrapolation]
     keys: list[EffectKeys_boolKeysItem]
 
 
@@ -383,6 +386,8 @@ class EffectKeys_choiceKeysItem(TypedDict):
 class EffectKeys_choice(TypedDict):
     """Values at seconds from the node's start."""
 
+    after: NotRequired[Extrapolation]
+    before: NotRequired[Extrapolation]
     keys: list[EffectKeys_choiceKeysItem]
 
 
@@ -395,6 +400,8 @@ class EffectKeys_colorKeysItem(TypedDict):
 class EffectKeys_color(TypedDict):
     """Values at seconds from the node's start."""
 
+    after: NotRequired[Extrapolation]
+    before: NotRequired[Extrapolation]
     keys: list[EffectKeys_colorKeysItem]
 
 
@@ -407,6 +414,8 @@ class EffectKeys_numberKeysItem(TypedDict):
 class EffectKeys_number(TypedDict):
     """Values at seconds from the node's start."""
 
+    after: NotRequired[Extrapolation]
+    before: NotRequired[Extrapolation]
     keys: list[EffectKeys_numberKeysItem]
 
 
@@ -419,6 +428,8 @@ class EffectKeys_vec2KeysItem(TypedDict):
 class EffectKeys_vec2(TypedDict):
     """Values at seconds from the node's start."""
 
+    after: NotRequired[Extrapolation]
+    before: NotRequired[Extrapolation]
     keys: list[EffectKeys_vec2KeysItem]
 
 
@@ -431,6 +442,8 @@ class EffectKeys_vec4KeysItem(TypedDict):
 class EffectKeys_vec4(TypedDict):
     """Values at seconds from the node's start."""
 
+    after: NotRequired[Extrapolation]
+    before: NotRequired[Extrapolation]
     keys: list[EffectKeys_vec4KeysItem]
 
 
@@ -1305,6 +1318,12 @@ class Key2(TypedDict):
 class Keys(TypedDict):
     """Values at times; the value holds before the first and after the last."""
 
+    after: NotRequired[Extrapolation | None]
+    """What the value does after the last key."""
+    before: NotRequired[Extrapolation | None]
+    """What the value does before the first key: `hold` (the default), `linear`, `repeat`,
+    `repeat_offset` or `ping_pong`.
+    """
     keys: list[Key]
     """The keys, in increasing time; at least one."""
 
@@ -1312,6 +1331,12 @@ class Keys(TypedDict):
 class Keys2(TypedDict):
     """Values at times; the value holds before the first and after the last."""
 
+    after: NotRequired[Extrapolation | None]
+    """What the value does after the last key."""
+    before: NotRequired[Extrapolation | None]
+    """What the value does before the first key: `hold` (the default), `linear`, `repeat`,
+    `repeat_offset` or `ping_pong`.
+    """
     keys: list[Key2]
     """The keys, in increasing time; at least one."""
 
@@ -2505,6 +2530,28 @@ class SpeakerLook(TypedDict):
     """Their text color."""
     position: NotRequired[Vec2 | None]
     """Where their text's middle lies, as fractions of the canvas, `(0, 0)` top-left."""
+
+
+class SpringChoice(TypedDict):
+    """A mass on a damped spring, released toward its target. The easing is the spring's motion
+    over the time it takes to stay within a thousandth of the target; an entrance or exit
+    without a `duration` lasts that long.
+    """
+
+    damping: float
+    """The damping coefficient, above 0."""
+    mass: NotRequired[float | None]
+    """The mass, above 0. Default 1."""
+    stiffness: float
+    """The spring constant, above 0."""
+    type: SpringKind
+    """`spring`."""
+    velocity: NotRequired[float | None]
+    """The velocity at the start, in distances to the target per second. Default 0."""
+
+
+SpringKind: TypeAlias = Literal["spring"]
+"""The tag of a `SpringChoice`."""
 
 
 Stop: TypeAlias = "OffsetStop | SolidColor"

@@ -899,6 +899,161 @@ fn an_animated_value_is_a_constant_a_ramp_or_keys_over_the_node() {
     assert_eq!(keys[1]["interpolation"]["type"], "cubic_bezier");
 }
 
+fn written(interpolation: &alpha2_model::Interpolation) -> Value {
+    serde_json::from_str(&serde_json::to_string(interpolation).expect("json")).expect("json")
+}
+
+fn zoom_easing(ease: &Value) -> Value {
+    media_scale(&json!({"from": 1, "to": 2, "ease": ease}))["keyframes"][0]["interpolation"].clone()
+}
+
+#[test]
+fn easing_names_and_css_functions_compile_to_their_curves() {
+    for name in alpha2_model::easing_presets::easing_names() {
+        let named = alpha2_model::easing_presets::named(&name).expect("a preset");
+        assert_eq!(
+            zoom_easing(&json!(name)),
+            written(&alpha2_model::Interpolation::from(named)),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        zoom_easing(&json!("ease-out-cubic")),
+        json!({"type": "cubic_bezier", "x1": 0.333_333_34, "y1": 1.0, "x2": 0.666_666_7, "y2": 1.0})
+    );
+    assert_eq!(zoom_easing(&json!("ease-out-bounce"))["type"], "points");
+    assert_eq!(
+        zoom_easing(&json!("step-start")),
+        json!({"type": "steps", "count": 1, "position": "start"})
+    );
+    assert_eq!(
+        zoom_easing(&json!("cubic-bezier(0.2, -0.5, 0.8, 1.5)")),
+        json!({"type": "cubic_bezier", "x1": 0.2, "y1": -0.5, "x2": 0.8, "y2": 1.5})
+    );
+    assert_eq!(
+        zoom_easing(&json!("steps(4)")),
+        json!({"type": "steps", "count": 4})
+    );
+    for (position, word) in [
+        ("jump-start", Some("start")),
+        ("start", Some("start")),
+        ("jump-end", None),
+        ("end", None),
+        ("jump-none", Some("none")),
+        ("jump-both", Some("both")),
+    ] {
+        let stepped = zoom_easing(&json!(format!("steps(3, {position})")));
+        assert_eq!(stepped["count"], 3, "{position}");
+        assert_eq!(
+            stepped.get("position").and_then(Value::as_str),
+            word,
+            "{position}"
+        );
+    }
+    assert_eq!(
+        zoom_easing(&json!("linear(0, 0.25 25%, 0.9 50% 60%, 1)")),
+        json!({"type": "points", "points": [
+            {"x": 0.25, "y": 0.25}, {"x": 0.5, "y": 0.9}, {"x": 0.6, "y": 0.9}]})
+    );
+    assert_eq!(
+        zoom_easing(&json!("linear(0, 0.8, 0.5, 1.2, 1)")),
+        json!({"type": "points", "points": [
+            {"x": 0.25, "y": 0.8}, {"x": 0.5, "y": 0.5}, {"x": 0.75, "y": 1.2}]})
+    );
+    assert_eq!(
+        zoom_easing(&json!({"type": "steps", "count": 5, "position": "both"})),
+        json!({"type": "steps", "count": 5, "position": "both"})
+    );
+    let refused = |ease: Value| {
+        compile_error(
+            &json!({"body": {"type": "media", "path": "logo.png", "duration": 1,
+            "zoom": {"from": 1, "to": 2, "ease": ease}}}),
+        )
+    };
+    assert!(refused(json!("bouncy")).contains("a CSS easing name or function"));
+    assert!(refused(json!("cubic-bezier(0.2, 0, 0.8)")).contains("four numbers"));
+    assert!(refused(json!("cubic-bezier(1.4, 0, 0, 1)")).contains("never run time backwards"));
+    assert!(refused(json!("steps(0)")).contains("steps() takes"));
+    assert!(refused(json!("steps(1, jump-none)")).contains("steps() takes"));
+    assert!(refused(json!("steps(2, sideways)")).contains("steps() takes"));
+    assert!(refused(json!("linear(0, 1 80%, 0.5 20%, 1)")).contains("use keys"));
+    assert!(refused(json!("linear(0.5, 1)")).contains("use keys"));
+    assert!(refused(json!("linear(0)")).contains("use keys"));
+    assert!(refused(json!({"type": "steps", "count": 1, "position": "none"})).contains("steps"));
+    assert!(
+        refused(json!({"type": "points", "points": [{"x": 0.6, "y": 0}, {"x": 0.4, "y": 1}]}))
+            .contains("rise in x")
+    );
+}
+
+#[test]
+fn a_spring_motion_lasts_its_settle_time() {
+    let spring = json!({"type": "spring", "stiffness": 100, "damping": 10});
+    let made = alpha2_model::easing_presets::spring(
+        alpha2_model::easing_presets::Spring {
+            mass: 1.0,
+            stiffness: 100.0,
+            damping: 10.0,
+            velocity: 0.0,
+        },
+        alpha2_model::easing_presets::PRESET_TOLERANCE,
+        alpha2_model::easing_presets::PRESET_POINTS,
+    )
+    .expect("a spring that settles");
+    let enter = |motion: Value| {
+        let compiled = compile(&json!({
+            "body": {"type": "stack", "children": [{"type": "color", "duration": 4, "enter": motion}]},
+        }));
+        tracks(&compiled)[0]["clips"][0]["visual"]["opacity"].clone()
+    };
+    let opacity = enter(json!({"type": "fade", "easing": spring}));
+    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    let settle = (made.settle_seconds * SECOND as f64).round() as i64;
+    assert_eq!(keyframe_times(&opacity)[..2], [0, settle]);
+    assert!(settle > SECOND / 2 && settle < 2 * SECOND, "{settle}");
+    assert_eq!(
+        opacity["keyframes"][0]["interpolation"],
+        written(&alpha2_model::Interpolation::from(made.easing))
+    );
+    let timed = enter(json!({"type": "fade", "duration": 0.5, "easing": spring}));
+    assert_eq!(keyframe_times(&timed)[..2], [0, SECOND / 2]);
+    assert_eq!(timed["keyframes"][0]["interpolation"]["type"], "points");
+    let heavy = enter(json!({"type": "fade",
+        "easing": {"type": "spring", "mass": 4, "stiffness": 100, "damping": 10, "velocity": 2}}));
+    assert!(keyframe_times(&heavy)[1] > settle);
+    let refused = |easing: Value| {
+        compile_error(
+            &json!({"body": {"type": "color", "enter": {"type": "fade", "easing": easing}}}),
+        )
+    };
+    assert!(
+        refused(json!({"type": "spring", "stiffness": 0, "damping": 10})).contains("a spring has")
+    );
+    assert!(refused(json!({"type": "spring", "stiffness": 100})).contains("damping"));
+    assert!(
+        refused(json!({"type": "spring", "stiffness": 100, "damping": 10, "bounce": 1}))
+            .contains("bounce")
+    );
+}
+
+#[test]
+fn keys_may_repeat() {
+    let keys =
+        json!([{"t": 0, "v": 1}, {"t": 1, "v": 1.2, "ease": "ease-in-out-sine"}, {"t": 2, "v": 1}]);
+    let plain = media_scale(&json!({"keys": keys}));
+    assert_eq!(plain.get("before"), None);
+    assert_eq!(plain.get("after"), None);
+    let repeating = media_scale(&json!({"keys": keys, "before": "ping_pong", "after": "repeat"}));
+    assert_eq!(repeating["before"], "ping_pong");
+    assert_eq!(repeating["after"], "repeat");
+    assert_eq!(repeating["keyframes"], plain["keyframes"]);
+    let error = compile_error(
+        &json!({"body": {"type": "media", "path": "logo.png", "duration": 4,
+        "zoom": {"keys": keys, "after": "forever"}}}),
+    );
+    assert!(error.contains("zoom"), "{error}");
+}
+
 #[test]
 fn animated_values_are_checked() {
     let error = |zoom: Value| {

@@ -393,6 +393,27 @@ const moved = curves.insertPointKey(
 );
 assert.ok(moved.mode === "keyframes");
 assert.equal(moved.keyframes.length, 3);
+const { EASING_PRESETS } =
+  await import("../packages/js/alpha2/dist/project.js");
+const presetNames = Object.keys(EASING_PRESETS);
+assert.equal(presetNames.length, 37);
+for (const key of presetNames) {
+  const name = key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+  assert.deepEqual(
+    curves.easingPreset(wasm, name),
+    EASING_PRESETS[key],
+    `${name} is the same table in wasm as the native build wrote`,
+  );
+}
+assert.throws(() => curves.easingPreset(wasm, "easeIn"), {
+  code: "INVALID_INPUT",
+});
+const sprung = curves.springEasing(wasm, { stiffness: 100, damping: 10 });
+assert.equal(sprung.easing.type, "points");
+assert.ok(sprung.settleSeconds > 0.5 && sprung.settleSeconds < 2);
+assert.throws(() => curves.springEasing(wasm, { stiffness: 0, damping: 10 }), {
+  code: "INVALID_INPUT",
+});
 console.log(
   `verified ${Object.keys(curveGolden).length} curve services answer the same in wasm and natively`,
 );

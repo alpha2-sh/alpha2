@@ -19,6 +19,7 @@ import type { PictureSize } from "./geometry.js";
 import type {
   Animated,
   AnimatedPoint,
+  Easing,
   Interpolation,
   Ticks,
 } from "./project.js";
@@ -67,6 +68,15 @@ export interface CurvesBinding {
   curveFromSlopes(seconds: number, leave: number, arrive: number): string;
   curveFromHandlePoints(points: Float64Array): string;
   containCurve(interpolationJson: string): string;
+  easingPreset(name: string): string;
+  springEasing(
+    mass: number,
+    stiffness: number,
+    damping: number,
+    velocity: number,
+    tolerance: number,
+    maxPoints: number,
+  ): string;
   materializeCurve(animationJson: string, start: number, end: number): string;
 }
 
@@ -361,4 +371,63 @@ export function materializeCurve(
   return JSON.parse(
     binding.materializeCurve(JSON.stringify(animation), range.start, range.end),
   ) as Animated<number>;
+}
+
+/**
+ * The easing a name stands for, made by the engine: `linear`, the CSS names (`ease`, `ease-in`,
+ * `ease-out`, `ease-in-out`), `step-start`, `step-end`, and `ease-in-`, `ease-out-` or
+ * `ease-in-out-` before `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`,
+ * `elastic` or `bounce`. The same values as `EASING_PRESETS`, which holds them under camelCase
+ * keys.
+ *
+ * @throws When no easing has the name.
+ */
+export function easingPreset(binding: CurvesBinding, name: string): Easing {
+  return JSON.parse(binding.easingPreset(name)) as Easing;
+}
+
+/** A mass on a damped spring, released toward its target. */
+export interface Spring {
+  /** Above 0; 1 when left out. */
+  readonly mass?: number;
+  /** The spring constant, above 0. */
+  readonly stiffness: number;
+  /** The damping coefficient, above 0. */
+  readonly damping: number;
+  /** The velocity at the start, in distances to the target per second; 0 when left out. */
+  readonly velocity?: number;
+}
+
+/** A spring's motion as an easing, and how long it lasts. */
+export interface SpringEasing {
+  /** The motion from 0 to 1 over `settleSeconds`, as a `points` table. */
+  readonly easing: Easing;
+  /** When the spring last is 0.001 or more from its target, in seconds. */
+  readonly settleSeconds: number;
+}
+
+/**
+ * A spring's motion as a `points` easing over the time it takes to stay within a thousandth of
+ * its target; use `settleSeconds` as the length of the segment or transition it eases. The table
+ * stays within `tolerance` (0.0005 when left out) of the motion with at most `maxPoints` points
+ * (192 when left out, at most `MAX_EASING_POINTS`).
+ *
+ * @throws When the mass, stiffness or damping is not above 0, a number is not finite, or the
+ * spring takes more than 60 seconds to settle.
+ */
+export function springEasing(
+  binding: CurvesBinding,
+  spring: Spring,
+  options: { readonly tolerance?: number; readonly maxPoints?: number } = {},
+): SpringEasing {
+  return JSON.parse(
+    binding.springEasing(
+      spring.mass ?? 1,
+      spring.stiffness,
+      spring.damping,
+      spring.velocity ?? 0,
+      options.tolerance ?? 0.0005,
+      options.maxPoints ?? 192,
+    ),
+  ) as SpringEasing;
 }

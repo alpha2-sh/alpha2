@@ -121,6 +121,32 @@ fn a_curve_from_numbers_needs_a_segment_and_finite_numbers() {
 }
 
 #[test]
+fn a_name_or_a_spring_that_is_none_is_refused() {
+    assert_eq!(
+        easing_preset("ease-out-cubic").expect("a preset"),
+        r#"{"type":"cubic_bezier","x1":0.33333334,"y1":1.0,"x2":0.6666667,"y2":1.0}"#
+    );
+    let error = easing_preset("bouncy").expect_err("no such name");
+    assert!(
+        error.starts_with("invalid curve: no easing is named bouncy"),
+        "{error}"
+    );
+    assert!(error.ends_with("elastic, bounce"), "{error}");
+    let made: Value =
+        serde_json::from_str(&spring_easing((1.0, 100.0, 10.0, 0.0), 5e-4, 64).expect("a spring"))
+            .expect("JSON");
+    assert_eq!(made["easing"]["type"], "points");
+    assert!(
+        made["settleSeconds"]
+            .as_f64()
+            .is_some_and(|seconds| seconds > 0.5)
+    );
+    assert!(spring_easing((0.0, 100.0, 10.0, 0.0), 5e-4, 64).is_err());
+    assert!(spring_easing((1.0, 100.0, 10.0, 0.0), 0.0, 64).is_err());
+    assert!(spring_easing((1.0, 100.0, 10.0, f64::NAN), 5e-4, 64).is_err());
+}
+
+#[test]
 fn samples_are_value_and_velocity_pairs() {
     assert_eq!(
         sample_curve(RAMP, &[-5, 50, 100]).expect("samples"),

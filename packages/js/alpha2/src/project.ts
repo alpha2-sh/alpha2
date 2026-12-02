@@ -197,14 +197,7 @@ export function cubicBezier(
   return { type: "cubic_bezier", x1, y1, x2, y2 };
 }
 
-/** The CSS Easing Functions Level 1 named curves, as `cubic_bezier` values. */
-export const EASING_PRESETS = {
-  linear: { type: "linear" },
-  ease: cubicBezier(0.25, 0.1, 0.25, 1),
-  easeIn: cubicBezier(0.42, 0, 1, 1),
-  easeOut: cubicBezier(0, 0, 0.58, 1),
-  easeInOut: cubicBezier(0.42, 0, 0.58, 1),
-} as const satisfies Readonly<Record<string, Easing>>;
+export { EASING_PRESETS } from "./generated/easing-presets.js";
 
 /** Keeps a keyframe's value until the next keyframe. */
 export const HOLD: Interpolation = { type: "hold" };

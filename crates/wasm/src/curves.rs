@@ -192,6 +192,47 @@ pub(crate) fn contain_curve(interpolation_json: &str) -> Result<String, String> 
     })
 }
 
+pub(crate) fn easing_preset(name: &str) -> Result<String, String> {
+    let easing = alpha2_model::easing_presets::named(name).ok_or_else(|| {
+        format!(
+            "invalid curve: no easing is named {name}; the names are the CSS ones, step-start, \
+             step-end, and ease-in-, ease-out- or ease-in-out- before one of {}",
+            alpha2_model::easing_presets::EASING_FAMILIES.join(", ")
+        )
+    })?;
+    to_text(&easing)
+}
+
+pub(crate) fn spring_easing(
+    (mass, stiffness, damping, velocity): (f64, f64, f64, f64),
+    tolerance: f64,
+    max_points: u32,
+) -> Result<String, String> {
+    if !(tolerance.is_finite() && tolerance > 0.0) {
+        return Err(format!(
+            "invalid curve: a tolerance is above 0, not {tolerance}"
+        ));
+    }
+    let made = alpha2_model::easing_presets::spring(
+        alpha2_model::easing_presets::Spring {
+            mass,
+            stiffness,
+            damping,
+            velocity,
+        },
+        tolerance,
+        max_points as usize,
+    )
+    .ok_or_else(|| {
+        format!(
+            "invalid curve: a spring has a mass, a stiffness and a damping above 0, and settles \
+             within {} seconds",
+            alpha2_model::easing_presets::MAX_SPRING_SECONDS
+        )
+    })?;
+    to_text(&json!({ "easing": made.easing, "settleSeconds": made.settle_seconds }))
+}
+
 pub(crate) fn materialize_curve(
     animation_json: &str,
     start: f64,
@@ -217,12 +258,6 @@ pub(crate) fn parity_cases() -> Vec<(&'static str, String)> {
           "out_tangent": { "x": 0.1, "y": -0.3 } },
         { "time": 1000, "value": { "x": 0.8, "y": 0.5 }, "interpolation": { "type": "hold" },
           "in_tangent": { "x": -0.1, "y": -0.3 } } ] }"#;
-    let stepped = r#"{ "mode": "keyframes", "before": "ping_pong", "keyframes": [
-        { "time": 100, "value": 0.5,
-          "interpolation": { "type": "steps", "count": 3, "position": "start" } },
-        { "time": 160, "value": 2, "interpolation": { "type": "points", "points": [
-            { "x": 0.25, "y": 1.5 }, { "x": 0.625, "y": -0.5 } ] } },
-        { "time": 240, "value": 0.25, "interpolation": { "type": "linear" } } ] }"#;
     let valued = to_value_curves(number).expect("value curves");
     vec![
         ("curveSegments", curve_segments(number).expect("segments")),
@@ -236,27 +271,6 @@ pub(crate) fn parity_cases() -> Vec<(&'static str, String)> {
             curve_range(number, -1000.0, 12_000.0).expect("range"),
         ),
         ("insertKey", insert_key(number, 700.0).expect("a key")),
-        (
-            "steppedSegments",
-            curve_segments(stepped).expect("segments"),
-        ),
-        (
-            "steppedSamples",
-            sample_curve(stepped, &[40, 99, 100, 101, 120, 140, 159, 180, 210, 240])
-                .expect("samples"),
-        ),
-        (
-            "insertSteppedKey",
-            insert_key(stepped, 130.0).expect("held keys"),
-        ),
-        (
-            "insertTableKey",
-            insert_key(stepped, 200.0).expect("two tables"),
-        ),
-        (
-            "materializeStepped",
-            materialize_curve(stepped, 0.0, 240.0).expect("keyframes"),
-        ),
         ("insertValueKey", insert_key(number, 2000.0).expect("a key")),
         (
             "insertPointKey",
@@ -300,6 +314,57 @@ pub(crate) fn parity_cases() -> Vec<(&'static str, String)> {
         (
             "materializeCurve",
             materialize_curve(number, 0.0, 12_000.0).expect("keyframes"),
+        ),
+    ]
+    .into_iter()
+    .chain(stepped_and_made_cases())
+    .collect()
+}
+
+fn stepped_and_made_cases() -> Vec<(&'static str, String)> {
+    let stepped = r#"{ "mode": "keyframes", "before": "ping_pong", "keyframes": [
+        { "time": 100, "value": 0.5,
+          "interpolation": { "type": "steps", "count": 3, "position": "start" } },
+        { "time": 160, "value": 2, "interpolation": { "type": "points", "points": [
+            { "x": 0.25, "y": 1.5 }, { "x": 0.625, "y": -0.5 } ] } },
+        { "time": 240, "value": 0.25, "interpolation": { "type": "linear" } } ] }"#;
+    vec![
+        (
+            "steppedSegments",
+            curve_segments(stepped).expect("segments"),
+        ),
+        (
+            "steppedSamples",
+            sample_curve(stepped, &[40, 99, 100, 101, 120, 140, 159, 180, 210, 240])
+                .expect("samples"),
+        ),
+        (
+            "insertSteppedKey",
+            insert_key(stepped, 130.0).expect("held keys"),
+        ),
+        (
+            "insertTableKey",
+            insert_key(stepped, 200.0).expect("two tables"),
+        ),
+        (
+            "materializeStepped",
+            materialize_curve(stepped, 0.0, 240.0).expect("keyframes"),
+        ),
+        (
+            "easingPresets",
+            alpha2_model::easing_presets::easing_names()
+                .iter()
+                .map(|name| easing_preset(name).expect("a preset"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        (
+            "springEasing",
+            [(10.0, 0.0), (20.0, 0.0), (45.0, -3.0)]
+                .map(|(damping, velocity)| {
+                    spring_easing((1.0, 100.0, damping, velocity), 5e-4, 64).expect("a spring")
+                })
+                .join("\n"),
         ),
     ]
 }
@@ -456,6 +521,32 @@ mod exports {
         end: f64,
     ) -> Result<String, JsValue> {
         super::materialize_curve(animation_json, start, end).map_err(invalid_input)
+    }
+
+    /// The easing a name stands for, as JSON.
+    ///
+    /// # Errors
+    /// Rejects a name that is no easing's.
+    #[wasm_bindgen(js_name = easingPreset)]
+    pub fn easing_preset(name: &str) -> Result<String, JsValue> {
+        super::easing_preset(name).map_err(invalid_input)
+    }
+
+    /// A spring's motion as JSON `{ easing, settleSeconds }`.
+    ///
+    /// # Errors
+    /// Rejects a spring that cannot be or does not settle, and a tolerance that is not above 0.
+    #[wasm_bindgen(js_name = springEasing)]
+    pub fn spring_easing(
+        mass: f64,
+        stiffness: f64,
+        damping: f64,
+        velocity: f64,
+        tolerance: f64,
+        max_points: u32,
+    ) -> Result<String, JsValue> {
+        super::spring_easing((mass, stiffness, damping, velocity), tolerance, max_points)
+            .map_err(invalid_input)
     }
 
     /// Answers to the curve services the native tests pin (`tests/golden/curve_services.json`).

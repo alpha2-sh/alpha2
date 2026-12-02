@@ -166,6 +166,24 @@ fn bound_unsigned_integers(node: &mut Value) {
     }
 }
 
+/// Every named easing ([`crate::easing_presets::named`]) by its name, as the JSON object the
+/// TypeScript and Python constants are generated from.
+///
+/// # Panics
+/// Never; an easing is written as JSON and read back.
+#[must_use]
+pub fn easing_presets_json() -> Value {
+    let presets: serde_json::Map<String, Value> = crate::easing_presets::easing_names()
+        .into_iter()
+        .filter_map(|name| {
+            let easing = crate::easing_presets::named(&name)?;
+            let text = serde_json::to_string(&easing).expect("an easing is JSON");
+            Some((name, serde_json::from_str(&text).expect("JSON reads back")))
+        })
+        .collect();
+    Value::Object(presets)
+}
+
 /// The portable document limits, as the JSON object the TypeScript constants are generated
 /// from. 32-bit float limits are written as their shortest decimal.
 #[must_use]

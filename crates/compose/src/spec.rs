@@ -9,8 +9,8 @@
 use std::collections::BTreeMap;
 
 use alpha2_model::{
-    Animated, Composition, Easing, EffectValue, LayoutNode, MediaSource, Rgba, TextShadow,
-    TextStroke, Track,
+    Animated, Composition, Easing, EffectValue, Extrapolation, LayoutNode, MediaSource, Rgba,
+    TextShadow, TextStroke, Track,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1747,16 +1747,53 @@ const fn yes() -> bool {
     true
 }
 
-/// A timing curve: `linear`, a CSS name (`ease`, `ease-in`, `ease-out`, `ease-in-out`) or a
-/// project easing object.
+/// A timing curve: a name, a CSS easing function, a spring or a project easing object.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum EasingChoice {
-    /// `linear`, `ease`, `ease-in`, `ease-out` or `ease-in-out`, with the CSS curves.
+    /// A name or a CSS easing function. The names are `linear`, `ease`, `ease-in`, `ease-out`,
+    /// `ease-in-out`, `step-start`, `step-end`, and `ease-in-`, `ease-out-` or `ease-in-out-`
+    /// before `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`, `elastic` or
+    /// `bounce`. The functions are `cubic-bezier(x1, y1, x2, y2)`, `steps(count)`,
+    /// `steps(count, position)` with a CSS position word, and `linear(...)` whose points start
+    /// at 0, end at 1 and rise in input.
     Named(String),
+    /// A spring.
+    Spring(SpringChoice),
     /// A project easing.
     Curve(Easing),
+}
+
+/// A mass on a damped spring, released toward its target. The easing is the spring's motion
+/// over the time it takes to stay within a thousandth of the target; an entrance or exit
+/// without a `duration` lasts that long.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SpringChoice {
+    /// `spring`.
+    #[serde(rename = "type")]
+    pub kind: SpringKind,
+    /// The mass, above 0. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass: Option<f64>,
+    /// The spring constant, above 0.
+    pub stiffness: f64,
+    /// The damping coefficient, above 0.
+    pub damping: f64,
+    /// The velocity at the start, in distances to the target per second. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity: Option<f64>,
+}
+
+/// The tag of a [`SpringChoice`].
+#[derive(Copy, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SpringKind {
+    /// A spring.
+    Spring,
 }
 
 /// A value over a node's time: a constant, a ramp from one value to another, or keys. Times are
@@ -1828,6 +1865,13 @@ pub struct Ramp<T> {
 pub struct Keys<T> {
     /// The keys, in increasing time; at least one.
     pub keys: Vec<Key<T>>,
+    /// What the value does before the first key: `hold` (the default), `linear`, `repeat`,
+    /// `repeat_offset` or `ping_pong`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Extrapolation>,
+    /// What the value does after the last key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Extrapolation>,
 }
 
 /// One keyed value.
