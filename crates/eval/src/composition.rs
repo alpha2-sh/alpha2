@@ -80,6 +80,15 @@ impl CompositionPlan {
             .any(|step| matches!(step.op, StepOp::Clip))
     }
 
+    /// Whether a step draws the picture of the clip showing the plan, at the frame's own time
+    /// or at another.
+    #[must_use]
+    pub fn draws_clip(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|step| matches!(step.op, StepOp::Clip | StepOp::ShiftedClip { .. }))
+    }
+
     /// The steps that draw the clip showing the plan at another time, with their shifts.
     pub fn shifted_clips(&self) -> impl Iterator<Item = (usize, MediaTime)> + '_ {
         self.steps

@@ -649,7 +649,7 @@ fn frame_effects<'a>(frame: &'a FrameDesc) -> impl Iterator<Item = (&'a str, u32
         Some(Generator::Effect { effect })
             if clip
                 .composition
-                .is_none_or(|composition| composition.plan().uses_clip()) =>
+                .is_none_or(|composition| composition.plan().draws_clip()) =>
         {
             Some((effect.id.as_str(), effect.version))
         }

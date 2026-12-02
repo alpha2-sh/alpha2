@@ -589,3 +589,35 @@ fn a_group_input_under_an_offset_is_unbound_and_an_unconnected_offset_is_missing
         })
     );
 }
+
+#[test]
+fn a_generator_effect_clip_read_only_through_an_offset_draws_its_effect() {
+    let effect_source = |nodes: &[&str], output: &str| {
+        let json = serde_json::to_string(&project_of(
+            &look(nodes, output),
+            "fill",
+            r#""timeline_range": { "start": 120000, "end": 240000 },
+               "source_range": { "start": 0, "end": 120000 }, "composition": { "id": "look" }"#,
+        ))
+        .expect("serializes")
+        .replace(
+            r#""generator":{"type":"fill","paint":{"type":"solid","color":{"red":1.0,"green":0.0,"blue":0.0,"alpha":1.0}}}"#,
+            r#""generator":{"type":"effect","effect":{"id":"test.board","version":1}}"#,
+        );
+        Project::from_json(&json).expect("a valid project")
+    };
+    let drawn = |project: &Project| {
+        ActiveIndex::build(project)
+            .expect("indexed")
+            .effects()
+            .map(|effect| effect.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let shifted = effect_source(&[CLIP, &offset("earlier", "clip", -8_000)], "earlier");
+    assert_eq!(drawn(&shifted), ["test.board"]);
+    assert!(plan_of(&shifted).draws_clip());
+    assert!(!plan_of(&shifted).uses_clip());
+    let unread = effect_source(&[CLIP, &media("dot", "other", 0)], "dot");
+    assert_eq!(drawn(&unread), Vec::<String>::new());
+    assert!(!plan_of(&unread).draws_clip());
+}

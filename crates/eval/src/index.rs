@@ -398,7 +398,7 @@ fn drawn_generator_effect(entry: &IndexedClip) -> Option<&alpha2_model::ClipEffe
         .is_none_or(|slot| {
             slot.as_ref()
                 .as_ref()
-                .is_ok_and(crate::CompositionPlan::uses_clip)
+                .is_ok_and(crate::CompositionPlan::draws_clip)
         })
         .then_some(effect)
 }

@@ -548,3 +548,135 @@ fn the_cpu_renderer_draws_offsets_as_the_gpu_does() {
         );
     }
 }
+
+#[test]
+fn a_shifted_read_of_a_generator_effect_clip_shows_the_picture_of_the_earlier_time() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let board = |id: &str| {
+        format!(
+            r#", {{ "id": "board", "kind": "generated", "generator": {{ "type": "effect", "effect": {{
+                  "id": "{id}", "version": 1, "params": {{
+                    "size": {{ "mode": "constant", "value": {{ "type": "float", "value": 0.25 }} }},
+                    "offset": {{ "mode": "keyframes", "keyframes": [
+                      {{ "time": 0, "value": {{ "type": "vec2", "value": [0, 0] }},
+                         "interpolation": {{ "type": "linear" }} }},
+                      {{ "time": 120000, "value": {{ "type": "vec2", "value": [0.25, 0] }},
+                         "interpolation": {{ "type": "hold" }} }} ] }} }} }} }} }}"#
+        )
+    };
+    let drawn = |id: &str, output: &str| {
+        project(
+            &board(id),
+            &look(&[clip_node(), offset("earlier", "clip", -8_000)], output),
+            &shows_look("board", ""),
+        )
+    };
+    let builtin = "alpha2.generator.checkerboard";
+    assert_shows_the_other_time(
+        &renderer,
+        &drawn(builtin, "earlier"),
+        120_000,
+        &drawn(builtin, "clip"),
+        112_000,
+    );
+    assert_eq!(on_cpu(&drawn(builtin, "earlier"), 64_000), black());
+
+    let unregistered = drawn("test.board", "earlier");
+    let frame = unregistered
+        .evaluate(MediaTime(120_000))
+        .expect("evaluates");
+    assert!(matches!(
+        crate::check_frame_effects(&renderer, &frame),
+        Err(crate::EngineError::UnregisteredEffect { effect, version: 1 }) if effect == "test.board"
+    ));
+}
+
+#[test]
+fn a_motion_blurred_transform_under_an_offset_is_sampled_around_the_shifted_time() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let drawn = |motion_blur: bool, output: &str| {
+        let moved = format!(
+            r#"{{ "id": "moved", "op": {{ "type": "transform", "input": "dot", "motion_blur": {motion_blur},
+                  "transform": {{ "position": {}, "scale": {} }} }} }}"#,
+            sliding(30_000),
+            constant(r#"{ "x": 0.25, "y": 0.25 }"#)
+        );
+        project(
+            "",
+            &look(
+                &[
+                    media("dot", "white", 0),
+                    moved,
+                    offset("earlier", "moved", -8_000),
+                ],
+                output,
+            ),
+            &shows_look("white", ""),
+        )
+    };
+    assert_shows_the_other_time(
+        &renderer,
+        &drawn(true, "earlier"),
+        80_000,
+        &drawn(true, "moved"),
+        72_000,
+    );
+    assert_ne!(
+        on_cpu(&drawn(true, "earlier"), 80_000),
+        on_cpu(&drawn(false, "earlier"), 80_000),
+        "the move is blurred"
+    );
+    assert_eq!(
+        on_cpu(&drawn(true, "earlier"), 100_000),
+        on_cpu(&drawn(false, "earlier"), 100_000),
+        "still around the shifted time"
+    );
+}
+
+#[test]
+fn a_clip_marked_for_motion_blur_blurs_what_its_composition_shows_from_its_motion_at_the_frame_time()
+ {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let moving_until_116000 = format!(
+        r#", "visual": {{ "position": {}, "scale": {} }}"#,
+        sliding(116_000),
+        constant(r#"{ "x": 0.5, "y": 0.5 }"#)
+    );
+    let clip = |motion_blur: bool| {
+        format!(
+            r#"{{ "id": "c", "source_id": "square", "timeline_range": {{ "start": 60000, "end": 180000 }},
+                  "source_range": {{ "start": 8000, "end": 128000 }}, "composition": {{ "id": "look" }},
+                  "motion_blur": {motion_blur} {moving_until_116000} }}"#
+        )
+    };
+    let shifted = |motion_blur: bool| {
+        project(
+            "",
+            &look(&[clip_node(), offset("earlier", "clip", -8_000)], "earlier"),
+            &clip(motion_blur),
+        )
+    };
+    let read_at_that_time = project(
+        "",
+        &look(&[media("earlier", "square", 0)], "earlier"),
+        &clip(true),
+    );
+    for time in [80_000, 112_000] {
+        let blurred = on_cpu(&shifted(true), time);
+        assert_eq!(blurred, on_cpu(&read_at_that_time, time), "{time}");
+        assert_ne!(blurred, on_cpu(&shifted(false), time), "{time}");
+        assert_eq!(
+            on_gpu(&renderer, &shifted(true), time),
+            on_gpu(&renderer, &read_at_that_time, time),
+            "{time}"
+        );
+    }
+    assert_eq!(
+        on_cpu(&shifted(true), 120_000),
+        on_cpu(&shifted(false), 120_000),
+        "the clip moved at the shifted time and is still at the frame time"
+    );
+}
