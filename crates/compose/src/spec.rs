@@ -644,6 +644,12 @@ pub struct Media {
     /// resampled). Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserve_pitch: Option<bool>,
+    /// Shifts the pitch of a video's sound by this many cents (100 to a semitone), within
+    /// 2,400 either way, without changing its length. It suits speech and intervals of a few
+    /// semitones; music and wide intervals sound rougher. Default 0. A video that loops takes
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_cents: Option<f32>,
     /// Plays a video again from its start while the node lasts. Its `speed` must be 1.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub r#loop: bool,
@@ -718,6 +724,7 @@ impl Media {
             trim_end: None,
             speed: None,
             preserve_pitch: None,
+            pitch_cents: None,
             r#loop: false,
             volume: None,
             muted: false,
