@@ -2409,6 +2409,51 @@ impl WebEffectRegistry {
         self.audio.set_normalization_gain_db(gain_db)
     }
 
+    /// Chooses the tracks and buses to read beside the mix: a JSON array of
+    /// `{ "node": { "track": id } | { "bus": id }, "tap": "post_fader" | "pre_fader" }`, `tap`
+    /// after the fader when absent. After the next `renderAudio`, `audioTapChannel` holds each
+    /// tap's samples, sample for sample in line with the mix. Taps do not change the mix; an
+    /// unmuted tapped track or bus is mixed whatever is soloed, and a muted one taps silence.
+    /// Setting taps resets the audio renderer. They stay through an export and through project
+    /// loads while the project has the tapped tracks and buses.
+    ///
+    /// # Errors
+    /// Rejects (`INVALID_INPUT`, not fatal) JSON of another shape, a track or bus the project
+    /// lacks and more than 32 taps; returns an error without a project.
+    #[wasm_bindgen(js_name = setAudioTaps)]
+    pub fn set_audio_taps(&mut self, taps: &str) -> Result<(), JsValue> {
+        self.audio.set_taps(self.project.as_ref(), taps)
+    }
+
+    /// One channel of tap `index` from the most recent `renderAudio` call; empty for a tap or
+    /// channel there is none of.
+    #[wasm_bindgen(js_name = audioTapChannel)]
+    #[must_use]
+    pub fn audio_tap_channel(&self, index: u32, channel: u32) -> Vec<f32> {
+        self.audio.tap_channel(index, channel)
+    }
+
+    /// Turns the measuring of levels on or off. Levels do not change the mix.
+    #[wasm_bindgen(js_name = setAudioLevels)]
+    pub fn set_audio_levels(&mut self, enabled: bool) {
+        self.audio.set_levels(enabled);
+    }
+
+    /// The levels of the most recent `renderAudio` call as JSON: for every track and bus that is
+    /// mixed, tracks first, then the master (`node` is `null`),
+    /// `{ node, startSample, frames, peak: [left, right], rms: [left, right] }`, measured after
+    /// the fader and pan (the master after its limiter). `startSample` is the timeline sample of
+    /// the first sample measured, which for a track or bus is ahead of the block by the latency
+    /// of what follows it. An empty array while levels are off and for a block that missed a
+    /// source.
+    ///
+    /// # Errors
+    /// Returns an error if the levels cannot be serialized.
+    #[wasm_bindgen(js_name = audioLevels)]
+    pub fn audio_levels(&self) -> Result<String, JsValue> {
+        self.audio.levels()
+    }
+
     /// Source IDs the most recent `renderAudio` call could not mix, as a JSON array.
     #[wasm_bindgen(js_name = audioMissingSources)]
     pub fn audio_missing_sources(&self) -> Result<String, JsValue> {
@@ -2903,7 +2948,23 @@ impl WebEffectRegistry {
     /// Rejects a scale that is not finite, above 0 and at most 8.
     #[wasm_bindgen(js_name = setPreviewScale)]
     pub fn set_preview_scale(&mut self, scale: f32) -> Result<(), JsValue> {
-        let player = Player::new(QualityProfile::preview().with_resolution_scale(scale))
+        let player = Player::new(self.player.quality().with_resolution_scale(scale))
+            .map_err(|error| typed_error(&error))?
+            .with_missing_frame_policy(self.player.missing_frame_policy())
+            .with_prefetch_frames(self.player.prefetch_frames());
+        self.player = player;
+        Ok(())
+    }
+
+    /// Averages preview layers marked `motion_blur` from at most `samples` shutter samples from
+    /// now on, rounded down to a power of two (default 8). Below 2 they are drawn unblurred;
+    /// `undefined` takes as many as the project's shutter allows. Export uses the project's.
+    ///
+    /// # Errors
+    /// Rejects more than 64 samples.
+    #[wasm_bindgen(js_name = setPreviewShutterSamples)]
+    pub fn set_preview_shutter_samples(&mut self, samples: Option<u32>) -> Result<(), JsValue> {
+        let player = Player::new(self.player.quality().with_shutter_samples(samples))
             .map_err(|error| typed_error(&error))?
             .with_missing_frame_policy(self.player.missing_frame_policy())
             .with_prefetch_frames(self.player.prefetch_frames());

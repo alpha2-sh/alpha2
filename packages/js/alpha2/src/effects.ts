@@ -1,6 +1,6 @@
 import type { AudioSpeaker } from "./media.js";
 import type { ChromaSiting } from "./hdr-frames.js";
-import type { EffectResourceKind } from "./project.js";
+import type { AudioNodeRef, EffectResourceKind } from "./project.js";
 import type { EngineVideoCodec } from "./rate-control.js";
 
 /** An effect filters one input; a transition blends two; a generator draws from none. */
@@ -183,6 +183,36 @@ export interface WasmEffectRegistry {
 /** See `WasmCanvasRenderer.setAudioContinuity`. */
 export type AudioContinuity = "exact" | "continue-small-gaps";
 
+/**
+ * A track's or bus's signal read beside the mix: after its fader and pan (`post_fader`, the
+ * default) or after its effects and before them (`pre_fader`). `setAudioTaps` takes a JSON array
+ * of these.
+ */
+export interface AudioTap {
+  readonly node: AudioNodeRef;
+  readonly tap?: "post_fader" | "pre_fader";
+}
+
+/**
+ * The level of one track, one bus or the master output over one block. `peak` and `rms` are
+ * 32-bit values written with the fewest digits that give them back; `Math.fround` restores the
+ * engine's value.
+ */
+export interface NodeLevels {
+  /** The track or bus; `null` is the master output, after the limiter. */
+  readonly node: AudioNodeRef | null;
+  /**
+   * The timeline sample of the first sample measured. A track or bus is measured where it is
+   * mixed, which is ahead of the block by the latency of what follows it.
+   */
+  readonly startSample: number;
+  readonly frames: number;
+  /** The largest sample magnitude of the left and right channel, after the fader and pan. */
+  readonly peak: readonly [number, number];
+  /** The root mean square of the left and right channel, after the fader and pan. */
+  readonly rms: readonly [number, number];
+}
+
 /** Generated wasm renderer surface, shared by the GPU and CPU renderers. */
 export interface WasmCanvasRenderer extends WasmEffectRegistry {
   /**
@@ -352,6 +382,26 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
   clearFonts(): void;
   /** JSON source ids the last `renderAudio` call could not mix. */
   audioMissingSources(): string;
+  /**
+   * Chooses the tracks and buses to read beside the mix: JSON of {@link AudioTap}s. Taps do not
+   * change the mix; an unmuted tapped track or bus is mixed whatever is soloed, and a muted one
+   * taps silence. Setting taps resets the audio renderer. Throws `INVALID_INPUT` (not fatal) for
+   * a track or bus the project lacks and for more than 32 taps.
+   */
+  setAudioTaps(taps: string): void;
+  /**
+   * One channel of tap `index` from the last `renderAudio` call, sample for sample in line with
+   * the mix; empty for a tap or channel there is none of.
+   */
+  audioTapChannel(index: number, channel: number): Float32Array;
+  /** Turns the measuring of levels on or off. Levels do not change the mix. */
+  setAudioLevels(enabled: boolean): void;
+  /**
+   * JSON of the {@link NodeLevels} of the last `renderAudio` call: every track and bus that is
+   * mixed, tracks first, then the master. Empty while levels are off and for a block that missed
+   * a source.
+   */
+  audioLevels(): string;
   audioChannels(): number;
   audioSampleRate(): number;
   audioRetainedFrames(): number;

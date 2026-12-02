@@ -128,6 +128,7 @@ import {
   videoColorContract,
   yuvAnamorphic,
 } from "./video.mjs";
+import { shiftedClipRead } from "./time-offset.mjs";
 import { heavyEffectSplit, splitFrameRejectedSubmission } from "./watchdog.mjs";
 import { pluginSilenceLongTasks } from "./plugin-perf.mjs";
 
@@ -173,6 +174,7 @@ export const cases = {
   "hdr-hevc-source-degraded": () => hdrHevcSource({ degraded: true }),
   "export-survives-frozen-page": exportSurvivesFrozenPage,
   "sdr-chroma-siting": sdrChromaSiting,
+  "time-offset-shifted-read": shiftedClipRead,
   "audio-clock-tracking": () => audioClockTracking(48_000),
   "audio-clock-tracking-other-rate": () => audioClockTracking(44_100),
   "audio-worklet-other-rate": audioWorkletOtherRate,
@@ -196,7 +198,8 @@ export const cases = {
   "audio-stream-selection": audioStreamSelection,
   "audio-silent-channel-selection": silentChannelSelection,
   "aac-layout-refusal": aacLayoutRefusal,
-  "fixed-audio-mix": fixedAudioMix,
+  "fixed-audio-mix": () => fixedAudioMix(),
+  "fixed-audio-bus-mix": () => fixedAudioMix(false, "audio_bus_mix"),
   "export-every-project-rate": exportEveryProjectRate,
   "export-every-container": exportEveryContainer,
   "export-pixels": exportPixels,
@@ -257,6 +260,7 @@ export const cases = {
   "cpu-runtime-effect-refused-when-drawn": cpuRuntimeEffectRefusedWhenDrawn,
   "cpu-hdr-frame-refused": cpuHdrFrameRefused,
   "cpu-fixed-audio-mix": () => fixedAudioMix(true),
+  "cpu-fixed-audio-bus-mix": () => fixedAudioMix(true, "audio_bus_mix"),
   "webcodecs-decode-order": webcodecsDecodeOrder,
   "safari-sim-quality-silent": () =>
     underSimulation(
@@ -315,5 +319,6 @@ export const videoImportCases = new Set([
   "video-color-contract",
   "browser-video-conversion",
   "sdr-chroma-siting",
+  "time-offset-shifted-read",
   "presentation-cache-resize",
 ]);

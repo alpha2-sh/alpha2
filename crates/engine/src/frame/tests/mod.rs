@@ -34,11 +34,13 @@ mod missing_sources;
 mod player;
 mod rich_text;
 mod shapes;
+mod shutter;
 mod submissions;
 mod text_animators;
 mod text_boxes;
 mod text_fit;
 mod text_look;
+mod time_offset;
 mod timing;
 mod transition_quality;
 

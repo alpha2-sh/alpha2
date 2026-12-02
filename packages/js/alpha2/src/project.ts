@@ -36,6 +36,12 @@ import type {
 } from "./generated/project-schema.js";
 import { BUILTIN_EFFECT_RULES } from "./generated/builtin-effects.js";
 import { dataProblems } from "./project-data.js";
+import {
+  routeAudio,
+  type RoutedAudio,
+  type RoutedKey,
+  type RoutedNode,
+} from "./audio-routing.js";
 import { shortestFloat32 } from "./float32.js";
 import { timeHandlesValid } from "./curve-kernel.js";
 export {
@@ -93,8 +99,10 @@ import {
   MIN_POLYSTAR_POINTS,
   MAX_CLIPS,
   MAX_CLIPS_PER_TRACK,
+  MAX_AUDIO_BUSES,
   MAX_AUDIO_DELAY_MS,
   MAX_AUDIO_EFFECTS,
+  MAX_AUDIO_SENDS,
   MAX_CAPTION_FONT_SIZE,
   MAX_CAPTION_NAME_BYTES,
   MAX_CAPTION_STYLES,
@@ -134,10 +142,18 @@ import {
   MAX_TEXT_STROKE_EXTENT,
   MAX_TEXT_STROKES,
   MAX_CHAIN_EFFECTS,
+  MAX_CHANNEL_GAIN,
   MAX_COMPRESSOR_RATIO,
+  MAX_DELAY_FEEDBACK,
+  MAX_DELAY_MS,
   MAX_ENVELOPE_MS,
   MAX_EQ_BANDS,
+  MAX_EXPANDER_RANGE_DB,
+  MAX_HOLD_MS,
+  MAX_KNEE_DB,
   MAX_LOOKAHEAD_MS,
+  MAX_MAKEUP_DB,
+  MAX_MATRIX_GAIN,
   MIN_FONT_WEIGHT,
   MIN_LETTER_SPACING,
   MIN_LINE_HEIGHT,
@@ -157,8 +173,11 @@ import {
   MIN_SAMPLE_RATE,
   MIN_HDR_PEAK_NITS,
   MAX_HDR_PEAK_NITS,
+  MIN_SHUTTER_SAMPLES,
+  MAX_SHUTTER_SAMPLES,
+  MAX_SHUTTER_ANGLE_DEGREES,
+  MAX_SHUTTER_PHASE_DEGREES,
   MAX_SEQUENCE_FRAMES,
-  MAX_SELECTED_CHANNELS,
   MAX_AUDIO_CHANNELS,
   MAX_LATEX_BYTES,
   MAX_LATEX_FONT_SIZE,
@@ -432,12 +451,12 @@ function invariantProblems(value: unknown): string[] {
     );
     if (frame !== undefined) problems.push(frame);
   }
-  for (const problem of audioEffectProblems(
-    project.audio,
-    tracks.map(trackAudioLoad),
-  ))
+  const loads = tracks.map(trackAudioLoad);
+  for (const problem of busProblems(project.audio, tracks))
     problems.push(problem);
-  for (const problem of duckingProblems(tracks, trackIds))
+  const routed = routedAudio(project.audio, loads);
+  for (const problem of routed.problems) problems.push(problem);
+  for (const problem of audioEffectProblems(project.audio, loads, routed))
     problems.push(problem);
   return problems;
 }
@@ -499,11 +518,39 @@ function headerProblems(project: Project): string[] {
         `the HDR peak must be within ${MIN_HDR_PEAK_NITS}..=${MAX_HDR_PEAK_NITS} nits`,
       );
     }
+    const shutter = shutterProblem(project.settings.shutter);
+    if (shutter !== undefined) problems.push(shutter);
   }
   if (!validMasterAudio(project.audio)) {
     problems.push("the project master bus is invalid");
   }
   return problems;
+}
+
+/** Mirrors `Shutter::validate`. */
+function shutterProblem(shutter: unknown): string | undefined {
+  if (!isRecord(shutter)) return undefined;
+  const angle = Math.fround(Number(shutter.angle_degrees ?? 180));
+  const phase = Math.fround(Number(shutter.phase_degrees ?? -90));
+  const samples = shutter.samples ?? 16;
+  if (!(angle > 0 && angle <= MAX_SHUTTER_ANGLE_DEGREES)) {
+    return `the shutter angle must be above 0 and at most ${MAX_SHUTTER_ANGLE_DEGREES} degrees`;
+  }
+  if (!(
+    phase >= -MAX_SHUTTER_PHASE_DEGREES && phase <= MAX_SHUTTER_PHASE_DEGREES
+  )) {
+    return `the shutter phase must be within -${MAX_SHUTTER_PHASE_DEGREES}..=${MAX_SHUTTER_PHASE_DEGREES} degrees`;
+  }
+  if (!(
+    typeof samples === "number" &&
+    Number.isInteger(samples) &&
+    samples >= MIN_SHUTTER_SAMPLES &&
+    samples <= MAX_SHUTTER_SAMPLES &&
+    Number.isInteger(Math.log2(samples))
+  )) {
+    return `the shutter samples must be a power of two from ${MIN_SHUTTER_SAMPLES} to ${MAX_SHUTTER_SAMPLES}`;
+  }
+  return undefined;
 }
 
 /** Project-wide lookups the track checks read. */
@@ -513,6 +560,7 @@ interface Catalog {
   readonly effectResources: ReadonlySet<string>;
   readonly compositions: ReadonlySet<string>;
   readonly inlined?: ReadonlyMap<string, number>;
+  readonly shiftedClipReads: ReadonlyMap<string, ShiftedClipRead>;
 }
 
 function canvasOf(project: Project): Canvas {
@@ -736,7 +784,14 @@ function catalogOf(
     if (expansion.problem !== undefined) problems.push(expansion.problem);
     else inlined = expansion.nodes;
   }
-  return { problems, sources, effectResources, compositions, inlined };
+  return {
+    problems,
+    sources,
+    effectResources,
+    compositions,
+    inlined,
+    shiftedClipReads: shiftedClipReads(compositionsById),
+  };
 }
 
 /**
@@ -876,6 +931,18 @@ function clipProblems(
         `clip ${clipId} refers to unknown composition ${text(reference.id)}`,
       );
     }
+    const shifting = catalog.shiftedClipReads.get(text(reference.id));
+    const unshiftable = !isRecord(source)
+      ? undefined
+      : source.kind === "adjustment"
+        ? `the scene beneath adjustment clip ${clipId}`
+        : source.kind === "composition"
+          ? `the composition source of clip ${clipId}`
+          : undefined;
+    if (shifting !== undefined && unshiftable !== undefined)
+      problems.push(
+        `time offset node ${shifting.node} of composition ${shifting.composition} shifts ${unshiftable}`,
+      );
   }
   for (const problem of audioProblems(clipId, clip.audio))
     problems.push(problem);
@@ -923,30 +990,6 @@ function adjustmentTransitionProblems(
       problems.push(
         `a transition on track ${trackId} names adjustment clip ${clip}, which only fades`,
       );
-  }
-  return problems;
-}
-
-function duckingProblems(
-  tracks: readonly unknown[],
-  trackIds: ReadonlySet<string>,
-): string[] {
-  const problems: string[] = [];
-  const cyclic = duckingCycles(tracks as readonly Track[]);
-  for (const track of tracks) {
-    if (!isRecord(track)) continue;
-    const ducking = isRecord(track.audio) ? track.audio.ducking : undefined;
-    if (ducking == null) continue;
-    const trackId = text(track.id);
-    if (!validDucking(ducking)) {
-      problems.push(`track ${trackId} has invalid ducking settings`);
-    }
-    const sidechain = isRecord(ducking) ? text(ducking.sidechain_track) : "";
-    if (sidechain === trackId || cyclic.has(trackId)) {
-      problems.push(`track ${trackId} has an unusable ducking sidechain`);
-    } else if (!trackIds.has(sidechain)) {
-      problems.push(`track ${trackId} ducks from unknown track ${sidechain}`);
-    }
   }
   return problems;
 }
@@ -1134,16 +1177,16 @@ function invariantsHold(value: unknown): boolean {
     if (summary === undefined) return false;
     summaries.push(summary);
   }
+  const loads = summaries.map((summary) => summary.audio);
+  const routed = routedAudio(project.audio, loads);
   return (
     clipIdsUnique(summaries) &&
     mattesHold(summaries) &&
     projectDataProblems(project).length === 0 &&
     frameNodesOver(summaries.map((summary) => summary.frames)) === undefined &&
-    audioEffectProblems(
-      project.audio,
-      summaries.map((summary) => summary.audio),
-    ).length === 0 &&
-    duckingProblems(tracks, trackIds).length === 0
+    busProblems(project.audio, tracks).length === 0 &&
+    routed.problems.length === 0 &&
+    audioEffectProblems(project.audio, loads, routed).length === 0
   );
 }
 
@@ -2658,29 +2701,37 @@ function audioProblems(clipId: string, audio: unknown): string[] {
   ) {
     problems.push(`clip ${clipId} has a negative fade`);
   }
-  if (!validEffects(audio.effects)) {
+  if (!validEffects(audio.effects) || effectKeys(audio.effects).length > 0) {
     problems.push(`clip ${clipId} has invalid audio effects`);
   }
-  if (audio.channels != null && !validChannelSelection(audio.channels)) {
+  if (audio.channel_map != null && !validChannelMap(audio.channel_map)) {
     problems.push(`clip ${clipId} has invalid audio properties`);
   }
   return problems;
 }
 
-/** Mirrors `valid_channel_selection`: one or two distinct stream channels, each in range. */
-function validChannelSelection(channels: unknown): boolean {
-  return (
-    Array.isArray(channels) &&
-    channels.length >= 1 &&
-    channels.length <= MAX_SELECTED_CHANNELS &&
-    channels.every(
-      (channel) =>
-        Number.isInteger(channel) &&
-        (channel as number) >= 0 &&
-        (channel as number) < MAX_AUDIO_CHANNELS,
-    ) &&
-    channels[0] !== channels[1]
-  );
+/**
+ * Mirrors `ChannelMap::is_valid`: a term in at least one row, and every term a stream channel
+ * in range with a gain within the bound.
+ */
+function validChannelMap(map: unknown): boolean {
+  if (!isRecord(map)) return false;
+  const rows = [map.left, map.right];
+  const validRow = (row: unknown): row is readonly unknown[] =>
+    Array.isArray(row) &&
+    row.length <= MAX_AUDIO_CHANNELS &&
+    row.every((term) => {
+      if (!isRecord(term)) return false;
+      const gain = term.gain ?? 1;
+      return (
+        Number.isInteger(term.channel) &&
+        (term.channel as number) >= 0 &&
+        (term.channel as number) < MAX_AUDIO_CHANNELS &&
+        finiteNumber(gain) &&
+        Math.abs(gain) <= MAX_CHANNEL_GAIN
+      );
+    });
+  return rows.every(validRow) && rows.some((row) => row.length > 0);
 }
 
 // Composition time is largest at the clip's last instant: `offset + floor((end - 1 - start) *
@@ -3163,6 +3214,31 @@ function f32Within(value: unknown, min: number, max: number): boolean {
   return single >= min && single <= max;
 }
 
+// Mirrors the model's `valid_range` over an animating effect parameter: a constant and every
+// keyframe value within the range as 32-bit floats; a binding holds no authored value.
+function paramWithin(animation: unknown, min: number, max: number): boolean {
+  const values = animationValues<unknown>(animation);
+  return (
+    values !== undefined && values.every((value) => f32Within(value, min, max))
+  );
+}
+
+const SMALLEST_POSITIVE_F32 = 2 ** -149;
+
+// Mirrors `DetectorFilter::is_valid`.
+function validDetectorFilter(filter: unknown): boolean {
+  return (
+    filter == null ||
+    (isRecord(filter) &&
+      f32Within(
+        filter.frequency_hz,
+        MIN_EQ_FREQUENCY_HZ,
+        MAX_EQ_FREQUENCY_HZ,
+      ) &&
+      f32Within(filter.q, MIN_EQ_Q, MAX_EQ_Q))
+  );
+}
+
 function validAudioEffect(effect: unknown): boolean {
   if (!isRecord(effect)) return false;
   switch (effect.type) {
@@ -3172,43 +3248,99 @@ function validAudioEffect(effect: unknown): boolean {
         Array.isArray(bands) &&
         bands.length > 0 &&
         bands.length <= MAX_EQ_BANDS &&
-        bands.every((band: unknown) => {
-          if (!isRecord(band)) return false;
-          const gainDb = optionalFinite(band.gain_db, 0);
-          return (
-            f32Within(
+        bands.every(
+          (band: unknown) =>
+            isRecord(band) &&
+            paramWithin(
               band.frequency_hz,
               MIN_EQ_FREQUENCY_HZ,
               MAX_EQ_FREQUENCY_HZ,
             ) &&
-            f32Within(band.q, MIN_EQ_Q, MAX_EQ_Q) &&
-            gainDb !== undefined &&
-            f32Within(gainDb, -MAX_EQ_GAIN_DB, MAX_EQ_GAIN_DB)
-          );
-        })
+            paramWithin(band.q, MIN_EQ_Q, MAX_EQ_Q) &&
+            (band.gain_db === undefined ||
+              paramWithin(band.gain_db, -MAX_EQ_GAIN_DB, MAX_EQ_GAIN_DB)),
+        )
       );
     }
-    case "compressor": {
-      const lookahead = optionalFinite(effect.lookahead_ms, 0);
+    case "compressor":
       return (
-        finiteNumber(effect.threshold_db) &&
-        effect.threshold_db >= MIN_LEVEL_DB &&
-        effect.threshold_db <= 0 &&
-        f32Within(effect.ratio, 1, MAX_COMPRESSOR_RATIO) &&
+        (effect.sidechain == null || isRecord(effect.sidechain)) &&
+        paramWithin(effect.threshold_db, MIN_LEVEL_DB, 0) &&
+        paramWithin(effect.ratio, 1, MAX_COMPRESSOR_RATIO) &&
+        (effect.knee_db === undefined ||
+          paramWithin(effect.knee_db, 0, MAX_KNEE_DB)) &&
+        (effect.makeup_db === undefined ||
+          paramWithin(effect.makeup_db, -MAX_MAKEUP_DB, MAX_MAKEUP_DB)) &&
         positiveMs(effect.attack_ms) &&
         positiveMs(effect.release_ms) &&
-        lookahead !== undefined &&
-        lookahead >= 0 &&
-        lookahead <= MAX_LOOKAHEAD_MS
+        f32Within(effect.lookahead_ms ?? 0, 0, MAX_LOOKAHEAD_MS) &&
+        validDetectorFilter(effect.detector_filter)
       );
-    }
+    case "expander":
+      return (
+        (effect.sidechain == null || isRecord(effect.sidechain)) &&
+        paramWithin(effect.threshold_db, MIN_LEVEL_DB, 0) &&
+        paramWithin(effect.ratio, 1, MAX_COMPRESSOR_RATIO) &&
+        (effect.range_db === undefined ||
+          paramWithin(effect.range_db, 0, MAX_EXPANDER_RANGE_DB)) &&
+        positiveMs(effect.attack_ms) &&
+        f32Within(effect.hold_ms ?? 0, 0, MAX_HOLD_MS) &&
+        positiveMs(effect.release_ms) &&
+        f32Within(effect.lookahead_ms ?? 0, 0, MAX_LOOKAHEAD_MS) &&
+        validDetectorFilter(effect.detector_filter)
+      );
+    case "delay":
+      return (
+        f32Within(effect.time_ms, 1, MAX_DELAY_MS) &&
+        paramWithin(effect.feedback, 0, MAX_DELAY_FEEDBACK) &&
+        paramWithin(effect.mix, 0, 1)
+      );
+    case "matrix":
+      return [effect.left, effect.right].every(
+        (row) =>
+          Array.isArray(row) &&
+          row.length === 2 &&
+          row.every((gain: unknown) =>
+            paramWithin(gain, -MAX_MATRIX_GAIN, MAX_MATRIX_GAIN),
+          ),
+      );
     case "reverb":
-      return [effect.room_size, effect.damping, effect.mix].every(
-        (value) => finiteNumber(value) && value >= 0 && value <= 1,
+      return (
+        [effect.room_size, effect.damping].every(
+          (value) => finiteNumber(value) && value >= 0 && value <= 1,
+        ) && paramWithin(effect.mix, 0, 1)
+      );
+    case "ducker":
+      return (
+        isRecord(effect.sidechain) &&
+        paramWithin(effect.threshold, SMALLEST_POSITIVE_F32, Infinity) &&
+        paramWithin(effect.depth_db, MIN_LEVEL_DB, 0) &&
+        positiveMs(effect.attack_ms) &&
+        positiveMs(effect.release_ms)
       );
     default:
       return false;
   }
+}
+
+// Mirrors `AudioEffect::sidechain` over a chain, with the lookahead a key is aligned by.
+function effectKeys(effects: unknown): RoutedKey[] {
+  if (!Array.isArray(effects)) return [];
+  const keys: RoutedKey[] = [];
+  let lookaheadFromEffect = 0;
+  for (const effect of [...(effects as unknown[])].reverse()) {
+    if (!isRecord(effect)) continue;
+    lookaheadFromEffect += effectLookaheadTicks(effect);
+    const sidechain = effect.sidechain;
+    if (
+      !isRecord(sidechain) ||
+      !["compressor", "expander", "ducker"].includes(text(effect.type))
+    )
+      continue;
+    const kind = "track" in sidechain ? "track" : "bus";
+    keys.unshift({ kind, id: text(sidechain[kind]), lookaheadFromEffect });
+  }
+  return keys;
 }
 
 function validEffects(effects: unknown): boolean {
@@ -3222,17 +3354,23 @@ function validEffects(effects: unknown): boolean {
 
 const TICKS_PER_MS = TICKS_PER_SECOND / 1000;
 
-// Delay in whole ticks, rounded up, so sums match the model in any order.
+// Mirrors the model's `ms_ticks`: whole ticks, rounded up, so sums match the model in any order.
+function msTicks(milliseconds: unknown): number {
+  if (!finiteNumber(milliseconds)) return 0;
+  const single = Math.fround(milliseconds);
+  return single > 0 ? Math.ceil(single * TICKS_PER_MS) : 0;
+}
+
 function effectDelayTicks(effect: Record<string, unknown>): number {
   if (effect.type === "reverb") return REVERB_DELAY_MS * TICKS_PER_MS;
+  if (effect.type === "delay") return msTicks(effect.time_ms);
   return effectLookaheadTicks(effect);
 }
 
 function effectLookaheadTicks(effect: Record<string, unknown>): number {
-  if (effect.type !== "compressor" || !finiteNumber(effect.lookahead_ms))
-    return 0;
-  const lookahead = Math.fround(effect.lookahead_ms);
-  return lookahead > 0 ? Math.ceil(lookahead * TICKS_PER_MS) : 0;
+  return effect.type === "compressor" || effect.type === "expander"
+    ? msTicks(effect.lookahead_ms)
+    : 0;
 }
 
 function chainLoad(effects: unknown): {
@@ -3251,11 +3389,19 @@ function chainLoad(effects: unknown): {
   return load;
 }
 
-// The bus holds state throughout; `edges` mark where each clip's effects start and stop.
 interface TrackAudioLoad {
+  readonly id: string;
   readonly count: number;
   readonly delay: number;
-  readonly edges: readonly AudioLoadEdge[];
+  readonly clips: readonly ClipEffectHold[];
+  readonly route: RoutedNode;
+}
+
+interface ClipEffectHold {
+  readonly startLessOwnAndTrackLead: number;
+  readonly end: number;
+  readonly count: number;
+  readonly delay: number;
 }
 
 interface AudioLoadEdge {
@@ -3263,6 +3409,87 @@ interface AudioLoadEdge {
   readonly ends: boolean;
   readonly count: number;
   readonly delay: number;
+}
+
+function routedNode(label: string, audio: unknown): RoutedNode {
+  const record = isRecord(audio) ? audio : {};
+  const sends = Array.isArray(record.sends) ? record.sends : [];
+  return {
+    label,
+    output: record.output == null ? undefined : text(record.output),
+    sends: sends.map((send: unknown) => (isRecord(send) ? text(send.to) : "")),
+    lookahead: chainLoad(record.effects).lookahead,
+    keys: effectKeys(record.effects),
+  };
+}
+
+function audioBuses(master: unknown): readonly unknown[] {
+  return isRecord(master) && Array.isArray(master.buses) ? master.buses : [];
+}
+
+// Mirrors `Project::audio_routing` and the alignment `Project::audio_effect_load` counts.
+function routedAudio(
+  master: unknown,
+  tracks: readonly (TrackAudioLoad | undefined)[],
+): RoutedAudio {
+  const buses = audioBuses(master).filter(isRecord);
+  const masterEffects = isRecord(master) ? master.effects : undefined;
+  return routeAudio(
+    tracks.map((track) => track?.route ?? routedNode("track ", undefined)),
+    tracks.map((track) => track?.id ?? ""),
+    buses.map((bus) => routedNode(`bus ${text(bus.id)}`, bus)),
+    buses.map((bus) => text(bus.id)),
+    {
+      lookahead: chainLoad(masterEffects).lookahead,
+      keys: effectKeys(masterEffects),
+    },
+  );
+}
+
+function validSends(sends: unknown): boolean {
+  return (
+    sends === undefined ||
+    (Array.isArray(sends) && sends.length <= MAX_AUDIO_SENDS)
+  );
+}
+
+// Mirrors the bus and send checks of the model's `validate_audio_graph`.
+function busProblems(master: unknown, tracks: readonly unknown[]): string[] {
+  const problems: string[] = [];
+  const buses = audioBuses(master);
+  if (buses.length > MAX_AUDIO_BUSES)
+    problems.push(
+      `project has ${buses.length} audio buses; the maximum is ${MAX_AUDIO_BUSES}`,
+    );
+  for (const bus of buses)
+    if (!(
+      isRecord(bus) &&
+      validScalarAnimation(bus.gain, 0, MAX_GAIN) &&
+      validScalarAnimation(bus.pan, -1, 1) &&
+      validEffects(bus.effects) &&
+      validSends(bus.sends)
+    ))
+      problems.push(
+        `bus ${isRecord(bus) ? text(bus.id) : ""} has invalid audio bus settings`,
+      );
+  const senders = [
+    ...tracks.map((track): [string, unknown] =>
+      isRecord(track) ? [`track ${text(track.id)}`, track.audio] : ["", {}],
+    ),
+    ...buses.map((bus): [string, unknown] =>
+      isRecord(bus) ? [`bus ${text(bus.id)}`, bus] : ["", {}],
+    ),
+  ];
+  for (const [label, audio] of senders) {
+    const sends = isRecord(audio) ? audio.sends : undefined;
+    if (!Array.isArray(sends)) continue;
+    for (const send of sends)
+      if (!(isRecord(send) && validScalarAnimation(send.gain, 0, MAX_GAIN)))
+        problems.push(
+          `${label} has an invalid send to bus ${isRecord(send) ? text(send.to) : ""}`,
+        );
+  }
+  return problems;
 }
 
 // Mirrors `Clip::stretches_audio`.
@@ -3290,7 +3517,7 @@ function trackAudioLoad(track: unknown): TrackAudioLoad | undefined {
   const bus = chainLoad(
     isRecord(track.audio) ? track.audio.effects : undefined,
   );
-  const edges: AudioLoadEdge[] = [];
+  const clips: ClipEffectHold[] = [];
   if (Array.isArray(track.clips))
     for (const clip of track.clips) {
       if (!isRecord(clip) || !isRecord(clip.audio)) continue;
@@ -3307,31 +3534,60 @@ function trackAudioLoad(track: unknown): TrackAudioLoad | undefined {
         start: number;
         end: number;
       };
-      edges.push({ at: Math.max(0, start - lead), ends: false, ...own });
-      edges.push({ at: end, ends: true, ...own });
+      clips.push({
+        startLessOwnAndTrackLead: start - lead,
+        end,
+        count: own.count,
+        delay: own.delay,
+      });
     }
-  return { count: bus.count, delay: bus.delay, edges };
+  return {
+    id: text(track.id),
+    count: bus.count,
+    delay: bus.delay,
+    clips,
+    route: routedNode(`track ${text(track.id)}`, track.audio),
+  };
 }
 
 /**
- * Mirrors `Project::audio_effect_load`. Master and track effects hold state throughout; a clip's
- * hold from {@link AUDIO_EFFECT_STATE_MARGIN_MS} plus lookahead before its start to its end.
- * Each limit reports its peak and the earliest tick it is reached, in whole ticks, to match the
- * native result.
+ * Mirrors `Project::audio_effect_load`. Master, bus and track effects hold state throughout, as
+ * does each routing edge that waits for a longer path; a clip's hold from
+ * {@link AUDIO_EFFECT_STATE_MARGIN_MS} plus lookahead before its start to its end. Each limit
+ * reports its peak and the earliest tick it is reached, in whole ticks, to match the native
+ * result.
  */
 function audioEffectProblems(
   master: unknown,
   tracks: readonly (TrackAudioLoad | undefined)[],
+  routed: RoutedAudio,
 ): string[] {
   const held = chainLoad(isRecord(master) ? master.effects : undefined);
   let effects = held.count;
-  let delay = held.delay;
+  let delay = held.delay + routed.edgeDelay;
+  for (const bus of audioBuses(master)) {
+    const load = chainLoad(isRecord(bus) ? bus.effects : undefined);
+    effects += load.count;
+    delay += load.delay;
+  }
   for (const track of tracks) {
     if (track === undefined) continue;
     effects += track.count;
     delay += track.delay;
   }
-  const edges = tracks.flatMap((track) => track?.edges ?? []);
+  const edges = tracks.flatMap((track, position): AudioLoadEdge[] => {
+    if (track === undefined) return [];
+    const laterLead = routed.trackLeads[position] - held.lookahead;
+    return track.clips.flatMap(({ count, delay, ...clip }) => [
+      {
+        at: Math.max(0, clip.startLessOwnAndTrackLead - laterLead),
+        ends: false,
+        count,
+        delay,
+      },
+      { at: clip.end, ends: true, count, delay },
+    ]);
+  });
   // Starts sort before ends at one position: a clip ending where another starts overlaps it.
   edges.sort((a, b) => a.at - b.at || Number(a.ends) - Number(b.ends));
   const peak = { effects, effectsAt: 0, delay, delayAt: 0 };
@@ -3362,19 +3618,6 @@ function audioEffectProblems(
   return problems;
 }
 
-function validDucking(ducking: unknown): boolean {
-  return (
-    isRecord(ducking) &&
-    finiteNumber(ducking.threshold) &&
-    ducking.threshold > 0 &&
-    finiteNumber(ducking.depth_db) &&
-    ducking.depth_db >= MIN_LEVEL_DB &&
-    ducking.depth_db <= 0 &&
-    positiveMs(ducking.attack_ms) &&
-    positiveMs(ducking.release_ms)
-  );
-}
-
 function validTrackAudio(audio: unknown): boolean {
   if (audio === undefined) return true;
   return (
@@ -3382,7 +3625,7 @@ function validTrackAudio(audio: unknown): boolean {
     validScalarAnimation(audio.gain, 0, MAX_GAIN) &&
     validScalarAnimation(audio.pan, -1, 1) &&
     validEffects(audio.effects) &&
-    (audio.ducking == null || validDucking(audio.ducking))
+    validSends(audio.sends)
   );
 }
 
@@ -5333,6 +5576,7 @@ function nodeInputs(op: Record<string, unknown>): [string, unknown][] {
     }
     case "transform":
     case "shape_mask":
+    case "time_offset":
       return [["input", op.input]];
     case "transition":
       return [
@@ -5364,6 +5608,197 @@ function nodeInputs(op: Record<string, unknown>): [string, unknown][] {
     default:
       return [];
   }
+}
+
+// Mirrors the model's `Graph`.
+interface NodeGraph {
+  readonly ops: readonly Record<string, unknown>[];
+  readonly ids: readonly string[];
+  readonly positions: ReadonlyMap<string, number>;
+  readonly inputs: readonly (readonly number[])[];
+  readonly order: readonly number[];
+}
+
+function nodeGraph(composition: Record<string, unknown>): NodeGraph {
+  const nodes = (
+    Array.isArray(composition.nodes) ? (composition.nodes as unknown[]) : []
+  ).map((node) => (isRecord(node) ? node : {}));
+  const ops = nodes.map((node) => (isRecord(node.op) ? node.op : {}));
+  const ids = nodes.map((node) => text(node.id));
+  const positions = new Map<string, number>();
+  ids.forEach((id, position) => {
+    if (!positions.has(id)) positions.set(id, position);
+  });
+  const inputs = ops.map((op) =>
+    nodeInputs(op).flatMap(([, target]) => {
+      const position = target == null ? undefined : positions.get(text(target));
+      return position === undefined ? [] : [position];
+    }),
+  );
+  const order: number[] = [];
+  const entered = ops.map(() => false);
+  for (let root = 0; root < ops.length; root += 1) {
+    if (entered[root]) continue;
+    entered[root] = true;
+    const stack: [number, number][] = [[root, 0]];
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      if (top[1] === inputs[top[0]].length) {
+        order.push(top[0]);
+        stack.pop();
+        continue;
+      }
+      const input = inputs[top[0]][top[1]++];
+      if (!entered[input]) {
+        entered[input] = true;
+        stack.push([input, 0]);
+      }
+    }
+  }
+  return { ops, ids, positions, inputs, order };
+}
+
+function hasTimeOffsets(composition: Record<string, unknown>): boolean {
+  return (
+    Array.isArray(composition.nodes) &&
+    composition.nodes.some(
+      (node: unknown) =>
+        isRecord(node) && isRecord(node.op) && node.op.type === "time_offset",
+    )
+  );
+}
+
+// Mirrors the model's `Graph::reaching`.
+function nodesReaching(
+  graph: NodeGraph,
+  found: (op: Record<string, unknown>) => boolean,
+): boolean[] {
+  const reaches = graph.ops.map(() => false);
+  for (const position of graph.order)
+    reaches[position] =
+      found(graph.ops[position]) ||
+      graph.inputs[position].some((input) => reaches[input]);
+  return reaches;
+}
+
+// Mirrors the model's `ensure_no_group_input_is_shifted`.
+function offsetOverGroupInput(
+  composition: Record<string, unknown>,
+): string | undefined {
+  if (!hasTimeOffsets(composition)) return undefined;
+  const graph = nodeGraph(composition);
+  const reaches = nodesReaching(graph, (op) => op.type === "group_input");
+  const position = graph.ops.findIndex(
+    (op, at) =>
+      op.type === "time_offset" &&
+      graph.inputs[at].some((input) => reaches[input]),
+  );
+  return position < 0 ? undefined : graph.ids[position];
+}
+
+// Mirrors the model's `depth_and_inlined_nodes`.
+function depthAndInlinedNodes(
+  composition: Record<string, unknown>,
+  drawn: readonly { depth: number; nodes: number }[],
+): { depth: number; nodes: number } {
+  const graph = nodeGraph(composition);
+  const over = MAX_INLINED_NODES + 1;
+  const cost = graph.ops.map(() => 0);
+  const nesting = graph.ops.map(() => 0);
+  const walkedFor = graph.ops.map(() => -1);
+  let total = 0;
+  for (const position of graph.order) {
+    const below = Math.max(
+      0,
+      ...graph.inputs[position].map((input) => nesting[input]),
+    );
+    if (graph.ops[position].type !== "time_offset") {
+      nesting[position] = Math.max(below, drawn[position].depth);
+      cost[position] = drawn[position].nodes;
+    } else {
+      nesting[position] = below + 1;
+      let again = 0;
+      const pending = [...graph.inputs[position]];
+      while (pending.length > 0 && total + again < over) {
+        const read = pending.pop()!;
+        if (walkedFor[read] === position) continue;
+        walkedFor[read] = position;
+        again += cost[read];
+        if (graph.ops[read].type !== "time_offset")
+          pending.push(...graph.inputs[read]);
+      }
+      cost[position] = drawn[position].nodes + again;
+    }
+    total = Math.min(total + cost[position], over);
+  }
+  return { depth: Math.max(0, ...nesting) + 1, nodes: total };
+}
+
+interface ShiftedClipRead {
+  readonly composition: string;
+  readonly node: string;
+}
+
+// Mirrors the model's `shifted_clip_reads`.
+function shiftedClipReads(
+  compositions: ReadonlyMap<string, Record<string, unknown>>,
+): ReadonlyMap<string, ShiftedClipRead> {
+  const shifted = new Map<string, ShiftedClipRead>();
+  if (![...compositions.values()].some(hasTimeOffsets)) return shifted;
+  const groups = (composition: Record<string, unknown>): string[] =>
+    (Array.isArray(composition.nodes) ? composition.nodes : []).flatMap(
+      (node: unknown) =>
+        isRecord(node) &&
+        isRecord(node.op) &&
+        node.op.type === "group" &&
+        compositions.has(text(node.op.composition))
+          ? [text(node.op.composition)]
+          : [],
+    );
+  const drawsClip = new Map<string, boolean>();
+  const walking = new Set<string>();
+  for (const root of compositions.keys()) {
+    const stack: [string, boolean][] = [[root, false]];
+    while (stack.length > 0) {
+      const [id, expanded] = stack.pop()!;
+      if (drawsClip.has(id)) continue;
+      const composition = compositions.get(id)!;
+      if (!expanded) {
+        if (walking.has(id)) continue;
+        walking.add(id);
+        stack.push([id, true]);
+        for (const inner of groups(composition))
+          if (!drawsClip.has(inner)) stack.push([inner, false]);
+        continue;
+      }
+      const graph = nodeGraph(composition);
+      const reaches = nodesReaching(
+        graph,
+        (op) =>
+          op.type === "clip" ||
+          (op.type === "group" && drawsClip.get(text(op.composition)) === true),
+      );
+      const output =
+        composition.output == null
+          ? undefined
+          : graph.positions.get(text(composition.output));
+      drawsClip.set(id, output !== undefined && reaches[output]);
+      for (let position = 0; position < graph.ops.length; position += 1) {
+        const op = graph.ops[position];
+        let read: ShiftedClipRead | undefined;
+        if (op.type === "time_offset") {
+          if (graph.inputs[position].some((input) => reaches[input]))
+            read = { composition: id, node: graph.ids[position] };
+        } else if (op.type === "group")
+          read = shifted.get(text(op.composition));
+        if (read !== undefined) {
+          shifted.set(id, read);
+          break;
+        }
+      }
+    }
+  }
+  return shifted;
 }
 
 // One entry per node: the composition it draws through a group or composition source, if any.
@@ -5456,24 +5891,28 @@ function compositionExpansion(
       }
       let depth = 1;
       let nodes = 0;
-      for (const target of drawn) {
-        const inner =
-          target === undefined ? { depth: 0, nodes: 1 } : walked.get(target)!;
+      const inners = drawn.map((target) =>
+        target === undefined ? { depth: 0, nodes: 1 } : walked.get(target)!,
+      );
+      for (const inner of inners) {
         depth = Math.max(depth, inner.depth + 1);
         // Clamp so repeated doubling cannot reach Infinity.
         nodes = Math.min(nodes + inner.nodes, MAX_INLINED_NODES + 1);
       }
+      const composition = compositions.get(id)!;
+      if (hasTimeOffsets(composition))
+        ({ depth, nodes } = depthAndInlinedNodes(composition, inners));
       walked.set(id, { depth, nodes });
     }
     const { depth, nodes } = walked.get(root)!;
     if (depth > MAX_COMPOSITION_DEPTH)
       return {
-        problem: `composition ${root} nests compositions more than ${MAX_COMPOSITION_DEPTH} deep`,
+        problem: `composition ${root} nests compositions and time offsets more than ${MAX_COMPOSITION_DEPTH} deep`,
       };
     total += nodes;
     if (total > MAX_INLINED_NODES)
       return {
-        problem: `compositions draw more than ${MAX_INLINED_NODES} nodes, counting each group and composition source as the nodes it draws`,
+        problem: `compositions draw more than ${MAX_INLINED_NODES} nodes, counting each group and composition source as the nodes it draws and each time offset as the nodes it draws again`,
       };
   }
   return {
@@ -5820,6 +6259,11 @@ function compositionProblems(
       break;
     }
   }
+  const shifting = offsetOverGroupInput(composition);
+  if (shifting !== undefined)
+    problems.push(
+      `time offset node ${shifting} of composition ${id} shifts a group input`,
+    );
   return problems;
 }
 
@@ -5882,42 +6326,6 @@ function matteProblems(
     }
   }
   return problems;
-}
-
-// Tracks whose ducking sidechain leads back to themselves. Each track names at most one sidechain,
-// so each step is visited once over all walks. A repeated id means its first track, as in Rust.
-function duckingCycles(tracks: readonly Track[]): ReadonlySet<string> {
-  const sidechains = new Map<string, string | undefined>();
-  for (const track of tracks) {
-    if (!isRecord(track) || sidechains.has(text(track.id))) continue;
-    const audio = track.audio;
-    const ducking = isRecord(audio) ? audio.ducking : undefined;
-    sidechains.set(
-      text(track.id),
-      isRecord(ducking) ? text(ducking.sidechain_track) : undefined,
-    );
-  }
-  const cyclic = new Set<string>();
-  // A walk that meets its own mark has closed a cycle.
-  const walkOf = new Map<string, number>();
-  let walk = 0;
-  for (const start of sidechains.keys()) {
-    walk += 1;
-    let cursor: string | undefined = start;
-    const path: string[] = [];
-    while (cursor !== undefined && sidechains.has(cursor)) {
-      const seen = walkOf.get(cursor);
-      if (seen !== undefined) {
-        if (seen === walk)
-          for (const id of path.slice(path.indexOf(cursor))) cyclic.add(id);
-        break;
-      }
-      walkOf.set(cursor, walk);
-      path.push(cursor);
-      cursor = sidechains.get(cursor);
-    }
-  }
-  return cyclic;
 }
 
 /** What a {@link LintIssue} is about. */
@@ -6007,12 +6415,28 @@ export type LintIssue =
       readonly track: string;
       readonly style: string;
     }
+  /**
+   * A clip whose composition reads one host-supplied video at more than four other times through
+   * `time_offset` nodes. Each such read keeps a decoder of its own.
+   */
+  | {
+      readonly kind: "many_shifted_reads";
+      readonly clip: string;
+      readonly source: string;
+      /** The reads at other times. */
+      readonly count: number;
+    }
   /** A text animator that sets no property, which changes nothing. */
   | {
       readonly kind: "empty_text_animator";
       readonly owner: LintOwner;
       /** Such as `style.animators[0]`, or `root.children[1].text_animators[0]` in a layout. */
       readonly at: string;
+    }
+  /** A clip or `transform` node marked `motion_blur` whose transform never changes. */
+  | {
+      readonly kind: "motion_blur_without_motion";
+      readonly owner: LintOwner;
     }
   /** A highlight over a text with no timed run (a caption track: none in any cue), which draws nothing. */
   | {
@@ -6029,7 +6453,8 @@ export interface LintBinding {
 /**
  * A valid project's non-fatal diagnostics from the engine's `Project::lint`, in a fixed order:
  * unused sources, shapes generators, HDR sources, each track's clips, transitions and cues,
- * composition nodes, then generated sources' trees. Diagnostics never block a load or export.
+ * transform nodes marked for motion blur, composition nodes, then generated sources' trees.
+ * Diagnostics never block a load or export.
  *
  * @throws The binding's error when the project does not load, as for `loadProject`.
  */

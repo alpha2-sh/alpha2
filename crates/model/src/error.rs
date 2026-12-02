@@ -1,4 +1,7 @@
-use crate::{ClipId, CompositionId, DataSetId, EffectProblem, EffectResourceId, NodeId, TrackId};
+use crate::{
+    AudioNodeRef, BusId, ClipId, CompositionId, DataSetId, EffectProblem, EffectResourceId, NodeId,
+    TrackId,
+};
 use alpha2_media::SourceId;
 use std::fmt;
 
@@ -40,6 +43,8 @@ pub enum DataOwner {
     Track(TrackId),
     /// The master bus.
     Master,
+    /// A bus.
+    Bus(BusId),
     /// A timeline transition's effect.
     Transition {
         /// Its track.
@@ -66,6 +71,7 @@ impl fmt::Display for DataOwner {
             Self::Clip(clip) => write!(formatter, "clip {clip}"),
             Self::Track(track) => write!(formatter, "track {track}"),
             Self::Master => formatter.write_str("the master bus"),
+            Self::Bus(bus) => write!(formatter, "bus {bus}"),
             Self::Transition { track, from, to } => {
                 write!(formatter, "track {track} transition {from} to {to}")
             }
@@ -299,19 +305,55 @@ pub enum ModelError {
         /// Clip containing the invalid audio data.
         clip: ClipId,
     },
-    /// A track bus has an invalid gain, pan, effect, or ducking parameter.
+    /// A track bus has an invalid gain, pan or effect parameter, or too many sends.
     InvalidTrackAudio {
         /// Track containing the invalid bus data.
         track: TrackId,
     },
     /// The project master bus has an invalid gain, effect, or limiter parameter.
     InvalidMasterAudio,
-    /// A ducking sidechain names a missing track, itself, or forms a cycle.
-    InvalidDuckingSidechain {
-        /// Track whose ducking reference is unusable.
-        track: TrackId,
-        /// Referenced sidechain track.
-        sidechain: TrackId,
+    /// A bus has an invalid gain, pan or effect parameter, or too many sends.
+    InvalidAudioBus {
+        /// Bus containing the invalid data.
+        bus: BusId,
+    },
+    /// A send has an invalid gain.
+    InvalidAudioSend {
+        /// Track or bus the send is on.
+        from: AudioNodeRef,
+        /// Bus the send names.
+        to: BusId,
+    },
+    /// An output or send names a bus the project does not have.
+    UnknownAudioBus {
+        /// Track or bus whose output or send it is.
+        from: AudioNodeRef,
+        /// The missing bus.
+        bus: BusId,
+    },
+    /// Two buses share an id.
+    DuplicateAudioBus {
+        /// The repeated id.
+        bus: BusId,
+    },
+    /// Outputs, sends and effect keys lead from a track or bus back to itself.
+    AudioRoutingCycle {
+        /// The first track or bus, in document order, on a cycle.
+        node: AudioNodeRef,
+    },
+    /// The project holds more buses than [`crate::MAX_AUDIO_BUSES`].
+    TooManyAudioBuses {
+        /// Number supplied by the document.
+        found: usize,
+        /// Largest supported count.
+        maximum: usize,
+    },
+    /// An effect's `sidechain` names a track or bus the project does not have.
+    UnknownAudioSidechain {
+        /// Track or bus whose effect it is; `None` is the master.
+        owner: Option<AudioNodeRef>,
+        /// The missing track or bus.
+        sidechain: AudioNodeRef,
     },
     /// A clip names an absent composition.
     UnknownComposition {
@@ -410,13 +452,22 @@ pub enum ModelError {
         /// The composition it names.
         target: CompositionId,
     },
+    /// A time offset node reads what has no other time.
+    InvalidTimeOffset {
+        /// The composition.
+        composition: CompositionId,
+        /// The time offset node.
+        node: NodeId,
+        /// What its input reaches.
+        problem: crate::TimeOffsetProblem,
+    },
     /// A composition uses itself through group nodes or composition sources.
     CompositionUsesItself {
         /// A composition on the loop.
         composition: CompositionId,
     },
-    /// Compositions nest, through group nodes or composition sources, more than
-    /// [`crate::MAX_COMPOSITION_DEPTH`] deep.
+    /// Compositions nest, through group nodes, composition sources or time offset nodes, more
+    /// than [`crate::MAX_COMPOSITION_DEPTH`] deep.
     CompositionNestedTooDeep {
         /// The first such composition, in document order.
         composition: CompositionId,
@@ -424,7 +475,8 @@ pub enum ModelError {
         maximum: usize,
     },
     /// The compositions draw more than [`crate::MAX_INLINED_NODES`] nodes, counting each group
-    /// node and composition-source media node as the nodes it draws.
+    /// node and composition-source media node as the nodes it draws and each time offset node
+    /// as the nodes it draws again.
     TooManyInlinedNodes {
         /// Largest supported count.
         maximum: usize,
@@ -671,6 +723,8 @@ pub enum ModelError {
     InvalidBackground,
     /// The color pipeline's HDR peak is outside [`crate::HDR_PEAK_NITS_RANGE`].
     InvalidColorPipeline,
+    /// A field of the project's shutter is out of range.
+    InvalidShutter(crate::ShutterProblem),
     /// The project sample rate is outside the supported DSP interval.
     UnsupportedSampleRate {
         /// Supplied rate.
@@ -698,6 +752,8 @@ pub enum ErrorSubject<'a> {
     DataSet(&'a DataSetId),
     /// An effect resource.
     EffectResource(&'a EffectResourceId),
+    /// An audio bus.
+    Bus(&'a BusId),
 }
 
 impl ModelError {
@@ -705,8 +761,9 @@ impl ModelError {
     ///
     /// An overlap names its second clip, a duplicate transition its track.
     #[must_use]
+    #[expect(clippy::too_many_lines, reason = "one arm per subject")]
     pub const fn subject(&self) -> Option<ErrorSubject<'_>> {
-        use ErrorSubject::{Clip, Composition, DataSet, EffectResource, Source, Track};
+        use ErrorSubject::{Bus, Clip, Composition, DataSet, EffectResource, Source, Track};
         Some(match self {
             Self::UnsupportedSchemaVersion { .. }
             | Self::TooManyDataSets { .. }
@@ -721,17 +778,21 @@ impl ModelError {
             | Self::TooManyClips { .. }
             | Self::TooManyAudioEffects { .. }
             | Self::TooMuchAudioDelay { .. }
+            | Self::TooManyAudioBuses { .. }
+            | Self::UnknownAudioSidechain { owner: None, .. }
             | Self::ZeroCanvasDimension
             | Self::CanvasDimensionTooLarge { .. }
             | Self::CanvasPixelBudgetExceeded { .. }
             | Self::InvalidBackground
             | Self::InvalidColorPipeline
+            | Self::InvalidShutter(_)
             | Self::UnsupportedSampleRate { .. } => return None,
             Self::DuplicateDataSetId(data) | Self::InvalidDataSet { data, .. } => DataSet(data),
             Self::InvalidDataBinding { owner, .. } => match owner {
                 DataOwner::Clip(clip) | DataOwner::Transition { from: clip, .. } => Clip(clip),
                 DataOwner::Track(track) => Track(track),
                 DataOwner::Master => return None,
+                DataOwner::Bus(bus) => Bus(bus),
                 DataOwner::Node { composition, .. } => Composition(composition),
                 DataOwner::Source(source) => Source(source),
             },
@@ -759,9 +820,18 @@ impl ModelError {
             | Self::InvalidAdjustmentSource { source } => Source(source),
             Self::DuplicateEffectResourceId(resource)
             | Self::EmptyEffectResourceLocator { resource } => EffectResource(resource),
+            Self::InvalidAudioBus { bus } | Self::DuplicateAudioBus { bus } => Bus(bus),
+            Self::InvalidAudioSend { from: node, .. }
+            | Self::UnknownAudioBus { from: node, .. }
+            | Self::UnknownAudioSidechain {
+                owner: Some(node), ..
+            }
+            | Self::AudioRoutingCycle { node } => match node {
+                AudioNodeRef::Track(track) => Track(track),
+                AudioNodeRef::Bus(bus) => Bus(bus),
+            },
             Self::DuplicateTrackId(track)
             | Self::InvalidTrackAudio { track }
-            | Self::InvalidDuckingSidechain { track, .. }
             | Self::InvalidCaptions { track }
             | Self::UnknownCaptionStyle { track, .. }
             | Self::InvalidCaptionCueStyle { track, .. }
@@ -800,6 +870,7 @@ impl ModelError {
             | Self::InvalidNodeSource { composition, .. }
             | Self::InvalidCompositionPorts { composition }
             | Self::UnknownGroupComposition { composition, .. }
+            | Self::InvalidTimeOffset { composition, .. }
             | Self::CompositionUsesItself { composition }
             | Self::CompositionNestedTooDeep { composition, .. }
             | Self::UnknownNodeResource { composition, .. } => Composition(composition),
@@ -901,9 +972,35 @@ impl fmt::Display for ModelError {
             Self::InvalidMasterAudio => {
                 write!(formatter, "the project master bus is invalid")
             }
-            Self::InvalidDuckingSidechain { track, sidechain } => write!(
+            Self::InvalidAudioBus { bus } => {
+                write!(formatter, "bus {bus} has invalid audio bus settings")
+            }
+            Self::InvalidAudioSend { from, to } => {
+                write!(formatter, "{from} has an invalid send to bus {to}")
+            }
+            Self::UnknownAudioBus { from, bus } => {
+                write!(formatter, "{from} routes to unknown bus {bus}")
+            }
+            Self::DuplicateAudioBus { bus } => write!(formatter, "duplicate bus id {bus}"),
+            Self::AudioRoutingCycle { node } => {
+                write!(formatter, "{node} is on an audio routing cycle")
+            }
+            Self::TooManyAudioBuses { found, maximum } => {
+                write!(
+                    formatter,
+                    "project has {found} audio buses; the maximum is {maximum}"
+                )
+            }
+            Self::UnknownAudioSidechain {
+                owner: Some(owner),
+                sidechain,
+            } => write!(formatter, "{owner} keys an effect from unknown {sidechain}"),
+            Self::UnknownAudioSidechain {
+                owner: None,
+                sidechain,
+            } => write!(
                 formatter,
-                "track {track} cannot duck from sidechain track {sidechain}"
+                "the master bus keys an effect from unknown {sidechain}"
             ),
             Self::UnknownComposition { clip, composition } => {
                 write!(
@@ -981,6 +1078,14 @@ impl fmt::Display for ModelError {
                 formatter,
                 "group node {node} of composition {composition} names unknown composition {target}"
             ),
+            Self::InvalidTimeOffset {
+                composition,
+                node,
+                problem,
+            } => write!(
+                formatter,
+                "time offset node {node} of composition {composition} {problem}"
+            ),
             Self::CompositionUsesItself { composition } => {
                 write!(formatter, "composition {composition} uses itself")
             }
@@ -989,11 +1094,11 @@ impl fmt::Display for ModelError {
                 maximum,
             } => write!(
                 formatter,
-                "composition {composition} nests compositions more than {maximum} deep"
+                "composition {composition} nests compositions and time offsets more than {maximum} deep"
             ),
             Self::TooManyInlinedNodes { maximum } => write!(
                 formatter,
-                "compositions draw more than {maximum} nodes, counting each group and composition source as the nodes it draws"
+                "compositions draw more than {maximum} nodes, counting each group and composition source as the nodes it draws and each time offset as the nodes it draws again"
             ),
             Self::FrameDrawsTooManyNodes {
                 clip,
@@ -1168,6 +1273,7 @@ impl fmt::Display for ModelError {
             Self::InvalidColorPipeline => {
                 formatter.write_str("the HDR peak must be within 100..=10000 nits")
             }
+            Self::InvalidShutter(problem) => problem.fmt(formatter),
             Self::TooManyDataSets { found, maximum } => write!(
                 formatter,
                 "project has {found} data sets; the maximum is {maximum}"

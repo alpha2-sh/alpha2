@@ -145,7 +145,7 @@ test("a chain of compositions as long as a project holds is validated without ex
   }));
   document.timeline.tracks[0].clips[0].composition = { id: "c0" };
   assert.deepEqual(validateProject(document), [
-    "composition c0 nests compositions more than 64 deep",
+    "composition c0 nests compositions and time offsets more than 64 deep",
   ]);
   document.compositions[9_999] = {
     id: "c9999",
@@ -300,16 +300,17 @@ test("group nodes are checked against their target's controls in time linear in 
   await assertValidationScales("group nodes and controls", 5, withGroups);
 });
 
-test("more tracks than a project holds are refused before their ducking is followed", async () => {
-  const ducking = (sidechain_track) => ({
-    ducking: {
-      sidechain_track,
-      threshold: 0.1,
-      depth_db: -12,
-      attack_ms: 5,
-      release_ms: 100,
-    },
-  });
+const ducker = (track) => ({
+  type: "ducker",
+  sidechain: { track },
+  threshold: { mode: "constant", value: 0.1 },
+  depth_db: { mode: "constant", value: -12 },
+  attack_ms: 5,
+  release_ms: 100,
+});
+
+test("more tracks than a project holds are refused before their keys are followed", async () => {
+  const ducking = (track) => ({ effects: [ducker(track)] });
   const tracks = (count) => [
     ...Array.from({ length: count }, (_, index) => ({
       id: `t${index}`,
@@ -337,8 +338,8 @@ test("more tracks than a project holds are refused before their ducking is follo
   const within = project();
   within.timeline.tracks = tracks(254);
   assert.deepEqual(validateProject(within), [
-    "track a has an unusable ducking sidechain",
-    "track b has an unusable ducking sidechain",
+    "track a is on an audio routing cycle",
+    "track b is on an audio routing cycle",
   ]);
 });
 
@@ -469,7 +470,14 @@ test("audio gain and pan are range checked like the engine checks them", () => {
     },
     pan: constant(-0.5),
     fade_in: 12000,
-    effects: [{ type: "reverb", room_size: 0.5, damping: 0.5, mix: 0.2 }],
+    effects: [
+      {
+        type: "reverb",
+        room_size: 0.5,
+        damping: 0.5,
+        mix: { mode: "constant", value: 0.2 },
+      },
+    ],
   };
   assert.deepEqual(validateProject(valid), []);
 });
@@ -477,7 +485,14 @@ test("audio gain and pan are range checked like the engine checks them", () => {
 test("the audio effects a project holds at once are bounded, as the engine bounds them", () => {
   const eq = {
     type: "eq",
-    bands: [{ kind: "peaking", frequency_hz: 1000, q: 1, gain_db: 3 }],
+    bands: [
+      {
+        kind: "peaking",
+        frequency_hz: { mode: "constant", value: 1000 },
+        q: { mode: "constant", value: 1 },
+        gain_db: { mode: "constant", value: 3 },
+      },
+    ],
   };
   const start = 10 * TICKS_PER_SECOND;
   const withClips = (count, period, effects) => {
@@ -515,7 +530,14 @@ test("the audio effects a project holds at once are bounded, as the engine bound
     validateProject(withClips(MAX_AUDIO_EFFECTS / 16 + 1, apart, eqs)),
     [],
   );
-  const reverb = [{ type: "reverb", room_size: 0.5, damping: 0.5, mix: 0.25 }];
+  const reverb = [
+    {
+      type: "reverb",
+      room_size: 0.5,
+      damping: 0.5,
+      mix: { mode: "constant", value: 0.25 },
+    },
+  ];
   assert.deepEqual(validateProject(withClips(751, apart, reverb)), []);
   assert.deepEqual(validateProject(withClips(2000, apart, reverb)), []);
   assert.deepEqual(validateProject(withClips(751, 0, reverb)), [
@@ -589,49 +611,18 @@ test("a video source declares whether it carries audio", () => {
   assert.deepEqual(validateProject(withAudio), []);
 });
 
-test("ducking may name any track", () => {
+test("a ducker may be keyed by any other track", () => {
   assert.deepEqual(
-    validateProject(
-      withAudioTrack({
-        ducking: {
-          sidechain_track: "a1",
-          threshold: 0.1,
-          depth_db: -12,
-          attack_ms: 5,
-          release_ms: 100,
-        },
-      }),
-    ).filter((problem) => problem.includes("ducking")),
-    ["track a1 has an unusable ducking sidechain"],
+    validateProject(withAudioTrack({ effects: [ducker("a1")] })),
+    ["track a1 is on an audio routing cycle"],
   );
-
   assert.deepEqual(
-    validateProject(
-      withAudioTrack({
-        ducking: {
-          sidechain_track: "v1",
-          threshold: 0.1,
-          depth_db: -12,
-          attack_ms: 5,
-          release_ms: 100,
-        },
-      }),
-    ),
+    validateProject(withAudioTrack({ effects: [ducker("v1")] })),
     [],
   );
-
-  assert.ok(
-    validateProject(
-      withAudioTrack({
-        ducking: {
-          sidechain_track: "absent",
-          threshold: 0.1,
-          depth_db: -12,
-          attack_ms: 5,
-          release_ms: 100,
-        },
-      }),
-    ).some((problem) => problem.includes("unknown track")),
+  assert.deepEqual(
+    validateProject(withAudioTrack({ effects: [ducker("absent")] })),
+    ["track a1 keys an effect from unknown track absent"],
   );
 });
 
@@ -705,29 +696,12 @@ test("validation mirrors effect, visual, bus, transition, and cycle invariants",
   );
 
   const cycle = project();
-  cycle.timeline.tracks[0].audio = {
-    ducking: {
-      sidechain_track: "a1",
-      threshold: 0.1,
-      depth_db: -12,
-      attack_ms: 5,
-      release_ms: 100,
-    },
-  };
-  cycle.timeline.tracks[1].audio = {
-    ducking: {
-      sidechain_track: "v1",
-      threshold: 0.1,
-      depth_db: -12,
-      attack_ms: 5,
-      release_ms: 100,
-    },
-  };
-  assert.ok(
-    validateProject(cycle).some((problem) =>
-      problem.includes("unusable ducking sidechain"),
-    ),
-  );
+  cycle.timeline.tracks[0].audio = { effects: [ducker("a1")] };
+  cycle.timeline.tracks[1].audio = { effects: [ducker("v1")] };
+  assert.deepEqual(validateProject(cycle), [
+    "track v1 is on an audio routing cycle",
+    "track a1 is on an audio routing cycle",
+  ]);
 });
 
 test("serialized validation mirrors the engine's parse budget", () => {

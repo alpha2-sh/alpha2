@@ -9,14 +9,14 @@ use std::sync::Arc;
 
 use alpha2_media::SourceId;
 use alpha2_model::{
-    Animated, AnimatedPoint, CaptionCue, Captions, Clip, ClipComposition, ClipEffect, ClipId,
-    ClipTransition, Composition, CompositionId, CompositionNode, Ducking, Easing, EffectValue,
-    ErrorSubject, FontSizeFit, Generator, Interpolation, Keyframe, LayoutNode, LineClamp, LoopMode,
-    MediaKind as ModelKind, MediaSource, MergeLayer, ModelError, NodeId, NodeOp, Paint, Project,
-    ProjectId, ProjectSettings, RangeShape, RangeUnits, RectangleGeometry, Rgb, Rgba,
-    ShapeGeometry, ShapeMask, TextAlign, TextAnimator, TextAnimatorProperties, TextBackground,
-    TextSelector, TextStyle, TimeMap, TimeScale, Timeline, Track, TrackId, TrackKind, Vec2,
-    VisualProperties,
+    Animated, AnimatedPoint, AudioEffect, AudioNodeRef, CaptionCue, Captions, Clip,
+    ClipComposition, ClipEffect, ClipId, ClipTransition, Composition, CompositionId,
+    CompositionNode, Easing, EffectValue, ErrorSubject, FontSizeFit, Generator, Interpolation,
+    Keyframe, LayoutNode, LineClamp, LoopMode, MediaKind as ModelKind, MediaSource, MergeLayer,
+    ModelError, NodeId, NodeOp, Paint, Project, ProjectId, ProjectSettings, RangeShape, RangeUnits,
+    RectangleGeometry, Rgb, Rgba, ShapeGeometry, ShapeMask, TextAlign, TextAnimator,
+    TextAnimatorProperties, TextBackground, TextSelector, TextStyle, TimeMap, TimeScale, Timeline,
+    Track, TrackId, TrackKind, Vec2, VisualProperties,
 };
 use alpha2_model::{
     Dash, EllipseGeometry, FillRule, GradientStop, PathGeometry, PolystarGeometry, ShapeItem,
@@ -316,6 +316,23 @@ fn frame_rate(choice: FrameRateChoice) -> Result<FrameRate, String> {
     }
 }
 
+fn project_settings(
+    (width, height): (u32, u32),
+    rate: FrameRate,
+    background: Rgb,
+    shutter: Option<alpha2_model::Shutter>,
+) -> Result<ProjectSettings, ComposeError> {
+    let settings = ProjectSettings::new(width, height, rate, 48_000)
+        .and_then(|settings| settings.with_background(background))
+        .map_err(|error| ComposeError::new("spec.canvas", error.to_string()))?;
+    match shutter {
+        Some(shutter) => settings
+            .with_shutter(shutter)
+            .map_err(|error| ComposeError::new("spec.shutter", error.to_string())),
+        None => Ok(settings),
+    }
+}
+
 impl<'a> Context<'a> {
     fn new(spec: &VideoSpec, facts: &'a Facts, fonts: &[Arc<[u8]>]) -> Result<Self, ComposeError> {
         let theme = crate::theme::resolve(&spec.theme)
@@ -346,15 +363,8 @@ impl<'a> Context<'a> {
             )
             .map_err(|error| ComposeError::new("spec.canvas.frame_rate", error))?;
         let background = custom.background.unwrap_or(theme.background);
-        let settings = ProjectSettings::new(width, height, rate, 48_000)
-            .and_then(|settings| {
-                settings.with_background(Rgb::new(
-                    background.red,
-                    background.green,
-                    background.blue,
-                ))
-            })
-            .map_err(|error| ComposeError::new("spec.canvas", error.to_string()))?;
+        let background = Rgb::new(background.red, background.green, background.blue);
+        let settings = project_settings((width, height), rate, background, spec.shutter)?;
         let measurer = if fonts.is_empty() {
             None
         } else {
@@ -940,7 +950,8 @@ impl<'a> Context<'a> {
                 faded = true;
             }
             if faded && !own {
-                audio.fade_shape = alpha2_model::FadeShape::EqualPower;
+                audio.fade_in_shape = alpha2_model::FadeShape::EqualPower;
+                audio.fade_out_shape = alpha2_model::FadeShape::EqualPower;
             }
         }
     }
@@ -1039,6 +1050,7 @@ impl<'a> Context<'a> {
         node = graph.add(NodeOp::Transform {
             input: Some(node),
             transform: self.group_transform(group, rect, len),
+            motion_blur: group.transform.motion_blur,
         });
         if graph.nodes.len() > alpha2_model::MAX_COMPOSITION_NODES {
             return Err(ComposeError::new(
@@ -1963,6 +1975,7 @@ impl<'a> Context<'a> {
                 scale: None,
                 rotation: None,
                 anchor: [0.5, 0.5],
+                motion_blur: false,
             },
         };
         let mut lanes = Lanes::default();
@@ -2181,6 +2194,7 @@ impl<'a> Context<'a> {
         Ok(graph.add(NodeOp::Transform {
             input: Some(node),
             transform,
+            motion_blur: false,
         }))
     }
 
@@ -2613,6 +2627,9 @@ impl<'a> Context<'a> {
                 let range = clip.timeline_range;
                 self.apply_motion(&mut clip.visual, &opacity, &slot.motions, range);
             }
+        }
+        for clip in &mut lane.clips {
+            clip.motion_blur = visual.motion_blur;
         }
         out.visual.push(lane);
         Ok(())
@@ -3971,7 +3988,9 @@ fn remap_inputs(op: &mut NodeOp, ids: &BTreeMap<NodeId, NodeId>) {
             rename(from);
             rename(to);
         }
-        NodeOp::Transform { input, .. } | NodeOp::ShapeMask { input, .. } => rename(input),
+        NodeOp::Transform { input, .. }
+        | NodeOp::ShapeMask { input, .. }
+        | NodeOp::TimeOffset { input, .. } => rename(input),
         NodeOp::Merge { layers } => layers.iter_mut().for_each(|layer| rename(&mut layer.input)),
         NodeOp::Matte { input, matte, .. } => {
             rename(input);
@@ -4597,10 +4616,10 @@ fn assemble(
                     ));
                 }
             };
-            track.audio.ducking = Some(Ducking {
-                sidechain_track: sidechain,
-                threshold: 0.05,
-                depth_db: *depth,
+            track.audio.effects.push(AudioEffect::Ducker {
+                sidechain: AudioNodeRef::Track(sidechain),
+                threshold: 0.05.into(),
+                depth_db: (*depth).into(),
                 attack_ms: 20.0,
                 release_ms: 300.0,
             });

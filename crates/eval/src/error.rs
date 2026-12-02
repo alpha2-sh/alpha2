@@ -79,7 +79,7 @@ impl fmt::Display for EvalError {
                 ),
                 crate::PlanError::NestedTooDeep { node } => write!(
                     formatter,
-                    "node {node} in composition {composition} of clip {clip} nests compositions more than {} deep",
+                    "node {node} in composition {composition} of clip {clip} nests compositions and time offsets more than {} deep",
                     alpha2_model::MAX_COMPOSITION_DEPTH
                 ),
                 crate::PlanError::TooLarge => write!(
@@ -103,6 +103,10 @@ impl fmt::Display for EvalError {
 }
 
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent facts about one clip"
+)]
 pub(crate) struct IndexedClip {
     pub(crate) clip_id: ClipId,
     pub(crate) source_id: SourceId,
@@ -112,6 +116,7 @@ pub(crate) struct IndexedClip {
     pub(crate) source_range: TimeRange,
     pub(crate) time_map: alpha2_model::TimeMap,
     pub(crate) visual: VisualProperties,
+    pub(crate) motion_blur: bool,
     pub(crate) composition: Option<crate::IndexedComposition>,
     pub(crate) blend_mode: ClipBlendMode,
     pub(crate) cache: alpha2_model::CacheIntent,

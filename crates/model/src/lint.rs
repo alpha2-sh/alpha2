@@ -100,6 +100,16 @@ pub enum LintIssue {
         /// Its source.
         source: SourceId,
     },
+    /// A clip whose composition reads one host-supplied video at more than four other times
+    /// through time offset nodes. Each such read keeps a decoder of its own.
+    ManyShiftedReads {
+        /// The clip.
+        clip: ClipId,
+        /// The video read.
+        source: SourceId,
+        /// The reads at other times.
+        count: u64,
+    },
     /// A text animator that sets no property, which changes nothing.
     EmptyTextAnimator {
         /// What holds the text.
@@ -107,6 +117,13 @@ pub enum LintIssue {
         /// The animator, like `style.animators[0]` or, in a layout,
         /// `root.children[1].text_animators[0]`.
         at: String,
+    },
+    /// A clip or a composition `transform` node marked `motion_blur` whose position, scale,
+    /// rotation and opacity are all constants, so nothing is averaged and the flag changes
+    /// nothing.
+    MotionBlurWithoutMotion {
+        /// The clip or the node.
+        owner: LintOwner,
     },
     /// A highlight over a text with no timed run, which draws nothing.
     HighlightWithoutTimedRuns {
@@ -116,6 +133,13 @@ pub enum LintIssue {
         /// The highlight, like `style.highlight` or `styles.loud.highlight`.
         at: String,
     },
+}
+
+fn never_moves(visual: &crate::VisualProperties) -> bool {
+    matches!(visual.position, AnimatedPoint::Constant { .. })
+        && matches!(visual.scale, Animated::Constant { .. })
+        && matches!(visual.rotation_degrees, Animated::Constant { .. })
+        && matches!(visual.opacity, Animated::Constant { .. })
 }
 
 /// The shapes or layout generator a shape [`LintIssue`] is about.
@@ -225,7 +249,8 @@ impl Project {
 
     /// Diagnostics that do not stop the project rendering, in a fixed order: unused sources,
     /// shapes generators (sources', then composition nodes'), HDR sources, each track's clips,
-    /// transitions and cues, composition nodes, then generated sources' trees.
+    /// transitions and cues, transform nodes marked for motion blur, composition nodes, then
+    /// generated sources' trees.
     #[must_use]
     pub fn lint(&self) -> Vec<LintIssue> {
         let mut issues = Vec::new();
@@ -257,8 +282,10 @@ impl Project {
             .collect::<HashSet<_>>();
         let grid = FrameGrid::new(self);
         let covers = self.covering_clips(&mattes);
+        let shifted_reads = crate::time_offset::shifted_reads(self);
         for (order, track) in self.timeline.tracks.iter().enumerate() {
             for clip in &track.clips {
+                self.lint_shifted_reads(clip, &shifted_reads, &mut issues);
                 let owner = LintOwner::Clip {
                     clip: clip.id.clone(),
                 };
@@ -277,6 +304,9 @@ impl Project {
                         clip: clip.id.clone(),
                         by: by.clone(),
                     });
+                }
+                if clip.motion_blur && never_moves(&clip.visual) {
+                    issues.push(LintIssue::MotionBlurWithoutMotion { owner });
                 }
             }
             for transition in &track.transitions {
@@ -307,10 +337,32 @@ impl Project {
                 lint_caption_animators(&track.id, captions, &mut issues);
             }
         }
+        self.lint_marked_nodes_without_motion(&mut issues);
         self.lint_keyframes_in_other_times(&mut issues);
         self.lint_text_animators(&mut issues);
         self.lint_data_past_its_source(&mut issues);
         issues
+    }
+
+    fn lint_marked_nodes_without_motion(&self, issues: &mut Vec<LintIssue>) {
+        for composition in &self.compositions {
+            for node in &composition.nodes {
+                if let crate::NodeOp::Transform {
+                    transform,
+                    motion_blur: true,
+                    ..
+                } = &node.op
+                    && never_moves(transform)
+                {
+                    issues.push(LintIssue::MotionBlurWithoutMotion {
+                        owner: LintOwner::CompositionNode {
+                            composition: composition.id.clone(),
+                            node: node.id.clone(),
+                        },
+                    });
+                }
+            }
+        }
     }
 
     /// Every source-anchored data set with a time past its source's recorded duration.
@@ -389,6 +441,46 @@ impl Project {
         }
     }
 
+    fn lint_shifted_reads(
+        &self,
+        clip: &crate::Clip,
+        shifted_reads: &crate::time_offset::ShiftedReads<'_>,
+        issues: &mut Vec<LintIssue>,
+    ) {
+        use crate::time_offset::Read;
+        let Some(reads) = clip
+            .composition
+            .as_ref()
+            .and_then(|reference| shifted_reads.get(&reference.id))
+        else {
+            return;
+        };
+        let through_the_clip = reads.get(&Read::Clip).copied().unwrap_or(0);
+        for source in self
+            .sources
+            .iter()
+            .filter(|source| source.kind == MediaKind::Video)
+        {
+            let own = if source.id == clip.source_id {
+                through_the_clip
+            } else {
+                0
+            };
+            let count = reads
+                .get(&Read::Source(&source.id))
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(own);
+            if count > UNREPORTED_SHIFTED_READS {
+                issues.push(LintIssue::ManyShiftedReads {
+                    clip: clip.id.clone(),
+                    source: source.id.clone(),
+                    count,
+                });
+            }
+        }
+    }
+
     /// Unreached keyframes in the other two time bases: composition nodes' settings in
     /// composition time and generated sources' trees in picture time. Compositions or sources
     /// that no clip shows, or whose shown times cannot be bounded, are skipped.
@@ -398,14 +490,18 @@ impl Project {
             let Some(spans) = shown.compositions.get(&composition.id) else {
                 continue;
             };
-            for node in &composition.nodes {
+            let shifts = crate::time_offset::shift_spans(composition);
+            for (position, node) in composition.nodes.iter().enumerate() {
                 let owner = LintOwner::CompositionNode {
                     composition: composition.id.clone(),
                     node: node.id.clone(),
                 };
+                let shifted = shifts
+                    .as_ref()
+                    .map(|shifts| widened(spans, shifts[position]));
                 let mut keyframes = Keyframes {
                     owner: &owner,
-                    shown: spans,
+                    shown: shifted.as_deref().unwrap_or(spans),
                     issues,
                 };
                 node_keyed(&node.op, &mut |property, keyed| {
@@ -650,6 +746,15 @@ fn span(range: TimeRange) -> (i64, i64) {
     (range.start().ticks(), range.end().ticks() - 1)
 }
 
+const UNREPORTED_SHIFTED_READS: u64 = 4;
+
+fn widened(spans: &[(i64, i64)], (earliest, latest): (i64, i64)) -> Vec<(i64, i64)> {
+    spans
+        .iter()
+        .map(|&(first, last)| (first.saturating_add(earliest), last.saturating_add(latest)))
+        .collect()
+}
+
 impl Keyframes<'_> {
     fn check_clip(&mut self, clip: &crate::Clip) {
         let visual = &clip.visual;
@@ -663,6 +768,14 @@ impl Keyframes<'_> {
         }
         self.check("audio.gain", &clip.audio.gain);
         self.check("audio.pan", &clip.audio.pan);
+        for (index, effect) in clip.audio.effects.iter().enumerate() {
+            effect.for_each_param(&mut |param| {
+                self.check(
+                    &format!("audio.effects[{index}].{}", param.path()),
+                    param.value,
+                );
+            });
+        }
     }
 
     fn check_geometry(&mut self, at: &str, geometry: &ShapeGeometry) {
@@ -824,6 +937,16 @@ impl<'a> Shown<'a> {
             sources: self.sources.clone(),
         };
         shown.normalize();
+        let shifts: HashMap<&CompositionId, Vec<(i64, i64)>> = project
+            .compositions
+            .iter()
+            .filter_map(|composition| {
+                Some((
+                    &composition.id,
+                    crate::time_offset::shift_spans(composition)?,
+                ))
+            })
+            .collect();
         for _ in 0..=project.compositions.len() + project.sources.len() {
             let mut next = Self {
                 compositions: self.compositions.clone(),
@@ -843,7 +966,10 @@ impl<'a> Shown<'a> {
                 let Some(spans) = shown.compositions.get(&composition.id) else {
                     continue;
                 };
-                for node in &composition.nodes {
+                let shifts = shifts.get(&composition.id);
+                for (position, node) in composition.nodes.iter().enumerate() {
+                    let shifted = shifts.map(|shifts| widened(spans, shifts[position]));
+                    let spans = shifted.as_ref().unwrap_or(spans);
                     match &node.op {
                         crate::NodeOp::Group { composition, .. } => {
                             next.compositions
@@ -987,7 +1113,8 @@ pub(crate) fn node_keyed(
         crate::NodeOp::Clip {}
         | crate::NodeOp::Media { .. }
         | crate::NodeOp::Matte { .. }
-        | crate::NodeOp::GroupInput { .. } => {}
+        | crate::NodeOp::GroupInput { .. }
+        | crate::NodeOp::TimeOffset { .. } => {}
     }
 }
 

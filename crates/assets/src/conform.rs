@@ -128,7 +128,7 @@ pub enum ConformIssue {
         reason: String,
     },
     /// A clip plays an audio stream or channel the original does not have
-    /// (`audio.stream`, `audio.channels`).
+    /// (`audio.stream`, `audio.channel_map`).
     AudioSelection {
         /// The clip.
         clip: ClipId,
@@ -304,7 +304,7 @@ fn conform_source(
     }
 }
 
-/// Each clip of `source` whose `audio.stream` or `audio.channels` the listed streams lack.
+/// Each clip of `source` whose `audio.stream` or `audio.channel_map` the listed streams lack.
 fn audio_selection(
     project: &Project,
     source: &MediaSource,
@@ -319,7 +319,7 @@ fn audio_selection(
         .iter()
         .flat_map(|track| &track.clips)
         .filter(|clip| clip.source_id == source.id)
-        .filter(|clip| clip.audio.stream.is_some() || clip.audio.channels.is_some());
+        .filter(|clip| clip.audio.stream.is_some() || clip.audio.channel_map.is_some());
     let mut issues = Vec::new();
     for clip in clips {
         let stream = match clip.audio.stream {
@@ -338,8 +338,15 @@ fn audio_selection(
                 .ok_or_else(|| "the media has no audio stream".to_owned()),
         };
         let missing = stream.and_then(|stream| {
-            let channels = clip.audio.channels.as_deref().unwrap_or_default();
-            match channels.iter().find(|&&channel| channel >= stream.channels) {
+            let map = clip.audio.channel_map.as_ref();
+            let named = map
+                .into_iter()
+                .flat_map(|map| map.left.iter().chain(&map.right))
+                .map(|term| term.channel);
+            match named
+                .into_iter()
+                .find(|&channel| channel >= stream.channels)
+            {
                 Some(channel) => Err(format!(
                     "channel {channel} does not exist; the audio stream has {} channels",
                     stream.channels

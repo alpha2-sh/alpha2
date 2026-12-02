@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use alpha2_audio::{AudioGraph, ChannelLayout, ProcessCtx, TransportState};
 #[cfg(feature = "engine")]
-use alpha2_engine::{AudioRenderer, EngineProject};
+use alpha2_engine::{AudioRenderer, AudioTap, EngineProject};
 use alpha2_media::{
     AudioBlock, AudioBlockProvider, AudioBlockSink, AudioSpan, CancelToken, EncodeError, SourceId,
 };
@@ -152,6 +152,8 @@ pub struct ProjectAudioRequest<'a> {
     pub total_frames: usize,
     /// Repeating block schedule, which may be irregular.
     pub block_sizes: &'a [usize],
+    /// Tracks and buses to read beside the mix, for [`render_project_audio_with_taps`].
+    pub taps: &'a [AudioTap],
 }
 
 /// Mixes a whole project audio range and writes exact project-rate blocks.
@@ -174,25 +176,50 @@ pub fn render_project_audio(
     sink: &mut dyn AudioBlockSink,
     cancel: &CancelToken,
 ) -> Result<(), OfflineAudioError> {
+    render_project_audio_with_taps(snapshot, request, sources, sink, &mut [], cancel)
+}
+
+/// [`render_project_audio`], also writing each of `request.taps` into the sink at its position
+/// in `tap_sinks`: the same blocks as the mix's, sample for sample in line with them. A tap is
+/// read before the master, so it carries no master effects, gain or limiter.
+///
+/// # Errors
+/// As [`render_project_audio`]; [`OfflineAudioError::InvalidInput`] also when `tap_sinks` are
+/// not one per tap. Every sink is aborted when the render fails.
+#[cfg(feature = "engine")]
+pub fn render_project_audio_with_taps(
+    snapshot: &EngineProject,
+    request: &ProjectAudioRequest<'_>,
+    sources: &mut dyn ProjectAudioSources,
+    sink: &mut dyn AudioBlockSink,
+    tap_sinks: &mut [&mut dyn AudioBlockSink],
+    cancel: &CancelToken,
+) -> Result<(), OfflineAudioError> {
     let ProjectAudioRequest {
         channels,
         start_sample,
         total_frames,
         block_sizes,
+        taps,
     } = *request;
-    if total_frames == 0 || block_sizes.is_empty() || block_sizes.contains(&0) || start_sample < 0 {
+    if total_frames == 0
+        || block_sizes.is_empty()
+        || block_sizes.contains(&0)
+        || start_sample < 0
+        || tap_sinks.len() != taps.len()
+    {
         return Err(OfflineAudioError::InvalidInput);
     }
     let max_block = block_sizes.iter().copied().max().unwrap_or(1);
-    let mut renderer =
-        AudioRenderer::new(snapshot, channels, max_block).map_err(OfflineAudioError::Engine)?;
+    let mut renderer = AudioRenderer::with_taps(snapshot, channels, max_block, taps)
+        .map_err(OfflineAudioError::Engine)?;
 
     let mut produced = 0;
     let mut sequence = 0;
     let mut missing: Vec<SourceId> = Vec::new();
     while produced < total_frames {
         if cancel.is_cancelled() {
-            sink.abort_audio().map_err(OfflineAudioError::Sink)?;
+            abort_all(sink, tap_sinks)?;
             return Err(OfflineAudioError::Sink(EncodeError::Cancelled));
         }
         let count = block_sizes[sequence % block_sizes.len()].min(total_frames - produced);
@@ -217,15 +244,41 @@ pub fn render_project_audio(
         block.start_sample = offset;
         sink.write_audio(&block, cancel)
             .map_err(OfflineAudioError::Sink)?;
+        for (index, tap_sink) in tap_sinks.iter_mut().enumerate() {
+            if let Some(mut block) = renderer.tap_block(index, &status) {
+                block.start_sample = offset;
+                tap_sink
+                    .write_audio(&block, cancel)
+                    .map_err(OfflineAudioError::Sink)?;
+            }
+        }
         produced += count;
         sequence += 1;
     }
     if !missing.is_empty() {
         // Report an incomplete mix rather than committing partial audio.
-        sink.abort_audio().map_err(OfflineAudioError::Sink)?;
+        abort_all(sink, tap_sinks)?;
         return Err(OfflineAudioError::MissingSources(missing));
     }
-    sink.finish_audio(cancel).map_err(OfflineAudioError::Sink)
+    sink.finish_audio(cancel).map_err(OfflineAudioError::Sink)?;
+    for tap_sink in tap_sinks {
+        tap_sink
+            .finish_audio(cancel)
+            .map_err(OfflineAudioError::Sink)?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "engine")]
+fn abort_all(
+    sink: &mut dyn AudioBlockSink,
+    tap_sinks: &mut [&mut dyn AudioBlockSink],
+) -> Result<(), OfflineAudioError> {
+    let mut aborted = sink.abort_audio();
+    for tap_sink in tap_sinks {
+        aborted = aborted.and(tap_sink.abort_audio());
+    }
+    aborted.map_err(OfflineAudioError::Sink)
 }
 
 /// Host sample representation considered during deterministic negotiation.

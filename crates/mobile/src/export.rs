@@ -377,6 +377,7 @@ fn attempt(
                 start_sample: window.start_sample,
                 total_frames: window.frames,
                 block_sizes: &[AUDIO_BLOCK],
+                taps: &[],
             },
             sources,
             &mut Held {

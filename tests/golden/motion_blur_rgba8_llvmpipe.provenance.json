@@ -1,0 +1,14 @@
+{
+  "tiles": {
+    "whole": {
+      "adapter": "llvmpipe (LLVM 15.0.7, 256 bits)",
+      "backend": "Vulkan",
+      "driver": "llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)",
+      "intermediate": "Rgba8Unorm",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    }
+  }
+}

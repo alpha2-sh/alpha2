@@ -131,7 +131,8 @@ def test_a_spec_with_all_its_facts_compiles_without_a_host() -> None:
     }
     # The music ducks under the clip's sound and lasts as long as the video: 12 + 3 - 0.5 s.
     music = tracks[-1]
-    assert music["audio"]["ducking"]["sidechain_track"] == tracks[0]["id"]
+    assert music["audio"]["effects"][-1]["type"] == "ducker"
+    assert music["audio"]["effects"][-1]["sidechain"] == {"track": tracks[0]["id"]}
     assert music["clips"][0]["timeline_range"]["end"] == 29 * SECOND // 2
     options = compiled.export_options()
     assert options["loudness"] == compiled.loudness and options["fonts"] == [str(FONT)]
@@ -345,6 +346,24 @@ def test_motion_constructors_write_plain_dicts() -> None:
     assert c.Scale(size=0.5, fade=False) == {"type": "scale", "size": 0.5, "fade": False}
     assert c.Reveal("line") == {"by": "line"}
     assert c.Counter(1, 2)["start"] == 1
+
+
+def test_motion_blur_marks_nodes_and_a_video_sets_its_shutter() -> None:
+    assert c.Media("a.mp4", enter=c.Slide("left", 0.3), motion_blur=True) == {
+        "type": "media",
+        "path": "a.mp4",
+        "enter": {"type": "slide", "direction": "left", "duration": 0.3},
+        "motion_blur": True,
+    }
+    assert c.Text("Hi", motion_blur=True) == {"type": "text", "text": "Hi", "motion_blur": True}
+    assert "motion_blur" not in c.Text("Hi")
+    video = c.Video(
+        c.Group([c.Text("Hi")], transform={"rotation": c.Ramp(0, 90), "motion_blur": True}),
+        shutter={"angle_degrees": 360, "samples": 32},
+    )
+    assert video.spec["shutter"] == {"angle_degrees": 360, "samples": 32}
+    assert video.spec["body"]["transform"]["motion_blur"] is True
+    assert "shutter" not in c.Video(c.Text("Hi")).spec
 
 
 def test_a_template_binds_its_data_and_says_what_it_takes() -> None:

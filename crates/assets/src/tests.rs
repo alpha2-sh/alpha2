@@ -1,7 +1,7 @@
 use alpha2_media::{ColorMetadata, SourceId};
 use alpha2_model::{
-    AudioStreamShape, ColorPipeline, HdrSources, MediaFingerprint, Project, StreamTopology,
-    VideoStreamShape,
+    AudioStreamShape, ChannelMap, ChannelTerm, ColorPipeline, HdrSources, MediaFingerprint,
+    Project, StreamTopology, VideoStreamShape,
 };
 use alpha2_time::FrameRate;
 use serde_json::json;
@@ -973,13 +973,23 @@ fn a_catalog_with_malformed_evidence_is_refused_where_it_is_malformed() {
 }
 
 #[test]
-fn a_clip_choosing_an_audio_stream_or_channel_the_media_lacks_blocks() {
-    let with = |stream: Option<u32>, channels: Option<Vec<u32>>| {
+fn conform_refuses_a_map_over_a_channel_the_file_does_not_list() {
+    let with = |stream: Option<u32>, channel_map: Option<ChannelMap>| {
         let mut project = project();
         let audio = &mut project.timeline.tracks[0].clips[0].audio;
         audio.stream = stream;
-        audio.channels = channels;
+        audio.channel_map = channel_map;
         project
+    };
+    let folded = ChannelMap {
+        left: vec![ChannelTerm::new(0)],
+        right: vec![
+            ChannelTerm::new(1),
+            ChannelTerm {
+                channel: 2,
+                gain: -0.5,
+            },
+        ],
     };
     let mut listed = entry(online(), Vec::new());
     listed.audio_streams = Some(vec![
@@ -1006,10 +1016,17 @@ fn a_clip_choosing_an_audio_stream_or_channel_the_media_lacks_blocks() {
     };
     // The default stream has four channels; stream 0 has two.
     let none: Vec<String> = Vec::new();
-    assert_eq!(check(&with(None, Some(vec![3, 2])), &listed), none);
-    assert_eq!(check(&with(Some(1), Some(vec![0])), &listed), none);
     assert_eq!(
-        check(&with(Some(0), Some(vec![2])), &listed),
+        check(&with(None, Some(ChannelMap::pair(3, 2))), &listed),
+        none
+    );
+    assert_eq!(
+        check(&with(Some(1), Some(ChannelMap::mono(0))), &listed),
+        none
+    );
+    assert_eq!(check(&with(None, Some(folded.clone())), &listed), none);
+    assert_eq!(
+        check(&with(Some(0), Some(folded)), &listed),
         ["a: channel 2 does not exist; the audio stream has 2 channels"]
     );
     assert_eq!(
@@ -1018,7 +1035,10 @@ fn a_clip_choosing_an_audio_stream_or_channel_the_media_lacks_blocks() {
     );
     // Unlisted streams are not checked.
     assert_eq!(
-        check(&with(Some(5), Some(vec![9])), &entry(online(), Vec::new())),
+        check(
+            &with(Some(5), Some(ChannelMap::mono(9))),
+            &entry(online(), Vec::new())
+        ),
         none
     );
     let wire = serde_json::to_value(&listed).expect("entry");

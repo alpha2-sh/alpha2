@@ -20,6 +20,7 @@ mod provider_sources;
 mod scaling;
 mod shapes;
 mod shared_corpora;
+mod shutter;
 mod split;
 mod text_boxes;
 mod text_fit;
@@ -45,6 +46,7 @@ pub(crate) fn project() -> Project {
         time_map: crate::TimeMap::Forward,
         audio: crate::AudioProperties::default(),
         cache: crate::CacheIntent::Auto,
+        motion_blur: false,
     };
     Project {
         data: Vec::new(),
@@ -59,6 +61,7 @@ pub(crate) fn project() -> Project {
             background: crate::Rgb::BLACK,
             blend_space: crate::BlendSpace::LinearLight,
             color: crate::ColorPipeline::default(),
+            shutter: crate::Shutter::default(),
         },
         sources: vec![MediaSource {
             id: source_id,
@@ -123,11 +126,12 @@ fn audio_project() -> Project {
                 effects: vec![crate::AudioEffect::Reverb {
                     room_size: 0.6,
                     damping: 0.4,
-                    mix: 0.2,
+                    mix: 0.2.into(),
                 }],
                 ..crate::AudioProperties::default()
             },
             cache: crate::CacheIntent::Auto,
+            motion_blur: false,
         }],
         transitions: Vec::new(),
         audio: crate::TrackAudio::default(),

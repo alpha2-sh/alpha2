@@ -2041,5 +2041,57 @@
       }
     },
     "used": ["v"]
+  },
+  {
+    "name": "a-media-node-read-only-through-a-time-offset",
+    "project": {
+      "schema_version": 1,
+      "id": "used-sources",
+      "name": "Used sources",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v", "kind": "video", "locator": "v.mp4" },
+        { "id": "a", "kind": "video", "locator": "a.mp4" },
+        { "id": "b", "kind": "image", "locator": "b.png" },
+        { "id": "c", "kind": "video", "locator": "c.mp4" }
+      ],
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            { "id": "m", "op": { "type": "media", "source_id": "a" } },
+            { "id": "earlier", "op": { "type": "time_offset", "input": "m", "offset": -8000 } },
+            { "id": "still", "op": { "type": "media", "source_id": "b" } },
+            { "id": "unread", "op": { "type": "time_offset", "input": "still", "offset": 4000 } }
+          ],
+          "output": "earlier"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "composition": { "id": "look" }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "used": ["a", "v"]
   }
 ]

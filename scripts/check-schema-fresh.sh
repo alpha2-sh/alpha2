@@ -6,12 +6,12 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 fresh="$(mktemp -d)"
 trap 'rm -rf "$fresh"' EXIT
 
+cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-render \
+  --example emit-effect-catalog -- "$fresh" "$fresh/builtin-effects.json"
 cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-model \
   --features schema --example emit-schema -- "$fresh"
 cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-compose \
   --features schema --example emit-compose-schema -- "$fresh"
-cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-render \
-  --example emit-effect-catalog -- "$fresh" "$fresh/builtin-effects.json"
 cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-engine \
   --features schema --example emit-plugin-manifest-schema -- "$fresh"
 status=0

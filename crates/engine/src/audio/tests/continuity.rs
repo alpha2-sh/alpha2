@@ -145,7 +145,7 @@ fn a_clip_effect_carries_its_tail_across_a_small_step() {
     clip.audio.effects = vec![alpha2_model::AudioEffect::Reverb {
         room_size: 0.8,
         damping: 0.2,
-        mix: 1.0,
+        mix: 1.0.into(),
     }];
     let snapshot = rate_project(RATE, vec![clip]);
     let impulse = impulse_at(0, RATE as usize);
@@ -257,9 +257,9 @@ fn a_snapshot_in_another_order_still_mixes_by_track_and_clip_identity() {
     first.clips[0].audio.effects = vec![alpha2_model::AudioEffect::Eq {
         bands: vec![alpha2_model::EqBand {
             kind: alpha2_model::EqBandKind::LowPass,
-            frequency_hz: 500.0,
-            q: 0.7,
-            gain_db: 0.0,
+            frequency_hz: 500.0.into(),
+            q: 0.7.into(),
+            gain_db: 0.0.into(),
         }],
     }];
     let mut second = track(
@@ -328,7 +328,7 @@ fn a_render_that_does_not_continue_the_last_starts_from_fresh_state() {
     project.audio.effects = vec![alpha2_model::AudioEffect::Reverb {
         room_size: 0.8,
         damping: 0.2,
-        mix: 0.5,
+        mix: 0.5.into(),
     }];
     let snapshot = EngineProject::new(project).expect("valid project");
     let fixture = Fixture::new(vec![("tone", 0.5, 2)]);

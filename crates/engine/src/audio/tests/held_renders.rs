@@ -29,7 +29,7 @@ fn a_held_incomplete_block_changes_nothing_and_its_retry_continues_exactly() {
     tone.audio.effects = vec![alpha2_model::AudioEffect::Reverb {
         room_size: 0.8,
         damping: 0.3,
-        mix: 0.5,
+        mix: 0.5.into(),
     }];
     let late = audio_clip("c2", "late", 0, seconds);
     let project = project(
@@ -199,7 +199,7 @@ fn every_read() -> EngineProject {
                 clip.audio.effects = vec![alpha2_model::AudioEffect::Reverb {
                     room_size: 0.8,
                     damping: 0.3,
-                    mix: 0.5,
+                    mix: 0.5.into(),
                 }];
             }
             track(&format!("t-{id}"), vec![clip])

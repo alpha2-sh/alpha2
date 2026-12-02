@@ -6,7 +6,7 @@ import type {
   CompositionNode,
   Project,
 } from "alpha2/project";
-import { MAX_COMPOSITION_DEPTH } from "alpha2/project";
+import { MAX_COMPOSITION_DEPTH, MAX_INLINED_NODES } from "alpha2/project";
 import { copyComposition } from "alpha2/edit";
 import { EditorError } from "./document.js";
 
@@ -395,6 +395,21 @@ export function compositionTime(clip: Clip, tick: number): number {
 }
 
 /**
+ * The timeline time at which a `time_offset` node shifting by `shift` ticks of composition time
+ * reads `clip` when the frame is at timeline time `tick`: `tick + shift * den / num`, rounded
+ * toward zero as the engine does. Outside the clip's timeline range the node draws nothing.
+ */
+export function shiftedTimelineTime(
+  clip: Clip,
+  tick: number,
+  shift: number,
+): number {
+  tick = Math.floor(finiteTime(tick));
+  const { num, den } = clip.composition?.scale ?? { num: 1, den: 1 };
+  return tick + Number((BigInt(finiteTime(shift)) * BigInt(den)) / BigInt(num));
+}
+
+/**
  * The first timeline time at which `clip` shows composition time `time`: the inverse of
  * {@link compositionTime}, rounded up. A fractional `time` is rounded up first.
  */
@@ -443,6 +458,7 @@ function inputsOf(op: CompositionNode["op"]): string[] {
       ].filter((id): id is string => id != null);
     case "transform":
     case "shape_mask":
+    case "time_offset":
       return op.input != null ? [op.input] : [];
     case "transition":
       return [op.from, op.to].filter((id): id is string => id != null);
@@ -584,6 +600,7 @@ export function inputKeys(op: CompositionNode["op"]): InputKey[] {
       ];
     case "transform":
     case "shape_mask":
+    case "time_offset":
       return ["input"];
     case "transition":
       return ["from", "to"];
@@ -859,6 +876,7 @@ export function graphIssues(
       s.composition != null ? [[s.id, s.composition] as const] : [],
     ),
   );
+  let walked = 0;
   const visit = (
     drawn: Composition,
     scope: {
@@ -868,10 +886,13 @@ export function graphIssues(
       readonly clipAllowed: boolean;
       /** The compositions being drawn around it, outermost first. */
       readonly within: readonly string[];
+      readonly depth: number;
+      readonly from?: string;
     },
   ) => {
     const named = (id: string) => scope.prefix + id;
-    if (drawn.output == null) {
+    const from = scope.from ?? drawn.output;
+    if (from == null) {
       issues.push(
         scope.prefix
           ? { kind: "no_output", node: scope.prefix.slice(0, -1) }
@@ -881,14 +902,17 @@ export function graphIssues(
     }
     const nodes = new Map((drawn.nodes ?? []).map((n) => [n.id, n]));
     const seen = new Set<string>();
-    const pending = [drawn.output];
+    const pending = [from];
     while (pending.length) {
       const node = nodes.get(pending.pop()!);
       if (!node || seen.has(node.id)) continue;
       seen.add(node.id);
+      walked += 1;
+      if (walked > MAX_INLINED_NODES) return;
       const needed = reads.neededInputs(node);
       if (node.bypass && needed.length === 0 && node.op.type === "merge")
         issues.push({ kind: "missing_input", node: named(node.id), input: 0 });
+      const shifting = !node.bypass && node.op.type === "time_offset";
       for (const key of needed) {
         const input = inputOf(node.op, key);
         if (input === undefined)
@@ -897,7 +921,7 @@ export function graphIssues(
             node: named(node.id),
             input: key,
           });
-        else pending.push(input);
+        else if (!shifting) pending.push(input);
       }
       if (node.bypass) continue;
       const within = [...scope.within, drawn.id];
@@ -905,7 +929,7 @@ export function graphIssues(
       const nest = (id: string | undefined) => {
         const inner = id === undefined ? undefined : compositions.get(id);
         return inner &&
-          within.length < MAX_COMPOSITION_DEPTH &&
+          scope.depth < MAX_COMPOSITION_DEPTH &&
           !within.includes(inner.id)
           ? inner
           : undefined;
@@ -927,6 +951,7 @@ export function graphIssues(
               bound: (node.op.inputs ?? []).length,
               clipAllowed: scope.clipAllowed,
               within,
+              depth: scope.depth + 1,
             });
           break;
         }
@@ -938,9 +963,21 @@ export function graphIssues(
               bound: 0,
               clipAllowed: false,
               within,
+              depth: scope.depth + 1,
             });
           break;
         }
+        case "time_offset":
+          if (node.op.input != null && scope.depth < MAX_COMPOSITION_DEPTH)
+            visit(drawn, {
+              prefix: `${named(node.id)}/`,
+              bound: 0,
+              clipAllowed: scope.clipAllowed,
+              within: scope.within,
+              depth: scope.depth + 1,
+              from: node.op.input,
+            });
+          break;
         default:
           break;
       }
@@ -951,6 +988,7 @@ export function graphIssues(
     bound: use === "group" ? Infinity : 0,
     clipAllowed: use !== "source",
     within: [],
+    depth: 1,
   });
   return issues;
 }

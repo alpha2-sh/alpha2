@@ -364,6 +364,7 @@ export type DataOwner =
       readonly node: string;
     }
   | { readonly kind: "master" }
+  | { readonly kind: "bus"; readonly bus: string }
   | { readonly kind: "source"; readonly source: string };
 
 /** One place of a project that reads a data set. */
@@ -416,6 +417,8 @@ function ownerText(owner: DataOwner): string {
       return `composition ${owner.composition} node ${owner.node}`;
     case "master":
       return "the master bus";
+    case "bus":
+      return `bus ${owner.bus}`;
     case "source":
       return `source ${owner.source}`;
   }
@@ -439,6 +442,33 @@ function walkPlaces(
   const timelineClock: Clock = { kind: "timeline" };
   const pictureClock: Clock = { kind: "picture" };
   const scalar: Slot = { kind: "scalar" };
+  const visitScalars = (owner: DataOwner, values: [string, unknown][]) => {
+    for (const [at, value] of values)
+      if (isData(value))
+        visit({
+          use: "binding",
+          owner,
+          at,
+          binding: value,
+          clock: timelineClock,
+          slot: scalar,
+          follower: undefined,
+        });
+  };
+  const visitBus = (owner: DataOwner, bus: Json, prefix: string) => {
+    const sends = (Array.isArray(bus.sends) ? bus.sends : []).map(
+      (send: unknown, index): [string, unknown] => [
+        `${prefix}sends[${index}].gain`,
+        isRecord(send) ? send.gain : undefined,
+      ],
+    );
+    visitScalars(owner, [
+      [`${prefix}gain`, bus.gain],
+      [`${prefix}pan`, bus.pan],
+      ...sends,
+      ...audioEffectParams(bus.effects, `${prefix}effects`),
+    ]);
+  };
   for (const track of tracks) {
     const trackId = String(track.id);
     for (const clip of Array.isArray(track.clips) ? track.clips : []) {
@@ -463,6 +493,7 @@ function walkPlaces(
           slot,
           follower: clipId,
         });
+      visitScalars(owner, audioEffectParams(audio.effects, "audio.effects"));
       const visual = isRecord(clip.visual) ? clip.visual : {};
       if (isRecord(visual.correction))
         visit({
@@ -516,19 +547,7 @@ function walkPlaces(
     }
     const owner: DataOwner = { kind: "track", track: trackId };
     const audio = isRecord(track.audio) ? track.audio : {};
-    for (const field of ["gain", "pan"]) {
-      const value = audio[field];
-      if (isData(value))
-        visit({
-          use: "binding",
-          owner,
-          at: `audio.${field}`,
-          binding: value,
-          clock: timelineClock,
-          slot: scalar,
-          follower: undefined,
-        });
-    }
+    visitBus(owner, audio, "audio.");
     if (isRecord(track.captions)) {
       const captions = track.captions;
       const found: [string, Json][] = [];
@@ -564,6 +583,12 @@ function walkPlaces(
       slot: slotOf("scalar"),
       follower: undefined,
     });
+  visitScalars(
+    { kind: "master" },
+    audioEffectParams(master.effects, "audio.effects"),
+  );
+  for (const bus of Array.isArray(master.buses) ? master.buses : [])
+    if (isRecord(bus)) visitBus({ kind: "bus", bus: String(bus.id) }, bus, "");
 
   const compositions = new Map<string, Json>();
   for (const composition of Array.isArray(project.compositions)
@@ -1168,6 +1193,62 @@ const audioProperties: BindableProperty[] = [
   { property: "audio.pan", accepts: ONE },
 ];
 
+const ANIMATING_EFFECT_PARAMS: Readonly<Record<string, readonly string[]>> = {
+  compressor: ["threshold_db", "ratio", "knee_db", "makeup_db"],
+  expander: ["threshold_db", "ratio", "range_db"],
+  ducker: ["threshold", "depth_db"],
+  delay: ["feedback", "mix"],
+  reverb: ["mix"],
+};
+
+// Mirrors `AudioEffect::for_each_param` over a chain: each animating parameter's path and value.
+function audioEffectParams(
+  effects: unknown,
+  prefix: string,
+): [string, unknown][] {
+  const params: [string, unknown][] = [];
+  (Array.isArray(effects) ? effects : []).forEach((effect: unknown, index) => {
+    if (!isRecord(effect)) return;
+    const at = `${prefix}[${index}]`;
+    if (effect.type === "eq")
+      (Array.isArray(effect.bands) ? effect.bands : []).forEach(
+        (band: unknown, position: number) => {
+          if (!isRecord(band)) return;
+          for (const name of ["frequency_hz", "q", "gain_db"])
+            params.push([`${at}.bands[${position}].${name}`, band[name]]);
+        },
+      );
+    for (const name of ANIMATING_EFFECT_PARAMS[String(effect.type)] ?? [])
+      params.push([`${at}.${name}`, effect[name]]);
+    if (effect.type === "matrix")
+      for (const row of ["left", "right"])
+        (Array.isArray(effect[row]) ? effect[row] : []).forEach(
+          (gain: unknown, from: number) => {
+            params.push([`${at}.${row}[${from}]`, gain]);
+          },
+        );
+  });
+  return params;
+}
+
+const effectProperties = (effects: unknown, prefix: string) =>
+  audioEffectParams(effects, prefix).map(([property]): BindableProperty => ({
+    property,
+    accepts: ONE,
+  }));
+
+const busProperties = (bus: Json | undefined, prefix: string) => [
+  { property: `${prefix}gain`, accepts: ONE },
+  { property: `${prefix}pan`, accepts: ONE },
+  ...(Array.isArray(bus?.sends) ? bus.sends : []).map(
+    (_: unknown, index: number): BindableProperty => ({
+      property: `${prefix}sends[${index}].gain`,
+      accepts: ONE,
+    }),
+  ),
+  ...effectProperties(bus?.effects, `${prefix}effects`),
+];
+
 /**
  * The properties of `owner` in `project` a data set can be bound to, in the order
  * {@link dataReferences} lists references: each with the kinds it reads, by the rules project
@@ -1194,13 +1275,20 @@ export function bindableProperties(
       for (const track of tracks)
         for (const clip of Array.isArray(track.clips) ? track.clips : []) {
           if (!isRecord(clip) || clip.id !== owner.clip) continue;
-          if (track.kind !== "video") return [...audioProperties];
+          const audio = [
+            ...audioProperties,
+            ...effectProperties(
+              isRecord(clip.audio) ? clip.audio.effects : undefined,
+              "audio.effects",
+            ),
+          ];
+          if (track.kind !== "video") return audio;
           const source = sources.find((entry) => entry.id === clip.source_id);
           const pictured = source?.kind === "video" || source?.kind === "image";
           return [
             ...visualProperties("visual", clip.visual),
             ...maskProperties(clip.masks),
-            ...audioProperties,
+            ...audio,
             ...(pictured
               ? [
                   {
@@ -1230,10 +1318,26 @@ export function bindableProperties(
       if (track === undefined) return [];
       return track.kind === "caption"
         ? [{ property: "captions", accepts: ["words"] }]
-        : [...audioProperties];
+        : busProperties(
+            isRecord(track.audio) ? track.audio : undefined,
+            "audio.",
+          );
     }
     case "master":
-      return [{ property: "audio.gain", accepts: ONE }];
+      return [
+        { property: "audio.gain", accepts: ONE },
+        ...effectProperties(
+          isRecord(root.audio) ? root.audio.effects : undefined,
+          "audio.effects",
+        ),
+      ];
+    case "bus": {
+      const audio = isRecord(root.audio) ? root.audio : {};
+      const bus = (Array.isArray(audio.buses) ? audio.buses : []).find(
+        (entry: unknown) => isRecord(entry) && entry.id === owner.bus,
+      ) as Json | undefined;
+      return bus === undefined ? [] : busProperties(bus, "");
+    }
     case "source":
       return [];
     case "node": {

@@ -24,6 +24,7 @@ import type {
   Project,
   ProjectSettings,
   Rgb,
+  Shutter,
   Track,
 } from "./generated/project-schema.js";
 import {
@@ -92,6 +93,11 @@ export interface ProjectBuilderOptions {
   readonly sampleRate?: number;
   /** Canvas color behind every track. */
   readonly background?: Rgb;
+  /**
+   * The part of each frame over which clips and transform nodes marked `motion_blur` are
+   * averaged (default: 180 degrees centred on the frame time, 16 samples).
+   */
+  readonly shutter?: Shutter;
   /** Default {@link sequentialIds}. Ids already taken are skipped, so explicit ids mix freely. */
   readonly ids?: IdGenerator;
 }
@@ -154,6 +160,7 @@ export class ProjectBuilder {
       ...(options.background === undefined
         ? {}
         : { background: options.background }),
+      ...(options.shutter === undefined ? {} : { shutter: options.shutter }),
     };
     this.#id = options.id ?? "project";
     this.#name = options.name;

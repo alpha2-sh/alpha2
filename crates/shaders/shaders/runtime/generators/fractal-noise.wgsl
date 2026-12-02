@@ -39,7 +39,7 @@ fn fractal_layer(sum: FractalSum, base: vec2f, depth: f32, seed: u32, octave: u3
     return FractalSum(
         sum.total + shaped * sum.amplitude * share,
         sum.weight + sum.amplitude * share,
-        sum.frequency * params.sub_scaling,
+        sum.frequency / params.sub_scaling,
         sum.amplitude * params.sub_influence,
     );
 }

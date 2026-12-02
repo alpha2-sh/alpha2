@@ -169,7 +169,8 @@ impl<I> Player<I> {
         frames: &dyn FrameProvider,
         time: MediaTime,
     ) -> Result<PlaybackFrame<'a, I>, EngineError> {
-        let frame = project.evaluate(time)?;
+        let mut frame = project.evaluate(time)?;
+        self.quality.cap_shutter(&mut frame);
         crate::frame::check_frame_effects(renderer, &frame)?;
         let size = self.quality.render_size(&project.project().settings)?;
         renderer.set_texture_budget_bytes(self.quality.texture_budget_bytes);

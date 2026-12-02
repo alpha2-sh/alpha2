@@ -18,6 +18,7 @@ mod keyed;
 mod layout;
 mod retime;
 mod shapes;
+mod shutter;
 #[cfg(test)]
 mod tests;
 mod text_animation;
@@ -46,7 +47,7 @@ pub(crate) use evaluate::ensure_index_matches;
 pub use evaluate::{evaluate, frame_needs};
 pub use frame::{
     ActiveCaption, ActiveClip, ActiveEffect, ActiveTransition, EvaluatedVisual, FrameDesc,
-    FrameNeed,
+    FrameNeed, FrameShutter,
 };
 pub use index::{ActiveIndex, SourceRead};
 pub(crate) use interval_tree::{
@@ -59,6 +60,7 @@ pub use layout::{
 pub(crate) use retime::{Mirror, map_source_time, picture_line_breaks};
 pub use retime::{picture_source_time, source_instant_to_timeline, source_range_to_timeline};
 pub use shapes::{ShapesPlan, evaluate_geometry, evaluate_item, evaluate_items};
+pub use shutter::sample_shutter;
 pub use text_animation::{
     SampledAnimator, SampledReveal, SampledSelector, advance_headroom, hash_sampled_animators,
     sample_text_animators,

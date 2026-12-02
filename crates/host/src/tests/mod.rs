@@ -75,6 +75,7 @@ mod request_watch;
 mod requests;
 mod stalls;
 mod stills;
+mod time_offset;
 
 pub(crate) fn sources<K: Eq + std::hash::Hash>(
     files: impl IntoIterator<Item = (K, PathBuf)>,

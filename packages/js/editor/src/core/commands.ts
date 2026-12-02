@@ -1806,6 +1806,7 @@ function assertLocksKept(
             case "source":
               return sources.has(owner.source);
             case "master":
+            case "bus":
               return false;
           }
         };

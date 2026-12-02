@@ -302,8 +302,11 @@ fn a_music_bed_ducks_under_the_body() {
     }));
     let tracks = tracks(&compiled);
     assert_eq!(
-        tracks[1]["audio"]["ducking"]["sidechain_track"],
-        tracks[0]["id"]
+        tracks[1]["audio"]["effects"],
+        json!([{
+            "type": "ducker", "sidechain": {"track": tracks[0]["id"]}, "threshold": { "mode": "constant", "value": 0.05 },
+            "depth_db": { "mode": "constant", "value": -12.0 }, "attack_ms": 20.0, "release_ms": 300.0
+        }])
     );
     assert_eq!(tracks[1]["clips"][0]["timeline_range"]["end"], 10 * SECOND);
 }
@@ -1141,6 +1144,106 @@ fn a_group_composites_its_children_into_one_layer_with_effects_and_a_transform()
         .map(|key| key["time"].as_i64().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(times, [0, SECOND, 3 * SECOND]);
+}
+
+#[test]
+fn a_group_marked_for_motion_blur_lowers_to_a_marked_transform() {
+    let spec = |marked: bool| {
+        json!({
+            "canvas": "youtube-1080p",
+            "duration": 4,
+            "shutter": {"angle_degrees": 360, "samples": 32},
+            "body": {
+                "type": "group",
+                "transform": {"rotation": {"from": 0, "to": 90}, "motion_blur": marked},
+                "children": [{"type": "media", "path": "logo.png", "fit": "cover"}],
+            },
+            "overlays": [
+                {"type": "media", "path": "logo.png", "duration": 2, "motion_blur": marked,
+                 "enter": {"type": "slide", "duration": 0.5}},
+                {"type": "text", "text": "Hello", "duration": 2, "motion_blur": marked,
+                 "enter": {"type": "rise", "duration": 0.5}},
+            ],
+        })
+    };
+    let compiled = compile(&spec(true));
+    assert_eq!(
+        compiled["project"]["settings"]["shutter"],
+        json!({"angle_degrees": 360.0, "phase_degrees": -90.0, "samples": 32})
+    );
+    let group = composition(&compiled, &tracks(&compiled)[0]["clips"][0]);
+    let output = group["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == group["output"])
+        .expect("the output node");
+    assert_eq!(output["op"]["type"], "transform");
+    assert_eq!(output["op"]["motion_blur"], true);
+    let marked_clips = |compiled: &Value| {
+        tracks(compiled)
+            .iter()
+            .flat_map(|track| track["clips"].as_array().expect("clips").clone())
+            .filter(|clip| clip["motion_blur"] == true)
+            .map(|clip| clip["visual"]["position"]["mode"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(marked_clips(&compiled), ["keyframes", "keyframes"]);
+
+    let plain = compile(&spec(false));
+    assert!(!plain.to_string().contains("motion_blur"));
+    assert!(
+        compile_error(&json!({
+            "shutter": {"samples": 3},
+            "body": {"type": "media", "path": "logo.png"},
+        }))
+        .contains("spec.shutter")
+    );
+}
+
+#[test]
+fn a_generator_in_a_group_marked_for_motion_blur_is_read_under_the_marked_transform() {
+    let compiled = compile(&json!({
+        "canvas": "youtube-1080p",
+        "duration": 4,
+        "body": {
+            "type": "group",
+            "transform": {"rotation": {"from": 0, "to": 90}, "motion_blur": true},
+            "children": [{"type": "generator", "generator": {
+                "effect": "checkerboard", "offset": {"from": [0, 0], "to": [1, 0]},
+            }}],
+        },
+    }));
+    let project = &compiled["project"];
+    alpha2_model::Project::from_json(&project.to_string()).expect("a valid project");
+    let group = composition(&compiled, &tracks(&compiled)[0]["clips"][0]);
+    let nodes = group["nodes"].as_array().expect("nodes");
+    let output = nodes
+        .iter()
+        .find(|node| node["id"] == group["output"])
+        .expect("the output node");
+    assert_eq!(
+        (&output["op"]["type"], &output["op"]["motion_blur"]),
+        (&json!("transform"), &json!(true))
+    );
+    let read = nodes
+        .iter()
+        .find(|node| node["op"]["type"] == "media")
+        .expect("the generator's picture is read by a media node");
+    let board = project["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .find(|source| source["id"] == read["op"]["source_id"])
+        .expect("the source read");
+    assert_eq!(
+        board["generator"]["effect"]["id"],
+        "alpha2.generator.checkerboard"
+    );
+    assert_eq!(
+        board["generator"]["effect"]["params"]["offset"]["mode"],
+        "keyframes"
+    );
 }
 
 #[test]
@@ -2102,8 +2205,8 @@ fn a_zoom_runs_over_its_node_across_a_held_last_frame() {
     }
 }
 
-/// Each sounding clip's `(fade_in, fade_out, fade_shape)`, track by track.
-fn sound_fades(compiled: &Value) -> Vec<(i64, i64, String)> {
+/// Each sounding clip's `(fade_in, fade_out, [fade_in_shape, fade_out_shape])`, track by track.
+fn sound_fades(compiled: &Value) -> Vec<(i64, i64, [String; 2])> {
     tracks(compiled)
         .iter()
         .flat_map(|track| track["clips"].as_array().into_iter().flatten())
@@ -2113,7 +2216,8 @@ fn sound_fades(compiled: &Value) -> Vec<(i64, i64, String)> {
             (
                 audio["fade_in"].as_i64().expect("ticks"),
                 audio["fade_out"].as_i64().expect("ticks"),
-                audio["fade_shape"].as_str().expect("shape").to_owned(),
+                ["fade_in_shape", "fade_out_shape"]
+                    .map(|end| audio[end].as_str().expect("shape").to_owned()),
             )
         })
         .collect()
@@ -2128,7 +2232,8 @@ fn the_sound_of_two_joined_clips_crosses_over_their_transition() {
         )
     };
     let talk = json!({"type": "media", "path": "talk.mp4", "duration": 6});
-    let equal = "equal_power".to_owned();
+    let equal = ["equal_power", "equal_power"].map(str::to_owned);
+    let linear = ["linear", "linear"].map(str::to_owned);
     for transition in [
         json!({"type": "crossfade", "duration": 1}),
         json!({"type": "wipe-left", "duration": 1}),
@@ -2139,10 +2244,7 @@ fn the_sound_of_two_joined_clips_crosses_over_their_transition() {
         );
     }
     let cut = sound_fades(&joined(json!("cut"), talk));
-    assert_eq!(
-        cut,
-        [(0, 0, "linear".to_owned()), (0, 0, "linear".to_owned())]
-    );
+    assert_eq!(cut, [(0, 0, linear.clone()), (0, 0, linear.clone())]);
     let muted = joined(
         json!({"type": "crossfade", "duration": 1}),
         json!({"type": "media", "path": "talk.mp4", "duration": 6, "muted": true}),
@@ -2160,7 +2262,7 @@ fn the_sound_of_two_joined_clips_crosses_over_their_transition() {
     ]}}));
     assert_eq!(
         sound_fades(&sounds),
-        [(0, 2 * SECOND, "linear".to_owned()), (SECOND, 0, equal)]
+        [(0, 2 * SECOND, linear), (SECOND, 0, equal)]
     );
 }
 
@@ -2211,6 +2313,31 @@ fn a_model_refusal_names_the_node_that_made_the_refused_object() {
     assert!(
         error.starts_with("spec.overlays[1]: the compiled project is not valid"),
         "{error}"
+    );
+}
+
+#[test]
+fn a_raw_fragment_carries_a_time_offset_node_into_the_project() {
+    let project = compile(&json!({"duration": 1, "body": {"type": "color"},
+        "overlays": [{"type": "raw",
+            "sources": [{"id": "src-dot", "kind": "generated", "generator": {"type": "fill",
+                "paint": {"type": "solid", "color": {"red": 1, "green": 0, "blue": 0, "alpha": 1}}}}],
+            "compositions": [{"id": "echo", "output": "both", "nodes": [
+                {"id": "clip", "op": {"type": "clip"}},
+                {"id": "earlier", "op": {"type": "time_offset", "input": "clip", "offset": -8000}},
+                {"id": "both", "op": {"type": "merge", "layers": [{"input": "earlier"}, {"input": "clip"}]}}]}],
+            "tracks": [{"id": "raw-track", "name": "raw", "kind": "video", "clips": [{"id": "raw-clip",
+                "source_id": "src-dot", "timeline_range": {"start": 0, "end": SECOND},
+                "source_range": {"start": 0, "end": SECOND}, "composition": {"id": "echo"}}]}]}]}));
+    let echo = project["project"]["compositions"]
+        .as_array()
+        .expect("compositions")
+        .iter()
+        .find(|composition| composition["id"] == "echo")
+        .expect("the fragment's composition");
+    assert_eq!(
+        echo["nodes"][1]["op"],
+        json!({"type": "time_offset", "input": "clip", "offset": -8000})
     );
 }
 

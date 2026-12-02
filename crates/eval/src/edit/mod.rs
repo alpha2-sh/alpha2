@@ -822,6 +822,7 @@ enum Owner {
     Transition(usize, usize),
     Track(usize),
     Master,
+    Bus(usize),
 }
 
 impl Owner {
@@ -831,6 +832,7 @@ impl Owner {
             TimelineOwner::Transition { track, index, .. } => Self::Transition(track, index),
             TimelineOwner::Track { track, .. } => Self::Track(track),
             TimelineOwner::Master => Self::Master,
+            TimelineOwner::Bus { bus, .. } => Self::Bus(bus),
         }
     }
 
@@ -846,6 +848,7 @@ impl Owner {
             }
             Self::Track(track) => format!("track {}", project.timeline.tracks[*track].id),
             Self::Master => "the master bus".to_owned(),
+            Self::Bus(bus) => format!("bus {}", project.audio.buses[*bus].id),
         }
     }
 }
@@ -886,7 +889,9 @@ fn retarget_clip_references(
             TimelineOwner::Transition { track, index, .. } => {
                 (transition_spans[track].get(index).copied(), None)
             }
-            TimelineOwner::Track { .. } | TimelineOwner::Master => (None, None),
+            TimelineOwner::Track { .. } | TimelineOwner::Master | TimelineOwner::Bus { .. } => {
+                (None, None)
+            }
         };
         let matte = match kind {
             ClipReference::Matte => true,
