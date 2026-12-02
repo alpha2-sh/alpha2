@@ -80,17 +80,17 @@ impl MixNode {
     }
 
     pub(super) fn feeds_taps(&self) -> bool {
-        self.after_fader_use == AfterFader::Buffered || !self.delayed_taps.is_empty()
+        self.after_fader_use == AfterFader::BufferedForUndelayedReaders
+            || !self.delayed_taps.is_empty()
     }
 
-    fn delayed_tap(&mut self, after_fader: bool, samples: usize, format: Format) -> usize {
+    fn delayed_tap(&mut self, samples: usize, format: Format) -> usize {
         let shared = self
             .delayed_taps
             .iter()
-            .position(|tap| tap.reads(after_fader, samples));
+            .position(|tap| tap.samples() == samples);
         shared.unwrap_or_else(|| {
             self.delayed_taps.push(DelayedTap::new(
-                after_fader,
                 samples,
                 format.layout.channels(),
                 format.max_block,
@@ -174,8 +174,7 @@ impl Routed<'_> {
             let waits = usize::try_from(lead - self.alignment.edge_needs[index]).unwrap_or(0);
             nodes[from].outputs.push(index);
             if live {
-                let delayed_tap = (waits > 0)
-                    .then(|| nodes[from].delayed_tap(signal.reads_after_fader(), waits, format));
+                let delayed_tap = (waits > 0).then(|| nodes[from].delayed_tap(waits, format));
                 let input = Input {
                     edge: index,
                     from,
@@ -217,20 +216,15 @@ impl Routed<'_> {
 
 fn buffer_moving_faders_read_twice(nodes: &mut [MixNode], edges: &[Edge], max_block: usize) {
     for node in nodes {
-        let undelayed = node
+        let undelayed_readers = node
             .outputs
             .iter()
             .map(|&output| &edges[output])
             .filter(|edge| edge.live && edge.waits == 0 && edge.signal.reads_after_fader())
             .count();
-        let delayed = node
-            .delayed_taps
-            .iter()
-            .filter(|tap| tap.after_fader)
-            .count();
         let moves = constant_value(&node.gain).is_none() || constant_value(&node.pan).is_none();
-        if moves && undelayed + delayed > 1 {
-            node.after_fader_use = AfterFader::Buffered;
+        if moves && undelayed_readers > 1 {
+            node.after_fader_use = AfterFader::BufferedForUndelayedReaders;
             node.after_fader = buffers(max_block);
         }
     }
@@ -340,12 +334,11 @@ impl MixGraph {
                 Sink::Master => master_lead,
                 Sink::Node(consumer) => self.nodes[consumer].chain_lead,
             };
-            let (live, after_fader, waits) =
-                (edge.live, edge.signal.reads_after_fader(), edge.waits);
+            let (live, waits) = (edge.live, edge.waits);
             let tap = self.nodes[node]
                 .delayed_taps
                 .iter_mut()
-                .find(|tap| live && tap.reads(after_fader, waits));
+                .find(|tap| live && tap.samples() == waits);
             longest = longest.max(match tap {
                 Some(tap) => {
                     let history = u32::try_from(tap.samples()).unwrap_or(u32::MAX);

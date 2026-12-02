@@ -58,24 +58,17 @@ pub(super) struct KeyInput {
 }
 
 pub(super) struct DelayedTap {
-    pub(super) after_fader: bool,
     line: DelayLine,
-    delayed: [Vec<f32>; 2],
+    delayed_before_fader: [Vec<f32>; 2],
     pub(super) delayed_this_block: bool,
     pub(super) settling_lead: i64,
 }
 
 impl DelayedTap {
-    pub(super) fn new(
-        after_fader: bool,
-        samples: usize,
-        channels: usize,
-        max_block: usize,
-    ) -> Self {
+    pub(super) fn new(samples: usize, channels: usize, max_block: usize) -> Self {
         Self {
-            after_fader,
             line: DelayLine::new(samples, channels),
-            delayed: super::buffers(max_block),
+            delayed_before_fader: super::buffers(max_block),
             delayed_this_block: false,
             settling_lead: 0,
         }
@@ -83,10 +76,6 @@ impl DelayedTap {
 
     pub(super) fn samples(&self) -> usize {
         self.line.samples()
-    }
-
-    pub(super) fn reads(&self, after_fader: bool, samples: usize) -> bool {
-        self.after_fader == after_fader && self.samples() == samples
     }
 
     pub(super) fn reset(&mut self) {
@@ -98,7 +87,7 @@ impl DelayedTap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AfterFader {
     AppliedByEachReader,
-    Buffered,
+    BufferedForUndelayedReaders,
 }
 
 pub(super) const ENVELOPE_PLANES: usize = 4;
@@ -111,6 +100,11 @@ pub(super) struct BlockRun<'a, 'c> {
     pub(super) sample_rate: u32,
     pub(super) envelope: &'a mut [Vec<f32>; ENVELOPE_PLANES],
     pub(super) context: &'a SampleContext<'c>,
+}
+
+struct Signal<'a> {
+    planes: &'a [Vec<f32>; 2],
+    first_sample: i64,
 }
 
 fn add(output: &mut f32, value: f32) {
@@ -162,6 +156,7 @@ fn fill_send_plane(gain: &Animated<f32>, first: i64, run: &mut BlockRun<'_, '_>)
 
 fn through_fader(
     node: &MixNode,
+    before_fader: &Signal<'_>,
     target: &mut [Vec<f32>; 2],
     run: &mut BlockRun<'_, '_>,
     combine: impl Fn(&mut f32, f32) + Copy,
@@ -169,7 +164,7 @@ fn through_fader(
     let (channels, frames) = (run.channels, run.frames);
     if let Some((gain, weights)) = constant_fader(node, channels) {
         for (channel, weight) in weights.iter().enumerate().take(channels) {
-            let input = &node.output[channel][..frames];
+            let input = &before_fader.planes[channel][..frames];
             let output = &mut target[channel][..frames];
             for (output, sample) in output.iter_mut().zip(input) {
                 combine(output, sample * gain * weight);
@@ -177,10 +172,10 @@ fn through_fader(
         }
         return;
     }
-    fill_fader_planes(node, run.start + node.ahead_of_output, run);
+    fill_fader_planes(node, before_fader.first_sample, run);
     let [gains, left, right, _] = &*run.envelope;
     for (channel, weights) in [left, right].into_iter().enumerate().take(channels) {
-        let input = &node.output[channel][..frames];
+        let input = &before_fader.planes[channel][..frames];
         let output = &mut target[channel][..frames];
         for (((output, sample), gain), weight) in
             output.iter_mut().zip(input).zip(gains).zip(weights)
@@ -192,27 +187,25 @@ fn through_fader(
 
 fn through_send(
     gain: &Animated<f32>,
-    source: &[Vec<f32>; 2],
+    signal: &Signal<'_>,
     target: &mut [Vec<f32>; 2],
-    first: i64,
     run: &mut BlockRun<'_, '_>,
 ) {
     let (channels, frames) = (run.channels, run.frames);
     if let Some(gain) = constant_value(gain) {
         let gain = gain.clamp(0.0, MAX_GAIN);
-        for channel in 0..channels {
-            let input = &source[channel][..frames];
-            for (output, sample) in target[channel][..frames].iter_mut().zip(input) {
+        for (output, input) in target.iter_mut().zip(signal.planes).take(channels) {
+            for (output, sample) in output[..frames].iter_mut().zip(&input[..frames]) {
                 *output += sample * gain;
             }
         }
         return;
     }
-    fill_send_plane(gain, first, run);
+    fill_send_plane(gain, signal.first_sample, run);
     let gains = &run.envelope[SEND_PLANE][..frames];
-    for channel in 0..channels {
-        let input = &source[channel][..frames];
-        for ((output, sample), gain) in target[channel][..frames].iter_mut().zip(input).zip(gains) {
+    for (output, input) in target.iter_mut().zip(signal.planes).take(channels) {
+        let samples = output[..frames].iter_mut().zip(&input[..frames]);
+        for ((output, sample), gain) in samples.zip(gains) {
             *output += sample * gain;
         }
     }
@@ -221,16 +214,16 @@ fn through_send(
 fn through_fader_and_send(
     node: &MixNode,
     send: &Animated<f32>,
+    before_fader: &Signal<'_>,
     target: &mut [Vec<f32>; 2],
     run: &mut BlockRun<'_, '_>,
 ) {
     let (channels, frames) = (run.channels, run.frames);
-    let first = run.start + node.ahead_of_output;
     let fader = constant_fader(node, channels);
     let send_gain = constant_value(send).map(|gain| gain.clamp(0.0, MAX_GAIN));
     if let (Some((gain, weights)), Some(send_gain)) = (fader, send_gain) {
         for (channel, weight) in weights.iter().enumerate().take(channels) {
-            let input = &node.output[channel][..frames];
+            let input = &before_fader.planes[channel][..frames];
             for (output, sample) in target[channel][..frames].iter_mut().zip(input) {
                 *output += sample * gain * weight * send_gain;
             }
@@ -244,15 +237,15 @@ fn through_fader_and_send(
             lefts[..frames].fill(left);
             rights[..frames].fill(right);
         }
-        None => fill_fader_planes(node, first, run),
+        None => fill_fader_planes(node, before_fader.first_sample, run),
     }
     match send_gain {
         Some(gain) => run.envelope[SEND_PLANE][..frames].fill(gain),
-        None => fill_send_plane(send, first, run),
+        None => fill_send_plane(send, before_fader.first_sample, run),
     }
     let [gains, left, right, sends] = &*run.envelope;
     for (channel, weights) in [left, right].into_iter().enumerate().take(channels) {
-        let input = &node.output[channel][..frames];
+        let input = &before_fader.planes[channel][..frames];
         let output = &mut target[channel][..frames];
         for ((((output, sample), gain), weight), send) in output
             .iter_mut()
@@ -283,6 +276,14 @@ pub(super) fn carries(input: Input, nodes: &[MixNode]) -> bool {
     }
 }
 
+fn before_fader(input: Input, nodes: &[MixNode]) -> &[Vec<f32>; 2] {
+    let node = &nodes[input.from];
+    match input.delayed_tap {
+        Some(tap) => &node.delayed_taps[tap].delayed_before_fader,
+        None => &node.output,
+    }
+}
+
 pub(super) fn key_planes<'a>(
     keys: &[KeyInput],
     nodes: &'a [MixNode],
@@ -293,11 +294,7 @@ pub(super) fn key_planes<'a>(
         if !carries(key.input, nodes) {
             continue;
         }
-        let node = &nodes[key.input.from];
-        let source = match key.input.delayed_tap {
-            Some(tap) => &node.delayed_taps[tap].delayed,
-            None => &node.output,
-        };
+        let source = before_fader(key.input, nodes);
         if let Some(planes) = planes.get_mut(key.slot) {
             *planes = [&source[0][..frames], &source[1][..frames]];
         }
@@ -320,36 +317,40 @@ pub(super) fn add_inputs(
         super::BUS_PLANES_SUMMED.set(super::BUS_PLANES_SUMMED.get() + run.channels);
         let edge = &edges[input.edge];
         let node = &nodes[input.from];
-        let send = edge.signal.send_gain();
-        if let Some(tap) = input.delayed_tap {
-            let delayed = &node.delayed_taps[tap].delayed;
-            let waits = i64::try_from(edge.waits).unwrap_or(i64::MAX);
-            let first = run.start + node.ahead_of_output - waits;
-            match send {
-                Some(gain) => through_send(gain, delayed, target, first, run),
-                None => add_planes(delayed, target, run),
-            }
-            continue;
-        }
-        let first = run.start + node.ahead_of_output;
-        let buffered = node.after_fader_use == AfterFader::Buffered;
-        match (send, edge.signal.reads_after_fader()) {
-            (None, _) if buffered => add_planes(&node.after_fader, target, run),
-            (None, _) => through_fader(node, target, run, add),
-            (Some(gain), true) if buffered => {
-                through_send(gain, &node.after_fader, target, first, run);
-            }
-            (Some(gain), true) => through_fader_and_send(node, gain, target, run),
-            (Some(gain), false) => through_send(gain, &node.output, target, first, run),
+        let waits = i64::try_from(edge.waits).unwrap_or(i64::MAX);
+        let first_sample = run.start + node.ahead_of_output - waits;
+        let before_fader = Signal {
+            planes: before_fader(input, nodes),
+            first_sample,
+        };
+        let buffered = (input.delayed_tap.is_none()
+            && node.after_fader_use == AfterFader::BufferedForUndelayedReaders)
+            .then_some(Signal {
+                planes: &node.after_fader,
+                first_sample,
+            });
+        match (edge.signal.send_gain(), edge.signal.reads_after_fader()) {
+            (None, _) => match buffered {
+                Some(after_fader) => add_planes(after_fader.planes, target, run),
+                None => through_fader(node, &before_fader, target, run, add),
+            },
+            (Some(gain), true) => match buffered {
+                Some(after_fader) => through_send(gain, &after_fader, target, run),
+                None => through_fader_and_send(node, gain, &before_fader, target, run),
+            },
+            (Some(gain), false) => through_send(gain, &before_fader, target, run),
         }
     }
 }
 
 pub(super) fn feed_delayed_taps(node: &mut MixNode, run: &mut BlockRun<'_, '_>, stages: Stages) {
-    let buffered = node.after_fader_use == AfterFader::Buffered;
-    if node.live && buffered {
+    if node.live && node.after_fader_use == AfterFader::BufferedForUndelayedReaders {
         let mut after_fader = std::mem::take(&mut node.after_fader);
-        through_fader(node, &mut after_fader, run, set);
+        let before_fader = Signal {
+            planes: &node.output,
+            first_sample: run.start + node.ahead_of_output,
+        };
+        through_fader(node, &before_fader, &mut after_fader, run, set);
         node.after_fader = after_fader;
     }
     let mut taps = std::mem::take(&mut node.delayed_taps);
@@ -357,25 +358,13 @@ pub(super) fn feed_delayed_taps(node: &mut MixNode, run: &mut BlockRun<'_, '_>, 
         if !stages.run(tap.settling_lead) {
             continue;
         }
-        if !node.live {
-            for channel in 0..run.channels {
-                tap.delayed[channel][..run.frames].fill(0.0);
-            }
-        } else if tap.after_fader && !buffered {
-            through_fader(node, &mut tap.delayed, run, set);
-        }
-        let from_node = node.live && (buffered || !tap.after_fader);
-        let source = if tap.after_fader {
-            &node.after_fader
-        } else {
-            &node.output
-        };
-        let planes = source.iter().zip(&mut tap.delayed).enumerate();
-        for (channel, (source, delayed)) in planes.take(run.channels) {
+        let planes = node.output.iter().zip(&mut tap.delayed_before_fader);
+        for (channel, (output, delayed)) in planes.enumerate().take(run.channels) {
             let delayed = &mut delayed[..run.frames];
-            if from_node {
-                tap.line.process(channel, &source[..run.frames], delayed);
+            if node.live {
+                tap.line.process(channel, &output[..run.frames], delayed);
             } else {
+                delayed.fill(0.0);
                 tap.line.process_in_place(channel, delayed);
             }
         }
