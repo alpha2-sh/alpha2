@@ -43,15 +43,17 @@ fn a_unity_clip_passes_its_source_through_sample_for_sample() {
 #[test]
 fn constant_gain_and_pan_mix_exactly_like_their_automated_equivalents() {
     // Equal keyframes take the per-sample path, constants the hoisted one; results must match.
-    let flat = |value: f32| Animated::Keyframes {
-        keyframes: [0, 2]
-            .into_iter()
-            .map(|seconds| Keyframe {
-                time: MediaTime::from_seconds(seconds),
-                value,
-                interpolation: Interpolation::Linear,
-            })
-            .collect(),
+    let flat = |value: f32| {
+        Animated::keyed(
+            [0, 2]
+                .into_iter()
+                .map(|seconds| Keyframe {
+                    time: MediaTime::from_seconds(seconds),
+                    value,
+                    interpolation: Interpolation::Linear,
+                })
+                .collect(),
+        )
     };
     let build = |automated: bool| {
         let animate = |value: f32| {
@@ -121,18 +123,18 @@ fn automated_everywhere() -> EngineProject {
     let ease = Interpolation::CubicBezier(alpha2_model::CubicBezier::new(0.42, 0.0, 0.58, 1.0));
     let ms = |value: i64| value * TICKS_PER_SECOND / 1_000;
     let mut clip = audio_clip("c1", "tone", ms(3) + 7, ms(900));
-    clip.audio.gain = keyframed(&[0, ms(40), ms(90), ms(130)], &[0.3, 1.4], ease);
-    if let Animated::Keyframes { keyframes } = &mut clip.audio.gain {
+    clip.audio.gain = keyframed(&[0, ms(40), ms(90), ms(130)], &[0.3, 1.4], &ease);
+    if let Animated::Keyframes { keyframes, .. } = &mut clip.audio.gain {
         keyframes[2].interpolation = Interpolation::Hold;
     }
-    clip.audio.pan = keyframed(&[ms(10), ms(70), ms(120)], &[-0.9, 0.8], ease);
+    clip.audio.pan = keyframed(&[ms(10), ms(70), ms(120)], &[-0.9, 0.8], &ease);
     clip.audio.fade_in = MediaTime(ms(20) + 3);
     clip.audio.fade_out = MediaTime(ms(30) - 11);
     clip.audio.fade_shape = alpha2_model::FadeShape::EqualPower;
     let mut project = project(vec![track("a1", vec![clip])], vec!["tone"]);
-    project.timeline.tracks[0].audio.gain = keyframed(&[ms(5), ms(100)], &[1.2, 0.6], ease);
-    project.timeline.tracks[0].audio.pan = keyframed(&[0, ms(150)], &[0.4, -0.4], ease);
-    project.audio.gain = keyframed(&[ms(25), ms(85)], &[0.7, 1.1], ease);
+    project.timeline.tracks[0].audio.gain = keyframed(&[ms(5), ms(100)], &[1.2, 0.6], &ease);
+    project.timeline.tracks[0].audio.pan = keyframed(&[0, ms(150)], &[0.4, -0.4], &ease);
+    project.audio.gain = keyframed(&[ms(25), ms(85)], &[0.7, 1.1], &ease);
     EngineProject::new(project).expect("valid project")
 }
 
@@ -141,12 +143,12 @@ fn automation_is_evaluated_at_control_points_not_at_every_sample() {
     let ease = Interpolation::CubicBezier(alpha2_model::CubicBezier::new(0.25, 0.1, 0.25, 1.0));
     let second = MediaTime::from_seconds(1).ticks();
     let mut clip = audio_clip("c1", "tone", 0, second);
-    clip.audio.gain = keyframed(&[0, second], &[0.25, 1.0], ease);
-    clip.audio.pan = keyframed(&[0, second], &[-0.5, 0.5], ease);
+    clip.audio.gain = keyframed(&[0, second], &[0.25, 1.0], &ease);
+    clip.audio.pan = keyframed(&[0, second], &[-0.5, 0.5], &ease);
     let mut project = project(vec![track("a1", vec![clip])], vec!["tone"]);
-    project.timeline.tracks[0].audio.gain = keyframed(&[0, second], &[1.0, 0.5], ease);
-    project.timeline.tracks[0].audio.pan = keyframed(&[0, second], &[0.2, -0.2], ease);
-    project.audio.gain = keyframed(&[0, second], &[0.9, 0.6], ease);
+    project.timeline.tracks[0].audio.gain = keyframed(&[0, second], &[1.0, 0.5], &ease);
+    project.timeline.tracks[0].audio.pan = keyframed(&[0, second], &[0.2, -0.2], &ease);
+    project.audio.gain = keyframed(&[0, second], &[0.9, 0.6], &ease);
     let snapshot = EngineProject::new(project).expect("valid project");
     let fixture = Fixture::new(vec![("tone", 0.5, 2)]);
     let mut renderer = AudioRenderer::new(&snapshot, 2, 4_096).expect("renderer");
@@ -170,8 +172,8 @@ fn automation_between_control_points_follows_its_curve_closely() {
     let mut clip = audio_clip("c1", "tone", 0, MediaTime::from_seconds(1).ticks());
     let gain_times: Vec<i64> = (0..=10).map(|index| ms(50 * index)).collect();
     let pan_times: Vec<i64> = (0..=8).map(|index| ms(70 * index)).collect();
-    clip.audio.gain = keyframed(&gain_times, &[0.25, 1.5], ease_in_out);
-    clip.audio.pan = keyframed(&pan_times, &[-1.0, 1.0], ease);
+    clip.audio.gain = keyframed(&gain_times, &[0.25, 1.5], &ease_in_out);
+    clip.audio.pan = keyframed(&pan_times, &[-1.0, 1.0], &ease);
     let gain = clip.audio.gain.clone();
     let pan = clip.audio.pan.clone();
     let snapshot =
@@ -214,7 +216,7 @@ fn held_keyframes_and_fade_edges_take_effect_on_their_own_sample() {
     let second = MediaTime::from_seconds(1).ticks();
     let step = ticks_at(1_000, RATE) + 1;
     let mut clip = audio_clip("c1", "tone", 0, second);
-    clip.audio.gain = keyframed(&[0, step], &[0.5, 1.0], Interpolation::Hold);
+    clip.audio.gain = keyframed(&[0, step], &[0.5, 1.0], &Interpolation::Hold);
     let snapshot =
         EngineProject::new(project(vec![track("a1", vec![clip])], vec!["tone"])).expect("valid");
     let [left, _] = mix_both(&snapshot, &fixture, 0, 2_048, 512);

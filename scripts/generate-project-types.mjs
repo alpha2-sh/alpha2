@@ -40,6 +40,11 @@ const pythonComposePath = join(
 
 /** schemars names an instance `Name_Arg`; each becomes one TypeScript generic `Name<T>`. */
 const GENERICS = new Set(["Animated", "Keyframed", "Keyframe"]);
+const WIDENED_IN_GENERICS = new Map([
+  ["TimingInterpolation", "Interpolation"],
+  ["ExtrapolationWithoutOffset", "Extrapolation"],
+  ["HoldExtrapolation", "Extrapolation"],
+]);
 
 const PRIMITIVE_ARGUMENTS = new Map([
   ["float", "number"],
@@ -144,6 +149,9 @@ function render(node, generic) {
   if (node.$ref !== undefined) {
     const name = refName(node.$ref);
     if (generic !== undefined && name === generic.argument) return "T";
+    if (generic !== undefined && WIDENED_IN_GENERICS.has(name)) {
+      return WIDENED_IN_GENERICS.get(name);
+    }
     const instance = genericInstance(name);
     if (instance !== undefined) {
       const [base, argument] = instance;

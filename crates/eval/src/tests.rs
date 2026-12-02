@@ -205,8 +205,8 @@ fn frame_needs_preserve_consumers_of_distinct_source_times() {
 }
 
 fn keyframes<T>(points: [(i64, T, Interpolation); 2]) -> Animated<T> {
-    Animated::Keyframes {
-        keyframes: points
+    Animated::keyed(
+        points
             .into_iter()
             .map(|(time, value, interpolation)| Keyframe {
                 time: MediaTime(time),
@@ -214,7 +214,7 @@ fn keyframes<T>(points: [(i64, T, Interpolation); 2]) -> Animated<T> {
                 interpolation,
             })
             .collect(),
-    }
+    )
 }
 
 fn visual_at(project: &Project, time: i64) -> EvaluatedVisual {
@@ -277,7 +277,7 @@ fn an_overshooting_curve_keeps_opacity_in_its_domain_only() {
     let back = Interpolation::CubicBezier(alpha2_model::CubicBezier::new(0.34, 1.56, 0.64, 1.0));
     let mut project = project();
     let visual = &mut project.timeline.tracks[0].clips[0].visual;
-    visual.opacity = keyframes([(100, 0.0, back), (200, 1.0, Interpolation::Hold)]);
+    visual.opacity = keyframes([(100, 0.0, back.clone()), (200, 1.0, Interpolation::Hold)]);
     visual.position = AnimatedPoint::from(keyframes([
         (100, Vec2::new(0.0, 0.0), back),
         (200, Vec2::new(1.0, 1.0), Interpolation::Hold),
@@ -364,8 +364,8 @@ fn evaluation_preserves_effect_order_parameters_and_blend_mode() {
 fn colors_interpolate_premultiplied() {
     use alpha2_model::EffectValue;
 
-    let ramp = |start: [f32; 4], end: [f32; 4]| Animated::Keyframes {
-        keyframes: vec![
+    let ramp = |start: [f32; 4], end: [f32; 4]| {
+        Animated::keyed(vec![
             Keyframe {
                 time: MediaTime(0),
                 value: EffectValue::Color(start),
@@ -376,7 +376,7 @@ fn colors_interpolate_premultiplied() {
                 value: EffectValue::Color(end),
                 interpolation: Interpolation::Hold,
             },
-        ],
+        ])
     };
     // Premultiplied: red keeps its value while alpha rises, instead of [0.5, 0, 0, 0.5].
     let fade = ramp([0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0]);
@@ -400,20 +400,18 @@ fn vec4_parameters_interpolate_component_by_component() {
     use alpha2_model::EffectValue;
 
     // A fourth component of 0 here is a threshold, not alpha, so the others must not jump.
-    let steps = Animated::Keyframes {
-        keyframes: vec![
-            Keyframe {
-                time: MediaTime(0),
-                value: EffectValue::Vec4([0.0, 0.2, 0.4, 0.0]),
-                interpolation: Interpolation::Linear,
-            },
-            Keyframe {
-                time: MediaTime(100),
-                value: EffectValue::Vec4([0.6, 0.8, 1.0, 1.0]),
-                interpolation: Interpolation::Hold,
-            },
-        ],
-    };
+    let steps = Animated::keyed(vec![
+        Keyframe {
+            time: MediaTime(0),
+            value: EffectValue::Vec4([0.0, 0.2, 0.4, 0.0]),
+            interpolation: Interpolation::Linear,
+        },
+        Keyframe {
+            time: MediaTime(100),
+            value: EffectValue::Vec4([0.6, 0.8, 1.0, 1.0]),
+            interpolation: Interpolation::Hold,
+        },
+    ]);
     for (time, expected) in [
         (1, [0.006, 0.206, 0.406, 0.01]),
         (25, [0.15, 0.35, 0.55, 0.25]),
@@ -435,21 +433,20 @@ fn effect_parameters_are_sampled_at_the_composition_time() {
     use alpha2_model::{CubicBezier, EffectValue};
 
     // The clip starts at 100, so composition time is the timeline time less 100.
-    let animated =
-        |start: EffectValue, end: EffectValue, curve: Interpolation| Animated::Keyframes {
-            keyframes: vec![
-                Keyframe {
-                    time: MediaTime(0),
-                    value: start,
-                    interpolation: curve,
-                },
-                Keyframe {
-                    time: MediaTime(100),
-                    value: end,
-                    interpolation: Interpolation::Hold,
-                },
-            ],
-        };
+    let animated = |start: EffectValue, end: EffectValue, curve: Interpolation| {
+        Animated::keyed(vec![
+            Keyframe {
+                time: MediaTime(0),
+                value: start,
+                interpolation: curve,
+            },
+            Keyframe {
+                time: MediaTime(100),
+                value: end,
+                interpolation: Interpolation::Hold,
+            },
+        ])
+    };
     let back = Interpolation::CubicBezier(CubicBezier::new(0.34, 1.56, 0.64, 1.0));
     let mut project = project();
     with_effect(
@@ -472,7 +469,7 @@ fn effect_parameters_are_sampled_at_the_composition_time() {
                     animated(
                         EffectValue::Color([0.0, 0.0, 0.0, 1.0]),
                         EffectValue::Color([1.0, 1.0, 1.0, 1.0]),
-                        back,
+                        back.clone(),
                     ),
                 ),
                 (
@@ -514,7 +511,7 @@ fn effect_parameters_are_sampled_at_the_composition_time() {
     let EffectValue::Color(tint) = param(170, "tint").value else {
         panic!("a color");
     };
-    assert!(back.amount(0.7).expect("a curve") > 1.0);
+    assert!(matches!(back.shape(0.7), alpha2_model::SegmentShape::Amount(amount) if amount > 1.0));
     assert_eq!(tint.map(f32::to_bits), [1.0_f32.to_bits(); 4]);
     // Enum keyframes hold. The clip ends at 200, so the last keyframe is sampled directly.
     assert_eq!(param(199, "mode").value, EffectValue::Enum(0));
@@ -636,7 +633,7 @@ fn progress_is_continuous_between_frames_and_eased_after_centring() {
     ] {
         let easing =
             alpha2_model::Easing::CubicBezier(alpha2_model::CubicBezier::new(x1, y1, x2, y2));
-        project.timeline.tracks[0].transitions[0].easing = easing;
+        project.timeline.tracks[0].transitions[0].easing = easing.clone();
         #[allow(clippy::cast_possible_truncation)]
         let expected = easing.apply(0.375) as f32;
         assert_eq!(
@@ -662,20 +659,18 @@ fn extreme_keyframe_times_and_values_remain_finite() {
     let clip = &mut project.timeline.tracks[0].clips[0];
     clip.timeline_range = range(0, 1);
     clip.source_range = range(0, 1);
-    clip.visual.rotation_degrees = Animated::Keyframes {
-        keyframes: vec![
-            Keyframe {
-                time: MediaTime(-alpha2_time::MAX_SERIALIZED_TICKS),
-                value: -3.0e38,
-                interpolation: Interpolation::Linear,
-            },
-            Keyframe {
-                time: MediaTime(alpha2_time::MAX_SERIALIZED_TICKS),
-                value: 3.0e38,
-                interpolation: Interpolation::Hold,
-            },
-        ],
-    };
+    clip.visual.rotation_degrees = Animated::keyed(vec![
+        Keyframe {
+            time: MediaTime(-alpha2_time::MAX_SERIALIZED_TICKS),
+            value: -3.0e38,
+            interpolation: Interpolation::Linear,
+        },
+        Keyframe {
+            time: MediaTime(alpha2_time::MAX_SERIALIZED_TICKS),
+            value: 3.0e38,
+            interpolation: Interpolation::Hold,
+        },
+    ]);
     let index = ActiveIndex::build(&project).expect("finite keyframes are valid");
     let rotation = evaluate(&project, &index, MediaTime::ZERO)
         .expect("extreme timeline interpolation")
@@ -845,9 +840,7 @@ fn a_reused_span_scratch_reports_what_evaluate_audio_reports() {
 
 #[test]
 fn direct_empty_keyframe_mutation_cannot_panic_the_scalar_sampler() {
-    let animation = Animated::Keyframes {
-        keyframes: Vec::<Keyframe<f32>>::new(),
-    };
+    let animation = Animated::keyed(Vec::<Keyframe<f32>>::new());
     assert!(
         sample_scalar(&animation, MediaTime::ZERO, &crate::SampleContext::NONE).abs()
             <= f32::EPSILON

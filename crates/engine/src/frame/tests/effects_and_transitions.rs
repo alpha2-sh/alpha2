@@ -96,8 +96,8 @@ fn keyframed_effect_parameters_render_at_the_frame_time_and_clamp_only_overshoot
         source: source.clone(),
         texture: &view,
     };
-    let gain = |curve: Interpolation, start: f32| Animated::Keyframes {
-        keyframes: vec![
+    let gain = |curve: Interpolation, start: f32| {
+        Animated::keyed(vec![
             Keyframe {
                 time: MediaTime(0),
                 value: EffectValue::Float(start),
@@ -108,7 +108,7 @@ fn keyframed_effect_parameters_render_at_the_frame_time_and_clamp_only_overshoot
                 value: EffectValue::Float(1.0),
                 interpolation: Interpolation::Hold,
             },
-        ],
+        ])
     };
     let render = |param: Animated<EffectValue>, time: i64| {
         let effects = Vec::leak(vec![ClipEffect {
@@ -163,9 +163,23 @@ fn keyframed_effect_parameters_render_at_the_frame_time_and_clamp_only_overshoot
 
     // Interpolated overshoot past 1 is clamped instead of failing the frame.
     let back = Interpolation::CubicBezier(CubicBezier::new(0.34, 1.56, 0.64, 1.0));
-    assert!(back.amount(0.7).expect("curve") > 1.0);
+    assert!(matches!(back.shape(0.7), alpha2_model::SegmentShape::Amount(amount) if amount > 1.0));
     assert_eq!(
         render(gain(back, 0.5), 700).expect("an overshoot renders"),
+        [255, 255, 255, 255]
+    );
+    let bulge = Interpolation::ValueBezier(alpha2_model::ValueBezier::unweighted(2.0, 2.0));
+    assert_eq!(
+        alpha2_eval::sample_effect_param(
+            &gain(bulge.clone(), 1.0),
+            MediaTime(500),
+            &alpha2_eval::SampleContext::NONE
+        )
+        .value,
+        EffectValue::Float(2.5)
+    );
+    assert_eq!(
+        render(gain(bulge, 1.0), 500).expect("a value curve above the range renders"),
         [255, 255, 255, 255]
     );
     // An authored value outside the range is still an error, keyframed or not.

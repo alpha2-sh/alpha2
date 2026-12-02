@@ -91,8 +91,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe. `linear` continues along the path's end\ntangent."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe. `linear` continues along the path's\nstart tangent."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/PointKeyframe"
               },
@@ -208,8 +216,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_EffectValue"
               },
@@ -325,8 +341,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_Vec2"
               },
@@ -443,8 +467,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_float"
               },
@@ -2202,12 +2234,12 @@
               "type": "string"
             },
             "x1": {
-              "description": "Horizontal coordinate of the first control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the first control point.",
               "format": "float",
               "type": "number"
             },
             "x2": {
-              "description": "Horizontal coordinate of the second control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the second control point.",
               "format": "float",
               "type": "number"
             },
@@ -2455,6 +2487,61 @@
         {
           "const": "high_pass",
           "description": "Second-order high-pass.",
+          "type": "string"
+        }
+      ]
+    },
+    "Extrapolation": {
+      "description": "What a keyframed value does before its first keyframe or after its last.\n\nWith one keyframe every choice holds its value.",
+      "oneOf": [
+        {
+          "const": "hold",
+          "description": "Keeps the nearest keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "linear",
+          "description": "Continues at the slope the curve has at that end. Not for values that only hold.",
+          "type": "string"
+        },
+        {
+          "const": "repeat",
+          "description": "Repeats the keyed range. After the last keyframe the range is an exact period: the last\nkeyframe's own time already shows the first keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "repeat_offset",
+          "description": "Repeats the keyed range, each pass starting where the last ended. Numbers and vectors\nonly.",
+          "type": "string"
+        },
+        {
+          "const": "ping_pong",
+          "description": "Repeats the keyed range forward and backward in turn.",
+          "type": "string"
+        }
+      ]
+    },
+    "ExtrapolationWithoutOffset": {
+      "description": "What a keyframed value that has no difference to add does before its first keyframe or after its\nlast: every choice but `repeat_offset`.",
+      "oneOf": [
+        {
+          "const": "hold",
+          "description": "Keeps the nearest keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "linear",
+          "description": "Continues at the slope the curve has at that end. Not for values that only hold.",
+          "type": "string"
+        },
+        {
+          "const": "repeat",
+          "description": "Repeats the keyed range. After the last keyframe the range is an exact period: the last\nkeyframe's own time already shows the first keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "ping_pong",
+          "description": "Repeats the keyed range forward and backward in turn.",
           "type": "string"
         }
       ]
@@ -2819,6 +2906,26 @@
         }
       ]
     },
+    "HoldExtrapolation": {
+      "description": "What a keyframed value that only holds does before its first keyframe or after its last: `hold`,\n`repeat` or `ping_pong`.",
+      "oneOf": [
+        {
+          "const": "hold",
+          "description": "Keeps the nearest keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "repeat",
+          "description": "Repeats the keyed range. After the last keyframe the range is an exact period: the last\nkeyframe's own time already shows the first keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "ping_pong",
+          "description": "Repeats the keyed range forward and backward in turn.",
+          "type": "string"
+        }
+      ]
+    },
     "Insets": {
       "anyOf": [
         {
@@ -2890,12 +2997,12 @@
               "type": "string"
             },
             "x1": {
-              "description": "Horizontal coordinate of the first control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the first control point.",
               "format": "float",
               "type": "number"
             },
             "x2": {
-              "description": "Horizontal coordinate of the second control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the second control point.",
               "format": "float",
               "type": "number"
             },
@@ -2916,6 +3023,48 @@
             "y1",
             "x2",
             "y2"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along a value curve, which can move between equal values. Numbers\nonly: an animated number, or an effect parameter between `float` keyframes.",
+          "properties": {
+            "arrive": {
+              "description": "The second control point's value minus the next keyframe's value.",
+              "format": "float",
+              "type": "number"
+            },
+            "leave": {
+              "description": "The first control point's value minus this keyframe's value.",
+              "format": "float",
+              "type": "number"
+            },
+            "type": {
+              "const": "value_bezier",
+              "type": "string"
+            },
+            "x1": {
+              "description": "Time of the first control point as a fraction of the segment. Given with `x2` or not at\nall; the pair is any for which the curve never runs backwards in time.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "x2": {
+              "description": "Time of the second control point as a fraction of the segment. Given with `x1` or not at\nall.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "leave",
+            "arrive"
           ],
           "type": "object"
         }
@@ -2985,7 +3134,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3009,7 +3158,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3033,7 +3182,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3057,7 +3206,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3081,7 +3230,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3105,7 +3254,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3129,7 +3278,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3153,7 +3302,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3177,7 +3326,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3247,8 +3396,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_Insets"
               },
@@ -3294,8 +3451,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_LayoutLength"
               },
@@ -3341,8 +3506,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_LayoutOffset"
               },
@@ -3388,8 +3561,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_LayoutSize"
               },
@@ -3435,8 +3616,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_Paint"
               },
@@ -3482,8 +3671,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_Path"
               },
@@ -3529,8 +3726,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_Rgba"
               },
@@ -3576,8 +3781,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/HoldExtrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/HoldExtrapolation",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_TextContent"
               },
@@ -5581,7 +5794,7 @@
           "description": "The curve's second control point from the previous keyframe, relative to this value."
         },
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor: how fast the value travels along the\nway."
         },
         "out_tangent": {
@@ -8024,6 +8237,77 @@
         "tracks"
       ],
       "type": "object"
+    },
+    "TimingInterpolation": {
+      "description": "Interpolation from one keyframe to the next for a value that is not a number: every kind but\nthe value curve.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Keep this keyframe's value until the next keyframe.",
+          "properties": {
+            "type": {
+              "const": "hold",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value at a constant rate.",
+          "properties": {
+            "type": {
+              "const": "linear",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along a CSS `cubic-bezier()` timing curve.",
+          "properties": {
+            "type": {
+              "const": "cubic_bezier",
+              "type": "string"
+            },
+            "x1": {
+              "description": "Horizontal coordinate of the first control point.",
+              "format": "float",
+              "type": "number"
+            },
+            "x2": {
+              "description": "Horizontal coordinate of the second control point.",
+              "format": "float",
+              "type": "number"
+            },
+            "y1": {
+              "description": "Vertical coordinate of the first control point.",
+              "format": "float",
+              "type": "number"
+            },
+            "y2": {
+              "description": "Vertical coordinate of the second control point.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "x1",
+            "y1",
+            "x2",
+            "y2"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Track": {
       "additionalProperties": false,

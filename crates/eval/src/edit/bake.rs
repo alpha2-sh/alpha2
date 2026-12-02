@@ -388,16 +388,16 @@ fn bake_slot(
             if linear {
                 times = with_crossings(&times, domain, |at| vec![scalar(at)]);
             }
-            *value = Animated::Keyframes {
-                keyframes: times
+            *value = Animated::keyed(
+                times
                     .iter()
                     .map(|time| Keyframe {
                         time: MediaTime(*time),
                         value: domain.clamp(scalar(*time)),
-                        interpolation,
+                        interpolation: interpolation.clone(),
                     })
                     .collect(),
-            };
+            );
         }
         Slot::Vec2(value, domain) => {
             if linear {
@@ -406,33 +406,33 @@ fn bake_slot(
                     vec![value.x, value.y]
                 });
             }
-            *value = Animated::Keyframes {
-                keyframes: times
+            *value = Animated::keyed(
+                times
                     .iter()
                     .map(|time| {
                         let value = pair(*time);
                         Keyframe {
                             time: MediaTime(*time),
                             value: Vec2::new(domain.clamp(value.x), domain.clamp(value.y)),
-                            interpolation,
+                            interpolation: interpolation.clone(),
                         }
                     })
                     .collect(),
-            };
+            );
         }
         Slot::Point(value) => {
-            *value = AnimatedPoint::Keyframes {
-                keyframes: times
+            *value = AnimatedPoint::keyed(
+                times
                     .iter()
                     .map(|time| PointKeyframe {
                         time: MediaTime(*time),
                         value: pair(*time),
-                        interpolation,
+                        interpolation: interpolation.clone(),
                         out_tangent: Vec2::default(),
                         in_tangent: Vec2::default(),
                     })
                     .collect(),
-            };
+            );
         }
         Slot::Param(value, declared) => {
             let (declared, domain) =
@@ -449,8 +449,8 @@ fn bake_slot(
             if linear {
                 times = with_crossings(&times, domain, sample);
             }
-            *value = Animated::Keyframes {
-                keyframes: times
+            *value = Animated::keyed(
+                times
                     .iter()
                     .map(|time| {
                         let values = sample(*time);
@@ -465,11 +465,11 @@ fn bake_slot(
                         Keyframe {
                             time: MediaTime(*time),
                             value,
-                            interpolation,
+                            interpolation: interpolation.clone(),
                         }
                     })
                     .collect(),
-            };
+            );
         }
     }
     Ok(())

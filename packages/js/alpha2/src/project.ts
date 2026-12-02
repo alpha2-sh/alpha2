@@ -33,6 +33,7 @@ import type {
 import { BUILTIN_EFFECT_RULES } from "./generated/builtin-effects.js";
 import { dataProblems } from "./project-data.js";
 import { shortestFloat32 } from "./float32.js";
+import { timeHandlesValid } from "./curve-kernel.js";
 export {
   bindableProperties,
   dataReferences,
@@ -182,7 +183,8 @@ export type CubicBezier = Omit<
 
 /**
  * A CSS `cubic-bezier` curve, usable as an {@link Easing} or {@link Interpolation}. `x1` and `x2`
- * must lie in `0..=1`; `y1` and `y2` may overshoot.
+ * must not run the curve backwards in time (`timeHandlesValid`), which CSS's `0..=1` never does;
+ * `y1` and `y2` may overshoot.
  */
 export function cubicBezier(
   x1: number,
@@ -1272,6 +1274,43 @@ const FRAME_RATE_SHAPE = (shapeRoot.$defs as Record<string, ShapeNode>)
   .FrameRate;
 const TIME_RANGE_SHAPE = (shapeRoot.$defs as Record<string, ShapeNode>)
   .TimeRange;
+const EFFECT_KEYFRAME_SHAPE = (shapeRoot.$defs as Record<string, ShapeNode>)
+  .Keyframe_EffectValue;
+const EFFECT_ANIMATION_SHAPE = (shapeRoot.$defs as Record<string, ShapeNode>)
+  .Animated_EffectValue;
+
+// Mirrors `AnimatedValue::extrapolates` for effect values.
+function effectExtrapolationProblem(
+  value: unknown,
+  path: string,
+  problems: string[],
+): void {
+  if (!isRecord(value) || value.mode !== "keyframes") return;
+  const types = (value.keyframes as readonly Record<string, ShapeNode>[]).map(
+    (keyframe) => keyframe.value.type,
+  );
+  for (const side of ["before", "after"]) {
+    const word = value[side];
+    if (
+      word === "linear" &&
+      types.some((type) => type === "enum" || type === "bool")
+    ) {
+      problems.push(
+        `${path}.${side} must not be "linear" for values that only hold`,
+      );
+      return;
+    }
+    if (
+      word === "repeat_offset" &&
+      types.some((type) => !["float", "vec2", "vec4"].includes(type as string))
+    ) {
+      problems.push(
+        `${path}.${side} must not be "repeat_offset" for values without a difference to add`,
+      );
+      return;
+    }
+  }
+}
 
 function resolveShape(node: ShapeNode): ShapeNode {
   let current = node;
@@ -1942,7 +1981,18 @@ function walkShape(
   if (reader !== undefined) return reader(value, path, problems, spelling);
   const variants = (schema.oneOf ?? schema.anyOf) as ShapeNode[] | undefined;
   if (variants !== undefined) {
-    return checkVariants(variants, value, path, problems, spelling, texts);
+    const before = problems.length;
+    const read = checkVariants(
+      variants,
+      value,
+      path,
+      problems,
+      spelling,
+      texts,
+    );
+    if (schema === EFFECT_ANIMATION_SHAPE && problems.length === before)
+      effectExtrapolationProblem(value, path, problems);
+    return read;
   }
   if ("const" in schema && value !== schema.const) {
     problems.push(`${path} must be ${describeValue(schema.const)}`);
@@ -2017,6 +2067,16 @@ function walkShape(
       (read.end as number) < (read.start as number)
     ) {
       problems.push(`${path}.end must not precede its start`);
+    }
+    if (
+      schema === EFFECT_KEYFRAME_SHAPE &&
+      problems.length === before &&
+      (value.interpolation as ShapeNode).type === "value_bezier" &&
+      (value.value as ShapeNode).type !== "float"
+    ) {
+      problems.push(
+        `${path}.interpolation must be a timing curve between values that are not float`,
+      );
     }
     return read;
   }
@@ -2619,14 +2679,21 @@ function animationValues<T>(animation: unknown): readonly T[] | undefined {
   return values;
 }
 
-// `x1` and `x2` must lie in `0..=1` so the curve stays a function of time.
 function validCurve(curve: unknown): boolean {
   if (!isRecord(curve)) return false;
-  if (curve.type !== "cubic_bezier") return true;
-  return (
-    [curve.x1, curve.x2].every((x) => finiteNumber(x) && x >= 0 && x <= 1) &&
-    [curve.y1, curve.y2].every(finiteNumber)
-  );
+  const timed = () =>
+    finiteNumber(curve.x1) &&
+    finiteNumber(curve.x2) &&
+    timeHandlesValid(curve.x1, curve.x2);
+  if (curve.type === "cubic_bezier")
+    return [curve.y1, curve.y2].every(finiteNumber) && timed();
+  if (curve.type === "value_bezier") {
+    const unweighted = curve.x1 == null && curve.x2 == null;
+    return (
+      [curve.leave, curve.arrive].every(finiteNumber) && (unweighted || timed())
+    );
+  }
+  return true;
 }
 
 function validScalarAnimation(

@@ -1,8 +1,9 @@
-//! Timing curves shared by keyframe interpolation and transitions.
+//! Timing curves shared by keyframe interpolation and transitions, and value curves of numbers.
 //!
-//! The one parametric curve is CSS Easing Functions Level 1 `cubic-bezier(x1, y1, x2, y2)`,
-//! the same definition web animation, Lottie and motion tools use. Named presets (`ease`,
-//! `ease-in`, ...) are values of it kept by hosts, not the model.
+//! The timing curve is CSS Easing Functions Level 1 `cubic-bezier(x1, y1, x2, y2)`, the same
+//! definition web animation, Lottie and motion tools use, with `x1` and `x2` widened to every
+//! pair that never runs time backwards. Named presets (`ease`, `ease-in`, ...) are values of it
+//! kept by hosts, not the model.
 //!
 //! Evaluation uses only `f64` add, subtract, multiply and divide (no transcendental
 //! functions, no fused multiply-add) with a fixed iteration budget, so wasm and native
@@ -12,17 +13,18 @@ use serde::{Deserialize, Serialize};
 
 /// A CSS `cubic-bezier(x1, y1, x2, y2)` timing curve.
 ///
-/// `x1` and `x2` lie in `0..=1`, which keeps the curve a function of its input. `y1` and `y2`
-/// are unbounded, so a curve may overshoot.
+/// `x1` and `x2` may be any pair for which the curve never runs backwards in time, which holds
+/// the CSS range `0..=1` and reaches 4/3 and -1/3; a host exporting to CSS keeps both in
+/// `0..=1`. `y1` and `y2` are unbounded, so a curve may overshoot.
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CubicBezier {
-    /// Horizontal coordinate of the first control point, in `0..=1`.
+    /// Horizontal coordinate of the first control point.
     pub x1: f32,
     /// Vertical coordinate of the first control point.
     pub y1: f32,
-    /// Horizontal coordinate of the second control point, in `0..=1`.
+    /// Horizontal coordinate of the second control point.
     pub x2: f32,
     /// Vertical coordinate of the second control point.
     pub y2: f32,
@@ -44,14 +46,11 @@ impl CubicBezier {
         Self { x1, y1, x2, y2 }
     }
 
-    /// Whether every coordinate is finite and `x1`, `x2` lie in `0..=1`.
+    /// Whether every coordinate is finite and the curve never runs backwards in time
+    /// ([`time_handles_valid`]).
     #[must_use]
     pub fn is_valid(self) -> bool {
-        [self.x1, self.y1, self.x2, self.y2]
-            .into_iter()
-            .all(f32::is_finite)
-            && (0.0..=1.0).contains(&self.x1)
-            && (0.0..=1.0).contains(&self.x2)
+        self.y1.is_finite() && self.y2.is_finite() && time_handles_valid(self.x1, self.x2)
     }
 
     /// The curve's output at linear `progress`, which is clamped to `0..=1`.
@@ -67,7 +66,7 @@ impl CubicBezier {
         if x >= 1.0 {
             return 1.0;
         }
-        let parameter = self.parameter_at(x);
+        let parameter = self.time().parameter_at(x);
         component(parameter, f64::from(self.y1), f64::from(self.y2))
     }
 
@@ -85,7 +84,7 @@ impl CubicBezier {
             } else if progress >= 1.0 {
                 1.0
             } else {
-                self.parameter_at(progress)
+                self.time().parameter_at(progress)
             }
         };
         let (u, v) = (parameter(from), parameter(to));
@@ -112,6 +111,58 @@ impl CubicBezier {
         curve.is_valid().then_some(curve)
     }
 
+    /// The slope of the output where the curve starts (`at_end` false) or ends: that of the
+    /// control polygon's first leg from that end that has a time extent, 1 when none has.
+    #[must_use]
+    pub fn end_slope(self, at_end: bool) -> f64 {
+        let (x1, y1) = (f64::from(self.x1), f64::from(self.y1));
+        let (x2, y2) = (f64::from(self.x2), f64::from(self.y2));
+        let legs = if at_end {
+            [(1.0 - x2, 1.0 - y2), (1.0 - x1, 1.0 - y1)]
+        } else {
+            [(x1, y1), (x2, y2)]
+        };
+        first_leg_slope(legs).unwrap_or(1.0)
+    }
+
+    fn time(self) -> TimeCurve {
+        TimeCurve::new(self.x1, self.x2)
+    }
+}
+
+fn first_leg_slope(legs: [(f64, f64); 2]) -> Option<f64> {
+    legs.into_iter()
+        .find(|(run, _)| *run > 0.0)
+        .map(|(run, rise)| rise / run)
+}
+
+/// Whether a cubic from time 0 to 1 with inner time coordinates `x1`, `x2` never runs backwards.
+///
+/// That is `x1 >= 0`, `x2 <= 1`, and `x2 >= x1` or `(x1 - x2)^2 <= x1 * (1 - x2)`.
+#[must_use]
+pub fn time_handles_valid(x1: f32, x2: f32) -> bool {
+    if !(x1.is_finite() && x2.is_finite()) {
+        return false;
+    }
+    let (first, last) = (f64::from(x1), 1.0 - f64::from(x2));
+    let middle = f64::from(x2) - f64::from(x1);
+    first >= 0.0 && last >= 0.0 && (middle >= 0.0 || middle * middle <= first * last)
+}
+
+#[derive(Copy, Clone)]
+struct TimeCurve {
+    x1: f64,
+    x2: f64,
+}
+
+impl TimeCurve {
+    fn new(x1: f32, x2: f32) -> Self {
+        Self {
+            x1: f64::from(x1),
+            x2: f64::from(x2),
+        }
+    }
+
     /// The Bezier parameter whose `x` equals `x`, for `x` in `(0, 1)`.
     fn parameter_at(self, x: f64) -> f64 {
         self.newton(x).unwrap_or_else(|| self.bisection(x))
@@ -119,7 +170,7 @@ impl CubicBezier {
 
     /// Newton's method from `t = x`, if it lands within `NEWTON_STEPS` without leaving `0..=1`.
     fn newton(self, x: f64) -> Option<f64> {
-        let (x1, x2) = (f64::from(self.x1), f64::from(self.x2));
+        let Self { x1, x2 } = self;
         let mut parameter = x;
         for _ in 0..NEWTON_STEPS {
             let error = component(parameter, x1, x2) - x;
@@ -135,10 +186,10 @@ impl CubicBezier {
         None
     }
 
-    /// Bisection on `0..=1`, where `x(t)` is non-decreasing because `x1` and `x2` lie in `0..=1`.
+    /// Bisection on `0..=1`, where `x(t)` is non-decreasing because the time handles are valid.
     /// It converges where Newton fails on flat parts.
     fn bisection(self, x: f64) -> f64 {
-        let (x1, x2) = (f64::from(self.x1), f64::from(self.x2));
+        let Self { x1, x2 } = self;
         let (mut low, mut high) = (0.0_f64, 1.0_f64);
         let mut parameter = x;
         for _ in 0..BISECTION_STEPS {
@@ -187,10 +238,188 @@ fn slope(t: f64, p1: f64, p2: f64) -> f64 {
     (3.0 * a * t + 2.0 * b) * t + c
 }
 
+/// A cubic Bezier in (time, value) between two keys of a number.
+///
+/// The control points are `leave` above this key's value and `arrive` above the next key's, at
+/// `x1` and `x2` of the segment's length. Without `x1` and `x2` they sit at one third and two
+/// thirds, and the segment is a cubic Hermite curve.
+#[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ValueBezier {
+    /// Time of the first control point as a fraction of the segment. Given with `x2` or not at
+    /// all; the pair is any for which the curve never runs backwards in time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x1: Option<f32>,
+    /// The first control point's value minus this keyframe's value.
+    pub leave: f32,
+    /// Time of the second control point as a fraction of the segment. Given with `x1` or not at
+    /// all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x2: Option<f32>,
+    /// The second control point's value minus the next keyframe's value.
+    pub arrive: f32,
+}
+
+const VERTICAL_SLOPE: f64 = f64::MAX;
+const MIN_RUN: f64 = 1e-12;
+
+impl ValueBezier {
+    /// Creates a curve with control points at one third and two thirds of the segment.
+    #[must_use]
+    pub const fn unweighted(leave: f32, arrive: f32) -> Self {
+        Self {
+            x1: None,
+            leave,
+            x2: None,
+            arrive,
+        }
+    }
+
+    /// Creates a curve with control points at `x1` and `x2` of the segment.
+    #[must_use]
+    pub const fn weighted(x1: f32, leave: f32, x2: f32, arrive: f32) -> Self {
+        Self {
+            x1: Some(x1),
+            leave,
+            x2: Some(x2),
+            arrive,
+        }
+    }
+
+    /// Whether the offsets are finite, and the time coordinates are given together and never
+    /// run backwards ([`time_handles_valid`]).
+    #[must_use]
+    pub fn is_valid(self) -> bool {
+        self.leave.is_finite()
+            && self.arrive.is_finite()
+            && match (self.x1, self.x2) {
+                (None, None) => true,
+                (Some(x1), Some(x2)) => time_handles_valid(x1, x2),
+                _ => false,
+            }
+    }
+
+    /// The time coordinates, or `None` for the unweighted form.
+    #[must_use]
+    pub fn weights(self) -> Option<(f32, f32)> {
+        self.x1.zip(self.x2)
+    }
+
+    /// The value at `progress` of the segment from `from` to `to`: `from` at 0 and before,
+    /// `to` at 1 and after. Between them it may leave the range of the two.
+    ///
+    /// Uses only the operations of [`CubicBezier::apply`], so every platform gets the same bits.
+    #[must_use]
+    pub fn value(self, from: f32, to: f32, progress: f64) -> f64 {
+        let (from, to) = (f64::from(from), f64::from(to));
+        if progress <= 0.0 {
+            return from;
+        }
+        if progress >= 1.0 {
+            return to;
+        }
+        let u = match self.weights() {
+            None => progress,
+            Some((x1, x2)) => TimeCurve::new(x1, x2).parameter_at(progress),
+        };
+        let [a, b, c] = self.polynomial(from, to);
+        from + ((a * u + b) * u + c) * u
+    }
+
+    /// The slope at `progress` (clamped to `0..=1`), in value per segment length. Always
+    /// finite: a vertical tangent gives the largest finite `f64` with the slope's sign.
+    #[must_use]
+    pub fn slope(self, from: f32, to: f32, progress: f64) -> f64 {
+        let progress = progress.clamp(0.0, 1.0);
+        let [a, b, c] = self.polynomial(f64::from(from), f64::from(to));
+        let rise = |u: f64| (3.0 * a * u + 2.0 * b) * u + c;
+        let Some((x1, x2)) = self.weights() else {
+            return rise(progress);
+        };
+        let time = TimeCurve::new(x1, x2);
+        let u = if progress <= 0.0 {
+            0.0
+        } else if progress >= 1.0 {
+            1.0
+        } else {
+            time.parameter_at(progress)
+        };
+        let (rise, run) = (rise(u), slope(u, time.x1, time.x2));
+        if run >= MIN_RUN {
+            rise / run
+        } else if rise > 0.0 {
+            VERTICAL_SLOPE
+        } else if rise < 0.0 {
+            -VERTICAL_SLOPE
+        } else {
+            0.0
+        }
+    }
+
+    /// The least and greatest value over the segment from `from` to `to`.
+    #[must_use]
+    pub fn range(self, from: f32, to: f32) -> [f64; 2] {
+        let (from, to) = (f64::from(from), f64::from(to));
+        let [a, b, c] = self.polynomial(from, to);
+        let value = |u: f64| from + ((a * u + b) * u + c) * u;
+        let (qa, qb, qc) = (3.0 * a, 2.0 * b, c);
+        let mut turns = [None, None];
+        if qa.abs() <= f64::EPSILON {
+            if qb.abs() > f64::EPSILON {
+                turns[0] = Some(-qc / qb);
+            }
+        } else {
+            let discriminant = qb * qb - 4.0 * qa * qc;
+            if discriminant >= 0.0 {
+                let root = discriminant.sqrt();
+                turns = [
+                    Some((-qb + root) / (2.0 * qa)),
+                    Some((-qb - root) / (2.0 * qa)),
+                ];
+            }
+        }
+        turns
+            .into_iter()
+            .flatten()
+            .filter(|u| *u > 0.0 && *u < 1.0)
+            .map(value)
+            .fold([from.min(to), from.max(to)], |[low, high], value| {
+                [low.min(value), high.max(value)]
+            })
+    }
+
+    /// The slope where the segment from `from` to `to` starts (`at_end` false) or ends, in value
+    /// per segment length: that of the control polygon's first leg from that end that has a
+    /// time extent, the chord's when none has.
+    #[must_use]
+    pub fn end_slope(self, from: f32, to: f32, at_end: bool) -> f64 {
+        let (x1, x2) = self.weights().map_or((1.0 / 3.0, 2.0 / 3.0), |(x1, x2)| {
+            (f64::from(x1), f64::from(x2))
+        });
+        let change = f64::from(to) - f64::from(from);
+        let (leave, arrive) = (f64::from(self.leave), f64::from(self.arrive));
+        let legs = if at_end {
+            [(1.0 - x2, -arrive), (1.0 - x1, change - leave)]
+        } else {
+            [(x1, leave), (x2, change + arrive)]
+        };
+        first_leg_slope(legs).unwrap_or(change)
+    }
+
+    fn polynomial(self, from: f64, to: f64) -> [f64; 3] {
+        let change = to - from;
+        let c = 3.0 * f64::from(self.leave);
+        let b = 3.0 * (change + f64::from(self.arrive) - f64::from(self.leave)) - c;
+        let a = change - c - b;
+        [a, b, c]
+    }
+}
+
 /// A timing curve from linear progress to eased progress, without a hold.
 ///
 /// Transitions use it directly; keyframe [`crate::Interpolation`] adds `hold`.
-#[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", from = "EasingWire")]
 pub enum Easing {
@@ -227,7 +456,7 @@ impl From<EasingWire> for Easing {
 impl Easing {
     /// Whether the curve's parameters are usable.
     #[must_use]
-    pub fn is_valid(self) -> bool {
+    pub fn is_valid(&self) -> bool {
         match self {
             Self::Linear => true,
             Self::CubicBezier(curve) => curve.is_valid(),
@@ -236,7 +465,7 @@ impl Easing {
 
     /// Eased progress for linear `progress`, which is clamped to `0..=1`.
     #[must_use]
-    pub fn apply(self, progress: f64) -> f64 {
+    pub fn apply(&self, progress: f64) -> f64 {
         match self {
             Self::Linear => progress.clamp(0.0, 1.0),
             Self::CubicBezier(curve) => curve.apply(progress),
@@ -246,7 +475,7 @@ impl Easing {
 
 #[cfg(test)]
 mod tests {
-    use super::{CubicBezier, Easing};
+    use super::{CubicBezier, Easing, ValueBezier, time_handles_valid};
 
     const EASE: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);
 
@@ -256,7 +485,7 @@ mod tests {
         // independently by 200-step bisection in 50-digit decimal arithmetic. The f32 control
         // points move it by under 1e-9.
         assert!((EASE.apply(0.5) - 0.802_403_387_584_857).abs() < 1e-9);
-        assert!((EASE.parameter_at(0.5) - 0.699_572_438_706_385_6).abs() < 1e-9);
+        assert!((EASE.time().parameter_at(0.5) - 0.699_572_438_706_385_6).abs() < 1e-9);
         let ease_in_out = CubicBezier::new(0.42, 0.0, 0.58, 1.0);
         // 0.42 and 0.58 are not exact in f32, so the symmetry is to ~1e-8.
         assert!((ease_in_out.apply(0.5) - 0.5).abs() < 1e-7);
@@ -295,8 +524,12 @@ mod tests {
             (CubicBezier::new(1.0, 1.0, 1.0, 1.0), 0.999, 0.9),
         ];
         for (curve, x, parameter) in cases {
-            assert_eq!(curve.newton(x), None, "Newton must give up on {curve:?}");
-            let found = curve.parameter_at(x);
+            assert_eq!(
+                curve.time().newton(x),
+                None,
+                "Newton must give up on {curve:?}"
+            );
+            let found = curve.time().parameter_at(x);
             assert!((found - parameter).abs() < 1e-9, "{curve:?}: {found}");
             let x_back = super::component(found, f64::from(curve.x1), f64::from(curve.x2));
             assert!((x_back - x).abs() < 1e-12);
@@ -353,12 +586,236 @@ mod tests {
     }
 
     #[test]
-    fn control_points_outside_the_unit_square_are_rejected_horizontally_only() {
+    fn only_time_coordinates_that_run_backwards_are_rejected() {
         assert!(CubicBezier::new(0.0, -5.0, 1.0, 5.0).is_valid());
+        assert!(CubicBezier::new(1.136, 0.0, 0.909, 1.0).is_valid());
         assert!(!CubicBezier::new(-0.1, 0.0, 1.0, 1.0).is_valid());
         assert!(!CubicBezier::new(0.0, 0.0, 1.1, 1.0).is_valid());
+        assert!(!CubicBezier::new(1.2, 0.0, 0.2, 1.0).is_valid());
         assert!(!CubicBezier::new(0.0, f32::NAN, 1.0, 1.0).is_valid());
+        assert!(!CubicBezier::new(f32::NAN, 0.0, 1.0, 1.0).is_valid());
+        assert!(!CubicBezier::new(0.0, 0.0, f32::INFINITY, 1.0).is_valid());
         assert!(!Easing::CubicBezier(CubicBezier::new(0.0, 0.0, 2.0, 1.0)).is_valid());
+    }
+
+    fn least_time_speed(x1: f32, x2: f32) -> f64 {
+        let (first, last) = (f64::from(x1), 1.0 - f64::from(x2));
+        let middle = f64::from(x2) - f64::from(x1);
+        (0..=4096)
+            .map(|step| {
+                let u = f64::from(step) / 4096.0;
+                let rest = 1.0 - u;
+                rest * rest * first + 2.0 * rest * u * middle + u * u * last
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    #[test]
+    fn time_handles_are_valid_exactly_where_time_never_runs_backwards() {
+        let coordinate = |index: u16| f32::from(index) / 64.0 - 0.5;
+        let mut valid = 0;
+        for x1 in (0..=128).map(coordinate) {
+            for x2 in (0..=128).map(coordinate) {
+                let least = least_time_speed(x1, x2);
+                let verdict = time_handles_valid(x1, x2);
+                valid += u32::from(verdict);
+                assert!(
+                    verdict == (least >= -1e-12) || least.abs() < 1e-6,
+                    "({x1}, {x2}): {verdict}, least speed {least}"
+                );
+            }
+        }
+        assert!(valid > 65 * 65, "more than the CSS box: {valid}");
+        assert!(!time_handles_valid(f32::NAN, 0.5));
+        assert!(!time_handles_valid(0.5, f32::INFINITY));
+    }
+
+    #[test]
+    fn the_css_box_is_inside_the_valid_time_handles() {
+        let coordinate = |index: u16| f32::from(index) / 64.0;
+        for x1 in (0..=64).map(coordinate) {
+            for x2 in (0..=64).map(coordinate) {
+                assert!(time_handles_valid(x1, x2), "({x1}, {x2})");
+            }
+        }
+    }
+
+    #[test]
+    fn the_widest_valid_handles_are_near_four_thirds_and_minus_one_third() {
+        assert!(time_handles_valid(1.333, 2.0 / 3.0));
+        assert!(time_handles_valid(1.0 / 3.0, -0.333));
+        let partners = || (0..=2048_u16).map(|index| f32::from(index) / 1024.0 - 0.5);
+        for partner in partners() {
+            assert!(!time_handles_valid(1.34, partner), "x2 = {partner}");
+            assert!(!time_handles_valid(partner, -0.34), "x1 = {partner}");
+        }
+    }
+
+    #[test]
+    fn a_curve_outside_the_css_box_still_reaches_every_progress() {
+        let curve = CubicBezier::new(1.136, 0.0, 0.909, 1.0);
+        let mut previous = 0.0;
+        for step in 1..1000 {
+            let x = f64::from(step) / 1000.0;
+            let parameter = curve.time().parameter_at(x);
+            let back = super::component(parameter, f64::from(curve.x1), f64::from(curve.x2));
+            assert!((back - x).abs() < 1e-9, "{x}: {back}");
+            assert!(parameter >= previous, "{x}: {parameter} after {previous}");
+            previous = parameter;
+        }
+    }
+
+    #[test]
+    fn an_unweighted_value_curve_has_its_control_points_at_the_thirds() {
+        let curve = ValueBezier::unweighted(0.75, -0.25);
+        let thirds = ValueBezier::weighted(1.0 / 3.0, 0.75, 2.0 / 3.0, -0.25);
+        assert_eq!(curve.weights(), None);
+        assert_eq!(thirds.weights(), Some((1.0 / 3.0, 2.0 / 3.0)));
+        for step in 0..=64 {
+            let progress = f64::from(step) / 64.0;
+            let (plain, solved) = (
+                curve.value(-1.0, 2.5, progress),
+                thirds.value(-1.0, 2.5, progress),
+            );
+            assert!(
+                (plain - solved).abs() < 1e-6,
+                "{progress}: {plain} {solved}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_ends_of_a_value_curve_are_its_two_values_exactly() {
+        for curve in [
+            ValueBezier::unweighted(3.0, -7.0),
+            ValueBezier::weighted(0.0, 5.0, 1.0, 5.0),
+            ValueBezier::weighted(1.136, -2.0, 0.909, 0.5),
+        ] {
+            for progress in [-4.0, 0.0] {
+                assert_eq!(
+                    curve.value(0.1, 0.7, progress).to_bits(),
+                    f64::from(0.1_f32).to_bits()
+                );
+            }
+            for progress in [1.0, 9.0] {
+                assert_eq!(
+                    curve.value(0.1, 0.7, progress).to_bits(),
+                    f64::from(0.7_f32).to_bits()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_curves_slope_is_its_rise_over_its_run() {
+        let straight = ValueBezier::unweighted(1.0, -1.0);
+        for progress in [0.0, 0.3, 1.0] {
+            assert!((straight.slope(2.0, 5.0, progress) - 3.0).abs() < 1e-12);
+        }
+        let weighted = ValueBezier::weighted(0.25, 0.5, 0.5, -1.0);
+        assert!((weighted.slope(0.0, 1.0, 0.0) - 0.5 / 0.25).abs() < 1e-9);
+        assert!((weighted.slope(0.0, 1.0, 1.0) - 1.0 / 0.5).abs() < 1e-9);
+        for step in 1..64 {
+            let progress = f64::from(step) / 64.0;
+            let numeric = (weighted.value(0.0, 1.0, progress + 1e-6)
+                - weighted.value(0.0, 1.0, progress - 1e-6))
+                / 2e-6;
+            let slope = weighted.slope(0.0, 1.0, progress);
+            assert!(
+                (slope - numeric).abs() < 1e-4,
+                "{progress}: {slope} {numeric}"
+            );
+        }
+        let vertical = ValueBezier::weighted(0.0, 0.5, 1.0, 0.5);
+        assert_eq!(vertical.slope(0.0, 1.0, 0.0).to_bits(), f64::MAX.to_bits());
+        assert_eq!(
+            vertical.slope(0.0, 1.0, 1.0).to_bits(),
+            (-f64::MAX).to_bits()
+        );
+        let level = ValueBezier::weighted(0.0, 0.0, 1.0, 0.0);
+        assert_eq!(level.slope(1.0, 1.0, 0.0).to_bits(), 0.0_f64.to_bits());
+    }
+
+    #[test]
+    fn a_value_curves_range_holds_every_value_and_is_reached() {
+        let curves = [
+            ValueBezier::unweighted(0.6, 0.6),
+            ValueBezier::unweighted(-2.0, 3.0),
+            ValueBezier::weighted(0.1, 4.0, 0.2, -3.0),
+            ValueBezier::weighted(1.136, 0.0, 0.909, 0.0),
+            ValueBezier::unweighted(0.0, 0.0),
+        ];
+        for curve in curves {
+            for (from, to) in [(1.0, 1.0), (0.0, 1.0), (2.25, -3.5)] {
+                let [low, high] = curve.range(from, to);
+                let (mut least, mut greatest) = (f64::INFINITY, f64::NEG_INFINITY);
+                for step in 0..=4096 {
+                    let value = curve.value(from, to, f64::from(step) / 4096.0);
+                    least = least.min(value);
+                    greatest = greatest.max(value);
+                }
+                assert!(low <= least + 1e-9 && greatest <= high + 1e-9, "{curve:?}");
+                assert!(
+                    (low - least).abs() < 1e-5 && (high - greatest).abs() < 1e-5,
+                    "{curve:?} {from}..{to}: {low}..{high} sampled {least}..{greatest}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_end_slope_is_the_first_control_leg_with_a_time_extent() {
+        let near = |slope: f64, expected: f64| (slope - expected).abs() < 1e-12;
+        let timing = CubicBezier::new(0.25, 0.5, 0.5, 0.75);
+        assert!(near(timing.end_slope(false), 2.0));
+        assert!(near(timing.end_slope(true), 0.5));
+        let upright = CubicBezier::new(0.0, 0.5, 1.0, 0.25);
+        assert!(near(upright.end_slope(false), 0.25));
+        assert!(near(upright.end_slope(true), 0.5));
+        assert!(near(
+            CubicBezier::new(0.0, 0.5, 0.0, 0.25).end_slope(false),
+            1.0
+        ));
+        assert!(near(
+            CubicBezier::new(1.0, 0.5, 1.0, 0.25).end_slope(true),
+            1.0
+        ));
+        assert!(near(
+            CubicBezier::new(0.0, 0.0, 1.0, 1.0).end_slope(false),
+            1.0
+        ));
+
+        let value = ValueBezier::weighted(0.25, 1.5, 0.5, -3.0);
+        assert!(near(value.end_slope(1.0, 3.0, false), 6.0));
+        assert!(near(value.end_slope(1.0, 3.0, true), 6.0));
+        let thirds = ValueBezier::unweighted(1.5, -3.0);
+        assert!((thirds.end_slope(1.0, 3.0, false) - 4.5).abs() < 1e-9);
+        assert!((thirds.end_slope(1.0, 3.0, true) - 9.0).abs() < 1e-9);
+        assert!((thirds.end_slope(1.0, 3.0, false) - thirds.slope(1.0, 3.0, 0.0)).abs() < 1e-9);
+        assert!((thirds.end_slope(1.0, 3.0, true) - thirds.slope(1.0, 3.0, 1.0)).abs() < 1e-9);
+        let upright = ValueBezier::weighted(0.0, 1.5, 1.0, -3.0);
+        assert!(near(upright.end_slope(1.0, 3.0, false), 2.0 - 3.0));
+        assert!(near(upright.end_slope(1.0, 3.0, true), 2.0 - 1.5));
+        let chord = ValueBezier::weighted(0.0, 1.5, 0.0, -3.0);
+        assert!(near(chord.end_slope(1.0, 3.0, false), 2.0));
+        assert!(near(
+            ValueBezier::weighted(1.0, 1.5, 1.0, -3.0).end_slope(1.0, 3.0, true),
+            2.0
+        ));
+    }
+
+    #[test]
+    fn a_value_curve_needs_finite_offsets_and_both_time_coordinates() {
+        assert!(ValueBezier::unweighted(1e30, -1e30).is_valid());
+        assert!(ValueBezier::weighted(1.2, 0.0, 0.9, 0.0).is_valid());
+        assert!(!ValueBezier::unweighted(f32::NAN, 0.0).is_valid());
+        assert!(!ValueBezier::unweighted(0.0, f32::INFINITY).is_valid());
+        assert!(!ValueBezier::weighted(1.2, 0.0, 0.2, 0.0).is_valid());
+        let half = ValueBezier {
+            x1: Some(0.5),
+            ..ValueBezier::unweighted(0.0, 0.0)
+        };
+        assert!(!half.is_valid());
     }
 
     #[test]

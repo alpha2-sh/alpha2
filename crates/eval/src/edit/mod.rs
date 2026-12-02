@@ -582,7 +582,7 @@ fn shift_cues(
 /// move; the value at each cut is keyed on both sides, a one-tick hold step across the cut. Every
 /// key takes the part of the old curve up to the next key, so kept moments sample as before.
 fn shift_keys(animation: &mut Animated<f32>, removal: &[(i64, i64)]) {
-    let Animated::Keyframes { keyframes } = animation else {
+    let Animated::Keyframes { keyframes, .. } = animation else {
         return;
     };
     let old = std::mem::take(keyframes);
@@ -601,8 +601,8 @@ fn shift_keys(animation: &mut Animated<f32>, removal: &[(i64, i64)]) {
     }
     at.sort_by_key(|(tick, kept)| (*tick, kept.is_none()));
     at.dedup_by_key(|(tick, _)| *tick);
-    let curve = Animated::Keyframes { keyframes: old };
-    let Animated::Keyframes { keyframes: old } = &curve else {
+    let curve = Animated::keyed(old);
+    let Animated::Keyframes { keyframes: old, .. } = &curve else {
         return;
     };
     let value =
@@ -620,11 +620,11 @@ fn shift_keys(animation: &mut Animated<f32>, removal: &[(i64, i64)]) {
             }
             Some(next) => part_of_curve(old, *tick, next).unwrap_or_else(|| {
                 kept.map_or(alpha2_model::Interpolation::Linear, |index| {
-                    old[index].interpolation
+                    old[index].interpolation.clone()
                 })
             }),
             None => kept.map_or(alpha2_model::Interpolation::Linear, |index| {
-                old[index].interpolation
+                old[index].interpolation.clone()
             }),
         };
         keys.push(alpha2_model::Keyframe {
@@ -646,12 +646,12 @@ fn part_of_curve(
     let next = keys.partition_point(|key| key.time.ticks() <= from);
     let (start, end) = (keys.get(next.checked_sub(1)?)?, keys.get(next)?);
     let alpha2_model::Interpolation::CubicBezier(curve) = start.interpolation else {
-        return Some(start.interpolation);
+        return Some(start.interpolation.clone());
     };
     let progress =
         |tick: i64| crate::animation::interpolation_amount(start.time, end.time, MediaTime(tick));
     if from == start.time.ticks() && to == end.time.ticks() {
-        return Some(start.interpolation);
+        return Some(start.interpolation.clone());
     }
     // A part whose ends are equal shows a constant; the nearest exact form is a line.
     Some(curve.between(progress(from), progress(to)).map_or(

@@ -70,20 +70,18 @@ fn a_fade_and_the_same_ramp_as_gain_keyframes_mix_alike() {
 
     let mut automated = base;
     automated.timeline.tracks[0].clips[0].audio.fade_in = MediaTime::ZERO;
-    automated.timeline.tracks[0].clips[0].audio.gain = Animated::Keyframes {
-        keyframes: vec![
-            Keyframe {
-                time: MediaTime::ZERO,
-                value: 0.0,
-                interpolation: Interpolation::Linear,
-            },
-            Keyframe {
-                time: MediaTime::from_seconds(1),
-                value: 1.0,
-                interpolation: Interpolation::Linear,
-            },
-        ],
-    };
+    automated.timeline.tracks[0].clips[0].audio.gain = Animated::keyed(vec![
+        Keyframe {
+            time: MediaTime::ZERO,
+            value: 0.0,
+            interpolation: Interpolation::Linear,
+        },
+        Keyframe {
+            time: MediaTime::from_seconds(1),
+            value: 1.0,
+            interpolation: Interpolation::Linear,
+        },
+    ]);
     let (keyframed, _) = render(automated, 480, &fixture);
     for (index, expected) in channel.iter().enumerate().take(480) {
         let difference = (keyframed.channel(0)[index] - expected).abs();
