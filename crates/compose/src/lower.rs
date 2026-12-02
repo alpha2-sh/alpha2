@@ -862,7 +862,7 @@ impl Context<'_> {
             Some(EasingChoice::Curve(Easing::CubicBezier(curve))) if !curve.is_valid() => {
                 Err(Self::error(
                     &format!("{path}.easing"),
-                    "a cubic_bezier has finite points with x1 and x2 in 0..=1",
+                    "a cubic_bezier has finite points, and x1 and x2 that never run time backwards",
                 ))
             }
             Some(EasingChoice::Curve(easing)) => Ok(easing.clone()),
