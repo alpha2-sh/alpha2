@@ -2204,6 +2204,178 @@
         },
         "version": 1
       }
+    },
+    {
+      "assets": {
+        "a": "plugins/first-party/silence/tests/fixtures/speech.wav"
+      },
+      "extractor": {
+        "client": {
+          "id": "alpha2.test.digest",
+          "input": {
+            "block_frames": 1024,
+            "format": "f32",
+            "from": [
+              "source",
+              "timeline"
+            ],
+            "media": "audio"
+          },
+          "outputs": [
+            {
+              "channels": [
+                "hi",
+                "lo"
+              ],
+              "interpolation": "hold",
+              "kind": "scalars",
+              "name": "digest"
+            }
+          ],
+          "params_schema": {
+            "type": "object"
+          },
+          "version": 1
+        }
+      },
+      "name": "digest-timeline-audio",
+      "project": "mix",
+      "request": {
+        "extractor": "alpha2.test.digest",
+        "input": {
+          "channels": "source",
+          "from": "timeline",
+          "range": {
+            "end": 480000,
+            "start": 0
+          }
+        },
+        "outputs": {
+          "digest": "blocks"
+        },
+        "version": 1
+      },
+      "sha256": "ddc571986d92e4b8634026e47904828850d15250ae20a8c8a5a100b064cf975c"
+    },
+    {
+      "assets": {
+        "a": "plugins/first-party/silence/tests/fixtures/speech.wav"
+      },
+      "extractor": {
+        "client": {
+          "id": "alpha2.test.digest",
+          "input": {
+            "block_frames": 1024,
+            "format": "f32",
+            "from": [
+              "source",
+              "timeline"
+            ],
+            "media": "audio"
+          },
+          "outputs": [
+            {
+              "channels": [
+                "hi",
+                "lo"
+              ],
+              "interpolation": "hold",
+              "kind": "scalars",
+              "name": "digest"
+            }
+          ],
+          "params_schema": {
+            "type": "object"
+          },
+          "version": 1
+        }
+      },
+      "name": "digest-timeline-audio-tap",
+      "project": "mix",
+      "request": {
+        "extractor": "alpha2.test.digest",
+        "input": {
+          "from": "timeline",
+          "node": {
+            "bus": "music"
+          },
+          "passes": [
+            {
+              "direction": "backward",
+              "start": 240000
+            },
+            {
+              "direction": "forward",
+              "start": 240000
+            }
+          ],
+          "range": {
+            "end": 480000,
+            "start": 0
+          },
+          "sample_rate": 16000,
+          "tap": "pre_fader"
+        },
+        "outputs": {
+          "digest": "blocks"
+        },
+        "version": 1
+      },
+      "sha256": "6a1aba49d994c3c7f0144eb3f77074b021f4d3faf05010573dec181783c8fd3e"
+    },
+    {
+      "assets": {
+        "a": "plugins/first-party/silence/tests/fixtures/speech.wav"
+      },
+      "extractor": {
+        "client": {
+          "id": "alpha2.test.digest",
+          "input": {
+            "block_frames": 1024,
+            "format": "f32",
+            "from": [
+              "source",
+              "timeline"
+            ],
+            "media": "audio"
+          },
+          "outputs": [
+            {
+              "channels": [
+                "hi",
+                "lo"
+              ],
+              "interpolation": "hold",
+              "kind": "scalars",
+              "name": "digest"
+            }
+          ],
+          "params_schema": {
+            "type": "object"
+          },
+          "version": 1
+        }
+      },
+      "name": "timeline-audio-unknown-node",
+      "project": "mix",
+      "refused": "unknown bus drums",
+      "request": {
+        "extractor": "alpha2.test.digest",
+        "input": {
+          "from": "timeline",
+          "node": {
+            "bus": "drums"
+          },
+          "range": {
+            "end": 480000,
+            "start": 0
+          }
+        },
+        "outputs": {
+          "digest": "blocks"
+        },
+        "version": 1
+      }
     }
   ],
   "projects": {
@@ -3200,6 +3372,162 @@
       ],
       "timeline": {
         "tracks": []
+      }
+    },
+    "mix": {
+      "audio": {
+        "buses": [
+          {
+            "effects": [
+              {
+                "attack_ms": 5.0,
+                "lookahead_ms": 5.0,
+                "ratio": {
+                  "mode": "constant",
+                  "value": 4.0
+                },
+                "release_ms": 80.0,
+                "sidechain": {
+                  "track": "voice"
+                },
+                "threshold_db": {
+                  "mode": "constant",
+                  "value": -30.0
+                },
+                "type": "compressor"
+              },
+              {
+                "bands": [
+                  {
+                    "frequency_hz": {
+                      "mode": "constant",
+                      "value": 200.0
+                    },
+                    "gain_db": {
+                      "mode": "constant",
+                      "value": 3.0
+                    },
+                    "kind": "low_shelf",
+                    "q": {
+                      "mode": "constant",
+                      "value": 0.7
+                    }
+                  }
+                ],
+                "type": "eq"
+              }
+            ],
+            "gain": {
+              "mode": "constant",
+              "value": 0.8
+            },
+            "id": "music"
+          }
+        ],
+        "gain": {
+          "mode": "constant",
+          "value": 0.9
+        },
+        "limiter": {
+          "release_ms": 50.0,
+          "threshold": 0.7
+        }
+      },
+      "id": "p",
+      "name": "P",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 180,
+        "sample_rate": 48000,
+        "width": 320
+      },
+      "sources": [
+        {
+          "id": "a",
+          "kind": "audio",
+          "locator": "speech.wav"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "clips": [
+              {
+                "audio": {
+                  "fade_in": 12000,
+                  "gain": {
+                    "mode": "constant",
+                    "value": 0.9
+                  }
+                },
+                "id": "v1",
+                "source_id": "a",
+                "source_range": {
+                  "end": 360000,
+                  "start": 120000
+                },
+                "timeline_range": {
+                  "end": 240000,
+                  "start": 0
+                }
+              },
+              {
+                "audio": {
+                  "fade_out": 24000,
+                  "pan": {
+                    "mode": "constant",
+                    "value": 0.4
+                  }
+                },
+                "id": "v2",
+                "source_id": "a",
+                "source_range": {
+                  "end": 780000,
+                  "start": 600000
+                },
+                "timeline_range": {
+                  "end": 480000,
+                  "start": 300000
+                }
+              }
+            ],
+            "id": "voice",
+            "kind": "audio",
+            "name": "Voice"
+          },
+          {
+            "audio": {
+              "output": "music"
+            },
+            "clips": [
+              {
+                "audio": {
+                  "gain": {
+                    "mode": "constant",
+                    "value": 0.5
+                  }
+                },
+                "id": "b1",
+                "source_id": "a",
+                "source_range": {
+                  "end": 1320000,
+                  "start": 840000
+                },
+                "timeline_range": {
+                  "end": 480000,
+                  "start": 0
+                }
+              }
+            ],
+            "id": "bed",
+            "kind": "audio",
+            "name": "Bed"
+          }
+        ]
       }
     },
     "speech": {
