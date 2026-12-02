@@ -65,6 +65,28 @@ pub(crate) fn drop_variant(schema: &mut schemars::Schema, tag: &str, name: &str)
     }
 }
 
+pub(crate) fn bound_split_channels(schema: &mut schemars::Schema, least: usize, most: usize) {
+    for union in ["oneOf", "anyOf"] {
+        let Some(variants) = schema.get_mut(union).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for variant in variants {
+            let split = variant
+                .pointer("/properties/mode/const")
+                .and_then(Value::as_str)
+                == Some("split");
+            if let Some(channels) = variant
+                .pointer_mut("/properties/channels")
+                .filter(|_| split)
+                .and_then(Value::as_object_mut)
+            {
+                channels.insert("minItems".to_owned(), least.into());
+                channels.insert("maxItems".to_owned(), most.into());
+            }
+        }
+    }
+}
+
 pub(crate) fn drop_word(schema: &mut schemars::Schema, word: &str) {
     let named = |variant: &Value| variant.get("const").and_then(Value::as_str) == Some(word);
     for union in ["oneOf", "anyOf"] {
@@ -144,6 +166,24 @@ fn bound_unsigned_integers(node: &mut Value) {
     }
 }
 
+/// Every named easing ([`crate::easing_presets::named`]) by its name, as the JSON object the
+/// TypeScript and Python constants are generated from.
+///
+/// # Panics
+/// Never; an easing is written as JSON and read back.
+#[must_use]
+pub fn easing_presets_json() -> Value {
+    let presets: serde_json::Map<String, Value> = crate::easing_presets::easing_names()
+        .into_iter()
+        .filter_map(|name| {
+            let easing = crate::easing_presets::named(&name)?;
+            let text = serde_json::to_string(&easing).expect("an easing is JSON");
+            Some((name, serde_json::from_str(&text).expect("JSON reads back")))
+        })
+        .collect();
+    Value::Object(presets)
+}
+
 /// The portable document limits, as the JSON object the TypeScript constants are generated
 /// from. 32-bit float limits are written as their shortest decimal.
 #[must_use]
@@ -183,6 +223,12 @@ pub fn project_limits_json() -> Value {
         ("MAX_COMPOSITIONS", json!(crate::MAX_COMPOSITIONS)),
         ("MAX_EFFECT_RESOURCES", json!(crate::MAX_EFFECT_RESOURCES)),
         ("MAX_KEYFRAMES", json!(crate::MAX_KEYFRAMES)),
+        (
+            "MAX_MOTION_PATH_VERTICES",
+            json!(crate::MAX_MOTION_PATH_VERTICES),
+        ),
+        ("MAX_EASING_STEPS", json!(crate::MAX_EASING_STEPS)),
+        ("MAX_EASING_POINTS", json!(crate::MAX_EASING_POINTS)),
         ("MAX_COMPOSITION_NODES", json!(crate::MAX_COMPOSITION_NODES)),
         ("MAX_GROUP_INPUTS", json!(crate::MAX_GROUP_INPUTS)),
         ("MAX_EFFECT_INPUTS", json!(crate::MAX_EFFECT_INPUTS)),
@@ -330,6 +376,7 @@ pub fn project_limits_json() -> Value {
         ),
         ("MAX_SEQUENCE_FRAMES", json!(crate::MAX_SEQUENCE_FRAMES)),
         ("MAX_CHANNEL_GAIN", json!(crate::MAX_CHANNEL_GAIN)),
+        ("MAX_PITCH_CENTS", json!(crate::MAX_PITCH_CENTS)),
         (
             "MAX_AUDIO_CHANNELS",
             json!(alpha2_media::MAX_AUDIO_CHANNELS),

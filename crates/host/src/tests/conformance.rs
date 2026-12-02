@@ -35,12 +35,18 @@ fn digest_client(serving: &mut ServeChild, id: &str) -> Value {
         if message["type"] != "extract.step" {
             return message;
         }
-        let emits = if message["step"] == "video" {
-            let [hi, lo] = digest_values(fnv1a(attachments.iter().copied()));
-            json!([{ "output": "digest", "time": message["time"], "values": [hi, lo] }])
-        } else {
-            json!([])
+        let delivered = match message["step"].as_str() {
+            Some("video") => Some(&message["time"]),
+            Some("audio") => Some(&message["start"]),
+            _ => None,
         };
+        let emits = delivered.map_or_else(
+            || json!([]),
+            |time| {
+                let [hi, lo] = digest_values(fnv1a(attachments.iter().copied()));
+                json!([{ "output": "digest", "time": time, "values": [hi, lo] }])
+            },
+        );
         serving.write(
             &json!({ "protocolVersion": 2, "operation": "extract.ack", "requestId": id,
                                 "seq": message["seq"], "emits": emits })

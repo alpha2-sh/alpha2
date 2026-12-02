@@ -8,7 +8,10 @@ import { samplesToTicks, secondsToTicks } from "../dist/project.js";
 import {
   cubicBezierAt,
   curveValueAt,
+  pointsAt,
+  stepsAt,
   timeHandlesValid,
+  timingCurveBetween,
   valueCurveAt,
 } from "../dist/curve-kernel.js";
 import {
@@ -189,6 +192,68 @@ test("a value curve's value is the engine's, bit for bit, weighted or not", () =
         );
     }
   }
+});
+
+test("a part of a timing curve is the engine's, bit for bit, outside the box and where time stands still", () => {
+  assert.equal(corpus.curveParts.length, 70);
+  let outside = 0;
+  for (const { curve, from, to, part } of corpus.curveParts) {
+    const label = `cubic-bezier(${curve.x1}, ${curve.y1}, ${curve.x2}, ${curve.y2}) from ${from} to ${to}`;
+    const cut = timingCurveBetween(curve, from, to);
+    if (part === null) {
+      assert.equal(cut, undefined, label);
+      continue;
+    }
+    assert.equal(cut?.type, "cubic_bezier", label);
+    for (const name of ["x1", "y1", "x2", "y2"])
+      assert.equal(Math.fround(cut[name]), part[name], `${label}: ${name}`);
+    assert.ok(timeHandlesValid(part.x1, part.x2), label);
+    if (part.x1 > 1 || part.x2 < 0) outside += 1;
+  }
+  assert.ok(outside >= 10, `${outside} parts leave the box`);
+});
+
+const sampled = (interpolation, progress) =>
+  curveValueAt(
+    { time: 0, value: 0, interpolation },
+    { time: 1, value: 1, interpolation: { type: "hold" } },
+    progress,
+  );
+
+test("a staircase is on the engine's step at every tick and progress, past 2^53 too", () => {
+  assert.equal(corpus.steps.length, 19);
+  for (const { steps, progress, ticks } of corpus.steps) {
+    const label = `steps(${steps.count}, ${steps.position ?? "end"})`;
+    for (const { length, cases } of ticks)
+      for (const [elapsed, amount] of cases)
+        assert.equal(
+          stepsAt(steps, elapsed, length),
+          amount,
+          `${label} at ${elapsed} of ${length}`,
+        );
+    for (const [at, amount] of progress)
+      if (at > 0 && at < 1)
+        assert.equal(
+          sampled({ type: "steps", ...steps }, at),
+          Math.fround(amount),
+          `${label} at ${at}`,
+        );
+  }
+});
+
+test("a table's output is the engine's, bit for bit, on its points too", () => {
+  assert.equal(corpus.points.length, 5);
+  for (const { points, cases } of corpus.points)
+    for (const [progress, output] of cases) {
+      const label = `${JSON.stringify(points)} at ${progress}`;
+      assert.equal(pointsAt(points, progress), output, label);
+      if (progress > 0 && progress < 1)
+        assert.equal(
+          sampled({ type: "points", points }, progress),
+          Math.fround(output),
+          label,
+        );
+    }
 });
 
 test("a segment samples as the kind of its left keyframe says", () => {

@@ -219,6 +219,8 @@ fn animation_defs() -> Vec<(String, Value)> {
                                     "additionalProperties": false,
                                 },
                             },
+                            "before": {"$ref": "#/$defs/Extrapolation"},
+                            "after": {"$ref": "#/$defs/Extrapolation"},
                         },
                         "required": ["keys"],
                         "additionalProperties": false,

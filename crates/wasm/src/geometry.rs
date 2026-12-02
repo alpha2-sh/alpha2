@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 /// Points sampled per segment of a drawn motion path.
 const MOTION_SAMPLES: u32 = 32;
 
-fn canvas(width: u32, height: u32) -> Result<CanvasSize, String> {
+pub(crate) fn canvas(width: u32, height: u32) -> Result<CanvasSize, String> {
     if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
         return Err(format!(
             "a picture is 1 to 16384 pixels on each side, not {width}x{height}"
@@ -23,7 +23,7 @@ fn canvas(width: u32, height: u32) -> Result<CanvasSize, String> {
     Ok(CanvasSize::new(width, height))
 }
 
-fn aspect(size: CanvasSize) -> f64 {
+pub(crate) fn aspect(size: CanvasSize) -> f64 {
     f64::from(size.width) / f64::from(size.height)
 }
 
@@ -211,7 +211,8 @@ pub(crate) fn to_path(
     to_text(&document_path(&query::to_path(&evaluated, size)))
 }
 
-/// The normalized polyline a position's spatial curves draw between keyframes: `[{ x, y }]`.
+/// The normalized polyline a position's spatial curves draw between keyframes, or the path of
+/// a `path` position: `[{ x, y }]`.
 pub(crate) fn motion_path(point_json: &str, width: u32, height: u32) -> Result<String, String> {
     let point: AnimatedPoint =
         serde_json::from_str(point_json).map_err(|error| format!("invalid position: {error}"))?;
@@ -223,6 +224,21 @@ pub(crate) fn motion_path(point_json: &str, width: u32, height: u32) -> Result<S
             f64::from(value.y) * scale.y,
         )
     };
+    if let AnimatedPoint::Split { channels } = &point {
+        let polyline: Vec<Value> = split_motion_times(channels)
+            .into_iter()
+            .map(|time| {
+                let at = alpha2_eval::sample_point(
+                    &point,
+                    time,
+                    aspect(size),
+                    &alpha2_eval::SampleContext::NONE,
+                );
+                json!({ "x": at.x, "y": at.y })
+            })
+            .collect();
+        return to_text(&polyline);
+    }
     let keys: Vec<_> = match &point {
         AnimatedPoint::Constant { value } => vec![(
             pixel(*value).to_point(),
@@ -239,13 +255,63 @@ pub(crate) fn motion_path(point_json: &str, width: u32, height: u32) -> Result<S
                 )
             })
             .collect(),
-        AnimatedPoint::Data(_) => Vec::new(),
+        AnimatedPoint::Path(motion) => motion
+            .path
+            .subpaths
+            .first()
+            .map(|subpath| {
+                let closing = subpath.vertices.first().filter(|_| subpath.closed);
+                subpath
+                    .vertices
+                    .iter()
+                    .chain(closing)
+                    .map(|vertex| {
+                        (
+                            pixel(vertex.point).to_point(),
+                            pixel(vertex.out_tangent),
+                            pixel(vertex.in_tangent),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        AnimatedPoint::Data(_) | AnimatedPoint::Split { .. } => Vec::new(),
     };
     let polyline: Vec<Value> = alpha2_geometry::spatial::motion_polyline(&keys, MOTION_SAMPLES)
         .into_iter()
         .map(|at| json!({ "x": at.x / scale.x, "y": at.y / scale.y }))
         .collect();
     to_text(&polyline)
+}
+
+fn split_motion_times(channels: &[alpha2_model::Animated<f32>]) -> Vec<MediaTime> {
+    let mut keys: Vec<i64> = channels
+        .iter()
+        .filter_map(|channel| match channel {
+            alpha2_model::Animated::Keyframes { keyframes, .. } => Some(keyframes),
+            _ => None,
+        })
+        .flatten()
+        .map(|keyframe| keyframe.time.ticks())
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let Some(last) = keys.last().copied() else {
+        return vec![MediaTime::ZERO];
+    };
+    let mut times = Vec::new();
+    for pair in keys.windows(2) {
+        let span = i128::from(pair[1]) - i128::from(pair[0]);
+        for step in 0..MOTION_SAMPLES {
+            let offset = span * i128::from(step) / i128::from(MOTION_SAMPLES);
+            times.push(MediaTime(
+                i64::try_from(i128::from(pair[0]) + offset).unwrap_or(pair[0]),
+            ));
+        }
+    }
+    times.push(MediaTime(last));
+    times.dedup();
+    times
 }
 
 /// Geometry queries on fixed inputs that the browser module must also answer
@@ -278,7 +344,27 @@ pub(crate) fn parity_cases() -> Vec<(&'static str, String)> {
         star_at_origin = star.replace(r#"{ "x": 0.5, "y": 0.5 }"#, r#"{ "x": 0, "y": 0 }"#),
     );
     let size = (320, 180);
+    let on_a_path = r#"{ "mode": "path",
+        "path": { "subpaths": [ { "closed": false, "vertices": [
+            { "point": { "x": 0.25, "y": 0.25 }, "out_tangent": { "x": 0.15, "y": 0 } },
+            { "point": { "x": 0.75, "y": 0.75 }, "in_tangent": { "x": 0, "y": -0.3 } } ] } ] },
+        "distance": { "mode": "keyframes", "after": "ping_pong", "keyframes": [
+            { "time": 0, "value": 0, "interpolation": { "type": "cubic_bezier", "x1": 0.42, "y1": 0, "x2": 0.58, "y2": 1 } },
+            { "time": 1000, "value": 1, "interpolation": { "type": "linear" } } ] } }"#;
     vec![
+        (
+            "motionPathOnAPath",
+            motion_path(on_a_path, size.0, size.1).expect("motion"),
+        ),
+        (
+            "pathAngle",
+            format!(
+                "{:?}",
+                [0.0, 250.0, 500.0, 1000.0, 1400.0].map(|ticks| {
+                    crate::curves::path_angle(on_a_path, ticks, size.0, size.1).expect("angle")
+                })
+            ),
+        ),
         ("shapeBounds", shape_bounds(&tree, 60_000.0, size.0, size.1).expect("bounds")),
         (
             "hitTest",

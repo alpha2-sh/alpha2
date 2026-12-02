@@ -99,6 +99,7 @@ from .values import (
     EASING_PRESETS,
     constant,
     cubic_bezier,
+    easing_points,
     key,
     keyframes,
     lift,
@@ -106,6 +107,9 @@ from .values import (
     point_key,
     point_keyframes,
     radial_gradient,
+    split,
+    steps,
+    value_bezier,
 )
 
 __all__ = [
@@ -151,6 +155,7 @@ __all__ = [
     "conform",
     "constant",
     "cubic_bezier",
+    "easing_points",
     "edit",
     "effect",
     "export",
@@ -174,11 +179,14 @@ __all__ = [
     "seconds_to_ticks",
     "sequential_ids",
     "shapes",
+    "split",
+    "steps",
     "still",
     "stills",
     "ticks",
     "ticks_to_seconds",
     "to_ticks",
     "validate_project",
+    "value_bezier",
     "visual",
 ]

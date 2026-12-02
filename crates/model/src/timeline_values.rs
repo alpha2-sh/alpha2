@@ -68,10 +68,11 @@ pub trait TimelineValue {
     /// inside it and the nearest one on each side, or all of them when the window reaches past
     /// an end the value does not hold at.
     fn keep_window(&mut self, window: (i64, i64));
-    /// The clip a data binding reads through, if any.
-    fn via_clip(&self) -> Option<&ClipId>;
-    /// [`Self::via_clip`], to point it at another clip.
-    fn via_clip_mut(&mut self) -> Option<&mut ClipId>;
+    /// Calls `visit` with each clip a data binding of the value reads through: the value's own
+    /// binding, or those of its `split` channels.
+    fn via_clips(&self, visit: &mut dyn FnMut(&ClipId));
+    /// [`Self::via_clips`], to point them at other clips.
+    fn via_clips_mut(&mut self, visit: &mut dyn FnMut(&mut ClipId));
 }
 
 /// The positions of the keyframes that decide values inside `window`, as `first..last`.
@@ -113,70 +114,124 @@ const fn via_of_mut(binding: &mut DataBinding) -> Option<&mut ClipId> {
 
 impl<T> TimelineValue for Animated<T> {
     fn shift(&mut self, delta: i64) {
-        if let Self::Keyframes { keyframes, .. } = self {
-            for key in keyframes {
-                key.time = MediaTime(key.time.ticks() + delta);
+        match self {
+            Self::Keyframes { keyframes, .. } => {
+                for key in keyframes {
+                    key.time = MediaTime(key.time.ticks() + delta);
+                }
             }
+            Self::Split { channels } => shift_channels(channels, delta),
+            Self::Constant { .. } | Self::Data(_) => {}
         }
     }
 
     fn keep_window(&mut self, window: (i64, i64)) {
-        if let Self::Keyframes {
-            keyframes,
-            before,
-            after,
-        } = self
-            && !reaches_past_its_keys(keyframes, |key| key.time, window, *before, *after)
-        {
-            let (first, last) = decisive(keyframes, |key| key.time, window);
-            keyframes.truncate(last);
-            keyframes.drain(..first);
-        }
-    }
-
-    fn via_clip(&self) -> Option<&ClipId> {
-        self.data().and_then(via_of)
-    }
-
-    fn via_clip_mut(&mut self) -> Option<&mut ClipId> {
         match self {
-            Self::Data(binding) => via_of_mut(binding),
-            _ => None,
+            Self::Keyframes {
+                keyframes,
+                before,
+                after,
+            } => {
+                if !reaches_past_its_keys(keyframes, |key| key.time, window, *before, *after) {
+                    let (first, last) = decisive(keyframes, |key| key.time, window);
+                    keyframes.truncate(last);
+                    keyframes.drain(..first);
+                }
+            }
+            Self::Split { channels } => keep_channel_windows(channels, window),
+            Self::Constant { .. } | Self::Data(_) => {}
         }
+    }
+
+    fn via_clips(&self, visit: &mut dyn FnMut(&ClipId)) {
+        match self {
+            Self::Data(binding) => via_of(binding).into_iter().for_each(visit),
+            Self::Split { channels } => via_channels(channels, visit),
+            Self::Constant { .. } | Self::Keyframes { .. } => {}
+        }
+    }
+
+    fn via_clips_mut(&mut self, visit: &mut dyn FnMut(&mut ClipId)) {
+        match self {
+            Self::Data(binding) => via_of_mut(binding).into_iter().for_each(visit),
+            Self::Split { channels } => via_channels_mut(channels, visit),
+            Self::Constant { .. } | Self::Keyframes { .. } => {}
+        }
+    }
+}
+
+fn shift_channels(channels: &mut [Animated<f32>], delta: i64) {
+    for channel in channels {
+        channel.shift(delta);
+    }
+}
+
+fn keep_channel_windows(channels: &mut [Animated<f32>], window: (i64, i64)) {
+    for channel in channels {
+        channel.keep_window(window);
+    }
+}
+
+fn via_channels(channels: &[Animated<f32>], visit: &mut dyn FnMut(&ClipId)) {
+    for channel in channels {
+        channel.via_clips(visit);
+    }
+}
+
+fn via_channels_mut(channels: &mut [Animated<f32>], visit: &mut dyn FnMut(&mut ClipId)) {
+    for channel in channels {
+        channel.via_clips_mut(visit);
     }
 }
 
 impl TimelineValue for AnimatedPoint {
     fn shift(&mut self, delta: i64) {
-        if let Self::Keyframes { keyframes, .. } = self {
-            for key in keyframes {
-                key.time = MediaTime(key.time.ticks() + delta);
+        match self {
+            Self::Keyframes { keyframes, .. } => {
+                for key in keyframes {
+                    key.time = MediaTime(key.time.ticks() + delta);
+                }
             }
+            Self::Split { channels } => shift_channels(channels, delta),
+            Self::Path(motion) => motion.distance.shift(delta),
+            Self::Constant { .. } | Self::Data(_) => {}
         }
     }
 
     fn keep_window(&mut self, window: (i64, i64)) {
-        if let Self::Keyframes {
-            keyframes,
-            before,
-            after,
-        } = self
-            && !reaches_past_its_keys(keyframes, |key| key.time, window, *before, *after)
-        {
-            let (first, last) = decisive(keyframes, |key| key.time, window);
-            keyframes.truncate(last);
-            keyframes.drain(..first);
+        match self {
+            Self::Keyframes {
+                keyframes,
+                before,
+                after,
+            } => {
+                if !reaches_past_its_keys(keyframes, |key| key.time, window, *before, *after) {
+                    let (first, last) = decisive(keyframes, |key| key.time, window);
+                    keyframes.truncate(last);
+                    keyframes.drain(..first);
+                }
+            }
+            Self::Split { channels } => keep_channel_windows(channels, window),
+            Self::Path(motion) => motion.distance.keep_window(window),
+            Self::Constant { .. } | Self::Data(_) => {}
         }
     }
 
-    fn via_clip(&self) -> Option<&ClipId> {
-        self.data().and_then(via_of)
+    fn via_clips(&self, visit: &mut dyn FnMut(&ClipId)) {
+        match self {
+            Self::Data(binding) => via_of(binding).into_iter().for_each(visit),
+            Self::Split { channels } => via_channels(channels, visit),
+            Self::Path(motion) => motion.distance.via_clips(visit),
+            Self::Constant { .. } | Self::Keyframes { .. } => {}
+        }
     }
 
-    fn via_clip_mut(&mut self) -> Option<&mut ClipId> {
+    fn via_clips_mut(&mut self, visit: &mut dyn FnMut(&mut ClipId)) {
         match self {
-            Self::Data(binding) => via_of_mut(binding),
-            _ => None,
+            Self::Data(binding) => via_of_mut(binding).into_iter().for_each(visit),
+            Self::Split { channels } => via_channels_mut(channels, visit),
+            Self::Path(motion) => motion.distance.via_clips_mut(visit),
+            Self::Constant { .. } | Self::Keyframes { .. } => {}
         }
     }
 }
@@ -380,9 +435,7 @@ impl Project {
                     &mut clip.masks,
                     &mut clip.audio,
                     &mut |_, value| {
-                        if let Some(via) = value.via_clip_mut() {
-                            visit(owner, ClipReference::Via, via);
-                        }
+                        value.via_clips_mut(&mut |via| visit(owner, ClipReference::Via, via));
                     },
                 );
             }
@@ -399,16 +452,12 @@ impl Project {
                 );
                 visit(owner, ClipReference::TransitionTo, &mut transition.to_clip);
                 transition.for_each_timeline_value_mut(&mut |_, value| {
-                    if let Some(via) = value.via_clip_mut() {
-                        visit(owner, ClipReference::Via, via);
-                    }
+                    value.via_clips_mut(&mut |via| visit(owner, ClipReference::Via, via));
                 });
             }
         }
         self.for_each_bus_value_mut(&mut |owner, _, value| {
-            if let Some(via) = value.via_clip_mut() {
-                visit(owner, ClipReference::Via, via);
-            }
+            value.via_clips_mut(&mut |via| visit(owner, ClipReference::Via, via));
         });
     }
 }

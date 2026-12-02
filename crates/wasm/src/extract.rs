@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use alpha2_engine::extract::{
     AudioChannels, Delivery, Descriptor, Direction, Emit, ExtractRequest, ExtractSession,
-    FrameFrom, Need, SessionError, Step, SuppliedAudio, SuppliedFrame, client_context_json,
-    emit_from_json, mono_downmix, present_for_extraction,
+    FrameFrom, Need, SessionError, Step, SuppliedAudio, SuppliedFrame, TimelineAudioRead,
+    client_context_json, emit_from_json, mono_downmix, present_for_extraction,
 };
 use alpha2_media::{
     ColorMetadata, DecodedVideoFrame, Orientation, PixelFormat, Plane, Rect, SampleAspectRatio,
@@ -37,6 +37,8 @@ pub struct WebExtractSession {
     need: Option<Need>,
     /// The project's canvas, which timeline frames are delivered from.
     canvas: (u32, u32),
+    project_rate: u32,
+    timeline_audio: Option<TimelineAudioRead>,
 }
 
 fn direction_name(direction: Direction) -> &'static str {
@@ -82,8 +84,9 @@ fn need_json(need: &Need, canvas: (u32, u32)) -> Value {
             frames,
             rate,
             channels,
+            tap,
         } => json!({ "need": "timeline_audio", "startSample": start_sample, "frames": frames,
-                     "rate": rate, "channels": channels }),
+                     "rate": rate, "channels": channels, "tap": tap }),
     }
 }
 
@@ -101,6 +104,7 @@ impl WebExtractSession {
     ) -> Result<WebExtractSession, JsValue> {
         let project = Project::from_json(project).map_err(refused)?;
         let canvas = (project.settings.width, project.settings.height);
+        let project_rate = project.settings.sample_rate;
         let descriptor: Descriptor = serde_json::from_str(descriptor).map_err(refused)?;
         let request: ExtractRequest = serde_json::from_str(request).map_err(refused)?;
         let session = ExtractSession::new(&project, &descriptor, request).map_err(refused)?;
@@ -110,6 +114,8 @@ impl WebExtractSession {
             delivered: None,
             need: None,
             canvas,
+            project_rate,
+            timeline_audio: None,
         })
     }
 
@@ -131,16 +137,34 @@ impl WebExtractSession {
     /// The next thing to do, as JSON: `{ step: "need", need: { ... } }`, `{ step: "pass", pass,
     /// direction }`, `{ step: "video", time, width, height, format }` (bytes from
     /// [`Self::video_bytes`]), `{ step: "audio", start, startSample, frames, rate, channels }`
-    /// (samples from [`Self::audio_samples`]) or `{ step: "done" }`.
+    /// (samples from [`Self::audio_samples`]) or `{ step: "done" }`. A `timeline_audio` need
+    /// carries its `tap` (`{ node, tap }`, or `null` for the master output) and is answered
+    /// through [`Self::timeline_mix_wanted`].
     ///
     /// # Errors
-    /// After `finish`.
+    /// After `finish`; `INVALID_INPUT` for a timeline audio rate the mix cannot be converted to.
     pub fn next(&mut self) -> Result<String, JsValue> {
         let step = self.session()?.next();
         self.delivered = None;
         self.need = None;
         let json = match step {
             Step::Need(need) => {
+                if let Need::TimelineAudio {
+                    start_sample,
+                    frames,
+                    rate,
+                    channels,
+                    ..
+                } = &need
+                {
+                    let read = match &mut self.timeline_audio {
+                        Some(read) => read,
+                        empty => empty.insert(
+                            TimelineAudioRead::new(self.project_rate, *rate).map_err(refused)?,
+                        ),
+                    };
+                    read.begin(*start_sample, *frames, *channels);
+                }
                 let json = json!({ "step": "need", "need": need_json(&need, self.canvas) });
                 self.need = Some(need);
                 json
@@ -351,6 +375,57 @@ impl WebExtractSession {
             }
         } else {
             SuppliedAudio { channels, samples }
+        };
+        self.session()?.supply_audio(supplied).map_err(refused)
+    }
+
+    /// The next block of the project's mix the outstanding timeline audio need reads, as JSON
+    /// `{ startSample, frames }` at the project rate, for [`Self::supply_timeline_mix`]; `null`
+    /// once [`Self::supply_timeline_audio`] can answer the need. The mix is stereo, under exact
+    /// continuity and without an export's loudness normalization gain: the master output, or
+    /// the need's `tap`.
+    #[wasm_bindgen(js_name = timelineMixWanted)]
+    #[must_use]
+    pub fn timeline_mix_wanted(&self) -> String {
+        let wanted = match (&self.need, &self.timeline_audio) {
+            (Some(Need::TimelineAudio { .. }), Some(read)) => read.wanted(),
+            _ => None,
+        };
+        wanted
+            .map_or(
+                Value::Null,
+                |(start_sample, frames)| json!({ "startSample": start_sample, "frames": frames }),
+            )
+            .to_string()
+    }
+
+    /// Takes the block [`Self::timeline_mix_wanted`] named: its left and right planes.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` when no block is wanted or the planes are not its length.
+    #[wasm_bindgen(js_name = supplyTimelineMix)]
+    pub fn supply_timeline_mix(&mut self, left: &[f32], right: &[f32]) -> Result<(), JsValue> {
+        match (&self.need, &mut self.timeline_audio) {
+            (Some(Need::TimelineAudio { .. }), Some(read)) => {
+                read.push(left, right).map_err(invalid_input)
+            }
+            _ => Err(invalid_input("the session does not want timeline audio")),
+        }
+    }
+
+    /// Answers a timeline audio need from the blocks of the mix supplied for it, at the need's
+    /// rate and channels.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` when no timeline audio is asked for or [`Self::timeline_mix_wanted`]
+    /// still names a block.
+    #[wasm_bindgen(js_name = supplyTimelineAudio)]
+    pub fn supply_timeline_audio(&mut self) -> Result<(), JsValue> {
+        let supplied = match (&self.need, &mut self.timeline_audio) {
+            (Some(Need::TimelineAudio { .. }), Some(read)) => {
+                read.finish().map_err(invalid_input)?
+            }
+            _ => return Err(invalid_input("the session does not want timeline audio")),
         };
         self.session()?.supply_audio(supplied).map_err(refused)
     }

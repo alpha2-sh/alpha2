@@ -182,6 +182,42 @@ fn rotation(project: &Project, index: &ActiveIndex, tick: i64) -> f32 {
 }
 
 #[test]
+fn a_split_channel_may_follow_data() {
+    let project = project((24, 1), &frame_numbers("hold"), |document| {
+        let bound =
+            json!({ "mode": "data", "data": "frames", "channel": "n", "via": { "clip": "c1" } });
+        document["timeline"]["tracks"][0]["clips"][0]["visual"] = json!({
+            "position": { "mode": "split", "channels": [bound, { "mode": "constant", "value": 0.25 }] },
+            "scale": { "mode": "split", "channels": [{ "mode": "constant", "value": 2.0 }, bound] } });
+    });
+    let index = ActiveIndex::build(&project).expect("index");
+    let context = index.sample_context(&project);
+    let clip = &project.timeline.tracks[0].clips[0];
+    for frame in [0_u8, 1, 7, 23, 40] {
+        let tick = i64::from(frame) * 5_000;
+        let visual = sample_visual(&clip.visual, MediaTime(tick), 16.0 / 9.0, &context);
+        assert_eq!(
+            visual.position,
+            Vec2::new(f32::from(frame), 0.25),
+            "{frame}"
+        );
+        assert_eq!(visual.scale, Vec2::new(2.0, f32::from(frame)), "{frame}");
+    }
+
+    let mut document = serde_json::to_value(&project).expect("JSON");
+    document["data"] = points_on_v1();
+    document["timeline"]["tracks"][0]["clips"][0]["visual"]["scale"] =
+        json!({ "mode": "constant", "value": { "x": 1.0, "y": 1.0 } });
+    document["timeline"]["tracks"][0]["clips"][0]["visual"]["position"]["channels"][0] =
+        json!({ "mode": "data", "data": "face", "channel": "nose", "via": { "clip": "c1" } });
+    let error = Project::from_json(&document.to_string()).expect_err("points on a number");
+    assert!(
+        error.to_string().contains("visual.position.channels[0]"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_held_set_stays_locked_to_the_frame_shown_at_any_rate() {
     // A 24 fps source on a 60 fps timeline: every timeline frame reads the source frame it shows.
     let project = project((60, 1), &frame_numbers("hold"), opacity_follows);

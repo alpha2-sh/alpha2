@@ -5,6 +5,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 
 import { applyEdit } from "../dist/apply-edit.js";
+import { keyedValueAt } from "../dist/curve-keys.js";
 import { insert, retime, rippleDelete, rippleTrim } from "../dist/edit.js";
 import { validateProject } from "../dist/project.js";
 import {
@@ -45,14 +46,42 @@ const curves = {
   linear: { type: "linear" },
   eased: { type: "cubic_bezier", x1: 0.42, y1: 0, x2: 0.58, y2: 1 },
   overshoot: { type: "cubic_bezier", x1: 0.3, y1: -0.4, x2: 0.6, y2: 1.3 },
+  late: { type: "cubic_bezier", x1: 0.9, y1: 0, x2: 0, y2: 1 },
+  hermite: { type: "value_bezier", leave: 0.2, arrive: 0.1 },
+  weighted: {
+    type: "value_bezier",
+    x1: 0.1,
+    leave: -0.1,
+    x2: 0.4,
+    arrive: 0.15,
+  },
+  stairs: { type: "steps", count: 7, position: "both" },
+  table: {
+    type: "points",
+    points: [
+      { x: 0.2, y: 0.9 },
+      { x: 0.45, y: 0.1 },
+      { x: 0.5, y: 0.6 },
+      { x: 0.8, y: 1.2 },
+    ],
+  },
 };
-const keys = (curve, points) => ({
+/** What the bus values do outside their keys; a pan, which has a narrow range, never offsets. */
+const extrapolations = {
+  hold: {},
+  repeating: { after: "repeat" },
+  mirrored: { before: "ping_pong", after: "ping_pong" },
+  climbing: { before: "repeat", after: "repeat_offset" },
+  continued: { before: "linear", after: "linear" },
+};
+const keys = (curve, points, sides = {}) => ({
   mode: "keyframes",
   keyframes: points.map(([time, value]) => ({
     time: at(time),
     value,
     interpolation: curves[curve],
   })),
+  ...sides,
 });
 const clip = (id, source, start, end) => ({
   id,
@@ -63,7 +92,9 @@ const clip = (id, source, start, end) => ({
 });
 
 /** A video track and an audio track (both reached by a ripple), with keyed buses and master. */
-function project(curve) {
+function project(curve, sides = {}) {
+  const pan =
+    sides.after === "repeat_offset" ? { ...sides, after: "ping_pong" } : sides;
   return {
     schema_version: 1,
     id: "p",
@@ -86,11 +117,15 @@ function project(curve) {
           kind: "video",
           clips: [clip("A", "s", 0, 100), clip("B", "s", 100, 160)],
           audio: {
-            gain: keys(curve, [
-              [0, 0.2],
-              [130, 1],
-              [200, 0.4],
-            ]),
+            gain: keys(
+              curve,
+              [
+                [0, 0.2],
+                [130, 1],
+                [200, 0.4],
+              ],
+              sides,
+            ),
           },
         },
         {
@@ -99,25 +134,37 @@ function project(curve) {
           kind: "audio",
           clips: [clip("Z", "au", 160, 200)],
           audio: {
-            gain: keys(curve, [
-              [10, 1],
-              [70, 0.3],
-              [150, 0.9],
-            ]),
-            pan: keys(curve, [
-              [0, -0.5],
-              [120, 0.5],
-            ]),
+            gain: keys(
+              curve,
+              [
+                [10, 1],
+                [70, 0.3],
+                [150, 0.9],
+              ],
+              sides,
+            ),
+            pan: keys(
+              curve,
+              [
+                [0, -0.5],
+                [120, 0.5],
+              ],
+              pan,
+            ),
           },
         },
       ],
     },
     audio: {
-      gain: keys(curve, [
-        [0, 0.5],
-        [90, 1],
-        [180, 0.25],
-      ]),
+      gain: keys(
+        curve,
+        [
+          [0, 0.5],
+          [90, 1],
+          [180, 0.25],
+        ],
+        sides,
+      ),
     },
   };
 }
@@ -129,49 +176,105 @@ const removeRange = (start, end, clipId) => ({
   ripple: "timeline",
 });
 
+const buses = (project) => [
+  project.timeline.tracks.map((track) => track.audio),
+  project.audio,
+];
+
 for (const curve of Object.keys(curves))
-  test(
-    `a ripple that reaches every track moves ${curve} bus keys as remove_ranges does`,
-    { skip },
-    async () => {
-      const wasm = await binding();
-      const source = project(curve);
-      assert.deepEqual(validateProject(source), []);
-      const sync = { syncTracks: ["a1"] };
-      const cases = [
-        [rippleDelete(source, "A", { syncTracks: ["a1"] }), [0, at(100)], "A"],
-        [rippleTrim(source, "A", "end", at(60), sync), [at(60), at(100)], "A"],
-        [rippleTrim(source, "A", "start", at(25), sync), [0, at(25)], "A"],
-        [
-          retime(source, "B", at(30), { ripple: true, ...sync }),
-          [at(130), at(160)],
-          "B",
-        ],
-      ];
-      for (const [result, [start, end], target] of cases) {
-        assert.ok(result.ok, JSON.stringify(result.error));
-        assert.deepEqual(result.timeline, {
-          removed: { start, end },
-          everyTrack: true,
-        });
-        const engine = applyEdit(
-          wasm,
-          plain(source),
-          removeRange(start, end, target),
-        ).project;
-        const mine = canonical(wasm, result.project);
-        const buses = (project) => [
-          project.timeline.tracks.map((track) => track.audio),
-          project.audio,
+  for (const [extrapolation, sides] of Object.entries(extrapolations))
+    test(
+      `a ripple that reaches every track moves ${curve} bus keys (${extrapolation} outside them) as remove_ranges does`,
+      { skip },
+      async () => {
+        const wasm = await binding();
+        const source = project(curve, sides);
+        assert.deepEqual(validateProject(source), []);
+        const sync = { syncTracks: ["a1"] };
+        const cases = [
+          [rippleDelete(source, "A", sync), [0, at(100)], "A"],
+          [
+            rippleTrim(source, "A", "end", at(60), sync),
+            [at(60), at(100)],
+            "A",
+          ],
+          [rippleTrim(source, "A", "start", at(25), sync), [0, at(25)], "A"],
+          [
+            retime(source, "B", at(30), { ripple: true, ...sync }),
+            [at(130), at(160)],
+            "B",
+          ],
         ];
-        assert.deepEqual(
-          buses(mine),
-          buses(engine),
-          `${curve} ${start}..${end}`,
-        );
-      }
-    },
-  );
+        for (const [result, [start, end], target] of cases) {
+          assert.ok(result.ok, JSON.stringify(result.error));
+          assert.deepEqual(result.timeline, {
+            removed: { start, end },
+            everyTrack: true,
+          });
+          const engine = applyEdit(
+            wasm,
+            plain(source),
+            removeRange(start, end, target),
+          ).project;
+          assert.deepEqual(
+            buses(canonical(wasm, result.project)),
+            buses(engine),
+            `${curve} ${extrapolation} ${start}..${end}`,
+          );
+        }
+      },
+    );
+
+test(
+  "a cut where a timing curve's part ends where it began writes the engine's value curve",
+  { skip },
+  async () => {
+    const wasm = await binding();
+    const source = project("linear");
+    // cubic-bezier(0.25, 2, 0.75, 1) is at its end output at parameter 1/4, progress 29/128.
+    const bulge = { type: "cubic_bezier", x1: 0.25, y1: 2, x2: 0.75, y2: 1 };
+    source.timeline.tracks[0].clips = [
+      clip("A", "s", 0, 10),
+      clip("B", "s", 10, 29),
+      clip("C", "s", 29, 160),
+    ];
+    source.audio.gain = {
+      mode: "keyframes",
+      keyframes: [
+        { time: 0, value: 0.2, interpolation: bulge },
+        { time: at(128), value: 0.6, interpolation: curves.linear },
+      ],
+    };
+    const result = rippleDelete(source, "B", { syncTracks: ["a1"] });
+    assert.ok(result.ok, JSON.stringify(result.error));
+    const engine = applyEdit(
+      wasm,
+      plain(source),
+      removeRange(at(10), at(29), "B"),
+    ).project;
+    const mine = canonical(wasm, result.project);
+    assert.deepEqual(buses(mine), buses(engine));
+    const closed = mine.audio.gain.keyframes.find((key) => key.time === at(10));
+    assert.equal(closed.interpolation.type, "value_bezier");
+    assert.equal(closed.value, 0.6);
+  },
+);
+
+test("a ripple through a bus value that repeats too often for keyframes is refused", () => {
+  const source = project("linear");
+  source.audio.gain = {
+    mode: "keyframes",
+    after: "ping_pong",
+    keyframes: [
+      { time: 0, value: 0.2, interpolation: curves.linear },
+      { time: 4, value: 0.4, interpolation: curves.linear },
+    ],
+  };
+  const result = rippleDelete(source, "A", { syncTracks: ["a1"] });
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "result_too_large");
+  assert.match(result.error.message, /gain of the master bus/);
+});
 
 test("a ripple that reaches only some tracks moves their bus keys and not the master's", () => {
   const source = project("eased");
@@ -193,57 +296,52 @@ test("a ripple that reaches only some tracks moves their bus keys and not the ma
 });
 
 /** A bus curve's value at `tick`, as the engine samples keyframes. */
-function value(animation, tick) {
-  const frames = animation.keyframes;
-  let next = frames.findIndex((key) => key.time > tick);
-  if (next === -1) next = frames.length;
-  if (next === 0) return Math.fround(frames[0].value);
-  const left = frames[next - 1];
-  const right = frames[next];
-  if (!right || tick === left.time || left.interpolation.type === "hold")
-    return Math.fround(left.value);
-  const progress = (tick - left.time) / (right.time - left.time);
-  assert.equal(left.interpolation.type, "linear", "only linear curves here");
-  return Math.fround(left.value + (right.value - left.value) * progress);
-}
+const value = (animation, tick) =>
+  keyedValueAt(
+    animation.keyframes,
+    animation.before ?? "hold",
+    animation.after ?? "hold",
+    tick,
+  );
 
 test("an insert opens bus keys: the value at the edit point holds across the opening", () => {
-  for (const curve of ["hold", "linear"]) {
-    const source = project(curve);
-    const length = at(20);
-    const result = insert(source, "v1", clip("N", "s", 0, 20), at(100), {
-      syncTracks: ["a1"],
-    });
-    assert.ok(result.ok, JSON.stringify(result.error));
-    assert.deepEqual(result.timeline, {
-      opened: { at: at(100), length },
-      everyTrack: true,
-    });
-    const before = [
-      source.timeline.tracks[0].audio.gain,
-      source.timeline.tracks[1].audio.gain,
-      source.timeline.tracks[1].audio.pan,
-      source.audio.gain,
-    ];
-    const after = [
-      result.project.timeline.tracks[0].audio.gain,
-      result.project.timeline.tracks[1].audio.gain,
-      result.project.timeline.tracks[1].audio.pan,
-      result.project.audio.gain,
-    ];
-    for (let tick = 0; tick < at(220); tick += 997) {
-      before.forEach((animation, index) => {
-        const moved =
-          tick < at(100)
-            ? value(animation, tick)
-            : tick < at(100) + length
-              ? value(animation, at(100))
-              : value(animation, tick - length);
-        assert.ok(
-          Math.abs(value(after[index], tick) - moved) < 1e-6,
-          `${curve} curve ${index} at ${tick}`,
-        );
+  for (const curve of Object.keys(curves))
+    for (const [extrapolation, sides] of Object.entries(extrapolations)) {
+      const source = project(curve, sides);
+      const length = at(20);
+      const result = insert(source, "v1", clip("N", "s", 0, 20), at(100), {
+        syncTracks: ["a1"],
       });
+      assert.ok(result.ok, JSON.stringify(result.error));
+      assert.deepEqual(result.timeline, {
+        opened: { at: at(100), length },
+        everyTrack: true,
+      });
+      const before = [
+        source.timeline.tracks[0].audio.gain,
+        source.timeline.tracks[1].audio.gain,
+        source.timeline.tracks[1].audio.pan,
+        source.audio.gain,
+      ];
+      const after = [
+        result.project.timeline.tracks[0].audio.gain,
+        result.project.timeline.tracks[1].audio.gain,
+        result.project.timeline.tracks[1].audio.pan,
+        result.project.audio.gain,
+      ];
+      for (let tick = 0; tick < at(220); tick += 997) {
+        before.forEach((animation, index) => {
+          const moved =
+            tick < at(100)
+              ? value(animation, tick)
+              : tick < at(100) + length
+                ? value(animation, at(100))
+                : value(animation, tick - length);
+          assert.ok(
+            Math.abs(value(after[index], tick) - moved) < 1e-6,
+            `${curve} ${extrapolation} curve ${index} at ${tick}: ${value(after[index], tick)} ${moved}`,
+          );
+        });
+      }
     }
-  }
 });

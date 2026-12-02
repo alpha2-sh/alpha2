@@ -179,6 +179,47 @@ def test_frames_snap_to_the_engines_floored_frame_starts() -> None:
         alpha2.frames(0)
 
 
+def test_curve_constructors_write_the_documents_forms() -> None:
+    assert alpha2.value_bezier(0.5, -0.25) == {
+        "type": "value_bezier",
+        "leave": 0.5,
+        "arrive": -0.25,
+    }
+    assert alpha2.value_bezier(0.5, -0.25, 0.1, 0.9) == {
+        "type": "value_bezier",
+        "leave": 0.5,
+        "arrive": -0.25,
+        "x1": 0.1,
+        "x2": 0.9,
+    }
+    with pytest.raises(ValueError, match="together"):
+        alpha2.value_bezier(0.5, -0.25, x1=0.1)
+    assert alpha2.steps(4) == {"type": "steps", "count": 4}
+    assert alpha2.steps(3, "both") == {"type": "steps", "count": 3, "position": "both"}
+    assert alpha2.easing_points((0.25, 0.5), {"x": 0.75, "y": 1.25}) == {
+        "type": "points",
+        "points": [{"x": 0.25, "y": 0.5}, {"x": 0.75, "y": 1.25}],
+    }
+    breathing = keyframes(
+        key(0, 1.0, alpha2.value_bezier(0.2, 0.2)),
+        key(0.5, 1.0, easing=alpha2.steps(2)),
+        before="hold",
+        after="ping_pong",
+    )
+    assert list(breathing) == ["mode", "keyframes", "after"]
+    assert breathing["keyframes"][0]["interpolation"]["type"] == "value_bezier"
+    assert breathing["keyframes"][1]["interpolation"] == {"type": "steps", "count": 2}
+    pair = alpha2.split(1.0, breathing)
+    assert pair == {"mode": "split", "channels": [constant(1.0), breathing]}
+    assert lift(pair) is pair
+    look = visual(scale=pair, rotation=breathing, orient="path")
+    assert look == {"scale": pair, "rotation_degrees": breathing, "orient": "path"}
+    assert "orient" not in visual(orient="none")
+    assert alpha2.EASING_PRESETS["ease_out_cubic"]["type"] == "cubic_bezier"
+    assert alpha2.EASING_PRESETS["ease_out_bounce"]["type"] == "points"
+    assert len(alpha2.EASING_PRESETS) == 37
+
+
 def test_easing_presets_and_gradients_are_plain_paints() -> None:
     assert alpha2.EASING_PRESETS["ease_out"] == alpha2.cubic_bezier(0, 0, 0.58, 1)
     paint = alpha2.linear_gradient(["#000", (0.8, "#fff")], (0, 0), (1, 0))

@@ -7,6 +7,7 @@ import {
   clipSourceTime,
   clipTimelineTime,
   cubicBezierAt,
+  curveValueAt,
   frameAt,
   frameStart,
   valueCurveAt,
@@ -52,6 +53,31 @@ test("a value curve's value is the engine's, bit for bit", () => {
         value,
         `${JSON.stringify(curve)} from ${from} to ${to} at ${progress}`,
       );
+});
+
+test("a staircase and a table sample as the engine's do", () => {
+  const sampled = (interpolation, progress) =>
+    curveValueAt(
+      { time: 0, value: 0, interpolation },
+      { time: 1, value: 1, interpolation: { type: "hold" } },
+      progress,
+    );
+  for (const { steps, progress } of corpus.steps)
+    for (const [at, amount] of progress)
+      if (at > 0 && at < 1)
+        assert.equal(
+          sampled({ type: "steps", ...steps }, at),
+          Math.fround(amount),
+          `steps(${steps.count}, ${steps.position ?? "end"}) at ${at}`,
+        );
+  for (const { points, cases } of corpus.points)
+    for (const [progress, output] of cases)
+      if (progress > 0 && progress < 1)
+        assert.equal(
+          sampled({ type: "points", points }, progress),
+          Math.fround(output),
+          `${JSON.stringify(points)} at ${progress}`,
+        );
 });
 
 const clipOf = ({ timeline, source, timeMap }) => ({

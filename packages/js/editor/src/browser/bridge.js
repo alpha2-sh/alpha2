@@ -14,7 +14,7 @@ import {
 } from "alpha2/project";
 import { containerPolicy } from "alpha2/containers";
 import { applyEdit as applyEngineEdit } from "alpha2/apply-edit";
-import { runExtractor } from "alpha2/extract";
+import { engineTimelineAudio, runExtractor } from "alpha2/extract";
 import { loadPlugin } from "alpha2/plugins";
 
 import {
@@ -65,7 +65,7 @@ import {
 const EXTRACT_CAPABILITIES = Object.freeze({
   inputs: Object.freeze({
     video: Object.freeze(["source", "timeline"]),
-    audio: Object.freeze(["source"]),
+    audio: Object.freeze(["source", "timeline"]),
   }),
   artifacts: Object.freeze(["wasm"]),
   slots: true,
@@ -2517,6 +2517,59 @@ export function createBrowserBridge(options) {
       },
     };
   }
+  function holdTimelineAudio(document, project) {
+    const used = shownSources(project);
+    const held = [];
+    const map = new Map();
+    try {
+      for (const source of project.sources) {
+        if (!used.has(source.id)) continue;
+        if (source.kind !== "audio" && source.has_audio !== true) continue;
+        const lease = acquireOwned(document, document.assets[source.id]);
+        held.push(lease);
+        map.set(source.id, sourceView(document, source.id, lease.value));
+      }
+    } catch (error) {
+      held.forEach((lease) => lease.release());
+      throw error;
+    }
+    const lib = { get: (id) => map.get(id) };
+    let started = null;
+    const start = async () => {
+      const undecodable = undecodableAudioOf(document, project, used, map, {});
+      if (undecodable.length > 0)
+        refuseUndecodableAudio(undecodable, "extract");
+      const { WebEffectRegistry } = await loadWasm();
+      const engine = WebEffectRegistry.createCpu(undefined);
+      const supplier = new AudioWindowSupplier(lib);
+      try {
+        engine.loadProject(JSON.stringify(project));
+        supplier.configure(engine, project);
+      } catch (error) {
+        await supplier.close();
+        engine.free();
+        throw error;
+      }
+      const mix = engineTimelineAudio(engine, (startSample, frames, again) =>
+        supplier.supply(Number(startSample), frames, { forceSources: again }),
+      );
+      return { engine, supplier, mix };
+    };
+    return {
+      async mix(startSample, frames, tap) {
+        started ??= start();
+        const { mix } = await started;
+        return mix(startSample, frames, tap);
+      },
+      async close() {
+        held.forEach((lease) => lease.release());
+        if (started === null) return;
+        const { engine, supplier } = await started.catch(() => ({}));
+        await supplier?.close();
+        engine?.free();
+      },
+    };
+  }
   /**
    * Refuses an export up front when it shows a source imported for a degraded preview: the engine
    * would refuse its first frame, and browser tone mapping must not reach a file.
@@ -2577,14 +2630,16 @@ export function createBrowserBridge(options) {
         facts: map.get(source.id).audioDecodeFacts ?? null,
       }));
   }
-  /** Throws the refusal of an export whose audible audio this browser cannot decode. */
-  function refuseUndecodableAudio(undecodable) {
+  /** Throws the refusal of an export or extraction whose audio this browser cannot decode. */
+  function refuseUndecodableAudio(undecodable, operation = "export") {
     const [first] = undecodable;
     const names = undecodable.map((source) => source.name).join(", ");
     throw new EditorError(
       "unsupported_media",
-      `This browser cannot decode the sound of ${names}; export with undecodableAudio: "silence" to write them silent, or with the native host`,
-      "export",
+      operation === "export"
+        ? `This browser cannot decode the sound of ${names}; export with undecodableAudio: "silence" to write them silent, or with the native host`
+        : `This browser cannot decode the sound of ${names}, which the timeline plays, so it cannot read the timeline's sound for an extractor. Use the native host.`,
+      operation,
       first.id,
       true,
       {
@@ -3190,7 +3245,19 @@ export function createBrowserBridge(options) {
           "extract",
           id,
         );
-      const frames = timeline ? holdTimelineFrames(document, project) : null;
+      const reads = (extractor?.describe() ?? plugin?.descriptor)?.input.media;
+      const frames =
+        timeline && reads !== "audio"
+          ? holdTimelineFrames(document, project)
+          : null;
+      let sound = null;
+      try {
+        if (timeline && reads !== "video")
+          sound = holdTimelineAudio(document, project);
+      } catch (error) {
+        void frames?.close();
+        throw error;
+      }
       const madeFrom = timeline
         ? undefined
         : (project.sources.find((source) => source.id === id)?.fingerprint ??
@@ -3230,6 +3297,7 @@ export function createBrowserBridge(options) {
                   request: run,
                   ...(file ? { media: { [id]: file } } : {}),
                   ...(frames ? { timelineFrame: frames.frame } : {}),
+                  ...(sound ? { timelineAudio: sound.mix } : {}),
                   ...(madeFrom ? { madeFrom } : {}),
                   ...(onProgress ? { onProgress } : {}),
                   signal: aborted,
@@ -3245,6 +3313,7 @@ export function createBrowserBridge(options) {
               request: run,
               ...(file ? { media: { [id]: file } } : {}),
               ...(frames ? { timelineFrame: frames.frame } : {}),
+              ...(sound ? { timelineAudio: sound.mix } : {}),
               ...(madeFrom ? { madeFrom } : {}),
               signal: aborted,
               ...(onProgress ? { onProgress } : {}),
@@ -3257,6 +3326,7 @@ export function createBrowserBridge(options) {
         () => {
           extractions.delete(job);
           void frames?.close();
+          void sound?.close();
         },
       );
       extractions.add(job);

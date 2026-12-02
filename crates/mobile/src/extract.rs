@@ -1,7 +1,7 @@
 //! Runs extractors an app writes in Swift or Kotlin. The session runs in the library and reads
 //! source frames and audio through the platform's decoders, in software so frames carry planes and
-//! present alike on every surface. Timeline frames come from the still path, and each delivery
-//! goes to the app's [`Extractor`].
+//! present alike on every surface. Timeline frames come from the still path, timeline audio from
+//! the project mixer an export uses, and each delivery goes to the app's [`Extractor`].
 //!
 //! ```kotlin
 //! class Brightness : Extractor {
@@ -31,8 +31,10 @@ use alpha2_engine::extract::{
     ExtractorError, InputSpec, Need, PassInfo, RunContext, SuppliedAudio, SuppliedFrame, Supplier,
     VideoInput, client_context_json, delivered_size, emit_from_json,
 };
-use alpha2_host_core::audio_stream::AudioStream;
+use alpha2_host_core::audio_stream::{AudioBackends, AudioStream, PcmOnly, WithPcm};
+use alpha2_host_core::audio_windows::WindowedAudioSources;
 use alpha2_host_core::extract::{AudioReader, ReaderSupplier, RunError, VideoReader, run};
+use alpha2_host_core::timeline_audio::TimelineAudioSupplier;
 use alpha2_host_core::video_stream::{DecodePreference, StreamOptions, VideoStream};
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{MediaFingerprint, Project};
@@ -361,10 +363,62 @@ impl Drop for TimelineFrames {
     }
 }
 
-/// Source needs from the platform's decoders, timeline frames from the still path.
+struct TimelineAudio {
+    project: Project,
+    assets: HashMap<String, std::path::PathBuf>,
+    decoders: Arc<dyn AudioBackends>,
+    cancel: CancelToken,
+    supplier: Option<TimelineAudioSupplier<WindowedAudioSources<AudioStream>>>,
+}
+
+impl TimelineAudio {
+    fn block(&mut self, need: &Need) -> Result<SuppliedAudio, String> {
+        let Need::TimelineAudio { rate, tap, .. } = need else {
+            return Err("not a timeline audio need".into());
+        };
+        let supplier = match &mut self.supplier {
+            Some(supplier) => supplier,
+            empty => {
+                let windows = crate::export::audio_windows(
+                    &self.project,
+                    &self.assets,
+                    Arc::clone(&self.decoders),
+                    (
+                        self.project.settings.sample_rate,
+                        crate::export::AUDIO_WINDOW_BYTES,
+                    ),
+                )
+                .map_err(|error| error.to_string())?;
+                let snapshot = alpha2_engine::EngineProject::new(self.project.clone())
+                    .map_err(|error| error.to_string())?;
+                empty.insert(
+                    TimelineAudioSupplier::new(
+                        snapshot,
+                        tap.as_ref(),
+                        *rate,
+                        windows,
+                        self.cancel.clone(),
+                    )
+                    .map_err(|error| error.to_string())?,
+                )
+            }
+        };
+        supplier.supply(need).map_err(|error| match error {
+            alpha2_host_core::OfflineAudioError::Sources(error) => error.to_string(),
+            alpha2_host_core::OfflineAudioError::MissingSources(sources) => {
+                format!("the timeline's audio mix is missing sources: {sources:?}")
+            }
+            other => other.to_string(),
+        })
+    }
+}
+
+/// Source needs from the platform's decoders, timeline frames from the still path, timeline
+/// audio from the project mixer.
 struct MobileSupplier<'a> {
     reader: ReaderSupplier<'a, VideoStream, AudioStream>,
     timeline: Option<TimelineFrames>,
+    timeline_audio: Option<TimelineAudio>,
     cancel: CancelToken,
 }
 
@@ -386,9 +440,11 @@ impl Supplier for MobileSupplier<'_> {
 
     fn audio(&mut self, need: &Need) -> Result<SuppliedAudio, String> {
         match need {
-            Need::TimelineAudio { .. } => {
-                Err("timeline audio is not supplied on mobile yet; extract from the source".into())
-            }
+            Need::TimelineAudio { .. } => self
+                .timeline_audio
+                .as_mut()
+                .ok_or("this run reads no timeline")?
+                .block(need),
             _ => self.reader.audio(need),
         }
     }
@@ -478,10 +534,27 @@ fn extract(
         }
         _ => None,
     };
+    let timeline_audio = match (&source, &descriptor.input) {
+        (None, InputSpec::Audio { .. }) => Some(TimelineAudio {
+            project: project.clone(),
+            assets: request
+                .assets
+                .iter()
+                .map(|(id, path)| (id.clone(), std::path::PathBuf::from(path)))
+                .collect(),
+            decoders: session
+                .audio_backends()
+                .unwrap_or_else(|| Arc::new(WithPcm(PcmOnly))),
+            cancel: cancel.clone(),
+            supplier: None,
+        }),
+        _ => None,
+    };
     let renderer = CpuRenderer::new(1);
     let mut supplier = MobileSupplier {
         reader: ReaderSupplier::new(&renderer, video, audio),
         timeline,
+        timeline_audio,
         cancel: cancel.clone(),
     };
     run(
@@ -889,6 +962,35 @@ mod tests {
         let (found, pinned) =
             crate::extract_cases::client_case_hash(&engine(), "digest-timeline-cpu").expect("data");
         assert_eq!(found, pinned);
+    }
+
+    #[test]
+    fn an_audio_extractor_over_the_timeline_runs() {
+        for name in ["digest-timeline-audio", "digest-timeline-audio-tap"] {
+            let (found, pinned) =
+                crate::extract_cases::client_case_hash(&engine(), name).expect("data");
+            assert_eq!(found, pinned, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_node_is_refused_before_anything_is_decoded() {
+        use crate::extract_cases::{Digest, case, request, settled, table};
+        let table = table();
+        let case = case(&table, "timeline-audio-unknown-node");
+        let mut request = request(&table, &case);
+        for path in request.assets.values_mut() {
+            *path = "/nowhere/speech.wav".into();
+        }
+        let handle = engine()
+            .extract(request, Arc::new(Digest::new(&case)))
+            .expect("started");
+        match settled(handle, 60) {
+            Err(Alpha2Error::InvalidInput { problems }) => {
+                assert!(problems[0].contains("unknown bus drums"), "{problems:?}");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     /// The plugin entry point over the repository's digest plugin, packed here for this machine.

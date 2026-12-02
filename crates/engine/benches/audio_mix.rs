@@ -10,7 +10,8 @@ use alpha2_engine::{AudioContinuity, AudioRenderer, AudioTap, EngineProject, Tap
 #[path = "support/audio.rs"]
 mod audio;
 
-use alpha2_model::{AudioNodeRef, CubicBezier, Interpolation};
+use alpha2_model::{AudioNodeRef, CubicBezier, Interpolation, ValueBezier};
+use alpha2_time::TICKS_PER_SECOND;
 use audio::{
     ROUTED_TRACKS, SECONDS, Sine, automated, banded, lengthened, project, retimed, routed,
     staggered,
@@ -96,15 +97,26 @@ fn mix_cases() {
             run(16, 48_000, false, block, Some(retime));
         }
     }
-    for (name, curve) in [
-        ("linear", Interpolation::Linear),
+    for (name, curve, period) in [
+        ("linear", Interpolation::Linear, None),
         (
             "bezier",
             Interpolation::CubicBezier(CubicBezier::new(0.25, 0.1, 0.25, 1.0)),
+            None,
+        ),
+        (
+            "value_curve",
+            Interpolation::ValueBezier(ValueBezier::weighted(0.25, 0.075, 0.25, 0.0)),
+            None,
+        ),
+        (
+            "repeat",
+            Interpolation::Linear,
+            Some(TICKS_PER_SECOND / 100),
         ),
     ] {
         for block in [4_096, 128] {
-            run_automated(16, block, name, &curve);
+            run_automated(16, block, name, &curve, period);
         }
     }
 }
@@ -444,10 +456,16 @@ fn band_case(swept: bool) {
     }
 }
 
-fn run_automated(clips: usize, block: usize, name: &str, curve: &Interpolation) {
+fn run_automated(
+    clips: usize,
+    block: usize,
+    name: &str,
+    curve: &Interpolation,
+    period: Option<i64>,
+) {
     let rate = 48_000;
-    let snapshot =
-        EngineProject::new(automated(project(clips, rate, false), curve)).expect("valid project");
+    let snapshot = EngineProject::new(automated(project(clips, rate, false), curve, period))
+        .expect("valid project");
     let provider = Sine::new(rate);
     let mut renderer = AudioRenderer::new(&snapshot, 2, block).expect("renderer");
     let total = usize::try_from(SECONDS).expect("small") * rate as usize;

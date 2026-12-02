@@ -625,6 +625,7 @@ fn validate_stroke(stroke: &StrokeItem, at: &str) -> Checked {
         let positive = dash.pattern.iter().any(|entry| match entry {
             Animated::Constant { value } => *value > 0.0,
             Animated::Keyframes { keyframes, .. } => keyframes.iter().any(|key| key.value > 0.0),
+            Animated::Split { .. } => false,
             Animated::Data(_) => true,
         });
         if !positive {
@@ -659,7 +660,9 @@ fn validate_path(path: &Animated<Path>, at: &str) -> Checked {
             .ok_or_else(|| ShapeIssue::new(at, ShapeProblem::OutOfRange))
     };
     match path {
-        Animated::Data(_) => Err(ShapeIssue::new(at, ShapeProblem::OutOfRange)),
+        Animated::Data(_) | Animated::Split { .. } => {
+            Err(ShapeIssue::new(at, ShapeProblem::OutOfRange))
+        }
         Animated::Constant { value } => check_one(value),
         Animated::Keyframes {
             keyframes,
@@ -909,5 +912,8 @@ impl ShapeTransform {
 }
 
 const fn keyed<T>(animation: &Animated<T>) -> bool {
-    matches!(animation, Animated::Keyframes { .. })
+    matches!(
+        animation,
+        Animated::Keyframes { .. } | Animated::Split { .. }
+    )
 }

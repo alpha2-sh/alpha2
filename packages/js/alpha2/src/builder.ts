@@ -113,6 +113,13 @@ export interface ClipOptions {
   readonly sourceDuration?: Time;
   /** Time-stretches instead of resampling at non-unit speed (sets `audio.preserve_pitch`). */
   readonly preservePitch?: boolean;
+  /**
+   * Shifts the pitch in cents without changing the length, from -2400 to 2400 (sets
+   * `audio.pitch_cents`): from the source's pitch with `preservePitch`, else from the pitch the
+   * speed gives. Suits speech and intervals of a few semitones; music and wide intervals sound
+   * rougher.
+   */
+  readonly pitchCents?: number;
   readonly id?: string;
   /**
    * Effects applied in order, added as a composition chain for this clip. Cannot be combined with
@@ -384,12 +391,18 @@ export class TrackBuilder {
     const id = this.#clipId(options.id);
     this.#clips.push({
       ...options.with,
-      ...(options.preservePitch === undefined
+      ...(options.preservePitch === undefined &&
+      options.pitchCents === undefined
         ? {}
         : {
             audio: {
               ...options.with?.audio,
-              preserve_pitch: options.preservePitch,
+              ...(options.preservePitch === undefined
+                ? {}
+                : { preserve_pitch: options.preservePitch }),
+              ...(options.pitchCents === undefined
+                ? {}
+                : { pitch_cents: options.pitchCents }),
             },
           }),
       ...(effects.length === 0

@@ -4,6 +4,7 @@ mod animation;
 mod audio;
 mod captions;
 mod composition;
+pub mod curves;
 mod data;
 #[cfg(test)]
 mod data_tests;
@@ -14,6 +15,7 @@ mod frame;
 mod index;
 mod interval_tree;
 mod keyed;
+mod knots;
 mod layout;
 mod retime;
 mod shapes;
@@ -23,8 +25,9 @@ mod tests;
 mod text_animation;
 
 pub use animation::{
-    EffectParamValue, sample_effect_param, sample_hold, sample_insets, sample_length, sample_paint,
-    sample_path, sample_point, sample_rgba, sample_scalar, sample_vec2, sample_visual,
+    EffectParamValue, path_angle, sample_effect_param, sample_hold, sample_insets, sample_length,
+    sample_paint, sample_path, sample_point, sample_rgba, sample_scalar, sample_vec2,
+    sample_visual,
 };
 pub use audio::{
     ActiveAudioClip, AudioSpan, AudioSpanDesc, AudioSpanScratch, evaluate_audio, evaluate_audio_in,
@@ -51,6 +54,7 @@ pub use index::{ActiveIndex, SourceRead};
 pub(crate) use interval_tree::{
     IntervalNode, build_tree, collect_active, collect_overlapping, count_overlapping,
 };
+pub use knots::next_knot;
 pub use layout::{
     EvaluatedLayout, EvaluatedNode, EvaluatedText, GeneratorPlan, LayoutPlan, NodeContent,
     NodeLayout, NodePaint, NodeVisual, Sides,

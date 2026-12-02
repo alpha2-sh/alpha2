@@ -1,0 +1,14 @@
+{
+  "tiles": {
+    "whole": {
+      "adapter": "alpha2 CPU renderer",
+      "backend": "cpu",
+      "driver": "alpha2",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "cpu",
+      "shaderCompiler": "",
+      "stale": false
+    }
+  }
+}

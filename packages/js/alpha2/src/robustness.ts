@@ -166,7 +166,7 @@ function detectWebgl2(): string | null {
   else return null;
   let context: WebGL2RenderingContext | null;
   try {
-    context = surface.getContext("webgl2") as WebGL2RenderingContext | null;
+    context = surface.getContext("webgl2");
   } catch {
     return null;
   }

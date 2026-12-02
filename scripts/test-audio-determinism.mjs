@@ -26,7 +26,8 @@ const [
   nativeStretch,
   nativeBusMix,
   nativeTappedBus,
-  nativeMappedMix,
+  nativeMappedAndPitchedMix,
+  nativeCurvedMix,
   nativeIntegerPcm,
 ] = cargo(["run", "--quiet", "--release", "-p", "alpha2-audio-determinism"])
   .trim()
@@ -173,16 +174,30 @@ assert.equal(
 console.log(
   `verified the tapped bus and its levels hash to ${nativeTappedBus} natively and as wasm`,
 );
-const wasmMappedMix = BigInt.asUintN(64, hashes.alpha2_mapped_mix_hash())
+const wasmMappedAndPitchedMix = BigInt.asUintN(
+  64,
+  hashes.alpha2_mapped_and_pitched_mix_hash(),
+)
   .toString(16)
   .padStart(16, "0");
 assert.equal(
-  wasmMappedMix,
-  nativeMappedMix,
-  `wasm mapped mix ${wasmMappedMix} != native ${nativeMappedMix}`,
+  wasmMappedAndPitchedMix,
+  nativeMappedAndPitchedMix,
+  `wasm mapped and pitched mix ${wasmMappedAndPitchedMix} != native ${nativeMappedAndPitchedMix}`,
 );
 console.log(
-  `verified the mapped mix hashes to ${nativeMappedMix} natively and as wasm`,
+  `verified the mapped and pitched mix hashes to ${nativeMappedAndPitchedMix} natively and as wasm`,
+);
+const wasmCurvedMix = BigInt.asUintN(64, hashes.alpha2_curved_mix_hash())
+  .toString(16)
+  .padStart(16, "0");
+assert.equal(
+  wasmCurvedMix,
+  nativeCurvedMix,
+  `wasm curved mix ${wasmCurvedMix} != native ${nativeCurvedMix}`,
+);
+console.log(
+  `verified the mix with curves on its faders hashes to ${nativeCurvedMix} natively and as wasm`,
 );
 const wasmIntegerPcm = BigInt.asUintN(64, hashes.alpha2_integer_pcm_hash())
   .toString(16)

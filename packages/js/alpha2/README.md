@@ -75,6 +75,8 @@ A `waiting` ticket names the source frames the next frame needs (`missingFrames`
 
 The engine mixes the project's audio. The application uploads each source's decoded audio, resampled to the project's sample rate (`uploadAudioBlock`), and `renderAudio` mixes a block of the timeline: clip gain, pan and fades, effects, track mute and solo, ducking, and the master bus. A block that needs audio the engine does not have yet is listed by `audioMissingSources` rather than mixed with a gap.
 
+A clip at a speed other than 1 is resampled, so its pitch moves with its speed, unless `audio.preserve_pitch` time-stretches it instead. `audio.pitch_cents` (-2400 to 2400; 100 cents are a semitone) shifts a clip's pitch without changing its length: from the source's pitch with `preserve_pitch`, from the pitch the speed gives without it. The shift is a time stretch followed by resampling, so formants move with the pitch: it is fit for speech and for intervals of a few semitones, while music and wide intervals sound rougher. Loops and freezes take neither.
+
 For preview, `alpha2/audio-timeline` moves the mixed blocks to the audio thread through a ring in shared memory, which needs a cross-origin isolated page (`canShareAudioMemory()` says whether this page is one), and `alpha2/audio-worklet` plays them in an AudioWorklet. `alpha2/loudness` measures loudness (ITU-R BS.1770-4, EBU R128) and plans normalization; `alpha2/waveform` computes waveform summaries.
 
 ## Extract data
@@ -113,7 +115,7 @@ const { dataSets } = await runExtractor(
 
 A source no decoder gives a first frame of is refused with `DECODE_UNAVAILABLE` (its `facts` name the codec and the browser's error), frames without planes with `PLANAR_DECODE_UNAVAILABLE`, and a frame the browser cannot read back with `FRAME_UNREADABLE`.
 
-A timeline input needs `timelineFrame(time, width, height)`, such as the CPU renderer's `readRgbaAt`, and an audio input `audioBinding: wasm`. `loadPlugin(manifest, sha256)` in `alpha2/plugins` loads an [extractor plugin](https://github.com/alpha2-sh/alpha2/blob/main/docs/plugin-abi.md)'s wasm artifact, checked against its pinned hashes, with `onProgress` as its files arrive and `supplied` filling its resource slots (a `File`, or a directory handle or a directory picker's files); run `plugin.extractor(params)`, which records `made_by.plugin` with the slot files it read. `transferablePlugin(plugin)` is a value `postMessage` copies to a worker, where `restorePlugin` makes the plugin again without fetching or compiling it. `parsePluginManifest(text)` checks a manifest by the same rules without fetching anything, for an interface that shows a plugin before it is installed, with `about` and the outputs' `label`s. `applyEdit` in `alpha2/apply-edit` then applies data to the project, such as `remove_ranges` over silences.
+A timeline input needs `timelineFrame(time, width, height)`, such as the CPU renderer's `readRgbaAt`, and an audio input `audioBinding: wasm`. An audio extractor over the timeline needs `timelineAudio`, which mixes the timeline's sound: `engineTimelineAudio(engine, supply)` does on an engine with the project loaded and no other mixing to do, the master output or the track or bus `input.node` names, and `mediaAudioSupply(engine, media, wasm).supply` uploads what each block reads from the sources' files. `loadPlugin(manifest, sha256)` in `alpha2/plugins` loads an [extractor plugin](https://github.com/alpha2-sh/alpha2/blob/main/docs/plugin-abi.md)'s wasm artifact, checked against its pinned hashes, with `onProgress` as its files arrive and `supplied` filling its resource slots (a `File`, or a directory handle or a directory picker's files); run `plugin.extractor(params)`, which records `made_by.plugin` with the slot files it read. `transferablePlugin(plugin)` is a value `postMessage` copies to a worker, where `restorePlugin` makes the plugin again without fetching or compiling it. `parsePluginManifest(text)` checks a manifest by the same rules without fetching anything, for an interface that shows a plugin before it is installed, with `about` and the outputs' `label`s. `applyEdit` in `alpha2/apply-edit` then applies data to the project, such as `remove_ranges` over silences.
 
 ## Compose
 
@@ -137,6 +139,35 @@ const { project, assets, loudness, warnings } = compileCompose(compose, spec, { 
 - `templateDataSchema` gives the JSON Schema of a template's data, for a form, an API or a model to fill in, and `lintTemplate` lists a template's problems (`{ path, code, message, severity }`).
 - A spec, template or data that does not compile or bind throws an `Error` whose message is `path: problem`, with `path` and `problem` as properties.
 
+## Keyframes and curves
+
+`alpha2/project` has constructors for the curve kinds of a keyframe and for what a value does outside its keyframes. A value curve states its handles in the value's own unit, so it can move between two equal keyframes; `after` repeats the keys:
+
+```ts
+import { EASING_PRESETS, HOLD, keyed, split, valueBezier } from "alpha2/project";
+
+// Swells to about 1.15 and back every second, forever.
+const breathing = keyed(
+  [
+    { time: 0, value: 1, interpolation: valueBezier(0.2, 0.2) },
+    { time: 120_000, value: 1, interpolation: HOLD },
+  ],
+  { after: "repeat" },
+);
+const visual = {
+  rotation_degrees: keyed(
+    [
+      { time: 0, value: -5, interpolation: EASING_PRESETS.easeInOutSine },
+      { time: 60_000, value: 5, interpolation: HOLD },
+    ],
+    { after: "ping_pong" },
+  ),
+  scale: split(breathing, breathing),
+};
+```
+
+`steps(count, position)` and `easingPoints(points)` are CSS `steps()` and `linear()`, and `EASING_PRESETS` holds 37 named easings. [Keyframes and curves](https://github.com/alpha2-sh/alpha2/blob/main/docs/animation.md) says what every kind and mode means; `alpha2/curves` has what a graph editor needs.
+
 ## Preview in a worker
 
 `alpha2/worker` runs the engine in a worker that owns the GPU device and an `OffscreenCanvas` (`installRenderWorker`, `createWasmRenderWorkerHost`), and `WorkerRenderBackend` drives it from the page. The host's `renderer` option is `"auto"` (WebGPU, else WebGL2, on a hardware adapter, else the CPU renderer), `"gpu"` (any adapter, software ones included) or `"cpu"`; `WorkerRenderBackend.rendererChoice` says which renderer the worker made and why it draws on the CPU, as the native host's `renderer` and `rendererReason` do. `Alpha2Player` in `alpha2/player` presents times through such a backend: it serializes presentations (one runs and only the latest request waits), asks for the frames a presentation lacks and shows them once they arrive, and recovers a lost GPU through `GpuRecoveryLadder` (`alpha2/gpu-recovery`): the GPU again after a first external loss, the CPU renderer once the loss was the work's own (`GPU_DEVICE_HUNG`), recurred at the same frame, or the page has lost the GPU twice (the browser withdraws GPU access after its next reset). A recovery that needs a new canvas takes one from the player's `replaceSurface` option; `@alpha2-sh/react` supplies it.
@@ -155,7 +186,7 @@ const { project, assets, loudness, warnings } = compileCompose(compose, spec, { 
 | `alpha2/compose`, `alpha2/compose-wasm` | Compose specs and templates (`loadCompose`, `composeRequirements`, `compileCompose`, `bindTemplate`, `templateDataSchema`, `lintTemplate`, `builtinTemplates`), and the wasm module they load. See [Compose](#compose). |
 | `alpha2/captions` | SRT and WebVTT import into caption tracks; `<b>`, `<i>` and `<u>` become bold, italic and underlined runs. |
 | `alpha2/geometry` | Shape geometry for editors, from the engine's own code: item bounds, hit tests, nearest points, path lengths, trims, resampling, convert to path, motion paths. |
-| `alpha2/curves` | Keyframe curve arithmetic bit for bit as the engine's, for displays of keyframed values: `cubicBezierAt`, `valueCurveAt`, `curveValueAt` and `timeHandlesValid`. |
+| `alpha2/curves` | Keyframe curves for editors. Curve arithmetic bit for bit as the engine's (`cubicBezierAt`, `valueCurveAt`, `curveValueAt`, `stepsAt`, `pointsAt`, `timeHandlesValid`, `timingCurveBetween`, `valueCurveBetween`), and services from the engine's own code: control points, value and velocity, range, inserting a keyframe without changing the curve, timing curve and value curve conversions, computed tangents, handles from other tools' numbers, extrapolation written out as keyframes, the angle of a position's path, named easings and springs. |
 | `alpha2/layout` | Layout generators: `measureLayout` (where every box lies and what overflows, laid out with the engine's fonts, pixels those of the project canvas) and a builder from CSS-like props, flexbox and grid. See [docs/layout.md](https://github.com/alpha2-sh/alpha2/blob/main/docs/layout.md). |
 | `alpha2/effects` | Effect, transition and generator definitions and the built-in catalog's types; `RuntimeEffectRegistry`, a typed wrapper for registering WGSL effects and effect resources at run time. |
 | `alpha2/extensions`, `alpha2/extensions-wasm`, `alpha2/extensions-pdf-wasm` | SVG, animated image, Lottie, OpenEXR, image sequence, LaTeX and PDF sources, from their own WebAssembly modules (`loadExtensions`). After an abort a module restarts asynchronously; `ready()` resolves once it takes calls again. |

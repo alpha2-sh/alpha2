@@ -60,7 +60,11 @@ faulthandler_timeout = 200
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-extend-exclude = ["src/alpha2/types.py", "src/alpha2/compose_types.py"]
+extend-exclude = [
+  "src/alpha2/types.py",
+  "src/alpha2/compose_types.py",
+  "src/alpha2/easing_presets.py",
+]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "A", "BLE", "RUF"]

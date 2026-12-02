@@ -9,9 +9,10 @@ use alpha2_engine::{AudioRenderer, AudioTap, EngineProject, TapPoint};
 use alpha2_media::{AudioBlock, AudioBlockProvider, AudioSpan, PcmSampleFormat, SourceId};
 use alpha2_model::{
     Animated, AudioBus, AudioEffect, AudioNodeRef, AudioSend, BusId, ChannelMap, ChannelTerm, Clip,
-    ClipId, CubicBezier, Detector, DetectorFilter, EqBand, EqBandKind, FadeShape, Interpolation,
-    Keyframe, Limiter, LoopMode, MediaKind, MediaSource, Project, ProjectId, ProjectSettings,
-    SendTap, TimeMap, Timeline, Track, TrackId, TrackKind,
+    ClipId, CubicBezier, Detector, DetectorFilter, EqBand, EqBandKind, Extrapolation, FadeShape,
+    Interpolation, Keyframe, Limiter, LoopMode, MediaKind, MediaSource, Project, ProjectId,
+    ProjectSettings, SendTap, StepPosition, Steps, TimeMap, Timeline, Track, TrackId, TrackKind,
+    ValueBezier,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 
@@ -210,17 +211,23 @@ pub fn stretch_hash() -> u64 {
     )
 }
 
-/// Mix hash for clips that play their sources through channel maps: the six channels of a
-/// surround source folded with the map's own weights, a row that inverts polarity, terms that
-/// name one channel twice, and a map under a pitch-preserving stretch, played in
+/// Mix hash for clips that play their sources through channel maps and clips that shift their
+/// pitch: the six channels of a surround source folded with the map's own weights, a row that
+/// inverts polarity, terms that name one channel twice, a map under a pitch-preserving stretch,
+/// a clip raised by 500 cents, a clip at speed 0.8 that keeps its pitch and is lowered by 300
+/// cents, and a reversed, mapped clip at speed 1.5 raised by 200 cents, played in
 /// [`UNEVEN_BLOCKS`] with seeks.
 ///
 /// # Panics
 /// Panics if the engine refuses the fixed project.
 #[must_use]
-pub fn mapped_mix_hash() -> u64 {
+pub fn mapped_and_pitched_mix_hash() -> u64 {
+    mapped_playback_hash(mapped_and_pitched_project())
+}
+
+fn mapped_playback_hash(project: Project) -> u64 {
     mix_hash(
-        mapped_project(),
+        project,
         2,
         &[(0, 48_000), (72_000, 96_000), (24_000, 60_000)],
         0.0,
@@ -238,6 +245,24 @@ pub fn mapped_mix_hash() -> u64 {
 pub fn bus_mix_hash() -> u64 {
     mix_hash(
         bus_project(),
+        2,
+        &PLAYBACK_44K,
+        NORMALIZATION_GAIN_DB,
+        &UNEVEN_BLOCKS,
+    )
+}
+
+/// Mix hash of [`bus_mix_hash`]'s project with curves on its faders: a clip gain on value
+/// curves between equal keyframes, a bus pan that goes back and forth through a held keyframe,
+/// a track gain that repeats in steps, a master gain that repeats from where it ended and a
+/// send that repeats before its first keyframe, played as that mix is.
+///
+/// # Panics
+/// Panics if the engine refuses the fixed project.
+#[must_use]
+pub fn curved_mix_hash() -> u64 {
+    mix_hash(
+        curved_project(),
         2,
         &PLAYBACK_44K,
         NORMALIZATION_GAIN_DB,
@@ -545,12 +570,12 @@ pub extern "C" fn alpha2_integer_pcm_hash() -> u64 {
     integer_pcm_hash()
 }
 
-/// The wasm entry point for [`mapped_mix_hash`].
+/// The wasm entry point for [`mapped_and_pitched_mix_hash`].
 #[cfg(target_arch = "wasm32")]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
-pub extern "C" fn alpha2_mapped_mix_hash() -> u64 {
-    mapped_mix_hash()
+pub extern "C" fn alpha2_mapped_and_pitched_mix_hash() -> u64 {
+    mapped_and_pitched_mix_hash()
 }
 
 /// The wasm entry point for [`tapped_bus_hash`].
@@ -559,6 +584,14 @@ pub extern "C" fn alpha2_mapped_mix_hash() -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn alpha2_tapped_bus_hash() -> u64 {
     tapped_bus_hash()
+}
+
+/// The wasm entry point for [`curved_mix_hash`].
+#[cfg(target_arch = "wasm32")]
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn alpha2_curved_mix_hash() -> u64 {
+    curved_mix_hash()
 }
 
 /// The wasm entry point for [`bus_mix_hash`].
@@ -815,6 +848,84 @@ fn bus_project() -> Project {
     project
 }
 
+fn curved_project() -> Project {
+    let keyed = |keys: &[(i64, f32, Interpolation)], before, after| Animated::Keyframes {
+        keyframes: keys
+            .iter()
+            .map(|(time, value, interpolation)| Keyframe {
+                time: MediaTime(*time),
+                value: *value,
+                interpolation: interpolation.clone(),
+            })
+            .collect(),
+        before,
+        after,
+    };
+    let tenth = TICKS_PER_SECOND / 10;
+    let mut project = bus_project();
+    let [music, voice, ..] = &mut project.timeline.tracks[..] else {
+        unreachable!("four tracks");
+    };
+    voice.clips[0].audio.gain = keyed(
+        &[
+            (
+                5 * tenth,
+                0.7,
+                Interpolation::ValueBezier(ValueBezier::unweighted(0.6, -0.4)),
+            ),
+            (
+                8 * tenth + 3,
+                0.7,
+                Interpolation::ValueBezier(ValueBezier::weighted(0.2, -0.3, 0.7, 0.5)),
+            ),
+            (11 * tenth, 0.7, Interpolation::Hold),
+        ],
+        Extrapolation::Hold,
+        Extrapolation::Repeat,
+    );
+    voice.audio.sends[0].gain = keyed(
+        &[
+            (5 * tenth, 0.2, Interpolation::Linear),
+            (7 * tenth, 0.8, Interpolation::Hold),
+        ],
+        Extrapolation::Repeat,
+        Extrapolation::PingPong,
+    );
+    music.audio.gain = keyed(
+        &[
+            (
+                0,
+                0.4,
+                Interpolation::Steps(Steps {
+                    count: 6,
+                    position: StepPosition::Both,
+                }),
+            ),
+            (3_601, 1.0, Interpolation::Hold),
+        ],
+        Extrapolation::Hold,
+        Extrapolation::Repeat,
+    );
+    project.audio.buses[1].pan = keyed(
+        &[
+            (tenth, -0.6, Interpolation::Linear),
+            (2 * tenth + 7, 0.6, Interpolation::Hold),
+            (3 * tenth, 0.2, Interpolation::Linear),
+        ],
+        Extrapolation::PingPong,
+        Extrapolation::PingPong,
+    );
+    project.audio.gain = keyed(
+        &[
+            (2 * tenth, 0.5, Interpolation::Linear),
+            (3 * tenth, 0.52, Interpolation::Linear),
+        ],
+        Extrapolation::RepeatOffset,
+        Extrapolation::RepeatOffset,
+    );
+    project
+}
+
 fn constant(value: f32) -> Animated<f32> {
     Animated::Constant { value }
 }
@@ -1011,6 +1122,36 @@ fn mapped_project() -> Project {
     project.timeline = Timeline {
         tracks: vec![folded, inverted, stretched],
     };
+    project
+}
+
+fn mapped_and_pitched_project() -> Project {
+    let mut project = mapped_project();
+    let track = |name: &str, source: &str, timeline, source_range, cents| {
+        let mut clip = Clip::new(
+            id(ClipId::new, name),
+            id(SourceId::new, source),
+            timeline,
+            source_range,
+        );
+        clip.audio.pitch_cents = cents;
+        let mut track = Track::new(id(TrackId::new, name), name, TrackKind::Audio);
+        track.clips = vec![clip];
+        track
+    };
+    let raised = track("raised", "noise", range(1, 12), range(0, 11), 500.0);
+    let mut lowered = track("lowered", "triangle", range(3, 18), range(0, 12), -300.0);
+    lowered.clips[0].audio.preserve_pitch = true;
+    let mut reversed = track("reversed", "surround", range(6, 16), range(2, 17), 200.0);
+    reversed.clips[0].time_map = TimeMap::Reverse;
+    reversed.clips[0].audio.channel_map = Some(ChannelMap {
+        left: vec![ChannelTerm::new(3), ChannelTerm::new(1)],
+        right: vec![ChannelTerm {
+            channel: 2,
+            gain: -0.75,
+        }],
+    });
+    project.timeline.tracks.extend([raised, lowered, reversed]);
     project
 }
 
@@ -1425,15 +1566,48 @@ mod tests {
         );
     }
 
+    const EXPECTED_CURVED_MIX: u64 = 0x3a43_76d8_27ad_09cc;
+
+    #[test]
+    fn the_curved_mix_hashes_to_the_same_value_everywhere() {
+        let project = super::curved_project();
+        assert_eq!(project.validate(), Ok(()));
+        assert_eq!(
+            super::curved_mix_hash(),
+            EXPECTED_CURVED_MIX,
+            "{:016x}",
+            super::curved_mix_hash()
+        );
+        let in_even_blocks = super::mix_hash(
+            project,
+            2,
+            &super::PLAYBACK_44K,
+            super::NORMALIZATION_GAIN_DB,
+            &[super::BLOCK],
+        );
+        assert_eq!(
+            in_even_blocks, EXPECTED_CURVED_MIX,
+            "whatever the block schedule"
+        );
+    }
+
     const EXPECTED_MAPPED_MIX: u64 = 0x383c_6685_9c93_09ec;
 
     #[test]
-    fn the_mapped_mix_hashes_to_the_same_value_everywhere() {
+    fn the_mapped_tracks_alone_hash_to_what_they_did_before_the_pitched_ones() {
+        let hash = super::mapped_playback_hash(super::mapped_project());
+        assert_eq!(hash, EXPECTED_MAPPED_MIX, "{hash:016x}");
+    }
+
+    const EXPECTED_MAPPED_AND_PITCHED_MIX: u64 = 0x017c_b8b4_4615_2941;
+
+    #[test]
+    fn the_mapped_and_pitched_mix_hashes_to_the_same_value_everywhere() {
         assert_eq!(
-            super::mapped_mix_hash(),
-            EXPECTED_MAPPED_MIX,
+            super::mapped_and_pitched_mix_hash(),
+            EXPECTED_MAPPED_AND_PITCHED_MIX,
             "{:016x}",
-            super::mapped_mix_hash()
+            super::mapped_and_pitched_mix_hash()
         );
     }
 
