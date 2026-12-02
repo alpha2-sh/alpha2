@@ -49,7 +49,23 @@ const output = await client.exportProject({
 
 Exports run in `alpha2-host` processes that the client keeps between requests (see [Concurrency](#concurrency)). The project is checked with `validateProject` from `alpha2/project` before it is sent to a host; an invalid one is refused with an `Alpha2ProjectValidationError` listing the problems. An existing output is refused unless the request sets `overwrite: true`, and an output that is one of the request's inputs is always refused: the host writes `<stem>.a2partial.<ext>` beside it and moves it into place when it is complete. A finished file that cannot be moved there is kept beside it, and the error (`OUTPUT_PUBLISH_FAILED`) names it in `keptPath`. `exportProject` resolves with the output path once the file is complete; `onResult` receives what the host reports about the export (frames, encoder, rate control, timing, which media each source read). `startTicks`, `endTicks` and `frameRate` are required. `onProgress` receives `{ phase, completed, total }`; when the export starts over (the host moved a GPU-resident export to the readback path, or the client reran it with software decode after a hardware decoder stalled), the first report of the new run carries `restarted: true`, and only such a report sets `completed` back to 0.
 
-The request's fields are typed and described in `ExportProjectRequest`; the [host protocol](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md) lists them with their defaults. Among them: `container` (`mp4`, `mov`, `mkv` or `webm`; by default the one the output's extension names), `videoCodec` and `audioCodec` (by default the container's: `h264` and `aac`, or `vp9` and `opus` for WebM; `hevc`, `av1`, `mpeg4-part2` and `prores` (MOV) are the other video codecs, and each container offers only some, as `encode.containers` lists), `alpha` and `bitDepth` (transparency with VP9 in WebM or ProRes 4444, and 10-bit pictures), `videoQuality` and `audioQuality` (a level, `very-low` to `very-high`, `high` by default, which the host turns into a rate for the codec, size and frame rate, or an explicit bitrate), `includeAudio`, `loudness`, `fonts`, `effectAssets`, `proxies` with `media: "proxies"`, `renderCache` and `memory`.
+The request's fields are typed and described in `ExportProjectRequest`; the [host protocol](https://github.com/alpha2-sh/alpha2/blob/main/docs/host-protocol.md) lists them with their defaults. Among them: `container` (`mp4`, `mov`, `mkv`, `webm`, or `wav` for sound alone; by default the one the output's extension names), `videoCodec` and `audioCodec` (by default the container's: `h264` and `aac`, or `vp9` and `opus` for WebM; `hevc`, `av1`, `mpeg4-part2` and `prores` (MOV) are the other video codecs, and each container offers only some, as `encode.containers` lists), `alpha` and `bitDepth` (transparency with VP9 in WebM or ProRes 4444, and 10-bit pictures), `videoQuality` and `audioQuality` (a level, `very-low` to `very-high`, `high` by default, which the host turns into a rate for the codec, size and frame rate, or an explicit bitrate), `includeAudio`, `loudness`, `fonts`, `effectAssets`, `proxies` with `media: "proxies"`, `renderCache` and `memory`.
+
+`includeVideo: false` writes the mix alone (`AudioExportProjectRequest`): the only stream of an MP4 (`.mp4` or `.m4a`), MOV, Matroska or WebM file, or PCM in a WAVE file (`pcm-f32` by default, `pcm-s24` or `pcm-s16` as `audioCodec`), over the range the same request covers with video. The host opens no renderer, GPU device or video encoder for it, so it runs on a machine without a GPU; `videoCodec`, `alpha`, `bitDepth` and `videoEncoder` are refused with it, progress has the phase `samples`, and `onResult` receives a `NativeAudioExportResult`. `stems`, with or without video, writes up to 32 further audio files, each the signal of one track or bus read before the master:
+
+```js
+await client.exportProject({
+  project,
+  assets: { voice: "/media/voice.wav", music: "/media/music.flac" },
+  startTicks: 0,
+  endTicks: 1_200_000,
+  frameRate: { num: 30, den: 1 },
+  includeVideo: false,
+  output: "/exports/mix.wav",
+  stems: [{ node: { bus: "music" }, output: "/exports/music.wav" }], // tap: "pre_fader" reads before the fader
+  onResult: ({ audioFrames, stems }) => console.log(audioFrames, stems.map((stem) => stem.output)),
+});
+```
 
 ## Capabilities
 
@@ -116,7 +132,7 @@ const { project: tight } = await client.edit(project, {
 });
 ```
 
-Kept moments render as before for clip picture and sound, clip keyframes, captions, timeline-anchored data and track and master automation, a matte or a binding read through another clip follows the part beside it or the edit is refused (`matte_source`, `read_through`), and `projectJson` is the same bytes on every surface. The host protocol lists what is not exact in this release. A refusal rejects with `INVALID_INPUT`, whose `refusal` names why (`unknown_data`, `empty_target`, ...). [The host protocol](../../../docs/host-protocol.md#edit) lists the fields.
+Kept moments render as before for clip picture and sound, clip keyframes, captions, timeline-anchored data and track, bus and master automation, a matte or a binding read through another clip follows the part beside it or the edit is refused (`matte_source`, `read_through`), and `projectJson` is the same bytes on every surface. The host protocol lists what is not exact in this release. A refusal rejects with `INVALID_INPUT`, whose `refusal` names why (`unknown_data`, `empty_target`, ...). [The host protocol](../../../docs/host-protocol.md#edit) lists the fields.
 
 ## Software H.264 (OpenH264)
 
