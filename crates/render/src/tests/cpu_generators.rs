@@ -60,7 +60,7 @@ fn fractal_noise_matches() {
                     ("offset", vec2([0.25, -0.1])),
                     ("complexity", float(5.5)),
                     ("sub_influence", float(0.7)),
-                    ("sub_scaling", float(2.5)),
+                    ("sub_scaling", float(0.4)),
                     ("evolution", float(123.4)),
                     ("contrast", float(1.6)),
                     ("brightness", float(-0.1)),
@@ -72,7 +72,7 @@ fn fractal_noise_matches() {
             (only("scale", 256.0), Tolerance::Close),
             (only("complexity", 1.0), Tolerance::Close),
             (
-                vec![("complexity", float(8.0)), ("sub_scaling", float(4.0))],
+                vec![("complexity", float(8.0)), ("sub_scaling", float(0.25))],
                 Tolerance::Close,
             ),
             (
@@ -326,7 +326,7 @@ fn fractal_noise_changes_with_each_parameter_and_only_then() {
         vec![("offset", vec2([0.1, 0.0]))],
         vec![("complexity", float(4.5))],
         vec![("sub_influence", float(0.6))],
-        vec![("sub_scaling", float(2.2))],
+        vec![("sub_scaling", float(0.45))],
         vec![("evolution", float(45.0))],
         vec![("contrast", float(1.2))],
         vec![("brightness", float(0.1))],
@@ -349,6 +349,21 @@ fn fractal_noise_changes_with_each_parameter_and_only_then() {
         ]),
         one_layer,
         "layers without influence add nothing"
+    );
+    let detail = |sub_scaling: f32| {
+        noise(&vec![
+            ("scale", float(2.0)),
+            ("sub_scaling", float(sub_scaling)),
+        ])
+        .as_chunks::<4>()
+        .0
+        .windows(2)
+        .map(|pair| u32::from(pair[0][0].abs_diff(pair[1][0])))
+        .sum::<u32>()
+    };
+    assert!(
+        detail(1.0) < detail(0.5) && detail(0.5) < detail(0.25),
+        "the smaller each layer is against the one before, the finer the detail"
     );
 }
 

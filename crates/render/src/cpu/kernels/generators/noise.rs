@@ -104,7 +104,7 @@ impl CpuKernel for FractalNoise {
                 };
                 total += shaped * amplitude * share;
                 weight += amplitude * share;
-                frequency *= sub_scaling;
+                frequency /= sub_scaling;
                 amplitude *= sub_influence;
             }
             let value = saturate((total / weight - 0.5) * contrast + 0.5 + brightness);

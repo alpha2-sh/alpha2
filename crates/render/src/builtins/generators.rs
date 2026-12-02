@@ -57,7 +57,7 @@ pub(super) fn noise_definitions() -> Vec<EffectDef> {
                 vec2("offset", [0.0, 0.0]),
                 float_step("complexity", 4.0, 1.0, 8.0, 0.1),
                 float("sub_influence", 0.5, 0.0, 1.0),
-                float("sub_scaling", 2.0, 1.0, 4.0),
+                float("sub_scaling", 0.5, 0.25, 1.0),
                 evolution(),
                 float("contrast", 1.0, 0.0, 10.0),
                 float("brightness", 0.0, -1.0, 1.0),

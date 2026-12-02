@@ -6189,8 +6189,8 @@
             "sub_scaling": {
               "anyOf": [
                 {
-                  "maximum": 4.0,
-                  "minimum": 1.0,
+                  "maximum": 1.0,
+                  "minimum": 0.25,
                   "title": "Sub Scaling",
                   "type": "number"
                 },

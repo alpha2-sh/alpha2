@@ -68713,6 +68713,619 @@
     }
   },
   {
+    "name": "generator-effect-motion-blur-time-offset-together-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "offsets",
+      "name": "Offsets",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "angle_degrees": 360,
+          "phase_degrees": -180,
+          "samples": 8
+        }
+      },
+      "sources": [
+        {
+          "id": "video",
+          "kind": "video",
+          "locator": "asset://video"
+        },
+        {
+          "id": "adjust",
+          "kind": "adjustment"
+        },
+        {
+          "id": "title",
+          "kind": "composition",
+          "composition": "card"
+        },
+        {
+          "id": "noise",
+          "kind": "generated",
+          "generator": {
+            "type": "effect",
+            "effect": {
+              "id": "alpha2.generator.fractal-noise",
+              "version": 1,
+              "params": {
+                "sub_scaling": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.5
+                  }
+                },
+                "evolution": {
+                  "mode": "keyframes",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "value": {
+                        "type": "float",
+                        "value": 0
+                      },
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "value": {
+                        "type": "float",
+                        "value": 180
+                      },
+                      "interpolation": {
+                        "type": "hold"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ],
+      "compositions": [
+        {
+          "id": "card",
+          "nodes": [
+            {
+              "id": "still",
+              "op": {
+                "type": "media",
+                "source_id": "video"
+              }
+            }
+          ],
+          "output": "still"
+        },
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "earlier",
+              "op": {
+                "type": "time_offset",
+                "input": "clip",
+                "offset": -8000
+              }
+            },
+            {
+              "id": "board",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "effect",
+                  "effect": {
+                    "id": "alpha2.generator.checkerboard",
+                    "version": 1,
+                    "params": {
+                      "size": {
+                        "mode": "constant",
+                        "value": {
+                          "type": "float",
+                          "value": 0.25
+                        }
+                      },
+                      "offset": {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": {
+                              "type": "vec2",
+                              "value": [
+                                0,
+                                0
+                              ]
+                            },
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          },
+                          {
+                            "time": 120000,
+                            "value": {
+                              "type": "vec2",
+                              "value": [
+                                0.5,
+                                0
+                              ]
+                            },
+                            "interpolation": {
+                              "type": "hold"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "id": "moved",
+              "op": {
+                "type": "transform",
+                "input": "board",
+                "motion_blur": true,
+                "transform": {
+                  "position": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 0,
+                        "value": {
+                          "x": 0.25,
+                          "y": 0.5
+                        },
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 120000,
+                        "value": {
+                          "x": 0.75,
+                          "y": 0.5
+                        },
+                        "interpolation": {
+                          "type": "hold"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "id": "moved-earlier",
+              "op": {
+                "type": "time_offset",
+                "input": "moved",
+                "offset": -4000
+              }
+            },
+            {
+              "id": "earlier-moved",
+              "op": {
+                "type": "transform",
+                "input": "moved-earlier",
+                "motion_blur": true,
+                "transform": {
+                  "position": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 0,
+                        "value": {
+                          "x": 0.25,
+                          "y": 0.5
+                        },
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 120000,
+                        "value": {
+                          "x": 0.75,
+                          "y": 0.5
+                        },
+                        "interpolation": {
+                          "type": "hold"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "id": "both",
+              "op": {
+                "type": "merge",
+                "layers": [
+                  {
+                    "input": "earlier-moved"
+                  },
+                  {
+                    "input": "earlier"
+                  },
+                  {
+                    "input": "clip"
+                  }
+                ]
+              }
+            }
+          ],
+          "output": "both"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "v",
+            "name": "V",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "picture",
+                "source_id": "noise",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                },
+                "motion_blur": true,
+                "visual": {
+                  "position": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 0,
+                        "value": {
+                          "x": 0.4,
+                          "y": 0.5
+                        },
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 120000,
+                        "value": {
+                          "x": 0.6,
+                          "y": 0.5
+                        },
+                        "interpolation": {
+                          "type": "hold"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "adjust",
+                "source_id": "adjust",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ]
+          },
+          {
+            "id": "t",
+            "name": "T",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "title",
+                "source_id": "title",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "composition-time-offset-over-the-backdrop-through-a-blurred-transform",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "time offset node earlier of composition look shifts the scene beneath adjustment clip adjust"
+    ],
+    "error": "time offset node earlier of composition look shifts the scene beneath adjustment clip adjust",
+    "project": {
+      "schema_version": 1,
+      "id": "offsets",
+      "name": "Offsets",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "video",
+          "kind": "video",
+          "locator": "asset://video"
+        },
+        {
+          "id": "adjust",
+          "kind": "adjustment"
+        },
+        {
+          "id": "title",
+          "kind": "composition",
+          "composition": "card"
+        }
+      ],
+      "compositions": [
+        {
+          "id": "card",
+          "nodes": [
+            {
+              "id": "still",
+              "op": {
+                "type": "media",
+                "source_id": "video"
+              }
+            }
+          ],
+          "output": "still"
+        },
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "board",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "effect",
+                  "effect": {
+                    "id": "alpha2.generator.checkerboard",
+                    "version": 1,
+                    "params": {
+                      "size": {
+                        "mode": "constant",
+                        "value": {
+                          "type": "float",
+                          "value": 0.25
+                        }
+                      },
+                      "offset": {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": {
+                              "type": "vec2",
+                              "value": [
+                                0,
+                                0
+                              ]
+                            },
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          },
+                          {
+                            "time": 120000,
+                            "value": {
+                              "type": "vec2",
+                              "value": [
+                                0.5,
+                                0
+                              ]
+                            },
+                            "interpolation": {
+                              "type": "hold"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "id": "under",
+              "op": {
+                "type": "merge",
+                "layers": [
+                  {
+                    "input": "board"
+                  },
+                  {
+                    "input": "clip"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "moved",
+              "op": {
+                "type": "transform",
+                "input": "under",
+                "motion_blur": true,
+                "transform": {
+                  "position": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 0,
+                        "value": {
+                          "x": 0.25,
+                          "y": 0.5
+                        },
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 120000,
+                        "value": {
+                          "x": 0.75,
+                          "y": 0.5
+                        },
+                        "interpolation": {
+                          "type": "hold"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "id": "earlier",
+              "op": {
+                "type": "time_offset",
+                "input": "moved",
+                "offset": -8000
+              }
+            },
+            {
+              "id": "both",
+              "op": {
+                "type": "merge",
+                "layers": [
+                  {
+                    "input": "earlier"
+                  },
+                  {
+                    "input": "clip"
+                  }
+                ]
+              }
+            }
+          ],
+          "output": "both"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "v",
+            "name": "V",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "picture",
+                "source_id": "video",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ]
+          },
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "adjust",
+                "source_id": "adjust",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              }
+            ]
+          },
+          {
+            "id": "t",
+            "name": "T",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "title",
+                "source_id": "title",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "data-caption-animator-refuses-data",
     "valid": false,
     "rejected_by": "model",
@@ -72391,7 +73004,7 @@
                   "mode": "constant",
                   "value": {
                     "type": "float",
-                    "value": 2.5
+                    "value": 0.4
                   }
                 },
                 "evolution": {

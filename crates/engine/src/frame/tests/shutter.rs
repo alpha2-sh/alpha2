@@ -100,6 +100,12 @@ fn project(document: &Document<'_>) -> EngineProject {
                 "size": {{ "mode": "constant", "value": {{ "x": 0.4, "y": 0.8 }} }} }},
               {{ "type": "fill", "paint": {{ "mode": "constant", "value": {{ "type": "solid",
                 "color": {{ "red": 1, "green": 1, "blue": 1, "alpha": 1 }} }} }} }} ] }} }},
+            {{ "id": "racing-board", "kind": "generated", "generator": {{ "type": "effect", "effect": {{
+              "id": "alpha2.generator.checkerboard", "version": 1, "params": {{
+                "size": {{ "mode": "constant", "value": {{ "type": "float", "value": 0.25 }} }},
+                "offset": {{ "mode": "keyframes", "keyframes": [
+                  {{ "time": 0, "value": {{ "type": "vec2", "value": [0, 0] }}, "interpolation": {{ "type": "linear" }} }},
+                  {{ "time": {END}, "value": {{ "type": "vec2", "value": [30, 0] }}, "interpolation": {{ "type": "hold" }} }} ] }} }} }} }} }},
             {{ "id": "adjust", "kind": "adjustment" }},
             {{ "id": "video", "kind": "video", "locator": "video.mp4" }}
           ],
@@ -346,6 +352,78 @@ fn a_moving_layer_is_the_average_of_its_placements() {
     assert!(worst_difference(&blurred, &sharp) > 60);
 }
 
+const GOLDEN_CANVAS: (u32, u32) = (192, 108);
+
+fn card_that_moves_and_turns() -> EngineProject {
+    project(&Document {
+        canvas: GOLDEN_CANVAS,
+        settings: r#", "background": { "red": 0.08, "green": 0.09, "blue": 0.12 }"#,
+        tracks: &[track(
+            "cards",
+            &[moving(
+                &format!(
+                    r#""position": {}, "rotation_degrees": {}"#,
+                    linear(&point(0.2, 0.4), &point(0.8, 0.6)),
+                    linear("0", "720")
+                ),
+                "",
+            )],
+            "",
+        )],
+        ..Document::default()
+    })
+}
+
+fn golden_size() -> RenderSize {
+    RenderSize::new(GOLDEN_CANVAS.0, GOLDEN_CANVAS.1).expect("size")
+}
+
+#[test]
+fn a_card_that_moves_and_turns_matches_its_golden() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let project = card_that_moves_and_turns();
+    let frame = frame_at(&project, AT);
+    assert_eq!(
+        samples(&renderer, &frame, 0).len(),
+        if rgba8_intermediate(&renderer) { 8 } else { 16 }
+    );
+    // An 8-bit intermediate rounds each sample's pass, and GPUs round those apart.
+    let rgba8 = |name, adapter_contains| alpha2_golden_support::Variant {
+        name,
+        scope: alpha2_golden_support::Scope {
+            backend: None,
+            adapter_contains,
+            intermediate: Some("Rgba8Unorm"),
+        },
+    };
+    alpha2_golden_support::assert_rgba8_golden_tiles(
+        &golden_run(),
+        &[
+            alpha2_golden_support::Variant::everywhere("motion_blur"),
+            rgba8("motion_blur_rgba8", None),
+            rgba8("motion_blur_rgba8_llvmpipe", Some("llvmpipe")),
+            rgba8("motion_blur_rgba8_radv", Some("RADV")),
+        ],
+        GOLDEN_CANVAS,
+        &["whole"],
+        &draw(&renderer, &frame, golden_size()),
+        2,
+    );
+}
+
+#[test]
+fn a_card_that_moves_and_turns_matches_its_golden_on_the_cpu() {
+    let project = card_that_moves_and_turns();
+    let drawn = CpuRenderer::new(2)
+        .render_frame(golden_size(), &frame_at(&project, AT), &MissingFrames)
+        .expect("frame renders")
+        .texture
+        .expect("a complete frame")
+        .read_rgba8();
+    assert_cpu_golden("motion_blur", GOLDEN_CANVAS, &drawn, 2);
+}
+
 #[test]
 fn the_average_is_taken_in_the_projects_blend_space() {
     let _lock = gpu_test_lock();
@@ -569,6 +647,39 @@ fn the_picture_averaged_is_the_one_at_the_frame_time() {
     );
     assert!(pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[0] == 0));
     assert!(pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[1] > 150));
+}
+
+#[test]
+fn a_marked_clip_of_a_generator_effect_places_the_generators_picture_of_the_frame_time() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let project = project(&Document {
+        tracks: &[track(
+            "boards",
+            &[clip(
+                "board",
+                "racing-board",
+                &format!(
+                    r#", "motion_blur": true, "visual": {{ {},
+                        "scale": {{ "mode": "constant", "value": {{ "x": 0.5, "y": 0.5 }} }} }}"#,
+                    panning(6.0, W)
+                ),
+            )],
+            "",
+        )],
+        ..Document::default()
+    });
+    let frame = over_transparency(&project, AT);
+    let samples = samples(&renderer, &frame, 0);
+    assert_eq!(samples.len(), 8);
+    let blurred = draw(&renderer, &frame, size());
+    let reference = mean_of_placements(&frame, 0, &samples, |fixed| draw(&renderer, fixed, size()));
+    let worst = worst_difference(&blurred, &reference);
+    assert!(
+        worst <= close(&renderer),
+        "{worst} codes from the mean of the placements of the board at the frame time"
+    );
+    assert_edges(&draw_on_cpu(&frame), &blurred);
 }
 
 fn counts(samples: u32, size: RenderSize) -> Vec<usize> {

@@ -617,6 +617,7 @@ fn a_generator_effect_clip_read_only_through_an_offset_draws_its_effect() {
     assert_eq!(drawn(&shifted), ["test.board"]);
     assert!(plan_of(&shifted).draws_clip());
     assert!(!plan_of(&shifted).uses_clip());
+    assert_eq!(needs(&shifted, 180_000), []);
     let unread = effect_source(&[CLIP, &media("dot", "other", 0)], "dot");
     assert_eq!(drawn(&unread), Vec::<String>::new());
     assert!(!plan_of(&unread).draws_clip());
