@@ -130,7 +130,8 @@ fn automated_everywhere() -> EngineProject {
     clip.audio.pan = keyframed(&[ms(10), ms(70), ms(120)], &[-0.9, 0.8], &ease);
     clip.audio.fade_in = MediaTime(ms(20) + 3);
     clip.audio.fade_out = MediaTime(ms(30) - 11);
-    clip.audio.fade_shape = alpha2_model::FadeShape::EqualPower;
+    clip.audio.fade_in_shape = alpha2_model::FadeShape::EqualPower;
+    clip.audio.fade_out_shape = alpha2_model::FadeShape::EqualPower;
     let mut project = project(vec![track("a1", vec![clip])], vec!["tone"]);
     project.timeline.tracks[0].audio.gain = keyframed(&[ms(5), ms(100)], &[1.2, 0.6], &ease);
     project.timeline.tracks[0].audio.pan = keyframed(&[0, ms(150)], &[0.4, -0.4], &ease);

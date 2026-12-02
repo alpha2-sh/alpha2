@@ -54,11 +54,16 @@ impl AudioBlockProvider for Tone {
 fn long_timeline() -> Project {
     let source = SourceId::new("tone".to_owned()).expect("id");
     let compressor = AudioEffect::Compressor {
-        threshold_db: -12.0,
-        ratio: 4.0,
+        threshold_db: (-12.0).into(),
+        ratio: 4.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms: 14.0,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
+        sidechain: None,
     };
     let tracks = (0..CLIPS.div_ceil(MAX_CLIPS_PER_TRACK))
         .map(|index| {

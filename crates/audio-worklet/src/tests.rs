@@ -156,7 +156,7 @@ fn an_invalid_record_is_rejected_without_changing_the_chain() {
 #[test]
 fn the_typescript_encoder_layout_decodes_here() {
     let mut bytes = Vec::new();
-    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.extend_from_slice(&2_u32.to_le_bytes());
     bytes.extend_from_slice(&0.5_f32.to_le_bytes());
     bytes.push(1);
     bytes.extend_from_slice(&1.0_f32.to_le_bytes());
@@ -200,7 +200,7 @@ fn the_typescript_encoder_layout_decodes_here() {
 
     // The limiter-free record the encoder emits is 21 bytes.
     let mut empty = Vec::new();
-    empty.extend_from_slice(&1_u32.to_le_bytes());
+    empty.extend_from_slice(&2_u32.to_le_bytes());
     empty.extend_from_slice(&1.0_f32.to_le_bytes());
     empty.push(0);
     empty.extend_from_slice(&0.0_f32.to_le_bytes());
@@ -251,7 +251,7 @@ fn a_panic_leaves_its_message_for_the_host() {
 
 fn master_record(gain: f32, limiter: Option<(f32, f32)>, nodes: &[u8], count: u32) -> Vec<u8> {
     let mut bytes = Vec::new();
-    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.extend_from_slice(&CONFIG_VERSION.to_le_bytes());
     bytes.extend_from_slice(&gain.to_le_bytes());
     let (flag, (threshold, release)) = limiter.map_or((0, (0.0, 0.0)), |pair| (1, pair));
     bytes.push(flag);
@@ -415,11 +415,29 @@ fn eq_band(kind: u8, frequency_hz: f32, q: f32, gain_db: f32) -> Vec<u8> {
     bytes
 }
 
-fn compressor(threshold_db: f32, ratio: f32, attack: f32, release: f32, lookahead: f32) -> Vec<u8> {
-    let mut bytes = vec![1_u8];
-    for value in [threshold_db, ratio, attack, release, lookahead] {
+fn floats(kind: u8, values: &[f32]) -> Vec<u8> {
+    let mut bytes = vec![kind];
+    for value in values {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
+    bytes
+}
+
+fn detector_filter(filter: Option<(u8, f32, f32)>) -> Vec<u8> {
+    let (present, (kind, frequency_hz, q)) =
+        filter.map_or((0, (0, 0.0, 0.0)), |filter| (1, filter));
+    let mut bytes = floats(present, &[]);
+    bytes.extend(floats(kind, &[frequency_hz, q]));
+    bytes
+}
+
+fn compressor(threshold_db: f32, ratio: f32, attack: f32, release: f32, lookahead: f32) -> Vec<u8> {
+    let mut bytes = floats(
+        1,
+        &[threshold_db, ratio, attack, release, lookahead, 0.0, 0.0],
+    );
+    bytes.push(0);
+    bytes.extend(detector_filter(None));
     bytes
 }
 
@@ -521,7 +539,7 @@ fn the_master_gain_follows_the_chain_as_in_the_engine() {
     let mut worklet = Worklet::new(48_000, 128, 1);
     let record = config(0.25, None, &[&compressor(-12.0, 4.0, 10.0, 100.0, 0.0)]);
     assert_eq!(worklet.configure(&record), OK);
-    let mut reference = Compressor::new(-12.0, 4.0, 10.0, 100.0, 0.0);
+    let mut reference = Compressor::new(CompressorSettings::new(-12.0, 4.0, 10.0, 100.0));
     reference.prepare(48_000, 128);
     let ctx = ProcessCtx {
         position: MediaTime::ZERO,
@@ -607,21 +625,119 @@ fn the_largest_valid_master_configures() {
     assert_eq!(worklet.configure(&config(1.0, None, &over)), INVALID_CONFIG);
 }
 
+#[test]
+fn a_version_1_record_is_refused() {
+    let mut record = config(1.0, None, &[&reverb(0.5, 0.25, 0.125)]);
+    assert!(MasterConfig::decode(&record).is_some());
+    record[..4].copy_from_slice(&1_u32.to_le_bytes());
+    assert!(MasterConfig::decode(&record).is_none());
+    let worklet = Worklet::new(48_000, 128, 2);
+    assert_eq!(worklet.configure(&record), INVALID_CONFIG);
+}
+
+#[test]
+fn the_worklet_master_is_the_engine_master() {
+    let record = hex_bytes(EVERY_NODE_RECORD);
+    let config = MasterConfig::decode(&record).expect("record decodes");
+    let mut worklet = Worklet::new(48_000, 128, 2);
+    assert_eq!(worklet.configure(&record), OK);
+
+    let mut chain = ProcessorChain::new(ChannelLayout::Stereo);
+    for effect in &config.effects {
+        match *effect {
+            ConfigEffect::EqBand {
+                kind,
+                frequency_hz,
+                q,
+                gain_db,
+            } => chain.push(Biquad::new(kind, frequency_hz, q, gain_db)),
+            ConfigEffect::Compressor(settings) => chain.push(Compressor::new(settings)),
+            ConfigEffect::Reverb {
+                room_size,
+                damping,
+                mix,
+            } => chain.push(SchroederReverb::new(room_size, damping, mix)),
+            ConfigEffect::Expander(settings) => chain.push(Expander::new(settings)),
+            ConfigEffect::Delay {
+                time_ms,
+                feedback,
+                mix,
+            } => chain.push(Delay::new(time_ms, feedback, mix)),
+            ConfigEffect::Matrix { left, right } => chain.push(Matrix::new(left, right)),
+        }
+        .expect("one input per output");
+    }
+    chain.prepare(48_000, 128);
+    let (threshold, release_ms) = config.limiter.expect("a limiter");
+    let mut limiter = PeakLimiter::new(threshold, release_ms);
+    limiter.prepare(48_000, 128);
+
+    let mut heard = false;
+    for block in 0..400 {
+        let ctx = ProcessCtx {
+            position: MediaTime::ZERO,
+            sample_position: i64::try_from(block * 128).expect("small"),
+            sample_rate: 48_000,
+            transport: TransportState::Playing,
+        };
+        let left = sine(220.0, 0.6, block * 128, 128);
+        let right: Vec<f32> = sine(3_100.0, 0.5, block * 128, 128)
+            .iter()
+            .zip(&left)
+            .map(|(high, low)| high + 0.25 * low)
+            .collect();
+        let mut mixed = [vec![0.0_f32; 128], vec![0.0_f32; 128]];
+        {
+            let (first, second) = mixed.split_at_mut(1);
+            chain.process(&ctx, &[&left, &right], &mut [&mut first[0], &mut second[0]]);
+        }
+        for sample in mixed.iter_mut().flatten() {
+            *sample *= config.gain;
+        }
+        let mut expected = [vec![0.0_f32; 128], vec![0.0_f32; 128]];
+        {
+            let (first, second) = expected.split_at_mut(1);
+            limiter.process(
+                &ctx,
+                &[&mixed[0], &mixed[1]],
+                &mut [&mut first[0], &mut second[0]],
+            );
+        }
+        let output = worklet.run(&[&left, &right]);
+        for channel in 0..2 {
+            assert_eq!(
+                bits(&output[channel]),
+                bits(&expected[channel]),
+                "channel {channel}, block {block}"
+            );
+        }
+        heard |= output[0].iter().any(|&sample| sample != 0.0);
+    }
+    assert!(heard, "the master sounds");
+}
+
 /// What `encodeMasterAudio` emits in the TypeScript test `every node kind keeps its layout`:
 /// every node and band kind, no field at a default. Both sides assert these bytes.
 const EVERY_NODE_RECORD: &str = "\
-01000000\
+02000000\
 0000403f\
 01\
 0000603f\
 0000a042\
-05000000\
+0d000000\
 01\
 000090c1\
 00004040\
 0000a040\
 0000f042\
 00002040\
+0000c040\
+000040c0\
+01\
+01\
+02\
+00803b45\
+0000403f\
 00\
 00\
 00007a44\
@@ -632,15 +748,61 @@ const EVERY_NODE_RECORD: &str = "\
 00000046\
 0000003f\
 000040c0\
-02\
-0000003f\
-0000803e\
-0000003e\
 00\
 02\
 0000f042\
 0000403f\
-00000000";
+00000000\
+00\
+03\
+00007a43\
+0000003f\
+00009040\
+00\
+04\
+0080bb45\
+0000403f\
+000090c0\
+00\
+05\
+00007042\
+00000041\
+00000000\
+00\
+06\
+0000fa44\
+00000040\
+00000000\
+00\
+07\
+0000fa43\
+0000003f\
+00000000\
+02\
+0000003f\
+0000803e\
+0000003e\
+03\
+000020c2\
+00008040\
+00004042\
+00000040\
+0000f041\
+00001643\
+0000c03f\
+00\
+00\
+00000000\
+00000000\
+04\
+00007a43\
+0000c03e\
+0000803e\
+05\
+0000803f\
+000000bf\
+0000803e\
+00000040";
 
 fn hex_bytes(hex: &str) -> Vec<u8> {
     (0..hex.len())
@@ -662,13 +824,21 @@ fn every_node_kind_decodes_from_the_typescript_layout() {
     assert_eq!(
         config.effects,
         vec![
-            ConfigEffect::Compressor {
+            ConfigEffect::Compressor(CompressorSettings {
                 threshold_db: -18.0,
                 ratio: 3.0,
+                knee_db: 6.0,
+                makeup_db: -3.0,
                 attack_ms: 5.0,
                 release_ms: 120.0,
                 lookahead_ms: 2.5,
-            },
+                detector: Detector::Rms,
+                detector_filter: Some(DetectorFilter {
+                    kind: BiquadKind::HighPass,
+                    frequency_hz: 3_000.0,
+                    q: 0.75,
+                }),
+            }),
             ConfigEffect::EqBand {
                 kind: BiquadKind::Peaking,
                 frequency_hz: 1_000.0,
@@ -681,16 +851,65 @@ fn every_node_kind_decodes_from_the_typescript_layout() {
                 q: 0.5,
                 gain_db: -3.0,
             },
-            ConfigEffect::Reverb {
-                room_size: 0.5,
-                damping: 0.25,
-                mix: 0.125,
-            },
             ConfigEffect::EqBand {
                 kind: BiquadKind::HighPass,
                 frequency_hz: 120.0,
                 q: 0.75,
                 gain_db: 0.0,
+            },
+            ConfigEffect::EqBand {
+                kind: BiquadKind::LowShelf,
+                frequency_hz: 250.0,
+                q: 0.5,
+                gain_db: 4.5,
+            },
+            ConfigEffect::EqBand {
+                kind: BiquadKind::HighShelf,
+                frequency_hz: 6_000.0,
+                q: 0.75,
+                gain_db: -4.5,
+            },
+            ConfigEffect::EqBand {
+                kind: BiquadKind::Notch,
+                frequency_hz: 60.0,
+                q: 8.0,
+                gain_db: 0.0,
+            },
+            ConfigEffect::EqBand {
+                kind: BiquadKind::BandPass,
+                frequency_hz: 2_000.0,
+                q: 2.0,
+                gain_db: 0.0,
+            },
+            ConfigEffect::EqBand {
+                kind: BiquadKind::AllPass,
+                frequency_hz: 500.0,
+                q: 0.5,
+                gain_db: 0.0,
+            },
+            ConfigEffect::Reverb {
+                room_size: 0.5,
+                damping: 0.25,
+                mix: 0.125,
+            },
+            ConfigEffect::Expander(ExpanderSettings {
+                threshold_db: -40.0,
+                ratio: 4.0,
+                range_db: 48.0,
+                attack_ms: 2.0,
+                hold_ms: 30.0,
+                release_ms: 150.0,
+                lookahead_ms: 1.5,
+                detector_filter: None,
+            }),
+            ConfigEffect::Delay {
+                time_ms: 250.0,
+                feedback: 0.375,
+                mix: 0.25,
+            },
+            ConfigEffect::Matrix {
+                left: [1.0, -0.5],
+                right: [0.25, 2.0],
             },
         ]
     );
@@ -705,10 +924,65 @@ fn each_node_kind_builds_its_processor() {
         sample_rate: 48_000,
         transport: TransportState::Playing,
     };
-    let cases: [(Vec<u8>, Box<dyn Processor>); 4] = [
+    let gate = ExpanderSettings {
+        range_db: 48.0,
+        hold_ms: 3.0,
+        lookahead_ms: 1.5,
+        ..ExpanderSettings::new(-20.0, 4.0, 2.0, 60.0)
+    };
+    let mut gate_node = floats(3, &[-20.0, 4.0, 48.0, 2.0, 3.0, 60.0, 1.5]);
+    gate_node.extend(detector_filter(None));
+    let squash = CompressorSettings {
+        knee_db: 6.0,
+        makeup_db: -3.0,
+        lookahead_ms: 2.5,
+        detector: Detector::Rms,
+        detector_filter: Some(DetectorFilter {
+            kind: BiquadKind::HighPass,
+            frequency_hz: 3_000.0,
+            q: 0.75,
+        }),
+        ..CompressorSettings::new(-30.0, 3.0, 5.0, 120.0)
+    };
+    let mut squash_node = floats(1, &[-30.0, 3.0, 5.0, 120.0, 2.5, 6.0, -3.0]);
+    squash_node.push(1);
+    squash_node.extend(detector_filter(Some((2, 3_000.0, 0.75))));
+    let cases: [(Vec<u8>, Box<dyn Processor>); 13] = [
+        (squash_node, Box::new(Compressor::new(squash))),
+        (gate_node, Box::new(Expander::new(gate))),
+        (
+            floats(4, &[10.0, 0.375, 0.25]),
+            Box::new(Delay::new(10.0, 0.375, 0.25)),
+        ),
+        (
+            floats(5, &[1.0, -0.5, 0.25, 2.0]),
+            Box::new(Matrix::new([1.0, -0.5], [0.25, 2.0])),
+        ),
+        (
+            eq_band(3, 250.0, 0.5, 4.5),
+            Box::new(Biquad::new(BiquadKind::LowShelf, 250.0, 0.5, 4.5)),
+        ),
+        (
+            eq_band(4, 6_000.0, 0.75, -4.5),
+            Box::new(Biquad::new(BiquadKind::HighShelf, 6_000.0, 0.75, -4.5)),
+        ),
+        (
+            eq_band(5, 200.0, 8.0, 0.0),
+            Box::new(Biquad::new(BiquadKind::Notch, 200.0, 8.0, 0.0)),
+        ),
+        (
+            eq_band(6, 9_000.0, 2.0, 0.0),
+            Box::new(Biquad::new(BiquadKind::BandPass, 9_000.0, 2.0, 0.0)),
+        ),
+        (
+            eq_band(7, 500.0, 0.5, 0.0),
+            Box::new(Biquad::new(BiquadKind::AllPass, 500.0, 0.5, 0.0)),
+        ),
         (
             compressor(-18.0, 3.0, 5.0, 120.0, 2.5),
-            Box::new(Compressor::new(-18.0, 3.0, 5.0, 120.0, 2.5)),
+            Box::new(Compressor::new(
+                CompressorSettings::new(-18.0, 3.0, 5.0, 120.0).lookahead(2.5),
+            )),
         ),
         (
             eq_band(0, 1_000.0, 1.5, 6.0),

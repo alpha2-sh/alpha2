@@ -768,6 +768,14 @@ impl Keyframes<'_> {
         }
         self.check("audio.gain", &clip.audio.gain);
         self.check("audio.pan", &clip.audio.pan);
+        for (index, effect) in clip.audio.effects.iter().enumerate() {
+            effect.for_each_param(&mut |param| {
+                self.check(
+                    &format!("audio.effects[{index}].{}", param.path()),
+                    param.value,
+                );
+            });
+        }
     }
 
     fn check_geometry(&mut self, at: &str, geometry: &ShapeGeometry) {

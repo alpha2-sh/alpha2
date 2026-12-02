@@ -81,6 +81,7 @@ macro_rules! define_id {
 define_id!(ProjectId, "A stable project identifier.");
 define_id!(EffectResourceId, "A stable effect-resource identifier.");
 define_id!(TrackId, "A stable timeline-track identifier.");
+define_id!(BusId, "A stable audio-bus identifier.");
 define_id!(ClipId, "A stable timeline-clip identifier.");
 define_id!(CompositionId, "A stable composition-graph identifier.");
 define_id!(DataSetId, "A stable data-set identifier.");

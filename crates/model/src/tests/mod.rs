@@ -124,7 +124,7 @@ fn audio_project() -> Project {
                 effects: vec![crate::AudioEffect::Reverb {
                     room_size: 0.6,
                     damping: 0.4,
-                    mix: 0.2,
+                    mix: 0.2.into(),
                 }],
                 ..crate::AudioProperties::default()
             },

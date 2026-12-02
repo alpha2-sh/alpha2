@@ -219,6 +219,37 @@ export const PROJECT_SHAPE: unknown = {
         { const: "all", type: "string" },
       ],
     },
+    AudioBus: {
+      additionalProperties: false,
+      properties: {
+        effects: {
+          default: [],
+          items: { $ref: "#/$defs/AudioEffect" },
+          maxItems: 16,
+          type: "array",
+        },
+        gain: {
+          $ref: "#/$defs/Animated_float",
+          default: { mode: "constant", value: 1 },
+        },
+        id: { $ref: "#/$defs/BusId" },
+        muted: { default: false, type: "boolean" },
+        name: { default: "", type: "string" },
+        output: { anyOf: [{ $ref: "#/$defs/BusId" }, { type: "null" }] },
+        pan: {
+          $ref: "#/$defs/Animated_float",
+          default: { mode: "constant", value: 0 },
+        },
+        sends: {
+          items: { $ref: "#/$defs/AudioSend" },
+          maxItems: 8,
+          type: "array",
+        },
+        solo: { default: false, type: "boolean" },
+      },
+      required: ["id"],
+      type: "object",
+    },
     AudioEffect: {
       oneOf: [
         {
@@ -238,10 +269,25 @@ export const PROJECT_SHAPE: unknown = {
           additionalProperties: false,
           properties: {
             attack_ms: { format: "float", type: "number" },
+            detector: { $ref: "#/$defs/Detector", default: "peak" },
+            detector_filter: {
+              anyOf: [{ $ref: "#/$defs/DetectorFilter" }, { type: "null" }],
+            },
+            knee_db: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 0 },
+            },
             lookahead_ms: { default: 0, format: "float", type: "number" },
-            ratio: { format: "float", type: "number" },
+            makeup_db: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 0 },
+            },
+            ratio: { $ref: "#/$defs/Animated_float" },
             release_ms: { format: "float", type: "number" },
-            threshold_db: { format: "float", type: "number" },
+            sidechain: {
+              anyOf: [{ $ref: "#/$defs/AudioNodeRef" }, { type: "null" }],
+            },
+            threshold_db: { $ref: "#/$defs/Animated_float" },
             type: { const: "compressor", type: "string" },
           },
           required: [
@@ -256,8 +302,89 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            attack_ms: { format: "float", type: "number" },
+            detector_filter: {
+              anyOf: [{ $ref: "#/$defs/DetectorFilter" }, { type: "null" }],
+            },
+            hold_ms: { default: 0, format: "float", type: "number" },
+            lookahead_ms: { default: 0, format: "float", type: "number" },
+            range_db: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 96 },
+            },
+            ratio: { $ref: "#/$defs/Animated_float" },
+            release_ms: { format: "float", type: "number" },
+            sidechain: {
+              anyOf: [{ $ref: "#/$defs/AudioNodeRef" }, { type: "null" }],
+            },
+            threshold_db: { $ref: "#/$defs/Animated_float" },
+            type: { const: "expander", type: "string" },
+          },
+          required: [
+            "type",
+            "threshold_db",
+            "ratio",
+            "attack_ms",
+            "release_ms",
+          ],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            feedback: { $ref: "#/$defs/Animated_float" },
+            mix: { $ref: "#/$defs/Animated_float" },
+            time_ms: { format: "float", type: "number" },
+            type: { const: "delay", type: "string" },
+          },
+          required: ["type", "time_ms", "feedback", "mix"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            left: {
+              items: { $ref: "#/$defs/Animated_float" },
+              maxItems: 2,
+              minItems: 2,
+              type: "array",
+            },
+            right: {
+              items: { $ref: "#/$defs/Animated_float" },
+              maxItems: 2,
+              minItems: 2,
+              type: "array",
+            },
+            type: { const: "matrix", type: "string" },
+          },
+          required: ["type", "left", "right"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            attack_ms: { format: "float", type: "number" },
+            depth_db: { $ref: "#/$defs/Animated_float" },
+            release_ms: { format: "float", type: "number" },
+            sidechain: { $ref: "#/$defs/AudioNodeRef" },
+            threshold: { $ref: "#/$defs/Animated_float" },
+            type: { const: "ducker", type: "string" },
+          },
+          required: [
+            "type",
+            "sidechain",
+            "threshold",
+            "depth_db",
+            "attack_ms",
+            "release_ms",
+          ],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
             damping: { format: "float", type: "number" },
-            mix: { format: "float", type: "number" },
+            mix: { $ref: "#/$defs/Animated_float" },
             room_size: { format: "float", type: "number" },
             type: { const: "reverb", type: "string" },
           },
@@ -266,18 +393,27 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
+    AudioNodeRef: {
+      oneOf: [
+        {
+          additionalProperties: false,
+          properties: { track: { $ref: "#/$defs/TrackId" } },
+          required: ["track"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: { bus: { $ref: "#/$defs/BusId" } },
+          required: ["bus"],
+          type: "object",
+        },
+      ],
+    },
     AudioProperties: {
       additionalProperties: false,
       properties: {
-        channels: {
-          items: {
-            format: "uint32",
-            maximum: 4294967295,
-            minimum: 0,
-            type: "integer",
-          },
-          maxItems: 2,
-          type: ["array", "null"],
+        channel_map: {
+          anyOf: [{ $ref: "#/$defs/ChannelMap" }, { type: "null" }],
         },
         effects: {
           default: [],
@@ -286,8 +422,9 @@ export const PROJECT_SHAPE: unknown = {
           type: "array",
         },
         fade_in: { $ref: "#/$defs/MediaTime", default: 0 },
+        fade_in_shape: { $ref: "#/$defs/FadeShape", default: "linear" },
         fade_out: { $ref: "#/$defs/MediaTime", default: 0 },
-        fade_shape: { $ref: "#/$defs/FadeShape", default: "linear" },
+        fade_out_shape: { $ref: "#/$defs/FadeShape", default: "linear" },
         gain: {
           $ref: "#/$defs/Animated_float",
           default: { mode: "constant", value: 1 },
@@ -305,6 +442,19 @@ export const PROJECT_SHAPE: unknown = {
           type: ["integer", "null"],
         },
       },
+      type: "object",
+    },
+    AudioSend: {
+      additionalProperties: false,
+      properties: {
+        gain: {
+          $ref: "#/$defs/Animated_float",
+          default: { mode: "constant", value: 1 },
+        },
+        tap: { $ref: "#/$defs/SendTap", default: "post_fader" },
+        to: { $ref: "#/$defs/BusId" },
+      },
+      required: ["to"],
       type: "object",
     },
     AudioStreamShape: {
@@ -344,6 +494,7 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
+    BusId: { minLength: 1, type: "string" },
     CacheIntent: {
       oneOf: [
         { const: "auto", type: "string" },
@@ -414,6 +565,37 @@ export const PROJECT_SHAPE: unknown = {
       required: ["data", "max_chars"],
       type: "object",
     },
+    ChannelMap: {
+      additionalProperties: false,
+      properties: {
+        left: {
+          items: { $ref: "#/$defs/ChannelTerm" },
+          maxItems: 24,
+          type: "array",
+        },
+        right: {
+          items: { $ref: "#/$defs/ChannelTerm" },
+          maxItems: 24,
+          type: "array",
+        },
+      },
+      required: ["left", "right"],
+      type: "object",
+    },
+    ChannelTerm: {
+      additionalProperties: false,
+      properties: {
+        channel: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
+        gain: { default: 1, format: "float", type: "number" },
+      },
+      required: ["channel"],
+      type: "object",
+    },
     Clip: {
       additionalProperties: false,
       properties: {
@@ -422,8 +604,9 @@ export const PROJECT_SHAPE: unknown = {
           default: {
             effects: [],
             fade_in: 0,
+            fade_in_shape: "linear",
             fade_out: 0,
-            fade_shape: "linear",
+            fade_out_shape: "linear",
             gain: { mode: "constant", value: 1 },
             muted: false,
             pan: { mode: "constant", value: 0 },
@@ -907,29 +1090,27 @@ export const PROJECT_SHAPE: unknown = {
       required: ["start", "end", "text"],
       type: "object",
     },
+    Detector: {
+      oneOf: [
+        { const: "peak", type: "string" },
+        { const: "rms", type: "string" },
+      ],
+    },
+    DetectorFilter: {
+      additionalProperties: false,
+      properties: {
+        frequency_hz: { format: "float", type: "number" },
+        kind: { $ref: "#/$defs/EqBandKind" },
+        q: { format: "float", type: "number" },
+      },
+      required: ["kind", "frequency_hz", "q"],
+      type: "object",
+    },
     Display: {
       oneOf: [
         { const: "flex", type: "string" },
         { const: "grid", type: "string" },
       ],
-    },
-    Ducking: {
-      additionalProperties: false,
-      properties: {
-        attack_ms: { format: "float", type: "number" },
-        depth_db: { format: "float", type: "number" },
-        release_ms: { format: "float", type: "number" },
-        sidechain_track: { $ref: "#/$defs/TrackId" },
-        threshold: { format: "float", type: "number" },
-      },
-      required: [
-        "sidechain_track",
-        "threshold",
-        "depth_db",
-        "attack_ms",
-        "release_ms",
-      ],
-      type: "object",
     },
     DynamicRange: {
       oneOf: [
@@ -1052,10 +1233,13 @@ export const PROJECT_SHAPE: unknown = {
     EqBand: {
       additionalProperties: false,
       properties: {
-        frequency_hz: { format: "float", type: "number" },
-        gain_db: { default: 0, format: "float", type: "number" },
+        frequency_hz: { $ref: "#/$defs/Animated_float" },
+        gain_db: {
+          $ref: "#/$defs/Animated_float",
+          default: { mode: "constant", value: 0 },
+        },
         kind: { $ref: "#/$defs/EqBandKind" },
-        q: { format: "float", type: "number" },
+        q: { $ref: "#/$defs/Animated_float" },
       },
       required: ["kind", "frequency_hz", "q"],
       type: "object",
@@ -1065,6 +1249,11 @@ export const PROJECT_SHAPE: unknown = {
         { const: "peaking", type: "string" },
         { const: "low_pass", type: "string" },
         { const: "high_pass", type: "string" },
+        { const: "low_shelf", type: "string" },
+        { const: "high_shelf", type: "string" },
+        { const: "notch", type: "string" },
+        { const: "band_pass", type: "string" },
+        { const: "all_pass", type: "string" },
       ],
     },
     Extrapolation: {
@@ -1993,6 +2182,11 @@ export const PROJECT_SHAPE: unknown = {
     MasterAudio: {
       additionalProperties: false,
       properties: {
+        buses: {
+          items: { $ref: "#/$defs/AudioBus" },
+          maxItems: 64,
+          type: "array",
+        },
         effects: {
           default: [],
           items: { $ref: "#/$defs/AudioEffect" },
@@ -2625,6 +2819,12 @@ export const PROJECT_SHAPE: unknown = {
       },
       required: ["start", "end"],
       type: "object",
+    },
+    SendTap: {
+      oneOf: [
+        { const: "post_fader", type: "string" },
+        { const: "pre_fader", type: "string" },
+      ],
     },
     ShapeGeometry: {
       oneOf: [
@@ -3438,7 +3638,6 @@ export const PROJECT_SHAPE: unknown = {
         audio: {
           $ref: "#/$defs/TrackAudio",
           default: {
-            ducking: null,
             effects: [],
             gain: { mode: "constant", value: 1 },
             muted: false,
@@ -3472,10 +3671,6 @@ export const PROJECT_SHAPE: unknown = {
     TrackAudio: {
       additionalProperties: false,
       properties: {
-        ducking: {
-          anyOf: [{ $ref: "#/$defs/Ducking" }, { type: "null" }],
-          default: null,
-        },
         effects: {
           default: [],
           items: { $ref: "#/$defs/AudioEffect" },
@@ -3487,9 +3682,15 @@ export const PROJECT_SHAPE: unknown = {
           default: { mode: "constant", value: 1 },
         },
         muted: { default: false, type: "boolean" },
+        output: { anyOf: [{ $ref: "#/$defs/BusId" }, { type: "null" }] },
         pan: {
           $ref: "#/$defs/Animated_float",
           default: { mode: "constant", value: 0 },
+        },
+        sends: {
+          items: { $ref: "#/$defs/AudioSend" },
+          maxItems: 8,
+          type: "array",
         },
         solo: { default: false, type: "boolean" },
       },

@@ -1347,6 +1347,37 @@ impl WebCpuRenderer {
         self.audio.set_normalization_gain_db(gain_db)
     }
 
+    /// `WebEffectRegistry.setAudioTaps`.
+    ///
+    /// # Errors
+    /// As `WebEffectRegistry.setAudioTaps`.
+    #[wasm_bindgen(js_name = setAudioTaps)]
+    pub fn set_audio_taps(&mut self, taps: &str) -> Result<(), JsValue> {
+        self.audio.set_taps(self.project.as_ref(), taps)
+    }
+
+    /// `WebEffectRegistry.audioTapChannel`.
+    #[wasm_bindgen(js_name = audioTapChannel)]
+    #[must_use]
+    pub fn audio_tap_channel(&self, index: u32, channel: u32) -> Vec<f32> {
+        self.audio.tap_channel(index, channel)
+    }
+
+    /// `WebEffectRegistry.setAudioLevels`.
+    #[wasm_bindgen(js_name = setAudioLevels)]
+    pub fn set_audio_levels(&mut self, enabled: bool) {
+        self.audio.set_levels(enabled);
+    }
+
+    /// `WebEffectRegistry.audioLevels`.
+    ///
+    /// # Errors
+    /// As `WebEffectRegistry.audioLevels`.
+    #[wasm_bindgen(js_name = audioLevels)]
+    pub fn audio_levels(&self) -> Result<String, JsValue> {
+        self.audio.levels()
+    }
+
     /// Sources the most recent `renderAudio` call could not mix, as JSON.
     ///
     /// # Errors

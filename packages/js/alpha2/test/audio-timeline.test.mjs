@@ -388,16 +388,27 @@ test("the master record matches the layout the worklet decodes", () => {
     gain: { mode: "constant", value: 0.5 },
     limiter: { threshold: 1, release_ms: 50 },
     effects: [
-      { type: "reverb", room_size: 0.5, damping: 0.25, mix: 0.125 },
+      {
+        type: "reverb",
+        room_size: 0.5,
+        damping: 0.25,
+        mix: { mode: "constant", value: 0.125 },
+      },
       {
         type: "eq",
-        bands: [{ kind: "high_pass", frequency_hz: 120, q: 0.7 }],
+        bands: [
+          {
+            kind: "high_pass",
+            frequency_hz: { mode: "constant", value: 120 },
+            q: { mode: "constant", value: 0.7 },
+          },
+        ],
       },
     ],
   });
 
   const view = new DataView(bytes.buffer);
-  assert.equal(view.getUint32(0, true), 1, "version");
+  assert.equal(view.getUint32(0, true), 2, "version");
   assert.equal(view.getFloat32(4, true), 0.5, "master gain");
   assert.equal(bytes[8], 1, "limiter present");
   assert.equal(view.getFloat32(9, true), 1, "limiter threshold");
@@ -459,6 +470,83 @@ test("a keyframed master gain is refused, not played at unity", () => {
   );
 });
 
+test("encodeMasterAudio refuses a keyed master effect", () => {
+  const keyed = [
+    {
+      type: "ducker",
+      sidechain: { bus: "dialogue" },
+      threshold: { mode: "constant", value: 0.1 },
+      depth_db: { mode: "constant", value: -12 },
+      attack_ms: 10,
+      release_ms: 200,
+    },
+    {
+      type: "compressor",
+      sidechain: { track: "voice" },
+      threshold_db: { mode: "constant", value: -18 },
+      ratio: { mode: "constant", value: 3 },
+      attack_ms: 5,
+      release_ms: 80,
+    },
+  ];
+  for (const effect of keyed)
+    assert.throws(
+      () => encodeMasterAudio({ effects: [effect] }),
+      (error) =>
+        error instanceof RangeError &&
+        /no key input/.test(error.message) &&
+        /configureEngineMixedAudio/.test(error.message),
+      effect.type,
+    );
+});
+
+test("encodeMasterAudio reads constant parameters and refuses animated ones", () => {
+  const constant = (value) => ({ mode: "constant", value });
+  const moving = {
+    mode: "keyframes",
+    keyframes: [
+      { time: 0, value: 0, interpolation: { type: "linear" } },
+      { time: 120000, value: 1, interpolation: { type: "linear" } },
+    ],
+  };
+  const bound = { mode: "data", data: "levels", channel: "a" };
+  const reverb = (mix) => ({
+    type: "reverb",
+    room_size: 0.5,
+    damping: 0.25,
+    mix,
+  });
+  const bytes = encodeMasterAudio({ effects: [reverb(constant(0.125))] });
+  assert.equal(
+    new DataView(bytes.buffer).getFloat32(bytes.length - 4, true),
+    0.125,
+  );
+  const animated = [
+    reverb(moving),
+    reverb(bound),
+    {
+      type: "compressor",
+      threshold_db: moving,
+      ratio: constant(3),
+      attack_ms: 5,
+      release_ms: 80,
+    },
+    {
+      type: "eq",
+      bands: [{ kind: "peaking", frequency_hz: constant(1000), q: bound }],
+    },
+  ];
+  for (const effect of animated)
+    assert.throws(
+      () => encodeMasterAudio({ effects: [effect] }),
+      (error) =>
+        error instanceof RangeError &&
+        /animated parameter/.test(error.message) &&
+        /configureEngineMixedAudio/.test(error.message),
+      effect.type,
+    );
+});
+
 test("every node kind keeps its layout", () => {
   // Same bytes as `EVERY_NODE_RECORD` in crates/audio-worklet/src/tests.rs.
   const bytes = encodeMasterAudio({
@@ -467,41 +555,122 @@ test("every node kind keeps its layout", () => {
     effects: [
       {
         type: "compressor",
-        threshold_db: -18,
-        ratio: 3,
+        threshold_db: { mode: "constant", value: -18 },
+        ratio: { mode: "constant", value: 3 },
+        knee_db: { mode: "constant", value: 6 },
+        makeup_db: { mode: "constant", value: -3 },
         attack_ms: 5,
         release_ms: 120,
         lookahead_ms: 2.5,
+        detector: "rms",
+        detector_filter: { kind: "high_pass", frequency_hz: 3000, q: 0.75 },
       },
       {
         type: "eq",
         bands: [
-          { kind: "peaking", frequency_hz: 1000, q: 1.5, gain_db: 6 },
-          { kind: "low_pass", frequency_hz: 8192, q: 0.5, gain_db: -3 },
+          {
+            kind: "peaking",
+            frequency_hz: { mode: "constant", value: 1000 },
+            q: { mode: "constant", value: 1.5 },
+            gain_db: { mode: "constant", value: 6 },
+          },
+          {
+            kind: "low_pass",
+            frequency_hz: { mode: "constant", value: 8192 },
+            q: { mode: "constant", value: 0.5 },
+            gain_db: { mode: "constant", value: -3 },
+          },
+          {
+            kind: "high_pass",
+            frequency_hz: { mode: "constant", value: 120 },
+            q: { mode: "constant", value: 0.75 },
+          },
+          {
+            kind: "low_shelf",
+            frequency_hz: { mode: "constant", value: 250 },
+            q: { mode: "constant", value: 0.5 },
+            gain_db: { mode: "constant", value: 4.5 },
+          },
+          {
+            kind: "high_shelf",
+            frequency_hz: { mode: "constant", value: 6000 },
+            q: { mode: "constant", value: 0.75 },
+            gain_db: { mode: "constant", value: -4.5 },
+          },
+          {
+            kind: "notch",
+            frequency_hz: { mode: "constant", value: 60 },
+            q: { mode: "constant", value: 8 },
+          },
+          {
+            kind: "band_pass",
+            frequency_hz: { mode: "constant", value: 2000 },
+            q: { mode: "constant", value: 2 },
+          },
+          {
+            kind: "all_pass",
+            frequency_hz: { mode: "constant", value: 500 },
+            q: { mode: "constant", value: 0.5 },
+          },
         ],
       },
-      { type: "reverb", room_size: 0.5, damping: 0.25, mix: 0.125 },
       {
-        type: "eq",
-        bands: [{ kind: "high_pass", frequency_hz: 120, q: 0.75 }],
+        type: "reverb",
+        room_size: 0.5,
+        damping: 0.25,
+        mix: { mode: "constant", value: 0.125 },
+      },
+      {
+        type: "expander",
+        threshold_db: { mode: "constant", value: -40 },
+        ratio: { mode: "constant", value: 4 },
+        range_db: { mode: "constant", value: 48 },
+        attack_ms: 2,
+        hold_ms: 30,
+        release_ms: 150,
+        lookahead_ms: 1.5,
+      },
+      {
+        type: "delay",
+        time_ms: 250,
+        feedback: { mode: "constant", value: 0.375 },
+        mix: { mode: "constant", value: 0.25 },
+      },
+      {
+        type: "matrix",
+        left: [
+          { mode: "constant", value: 1 },
+          { mode: "constant", value: -0.5 },
+        ],
+        right: [
+          { mode: "constant", value: 0.25 },
+          { mode: "constant", value: 2 },
+        ],
       },
     ],
   });
   assert.equal(
     Buffer.from(bytes).toString("hex"),
     [
-      "01000000",
+      "02000000",
       "0000403f",
       "01",
       "0000603f",
       "0000a042",
-      "05000000",
+      "0d000000",
       "01",
       "000090c1",
       "00004040",
       "0000a040",
       "0000f042",
       "00002040",
+      "0000c040",
+      "000040c0",
+      "01",
+      "01",
+      "02",
+      "00803b45",
+      "0000403f",
       "00",
       "00",
       "00007a44",
@@ -512,15 +681,61 @@ test("every node kind keeps its layout", () => {
       "00000046",
       "0000003f",
       "000040c0",
-      "02",
-      "0000003f",
-      "0000803e",
-      "0000003e",
       "00",
       "02",
       "0000f042",
       "0000403f",
       "00000000",
+      "00",
+      "03",
+      "00007a43",
+      "0000003f",
+      "00009040",
+      "00",
+      "04",
+      "0080bb45",
+      "0000403f",
+      "000090c0",
+      "00",
+      "05",
+      "00007042",
+      "00000041",
+      "00000000",
+      "00",
+      "06",
+      "0000fa44",
+      "00000040",
+      "00000000",
+      "00",
+      "07",
+      "0000fa43",
+      "0000003f",
+      "00000000",
+      "02",
+      "0000003f",
+      "0000803e",
+      "0000003e",
+      "03",
+      "000020c2",
+      "00008040",
+      "00004042",
+      "00000040",
+      "0000f041",
+      "00001643",
+      "0000c03f",
+      "00",
+      "00",
+      "00000000",
+      "00000000",
+      "04",
+      "00007a43",
+      "0000c03e",
+      "0000803e",
+      "05",
+      "0000803f",
+      "000000bf",
+      "0000803e",
+      "00000040",
     ].join(""),
   );
 });

@@ -116,6 +116,7 @@ const FRAME_NEEDS_PER_NEED: u64 = 2;
 const AUDIO_BLOCK_16_CLIPS: u64 = 0;
 const AUDIO_BLOCK_16_CLIPS_EFFECTS: u64 = 0;
 const AUDIO_BLOCK_METERED: u64 = 0;
+const AUDIO_BLOCK_ROUTED: u64 = 0;
 const LOUDNESS_METER_BLOCK: u64 = 0;
 
 #[test]
@@ -215,6 +216,115 @@ fn one_audio_block_stays_within_its_allocation_budget() {
             "seeks (effects {effects}) made {measured}, budget {budget} each"
         );
     }
+}
+
+#[test]
+fn a_routed_audio_block_with_keys_taps_and_levels_stays_within_its_allocation_budget() {
+    let project = audio::routed(48_000, true);
+    let taps: Vec<alpha2_engine::AudioTap> = project
+        .audio
+        .buses
+        .iter()
+        .map(|bus| alpha2_engine::AudioTap {
+            node: alpha2_model::AudioNodeRef::Bus(bus.id.clone()),
+            point: alpha2_engine::TapPoint::PostFader,
+        })
+        .chain(
+            project
+                .timeline
+                .tracks
+                .iter()
+                .take(4)
+                .map(|track| alpha2_engine::AudioTap {
+                    node: alpha2_model::AudioNodeRef::Track(track.id.clone()),
+                    point: alpha2_engine::TapPoint::PreFader,
+                }),
+        )
+        .collect();
+    let snapshot = EngineProject::new(project).expect("project");
+    let provider = audio::Sine::new(48_000);
+    let mut renderer = AudioRenderer::with_taps(&snapshot, 2, 4_096, &taps).expect("renderer");
+    renderer.set_levels(true);
+    let mut start = 0_i64;
+    let mut block = || {
+        renderer
+            .render(&snapshot, start, 1_024, &provider, TransportState::Playing)
+            .expect("render");
+        start += 1_024;
+    };
+    block();
+    let measured = measure(16, &mut block);
+    println!("audio_render routed block=1024 {measured}");
+    assert!(
+        measured.within(AUDIO_BLOCK_ROUTED),
+        "routed blocks made {measured}, budget {AUDIO_BLOCK_ROUTED} each"
+    );
+    let mut seek = 0_i64;
+    let measured = measure(4, || {
+        seek += 48_000;
+        for (start, frames) in [(seek, 4_096), (seek + 4_096, 128)] {
+            renderer
+                .render(&snapshot, start, frames, &provider, TransportState::Playing)
+                .expect("render");
+        }
+    });
+    assert!(
+        measured.within(AUDIO_BLOCK_ROUTED),
+        "routed seeks made {measured}, budget {AUDIO_BLOCK_ROUTED} each"
+    );
+}
+
+#[test]
+fn a_block_with_animated_effect_parameters_stays_within_its_allocation_budget() {
+    let mut project = audio::banded(audio::routed(48_000, true), true);
+    let swept_band = project.timeline.tracks[0].clips[0].audio.effects[0].clone();
+    project.audio.buses[0].effects.push(swept_band.clone());
+    project.audio.effects.push(swept_band);
+    let constant = |value: f32| alpha2_model::Animated::Constant { value };
+    let first_track = project.timeline.tracks[0].id.clone();
+    project.audio.buses[1].effects.extend([
+        alpha2_model::AudioEffect::Expander {
+            threshold_db: constant(-20.0),
+            ratio: constant(2.0),
+            range_db: constant(40.0),
+            attack_ms: 1.0,
+            hold_ms: 5.0,
+            release_ms: 40.0,
+            lookahead_ms: 2.0,
+            detector_filter: Some(alpha2_model::DetectorFilter {
+                kind: alpha2_model::EqBandKind::HighPass,
+                frequency_hz: 200.0,
+                q: 0.7,
+            }),
+            sidechain: Some(alpha2_model::AudioNodeRef::Track(first_track)),
+        },
+        alpha2_model::AudioEffect::Delay {
+            time_ms: 30.0,
+            feedback: constant(0.3),
+            mix: constant(0.2),
+        },
+        alpha2_model::AudioEffect::Matrix {
+            left: [constant(1.0), constant(0.25)],
+            right: [constant(0.25), constant(1.0)],
+        },
+    ]);
+    let snapshot = EngineProject::new(project).expect("project");
+    let provider = audio::Sine::new(48_000);
+    let mut renderer = AudioRenderer::new(&snapshot, 2, 4_096).expect("renderer");
+    let mut start = 0_i64;
+    let mut block = || {
+        renderer
+            .render(&snapshot, start, 1_000, &provider, TransportState::Playing)
+            .expect("render");
+        start += 1_000;
+    };
+    block();
+    let measured = measure(16, &mut block);
+    println!("audio_render retuned block=1000 {measured}");
+    assert!(
+        measured.within(AUDIO_BLOCK_ROUTED),
+        "blocks with retuned effects made {measured}, budget {AUDIO_BLOCK_ROUTED} each"
+    );
 }
 
 #[test]

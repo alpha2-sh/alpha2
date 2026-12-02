@@ -1133,13 +1133,28 @@ test("hiding a track another reads from keeps what it reads, and a file with one
     source_range: { start: 0, end: 120000 },
     ...extra,
   });
-  const ducking = {
-    sidechain_track: "vo",
-    threshold: 0.1,
-    depth_db: -12,
+  const ducker = {
+    type: "ducker",
+    sidechain: { track: "vo" },
+    threshold: { mode: "constant", value: 0.1 },
+    depth_db: { mode: "constant", value: -12 },
     attack_ms: 10,
     release_ms: 200,
   };
+  const reverb = {
+    type: "reverb",
+    room_size: 0.5,
+    damping: 0.5,
+    mix: { mode: "constant", value: 0.2 },
+  };
+  const keyed = (track) => ({
+    type: "compressor",
+    sidechain: { track },
+    threshold_db: { mode: "constant", value: -18 },
+    ratio: { mode: "constant", value: 3 },
+    attack_ms: 5,
+    release_ms: 80,
+  });
   const document = createDocument({
     schema_version: 1,
     id: "p",
@@ -1182,9 +1197,13 @@ test("hiding a track another reads from keeps what it reads, and a file with one
           name: "Music",
           kind: "audio",
           clips: [clip("m", { source_id: "voice" })],
-          audio: { ducking },
+          audio: { effects: [reverb, ducker], output: "group" },
         },
       ],
+    },
+    audio: {
+      effects: [keyed("vo"), keyed("mus")],
+      buses: [{ id: "group", effects: [keyed("vo"), reverb] }],
     },
   });
   const e = createEditor({ document });
@@ -1207,7 +1226,9 @@ test("hiding a track another reads from keeps what it reads, and a file with one
   );
   assert.equal(tracks.mt.audio.muted, true);
   assert.equal(tracks.vo, undefined);
-  assert.equal(tracks.mus.audio.ducking, null);
+  assert.deepEqual(tracks.mus.audio.effects, [reverb]);
+  assert.deepEqual(project.audio.effects, [keyed("mus")]);
+  assert.deepEqual(project.audio.buses[0].effects, [reverb]);
   const opened = createEditor({
     document: parseDocument(serializeDocument(e.document)),
   });

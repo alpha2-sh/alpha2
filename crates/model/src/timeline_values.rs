@@ -2,8 +2,9 @@
 //! move timeline time.
 
 use crate::{
-    Animated, AnimatedPoint, AudioProperties, Clip, ClipId, ClipTransition, DataBinding, DataVia,
-    Extrapolation, Project, ShapeGeometry, ShapeMask, TrackId, VisualProperties,
+    Animated, AnimatedPoint, AudioEffect, AudioProperties, BusId, Clip, ClipId, ClipTransition,
+    DataBinding, DataVia, Extrapolation, Project, ShapeGeometry, ShapeMask, TrackId,
+    VisualProperties,
 };
 use alpha2_time::{MediaTime, TimeRange};
 
@@ -37,6 +38,13 @@ pub enum TimelineOwner<'a> {
     },
     /// The master bus.
     Master,
+    /// A bus.
+    Bus {
+        /// Its position in `audio.buses`.
+        bus: usize,
+        /// Its id.
+        id: &'a BusId,
+    },
 }
 
 /// What a reference to a clip is.
@@ -196,6 +204,16 @@ fn clip_values(
     }
     visit("AudioProperties.gain", &mut audio.gain);
     visit("AudioProperties.pan", &mut audio.pan);
+    effect_values(&mut audio.effects, &mut |at, value| visit(at, value));
+}
+
+fn effect_values(
+    effects: &mut [AudioEffect],
+    visit: &mut dyn FnMut(&'static str, &mut Animated<f32>),
+) {
+    for effect in effects {
+        effect.for_each_param_mut(&mut |param| visit(param.place, param.value));
+    }
 }
 
 fn geometry_values(geometry: &mut ShapeGeometry, visit: &mut TimelineVisit<'_>) {
@@ -297,8 +315,9 @@ impl Project {
         self.for_each_bus_value_mut(&mut |owner, at, value| visit(owner, at, value));
     }
 
-    /// Calls `visit` with each bus value keyed in timeline time: the gain and pan of each track
-    /// in order, then the master gain.
+    /// Calls `visit` with each bus value keyed in timeline time: the gain, pan, send gains and
+    /// effect parameters of each track in order, then the master gain and effect parameters,
+    /// then the same of each bus in order.
     pub fn for_each_bus_value_mut(
         &mut self,
         visit: &mut dyn FnMut(TimelineOwner<'_>, &'static str, &mut Animated<f32>),
@@ -310,12 +329,33 @@ impl Project {
             };
             visit(owner, "TrackAudio.gain", &mut track.audio.gain);
             visit(owner, "TrackAudio.pan", &mut track.audio.pan);
+            for send in &mut track.audio.sends {
+                visit(owner, "AudioSend.gain", &mut send.gain);
+            }
+            effect_values(&mut track.audio.effects, &mut |at, value| {
+                visit(owner, at, value);
+            });
         }
         visit(
             TimelineOwner::Master,
             "MasterAudio.gain",
             &mut self.audio.gain,
         );
+        effect_values(&mut self.audio.effects, &mut |at, value| {
+            visit(TimelineOwner::Master, at, value);
+        });
+        for (position, bus) in self.audio.buses.iter_mut().enumerate() {
+            let owner = TimelineOwner::Bus {
+                bus: position,
+                id: &bus.id,
+            };
+            visit(owner, "AudioBus.gain", &mut bus.gain);
+            visit(owner, "AudioBus.pan", &mut bus.pan);
+            for send in &mut bus.sends {
+                visit(owner, "AudioSend.gain", &mut send.gain);
+            }
+            effect_values(&mut bus.effects, &mut |at, value| visit(owner, at, value));
+        }
     }
 
     /// Calls `visit` with every reference from one part of the timeline to a clip: mattes,

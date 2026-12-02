@@ -14,6 +14,7 @@
 
 use alpha2_audio::ChannelLayout;
 use alpha2_media::{MAX_AUDIO_CHANNELS, Speaker};
+use alpha2_model::{ChannelMap, ChannelTerm};
 
 /// -3 dB.
 const HALF_POWER: f32 = std::f32::consts::FRAC_1_SQRT_2;
@@ -47,6 +48,35 @@ impl ChannelMix {
     fn add(&mut self, plane: usize, weight: f32) {
         self.terms[self.count] = (plane, weight);
         self.count += 1;
+    }
+
+    fn drop_silent(&mut self) {
+        let mut kept = 0;
+        for index in 0..self.count {
+            if self.terms[index].1 != 0.0 {
+                self.terms[kept] = self.terms[index];
+                kept += 1;
+            }
+        }
+        self.count = kept;
+    }
+
+    fn merge(&mut self, row: &[ChannelTerm], scale: f32, planes: usize) -> Option<()> {
+        for term in row {
+            let plane = usize::try_from(term.channel)
+                .ok()
+                .filter(|&plane| plane < planes)?;
+            let weight = term.gain * scale;
+            match self.terms[..self.count]
+                .iter_mut()
+                .find(|(held, _)| *held == plane)
+            {
+                Some((_, held)) => *held += weight,
+                None if self.count < MAX_AUDIO_CHANNELS => self.add(plane, weight),
+                None => return None,
+            }
+        }
+        Some(())
     }
 }
 
@@ -92,36 +122,20 @@ impl Downmix {
         Some(Self { channels })
     }
 
-    /// The fold of the planes `selection` names (`AudioProperties::channels`) into `layout`: one
-    /// plays as a mono source, two as a stereo pair. `None` when a named plane is not among
-    /// `planes`, or for an empty or longer selection.
-    pub(crate) fn selected(
-        selection: &[u32],
-        planes: usize,
-        layout: ChannelLayout,
-    ) -> Option<Self> {
-        let index = |channel: u32| {
-            usize::try_from(channel)
-                .ok()
-                .filter(|&plane| plane < planes)
-        };
+    pub(crate) fn mapped(map: &ChannelMap, planes: usize, layout: ChannelLayout) -> Option<Self> {
         let mut channels = [ChannelMix::EMPTY; 2];
-        match (selection, layout) {
-            ([only], _) => {
-                let plane = index(*only)?;
-                for mix in &mut channels[..layout.channels()] {
-                    mix.add(plane, 1.0);
-                }
+        match layout {
+            ChannelLayout::Stereo => {
+                channels[0].merge(&map.left, 1.0, planes)?;
+                channels[1].merge(&map.right, 1.0, planes)?;
             }
-            ([left, right], ChannelLayout::Stereo) => {
-                channels[0].add(index(*left)?, 1.0);
-                channels[1].add(index(*right)?, 1.0);
+            ChannelLayout::Mono => {
+                channels[0].merge(&map.left, 0.5, planes)?;
+                channels[0].merge(&map.right, 0.5, planes)?;
             }
-            ([left, right], ChannelLayout::Mono) => {
-                channels[0].add(index(*left)?, 0.5);
-                channels[0].add(index(*right)?, 0.5);
-            }
-            _ => return None,
+        }
+        for mix in &mut channels {
+            mix.drop_silent();
         }
         Some(Self { channels })
     }
@@ -168,26 +182,76 @@ mod tests {
         Downmix::new(speakers.speakers(), layout)
     }
 
+    fn row(terms: &[(u32, f32)]) -> Vec<ChannelTerm> {
+        terms
+            .iter()
+            .map(|&(channel, gain)| ChannelTerm { channel, gain })
+            .collect()
+    }
+
     #[test]
-    fn selected_channels_play_as_mono_or_a_stereo_pair() {
-        let mono = Downmix::selected(&[2], 4, ChannelLayout::Stereo).expect("mono");
+    fn a_map_of_single_channels_copies_planes_unchanged() {
+        let mono = Downmix::mapped(&ChannelMap::mono(2), 4, ChannelLayout::Stereo).expect("mono");
         assert_eq!(mono.channel(0).unity(), Some(2));
         assert_eq!(mono.channel(1).unity(), Some(2));
-        let pair = Downmix::selected(&[3, 1], 4, ChannelLayout::Stereo).expect("pair");
+        let pair =
+            Downmix::mapped(&ChannelMap::pair(3, 1), 4, ChannelLayout::Stereo).expect("pair");
         assert_eq!(
             (pair.channel(0).unity(), pair.channel(1).unity()),
             (Some(3), Some(1))
         );
-        let folded = Downmix::selected(&[0, 1], 2, ChannelLayout::Mono).expect("mono project");
+        let folded =
+            Downmix::mapped(&ChannelMap::pair(0, 1), 2, ChannelLayout::Mono).expect("mono project");
         assert_eq!(weights(folded.channel(0)), [(0, 0.5), (1, 0.5)]);
-        let single = Downmix::selected(&[1], 2, ChannelLayout::Mono).expect("mono project");
+        let single =
+            Downmix::mapped(&ChannelMap::mono(1), 2, ChannelLayout::Mono).expect("mono project");
         assert_eq!(single.channel(0).unity(), Some(1));
-        assert_eq!(Downmix::selected(&[2], 2, ChannelLayout::Stereo), None);
-        assert_eq!(Downmix::selected(&[], 2, ChannelLayout::Stereo), None);
         assert_eq!(
-            Downmix::selected(&[0, 1, 2], 4, ChannelLayout::Stereo),
+            Downmix::mapped(&ChannelMap::mono(2), 2, ChannelLayout::Stereo),
             None
         );
+    }
+
+    #[test]
+    fn terms_of_one_channel_merge_into_one_weight() {
+        let map = ChannelMap {
+            left: row(&[(1, 0.5), (0, 0.25), (1, 0.5)]),
+            right: row(&[(3, 1.0), (3, -1.0), (2, -2.0)]),
+        };
+        let stereo = Downmix::mapped(&map, 4, ChannelLayout::Stereo).expect("stereo");
+        assert_eq!(weights(stereo.channel(0)), [(1, 1.0), (0, 0.25)]);
+        assert_eq!(weights(stereo.channel(1)), [(2, -2.0)]);
+        let mono = Downmix::mapped(&map, 4, ChannelLayout::Mono).expect("mono");
+        assert_eq!(weights(mono.channel(0)), [(1, 0.5), (0, 0.125), (2, -1.0)]);
+
+        let halves = ChannelMap {
+            left: row(&[(1, 0.5), (1, 0.5)]),
+            right: row(&[(1, 0.5), (1, 0.5)]),
+        };
+        for layout in [ChannelLayout::Stereo, ChannelLayout::Mono] {
+            let merged = Downmix::mapped(&halves, 2, layout).expect("merged");
+            assert_eq!(merged.channel(0).unity(), Some(1), "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_may_be_empty_and_a_missing_plane_refuses_the_map() {
+        let map = ChannelMap {
+            left: Vec::new(),
+            right: row(&[(1, 1.0)]),
+        };
+        let stereo = Downmix::mapped(&map, 2, ChannelLayout::Stereo).expect("stereo");
+        assert_eq!(weights(stereo.channel(0)), []);
+        assert_eq!(stereo.channel(1).unity(), Some(1));
+        let silent_term = ChannelMap {
+            left: row(&[(0, 1.0)]),
+            right: row(&[(2, 0.0)]),
+        };
+        assert_eq!(
+            Downmix::mapped(&silent_term, 2, ChannelLayout::Stereo),
+            None
+        );
+        assert_eq!(Downmix::mapped(&silent_term, 2, ChannelLayout::Mono), None);
     }
 
     #[test]

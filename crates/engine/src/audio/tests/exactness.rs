@@ -36,7 +36,7 @@ fn a_fade_out_reaches_silence_at_the_clip_edge_even_after_an_effect_tail() {
         ] {
             let mut clip = audio_clip("c1", "tone", 0, second);
             clip.audio.fade_out = MediaTime(second / 2);
-            clip.audio.fade_shape = shape;
+            clip.audio.fade_out_shape = shape;
             clip.audio.effects.clone_from(&effects);
             let mut base = project(vec![track("a1", vec![clip])], vec!["tone"]);
             base.audio.limiter = None;

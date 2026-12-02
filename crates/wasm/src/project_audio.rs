@@ -3,7 +3,7 @@
 //! needs a GPU.
 
 use alpha2_audio::TransportState;
-use alpha2_engine::{AudioContinuity, AudioRenderer, EngineProject};
+use alpha2_engine::{AudioContinuity, AudioRenderer, AudioTap, EngineProject};
 use alpha2_media::{Speaker, SpeakerLayout};
 use alpha2_time::MediaTime;
 use wasm_bindgen::prelude::*;
@@ -39,6 +39,11 @@ pub(crate) struct ProjectAudio {
     continuity: AudioContinuity,
     sources: AudioStore,
     missing: Vec<String>,
+    /// What `setAudioTaps` last chose, kept across project loads while the project has the
+    /// tapped tracks and buses.
+    taps: Vec<AudioTap>,
+    levels: bool,
+    mixed_frames: usize,
 }
 
 impl Default for ProjectAudio {
@@ -48,6 +53,9 @@ impl Default for ProjectAudio {
             continuity: AudioContinuity::Exact,
             sources: AudioStore::default(),
             missing: Vec::new(),
+            taps: Vec::new(),
+            levels: false,
+            mixed_frames: 0,
         }
     }
 }
@@ -56,10 +64,12 @@ impl ProjectAudio {
     /// A fresh mixer for `snapshot`, refused before anything changes.
     pub(crate) fn mixer_for(&self, snapshot: &EngineProject) -> Result<AudioRenderer, JsValue> {
         // DSP state from the old snapshot would not match the new graph.
-        let mut audio = AudioRenderer::new(snapshot, 2, crate::AUDIO_BLOCK)
+        let mut audio = AudioRenderer::with_taps(snapshot, 2, crate::AUDIO_BLOCK, &self.taps)
+            .or_else(|_| AudioRenderer::new(snapshot, 2, crate::AUDIO_BLOCK))
             .map_err(|error| typed_error(&error))?;
         // Loading ends any export, so the renderer mixes for preview.
         audio.set_continuity(self.continuity);
+        audio.set_levels(self.levels);
         Ok(audio)
     }
 
@@ -82,6 +92,10 @@ impl ProjectAudio {
             }
             _ => self.sources = AudioStore::new(sample_rate),
         }
+        if audio.taps() != self.taps.len() {
+            self.taps.clear();
+        }
+        self.mixed_frames = 0;
         self.audio = Some(audio);
     }
 
@@ -268,12 +282,54 @@ impl ProjectAudio {
             .iter()
             .map(ToString::to_string)
             .collect();
+        self.mixed_frames = status.frames;
         let channels = audio.channels();
         let mut output = Vec::with_capacity(channels * status.frames);
         for channel in 0..channels {
             output.extend_from_slice(&audio.channel(channel)[..status.frames]);
         }
         Ok(output)
+    }
+
+    pub(crate) fn set_taps(
+        &mut self,
+        project: Option<&EngineProject>,
+        taps: &str,
+    ) -> Result<(), JsValue> {
+        let taps: Vec<AudioTap> = serde_json::from_str(taps).map_err(|error| {
+            invalid_input(format!(
+                "audio taps are a JSON array of {{ node: {{ track }} or {{ bus }}, tap }}: {error}"
+            ))
+        })?;
+        let project = project.ok_or_else(|| invalid_state("no project is loaded"))?;
+        self.renderer_mut()?.set_taps(project, &taps).map_err(|_| {
+            invalid_input(format!(
+                "an audio tap names a track or bus of the project, and there are at most {} taps",
+                alpha2_engine::MAX_AUDIO_TAPS
+            ))
+        })?;
+        self.taps = taps;
+        self.mixed_frames = 0;
+        Ok(())
+    }
+
+    pub(crate) fn tap_channel(&self, index: u32, channel: u32) -> Vec<f32> {
+        self.audio.as_ref().map_or_else(Vec::new, |audio| {
+            let plane = audio.tap_channel(index as usize, channel as usize);
+            plane[..self.mixed_frames.min(plane.len())].to_vec()
+        })
+    }
+
+    pub(crate) fn set_levels(&mut self, enabled: bool) {
+        self.levels = enabled;
+        if let Some(audio) = self.audio.as_mut() {
+            audio.set_levels(enabled);
+        }
+    }
+
+    pub(crate) fn levels(&self) -> Result<String, JsValue> {
+        let levels = self.audio.as_ref().map_or(&[][..], AudioRenderer::levels);
+        serde_json::to_string(levels).map_err(|error| internal_error(error.to_string()))
     }
 
     pub(crate) fn set_loudness_metering(&mut self, enabled: bool) -> Result<(), JsValue> {

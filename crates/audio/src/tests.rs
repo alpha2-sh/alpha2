@@ -126,7 +126,10 @@ fn dsp_processors_are_block_size_invariant_below_minus_90_dbfs() {
         || Biquad::new(BiquadKind::Peaking, 1_200.0, 0.8, 4.0),
         &input,
     );
-    assert_processor_invariant(|| Compressor::new(-12.0, 4.0, 5.0, 80.0, 2.0), &input);
+    assert_processor_invariant(
+        || Compressor::new(CompressorSettings::new(-12.0, 4.0, 5.0, 80.0).lookahead(2.0)),
+        &input,
+    );
     assert_processor_invariant(|| SchroederReverb::new(0.7, 0.25, 0.4), &input);
 }
 
@@ -135,7 +138,10 @@ fn stateful_effects_continue_after_save_and_load() {
     let input: Vec<f32> = (0..2_048)
         .map(|index| libm::sinf((index as f32) * 0.021))
         .collect();
-    assert_state_continuity(|| Compressor::new(-18.0, 6.0, 3.0, 120.0, 1.0), &input);
+    assert_state_continuity(
+        || Compressor::new(CompressorSettings::new(-18.0, 6.0, 3.0, 120.0).lookahead(1.0)),
+        &input,
+    );
     assert_state_continuity(|| SchroederReverb::new(0.6, 0.4, 0.5), &input);
 }
 
@@ -219,7 +225,7 @@ fn non_finite_samples_do_not_poison_audio_detectors() {
     assert!((limited[1] - 0.5).abs() < f32::EPSILON);
 
     let mut compressed = [0.0; 3];
-    let mut compressor = Compressor::new(-12.0, 4.0, 5.0, 80.0, 0.0);
+    let mut compressor = Compressor::new(CompressorSettings::new(-12.0, 4.0, 5.0, 80.0));
     compressor.prepare(48_000, 3);
     compressor.process(&context(0), &[&input], &mut [&mut compressed]);
     assert!(compressed.iter().all(|sample| sample.is_finite()));
@@ -241,7 +247,9 @@ fn graph_state_transfers_across_offline_chunk_boundaries() {
         let mut graph = AudioGraph::new(ChannelLayout::Mono, 1);
         graph
             .master_mut()
-            .push(Compressor::new(-18.0, 4.0, 2.0, 90.0, 1.0))
+            .push(Compressor::new(
+                CompressorSettings::new(-18.0, 4.0, 2.0, 90.0).lookahead(1.0),
+            ))
             .expect("one input");
         graph.prepare(48_000, 256);
         graph
@@ -696,7 +704,8 @@ fn a_compressor_follows_its_static_curve_and_is_exactly_unity_under_it() {
         (-30.0, -36.0, 100.0),
     ] {
         let amplitude = libm::exp10f(level_db / 20.0);
-        let mut compressor = Compressor::new(threshold_db, ratio, 1.0, 50.0, 0.0);
+        let mut compressor =
+            Compressor::new(CompressorSettings::new(threshold_db, ratio, 1.0, 50.0));
         compressor.prepare(48_000, 4_800);
         let input = vec![amplitude; 4_800];
         let mut output = vec![0.0; 4_800];
@@ -710,7 +719,7 @@ fn a_compressor_follows_its_static_curve_and_is_exactly_unity_under_it() {
     }
     for level_db in [-24.0_f32, -24.01, -60.0, -200.0] {
         let amplitude = libm::exp10f(level_db / 20.0);
-        let mut compressor = Compressor::new(-24.0, 4.0, 1.0, 50.0, 0.0);
+        let mut compressor = Compressor::new(CompressorSettings::new(-24.0, 4.0, 1.0, 50.0));
         compressor.prepare(48_000, 4_800);
         let input = vec![amplitude; 4_800];
         let mut output = vec![0.0; 4_800];
@@ -772,7 +781,9 @@ fn a_chain_that_is_not_prepared_passes_its_input_through() {
     grown.push(Gain::new(0.5)).expect("one input");
     grown.prepare(48_000, 8);
     grown
-        .push(Compressor::new(-60.0, 100.0, 0.1, 10.0, 0.0))
+        .push(Compressor::new(CompressorSettings::new(
+            -60.0, 100.0, 0.1, 10.0,
+        )))
         .expect("one input");
     assert_samples_close(&run(&mut grown), &input);
     grown.prepare(48_000, 8);
@@ -859,7 +870,7 @@ fn run_chain(chain: &mut ProcessorChain, input: &[f32], block: usize) -> Vec<f32
 
 /// A compressor that never reaches its threshold: a pure 10 ms (480-sample) delay.
 fn lookahead_delay() -> Compressor {
-    Compressor::new(0.0, 4.0, 5.0, 80.0, 10.0)
+    Compressor::new(CompressorSettings::new(0.0, 4.0, 5.0, 80.0).lookahead(10.0))
 }
 
 /// The output of `addressed` after a 480-sample lookahead, fed one second of a constant in
@@ -922,7 +933,9 @@ fn a_bypassed_chain_keeps_its_latency_and_its_nodes_keep_running() {
         let name = format!("in place {in_place}, recorded {recorded}");
         let mut chain = ProcessorChain::new(ChannelLayout::Mono);
         chain
-            .push(Compressor::new(-12.0, 4.0, 10.0, 100.0, 50.0))
+            .push(Compressor::new(
+                CompressorSettings::new(-12.0, 4.0, 10.0, 100.0).lookahead(50.0),
+            ))
             .expect("one input");
         if recorded {
             // The chain keeps an input record from the first `set_bypass`, before prepare.
@@ -972,7 +985,9 @@ fn a_bypassed_chain_keeps_its_latency_and_its_nodes_keep_running() {
             let state = chain.save_state();
             let mut restored = ProcessorChain::new(ChannelLayout::Mono);
             restored
-                .push(Compressor::new(-12.0, 4.0, 10.0, 100.0, 50.0))
+                .push(Compressor::new(
+                    CompressorSettings::new(-12.0, 4.0, 10.0, 100.0).lookahead(50.0),
+                ))
                 .expect("one input");
             restored.set_bypass(true);
             restored.prepare(48_000, 512);
@@ -1139,7 +1154,11 @@ fn a_processor_refuses_a_state_it_cannot_take_whole() {
     nan_z2[24..].copy_from_slice(&f64::NAN.to_le_bytes());
     assert_refused(&mut biquad, &StateBlob::new(nan_z2), "biquad with a NaN z2");
 
-    let mut compressor = played(Compressor::new(-30.0, 4.0, 1.0, 50.0, 5.0), 48_000, 0.0);
+    let mut compressor = played(
+        Compressor::new(CompressorSettings::new(-30.0, 4.0, 1.0, 50.0).lookahead(5.0)),
+        48_000,
+        0.0,
+    );
     let saved = compressor.save_state();
     assert_refused(
         &mut compressor,
@@ -1171,7 +1190,9 @@ fn a_chain_refuses_a_state_one_of_its_nodes_cannot_take_and_keeps_the_others() {
             .push(SchroederReverb::new(0.6, 0.4, 0.5))
             .expect("one input");
         chain
-            .push(Compressor::new(-30.0, 4.0, 1.0, 50.0, lookahead_ms))
+            .push(Compressor::new(
+                CompressorSettings::new(-30.0, 4.0, 1.0, 50.0).lookahead(lookahead_ms),
+            ))
             .expect("one input");
         chain.prepare(sample_rate, 256);
         let input = (0..256)
@@ -1229,7 +1250,9 @@ fn a_graph_refuses_a_state_one_of_its_chains_cannot_take_and_keeps_the_others() 
         graph
             .track_bus_mut(1)
             .expect("bus")
-            .push(Compressor::new(-30.0, 4.0, 1.0, 50.0, lookahead_ms))
+            .push(Compressor::new(
+                CompressorSettings::new(-30.0, 4.0, 1.0, 50.0).lookahead(lookahead_ms),
+            ))
             .expect("one input");
         graph.prepare(48_000, 256);
         let input = (0..256)
@@ -1341,4 +1364,275 @@ fn an_interpolator_widens_with_speed_up_to_its_bound_and_keeps_a_constant_consta
             assert_eq!(peak, nearest, "speed {speed} at {fraction}");
         }
     }
+}
+
+#[test]
+fn a_delay_line_delays_each_channel_by_its_length_in_any_block_size() {
+    let input: Vec<f32> = (1..=40_u8).map(f32::from).collect();
+    let delayed_in = |blocks: &[usize]| {
+        let mut line = DelayLine::new(7, 2);
+        let mut output = [vec![0.0; 40], vec![0.0; 40]];
+        let mut at = 0;
+        for &frames in blocks.iter().cycle() {
+            if at == input.len() {
+                break;
+            }
+            let end = (at + frames).min(input.len());
+            line.process(0, &input[at..end], &mut output[0][at..end]);
+            output[1][at..end].copy_from_slice(&input[at..end]);
+            line.process_in_place(1, &mut output[1][at..end]);
+            line.advance(end - at);
+            at = end;
+        }
+        output
+    };
+    let whole = delayed_in(&[40]);
+    assert_eq!(DelayLine::new(7, 2).samples(), 7);
+    assert!(whole[0][..7].iter().all(|&sample| sample == 0.0));
+    assert_eq!(whole[0][7..], input[..33]);
+    assert_eq!(whole[1], whole[0]);
+    for blocks in [&[1][..], &[3, 11], &[7], &[8, 5]] {
+        assert_eq!(delayed_in(blocks), whole, "blocks of {blocks:?}");
+    }
+
+    let mut through = DelayLine::new(0, 1);
+    let mut output = [0.0; 3];
+    through.process(0, &input[..3], &mut output);
+    through.advance(3);
+    assert_eq!(output, input[..3]);
+}
+
+#[test]
+fn a_delay_line_saves_and_restores_what_it_holds() {
+    let mut line = DelayLine::new(5, 1);
+    let mut scratch = [0.0; 3];
+    line.process(0, &[1.0, 2.0, 3.0], &mut scratch);
+    line.advance(3);
+    let state = line.save_state();
+
+    let mut restored = DelayLine::new(5, 1);
+    restored.load_state(&state).expect("the same length");
+    let mut expected = [0.0; 6];
+    let mut output = [0.0; 6];
+    line.process(0, &[0.0; 6], &mut expected);
+    restored.process(0, &[0.0; 6], &mut output);
+    assert_eq!(output, expected);
+    assert_eq!(output, [0.0, 0.0, 1.0, 2.0, 3.0, 0.0]);
+
+    assert_eq!(
+        DelayLine::new(4, 1).load_state(&state),
+        Err(StateError::Mismatch)
+    );
+    restored.reset();
+    restored.process(0, &[0.0; 6], &mut output);
+    assert!(output.iter().all(|&sample| sample == 0.0));
+}
+
+fn keyed_chain(ducker: Ducker) -> ProcessorChain {
+    let mut chain = ProcessorChain::new(ChannelLayout::Stereo);
+    assert_eq!(chain.push_keyed(ducker), Ok(0));
+    chain.prepare(48_000, 64);
+    chain
+}
+
+fn program_and_key() -> ([Vec<f32>; 2], [Vec<f32>; 2]) {
+    let program = [
+        (0..300_u16)
+            .map(|index| f32::from(index % 37) / 40.0 - 0.4)
+            .collect(),
+        (0..300_u16)
+            .map(|index| f32::from(index % 23) / 30.0 - 0.3)
+            .collect(),
+    ];
+    let key = [
+        (0..300_u16)
+            .map(|index| if (80..200).contains(&index) { 0.8 } else { 0.0 })
+            .collect(),
+        (0..300_u16)
+            .map(|index| {
+                if (120..160).contains(&index) {
+                    -0.5
+                } else {
+                    0.0
+                }
+            })
+            .collect(),
+    ];
+    (program, key)
+}
+
+#[test]
+fn a_keyed_node_in_a_chain_is_the_processor_alone() {
+    let (program, key) = program_and_key();
+    let mut alone = Ducker::new(0.05, -18.0, 2.0, 30.0);
+    alone.prepare(48_000, 300);
+    let mut expected = [vec![0.0; 300], vec![0.0; 300]];
+    {
+        let [left, right] = &mut expected;
+        alone.process(
+            &context(0),
+            &[&program[0], &program[1], &key[0], &key[1]],
+            &mut [left, right],
+        );
+    }
+
+    let mut chain = keyed_chain(Ducker::new(0.05, -18.0, 2.0, 30.0));
+    assert_eq!(chain.key_slots(), 1);
+    let mut output = [vec![0.0; 300], vec![0.0; 300]];
+    for (start, end) in [(0, 100), (100, 101), (101, 300)] {
+        let [left, right] = &mut output;
+        chain.process_keyed(
+            &context(i64::try_from(start).expect("small")),
+            &[&program[0][start..end], &program[1][start..end]],
+            &[[&key[0][start..end], &key[1][start..end]]],
+            &mut [&mut left[start..end], &mut right[start..end]],
+        );
+    }
+    assert_eq!(output, expected);
+    assert!(
+        output[0][150].abs() < program[0][150].abs(),
+        "the key ducks the program"
+    );
+}
+
+#[test]
+fn a_missing_key_is_silence() {
+    let (program, key) = program_and_key();
+    let silent = [vec![0.0; 300], vec![0.0; 300]];
+    let run = |keys: &[[&[f32]; 2]]| {
+        let mut chain = keyed_chain(Ducker::new(0.05, -18.0, 2.0, 30.0));
+        let mut output = [vec![0.0; 300], vec![0.0; 300]];
+        let [left, right] = &mut output;
+        chain.process_keyed(
+            &context(0),
+            &[&program[0], &program[1]],
+            keys,
+            &mut [left, right],
+        );
+        output
+    };
+    let with_silence = run(&[[&silent[0], &silent[1]]]);
+    assert_eq!(
+        with_silence, program,
+        "a silent key leaves the program as it is"
+    );
+    assert_eq!(run(&[]), with_silence, "no key");
+    assert_eq!(
+        run(&[[&key[0][..10], &key[1][..10]]]),
+        with_silence,
+        "a key shorter than the block"
+    );
+
+    let mut unkeyed = keyed_chain(Ducker::new(0.05, -18.0, 2.0, 30.0));
+    let mut output = [vec![0.0; 300], vec![0.0; 300]];
+    let [left, right] = &mut output;
+    unkeyed.process(&context(0), &[&program[0], &program[1]], &mut [left, right]);
+    assert_eq!(output, with_silence, "`process` supplies no key");
+}
+
+#[test]
+fn a_chain_with_keys_saves_and_loads_its_state() {
+    let (program, key) = program_and_key();
+    let run = |chain: &mut ProcessorChain, range: core::ops::Range<usize>| {
+        let mut output = [vec![0.0; range.len()], vec![0.0; range.len()]];
+        let [left, right] = &mut output;
+        chain.process_keyed(
+            &context(i64::try_from(range.start).expect("small")),
+            &[&program[0][range.clone()], &program[1][range.clone()]],
+            &[[&key[0][range.clone()], &key[1][range]]],
+            &mut [left, right],
+        );
+        output
+    };
+    let mut first = keyed_chain(Ducker::new(0.05, -18.0, 2.0, 30.0));
+    run(&mut first, 0..130);
+    let state = first.save_state();
+    let continued = run(&mut first, 130..300);
+
+    let mut second = keyed_chain(Ducker::new(0.05, -18.0, 2.0, 30.0));
+    second.load_state(&state).expect("the same chain");
+    assert_eq!(run(&mut second, 130..300), continued);
+    let mut fresh = keyed_chain(Ducker::new(0.05, -18.0, 2.0, 30.0));
+    assert!(
+        run(&mut fresh, 130..300) != continued,
+        "the envelope was mid-release"
+    );
+}
+
+#[test]
+fn a_chain_takes_a_processor_by_the_inputs_it_reads() {
+    let mut chain = ProcessorChain::new(ChannelLayout::Stereo);
+    assert_eq!(
+        chain.push(Ducker::new(0.05, -18.0, 2.0, 30.0)),
+        Err(ChainError::MultipleInputs)
+    );
+    assert_eq!(chain.push_keyed(Gain::new(0.5)), Err(ChainError::NotKeyed));
+    assert_eq!(
+        chain.push_keyed(Compressor::new(CompressorSettings::new(
+            -20.0, 4.0, 5.0, 50.0
+        ))),
+        Err(ChainError::NotKeyed)
+    );
+    assert_eq!(
+        chain.push(Compressor::new(
+            CompressorSettings::new(-20.0, 4.0, 5.0, 50.0).lookahead(2.0)
+        )),
+        Ok(())
+    );
+    assert_eq!(
+        chain.push_keyed(
+            Compressor::new(CompressorSettings::new(-20.0, 4.0, 5.0, 50.0).lookahead(1.0)).keyed()
+        ),
+        Ok(0)
+    );
+    assert_eq!(chain.push_keyed(Ducker::new(0.05, -18.0, 2.0, 30.0)), Ok(1));
+    assert_eq!(
+        chain.push(Compressor::new(
+            CompressorSettings::new(-20.0, 4.0, 5.0, 50.0).lookahead(0.5)
+        )),
+        Ok(())
+    );
+    assert_eq!(chain.latency_from(0), 0, "unprepared");
+    chain.prepare(48_000, 64);
+    assert_eq!(chain.key_slots(), 2);
+    assert_eq!(
+        [0, 1, 2, 3, 4].map(|index| chain.latency_from(index)),
+        [96 + 48 + 24, 48 + 24, 24, 24, 0]
+    );
+    assert_eq!(chain.latency_samples(), chain.latency_from(0));
+}
+
+#[test]
+fn a_keyed_compressor_follows_its_key_not_its_program() {
+    let quiet = vec![0.01_f32; 2_000];
+    let loud = vec![0.9_f32; 2_000];
+    let run = |compressor: Compressor, inputs: &[&[f32]]| {
+        let mut compressor = compressor;
+        compressor.prepare(48_000, 2_000);
+        let mut output = vec![0.0; 2_000];
+        compressor.process(&context(0), inputs, &mut [&mut output]);
+        output
+    };
+    let settings = || Compressor::new(CompressorSettings::new(-20.0, 4.0, 1.0, 50.0));
+    assert_eq!(settings().keyed().inputs_per_output(), 2);
+    assert_eq!(settings().inputs_per_output(), 1);
+
+    let keyed_by_loud = run(settings().keyed(), &[&quiet, &loud]);
+    assert!(
+        keyed_by_loud[1_999] < 0.004,
+        "a quiet program under a loud key is reduced: {}",
+        keyed_by_loud[1_999]
+    );
+    let keyed_by_quiet = run(settings().keyed(), &[&loud, &quiet]);
+    assert_eq!(
+        keyed_by_quiet, loud,
+        "a loud program under a quiet key is not"
+    );
+
+    let own = run(settings(), &[&loud]);
+    assert_eq!(
+        run(settings().keyed(), &[&loud, &loud]),
+        own,
+        "keyed by its own program"
+    );
 }
