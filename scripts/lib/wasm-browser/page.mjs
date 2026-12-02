@@ -123,7 +123,7 @@ export const IMPORTS = {
   "alpha2/audio-worklet": "/packages/js/alpha2/dist/audio-worklet.js",
   "alpha2/captions": "/packages/js/alpha2/dist/captions.js",
   "alpha2/containers": "/packages/js/alpha2/dist/containers.js",
-  "alpha2/curves": "/packages/js/alpha2/dist/curve-kernel.js",
+  "alpha2/curves": "/packages/js/alpha2/dist/curves.js",
   "alpha2/effects": "/packages/js/alpha2/dist/effects.js",
   "alpha2/export-destination": "/packages/js/alpha2/dist/export-destination.js",
   "alpha2/export-failure": "/packages/js/alpha2/dist/export-failure.js",
