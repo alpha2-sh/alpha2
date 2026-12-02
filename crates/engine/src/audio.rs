@@ -1075,7 +1075,7 @@ impl AudioRenderer {
 
     fn measure_levels(&mut self, start: i64, frames: usize, context: &SampleContext<'_>) {
         let channels = self.layout.channels();
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss, reason = "a block length")]
         let root_mean = |sum_of_squares: f32| libm::sqrtf(sum_of_squares / frames.max(1) as f32);
         let mixed = self.nodes.iter().filter(|node| node.processed);
         for (node, levels) in mixed.zip(&mut self.levels) {

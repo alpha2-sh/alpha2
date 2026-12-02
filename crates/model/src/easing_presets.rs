@@ -156,7 +156,10 @@ fn family_of(name: &str) -> Option<(&'static str, usize)> {
 pub fn named(name: &str) -> Option<Easing> {
     const THIRD: f32 = 1.0 / 3.0;
     let bezier = |y1: f64, y2: f64| {
-        #[allow(clippy::cast_possible_truncation)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "handles are stored as `f32`"
+        )]
         Easing::CubicBezier(CubicBezier::new(THIRD, y1 as f32, 2.0 * THIRD, y2 as f32))
     };
     let css = |x1, y1, x2, y2| Easing::CubicBezier(CubicBezier::new(x1, y1, x2, y2));
@@ -232,7 +235,10 @@ pub fn sampled(function: impl Fn(f64) -> f64, tolerance: f64, max_points: usize)
         errors[worst] = measure(a, middle);
         errors.insert(worst + 1, measure(middle, b));
     }
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "easing points are stored as `f32`"
+    )]
     let points = xs[1..xs.len() - 1]
         .iter()
         .map(|x| EasingPoint {

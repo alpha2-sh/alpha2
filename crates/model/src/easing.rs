@@ -168,7 +168,10 @@ fn rise_over_run(rise: f64, run: f64) -> f64 {
 
 const SETTLE_STEPS: usize = 32;
 
-#[allow(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "time handles are stored as `f32`"
+)]
 fn settle_time_handles(x1: f64, x2: f64) -> (f32, f32) {
     let step = |value: f32, direction: f64| {
         if direction > 0.0 {
@@ -430,7 +433,10 @@ impl ValueBezier {
     ///
     /// Uses only the operations of [`CubicBezier::apply`], so every platform gets the same bits.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "values and handles are stored as `f32`"
+    )]
     pub fn between(self, from: f32, to: f32, start: f64, end: f64) -> (f32, f32, Self) {
         let time = self.weights().map(|(x1, x2)| TimeCurve::new(x1, x2));
         let parameter = |progress: f64| {
@@ -490,7 +496,10 @@ impl ValueBezier {
     /// The same curve between other end values: its control points stay where they are while
     /// the segment's ends move from `from`, `to` to `new_from`, `new_to`.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "clamped to the `f32` range first"
+    )]
     pub fn rebased(self, from: f32, to: f32, new_from: f32, new_to: f32) -> Self {
         let narrow = |value: f64| value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
         Self {
@@ -743,7 +752,10 @@ pub fn easing_points_range(points: &[EasingPoint]) -> [f64; 2] {
     })
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "easing points are stored as `f32`"
+)]
 fn rising_points(points: impl Iterator<Item = (f64, f64)>) -> Vec<EasingPoint> {
     let mut rising: Vec<EasingPoint> = Vec::new();
     for (x, y) in points {

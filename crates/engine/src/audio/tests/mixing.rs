@@ -319,7 +319,7 @@ fn each_fade_end_has_its_shape() {
         }
         envelope
     };
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "ticks of a short fade")]
     let progress = |ticks: i64| (ticks as f32 / fade as f32).clamp(0.0, 1.0);
     for (fade_in_shape, fade_out_shape) in [
         (FadeShape::Linear, FadeShape::EqualPower),

@@ -564,7 +564,7 @@ pub extern "C" fn alpha2_stretch_hash() -> u64 {
 
 /// The wasm entry point for [`integer_pcm_hash`].
 #[cfg(target_arch = "wasm32")]
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "exported by name to the wasm harness")]
 #[unsafe(no_mangle)]
 pub extern "C" fn alpha2_integer_pcm_hash() -> u64 {
     integer_pcm_hash()
@@ -572,7 +572,7 @@ pub extern "C" fn alpha2_integer_pcm_hash() -> u64 {
 
 /// The wasm entry point for [`mapped_and_pitched_mix_hash`].
 #[cfg(target_arch = "wasm32")]
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "exported by name to the wasm harness")]
 #[unsafe(no_mangle)]
 pub extern "C" fn alpha2_mapped_and_pitched_mix_hash() -> u64 {
     mapped_and_pitched_mix_hash()
@@ -580,7 +580,7 @@ pub extern "C" fn alpha2_mapped_and_pitched_mix_hash() -> u64 {
 
 /// The wasm entry point for [`tapped_bus_hash`].
 #[cfg(target_arch = "wasm32")]
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "exported by name to the wasm harness")]
 #[unsafe(no_mangle)]
 pub extern "C" fn alpha2_tapped_bus_hash() -> u64 {
     tapped_bus_hash()
@@ -588,7 +588,7 @@ pub extern "C" fn alpha2_tapped_bus_hash() -> u64 {
 
 /// The wasm entry point for [`curved_mix_hash`].
 #[cfg(target_arch = "wasm32")]
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "exported by name to the wasm harness")]
 #[unsafe(no_mangle)]
 pub extern "C" fn alpha2_curved_mix_hash() -> u64 {
     curved_mix_hash()
@@ -596,7 +596,7 @@ pub extern "C" fn alpha2_curved_mix_hash() -> u64 {
 
 /// The wasm entry point for [`bus_mix_hash`].
 #[cfg(target_arch = "wasm32")]
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "exported by name to the wasm harness")]
 #[unsafe(no_mangle)]
 pub extern "C" fn alpha2_bus_mix_hash() -> u64 {
     bus_mix_hash()

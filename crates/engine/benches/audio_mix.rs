@@ -243,7 +243,7 @@ fn routed_case(buses: bool) {
         for index in 0..blocks {
             render(i64::try_from(index).expect("small") * frames);
         }
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss, reason = "a count of blocks")]
         let each = started.elapsed().as_secs_f64() / blocks as f64;
         per_block = each;
     }
@@ -254,11 +254,11 @@ fn routed_case(buses: bool) {
     for index in 0..SEEKS {
         render(targets[index % 2]);
     }
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a count of seeks")]
     let per_seek = started.elapsed().as_secs_f64() / SEEKS as f64;
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a count of samples")]
     let history = renderer.required_history_samples() as f64 / f64::from(RATE);
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a block length")]
     let realtime = BLOCK as f64 / f64::from(RATE) / per_block;
     println!(
         "audio_routed tracks={ROUTED_TRACKS} buses={} rate={RATE} block={BLOCK} \
@@ -411,7 +411,7 @@ fn tapped_case(taps: usize, levels: bool) {
             black_box(renderer.levels());
         }
         if pass == 1 {
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(clippy::cast_precision_loss, reason = "a count of blocks")]
             let per_block = started.elapsed().as_secs_f64() / blocks as f64;
             println!(
                 "audio_tapped tracks={ROUTED_TRACKS} buses=8 rate={RATE} block={BLOCK} taps={taps} \
@@ -445,7 +445,7 @@ fn band_case(swept: bool) {
             black_box(renderer.channel(0));
         }
         if pass == 1 {
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(clippy::cast_precision_loss, reason = "a count of blocks")]
             let per_block = started.elapsed().as_secs_f64() / blocks as f64;
             println!(
                 "audio_band clips={CLIPS} rate={rate} block={BLOCK} band={} us_per_block={:.2}",

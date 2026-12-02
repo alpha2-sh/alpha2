@@ -94,7 +94,7 @@ fn noise(seed: u32) -> Vec<f32> {
     (0..RATE as usize * 2)
         .map(|_| {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(clippy::cast_precision_loss, reason = "24 bits are exact in `f32`")]
             let value = (state >> 8) as f32 / 8_388_608.0 - 1.0;
             value
         })

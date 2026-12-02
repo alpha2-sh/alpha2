@@ -2775,7 +2775,7 @@ fn css_linear(stops: &[&str]) -> Option<Easing> {
     while index < last {
         let next = (index + 1..=last).find(|next| points[*next].1.is_some())?;
         let (from, to) = (points[index].1?, points[next].1?);
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss, reason = "a count of stops")]
         for (offset, point) in points[index + 1..next].iter_mut().enumerate() {
             let share = (offset + 1) as f64 / (next - index) as f64;
             point.1 = Some(from + (to - from) * share);
@@ -2783,9 +2783,11 @@ fn css_linear(stops: &[&str]) -> Option<Easing> {
         index = next;
     }
     let at = |index: usize| points[index].1.zip(Some(points[index].0));
-    #[allow(clippy::float_cmp)]
     let ends = at(0)? == (0.0, 0.0) && at(last)? == (1.0, 1.0);
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "easing points are stored as `f32`"
+    )]
     let table: Vec<alpha2_model::EasingPoint> = (1..last)
         .map(|index| {
             at(index).map(|(x, y)| alpha2_model::EasingPoint {

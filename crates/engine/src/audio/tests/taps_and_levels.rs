@@ -311,7 +311,7 @@ fn levels_are_the_peak_and_rms_of_the_block() {
                 sums[lane] = sums[2 * lane] + sums[2 * lane + 1];
             }
         }
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss, reason = "a block length")]
         let rms = libm::sqrtf(sums[0] / frames as f32);
         (peak.to_bits(), rms.to_bits())
     };

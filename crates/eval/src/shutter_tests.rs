@@ -140,7 +140,7 @@ fn shutter_samples_read_keyframes_and_data_at_their_own_times() {
             *sample,
             sample_visual(motion, MediaTime(ticks), aspect, &clip.data)
         );
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss, reason = "a short span of ticks")]
         let along = ticks as f32 / 240_000.0;
         assert!((sample.position.x - along).abs() < 1e-6, "{sample:?}");
         assert!((sample.rotation_degrees - 360.0 * along).abs() < 1e-3);
