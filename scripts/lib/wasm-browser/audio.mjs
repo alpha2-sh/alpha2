@@ -491,6 +491,7 @@ const wholeRange = (engine, taps = 0) => {
   }
   return whole;
 };
+const outputBuffer = (sink) => /** @type {{ readonly buffer: ArrayBuffer }} */ (sink.output).buffer;
 const sameBytes = (left, right) => left.length === right.length && left.every((byte, index) => byte === right[index]);
 `;
 
@@ -498,11 +499,11 @@ export function audioOnlyWavIsTheMix() {
   return `${FIXTURE_ENGINE}
 const whole = wholeRange(fixtureEngine()).mix;
 const results = {};
-for (const codec of ["pcm-f32", "pcm-s24", "pcm-s16"]) {
+for (const codec of /** @type {const} */ (["pcm-f32", "pcm-s24", "pcm-s16"])) {
   const engine = fixtureEngine();
   const sink = new MediabunnyAudioSink({ container: "wav", codec, destination: { kind: "memory", maxBytes: 1 << 24 } });
   await renderOfflineAudio(BigInt(RANGE.frames), [1024, 333, 4096], async (start, frames) => mixBlock(engine, start, frames), sink);
-  const bytes = new Uint8Array(sink.output.buffer);
+  const bytes = new Uint8Array(outputBuffer(sink));
   results[codec] = bytes.length === 44 + RANGE.frames * 2 * (codec === "pcm-f32" ? 4 : codec === "pcm-s24" ? 3 : 2)
     && sameBytes(bytes.subarray(44), interleavePcm(codec, whole, RANGE.frames));
 }
@@ -519,7 +520,7 @@ if (typeof AudioEncoder === "undefined") {
   report({ skipped: "this browser has no WebCodecs AudioEncoder", capability: "webcodecs-audio" });
 } else {
   const written = {};
-  for (const [container, codec] of [["mp4", "aac"], ["webm", "opus"], ["mkv", "opus"], ["mov", "aac"]]) {
+  for (const [container, codec] of /** @type {const} */ ([["mp4", "aac"], ["webm", "opus"], ["mkv", "opus"], ["mov", "aac"]])) {
     const sampleRate = await audioEncoderSampleRate(codec, { sampleRate: fixture.sampleRate, numberOfChannels: 2, bitrate: 128000 });
     if (sampleRate === null) {
       written[container] = "no " + codec + " encoder";
@@ -532,7 +533,7 @@ if (typeof AudioEncoder === "undefined") {
       destination: { kind: "memory", maxBytes: 1 << 24 },
     });
     await renderOfflineAudio(BigInt(RANGE.frames), [4096], async (start, frames) => mixBlock(engine, start, frames), sink);
-    const input = new mb.Input({ source: new mb.BufferSource(sink.output.buffer), formats: mb.ALL_FORMATS });
+    const input = new mb.Input({ source: new mb.BufferSource(outputBuffer(sink)), formats: mb.ALL_FORMATS });
     try {
       const tracks = await input.getTracks();
       const audio = await input.getPrimaryAudioTrack();
@@ -573,7 +574,7 @@ await renderOfflineAudio(BigInt(RANGE.frames), [1024, 777], async (start, frames
   return block;
 }, main);
 for (const sink of sinks) await sink.finish();
-const data = (sink) => new Uint8Array(sink.output.buffer).subarray(44);
+const data = (sink) => new Uint8Array(outputBuffer(sink)).subarray(44);
 const stems = taps.map((tap, index) => ({
   node: tap.node,
   same: sameBytes(data(sinks[index]), interleavePcm("pcm-f32", whole.taps[index], RANGE.frames)),
