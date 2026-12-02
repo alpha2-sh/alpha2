@@ -39,6 +39,14 @@ print(result["output"], result["videoPipeline"], result["frames"])
   after the export started over (the host moved a GPU-resident export to the readback path, or the
   client reran it with software decode after a hardware decoder stalled), the only report in which
   `completed` goes back to 0.
+- `alpha2.export_audio(project, "mix.wav", assets=...)` writes the mix alone, with no video: PCM in
+  a WAVE file (`pcm-f32` by default; `audio_codec="pcm-s24"` or `"pcm-s16"`), or one AAC or Opus
+  stream in `.m4a`, `.mp4`, `.mov`, `.mkv` or `.webm`, over the range `export` covers. The host
+  opens no renderer or GPU device for it, so it runs on a machine without a GPU, and it returns an
+  `alpha2.results.AudioExportResult`. `stems=[{"node": {"bus": "music"}, "output": "music.wav"}]`,
+  on `export` or `export_audio`, also writes that track's or bus's signal as a file of its own,
+  read before the master (`"tap": "pre_fader"` reads it before its fader and pan); at most 32.
+  `python -m alpha2 export --no-video` is the command-line form.
 - The package installs no command. Its command line is `python -m alpha2` with `install`,
   `export`, `still`, `mcp` and `capabilities`. The `alpha2` program in a
   [native archive](https://github.com/alpha2-sh/alpha2/blob/main/docs/native.md) is another
@@ -323,7 +331,7 @@ edited = alpha2.edit.apply(
 ```
 
 Kept moments render as before for clip picture and sound, clip keyframes, captions,
-timeline-anchored data and track and master automation; a matte or a binding read through another clip follows the part beside it
+timeline-anchored data and track, bus and master automation; a matte or a binding read through another clip follows the part beside it
 or the edit is refused (`matte_source`, `read_through`). The host protocol lists what is not exact
 in this release. `project_json` is the same bytes on every surface.
 A refusal raises `alpha2.Alpha2EditError`, whose `refusal` names why (`unknown_data`,
