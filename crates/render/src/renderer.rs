@@ -410,8 +410,7 @@ impl QualityState {
 }
 
 impl Renderer {
-    /// Layers an 8-bit intermediate sums as equal shares of one picture within two codes of the
-    /// exact sum.
+    /// Most layers an 8-bit intermediate sums as equal shares of one picture.
     pub const EIGHT_BIT_SUMMED_LAYERS: u32 = 8;
 
     pub(crate) fn uniform_alignment(&self) -> u64 {
@@ -1057,9 +1056,9 @@ impl Renderer {
     }
 
     /// Most layers one composite may sum as equal shares of a picture (plus-lighter at an opacity
-    /// of one over their number) and stay within two 8-bit codes of the exact sum: `None` on a
-    /// half-float intermediate, [`Self::EIGHT_BIT_SUMMED_LAYERS`] on an 8-bit one, which rounds
-    /// every stored pass.
+    /// of one over their number): `None` on a half-float intermediate,
+    /// [`Self::EIGHT_BIT_SUMMED_LAYERS`] on an 8-bit one, which rounds every stored pass, so its
+    /// sum can be a few 8-bit codes from the exact one and differ between devices.
     #[must_use]
     pub fn max_summed_layers(&self) -> Option<u32> {
         (self.intermediate_format() == wgpu::TextureFormat::Rgba8Unorm)
