@@ -73,6 +73,8 @@ impl CubicBezier {
     /// The part of the curve between linear progress `from` and `to`, rescaled to the unit
     /// square, so that it shows the same output over that part of a segment. `None` when the
     /// output is equal at both ends (or the part is empty), which no rescaled curve can show.
+    /// The part's time coordinates may leave `0..=1`, as far as a curve that never runs
+    /// backwards allows.
     ///
     /// Uses only the operations of [`Self::apply`], so every platform gets the same bits.
     #[must_use]
@@ -102,13 +104,35 @@ impl CubicBezier {
         if width <= 0.0 || height == 0.0 {
             return None;
         }
+        let (x1, x2) = settle_time_handles((x[1] - x[0]) / width, (x[2] - x[0]) / width);
         let curve = Self::new(
-            ((x[1] - x[0]) / width).clamp(0.0, 1.0) as f32,
+            x1,
             ((y[1] - y[0]) / height) as f32,
-            ((x[2] - x[0]) / width).clamp(0.0, 1.0) as f32,
+            x2,
             ((y[2] - y[0]) / height) as f32,
         );
         curve.is_valid().then_some(curve)
+    }
+
+    /// The curve played backwards: its output at `progress` is one minus this curve's at
+    /// `1 - progress`.
+    #[must_use]
+    pub fn reversed(self) -> Self {
+        let (x1, x2) = settle_time_handles(1.0 - f64::from(self.x2), 1.0 - f64::from(self.x1));
+        Self::new(x1, 1.0 - self.y2, x2, 1.0 - self.y1)
+    }
+
+    /// The slope of the output at linear `progress` (clamped to `0..=1`), in output per
+    /// progress. Always finite: a vertical tangent gives the largest finite `f64` with the
+    /// slope's sign.
+    #[must_use]
+    pub fn slope(self, progress: f64) -> f64 {
+        let time = self.time();
+        let u = time.parameter_within(progress);
+        rise_over_run(
+            slope(u, f64::from(self.y1), f64::from(self.y2)),
+            slope(u, time.x1, time.x2),
+        )
     }
 
     /// The slope of the output where the curve starts (`at_end` false) or ends: that of the
@@ -128,6 +152,54 @@ impl CubicBezier {
     fn time(self) -> TimeCurve {
         TimeCurve::new(self.x1, self.x2)
     }
+}
+
+fn rise_over_run(rise: f64, run: f64) -> f64 {
+    if run >= MIN_RUN {
+        rise / run
+    } else if rise > 0.0 {
+        VERTICAL_SLOPE
+    } else if rise < 0.0 {
+        -VERTICAL_SLOPE
+    } else {
+        0.0
+    }
+}
+
+const SETTLE_STEPS: usize = 32;
+
+#[allow(clippy::cast_possible_truncation)]
+fn settle_time_handles(x1: f64, x2: f64) -> (f32, f32) {
+    let step = |value: f32, direction: f64| {
+        if direction > 0.0 {
+            value.next_up()
+        } else if direction < 0.0 {
+            value.next_down()
+        } else {
+            value
+        }
+    };
+    let rounded = (
+        if x1 > 0.0 { x1 } else { 0.0 } as f32,
+        if x2 < 1.0 { x2 } else { 1.0 } as f32,
+    );
+    let (mut first, mut second) = rounded;
+    for _ in 0..SETTLE_STEPS {
+        if time_handles_valid(first, second) {
+            return (first, second);
+        }
+        // x1 (1 - x2) - (x1 - x2)^2 is concave and not negative exactly on the valid pairs
+        // with x1 > x2; its gradient is ((1 - x2) - 2 (x1 - x2), 2 (x1 - x2) - x1).
+        let apart = 2.0 * (f64::from(first) - f64::from(second));
+        (first, second) = (
+            step(first, (1.0 - f64::from(second)) - apart),
+            step(second, apart - f64::from(first)),
+        );
+    }
+    if time_handles_valid(first, second) {
+        return (first, second);
+    }
+    (rounded.0.clamp(0.0, 1.0), rounded.1.clamp(0.0, 1.0))
 }
 
 fn first_leg_slope(legs: [(f64, f64); 2]) -> Option<f64> {
@@ -160,6 +232,16 @@ impl TimeCurve {
         Self {
             x1: f64::from(x1),
             x2: f64::from(x2),
+        }
+    }
+
+    fn parameter_within(self, progress: f64) -> f64 {
+        if progress <= 0.0 {
+            0.0
+        } else if progress >= 1.0 {
+            1.0
+        } else {
+            self.parameter_at(progress)
         }
     }
 
@@ -338,22 +420,83 @@ impl ValueBezier {
             return rise(progress);
         };
         let time = TimeCurve::new(x1, x2);
-        let u = if progress <= 0.0 {
-            0.0
-        } else if progress >= 1.0 {
-            1.0
-        } else {
-            time.parameter_at(progress)
+        let u = time.parameter_within(progress);
+        rise_over_run(rise(u), slope(u, time.x1, time.x2))
+    }
+
+    /// The part of the segment from `from` to `to` between linear progress `start` and `end`:
+    /// the values at its two ends ([`Self::value`] rounded to `f32`) and the curve between
+    /// them. An unweighted curve gives an unweighted part.
+    ///
+    /// Uses only the operations of [`CubicBezier::apply`], so every platform gets the same bits.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn between(self, from: f32, to: f32, start: f64, end: f64) -> (f32, f32, Self) {
+        let time = self.weights().map(|(x1, x2)| TimeCurve::new(x1, x2));
+        let parameter = |progress: f64| {
+            time.map_or(progress.clamp(0.0, 1.0), |time| {
+                time.parameter_within(progress)
+            })
         };
-        let (rise, run) = (rise(u), slope(u, time.x1, time.x2));
-        if run >= MIN_RUN {
-            rise / run
-        } else if rise > 0.0 {
-            VERTICAL_SLOPE
-        } else if rise < 0.0 {
-            -VERTICAL_SLOPE
-        } else {
-            0.0
+        let (u, v) = (parameter(start), parameter(end));
+        let part = |points: [f64; 4]| {
+            [
+                blossom(points, u, u, u),
+                blossom(points, u, u, v),
+                blossom(points, u, v, v),
+                blossom(points, v, v, v),
+            ]
+        };
+        let narrow = |value: f64| value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
+        let (low, high) = (
+            narrow(self.value(from, to, start)),
+            narrow(self.value(from, to, end)),
+        );
+        let (from, to) = (f64::from(from), f64::from(to));
+        let y = part([
+            from,
+            from + f64::from(self.leave),
+            to + f64::from(self.arrive),
+            to,
+        ]);
+        let weights = time.and_then(|time| {
+            let x = part([0.0, time.x1, time.x2, 1.0]);
+            let width = x[3] - x[0];
+            (width > 0.0).then(|| settle_time_handles((x[1] - x[0]) / width, (x[2] - x[0]) / width))
+        });
+        let curve = Self {
+            x1: weights.map(|(x1, _)| x1),
+            leave: narrow(y[1] - f64::from(low)),
+            x2: weights.map(|(_, x2)| x2),
+            arrive: narrow(y[2] - f64::from(high)),
+        };
+        (low, high, curve)
+    }
+
+    /// The curve of the same segment played backwards, from its right keyframe to its left.
+    #[must_use]
+    pub fn reversed(self) -> Self {
+        let weights = self
+            .weights()
+            .map(|(x1, x2)| settle_time_handles(1.0 - f64::from(x2), 1.0 - f64::from(x1)));
+        Self {
+            x1: weights.map(|(x1, _)| x1),
+            leave: self.arrive,
+            x2: weights.map(|(_, x2)| x2),
+            arrive: self.leave,
+        }
+    }
+
+    /// The same curve between other end values: its control points stay where they are while
+    /// the segment's ends move from `from`, `to` to `new_from`, `new_to`.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn rebased(self, from: f32, to: f32, new_from: f32, new_to: f32) -> Self {
+        let narrow = |value: f64| value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
+        Self {
+            leave: narrow(f64::from(from) + f64::from(self.leave) - f64::from(new_from)),
+            arrive: narrow(f64::from(to) + f64::from(self.arrive) - f64::from(new_to)),
+            ..self
         }
     }
 
@@ -416,6 +559,239 @@ impl ValueBezier {
     }
 }
 
+/// The most steps a `steps` curve has.
+pub const MAX_EASING_STEPS: u32 = 65_536;
+
+/// The most points a `points` curve lists.
+pub const MAX_EASING_POINTS: usize = 256;
+
+/// Where a `steps` curve rises, as the CSS `steps()` positions.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum StepPosition {
+    /// The first rise is at the start, so the curve never shows 0 (`jump-start`).
+    Start,
+    /// The last rise is at the end, so the curve never shows 1 before it (`jump-end`).
+    #[default]
+    End,
+    /// No rise at either end: the first step shows 0 and the last shows 1 (`jump-none`).
+    None,
+    /// A rise at both ends: the curve shows neither 0 nor 1 (`jump-both`).
+    Both,
+}
+
+impl StepPosition {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde passes a field by reference"
+    )]
+    fn is_end(&self) -> bool {
+        *self == Self::End
+    }
+}
+
+/// A staircase of equal steps, as CSS `steps()`.
+#[derive(Copy, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Steps {
+    /// How many steps: 1 to [`MAX_EASING_STEPS`], and at least 2 where `position` is `none`.
+    #[serde(deserialize_with = "step_count")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(range(min = 1, max = MAX_EASING_STEPS))
+    )]
+    pub count: u32,
+    /// Where the curve rises.
+    #[serde(default, skip_serializing_if = "StepPosition::is_end")]
+    pub position: StepPosition,
+}
+
+fn step_count<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    let count = u32::deserialize(deserializer)?;
+    if (1..=MAX_EASING_STEPS).contains(&count) {
+        Ok(count)
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "a steps count is 1 to {MAX_EASING_STEPS}, not {count}"
+        )))
+    }
+}
+
+impl Steps {
+    /// Whether the count is one the position can have.
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        let least = if matches!(self.position, StepPosition::None) {
+            2
+        } else {
+            1
+        };
+        self.count >= least && self.count <= MAX_EASING_STEPS
+    }
+
+    /// The step that `elapsed` of `length` falls on, from 0. Both are in the same unit and
+    /// `length` is positive; with whole ticks a step starts on the first tick at or after its
+    /// exact time.
+    #[must_use]
+    pub const fn index(self, elapsed: i128, length: i128) -> i128 {
+        let last = self.count as i128 - 1;
+        let index = (elapsed * self.count as i128).div_euclid(length);
+        if index < 0 {
+            0
+        } else if index > last {
+            last
+        } else {
+            index
+        }
+    }
+
+    /// The output on step `index`.
+    #[must_use]
+    #[expect(clippy::cast_precision_loss, reason = "counts of at most 65,537")]
+    pub const fn amount(self, index: i128) -> f64 {
+        let count = self.count as i128;
+        let (rises, of) = match self.position {
+            StepPosition::End => (index, count),
+            StepPosition::Start => (index + 1, count),
+            StepPosition::None => (index, count - 1),
+            StepPosition::Both => (index + 1, count + 1),
+        };
+        rises as f64 / of as f64
+    }
+
+    /// The output at linear `progress`: the step it falls on, 0 before the curve and 1 from
+    /// its end.
+    #[must_use]
+    pub fn apply(self, progress: f64) -> f64 {
+        if progress >= 1.0 {
+            return 1.0;
+        }
+        if progress < 0.0 || progress.is_nan() {
+            return 0.0;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a progress below 1 times a count of at most 65,536"
+        )]
+        let index = (progress * f64::from(self.count)).floor() as i128;
+        self.amount(index.clamp(0, i128::from(self.count) - 1))
+    }
+}
+
+/// One point of a `points` curve.
+#[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct EasingPoint {
+    /// Linear progress, strictly between 0 and 1.
+    pub x: f32,
+    /// The output there; it may leave `0..=1`.
+    pub y: f32,
+}
+
+/// Whether `points` rise strictly in `x` inside `(0, 1)`, have finite outputs, and number at
+/// most [`MAX_EASING_POINTS`].
+#[must_use]
+pub fn easing_points_valid(points: &[EasingPoint]) -> bool {
+    points.len() <= MAX_EASING_POINTS
+        && points
+            .iter()
+            .all(|point| point.x > 0.0 && point.x < 1.0 && point.y.is_finite())
+        && points.windows(2).all(|pair| pair[0].x < pair[1].x)
+}
+
+fn table_piece(points: &[EasingPoint], progress: f64) -> [(f64, f64); 2] {
+    let wide = |point: &EasingPoint| (f64::from(point.x), f64::from(point.y));
+    let next = points.partition_point(|point| f64::from(point.x) <= progress);
+    [
+        next.checked_sub(1)
+            .and_then(|index| points.get(index))
+            .map_or((0.0, 0.0), wide),
+        points.get(next).map_or((1.0, 1.0), wide),
+    ]
+}
+
+/// The output of a `points` curve at linear `progress` (clamped to `0..=1`): the straight line
+/// between its two neighbours among `(0, 0)`, the points and `(1, 1)`.
+#[must_use]
+pub fn easing_points_at(points: &[EasingPoint], progress: f64) -> f64 {
+    if progress <= 0.0 || progress.is_nan() {
+        return 0.0;
+    }
+    if progress >= 1.0 {
+        return 1.0;
+    }
+    let [(xa, ya), (xb, yb)] = table_piece(points, progress);
+    ya + (yb - ya) * ((progress - xa) / (xb - xa))
+}
+
+/// The slope of a `points` curve at linear `progress` (clamped to `0..=1`): that of the piece
+/// `progress` lies on, the later one at a point and the last at 1.
+#[must_use]
+pub fn easing_points_slope(points: &[EasingPoint], progress: f64) -> f64 {
+    let [(xa, ya), (xb, yb)] = table_piece(points, progress.clamp(0.0, 1.0));
+    (yb - ya) / (xb - xa)
+}
+
+/// The least and greatest output of a `points` curve.
+#[must_use]
+pub fn easing_points_range(points: &[EasingPoint]) -> [f64; 2] {
+    points.iter().fold([0.0, 1.0], |[low, high], point| {
+        [low.min(f64::from(point.y)), high.max(f64::from(point.y))]
+    })
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn rising_points(points: impl Iterator<Item = (f64, f64)>) -> Vec<EasingPoint> {
+    let mut rising: Vec<EasingPoint> = Vec::new();
+    for (x, y) in points {
+        let point = EasingPoint {
+            x: x as f32,
+            y: y.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32,
+        };
+        if point.x > rising.last().map_or(0.0, |last| last.x) && point.x < 1.0 {
+            rising.push(point);
+        }
+    }
+    rising
+}
+
+/// The points of the same curve played backwards: its output at `progress` is one minus this
+/// curve's at `1 - progress`.
+#[must_use]
+pub fn easing_points_reversed(points: &[EasingPoint]) -> Vec<EasingPoint> {
+    rising_points(
+        points
+            .iter()
+            .rev()
+            .map(|point| (1.0 - f64::from(point.x), 1.0 - f64::from(point.y))),
+    )
+}
+
+/// The points of the curve strictly between linear progress `start` and `end`, with that part
+/// stretched over `0..1` and each output passed through `output`, which maps the part's first
+/// output to 0 and its last to 1. `None` when an output is then not finite.
+#[must_use]
+pub fn easing_points_between(
+    points: &[EasingPoint],
+    start: f64,
+    end: f64,
+    output: impl Fn(f64) -> f64,
+) -> Option<Vec<EasingPoint>> {
+    let inside: Vec<(f64, f64)> = points
+        .iter()
+        .map(|point| (f64::from(point.x), output(f64::from(point.y))))
+        .filter(|(x, _)| *x > start && *x < end)
+        .map(|(x, y)| ((x - start) / (end - start), y))
+        .collect();
+    inside
+        .iter()
+        .all(|(_, y)| y.is_finite())
+        .then(|| rising_points(inside.into_iter()))
+}
+
 /// A timing curve from linear progress to eased progress, without a hold.
 ///
 /// Transitions use it directly; keyframe [`crate::Interpolation`] adds `hold`.
@@ -427,6 +803,15 @@ pub enum Easing {
     Linear,
     /// Progress follows a CSS `cubic-bezier()` curve.
     CubicBezier(CubicBezier),
+    /// Progress rises in equal steps, as CSS `steps()`.
+    Steps(Steps),
+    /// Progress follows straight lines through a table of points, as CSS `linear()`: from
+    /// `(0, 0)` through each point to `(1, 1)`.
+    Points {
+        /// The points between the two ends, rising strictly in `x`; at most
+        /// [`MAX_EASING_POINTS`].
+        points: Vec<EasingPoint>,
+    },
 }
 
 /// The wire form of [`Easing`].
@@ -442,6 +827,17 @@ pub(crate) enum EasingWire {
     Linear {},
     /// Progress follows a CSS `cubic-bezier()` curve.
     CubicBezier(CubicBezier),
+    /// Progress rises in equal steps, as CSS `steps()`.
+    Steps(Steps),
+    /// Progress follows straight lines through a table of points, as CSS `linear()`: from
+    /// `(0, 0)` through each point to `(1, 1)`.
+    Points {
+        /// The points between the two ends, rising strictly in `x`; at most
+        /// `MAX_EASING_POINTS`.
+        #[serde(deserialize_with = "crate::bounded::seq::<_, _, MAX_EASING_POINTS>")]
+        #[cfg_attr(feature = "schema", schemars(length(max = MAX_EASING_POINTS)))]
+        points: Vec<EasingPoint>,
+    },
 }
 
 impl From<EasingWire> for Easing {
@@ -449,6 +845,8 @@ impl From<EasingWire> for Easing {
         match wire {
             EasingWire::Linear {} => Self::Linear,
             EasingWire::CubicBezier(curve) => Self::CubicBezier(curve),
+            EasingWire::Steps(steps) => Self::Steps(steps),
+            EasingWire::Points { points } => Self::Points { points },
         }
     }
 }
@@ -460,6 +858,8 @@ impl Easing {
         match self {
             Self::Linear => true,
             Self::CubicBezier(curve) => curve.is_valid(),
+            Self::Steps(steps) => steps.is_valid(),
+            Self::Points { points } => easing_points_valid(points),
         }
     }
 
@@ -469,9 +869,19 @@ impl Easing {
         match self {
             Self::Linear => progress.clamp(0.0, 1.0),
             Self::CubicBezier(curve) => curve.apply(progress),
+            Self::Steps(steps) => steps.apply(progress),
+            Self::Points { points } => easing_points_at(points, progress),
         }
     }
 }
+
+#[cfg(test)]
+#[path = "easing_parts_tests.rs"]
+mod parts_tests;
+
+#[cfg(test)]
+#[path = "easing_steps_tests.rs"]
+mod steps_tests;
 
 #[cfg(test)]
 mod tests {

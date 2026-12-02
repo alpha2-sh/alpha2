@@ -17,6 +17,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, overload
 
 from .builder import Time, to_ticks
+from .easing_presets import EASING_PRESETS
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -26,9 +27,15 @@ if TYPE_CHECKING:
         AnimatedConstant,
         AnimatedKeyframes,
         AnimatedPointKeyframes,
+        AnimatedSplit,
         Easing,
+        EasingPoint,
+        EasingPoints,
+        EasingSteps,
+        Extrapolation,
         GradientStop,
         Interpolation,
+        InterpolationValueBezier,
         Keyframe,
         PaintLinearGradient,
         PaintRadialGradient,
@@ -43,6 +50,7 @@ __all__ = [
     "Point",
     "constant",
     "cubic_bezier",
+    "easing_points",
     "is_animated",
     "key",
     "keyframes",
@@ -52,6 +60,9 @@ __all__ = [
     "point_key",
     "point_keyframes",
     "radial_gradient",
+    "split",
+    "steps",
+    "value_bezier",
 ]
 
 T = TypeVar("T")
@@ -89,8 +100,9 @@ def key(
     easing: Easing | None = None,
 ) -> Keyframe[T]:
     """``value`` at time ``at`` (seconds, or exact :class:`~alpha2.Ticks`), and how the value moves
-    on from here to the next key: ``"linear"``, ``"hold"``, or along ``easing`` (an ``Easing``,
-    such as ``{"type": "cubic_bezier", "x1": 0.2, "y1": 0, "x2": 0, "y2": 1}``).
+    on from here to the next key: ``"linear"``, ``"hold"``, along ``easing`` (an ``Easing``, such
+    as ``{"type": "cubic_bezier", "x1": 0.2, "y1": 0, "x2": 0, "y2": 1}``, :func:`steps` or
+    :func:`easing_points`), or an ``Interpolation`` object such as :func:`value_bezier`.
 
     ``at`` is in the time of whatever holds the value:
 
@@ -112,27 +124,54 @@ def key(
     }
 
 
-def keyframes(*keys: Keyframe[T]) -> AnimatedKeyframes[T]:
+def keyframes(
+    *keys: Keyframe[T],
+    before: Extrapolation | None = None,
+    after: Extrapolation | None = None,
+) -> AnimatedKeyframes[T]:
     """The value moving through ``keys``, which must be in strictly ascending time.
+
+    ``before`` and ``after`` say what it does before the first key and after the last: ``"hold"``
+    (the default), ``"linear"`` (continue at the slope the curve has there), ``"repeat"``,
+    ``"repeat_offset"`` (each pass starts where the last ended) or ``"ping_pong"``.
 
     Raises ``ValueError`` for no keys or keys out of order or at one time; they are not sorted,
     because sorting would hide the mistake.
     """
     if not keys:
         raise ValueError("keyframes needs at least one key")
-    for before, after in itertools.pairwise(keys):
-        if after["time"] <= before["time"]:
+    for earlier, later in itertools.pairwise(keys):
+        if later["time"] <= earlier["time"]:
             raise ValueError(
-                f"keys must be in strictly ascending time: {after['time']} ticks follows "
-                f"{before['time']}"
+                f"keys must be in strictly ascending time: {later['time']} ticks follows "
+                f"{earlier['time']}"
             )
-    return {"mode": "keyframes", "keyframes": list(keys)}
+    keyed: dict[str, Any] = {"mode": "keyframes", "keyframes": list(keys)}
+    for name, side in (("before", before), ("after", after)):
+        if side is not None and side != "hold":
+            keyed[name] = side
+    return cast("AnimatedKeyframes[T]", keyed)
+
+
+def split(*channels: Animated[float] | float) -> AnimatedSplit:
+    """A two-component value, a position or a vector effect parameter as one animated number per
+    component: two channels for a ``Vec2``, a position or a ``vec2`` parameter, four for a
+    ``vec4``. Each channel has its own keys, curves and extrapolation, or its own data binding; a
+    plain number is a constant."""
+    lifted = [channel if is_animated(channel) else constant(channel) for channel in channels]
+    return {"mode": "split", "channels": cast("list[Animated[float]]", lifted)}
 
 
 def is_animated(value: object) -> bool:
-    """Whether ``value`` is already an ``Animated``: a mapping whose ``mode`` is ``constant`` or
-    ``keyframes``."""
-    return isinstance(value, Mapping) and value.get("mode") in ("constant", "keyframes")
+    """Whether ``value`` is already an ``Animated``: a mapping whose ``mode`` is ``constant``,
+    ``keyframes``, ``split``, ``path`` or ``data``."""
+    return isinstance(value, Mapping) and value.get("mode") in (
+        "constant",
+        "keyframes",
+        "split",
+        "path",
+        "data",
+    )
 
 
 @overload
@@ -156,6 +195,8 @@ def map_values(value: Any, convert: Callable[[Any], Any]) -> Any:
         return {"mode": "constant", "value": convert(value)}
     if value["mode"] == "constant":
         return {**value, "value": convert(value["value"])}
+    if value["mode"] != "keyframes":
+        return value
     return {
         **value,
         "keyframes": [{**frame, "value": convert(frame["value"])} for frame in value["keyframes"]],
@@ -197,18 +238,41 @@ def point_keyframes(*keys: PointKeyframe) -> AnimatedPointKeyframes:
 
 
 def cubic_bezier(x1: float, y1: float, x2: float, y2: float) -> Easing:
-    """A CSS ``cubic-bezier(x1, y1, x2, y2)`` easing; ``x1`` and ``x2`` lie in ``0..=1``."""
+    """A CSS ``cubic-bezier(x1, y1, x2, y2)`` easing. ``x1`` and ``x2`` must not run the curve
+    backwards in time, which values in ``0..=1`` never do; ``y1`` and ``y2`` may overshoot."""
     return {"type": "cubic_bezier", "x1": x1, "y1": y1, "x2": x2, "y2": y2}
 
 
-EASING_PRESETS: Mapping[str, Easing] = {
-    "linear": {"type": "linear"},
-    "ease": cubic_bezier(0.25, 0.1, 0.25, 1.0),
-    "ease_in": cubic_bezier(0.42, 0.0, 1.0, 1.0),
-    "ease_out": cubic_bezier(0.0, 0.0, 0.58, 1.0),
-    "ease_in_out": cubic_bezier(0.42, 0.0, 0.58, 1.0),
-}
-"""The CSS Easing Functions Level 1 named curves."""
+def value_bezier(
+    leave: float, arrive: float, x1: float | None = None, x2: float | None = None
+) -> InterpolationValueBezier:
+    """A value curve, for :func:`key`'s ``interpolation``: a cubic Bezier in (time, value) whose
+    control points lie ``leave`` above this key's value and ``arrive`` above the next one's, in
+    the value's own unit, so it can move between two equal keys. With ``x1`` and ``x2`` (given
+    together) the control points sit at those fractions of the segment; without them at one third
+    and two thirds. For an animated number or a ``float`` effect parameter only."""
+    if (x1 is None) != (x2 is None):
+        raise ValueError("a value curve takes x1 and x2 together or neither")
+    curve: dict[str, Any] = {"type": "value_bezier", "leave": leave, "arrive": arrive}
+    if x1 is not None and x2 is not None:
+        curve.update(x1=x1, x2=x2)
+    return cast("InterpolationValueBezier", curve)
+
+
+def steps(count: int, position: Literal["start", "end", "none", "both"] = "end") -> EasingSteps:
+    """CSS ``steps(count, position)`` as an easing: ``count`` equal steps, rising at the ``end``
+    of each (the default), at the ``start``, at neither end (``none``, which needs two steps) or
+    at ``both``."""
+    stepped: dict[str, Any] = {"type": "steps", "count": count}
+    if position != "end":
+        stepped["position"] = position
+    return cast("EasingSteps", stepped)
+
+
+def easing_points(*points: Point | EasingPoint) -> EasingPoints:
+    """CSS ``linear()`` as an easing: straight lines from (0, 0) through ``points`` to (1, 1).
+    Each point is ``(x, y)`` or ``{"x", "y"}``, with ``x`` rising strictly between 0 and 1."""
+    return {"type": "points", "points": [point(each) for each in points]}
 
 
 def _stops(colors: Sequence[Any]) -> list[GradientStop]:

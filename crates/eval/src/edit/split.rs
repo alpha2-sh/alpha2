@@ -160,9 +160,11 @@ pub(super) fn parts(
             let new_id = part.id.clone();
             part.for_each_timeline_value_mut(&mut |_, value| {
                 value.keep_window(window);
-                if let Some(via) = value.via_clip_mut().filter(|via| **via == clip.id) {
-                    via.clone_from(&new_id);
-                }
+                value.via_clips_mut(&mut |via| {
+                    if *via == clip.id {
+                        via.clone_from(&new_id);
+                    }
+                });
             });
             out.push(part);
         }

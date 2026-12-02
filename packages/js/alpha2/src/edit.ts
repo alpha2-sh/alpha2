@@ -36,10 +36,15 @@ import type {
   TimeRange,
   Track,
 } from "./generated/project-schema.js";
-import { validateProject } from "./project.js";
+import { MAX_GAIN, MAX_KEYFRAMES, validateProject } from "./project.js";
 import { dataReferences } from "./project-data.js";
 import { renameVia, rippleTimelineData } from "./edit-data.js";
-import { closeKeys, openKeys } from "./edit-keys.js";
+import {
+  closeKeys,
+  openKeys,
+  TOO_MANY_KEYS,
+  type MovedKeys,
+} from "./edit-keys.js";
 
 /** Why an edit was refused. */
 export type EditErrorCode =
@@ -72,6 +77,11 @@ export type EditErrorCode =
   | "needs_id"
   /** The edit would read the source before its start or past its recorded end. */
   | "outside_source"
+  /**
+   * A bus value that repeats would be written out as more keyframes than a value holds
+   * (`MAX_KEYFRAMES`).
+   */
+  | "result_too_large"
   /** The edited document breaks a model rule; `problems` says which. */
   | "invalid_result";
 
@@ -293,6 +303,7 @@ export function rippleTrim(
           },
         }
       : { opened: { at: pivot, length: delta } },
+    extentEnd(project),
   );
 }
 
@@ -345,6 +356,7 @@ export function rippleDelete(
     track.id,
     options.syncTracks,
     { removed: gap },
+    extentEnd(project),
   );
 }
 
@@ -676,6 +688,7 @@ export function retime(
     delta < 0
       ? { removed: { start: range.end + delta, end: range.end } }
       : { opened: { at: range.end, length: delta } },
+    extentEnd(project),
   );
 }
 
@@ -726,6 +739,7 @@ export function insert(
     trackId,
     options.syncTracks,
     { opened: { at, length } },
+    extentEnd(project),
   );
 }
 
@@ -1373,6 +1387,25 @@ export function withClipId(clip: Clip, id: string): Clip {
   return { ...renameVia(clip, clip.id, id), id };
 }
 
+/**
+ * Where the timeline ends: the latest end of a clip, a caption cue or a timeline-anchored word a
+ * caption track shows (mirrors `Project::extent`).
+ */
+function extentEnd(project: Project): number {
+  let end = 0;
+  for (const track of project.timeline.tracks) {
+    for (const clip of track.clips ?? [])
+      end = Math.max(end, clip.timeline_range.end);
+    for (const cue of track.captions?.cues ?? [])
+      end = Math.max(end, cue.timeline_range.end);
+    const from = track.captions?.from_words;
+    const set = from && project.data?.find((data) => data.id === from.data);
+    if (set?.kind === "words" && set.anchor.type === "timeline")
+      for (const word of set.words) end = Math.max(end, word.end);
+  }
+  return end;
+}
+
 /** A closing or opening of timeline time. */
 type TimeShift =
   | { readonly removed: TimeRange }
@@ -1388,6 +1421,7 @@ function rippled(
   trackId: string,
   syncTracks: readonly string[] | undefined,
   change: TimeShift,
+  end: number,
 ): EditResult {
   const removed = "removed" in change ? change.removed : undefined;
   const opened = "opened" in change ? change.opened : undefined;
@@ -1403,10 +1437,21 @@ function rippled(
   const everyTrack = project.timeline.tracks.every((track) =>
     reached.has(track.id),
   );
-  const keys = <T>(value: T): T =>
-    (removed
-      ? closeKeys(value as never, [[removed.start, removed.end]])
-      : openKeys(value as never, opened!.at, opened!.length)) as T;
+  let tooMany: string | undefined;
+  const gain = [0, MAX_GAIN] as const;
+  const pan = [-1, 1] as const;
+  const keys = <T>(
+    value: T,
+    range: readonly [number, number],
+    of: string,
+  ): T => {
+    const moved: MovedKeys = removed
+      ? closeKeys(value as never, [[removed.start, removed.end]], end, range)
+      : openKeys(value as never, opened!.at, opened!.length, end, range);
+    if (moved !== TOO_MANY_KEYS) return moved as T;
+    tooMany ??= of;
+    return value;
+  };
   let result: Project = {
     ...synced.project,
     timeline: {
@@ -1417,8 +1462,24 @@ function rippled(
               ...track,
               audio: {
                 ...track.audio,
-                ...(track.audio.gain ? { gain: keys(track.audio.gain) } : {}),
-                ...(track.audio.pan ? { pan: keys(track.audio.pan) } : {}),
+                ...(track.audio.gain
+                  ? {
+                      gain: keys(
+                        track.audio.gain,
+                        gain,
+                        `gain of track ${track.id}`,
+                      ),
+                    }
+                  : {}),
+                ...(track.audio.pan
+                  ? {
+                      pan: keys(
+                        track.audio.pan,
+                        pan,
+                        `pan of track ${track.id}`,
+                      ),
+                    }
+                  : {}),
               },
             }
           : track,
@@ -1429,10 +1490,18 @@ function rippled(
     if (result.audio?.gain)
       result = {
         ...result,
-        audio: { ...result.audio, gain: keys(result.audio.gain) },
+        audio: {
+          ...result.audio,
+          gain: keys(result.audio.gain, gain, "gain of the master bus"),
+        },
       };
     result = rippleTimelineData(result, pivot, delta);
   }
+  if (tooMany !== undefined)
+    return failure(
+      "result_too_large",
+      `the edit writes the repetition of the ${tooMany} out as more than ${MAX_KEYFRAMES} keyframes`,
+    );
   const finished = finish(result);
   return finished.ok
     ? {

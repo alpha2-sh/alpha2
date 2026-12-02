@@ -239,7 +239,11 @@ export interface BoxProps extends TextStyleProps {
   readonly opacity?: Value<number>;
   readonly translate?: Value<Offset>;
   /** One number scales both axes. */
-  readonly scale?: Value<Vec2> | number | readonly [number, number];
+  readonly scale?:
+    | Value<Vec2>
+    | Extract<Animated<Vec2>, { readonly mode: "split" }>
+    | number
+    | readonly [number, number];
   readonly rotation_degrees?: Value<number>;
 }
 
@@ -300,7 +304,9 @@ function isAnimated(value: unknown): value is Keyframed<unknown> {
     typeof value === "object" &&
     value !== null &&
     "mode" in value &&
-    (value.mode === "constant" || value.mode === "keyframes")
+    (value.mode === "constant" ||
+      value.mode === "keyframes" ||
+      value.mode === "split")
   );
 }
 
@@ -356,9 +362,7 @@ function field<T>(value: Value<T>, map: (value: T) => unknown): unknown {
   return isAnimated(value) ? value : { mode: "constant", value: map(value) };
 }
 
-function scaleField(
-  value: Value<Vec2> | number | readonly [number, number],
-): Animated<Vec2> {
+function scaleField(value: NonNullable<BoxProps["scale"]>): Animated<Vec2> {
   if (typeof value === "number") {
     return { mode: "constant", value: { x: value, y: value } };
   }
@@ -455,7 +459,7 @@ function boxFields(props: BoxProps): LayoutNode {
         fields[name] = field(value as Value<Offset>, offsetValue);
         break;
       case "scale":
-        fields[name] = scaleField(value as Value<Vec2>);
+        fields[name] = scaleField(value as NonNullable<BoxProps["scale"]>);
         break;
       default:
         // Written as is; the model rejects unknown fields by name.

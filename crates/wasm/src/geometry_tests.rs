@@ -88,6 +88,40 @@ fn a_motion_path_follows_the_tangents() {
 }
 
 #[test]
+fn a_split_positions_motion_path_is_sampled_between_its_channels_key_times() {
+    let point = r#"{ "mode": "split", "channels": [
+        { "mode": "keyframes", "keyframes": [
+            { "time": 0, "value": 0.25, "interpolation": { "type": "linear" } },
+            { "time": 1000, "value": 0.75, "interpolation": { "type": "hold" } } ] },
+        { "mode": "keyframes", "keyframes": [
+            { "time": 0, "value": 0.5, "interpolation": { "type": "value_bezier", "leave": -0.4, "arrive": -0.4 } },
+            { "time": 500, "value": 0.5, "interpolation": { "type": "hold" } } ] } ] }"#;
+    let polyline: Vec<Value> =
+        serde_json::from_str(&motion_path(point, 200, 100).expect("a polyline")).expect("JSON");
+    assert_eq!(polyline.len(), 65);
+    let at = |index: usize| {
+        (
+            polyline[index]["x"].as_f64().expect("x"),
+            polyline[index]["y"].as_f64().expect("y"),
+        )
+    };
+    assert_eq!(at(0), (0.25, 0.5));
+    assert_eq!(at(64), (0.75, 0.5));
+    let (x, y) = at(16);
+    assert!((x - 0.375).abs() < 1e-3 && y < 0.25, "{x} {y}");
+    let (x, y) = at(48);
+    assert!(
+        (x - 0.625).abs() < 1e-3 && (y - 0.5).abs() < 1e-9,
+        "{x} {y}"
+    );
+    let constant = r#"{ "mode": "split", "channels": [
+        { "mode": "constant", "value": 0.25 }, { "mode": "constant", "value": 0.5 } ] }"#;
+    let still: Vec<Value> =
+        serde_json::from_str(&motion_path(constant, 200, 100).expect("a point")).expect("JSON");
+    assert_eq!(still.len(), 1);
+}
+
+#[test]
 fn invalid_input_is_refused_with_its_reason() {
     assert!(shape_bounds("[{\"type\":\"repeater\"}]", 0.0, 10, 10).is_err());
     assert!(path_length(SQUARE, 0, 10).is_err());

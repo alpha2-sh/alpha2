@@ -334,11 +334,18 @@ fn the_schema_offers_value_curves_only_where_the_model_takes_them() {
     };
     assert_eq!(
         kinds("Interpolation"),
-        ["hold", "linear", "cubic_bezier", "value_bezier"]
+        [
+            "hold",
+            "linear",
+            "cubic_bezier",
+            "value_bezier",
+            "steps",
+            "points"
+        ]
     );
     assert_eq!(
         kinds("TimingInterpolation"),
-        ["hold", "linear", "cubic_bezier"]
+        ["hold", "linear", "cubic_bezier", "steps", "points"]
     );
     let takes = [
         ("Keyframe_float", 0.0_f32.takes_value_curve()),
@@ -894,4 +901,11 @@ fn the_schema_offers_each_type_the_extrapolation_it_takes() {
             assert!(keyframes["properties"][side].get("default").is_none());
         }
     }
+}
+
+#[test]
+fn a_number_keyframe_is_48_bytes() {
+    let size = std::mem::size_of::<crate::Keyframe<f32>>();
+    println!("Keyframe<f32> is {size} bytes");
+    assert!(size <= 48, "{size} bytes");
 }

@@ -1,5 +1,5 @@
-use crate::{Animated, BusId, Domain, Extrapolation, Interpolation, TrackId};
-use alpha2_time::{MediaTime, TICKS_PER_SECOND};
+use crate::{Animated, BusId, Domain, Extrapolation, Interpolation, TimeMap, TrackId};
+use alpha2_time::{MediaTime, TICKS_PER_SECOND, TimeRange};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const TICKS_PER_MS: u32 = 120;
@@ -43,6 +43,11 @@ pub const EQ_FREQUENCY_RANGE_HZ: std::ops::RangeInclusive<f32> = 10.0..=47_040.0
 
 /// Largest compressor ratio.
 pub const MAX_COMPRESSOR_RATIO: f32 = 100.0;
+
+/// Largest pitch shift of a clip either way, in cents: two octaves.
+pub const MAX_PITCH_CENTS: f32 = 2_400.0;
+
+const CENTS_PER_OCTAVE: f32 = 1_200.0;
 
 /// Most effects one chain holds: a clip's, a track's, a bus's, or the master's.
 pub const MAX_CHAIN_EFFECTS: usize = 16;
@@ -695,6 +700,14 @@ pub struct AudioProperties {
     /// No effect at speed 1, on loops or on freezes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub preserve_pitch: bool,
+    /// Shifts the clip's pitch by this many cents (100 to a semitone, 1,200 to an octave) without
+    /// changing its length, within [`MAX_PITCH_CENTS`] either way. With `preserve_pitch` the
+    /// result sits this far from the source's pitch; without it, this far from the pitch the
+    /// clip's speed gives. The shift time-stretches and then resamples, so formants move with
+    /// the pitch: it suits speech and intervals of a few semitones, and sounds rougher on music
+    /// and over wide intervals. No effect on loops or on freezes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pitch_cents: f32,
     /// The source's audio stream the clip plays, counted from 0 over the file's audio streams in
     /// container order. Absent plays the stream the host picks by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -793,6 +806,14 @@ const fn one() -> f32 {
     1.0
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes the field by reference"
+)]
+fn is_zero(value: &f32) -> bool {
+    *value == 0.0
+}
+
 impl Default for AudioProperties {
     fn default() -> Self {
         Self {
@@ -805,6 +826,7 @@ impl Default for AudioProperties {
             muted: false,
             effects: Vec::new(),
             preserve_pitch: false,
+            pitch_cents: 0.0,
             stream: None,
             channel_map: None,
         }
@@ -834,6 +856,7 @@ impl AudioProperties {
                                 _ => false,
                             })
                 }
+                Animated::Split { .. } => false,
                 Animated::Data(_) => true,
             }
     }
@@ -849,6 +872,98 @@ impl AudioProperties {
                 .iter()
                 .all(|effect| effect.is_valid() && effect.sidechain().is_none())
             && self.channel_map.as_ref().is_none_or(ChannelMap::is_valid)
+            && self.pitch_cents.abs() <= MAX_PITCH_CENTS
+    }
+
+    /// How a clip with these controls reads `source_range` over `timeline_range` under
+    /// `time_map`.
+    ///
+    /// With `s` the clip's speed and `r` the ratio `pitch_cents` names, the pitch moves by `r`
+    /// with `preserve_pitch` and by `s r` without it, and the read stretches by the speed over
+    /// that. A stage whose factor is exactly 1 is left out: `r` is rational only at whole
+    /// octaves, so only there can it cancel against a speed.
+    #[must_use]
+    pub fn read(
+        &self,
+        time_map: TimeMap,
+        timeline_range: TimeRange,
+        source_range: TimeRange,
+    ) -> AudioRead {
+        if !matches!(time_map, TimeMap::Forward | TimeMap::Reverse) {
+            return AudioRead::Resampled;
+        }
+        let ticks = |range: TimeRange| range.duration().map_or(0, MediaTime::ticks);
+        let (timeline, source) = (ticks(timeline_range), ticks(source_range));
+        if self.pitch_cents == 0.0 {
+            return if self.preserve_pitch && timeline != source {
+                AudioRead::Stretched
+            } else {
+                AudioRead::Resampled
+            };
+        }
+        let speed_is_octaves = |octaves: i8| {
+            let (timeline, source) = (i128::from(timeline), i128::from(source));
+            source << octaves.min(0).unsigned_abs() == timeline << octaves.max(0).unsigned_abs()
+        };
+        #[expect(
+            clippy::float_cmp,
+            reason = "a whole number of octaves is an exact value"
+        )]
+        let octaves =
+            (-2_i8..=2).find(|&octaves| self.pitch_cents == CENTS_PER_OCTAVE * f32::from(octaves));
+        match octaves {
+            Some(octaves) if self.preserve_pitch && speed_is_octaves(octaves) => {
+                return AudioRead::Resampled;
+            }
+            Some(octaves) if !self.preserve_pitch && speed_is_octaves(-octaves) => {
+                return AudioRead::Stretched;
+            }
+            _ => {}
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a speed is a ratio of durations, not an exact count"
+        )]
+        let speed = if timeline > 0 && source > 0 {
+            source as f64 / timeline as f64
+        } else {
+            1.0
+        };
+        let ratio = libm::exp2(f64::from(self.pitch_cents) / f64::from(CENTS_PER_OCTAVE));
+        let pitch = if self.preserve_pitch {
+            ratio
+        } else {
+            speed * ratio
+        };
+        AudioRead::Pitched {
+            stretch: speed / pitch,
+            pitch,
+        }
+    }
+}
+
+/// How a clip's sound is read from its source.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AudioRead {
+    /// Resampled at the clip's speed, so its pitch moves with the speed. Loops and freezes read
+    /// this way.
+    Resampled,
+    /// Time-stretched to the clip's speed, at the source's pitch.
+    Stretched,
+    /// Time-stretched, then resampled.
+    Pitched {
+        /// Source time per unit of the stretched signal's time: the clip's speed over `pitch`.
+        stretch: f64,
+        /// The frequency ratio the resampling moves the stretched signal by.
+        pitch: f64,
+    },
+}
+
+impl AudioRead {
+    /// Whether the read holds a time stretch's state.
+    #[must_use]
+    pub const fn stretches(self) -> bool {
+        !matches!(self, Self::Resampled)
     }
 }
 
@@ -1163,6 +1278,7 @@ fn valid_range(animation: &Animated<f32>, domain: Domain) -> bool {
             crate::animation::valid_keyframes(keyframes, *before, *after)
                 && keyframes.iter().all(|keyframe| valid(keyframe.value))
         }
+        Animated::Split { .. } => false,
         Animated::Data(_) => true,
     }
 }

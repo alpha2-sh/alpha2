@@ -3,8 +3,8 @@
 use alpha2_media::{AudioBlock, AudioBlockProvider, AudioSpan, SourceId};
 use alpha2_model::{
     Animated, AudioBus, AudioEffect, AudioNodeRef, AudioSend, BusId, Clip, ClipId, EqBand,
-    EqBandKind, Interpolation, Keyframe, MasterAudio, MediaKind, MediaSource, Project, ProjectId,
-    ProjectSettings, SendTap, Timeline, Track, TrackId, TrackKind,
+    EqBandKind, Extrapolation, Interpolation, Keyframe, MasterAudio, MediaKind, MediaSource,
+    Project, ProjectId, ProjectSettings, SendTap, Timeline, Track, TrackId, TrackKind,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 
@@ -73,21 +73,32 @@ pub fn retimed(mut project: Project, extra_ticks: i64) -> Project {
     project
 }
 
-/// Sweeps every clip's gain and pan with `interpolation`.
-pub fn automated(mut project: Project, interpolation: &Interpolation) -> Project {
-    let sweep = |from: f32, to: f32| {
-        Animated::keyed(vec![
+/// Sweeps every clip's gain and pan with `interpolation`: once over the clip, or again every
+/// `period` ticks.
+pub fn automated(
+    mut project: Project,
+    interpolation: &Interpolation,
+    period: Option<i64>,
+) -> Project {
+    let sweep = |from: f32, to: f32| Animated::Keyframes {
+        keyframes: vec![
             Keyframe {
                 time: MediaTime::ZERO,
                 value: from,
                 interpolation: interpolation.clone(),
             },
             Keyframe {
-                time: MediaTime::from_ticks(SECONDS * TICKS_PER_SECOND),
+                time: MediaTime::from_ticks(period.unwrap_or(SECONDS * TICKS_PER_SECOND)),
                 value: to,
                 interpolation: Interpolation::Hold,
             },
-        ])
+        ],
+        before: Extrapolation::Hold,
+        after: if period.is_some() {
+            Extrapolation::Repeat
+        } else {
+            Extrapolation::Hold
+        },
     };
     for track in &mut project.timeline.tracks {
         for clip in &mut track.clips {

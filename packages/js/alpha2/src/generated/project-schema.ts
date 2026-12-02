@@ -131,6 +131,12 @@ export const MAX_DELAY_MS = 2000;
 /** Mirrors `alpha2_model::MAX_DERIVED_CUES`. */
 export const MAX_DERIVED_CUES = 65536;
 
+/** Mirrors `alpha2_model::MAX_EASING_POINTS`. */
+export const MAX_EASING_POINTS = 256;
+
+/** Mirrors `alpha2_model::MAX_EASING_STEPS`. */
+export const MAX_EASING_STEPS = 65536;
+
 /** Mirrors `alpha2_model::MAX_EFFECT_INPUTS`. */
 export const MAX_EFFECT_INPUTS = 8;
 
@@ -257,6 +263,9 @@ export const MAX_MATRIX_GAIN = 4;
 /** Mirrors `alpha2_model::MAX_MERGE_LAYERS`. */
 export const MAX_MERGE_LAYERS = 32;
 
+/** Mirrors `alpha2_model::MAX_MOTION_PATH_VERTICES`. */
+export const MAX_MOTION_PATH_VERTICES = 256;
+
 /** Mirrors `alpha2_model::MAX_PATH_SUBPATHS`. */
 export const MAX_PATH_SUBPATHS = 256;
 
@@ -268,6 +277,9 @@ export const MAX_PDF_DOCUMENT_BYTES = 268435456;
 
 /** Mirrors `alpha2_model::MAX_PDF_PAGES`. */
 export const MAX_PDF_PAGES = 10000;
+
+/** Mirrors `alpha2_model::MAX_PITCH_CENTS`. */
+export const MAX_PITCH_CENTS = 2400;
 
 /** Mirrors `alpha2_model::MAX_POLYSTAR_POINTS`. */
 export const MAX_POLYSTAR_POINTS = 100;
@@ -656,6 +668,9 @@ export const MISSING_FRAMES_VALUES: readonly MissingFrames[] = [
   "blank",
 ];
 
+/** Every {@link Orient}, in the model's order. */
+export const ORIENT_VALUES: readonly Orient[] = ["none", "path"];
+
 /** Every {@link Overflow}, in the model's order. */
 export const OVERFLOW_VALUES: readonly Overflow[] = ["visible", "hidden"];
 
@@ -693,6 +708,14 @@ export const SEND_TAP_VALUES: readonly SendTap[] = ["post_fader", "pre_fader"];
 
 /** Every {@link Spread}, in the model's order. */
 export const SPREAD_VALUES: readonly Spread[] = ["pad", "repeat", "reflect"];
+
+/** Every {@link StepPosition}, in the model's order. */
+export const STEP_POSITION_VALUES: readonly StepPosition[] = [
+  "start",
+  "end",
+  "none",
+  "both",
+];
 
 /** Every {@link TextAlign}, in the model's order. */
 export const TEXT_ALIGN_VALUES: readonly TextAlign[] = [
@@ -817,7 +840,8 @@ export type AlignContent =
 export type AlignItems = "start" | "center" | "end" | "stretch";
 
 /**
- * A value that is constant, controlled by sorted keyframes, or following a data set.
+ * A value that is constant, controlled by sorted keyframes, split into one animated number per
+ * component, or following a data set.
  */
 export type Animated<T> =
   | {
@@ -847,6 +871,17 @@ export type Animated<T> =
        * Values evaluated from their keyframe sequence.
        */
       readonly mode: "keyframes";
+    }
+  | {
+      /**
+       * The components in order: `x` then `y`, or an effect vector's components.
+       */
+      readonly channels: readonly Animated<number>[];
+      /**
+       * One animated number per component, each with its own keyframes, curves and
+       * extrapolation, or its own data binding.
+       */
+      readonly mode: "split";
     }
   | {
       /**
@@ -918,6 +953,50 @@ export type AnimatedPoint =
        * Values evaluated from their keyframe sequence.
        */
       readonly mode: "keyframes";
+    }
+  | {
+      /**
+       * The `x` value, then the `y` value.
+       */
+      readonly channels: readonly [Animated<number>, Animated<number>];
+      /**
+       * One animated number per axis, each with its own keyframes, curves and extrapolation, or
+       * its own data binding. The value has no spatial path of its own: it is wherever the two
+       * numbers put it.
+       */
+      readonly mode: "split";
+    }
+  | {
+      /**
+       * The fraction of the path's length travelled, measured as it shows on screen. Clamped to
+       * `0..=1` on an open path; on a closed one it wraps, so 1.25 is a quarter of the way
+       * round again.
+       */
+      readonly distance: Animated<number>;
+      /**
+       * A point a fraction of the way along a path.
+       */
+      readonly mode: "path";
+      /**
+       * The path, in the position's own space: one subpath of 2 to
+       * `MAX_MOTION_PATH_VERTICES` vertices.
+       */
+      readonly path: {
+        readonly subpaths: readonly [
+          {
+            /**
+             * Whether a segment joins the last vertex back to the first.
+             *
+             * @defaultValue `false`
+             */
+            readonly closed?: boolean;
+            /**
+             * The vertices, in order.
+             */
+            readonly vertices: readonly PathVertex[];
+          },
+        ];
+      };
     }
   | {
       /**
@@ -1305,6 +1384,15 @@ export interface AudioProperties {
    * @defaultValue `{"mode":"constant","value":0}`
    */
   readonly pan?: Animated<number>;
+  /**
+   * Shifts the clip's pitch by this many cents (100 to a semitone, 1,200 to an octave) without
+   * changing its length, within `MAX_PITCH_CENTS` either way. With `preserve_pitch` the
+   * result sits this far from the source's pitch; without it, this far from the pitch the
+   * clip's speed gives. The shift time-stretches and then resamples, so formants move with
+   * the pitch: it suits speech and intervals of a few semitones, and sounds rougher on music
+   * and over wide intervals. No effect on loops or on freezes.
+   */
+  readonly pitch_cents?: number;
   /**
    * Keeps the clip's pitch when its speed is not 1 by time-stretching instead of resampling.
    * No effect at speed 1, on loops or on freezes.
@@ -2203,7 +2291,47 @@ export type Easing =
        * Vertical coordinate of the second control point.
        */
       readonly y2: number;
+    }
+  | {
+      /**
+       * How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`.
+       */
+      readonly count: number;
+      /**
+       * Where the curve rises.
+       */
+      readonly position?: StepPosition;
+      /**
+       * Progress rises in equal steps, as CSS `steps()`.
+       */
+      readonly type: "steps";
+    }
+  | {
+      /**
+       * The points between the two ends, rising strictly in `x`; at most
+       * `MAX_EASING_POINTS`.
+       */
+      readonly points: readonly EasingPoint[];
+      /**
+       * Progress follows straight lines through a table of points, as CSS `linear()`: from
+       * `(0, 0)` through each point to `(1, 1)`.
+       */
+      readonly type: "points";
     };
+
+/**
+ * One point of a `points` curve.
+ */
+export interface EasingPoint {
+  /**
+   * Linear progress, strictly between 0 and 1.
+   */
+  readonly x: number;
+  /**
+   * The output there; it may leave `0..=1`.
+   */
+  readonly y: number;
+}
 
 /**
  * Host-resolved, non-media data consumed by one or more visual effects.
@@ -2582,6 +2710,33 @@ export type Interpolation =
        * all.
        */
       readonly x2?: number | null;
+    }
+  | {
+      /**
+       * How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`.
+       */
+      readonly count: number;
+      /**
+       * Where the curve rises.
+       */
+      readonly position?: StepPosition;
+      /**
+       * Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick
+       * at or after its exact time.
+       */
+      readonly type: "steps";
+    }
+  | {
+      /**
+       * The points between the two ends, rising strictly in `x`; at most
+       * `MAX_EASING_POINTS`.
+       */
+      readonly points: readonly EasingPoint[];
+      /**
+       * Move to the next value along straight lines through a table of points, as CSS
+       * `linear()`: from `(0, 0)` through each point to `(1, 1)`.
+       */
+      readonly type: "points";
     };
 
 /**
@@ -3559,6 +3714,11 @@ export type NodeOp =
     };
 
 /**
+ * How a transform turns with its position.
+ */
+export type Orient = "none" | "path";
+
+/**
  * Whether content past a box's padding box is drawn.
  */
 export type Overflow = "visible" | "hidden";
@@ -4438,6 +4598,11 @@ export type SourceId = string;
 export type Spread = "pad" | "repeat" | "reflect";
 
 /**
+ * Where a `steps` curve rises, as the CSS `steps()` positions.
+ */
+export type StepPosition = "start" | "end" | "none" | "both";
+
+/**
  * The streams a media file carries.
  */
 export interface StreamTopology {
@@ -5296,6 +5461,33 @@ export type TimingInterpolation =
        * Vertical coordinate of the second control point.
        */
       readonly y2: number;
+    }
+  | {
+      /**
+       * How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`.
+       */
+      readonly count: number;
+      /**
+       * Where the curve rises.
+       */
+      readonly position?: StepPosition;
+      /**
+       * Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick
+       * at or after its exact time.
+       */
+      readonly type: "steps";
+    }
+  | {
+      /**
+       * The points between the two ends, rising strictly in `x`; at most
+       * `MAX_EASING_POINTS`.
+       */
+      readonly points: readonly EasingPoint[];
+      /**
+       * Move to the next value along straight lines through a table of points, as CSS
+       * `linear()`: from `(0, 0)` through each point to `(1, 1)`.
+       */
+      readonly type: "points";
     };
 
 /**
@@ -5465,6 +5657,10 @@ export interface VisualProperties {
    * @defaultValue `{"mode":"constant","value":1}`
    */
   readonly opacity?: Animated<number>;
+  /**
+   * Whether the rotation follows the direction of the position's path.
+   */
+  readonly orient?: Orient;
   /**
    * Animated normalized canvas translation, along spatial curves where keyframes have
    * tangents.

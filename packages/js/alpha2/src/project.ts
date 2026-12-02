@@ -14,10 +14,13 @@ import type {
   ClipTransition,
   Composition,
   Easing,
+  EasingPoint,
   EffectResource,
+  Extrapolation,
   FrameRate,
   Insets,
   Interpolation,
+  Keyframe,
   LayoutOffset,
   LayoutSize,
   MediaSource,
@@ -25,6 +28,7 @@ import type {
   Paint,
   Project,
   Rgba,
+  StepPosition,
   TextContent,
   Track,
   Vec2,
@@ -150,6 +154,7 @@ import {
   MAX_LOOKAHEAD_MS,
   MAX_MAKEUP_DB,
   MAX_MATRIX_GAIN,
+  MAX_PITCH_CENTS,
   MIN_FONT_WEIGHT,
   MIN_LETTER_SPACING,
   MIN_LINE_HEIGHT,
@@ -157,6 +162,8 @@ import {
   MAX_EQ_FREQUENCY_HZ,
   MAX_EQ_GAIN_DB,
   MAX_EQ_Q,
+  MAX_EASING_POINTS,
+  MAX_EASING_STEPS,
   MAX_GAIN,
   MAX_PROJECT_JSON_BYTES,
   MAX_SAMPLE_RATE,
@@ -214,14 +221,103 @@ export function cubicBezier(
   return { type: "cubic_bezier", x1, y1, x2, y2 };
 }
 
-/** The CSS Easing Functions Level 1 named curves, as `cubic_bezier` values. */
-export const EASING_PRESETS = {
-  linear: { type: "linear" },
-  ease: cubicBezier(0.25, 0.1, 0.25, 1),
-  easeIn: cubicBezier(0.42, 0, 1, 1),
-  easeOut: cubicBezier(0, 0, 0.58, 1),
-  easeInOut: cubicBezier(0.42, 0, 0.58, 1),
-} as const satisfies Readonly<Record<string, Easing>>;
+/**
+ * A `value_bezier` interpolation: a cubic Bezier in (time, value) whose control points lie `leave`
+ * above this keyframe's value and `arrive` above the next one's, in the value's own unit. It can
+ * move between two equal keyframes. With `x1` and `x2` (given together) the control points sit at
+ * those fractions of the segment; without them at one third and two thirds, a cubic Hermite
+ * segment. For an animated number or a `float` effect parameter only.
+ */
+export function valueBezier(
+  leave: number,
+  arrive: number,
+  x1?: number,
+  x2?: number,
+): Extract<Interpolation, { readonly type: "value_bezier" }> {
+  if ((x1 === undefined) !== (x2 === undefined))
+    throw new TypeError("a value curve takes x1 and x2 together or neither");
+  return x1 === undefined || x2 === undefined
+    ? { type: "value_bezier", leave, arrive }
+    : { type: "value_bezier", x1, leave, x2, arrive };
+}
+
+/**
+ * CSS `steps(count, position)`, usable as an {@link Easing} or {@link Interpolation}: `count`
+ * equal steps, rising at the `end` of each (the default), at the `start`, at neither end (`none`,
+ * which needs two steps) or at `both`.
+ */
+export function steps(
+  count: number,
+  position: StepPosition = "end",
+): Extract<Easing, { readonly type: "steps" }> {
+  return position === "end"
+    ? { type: "steps", count }
+    : { type: "steps", count, position };
+}
+
+/**
+ * CSS `linear()`, usable as an {@link Easing} or {@link Interpolation}: straight lines from
+ * (0, 0) through `points` to (1, 1). Each point is `{ x, y }` or `[x, y]`, with `x` rising
+ * strictly between 0 and 1; `y` may leave `0..=1`. At most `MAX_EASING_POINTS`.
+ */
+export function easingPoints(
+  points: readonly (EasingPoint | readonly [x: number, y: number])[],
+): Extract<Easing, { readonly type: "points" }> {
+  return {
+    type: "points",
+    points: points.map((point) =>
+      "x" in point ? point : { x: point[0], y: point[1] },
+    ),
+  };
+}
+
+/**
+ * A two-component value, a position or a vector effect parameter as one animated number per
+ * component, each with its own keyframes, curves and extrapolation or its own data binding: two
+ * channels for a `Vec2`, a position or a `vec2` parameter, four for a `vec4`.
+ */
+export function split(
+  x: Animated<number>,
+  y: Animated<number>,
+): {
+  readonly mode: "split";
+  readonly channels: readonly [Animated<number>, Animated<number>];
+};
+export function split(...channels: Animated<number>[]): {
+  readonly mode: "split";
+  readonly channels: readonly Animated<number>[];
+};
+export function split(...channels: Animated<number>[]): {
+  readonly mode: "split";
+  readonly channels: readonly Animated<number>[];
+} {
+  return { mode: "split", channels };
+}
+
+/**
+ * `keyframes` as an animated value, with what it does before the first and after the last:
+ * `hold` (the default, left out), `linear`, `repeat`, `repeat_offset` or `ping_pong`.
+ */
+export function keyed<T>(
+  keyframes: readonly Keyframe<T>[],
+  sides: {
+    readonly before?: Extrapolation;
+    readonly after?: Extrapolation;
+  } = {},
+): Extract<Animated<T>, { readonly mode: "keyframes" }> {
+  return {
+    mode: "keyframes",
+    keyframes,
+    ...(sides.before === undefined || sides.before === "hold"
+      ? {}
+      : { before: sides.before }),
+    ...(sides.after === undefined || sides.after === "hold"
+      ? {}
+      : { after: sides.after }),
+  };
+}
+
+export { EASING_PRESETS } from "./generated/easing-presets.js";
 
 /** Keeps a keyframe's value until the next keyframe. */
 export const HOLD: Interpolation = { type: "hold" };
@@ -2609,7 +2705,12 @@ function audioProblems(clipId: string, audio: unknown): string[] {
   if (!validEffects(audio.effects) || effectKeys(audio.effects).length > 0) {
     problems.push(`clip ${clipId} has invalid audio effects`);
   }
-  if (audio.channel_map != null && !validChannelMap(audio.channel_map)) {
+  const pitch = optionalFinite(audio.pitch_cents, 0);
+  if (
+    (audio.channel_map != null && !validChannelMap(audio.channel_map)) ||
+    pitch === undefined ||
+    Math.abs(Math.fround(pitch)) > MAX_PITCH_CENTS
+  ) {
     problems.push(`clip ${clipId} has invalid audio properties`);
   }
   return problems;
@@ -2744,6 +2845,27 @@ function validCurve(curve: unknown): boolean {
       [curve.leave, curve.arrive].every(finiteNumber) && (unweighted || timed())
     );
   }
+  if (curve.type === "steps") {
+    const least = curve.position === "none" ? 2 : 1;
+    return (
+      Number.isInteger(curve.count) &&
+      (curve.count as number) >= least &&
+      (curve.count as number) <= MAX_EASING_STEPS
+    );
+  }
+  if (curve.type === "points") {
+    const points = curve.points;
+    if (!Array.isArray(points) || points.length > MAX_EASING_POINTS)
+      return false;
+    let previous = 0;
+    for (const point of points as unknown[]) {
+      if (!isRecord(point) || !finiteNumber(point.x) || !finiteNumber(point.y))
+        return false;
+      const x = Math.fround(point.x);
+      if (!(x > previous && x < 1)) return false;
+      previous = x;
+    }
+  }
   return true;
 }
 
@@ -2785,7 +2907,21 @@ function validVec2(value: unknown): boolean {
   return isRecord(value) && finiteNumber(value.x) && finiteNumber(value.y);
 }
 
+function splitChannels(animation: unknown): readonly unknown[] | undefined {
+  return isRecord(animation) &&
+    animation.mode === "split" &&
+    Array.isArray(animation.channels)
+    ? (animation.channels as readonly unknown[])
+    : undefined;
+}
+
 function validVec2Animation(animation: unknown): boolean {
+  const channels = splitChannels(animation);
+  if (channels !== undefined)
+    return (
+      channels.length === 2 &&
+      channels.every((channel) => validScalarAnimation(channel))
+    );
   const values = animationValues<unknown>(animation);
   return values !== undefined && values.every(validVec2);
 }
@@ -2845,6 +2981,12 @@ function validEffectValue(value: unknown): boolean {
 // All values share one type, and `enum` and `bool` keyframes must hold.
 function validEffectParam(param: unknown): boolean {
   if (isRecord(param) && param.mode === "data") return true;
+  const channels = splitChannels(param);
+  if (channels !== undefined)
+    return (
+      (channels.length === 2 || channels.length === 4) &&
+      channels.every((channel) => validScalarAnimation(channel))
+    );
   const values = animationValues<unknown>(param);
   if (values === undefined || !values.every(validEffectValue)) return false;
   const types = new Set(
@@ -2973,11 +3115,20 @@ function acceptsBuiltinParam(
   if (isRecord(animation) && animation.mode === "data") {
     return param.type === "float" || param.type === "vec2";
   }
-  const values = animationValues<unknown>(animation) ?? [];
   const scalar = (value: unknown): boolean =>
     finiteNumber(value) &&
     (param.min === undefined || Math.fround(value) >= param.min) &&
     (param.max === undefined || Math.fround(value) <= param.max);
+  const channels = splitChannels(animation);
+  if (channels !== undefined)
+    return (
+      channels.length ===
+        (param.type === "vec2" ? 2 : param.type === "vec4" ? 4 : -1) &&
+      channels.every((channel) =>
+        (animationValues<unknown>(channel) ?? []).every(scalar),
+      )
+    );
+  const values = animationValues<unknown>(animation) ?? [];
   return values.every((held) => {
     if (!isRecord(held) || held.type !== param.type) return false;
     const value = held.value;
@@ -3347,9 +3498,15 @@ function busProblems(master: unknown, tracks: readonly unknown[]): string[] {
   return problems;
 }
 
+const CENTS_PER_OCTAVE = 1200;
+
 // Mirrors `Clip::stretches_audio`.
 function stretchesAudio(clip: Record<string, unknown>): boolean {
-  if (!isRecord(clip.audio) || clip.audio.preserve_pitch !== true) return false;
+  if (!isRecord(clip.audio)) return false;
+  const preserved = clip.audio.preserve_pitch === true;
+  const pitch = clip.audio.pitch_cents;
+  const cents = finiteNumber(pitch) ? Math.fround(pitch) : 0;
+  if (cents === 0 && !preserved) return false;
   const map = clip.time_map;
   if (
     map !== undefined &&
@@ -3363,7 +3520,17 @@ function stretchesAudio(clip: Record<string, unknown>): boolean {
     const { start, end } = range as { start: number; end: number };
     return end - start;
   };
-  return length(timeline) !== length(source);
+  if (cents === 0) return length(timeline) !== length(source);
+  // A pitch ratio is rational, and so can equal a speed, only at whole octaves.
+  const octaves = [-2, -1, 1, 2].find(
+    (octaves) => cents === CENTS_PER_OCTAVE * octaves,
+  );
+  return !(
+    preserved &&
+    octaves !== undefined &&
+    length(source) * 2 ** Math.max(0, -octaves) ===
+      length(timeline) * 2 ** Math.max(0, octaves)
+  );
 }
 
 function trackAudioLoad(track: unknown): TrackAudioLoad | undefined {
@@ -3933,6 +4100,12 @@ function validAnimatorProperties(properties: unknown): boolean {
   if (!isRecord(properties)) return false;
   const vec2 = (animation: unknown, low: number, high: number) => {
     if (animation === undefined) return true;
+    const channels = splitChannels(animation);
+    if (channels !== undefined)
+      return (
+        channels.length === 2 &&
+        channels.every((channel) => validScalarAnimation(channel, low, high))
+      );
     const values = animationValues<unknown>(animation);
     return (
       values !== undefined &&
@@ -4508,6 +4681,25 @@ function layoutAnimatedIssue(
     : { at, problem: LAYOUT_PROBLEM.outOfRange };
 }
 
+function layoutVec2Issue(
+  animation: unknown,
+  at: string,
+): LayoutIssue | undefined {
+  const channels = splitChannels(animation);
+  if (channels === undefined)
+    return layoutAnimatedIssue(animation, at, validVec2);
+  if (channels.length !== 2) return { at, problem: LAYOUT_PROBLEM.outOfRange };
+  for (const [index, channel] of channels.entries()) {
+    const issue = layoutScalarIssue(
+      channel,
+      `${at}.channels[${index}]`,
+      () => true,
+    );
+    if (issue) return issue;
+  }
+  return undefined;
+}
+
 function layoutScalarIssue(
   animation: unknown,
   at: string,
@@ -4666,7 +4858,7 @@ function layoutFieldsIssue(
         lengthInBounds(y)
       );
     }) ??
-    layoutAnimatedIssue(node.scale, field("scale"), validVec2) ??
+    layoutVec2Issue(node.scale, field("scale")) ??
     layoutScalarIssue(
       node.rotation_degrees,
       field("rotation_degrees"),
@@ -5024,6 +5216,9 @@ function shapeVec2Issue(
   check: (value: Vec2) => boolean,
 ): ShapeIssue | undefined {
   if (animation === undefined) return undefined;
+  const channels = splitChannels(animation);
+  if (channels !== undefined)
+    return splitIssue(channels, at, (value) => check({ x: value, y: value }));
   const values = animationValues<unknown>(animation);
   if (values === undefined) {
     return { at, problem: SHAPE_PROBLEM.invalidKeyframes };
@@ -5031,6 +5226,24 @@ function shapeVec2Issue(
   return values.every((value) => validVec2(value) && check(value as Vec2))
     ? undefined
     : { at, problem: SHAPE_PROBLEM.outOfRange };
+}
+
+/** Mirrors `split` in the model's value checks. */
+function splitIssue(
+  channels: readonly unknown[],
+  at: string,
+  check: (value: number) => boolean,
+): ShapeIssue | undefined {
+  if (channels.length !== 2) return { at, problem: SHAPE_PROBLEM.outOfRange };
+  for (const [index, channel] of channels.entries()) {
+    const values = animationValues<unknown>(channel);
+    const here = `${at}.channels[${index}]`;
+    if (values === undefined)
+      return { at: here, problem: SHAPE_PROBLEM.invalidKeyframes };
+    if (!values.every((value) => finiteNumber(value) && check(value)))
+      return { at: here, problem: SHAPE_PROBLEM.outOfRange };
+  }
+  return undefined;
 }
 
 /** Mirrors `valid_point_animation`. */
@@ -5043,6 +5256,26 @@ function shapePointIssue(
   at: string,
 ): ShapeIssue | undefined {
   if (animation === undefined) return undefined;
+  const channels = splitChannels(animation);
+  if (channels !== undefined) return splitIssue(channels, at, () => true);
+  if (isRecord(animation) && animation.mode === "path") {
+    const subpaths = isRecord(animation.path) ? animation.path.subpaths : [];
+    const vertices: readonly unknown[] =
+      Array.isArray(subpaths) && isRecord(subpaths[0])
+        ? ((subpaths[0].vertices as readonly unknown[] | undefined) ?? [])
+        : [];
+    const finite = vertices.every(
+      (vertex) =>
+        isRecord(vertex) &&
+        validVec2(vertex.point) &&
+        (vertex.in_tangent === undefined || validVec2(vertex.in_tangent)) &&
+        (vertex.out_tangent === undefined || validVec2(vertex.out_tangent)),
+    );
+    if (!finite) return { at, problem: SHAPE_PROBLEM.outOfRange };
+    return validScalarAnimation(animation.distance)
+      ? undefined
+      : { at: `${at}.distance`, problem: SHAPE_PROBLEM.invalidKeyframes };
+  }
   const values = animationValues<unknown>(animation);
   if (values === undefined) {
     return { at, problem: SHAPE_PROBLEM.invalidKeyframes };

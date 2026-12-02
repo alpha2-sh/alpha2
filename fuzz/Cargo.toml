@@ -219,6 +219,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "curve_ops"
+path = "fuzz_targets/curve_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "compose_compile"
 path = "fuzz_targets/compose_compile.rs"
 test = false

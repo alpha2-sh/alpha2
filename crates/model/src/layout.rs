@@ -1167,7 +1167,7 @@ fn validate_text(
         Animated::Keyframes { keyframes, .. } => {
             !keyframes.iter().any(|key| not_static(&key.value))
         }
-        Animated::Data(_) => true,
+        Animated::Data(_) | Animated::Split { .. } => true,
     };
     if !runs_static {
         return Err(LayoutIssue::new(at, LayoutProblem::TextRunNotStatic).into());
@@ -1499,9 +1499,15 @@ fn visit_option<T: crate::animation::Placed>(
 }
 
 const fn keyed<T>(animation: &Animated<T>) -> bool {
-    matches!(animation, Animated::Keyframes { .. })
+    matches!(
+        animation,
+        Animated::Keyframes { .. } | Animated::Split { .. }
+    )
 }
 
 const fn keyed_option<T>(animation: Option<&Animated<T>>) -> bool {
-    matches!(animation, Some(Animated::Keyframes { .. }))
+    matches!(
+        animation,
+        Some(Animated::Keyframes { .. } | Animated::Split { .. })
+    )
 }

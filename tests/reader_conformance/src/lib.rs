@@ -107,6 +107,8 @@ fn digest(
             stream: None,
             sample_rate: None,
             channels: None,
+            node: None,
+            tap: None,
         },
         outputs: [(
             "digest".to_owned(),

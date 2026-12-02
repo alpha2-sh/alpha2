@@ -1119,7 +1119,7 @@ impl<'a> Context<'a> {
         }
         let base = match &adjustment.opacity {
             AnimPrim::Value(opacity) => *opacity,
-            keys @ AnimPrim::Keys(_) => {
+            keys @ AnimPrim::Keys(..) => {
                 node = graph.add(NodeOp::KeyMix {
                     backdrop: Some(picture.clone()),
                     input: Some(node),
@@ -1850,6 +1850,18 @@ impl<'a> Context<'a> {
         let position = match &moved.position {
             AnimatedPoint::Constant { value } => Animated::Constant { value: *value },
             AnimatedPoint::Data(binding) => Animated::Data(binding.clone()),
+            AnimatedPoint::Split { channels } => Animated::Split {
+                channels: channels.clone(),
+            },
+            AnimatedPoint::Path(motion) => Animated::Constant {
+                value: motion
+                    .path
+                    .subpaths
+                    .first()
+                    .and_then(|subpath| subpath.vertices.first())
+                    .map(|vertex| vertex.point)
+                    .unwrap_or_default(),
+            },
             AnimatedPoint::Keyframes { keyframes, .. } => Animated::keyed(
                 keyframes
                     .iter()
@@ -2292,6 +2304,7 @@ impl<'a> Context<'a> {
         );
         VisualProperties {
             correction: None,
+            orient: alpha2_model::Orient::None,
             position,
             anchor,
             scale: group
@@ -2330,6 +2343,7 @@ impl<'a> Context<'a> {
         );
         clip.visual = VisualProperties {
             correction: None,
+            orient: alpha2_model::Orient::None,
             position: AnimatedPoint::Constant {
                 value: Vec2::new(
                     (rect.x + 0.5 * rect.width) / width,
@@ -2427,8 +2441,12 @@ impl<'a> Context<'a> {
                     clip.audio.gain = constant(video.volume);
                     clip.audio.muted = video.muted;
                     // At speed 1 the document stays unchanged.
-                    clip.audio.preserve_pitch = video.preserve_pitch;
-                    clip.audio.preserve_pitch = clip.stretches_audio();
+                    let plays = matches!(clip.time_map, TimeMap::Forward | TimeMap::Reverse);
+                    let sped = clip.timeline_range.duration() != clip.source_range.duration();
+                    clip.audio.preserve_pitch = video.preserve_pitch && plays && sped;
+                    if plays {
+                        clip.audio.pitch_cents = video.pitch_cents;
+                    }
                 }
                 lane.clips = clips;
             }
@@ -2508,6 +2526,7 @@ impl<'a> Context<'a> {
                 let scale = (rect.width / width).min(rect.height / height);
                 clip.visual = VisualProperties {
                     correction: None,
+                    orient: alpha2_model::Orient::None,
                     position: AnimatedPoint::Constant {
                         value: Vec2::new(
                             (rect.x + x * rect.width) / width,
@@ -2659,10 +2678,9 @@ impl<'a> Context<'a> {
                 .filter(|ramp| affects(ramp) && ramp.start < b && ramp.end > a);
             match (active.next(), active.next()) {
                 (None, _) => Segment::Eased(Interpolation::Linear),
-                (Some(ramp), None) if !base_changes => Segment::Eased(match ramp.easing {
-                    Easing::Linear => Interpolation::Linear,
-                    Easing::CubicBezier(curve) => Interpolation::CubicBezier(curve),
-                }),
+                (Some(ramp), None) if !base_changes => {
+                    Segment::Eased(Interpolation::from(ramp.easing.clone()))
+                }
                 (Some(first), second) => {
                     if matches!(first.easing, Easing::Linear)
                         && second.is_none_or(|ramp| matches!(ramp.easing, Easing::Linear))
@@ -2716,7 +2734,9 @@ impl<'a> Context<'a> {
                 Vec2::new(value.x * factor, value.y * factor)
             };
             let breakpoints = match &base {
-                Animated::Constant { .. } | Animated::Data(_) => Vec::new(),
+                Animated::Constant { .. } | Animated::Data(_) | Animated::Split { .. } => {
+                    Vec::new()
+                }
                 Animated::Keyframes { keyframes, .. } => keyframes
                     .iter()
                     .map(|keyframe| keyframe.time.ticks())
@@ -2767,10 +2787,7 @@ impl<'a> Context<'a> {
         let (width, height) = self.canvas_px();
         let frame = self.rate.frame_start(1).map_or(1, MediaTime::ticks).max(1);
         let count = counter.count.unwrap_or(len - frame).clamp(1, len.max(1));
-        let ease = |progress: f64| match counter.easing {
-            Easing::Linear => progress,
-            Easing::CubicBezier(curve) => curve.apply(progress),
-        };
+        let ease = |progress: f64| counter.easing.apply(progress);
         let value_at = |picture: i64| {
             #[allow(clippy::cast_precision_loss)]
             let progress = (picture as f64 / count as f64).clamp(0.0, 1.0);
@@ -2872,8 +2889,8 @@ impl<'a> Context<'a> {
         let scale = match &visual.zoom {
             None => constant(fitted.scale),
             Some(AnimPrim::Value(zoom)) => constant(scaled(*zoom)),
-            Some(AnimPrim::Keys(keys)) => Animated::keyed(
-                resolve_keys(keys, span)
+            Some(AnimPrim::Keys(keys, sides)) => Animated::Keyframes {
+                keyframes: resolve_keys(keys, span)
                     .into_iter()
                     .map(|(time, zoom, easing)| Keyframe {
                         time,
@@ -2881,10 +2898,13 @@ impl<'a> Context<'a> {
                         interpolation: interpolation(&easing),
                     })
                     .collect(),
-            ),
+                before: sides.before,
+                after: sides.after,
+            },
         };
         VisualProperties {
             correction: None,
+            orient: alpha2_model::Orient::None,
             position: AnimatedPoint::Constant {
                 value: Vec2::new(
                     (rect.x + x * rect.width) / width,
@@ -2914,7 +2934,7 @@ impl<'a> Context<'a> {
         let keys = match &visual.zoom {
             None => vec![(span.start(), 1.0, Easing::Linear)],
             Some(AnimPrim::Value(zoom)) => vec![(span.start(), *zoom, Easing::Linear)],
-            Some(AnimPrim::Keys(keys)) => resolve_keys(keys, span),
+            Some(AnimPrim::Keys(keys, _)) => resolve_keys(keys, span),
         };
         let overflows = |zoom: f32| {
             fitted.displayed.0 * zoom > rect.width * 1.0001
@@ -3023,6 +3043,7 @@ impl<'a> Context<'a> {
             );
             clip.visual = VisualProperties {
                 correction: None,
+                orient: alpha2_model::Orient::None,
                 position: AnimatedPoint::Constant {
                     value: Vec2::new(0.5, center),
                 },
@@ -3207,6 +3228,12 @@ fn video_plan(
                 "a video that loops (loop, when_short loop or a longest_loop grid) plays at speed 1",
             ));
         }
+        if video.pitch_cents != 0.0 {
+            return Err(ComposeError::new(
+                &format!("{path}.pitch_cents"),
+                "a video that loops (loop, when_short loop or a longest_loop grid) keeps its pitch",
+            ));
+        }
         return Ok(VideoPlan::Loop);
     }
     let play = len.min(natural);
@@ -3351,7 +3378,7 @@ fn key_ticks<T>(keys: &[KeyPrim<T>], length: i64) -> impl Iterator<Item = i64> +
 pub(crate) fn last_key<T>(anim: &AnimPrim<T>, length: i64) -> Option<i64> {
     match anim {
         AnimPrim::Value(_) => None,
-        AnimPrim::Keys(keys) => key_ticks(keys, length).last(),
+        AnimPrim::Keys(keys, _) => key_ticks(keys, length).last(),
     }
 }
 
@@ -3372,8 +3399,8 @@ fn keys_fit(
 fn animated<T: Copy>(anim: &AnimPrim<T>, clip: TimeRange) -> Animated<T> {
     match anim {
         AnimPrim::Value(value) => constant(*value),
-        AnimPrim::Keys(keys) => Animated::keyed(
-            resolve_keys(keys, clip)
+        AnimPrim::Keys(keys, sides) => Animated::Keyframes {
+            keyframes: resolve_keys(keys, clip)
                 .into_iter()
                 .map(|(time, value, easing)| Keyframe {
                     time,
@@ -3381,7 +3408,9 @@ fn animated<T: Copy>(anim: &AnimPrim<T>, clip: TimeRange) -> Animated<T> {
                     interpolation: interpolation(&easing),
                 })
                 .collect(),
-        ),
+            before: sides.before,
+            after: sides.after,
+        },
     }
 }
 
@@ -3389,6 +3418,7 @@ fn map_animated<T, U>(animation: Animated<T>, map: impl Fn(T) -> U) -> Animated<
     match animation {
         Animated::Constant { value } => Animated::Constant { value: map(value) },
         Animated::Data(binding) => Animated::Data(binding),
+        Animated::Split { channels } => Animated::Split { channels },
         Animated::Keyframes { keyframes, .. } => Animated::keyed(
             keyframes
                 .into_iter()
@@ -3418,7 +3448,9 @@ fn windowed(opacity: &Animated<f32>, start: i64, end: i64, len: i64) -> Animated
     }
     match opacity {
         Animated::Constant { value } => keyframes.push(hold(start, *value)),
-        Animated::Data(_) => keyframes.push(hold(start, sample_scalar(opacity, start))),
+        Animated::Data(_) | Animated::Split { .. } => {
+            keyframes.push(hold(start, sample_scalar(opacity, start)));
+        }
         Animated::Keyframes { keyframes: own, .. } => {
             let inside = own
                 .iter()
@@ -3448,7 +3480,7 @@ fn windowed(opacity: &Animated<f32>, start: i64, end: i64, len: i64) -> Animated
 fn sample_scalar(animation: &Animated<f32>, time: i64) -> f32 {
     match animation {
         Animated::Constant { value } => *value,
-        Animated::Data(_) => 0.0,
+        Animated::Data(_) | Animated::Split { .. } => 0.0,
         Animated::Keyframes { keyframes, .. } => {
             let after = keyframes.partition_point(|keyframe| keyframe.time.ticks() <= time);
             match (
@@ -3700,17 +3732,25 @@ fn layout_animation(
         .map_err(|error| ComposeError::new(path, error.to_string()))?;
     Ok(match Context::anim(path, &anim, |_| true)? {
         AnimPrim::Value(value) => json!({"mode": "constant", "value": value}),
-        AnimPrim::Keys(keys) => json!({
-            "mode": "keyframes",
-            "keyframes": resolve_keys(&keys, range(0, len))
-                .into_iter()
-                .map(|(time, value, easing)| json!({
-                    "time": time.ticks(),
-                    "value": value,
-                    "interpolation": to_json(&interpolation(&easing)),
-                }))
-                .collect::<Vec<_>>(),
-        }),
+        AnimPrim::Keys(keys, sides) => {
+            let mut keyed = json!({
+                "mode": "keyframes",
+                "keyframes": resolve_keys(&keys, range(0, len))
+                    .into_iter()
+                    .map(|(time, value, easing)| json!({
+                        "time": time.ticks(),
+                        "value": value,
+                        "interpolation": to_json(&interpolation(&easing)),
+                    }))
+                    .collect::<Vec<_>>(),
+            });
+            for (name, side) in [("before", sides.before), ("after", sides.after)] {
+                if !side.is_hold() {
+                    keyed[name] = to_json(&side);
+                }
+            }
+            keyed
+        }
     })
 }
 
@@ -3981,11 +4021,8 @@ fn remap_inputs(op: &mut NodeOp, ids: &BTreeMap<NodeId, NodeId>) {
     }
 }
 
-const fn interpolation(easing: &Easing) -> Interpolation {
-    match easing {
-        Easing::Linear => Interpolation::Linear,
-        Easing::CubicBezier(curve) => Interpolation::CubicBezier(*curve),
-    }
+fn interpolation(easing: &Easing) -> Interpolation {
+    Interpolation::from(easing.clone())
 }
 
 const fn linear<T>(time: MediaTime, value: T) -> Keyframe<T> {
@@ -4048,7 +4085,7 @@ fn keyed<T: Clone + PartialEq>(
 fn sample_linear(animation: &Animated<Vec2>, time: i64) -> Vec2 {
     match animation {
         Animated::Constant { value } => *value,
-        Animated::Data(_) => Vec2::default(),
+        Animated::Data(_) | Animated::Split { .. } => Vec2::default(),
         Animated::Keyframes { keyframes, .. } => {
             let after = keyframes.partition_point(|keyframe| keyframe.time.ticks() <= time);
             match (
@@ -4130,10 +4167,7 @@ impl Ramp {
             return 1.0;
         }
         let linear = (time - self.start) as f64 / (self.end - self.start) as f64;
-        match self.easing {
-            Easing::Linear => linear,
-            Easing::CubicBezier(curve) => curve.apply(linear),
-        }
+        self.easing.apply(linear)
     }
 
     fn mix(&self, [from, to]: [f32; 2], time: i64) -> f64 {

@@ -856,3 +856,544 @@ fn a_value_that_only_holds_repeats_like_a_held_number() {
     assert_eq!(sample_hold(&continued, MediaTime(FIRST - 50)), "0.125");
     assert_eq!(sample_hold(&continued, MediaTime(LAST + 50)), "0.75");
 }
+
+fn ramp(from: f32, to: f32, start: i64, end: i64) -> Animated<f32> {
+    keyed(&[
+        (start, from, Interpolation::Linear),
+        (end, to, Interpolation::Hold),
+    ])
+}
+
+#[test]
+fn a_split_value_samples_each_channel_at_its_own_keys() {
+    let x = ramp(0.0, 1.0, 0, 100);
+    let y = extrapolated(
+        &[
+            (50, 2.0, value_curve(ValueBezier::unweighted(1.5, 1.5))),
+            (70, 2.0, Interpolation::Hold),
+        ],
+        Extrapolation::Hold,
+        Extrapolation::Repeat,
+    );
+    let scale: Animated<Vec2> = Animated::Split {
+        channels: vec![x.clone(), y.clone()],
+    };
+    for time in [-10, 0, 25, 50, 60, 70, 85, 100, 130] {
+        assert_eq!(
+            sample_vec2(&scale, MediaTime(time), &NONE),
+            Vec2::new(scalar(&x, time), scalar(&y, time)),
+            "{time}"
+        );
+    }
+    assert!(sample_vec2(&scale, MediaTime(60), &NONE).y > 2.0);
+    let partial: Animated<Vec2> = Animated::Split {
+        channels: vec![x.clone()],
+    };
+    assert_eq!(
+        sample_vec2(&partial, MediaTime(50), &NONE),
+        Vec2::new(0.5, 0.0)
+    );
+    assert_eq!(
+        scalar(
+            &Animated::Split {
+                channels: vec![x, y]
+            },
+            50
+        )
+        .to_bits(),
+        0.0_f32.to_bits()
+    );
+}
+
+#[test]
+fn a_split_position_has_no_spatial_path() {
+    let x = ramp(0.0, 1.0, 0, 100);
+    let y = ramp(0.0, 1.0, 0, 100);
+    let split = AnimatedPoint::Split {
+        channels: vec![x, y],
+    };
+    let curved = AnimatedPoint::keyed(vec![
+        point_key(0, Vec2::new(0.0, 0.0), Vec2::new(0.0, 0.8), Vec2::default()),
+        point_key(
+            100,
+            Vec2::new(1.0, 1.0),
+            Vec2::default(),
+            Vec2::new(-0.8, 0.0),
+        ),
+    ]);
+    for aspect in [1.0, 16.0 / 9.0] {
+        for time in [0, 25, 50, 75, 100] {
+            let at = sample_point(&split, MediaTime(time), aspect, &NONE);
+            #[expect(clippy::cast_precision_loss, reason = "a small time")]
+            let straight = time as f32 / 100.0;
+            assert_eq!(at, Vec2::new(straight, straight), "{time}");
+        }
+    }
+    let bowed = sample_point(&curved, MediaTime(50), 1.0, &NONE);
+    assert!((bowed.x - bowed.y).abs() > 0.1, "{bowed:?}");
+}
+
+#[test]
+fn a_split_scale_with_keys_at_the_same_times_matches_per_component_curves() {
+    let ease = Interpolation::CubicBezier(CubicBezier::new(0.25, 0.1, 0.25, 1.0));
+    let together = keyed(&[
+        (0, Vec2::new(1.0, 3.0), ease.clone()),
+        (200, Vec2::new(2.0, -1.0), Interpolation::Linear),
+        (300, Vec2::new(0.5, 0.5), Interpolation::Hold),
+    ]);
+    let channel = |read: fn(Vec2) -> f32| {
+        keyed(&[
+            (0, read(Vec2::new(1.0, 3.0)), ease.clone()),
+            (200, read(Vec2::new(2.0, -1.0)), Interpolation::Linear),
+            (300, read(Vec2::new(0.5, 0.5)), Interpolation::Hold),
+        ])
+    };
+    let split: Animated<Vec2> = Animated::Split {
+        channels: vec![channel(|value| value.x), channel(|value| value.y)],
+    };
+    for time in -20..=320 {
+        assert_eq!(
+            sample_vec2(&split, MediaTime(time), &NONE),
+            sample_vec2(&together, MediaTime(time), &NONE),
+            "{time}"
+        );
+    }
+}
+
+#[test]
+fn a_split_effect_vector_samples_its_channels_as_an_interpolated_value() {
+    let channels = vec![
+        ramp(0.0, 1.0, 0, 100),
+        Animated::Constant { value: 0.25 },
+        ramp(1.0, 0.0, 0, 100),
+        Animated::Constant { value: 0.75 },
+    ];
+    let pair: Animated<EffectValue> = Animated::Split {
+        channels: channels[..2].to_vec(),
+    };
+    assert_eq!(
+        sample_effect_param(&pair, MediaTime(50), &NONE),
+        EffectParamValue {
+            value: EffectValue::Vec2([0.5, 0.25]),
+            interpolated: true,
+        }
+    );
+    let four: Animated<EffectValue> = Animated::Split { channels };
+    assert_eq!(
+        sample_effect_param(&four, MediaTime(25), &NONE),
+        EffectParamValue {
+            value: EffectValue::Vec4([0.25, 0.25, 0.75, 0.75]),
+            interpolated: true,
+        }
+    );
+}
+
+use alpha2_model::{EasingPoint, StepPosition, Steps};
+
+const fn stepped(count: u32, position: StepPosition) -> Interpolation {
+    Interpolation::Steps(Steps { count, position })
+}
+
+#[test]
+fn a_step_lands_on_its_own_tick() {
+    let thirds = keyed(&[
+        (100, 0.0_f32, stepped(3, StepPosition::End)),
+        (110, 3.0, Interpolation::Linear),
+    ]);
+    let shown: Vec<f32> = (100..=110).map(|tick| scalar(&thirds, tick)).collect();
+    assert_eq!(
+        shown,
+        [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0],
+        "a step starts on the first tick at or after its exact time"
+    );
+    let start = keyed(&[
+        (100, 0.0_f32, stepped(2, StepPosition::Start)),
+        (104, 4.0, Interpolation::Linear),
+    ]);
+    let shown: Vec<f32> = (100..=104).map(|tick| scalar(&start, tick)).collect();
+    assert_eq!(
+        shown,
+        [0.0, 2.0, 4.0, 4.0, 4.0],
+        "the keyframe itself shows its own value"
+    );
+}
+
+#[test]
+fn every_tick_of_a_stepped_segment_is_on_a_step() {
+    for count in 1..=9_u32 {
+        for length in 1..=40_i64 {
+            for position in [
+                StepPosition::End,
+                StepPosition::Start,
+                StepPosition::None,
+                StepPosition::Both,
+            ] {
+                let steps = Steps { count, position };
+                if !steps.is_valid() {
+                    continue;
+                }
+                let animation = keyed(&[
+                    (0, 0.0_f32, Interpolation::Steps(steps)),
+                    (length, 1.0, Interpolation::Linear),
+                ]);
+                let jumps = f64::from(match position {
+                    StepPosition::End | StepPosition::Start => count,
+                    StepPosition::None => count - 1,
+                    StepPosition::Both => count + 1,
+                });
+                for tick in 1..length {
+                    #[allow(clippy::cast_precision_loss)]
+                    let index = (tick as f64 * f64::from(count) / length as f64).floor();
+                    let rises = match position {
+                        StepPosition::End | StepPosition::None => index,
+                        StepPosition::Start | StepPosition::Both => index + 1.0,
+                    };
+                    #[allow(clippy::cast_possible_truncation)]
+                    let expected = (rises / jumps) as f32;
+                    assert_eq!(
+                        scalar(&animation, tick).to_bits(),
+                        expected.to_bits(),
+                        "steps({count}, {position:?}) over {length} ticks at {tick}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hold_equals_one_step_at_the_end() {
+    let points = [(1000, 0.25_f32), (1600, 2.0), (1601, -1.0), (2400, 0.5)];
+    let with = |interpolation: &Interpolation| {
+        keyed(
+            &points
+                .iter()
+                .map(|(time, value)| (*time, *value, interpolation.clone()))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (held, stepped) = (
+        with(&Interpolation::Hold),
+        with(&stepped(1, StepPosition::End)),
+    );
+    for tick in 900..2500 {
+        assert_eq!(
+            scalar(&held, tick).to_bits(),
+            scalar(&stepped, tick).to_bits(),
+            "{tick}"
+        );
+    }
+}
+
+#[test]
+fn a_table_segment_follows_its_lines_and_continues_at_its_end_slopes() {
+    let table = Interpolation::Points {
+        points: vec![
+            EasingPoint { x: 0.25, y: 1.5 },
+            EasingPoint { x: 0.5, y: -0.5 },
+        ],
+    };
+    let animation = extrapolated(
+        &[(0, 2.0_f32, table), (400, 4.0, Interpolation::Linear)],
+        Extrapolation::Linear,
+        Extrapolation::Linear,
+    );
+    let near = |tick: i64, expected: f32| {
+        assert!(
+            (scalar(&animation, tick) - expected).abs() < 1e-5,
+            "{tick}: {}",
+            scalar(&animation, tick)
+        );
+    };
+    near(50, 3.5);
+    near(100, 5.0);
+    near(150, 3.0);
+    near(200, 1.0);
+    near(300, 2.5);
+    near(400, 4.0);
+    near(-100, -1.0);
+    near(500, 5.5);
+    let stepped = extrapolated(
+        &[
+            (0, 2.0_f32, stepped(4, StepPosition::Both)),
+            (400, 4.0, Interpolation::Linear),
+        ],
+        Extrapolation::Linear,
+        Extrapolation::Linear,
+    );
+    assert_eq!(scalar(&stepped, -50).to_bits(), 2.0_f32.to_bits());
+    assert_eq!(scalar(&stepped, 450).to_bits(), 4.0_f32.to_bits());
+}
+
+#[test]
+fn every_sampler_takes_steps_and_tables() {
+    let table = Interpolation::Points {
+        points: vec![EasingPoint { x: 0.5, y: 0.25 }],
+    };
+    for (interpolation, at_150, x_at_300) in [
+        (stepped(2, StepPosition::End), 0.0_f32, 2.0_f32),
+        (table, 0.0625, 1.0),
+    ] {
+        let amount = keyed(&[
+            (100, 0.0_f32, interpolation.clone()),
+            (500, 1.0, Interpolation::Linear),
+        ]);
+        assert!(
+            (scalar(&amount, 150) - at_150).abs() < 1e-6,
+            "{interpolation:?}"
+        );
+        let vector = keyed(&[
+            (100, Vec2::new(0.0, 10.0), interpolation.clone()),
+            (500, Vec2::new(4.0, 20.0), Interpolation::Linear),
+        ]);
+        let sampled = sample_vec2(&vector, MediaTime(300), &NONE);
+        assert!(
+            (sampled.x - x_at_300).abs() < 1e-5,
+            "{interpolation:?}: {sampled:?}"
+        );
+    }
+}
+
+use alpha2_model::{MotionPath, Orient, PathVertex, Subpath, VisualProperties};
+
+fn vertex(point: (f32, f32), in_tangent: (f32, f32), out_tangent: (f32, f32)) -> PathVertex {
+    PathVertex {
+        point: Vec2::new(point.0, point.1),
+        in_tangent: Vec2::new(in_tangent.0, in_tangent.1),
+        out_tangent: Vec2::new(out_tangent.0, out_tangent.1),
+    }
+}
+
+fn on_path(vertices: Vec<PathVertex>, closed: bool, distance: Animated<f32>) -> AnimatedPoint {
+    AnimatedPoint::Path(Box::new(MotionPath {
+        path: Path {
+            subpaths: vec![Subpath { closed, vertices }],
+        },
+        distance,
+    }))
+}
+
+fn quarter_turn(distance: Animated<f32>) -> AnimatedPoint {
+    // A quarter of a circle of radius r is close to the cubic with handles 4/3 (sqrt(2) - 1) r.
+    let handle = 0.5 * 4.0 / 3.0 * (std::f32::consts::SQRT_2 - 1.0);
+    on_path(
+        vec![
+            vertex((0.25, 0.25), (0.0, 0.0), (handle, 0.0)),
+            vertex((0.75, 0.75), (0.0, -handle), (0.0, 0.0)),
+        ],
+        false,
+        distance,
+    )
+}
+
+#[test]
+fn a_position_on_a_path_travels_by_arc_length() {
+    const ASPECT: f64 = 16.0 / 9.0;
+    let position = quarter_turn(ramp(0.0, 1.0, 0, 160_000));
+    let on_screen = |tick: i64| {
+        let at = sample_point(&position, MediaTime(tick), ASPECT, &NONE);
+        (f64::from(at.x) * ASPECT, f64::from(at.y))
+    };
+    let steps: Vec<f64> = (0..16)
+        .map(|step| {
+            (0..100)
+                .map(|part| {
+                    let tick = step * 10_000 + part * 100;
+                    let (from, to) = (on_screen(tick), on_screen(tick + 100));
+                    libm::hypot(to.0 - from.0, to.1 - from.1)
+                })
+                .sum()
+        })
+        .collect();
+    let total: f64 = steps.iter().sum();
+    for step in &steps {
+        assert!(
+            (step - total / 16.0).abs() < 1e-6,
+            "equal steps of distance are equal lengths: {steps:?}"
+        );
+    }
+    assert_eq!(
+        sample_point(&position, MediaTime(0), ASPECT, &NONE),
+        Vec2::new(0.25, 0.25)
+    );
+    assert_eq!(
+        sample_point(&position, MediaTime(160_000), ASPECT, &NONE),
+        Vec2::new(0.75, 0.75)
+    );
+}
+
+#[test]
+fn distance_wraps_on_a_closed_path_and_clamps_on_an_open_one() {
+    let corners = || {
+        vec![
+            vertex((0.0, 0.0), (0.0, 0.0), (0.0, 0.0)),
+            vertex((1.0, 0.0), (0.0, 0.0), (0.0, 0.0)),
+            vertex((1.0, 1.0), (0.0, 0.0), (0.0, 0.0)),
+            vertex((0.0, 1.0), (0.0, 0.0), (0.0, 0.0)),
+        ]
+    };
+    let at = |closed: bool, distance: f32| {
+        let position = on_path(corners(), closed, Animated::Constant { value: distance });
+        sample_point(&position, MediaTime(0), 1.0, &NONE)
+    };
+    let near = |found: Vec2, x: f32, y: f32| {
+        assert!(
+            (found.x - x).abs() < 1e-6 && (found.y - y).abs() < 1e-6,
+            "{found:?} is not ({x}, {y})"
+        );
+    };
+    near(at(true, 0.125), 0.5, 0.0);
+    near(at(true, 1.125), 0.5, 0.0);
+    near(at(true, -0.125), 0.0, 0.5);
+    near(at(true, 0.875), 0.0, 0.5);
+    near(at(false, 0.5), 1.0, 0.5);
+    near(at(false, 1.5), 0.0, 1.0);
+    near(at(false, -4.0), 0.0, 0.0);
+}
+
+#[test]
+fn a_path_position_with_two_vertices_and_no_tangents_is_a_straight_move() {
+    let path = on_path(
+        vec![
+            vertex((0.1, 0.2), (0.0, 0.0), (0.0, 0.0)),
+            vertex((0.9, 0.6), (0.0, 0.0), (0.0, 0.0)),
+        ],
+        false,
+        ramp(0.0, 1.0, 0, 800),
+    );
+    let keyed = AnimatedPoint::keyed(vec![
+        point_key(0, Vec2::new(0.1, 0.2), Vec2::default(), Vec2::default()),
+        point_key(800, Vec2::new(0.9, 0.6), Vec2::default(), Vec2::default()),
+    ]);
+    for tick in (0..=800).step_by(50) {
+        let (on_path, straight) = (
+            sample_point(&path, MediaTime(tick), 1.5, &NONE),
+            sample_point(&keyed, MediaTime(tick), 1.5, &NONE),
+        );
+        assert!(
+            (on_path.x - straight.x).abs() < 1e-6 && (on_path.y - straight.y).abs() < 1e-6,
+            "{tick}: {on_path:?} {straight:?}"
+        );
+    }
+    assert!((path_angle(&path, MediaTime(400), 1.0, &NONE) - 26.565_051).abs() < 1e-4);
+}
+
+fn oriented(position: AnimatedPoint, rotation: f32) -> VisualProperties {
+    VisualProperties {
+        position,
+        rotation_degrees: Animated::Constant { value: rotation },
+        orient: Orient::Path,
+        ..VisualProperties::default()
+    }
+}
+
+#[test]
+fn orient_adds_the_paths_angle_to_rotation() {
+    let turning = oriented(quarter_turn(ramp(0.0, 1.0, 0, 1000)), 10.0);
+    for (tick, angle) in [(0, 0.0), (500, 45.0), (1000, 90.0)] {
+        let visual = sample_visual(&turning, MediaTime(tick), 1.0, &NONE);
+        assert!(
+            (visual.rotation_degrees - (10.0 + angle)).abs() < 1e-3,
+            "{tick}: {}",
+            visual.rotation_degrees
+        );
+    }
+    let plain = VisualProperties {
+        orient: Orient::None,
+        ..turning.clone()
+    };
+    assert_eq!(
+        sample_visual(&plain, MediaTime(500), 1.0, &NONE)
+            .rotation_degrees
+            .to_bits(),
+        10.0_f32.to_bits()
+    );
+    let wide = sample_visual(&turning, MediaTime(500), 2.0, &NONE);
+    assert!(
+        (25.0..45.0).contains(&wide.rotation_degrees),
+        "on a picture twice as wide as high the path is flatter: {}",
+        wide.rotation_degrees
+    );
+    for still in [
+        AnimatedPoint::Constant {
+            value: Vec2::new(0.5, 0.5),
+        },
+        AnimatedPoint::Split {
+            channels: vec![ramp(0.0, 1.0, 0, 1000), Animated::Constant { value: 0.5 }],
+        },
+    ] {
+        let visual = sample_visual(&oriented(still, 10.0), MediaTime(500), 1.0, &NONE);
+        assert_eq!(visual.rotation_degrees.to_bits(), 10.0_f32.to_bits());
+    }
+}
+
+#[test]
+fn orient_keeps_its_angle_while_the_position_holds() {
+    let mut keys = vec![
+        point_key(0, Vec2::new(0.2, 0.2), Vec2::default(), Vec2::default()),
+        point_key(100, Vec2::new(0.8, 0.2), Vec2::default(), Vec2::default()),
+        point_key(200, Vec2::new(0.8, 0.2), Vec2::default(), Vec2::default()),
+        point_key(300, Vec2::new(0.8, 0.9), Vec2::default(), Vec2::default()),
+    ];
+    keys[1].interpolation = Interpolation::Hold;
+    let position = AnimatedPoint::keyed(keys);
+    let angle = |tick: i64| path_angle(&position, MediaTime(tick), 1.0, &NONE);
+    for (tick, expected) in [
+        (-50, 0.0),
+        (0, 0.0),
+        (50, 0.0),
+        (100, 90.0),
+        (150, 90.0),
+        (200, 90.0),
+        (250, 90.0),
+        (300, 90.0),
+        (900, 90.0),
+    ] {
+        assert!(
+            (angle(tick) - expected).abs() < 1e-9,
+            "{tick}: {}",
+            angle(tick)
+        );
+    }
+    let never = AnimatedPoint::keyed(vec![point_key(
+        0,
+        Vec2::new(0.5, 0.5),
+        Vec2::default(),
+        Vec2::default(),
+    )]);
+    assert_eq!(
+        path_angle(&never, MediaTime(40), 1.0, &NONE).to_bits(),
+        0.0_f64.to_bits()
+    );
+}
+
+#[test]
+fn orient_does_not_flip_when_the_value_overshoots_backwards() {
+    let mut keys = vec![
+        point_key(0, Vec2::new(0.2, 0.5), Vec2::default(), Vec2::default()),
+        point_key(1000, Vec2::new(0.8, 0.5), Vec2::default(), Vec2::default()),
+    ];
+    keys[0].interpolation = Interpolation::CubicBezier(CubicBezier::new(0.3, -0.6, 0.7, 1.6));
+    let position = AnimatedPoint::keyed(keys);
+    let backing = sample_point(&position, MediaTime(100), 1.0, &NONE);
+    assert!(backing.x < 0.2, "the easing backs up first: {backing:?}");
+    for tick in (0..=1000).step_by(50) {
+        let angle = path_angle(&position, MediaTime(tick), 1.0, &NONE);
+        assert!(angle.abs() < 1e-9, "{tick}: {angle}");
+    }
+    let AnimatedPoint::Keyframes { keyframes, .. } = position else {
+        panic!("keys");
+    };
+    let returning = AnimatedPoint::Keyframes {
+        keyframes,
+        before: Extrapolation::Hold,
+        after: Extrapolation::PingPong,
+    };
+    for tick in [1500, 2500] {
+        let angle = path_angle(&returning, MediaTime(tick), 1.0, &NONE);
+        assert!(
+            angle.abs() < 1e-9,
+            "a mirrored pass keeps the path's direction: {angle}"
+        );
+    }
+}

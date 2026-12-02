@@ -348,7 +348,8 @@ fn run_client(
     Ok((sets, client.waited))
 }
 
-/// The supplier of source needs from native decoders, and timeline frames from stills.
+/// The supplier of source needs from native decoders, timeline frames from stills and timeline
+/// audio from the project mixer.
 struct HostSupplier<'a> {
     reader: alpha2_host_core::extract::ReaderSupplier<
         'a,
@@ -356,6 +357,22 @@ struct HostSupplier<'a> {
         alpha2_native::NativeAudioDecoder,
     >,
     timeline: Option<TimelineFrames<'a>>,
+    timeline_audio: Option<TimelineAudio>,
+}
+
+type TimelineAudio =
+    alpha2_host_core::timeline_audio::TimelineAudioSupplier<crate::audio::WindowedAudioSources>;
+
+fn timeline_audio_failure(error: alpha2_host_core::OfflineAudioError) -> String {
+    use alpha2_host_core::OfflineAudioError;
+    match error {
+        OfflineAudioError::Sources(error) => crate::audio::window_error_message(error),
+        OfflineAudioError::MissingSources(sources) => crate::protocol::missing_input(format!(
+            "the timeline's audio mix is missing sources: {sources:?}"
+        )),
+        OfflineAudioError::Engine(error) => crate::error_message(error),
+        other => other.to_string(),
+    }
 }
 
 /// Timeline frames drawn through the host's still path.
@@ -460,10 +477,12 @@ impl Supplier for HostSupplier<'_> {
 
     fn audio(&mut self, need: &Need) -> Result<SuppliedAudio, String> {
         match need {
-            Need::TimelineAudio { .. } => Err(crate::protocol::code_tag(
-                "INVALID_INPUT",
-                "this host does not supply timeline audio to extractors yet; extract from the source",
-            )),
+            Need::TimelineAudio { .. } => self
+                .timeline_audio
+                .as_mut()
+                .ok_or_else(|| "no timeline mixer".to_owned())?
+                .supply(need)
+                .map_err(timeline_audio_failure),
             _ => self.reader.audio(need),
         }
     }
@@ -568,6 +587,31 @@ pub fn handle(
         }
         _ => None,
     };
+    let timeline_audio = match (&source, session.context().audio) {
+        (None, Some((rate, _, _))) => {
+            let sources = crate::audio::windowed_audio_sources(
+                &parsed,
+                &paths,
+                parsed.settings.sample_rate,
+                host.memory.audio_window.byte_budget(),
+                host.failure.decoding(),
+            )
+            .map_err(HostError::classify)?;
+            let snapshot = alpha2_engine::EngineProject::new(parsed.clone())
+                .map_err(|error| HostError::classify(crate::error_message(error)))?;
+            Some(
+                TimelineAudio::new(
+                    snapshot,
+                    request.input.audio_tap().as_ref(),
+                    rate,
+                    sources,
+                    (*cancel).clone(),
+                )
+                .map_err(|error| HostError::classify(timeline_audio_failure(error)))?,
+            )
+        }
+        _ => None,
+    };
     let canvas = (parsed.settings.width, parsed.settings.height);
     let timeline = source.is_none().then(|| TimelineFrames {
         host: &mut *host,
@@ -580,6 +624,7 @@ pub fn handle(
     let mut supplier = HostSupplier {
         reader: alpha2_host_core::extract::ReaderSupplier::new(&renderer, video, audio),
         timeline,
+        timeline_audio,
     };
     let (mut sets, waited) = match plugin.as_mut() {
         Some(plugin) => (

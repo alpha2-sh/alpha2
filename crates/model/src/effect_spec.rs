@@ -138,7 +138,8 @@ impl EffectParamSpec {
     }
 
     /// Whether every authored value of `animation` is accepted, or for a data binding whether the
-    /// type takes data. Only keyframe values count, since interpolated overshoot is clamped.
+    /// type takes data. Only keyframe values count, since interpolated overshoot is clamped. A
+    /// `split` value is accepted by a `vec2` parameter with two channels and a `vec4` with four.
     #[must_use]
     pub fn accepts_animation(&self, animation: &Animated<EffectValue>) -> bool {
         match animation {
@@ -146,6 +147,23 @@ impl EffectParamSpec {
             Animated::Keyframes { keyframes, .. } => keyframes
                 .iter()
                 .all(|keyframe| self.accepts(&keyframe.value)),
+            Animated::Split { channels } => {
+                let components = match self.param_type {
+                    EffectParamType::Vec2 => 2,
+                    EffectParamType::Vec4 => 4,
+                    _ => return false,
+                };
+                let domain = self.domain();
+                channels.len() == components
+                    && channels.iter().all(|channel| match channel {
+                        Animated::Constant { value } => domain.contains(*value),
+                        Animated::Keyframes { keyframes, .. } => keyframes
+                            .iter()
+                            .all(|keyframe| domain.contains(keyframe.value)),
+                        Animated::Data(_) => true,
+                        Animated::Split { .. } => false,
+                    })
+            }
             Animated::Data(_) => self.takes_data(),
         }
     }

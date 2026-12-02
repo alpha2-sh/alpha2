@@ -265,7 +265,13 @@ fn a_follower_reads_the_part_it_follows_after_a_ripple() {
     let request = json!({ "op": "remove_ranges", "ranges": timeline_ranges(&[(10, 20)]),
                           "target": { "track": "t-a" } });
     let edited = edited(&project, &request);
-    let via = |clip: &alpha2_model::Clip| clip.visual.position.via_clip().cloned();
+    let via = |clip: &alpha2_model::Clip| {
+        let mut found = None;
+        clip.visual
+            .position
+            .via_clips(&mut |via| found = Some(via.clone()));
+        found
+    };
     let followers = &edited.timeline.tracks[1].clips;
     assert_eq!(via(&followers[0]), Some(ClipId::new("a").expect("id")));
     assert_eq!(via(&followers[1]), Some(ClipId::new("a.1").expect("id")));

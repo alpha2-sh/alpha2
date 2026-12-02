@@ -572,6 +572,87 @@ fn a_layer_past_its_last_keyframe_or_on_a_value_curve_blurs_at_sub_frame_times()
     );
 }
 
+#[test]
+fn a_layer_turning_along_its_path_and_a_stepped_one_are_sampled_between_frames() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let along_a_path = r#""position": { "mode": "path",
+        "path": { "subpaths": [ { "closed": false, "vertices": [
+            { "point": { "x": 0.23, "y": 0.27 }, "out_tangent": { "x": 0.3, "y": 0 } },
+            { "point": { "x": 0.77, "y": 0.73 }, "in_tangent": { "x": 0, "y": -0.26 } } ] } ] },
+        "distance": { "mode": "keyframes", "keyframes": [
+            { "time": 0, "value": 0, "interpolation": { "type": "linear" } },
+            { "time": 60000, "value": 1, "interpolation": { "type": "hold" } } ] } },
+        "orient": "path""#;
+    let oriented = one_card(along_a_path, "");
+    let frame = over_transparency(&oriented, 30_000);
+    let shutter = frame.shutter.expect("a shutter");
+    let aspect = f64::from(W) / f64::from(H);
+    let at_its_own_time = |frame: &FrameDesc<'_>, index: usize, count: usize| {
+        let time = shutter.sample_time(
+            frame.time,
+            u32::try_from(index).expect("few"),
+            u32::try_from(count).expect("few"),
+        );
+        let visual = alpha2_eval::sample_visual(
+            frame.visual[0].motion.expect("marked"),
+            time,
+            aspect,
+            &frame.visual[0].data,
+        );
+        (time, visual)
+    };
+    let turned = samples(&frame, 0);
+    assert!(turned.len() >= 4);
+    for (index, sample) in turned.iter().enumerate() {
+        assert_eq!(*sample, at_its_own_time(&frame, index, turned.len()).1);
+    }
+    assert!(turned.windows(2).all(|pair| {
+        (pair[0].rotation_degrees - pair[1].rotation_degrees).abs() > 0.05
+            && pair[0].position != pair[1].position
+    }));
+    let blurred = draw(&renderer, &frame, size());
+    let reference = mean_of_placements(&frame, 0, &turned, |fixed| draw(&renderer, fixed, size()));
+    let worst = worst_difference(&blurred, &reference);
+    assert!(
+        worst <= close(&renderer) + 1,
+        "{worst} codes from the mean of the turned placements"
+    );
+
+    let stepped = one_card(
+        &format!(
+            r#""position": {{ "mode": "keyframes", "keyframes": [
+                {{ "time": 0, "value": {}, "interpolation":
+                  {{ "type": "steps", "count": 4, "position": "end" }} }},
+                {{ "time": {END}, "value": {}, "interpolation": {{ "type": "hold" }} }} ] }}"#,
+            point(0.3, 0.5),
+            point(0.7, 0.5)
+        ),
+        "",
+    );
+    let jump = 120_000;
+    let frame = over_transparency(&stepped, jump);
+    let jumped = samples(&frame, 0);
+    assert!(jumped.len() >= 2);
+    let (before, after) = (jumped[0], jumped[jumped.len() - 1]);
+    assert!(
+        after.position.x - before.position.x > 0.09,
+        "{before:?} {after:?}"
+    );
+    for (index, sample) in jumped.iter().enumerate() {
+        let (time, visual) = at_its_own_time(&frame, index, jumped.len());
+        assert_eq!(*sample, visual);
+        assert_eq!(*sample, if time.ticks() < jump { before } else { after });
+    }
+    let blurred = draw(&renderer, &frame, size());
+    let reference = mean_of_placements(&frame, 0, &jumped, |fixed| draw(&renderer, fixed, size()));
+    let worst = worst_difference(&blurred, &reference);
+    assert!(
+        worst <= close(&renderer),
+        "{worst} codes from the mean of the two steps"
+    );
+}
+
 struct TimedPictures<'a> {
     at_frame: &'a wgpu::TextureView,
     elsewhere: &'a wgpu::TextureView,

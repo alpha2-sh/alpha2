@@ -21,6 +21,7 @@ import {
   pluginEditorExtract,
   pluginEditorSupplied,
   pluginEditorTimeline,
+  pluginEditorTimelineAudio,
 } from "./editor.mjs";
 import {
   aacLayoutRefusal,
@@ -148,6 +149,7 @@ export const cases = {
   "plugin-conformance": pluginConformance,
   "plugin-editor-extract": pluginEditorExtract,
   "plugin-editor-timeline": pluginEditorTimeline,
+  "plugin-editor-timeline-audio": pluginEditorTimelineAudio,
   "plugin-editor-supplied": pluginEditorSupplied,
   "editor-apply-edit": editorApplyEdit,
   "editor-conform-stale-data": editorConformStaleData,

@@ -1,6 +1,8 @@
 import type { Animated } from "alpha2/project";
 import { EditorError } from "./document.js";
 
+import { timeHandlesValid } from "alpha2/curves";
+
 export { cubicBezierAt, curveValueAt, valueCurveAt } from "alpha2/curves";
 
 type Keyframes<T> = Extract<Animated<T>, { mode: "keyframes" }>;
@@ -85,21 +87,31 @@ export function setInterpolation<T>(
 }
 
 /**
- * The timing curve from the keyframe at `time` to the next, as two Bezier handles: `x` in `0..=1`
- * of the time, `y` any fraction of the value change (beyond `0..=1` overshoots).
+ * The timing curve from the keyframe at `time` to the next, as two Bezier handles: `x` a fraction
+ * of the time, `y` any fraction of the value change (beyond `0..=1` overshoots). `x1` and `x2` may
+ * leave `0..=1` as far as the engine takes them (`timeHandlesValid`).
+ *
+ * Throws an `EditorError` (`invalid_curve`) for handles that are not finite or that run the curve
+ * backwards in time; nothing is clamped.
  */
 export function setHandles<T>(
   value: Animated<T>,
   time: number,
   handles: { x1: number; y1: number; x2: number; y2: number },
 ): Animated<T> {
-  const clampX = (x: number) => Math.min(1, Math.max(0, x));
+  const { x1, y1, x2, y2 } = handles;
+  if (!Number.isFinite(y1) || !Number.isFinite(y2) || !timeHandlesValid(x1, x2))
+    throw new EditorError(
+      "invalid_curve",
+      `The handles (${x1}, ${y1}) and (${x2}, ${y2}) are not finite or run the curve backwards in time`,
+      "keyframes",
+    );
   return setInterpolation(value, time, {
     type: "cubic_bezier",
-    x1: clampX(handles.x1),
-    y1: handles.y1,
-    x2: clampX(handles.x2),
-    y2: handles.y2,
+    x1,
+    y1,
+    x2,
+    y2,
   });
 }
 
@@ -116,11 +128,17 @@ export function setKeyframeValue<T>(
 }
 
 /**
- * A timing curve's handles for a curve editor: a Bezier's own, or for a linear segment the
- * straight line's (at one and two thirds). A held segment has none.
+ * A segment's two Bezier handles for a curve editor, `x` a fraction of the time and `y` a fraction
+ * of the value change: a `cubic_bezier`'s own, a linear segment's straight line (at one and two
+ * thirds), and a `value_bezier`'s when the values `from` and `to` of its two keyframes are given
+ * and differ. `null` for a held, stepped or table segment, and for a value curve between equal
+ * values, which has no such fractions: `curveSegments` of `alpha2/curves` gives every curve's
+ * control points in the value's own unit.
  */
 export function handlesOf(
   interpolation: Interpolation,
+  from?: number,
+  to?: number,
 ): { x1: number; y1: number; x2: number; y2: number } | null {
   if (interpolation.type === "cubic_bezier")
     return {
@@ -131,5 +149,18 @@ export function handlesOf(
     };
   if (interpolation.type === "linear")
     return { x1: 1 / 3, y1: 1 / 3, x2: 2 / 3, y2: 2 / 3 };
-  return null;
+  if (
+    interpolation.type !== "value_bezier" ||
+    from === undefined ||
+    to === undefined ||
+    to === from
+  )
+    return null;
+  const change = to - from;
+  return {
+    x1: interpolation.x1 ?? 1 / 3,
+    y1: interpolation.leave / change,
+    x2: interpolation.x2 ?? 2 / 3,
+    y2: 1 + interpolation.arrive / change,
+  };
 }

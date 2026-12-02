@@ -66,7 +66,7 @@ pub(super) fn bake(
                     "audio.pan" => Slot::Scalar(&mut audio.pan, Domain::PAN),
                     _ => return Err(EditError::UnknownTarget(at)),
                 };
-                bake_slot(project, slot, &at, extent, None)?;
+                bake_value(project, slot, None, &at, extent, None)?;
             }
             BakeTarget::Clip { clip, property } => {
                 let at = format!("clip {clip} {property}");
@@ -81,9 +81,10 @@ pub(super) fn bake(
                     return Err(EditError::CorrectionNotBakeable(at));
                 }
                 let window = found.timeline_range;
+                let (property, channel) = channel_of(property);
                 let slot = clip_slot(found, property)
                     .ok_or_else(|| EditError::UnknownTarget(at.clone()))?;
-                bake_slot(project, slot, &at, window, None)?;
+                bake_value(project, slot, channel, &at, window, None)?;
             }
             BakeTarget::Node {
                 composition,
@@ -108,11 +109,13 @@ pub(super) fn bake(
                     .iter_mut()
                     .find(|candidate| &candidate.id == node)
                     .ok_or_else(|| EditError::UnknownTarget(format!("node {node}")))?;
+                let (property, channel) = channel_of(property);
                 let slot = node_slot(&mut entry.op, property)
                     .ok_or_else(|| EditError::UnknownTarget(at.clone()))?;
-                bake_slot(
+                bake_value(
                     project,
                     slot,
+                    channel,
                     &at,
                     TimeRange::new(MediaTime::ZERO, MediaTime::ZERO).expect("range"),
                     Some(original),
@@ -121,6 +124,66 @@ pub(super) fn bake(
         }
     }
     Ok((edited, EditReport::default()))
+}
+
+fn channel_of(property: &str) -> (&str, Option<usize>) {
+    property
+        .strip_suffix(']')
+        .and_then(|rest| rest.rsplit_once(".channels["))
+        .and_then(|(base, index)| Some((base, Some(index.parse().ok()?))))
+        .unwrap_or((property, None))
+}
+
+fn bake_value(
+    project: &Project,
+    slot: Slot<'_>,
+    channel: Option<usize>,
+    at: &str,
+    window: TimeRange,
+    composition: Option<&alpha2_model::Composition>,
+) -> Result<(), EditError> {
+    let (channels, domain) = match slot.into_channels() {
+        Ok(split) => split,
+        Err(slot) if channel.is_none() => {
+            return bake_slot(project, slot, at, window, composition);
+        }
+        Err(_) => return Err(EditError::UnknownTarget(at.to_owned())),
+    };
+    let domain = domain.ok_or_else(|| EditError::UnboundedParameter(at.to_owned()))?;
+    let mut baked = false;
+    for (index, value) in channels.iter_mut().enumerate() {
+        if channel.is_some_and(|wanted| wanted != index) || value.data().is_none() {
+            continue;
+        }
+        bake_slot(
+            project,
+            Slot::Scalar(value, domain),
+            at,
+            window,
+            composition,
+        )?;
+        baked = true;
+    }
+    if baked {
+        Ok(())
+    } else if channel.is_some_and(|wanted| wanted >= channels.len()) {
+        Err(EditError::UnknownTarget(at.to_owned()))
+    } else {
+        Err(EditError::NothingToBake(at.to_owned()))
+    }
+}
+
+impl<'a> Slot<'a> {
+    fn into_channels(self) -> Result<(&'a mut [Animated<f32>], Option<Domain>), Self> {
+        match self {
+            Self::Vec2(Animated::Split { channels }, domain) => Ok((channels, Some(domain))),
+            Self::Point(AnimatedPoint::Split { channels }) => Ok((channels, Some(Domain::ANY))),
+            Self::Param(Animated::Split { channels }, declared) => {
+                Ok((channels, declared.map(|(_, domain)| domain)))
+            }
+            other => Err(other),
+        }
+    }
 }
 
 fn clip_slot<'a>(clip: &'a mut alpha2_model::Clip, property: &str) -> Option<Slot<'a>> {

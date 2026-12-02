@@ -107,11 +107,11 @@ pub(crate) fn placed(
         Extrapolation::Linear => Placed::Beyond {
             ticks: at - if at < start { start } else { end },
         },
-        Extrapolation::Repeat => inside(within((at - start).rem_euclid(period))),
+        Extrapolation::Repeat => inside(within(passes_and_offset(at - start, period).1)),
         Extrapolation::RepeatOffset => {
-            let passes = (at - start).div_euclid(period);
+            let (passes, offset) = passes_and_offset(at - start, period);
             Placed::Inside {
-                time: within((at - start).rem_euclid(period)),
+                time: within(offset),
                 passes: i64::try_from(passes).unwrap_or(if passes < 0 {
                     i64::MIN
                 } else {
@@ -120,7 +120,7 @@ pub(crate) fn placed(
             }
         }
         Extrapolation::PingPong => {
-            let offset = (at - start).rem_euclid(2 * period);
+            let offset = passes_and_offset(at - start, 2 * period).1;
             inside(within(if offset <= period {
                 offset
             } else {
@@ -130,10 +130,25 @@ pub(crate) fn placed(
     }
 }
 
+fn passes_and_offset(elapsed: i128, period: i128) -> (i128, i128) {
+    match (i64::try_from(elapsed), i64::try_from(period)) {
+        (Ok(elapsed), Ok(period)) => (
+            i128::from(elapsed.div_euclid(period)),
+            i128::from(elapsed.rem_euclid(period)),
+        ),
+        _ => (elapsed.div_euclid(period), elapsed.rem_euclid(period)),
+    }
+}
+
 const fn wraps_at_the_last_keyframe(after: Extrapolation) -> bool {
     matches!(after, Extrapolation::Repeat | Extrapolation::RepeatOffset)
 }
 
+#[expect(
+    clippy::inline_always,
+    reason = "returned through memory, a segment costs an audio envelope more than its arithmetic"
+)]
+#[inline(always)]
 pub(crate) fn read<K: Key>(
     keys: &[K],
     before: Extrapolation,
@@ -143,6 +158,9 @@ pub(crate) fn read<K: Key>(
     let [first, .., last] = keys else {
         return (inside(keys, time), 0);
     };
+    if first.time() <= time && time < last.time() {
+        return (inside(keys, time), 0);
+    }
     match placed(first.time(), last.time(), time, before, after) {
         Placed::Inside { time, passes } => (inside(keys, time), passes),
         Placed::Beyond { ticks } => (beyond(keys, ticks), 0),
@@ -164,6 +182,11 @@ pub(crate) fn held<K: Key>(
     keys.get(next.saturating_sub(1))
 }
 
+#[expect(
+    clippy::inline_always,
+    reason = "returned through memory, a segment costs an audio envelope more than its arithmetic"
+)]
+#[inline(always)]
 fn inside<K: Key>(keys: &[K], time: MediaTime) -> NumberSegment<'_, K> {
     let timed = NumberSegment::Timed;
     let next = keys.partition_point(|key| key.time() <= time);
@@ -177,6 +200,14 @@ fn inside<K: Key>(keys: &[K], time: MediaTime) -> NumberSegment<'_, K> {
     // On a keyframe the value is the authored one, whatever the curve.
     if time == left.time() {
         return timed(Segment::At(left));
+    }
+    if let Interpolation::Steps(steps) = left.interpolation() {
+        let start = i128::from(left.time().ticks());
+        let index = steps.index(
+            i128::from(time.ticks()) - start,
+            i128::from(right.time().ticks()) - start,
+        );
+        return timed(Segment::Between(left, right, steps.amount(index)));
     }
     let progress = crate::animation::interpolation_amount(left.time(), right.time(), time);
     match left.interpolation().shape(progress) {

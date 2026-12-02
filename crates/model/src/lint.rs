@@ -3,7 +3,7 @@
 //! [`Project::lint`] never refuses a project. Checks are conservative: every reported issue
 //! is certain, and a missed one is not an error.
 
-use crate::animation::Keyed;
+use crate::animation::{Keyed, Placed, visit_keyed, visit_keyed_point};
 use crate::{
     Animated, AnimatedPoint, ClipId, CompositionId, Extrapolation, Generator, MediaKind, NodeId,
     Paint, Project, ShapeGeometry, ShapeItem, TrackId, TrackKind,
@@ -787,27 +787,19 @@ impl Keyframes<'_> {
     }
 
     fn check_point(&mut self, property: &str, animated: &AnimatedPoint) {
-        if let AnimatedPoint::Keyframes {
-            keyframes,
-            before,
-            after,
-        } = animated
-        {
-            let times: Vec<MediaTime> = keyframes.iter().map(|keyframe| keyframe.time).collect();
-            self.check_times(property, &times, *before, *after);
-        }
+        visit_keyed_point(property, animated, &mut |property, keyed| {
+            if let Keyed::Times(times, before, after) = keyed {
+                self.check_times(property, times, before, after);
+            }
+        });
     }
 
-    fn check<T>(&mut self, property: &str, animated: &Animated<T>) {
-        if let Animated::Keyframes {
-            keyframes,
-            before,
-            after,
-        } = animated
-        {
-            let times: Vec<MediaTime> = keyframes.iter().map(|keyframe| keyframe.time).collect();
-            self.check_times(property, &times, *before, *after);
-        }
+    fn check<T: Placed>(&mut self, property: &str, animated: &Animated<T>) {
+        visit_keyed(property, animated, &mut |property, keyed| {
+            if let Keyed::Times(times, before, after) = keyed {
+                self.check_times(property, times, before, after);
+            }
+        });
     }
 
     fn check_times(
@@ -1161,7 +1153,7 @@ fn lint_shape_items(
                     Animated::Keyframes { keyframes, .. } => {
                         keyframes.iter().map(|keyframe| &keyframe.value).collect()
                     }
-                    Animated::Data(_) => Vec::new(),
+                    Animated::Data(_) | Animated::Split { .. } => Vec::new(),
                 };
                 // Keyframes share their structure, so the first tells.
                 if let Some(first) = paths.first() {

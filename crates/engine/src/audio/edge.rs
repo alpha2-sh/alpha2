@@ -1,10 +1,10 @@
 //! The edges of the routing graph: what a sum reads from a track or bus, delayed where needed.
 
 use alpha2_audio::DelayLine;
-use alpha2_eval::{SampleContext, sample_scalar};
+use alpha2_eval::{SampleContext, next_knot, sample_scalar};
 use alpha2_model::{Animated, MAX_CHAIN_EFFECTS, MAX_GAIN, SendTap};
 
-use super::{MixNode, Stages, constant_value, earliest, fill_envelope, next_keyframe, pan_gains};
+use super::{MixNode, Stages, constant_value, earliest, fill_envelope, pan_gains};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Sink {
@@ -132,8 +132,8 @@ fn fill_fader_planes(node: &MixNode, first: i64, run: &mut BlockRun<'_, '_>) {
         run.sample_rate,
         |ticks| {
             earliest(
-                next_keyframe(&node.gain, ticks, context),
-                next_keyframe(&node.pan, ticks, context),
+                next_knot(&node.gain, ticks, context),
+                next_knot(&node.pan, ticks, context),
             )
         },
         |time| {
@@ -151,7 +151,7 @@ fn fill_send_plane(gain: &Animated<f32>, first: i64, run: &mut BlockRun<'_, '_>)
         first,
         run.frames,
         run.sample_rate,
-        |ticks| next_keyframe(gain, ticks, context),
+        |ticks| next_knot(gain, ticks, context),
         |time| [sample_scalar(gain, time, context).clamp(0.0, MAX_GAIN)],
     );
 }

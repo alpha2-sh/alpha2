@@ -8,7 +8,8 @@ use alpha2_eval::{picture_source_time, source_range_to_timeline};
 use alpha2_media::VideoCodec;
 use alpha2_media::sample_ticks_floor;
 use alpha2_model::{
-    CubicBezier, LoopMode, Project, ProjectId, ProjectSettings, TimeMap, ValueBezier,
+    CubicBezier, EasingPoint, LoopMode, MAX_EASING_STEPS, Project, ProjectId, ProjectSettings,
+    StepPosition, Steps, TimeMap, ValueBezier, easing_points_at, easing_points_valid,
     time_handles_valid,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
@@ -156,6 +157,111 @@ fn curves() -> Value {
                 .map(|&progress| json!([progress, curve.apply(progress)]))
                 .collect::<Vec<_>>();
             json!({ "curve": curve, "cases": cases })
+        })
+        .collect()
+}
+
+fn curve_parts() -> Value {
+    let curves = [
+        CubicBezier::new(0.42, 0.0, 0.58, 1.0),
+        CubicBezier::new(0.25, 0.1, 0.25, 1.0),
+        CubicBezier::new(0.68, -0.6, 0.32, 1.6),
+        CubicBezier::new(0.9, 0.0, 0.0, 1.0),
+        CubicBezier::new(1.136, 0.0, 0.909, 1.0),
+        CubicBezier::new(1.0 / 3.0, -0.5, -0.3, 1.5),
+        CubicBezier::new(1.0, 0.0, 0.0, 1.0),
+        CubicBezier::new(1.158_834, 0.0, 0.189_979_2, 1.0),
+        CubicBezier::new(1.024_330_5, 0.0, 0.024_937_632, 1.0),
+        CubicBezier::new(1.314_426_5, 0.0, 0.520_689_8, 1.0),
+    ];
+    let parts = [
+        (0.0, 0.6),
+        (0.6, 1.0),
+        (0.25, 0.75),
+        (0.118_733_479_972_921_61, 0.633_899_603_442_490_6),
+        (0.252_035_191_274_769_03, 0.518_508_255_491_048_4),
+        (0.356_038_346_734_669_83, 0.819_884_351_285_051_1),
+        (0.4, 0.4),
+    ];
+    let mut cases = Vec::new();
+    for curve in curves {
+        assert!(curve.is_valid(), "{curve:?}");
+        for (from, to) in parts {
+            let part = curve.between(from, to);
+            cases.push(json!({ "curve": curve, "from": from, "to": to, "part": part }));
+        }
+    }
+    Value::Array(cases)
+}
+
+fn steps() -> Value {
+    let mut cases = Vec::new();
+    for position in [
+        StepPosition::End,
+        StepPosition::Start,
+        StepPosition::None,
+        StepPosition::Both,
+    ] {
+        for count in [1, 2, 3, 7, MAX_EASING_STEPS] {
+            let steps = Steps { count, position };
+            if !steps.is_valid() {
+                continue;
+            }
+            let progress = corpus_progress()
+                .into_iter()
+                .map(|progress| json!([progress, steps.apply(progress)]))
+                .collect::<Vec<_>>();
+            let ticks = [1_i64, 7, 12, 4_000, 120_000, 1 << 40]
+                .into_iter()
+                .map(|length| {
+                    let rise = |index: i64| {
+                        (i128::from(index) * i128::from(length) + i128::from(count) - 1)
+                            .div_euclid(i128::from(count))
+                    };
+                    let last = i64::from(count) - 1;
+                    let mut elapsed: Vec<i128> = [1, last / 2, last]
+                        .into_iter()
+                        .flat_map(|index| [rise(index) - 1, rise(index)])
+                        .chain([0, 1, i128::from(length) - 1, i128::from(length)])
+                        .filter(|elapsed| (0..=i128::from(length)).contains(elapsed))
+                        .collect();
+                    elapsed.sort_unstable();
+                    elapsed.dedup();
+                    let amounts = elapsed
+                        .into_iter()
+                        .map(|elapsed| {
+                            let index = steps.index(elapsed, i128::from(length));
+                            json!([i64::try_from(elapsed).expect("a tick"), steps.amount(index)])
+                        })
+                        .collect::<Vec<_>>();
+                    json!({ "length": length, "cases": amounts })
+                })
+                .collect::<Vec<_>>();
+            cases.push(json!({ "steps": steps, "progress": progress, "ticks": ticks }));
+        }
+    }
+    Value::Array(cases)
+}
+
+fn points() -> Value {
+    let point = |x: f32, y: f32| EasingPoint { x, y };
+    let tables = [
+        vec![],
+        vec![point(0.5, 0.25)],
+        vec![point(0.25, 0.5), point(0.5, -0.25), point(0.75, 1.5)],
+        vec![point(0.1, 0.9), point(0.11, 0.1), point(0.999, 1.0)],
+        vec![point(1.0 / 3.0, 2.0 / 3.0), point(2.0 / 3.0, 1.0 / 3.0)],
+    ];
+    tables
+        .into_iter()
+        .map(|points| {
+            assert!(easing_points_valid(&points), "{points:?}");
+            let cases = corpus_progress()
+                .into_iter()
+                .chain(points.iter().map(|point| f64::from(point.x)))
+                .map(|progress| json!([progress, easing_points_at(&points, progress)]))
+                .collect::<Vec<_>>();
+            json!({ "points": points, "cases": cases })
         })
         .collect()
 }
@@ -549,12 +655,15 @@ fn audio_frame_grids() -> Value {
 #[test]
 fn the_time_rules_table_is_the_engines() {
     let table = json!({
-        "description": "The engine's time rules, generated by crates/engine/tests/time_rules.rs (ALPHA2_UPDATE_GOLDENS=1 rewrites it). TypeScript ports run it: alpha2 (Alpha2Exporter, secondsToTicks, samplesToTicks, roundingQuantum, presentationSlackTicks, audioFrameGrid, placeOnAudioFrameGrid, timeHandlesValid, cubicBezierAt, valueCurveAt, curveValueAt) and @alpha2-sh/editor (frameAt, frameStart, cubicBezierAt, valueCurveAt, clipSourceTime, clipTimelineTime).",
+        "description": "The engine's time rules, generated by crates/engine/tests/time_rules.rs (ALPHA2_UPDATE_GOLDENS=1 rewrites it). TypeScript ports run it: alpha2 (Alpha2Exporter, secondsToTicks, samplesToTicks, roundingQuantum, presentationSlackTicks, audioFrameGrid, placeOnAudioFrameGrid, timeHandlesValid, cubicBezierAt, valueCurveAt, curveValueAt, timingCurveBetween, stepsAt, pointsAt) and @alpha2-sh/editor (frameAt, frameStart, cubicBezierAt, valueCurveAt, clipSourceTime, clipTimelineTime).",
         "frames": frames(),
         "exports": exports(),
         "curves": curves(),
         "timeHandles": time_handles(),
         "valueCurves": value_curves(),
+        "curveParts": curve_parts(),
+        "steps": steps(),
+        "points": points(),
         "sourceTimes": source_times(),
         "sourceRangesToTimeline": source_ranges(),
         "samplesToTicks": samples(),

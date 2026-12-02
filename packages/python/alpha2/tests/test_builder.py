@@ -250,6 +250,27 @@ def test_a_faster_clip_can_keep_its_pitch() -> None:
     assert validate_project(project) == []
 
 
+def test_a_clip_can_shift_its_pitch() -> None:
+    builder = ProjectBuilder("Pitch", width=640, height=360, frame_rate=(30, 1))
+    voice = builder.source("audio", "voice.m4a")
+    track = builder.audio_track()
+    track.clip(voice, at=0, duration=2, pitch_cents=-300)
+    track.clip(
+        voice,
+        at=2,
+        duration=2,
+        source_duration=3,
+        preserve_pitch=True,
+        pitch_cents=700,
+        audio={"muted": False},
+    )
+    project = builder.build()
+    lowered, raised = project["timeline"]["tracks"][0]["clips"]
+    assert lowered["audio"] == {"pitch_cents": -300}
+    assert raised["audio"] == {"muted": False, "preserve_pitch": True, "pitch_cents": 700}
+    assert validate_project(project) == []
+
+
 TIME_RULES = json.loads((ROOT / "tests/golden/time-rules-corpus.json").read_text(encoding="utf-8"))
 """The engine's time rules, which the Rust and TypeScript suites replay too."""
 

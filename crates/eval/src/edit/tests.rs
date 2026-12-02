@@ -868,7 +868,7 @@ fn a_ripple_keeps_every_key_of_a_clip_it_only_moves() {
     }
 }
 
-fn gain_project(keys: &Value) -> Project {
+pub(super) fn gain_project(keys: &Value) -> Project {
     load(&json!({
         "schema_version": 1, "id": "p", "name": "P",
         "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
@@ -881,7 +881,11 @@ fn gain_project(keys: &Value) -> Project {
 }
 
 /// The largest change of the track gain, track pan and master gain over kept ticks.
-fn worst_bus_change(original: &Project, edited: &Project, removed: &[(i64, i64)]) -> [f32; 3] {
+pub(super) fn worst_bus_change(
+    original: &Project,
+    edited: &Project,
+    removed: &[(i64, i64)],
+) -> [f32; 3] {
     let removed = removed
         .iter()
         .map(|(from, to)| (from * FRAME, to * FRAME))
