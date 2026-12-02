@@ -296,6 +296,56 @@ fn overlapping_clips_on_one_track_sum_into_its_bus() {
 }
 
 #[test]
+fn each_fade_end_has_its_shape() {
+    use alpha2_model::FadeShape;
+    let second = MediaTime::from_seconds(1).ticks();
+    let fade = second / 4;
+    let faded = |fade_in_shape, fade_out_shape| {
+        let mut clip = audio_clip("c1", "tone", 0, second);
+        clip.audio.fade_in = MediaTime(fade);
+        clip.audio.fade_out = MediaTime(fade);
+        clip.audio.fade_in_shape = fade_in_shape;
+        clip.audio.fade_out_shape = fade_out_shape;
+        let snapshot = EngineProject::new(project(vec![track("a1", vec![clip])], vec!["tone"]))
+            .expect("valid project");
+        let fixture = Fixture::new(vec![("tone", 1.0, 2)]);
+        let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
+        let mut envelope = Vec::new();
+        for start in (0..i64::from(RATE)).step_by(480) {
+            renderer
+                .render(&snapshot, start, 480, &fixture, TransportState::Playing)
+                .expect("render");
+            envelope.extend_from_slice(&renderer.channel(0)[..480]);
+        }
+        envelope
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let progress = |ticks: i64| (ticks as f32 / fade as f32).clamp(0.0, 1.0);
+    for (fade_in_shape, fade_out_shape) in [
+        (FadeShape::Linear, FadeShape::EqualPower),
+        (FadeShape::EqualPower, FadeShape::Linear),
+    ] {
+        let envelope = faded(fade_in_shape, fade_out_shape);
+        for (sample, heard) in envelope.iter().enumerate() {
+            let ticks = i64::try_from(sample).expect("small") * second / i64::from(RATE);
+            let expected = fade_in_shape.amplitude(progress(ticks))
+                * fade_out_shape.amplitude(progress(second - ticks));
+            assert!(
+                (heard - expected).abs() < 1.0e-4,
+                "{fade_in_shape:?} {fade_out_shape:?} sample {sample}: {heard} != {expected}"
+            );
+        }
+    }
+    let envelope = faded(FadeShape::Linear, FadeShape::EqualPower);
+    let middle_of_a_fade = RATE as usize / 8;
+    assert!((envelope[middle_of_a_fade] - 0.5).abs() < 1.0e-3);
+    assert!(
+        (envelope[RATE as usize - middle_of_a_fade] - core::f32::consts::FRAC_1_SQRT_2).abs()
+            < 1.0e-3
+    );
+}
+
+#[test]
 fn equal_power_fades_hold_loudness_across_an_overlap() {
     let second = MediaTime::from_seconds(1).ticks();
     let overlap = MediaTime::from_ticks(second / 2);
@@ -311,9 +361,9 @@ fn equal_power_fades_hold_loudness_across_an_overlap() {
             vec!["tone"],
         );
         base.timeline.tracks[0].clips[0].audio.fade_out = overlap;
-        base.timeline.tracks[0].clips[0].audio.fade_shape = shape;
+        base.timeline.tracks[0].clips[0].audio.fade_out_shape = shape;
         base.timeline.tracks[0].clips[1].audio.fade_in = overlap;
-        base.timeline.tracks[0].clips[1].audio.fade_shape = shape;
+        base.timeline.tracks[0].clips[1].audio.fade_in_shape = shape;
         base
     };
 

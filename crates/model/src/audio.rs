@@ -676,9 +676,12 @@ pub struct AudioProperties {
     /// Fade-out duration measured back from the clip's timeline end. Non-negative.
     #[serde(default)]
     pub fade_out: MediaTime,
-    /// Curve used by both fades.
+    /// Curve of the fade in.
     #[serde(default)]
-    pub fade_shape: FadeShape,
+    pub fade_in_shape: FadeShape,
+    /// Curve of the fade out.
+    #[serde(default)]
+    pub fade_out_shape: FadeShape,
     /// Silences this clip without removing it.
     #[serde(default)]
     pub muted: bool,
@@ -696,19 +699,99 @@ pub struct AudioProperties {
     /// container order. Absent plays the stream the host picks by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<u32>,
-    /// The stream's channels the clip plays, by index. One index plays that channel as a mono
-    /// source; two play a stereo pair, left then right. Absent plays every channel, folded by
-    /// speaker position. At most two distinct indices.
+    /// What each project channel plays of the stream's channels. Absent plays every channel,
+    /// folded by speaker position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[serde(
-        deserialize_with = "crate::bounded::option_seq::<_, _, { crate::MAX_SELECTED_CHANNELS }>"
-    )]
-    #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_SELECTED_CHANNELS)))]
-    pub channels: Option<Vec<u32>>,
+    pub channel_map: Option<ChannelMap>,
 }
 
-/// The most source channels [`AudioProperties::channels`] selects.
-pub const MAX_SELECTED_CHANNELS: usize = 2;
+/// Largest magnitude of a [`ChannelTerm`] gain.
+pub const MAX_CHANNEL_GAIN: f32 = 16.0;
+
+/// One channel of a stream and its weight in a row of a [`ChannelMap`].
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ChannelTerm {
+    /// A channel of the stream, by index from 0, below [`alpha2_media::MAX_AUDIO_CHANNELS`].
+    pub channel: u32,
+    /// Its weight, at most [`MAX_CHANNEL_GAIN`] either way; negative inverts polarity.
+    #[serde(default = "one")]
+    pub gain: f32,
+}
+
+impl ChannelTerm {
+    /// `channel` at unity.
+    #[must_use]
+    pub const fn new(channel: u32) -> Self {
+        Self { channel, gain: 1.0 }
+    }
+
+    fn is_valid(self) -> bool {
+        (self.channel as usize) < alpha2_media::MAX_AUDIO_CHANNELS
+            && self.gain.is_finite()
+            && self.gain.abs() <= MAX_CHANNEL_GAIN
+    }
+}
+
+/// What the left and right channels play of a stream's channels: each a sum of weighted
+/// channels, where terms naming one channel add. A mono project plays the average of the two
+/// rows. At least one row has a term.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ChannelMap {
+    /// What the left channel plays, at most [`alpha2_media::MAX_AUDIO_CHANNELS`] terms; empty is
+    /// silence.
+    #[serde(
+        deserialize_with = "crate::bounded::seq::<_, _, { alpha2_media::MAX_AUDIO_CHANNELS }>"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(length(max = alpha2_media::MAX_AUDIO_CHANNELS))
+    )]
+    pub left: Vec<ChannelTerm>,
+    /// What the right channel plays, at most [`alpha2_media::MAX_AUDIO_CHANNELS`] terms; empty
+    /// is silence.
+    #[serde(
+        deserialize_with = "crate::bounded::seq::<_, _, { alpha2_media::MAX_AUDIO_CHANNELS }>"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(length(max = alpha2_media::MAX_AUDIO_CHANNELS))
+    )]
+    pub right: Vec<ChannelTerm>,
+}
+
+impl ChannelMap {
+    /// One channel on both sides, as a mono source plays.
+    #[must_use]
+    pub fn mono(channel: u32) -> Self {
+        Self::pair(channel, channel)
+    }
+
+    /// `left` on the left and `right` on the right, as a stereo pair plays.
+    #[must_use]
+    pub fn pair(left: u32, right: u32) -> Self {
+        Self {
+            left: vec![ChannelTerm::new(left)],
+            right: vec![ChannelTerm::new(right)],
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        let rows = [&self.left, &self.right];
+        rows.iter().any(|row| !row.is_empty())
+            && rows.iter().all(|row| {
+                row.len() <= alpha2_media::MAX_AUDIO_CHANNELS
+                    && row.iter().all(|term| term.is_valid())
+            })
+    }
+}
+
+const fn one() -> f32 {
+    1.0
+}
 
 impl Default for AudioProperties {
     fn default() -> Self {
@@ -717,12 +800,13 @@ impl Default for AudioProperties {
             pan: center_pan(),
             fade_in: MediaTime::ZERO,
             fade_out: MediaTime::ZERO,
-            fade_shape: FadeShape::Linear,
+            fade_in_shape: FadeShape::Linear,
+            fade_out_shape: FadeShape::Linear,
             muted: false,
             effects: Vec::new(),
             preserve_pitch: false,
             stream: None,
-            channels: None,
+            channel_map: None,
         }
     }
 }
@@ -764,16 +848,8 @@ impl AudioProperties {
                 .effects
                 .iter()
                 .all(|effect| effect.is_valid() && effect.sidechain().is_none())
-            && self.channels.as_deref().is_none_or(valid_channel_selection)
+            && self.channel_map.as_ref().is_none_or(ChannelMap::is_valid)
     }
-}
-
-fn valid_channel_selection(channels: &[u32]) -> bool {
-    (1..=MAX_SELECTED_CHANNELS).contains(&channels.len())
-        && channels
-            .iter()
-            .all(|&channel| (channel as usize) < alpha2_media::MAX_AUDIO_CHANNELS)
-        && channels.first() != channels.get(1)
 }
 
 /// Per-track audio bus controls.

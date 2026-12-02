@@ -138,6 +138,7 @@ import {
   MAX_TEXT_STROKE_EXTENT,
   MAX_TEXT_STROKES,
   MAX_CHAIN_EFFECTS,
+  MAX_CHANNEL_GAIN,
   MAX_COMPRESSOR_RATIO,
   MAX_DELAY_FEEDBACK,
   MAX_DELAY_MS,
@@ -167,7 +168,6 @@ import {
   MIN_HDR_PEAK_NITS,
   MAX_HDR_PEAK_NITS,
   MAX_SEQUENCE_FRAMES,
-  MAX_SELECTED_CHANNELS,
   MAX_AUDIO_CHANNELS,
   MAX_LATEX_BYTES,
   MAX_LATEX_FONT_SIZE,
@@ -2557,26 +2557,34 @@ function audioProblems(clipId: string, audio: unknown): string[] {
   if (!validEffects(audio.effects) || effectKeys(audio.effects).length > 0) {
     problems.push(`clip ${clipId} has invalid audio effects`);
   }
-  if (audio.channels != null && !validChannelSelection(audio.channels)) {
+  if (audio.channel_map != null && !validChannelMap(audio.channel_map)) {
     problems.push(`clip ${clipId} has invalid audio properties`);
   }
   return problems;
 }
 
-/** Mirrors `valid_channel_selection`: one or two distinct stream channels, each in range. */
-function validChannelSelection(channels: unknown): boolean {
-  return (
-    Array.isArray(channels) &&
-    channels.length >= 1 &&
-    channels.length <= MAX_SELECTED_CHANNELS &&
-    channels.every(
-      (channel) =>
-        Number.isInteger(channel) &&
-        (channel as number) >= 0 &&
-        (channel as number) < MAX_AUDIO_CHANNELS,
-    ) &&
-    channels[0] !== channels[1]
-  );
+/**
+ * Mirrors `ChannelMap::is_valid`: a term in at least one row, and every term a stream channel
+ * in range with a gain within the bound.
+ */
+function validChannelMap(map: unknown): boolean {
+  if (!isRecord(map)) return false;
+  const rows = [map.left, map.right];
+  const validRow = (row: unknown): row is readonly unknown[] =>
+    Array.isArray(row) &&
+    row.length <= MAX_AUDIO_CHANNELS &&
+    row.every((term) => {
+      if (!isRecord(term)) return false;
+      const gain = term.gain ?? 1;
+      return (
+        Number.isInteger(term.channel) &&
+        (term.channel as number) >= 0 &&
+        (term.channel as number) < MAX_AUDIO_CHANNELS &&
+        finiteNumber(gain) &&
+        Math.abs(gain) <= MAX_CHANNEL_GAIN
+      );
+    });
+  return rows.every(validRow) && rows.some((row) => row.length > 0);
 }
 
 // Composition time is largest at the clip's last instant: `offset + floor((end - 1 - start) *

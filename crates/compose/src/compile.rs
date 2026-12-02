@@ -940,7 +940,8 @@ impl<'a> Context<'a> {
                 faded = true;
             }
             if faded && !own {
-                audio.fade_shape = alpha2_model::FadeShape::EqualPower;
+                audio.fade_in_shape = alpha2_model::FadeShape::EqualPower;
+                audio.fade_out_shape = alpha2_model::FadeShape::EqualPower;
             }
         }
     }

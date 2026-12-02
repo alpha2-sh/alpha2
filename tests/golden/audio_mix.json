@@ -225,8 +225,9 @@
                   }
                 ],
                 "fade_in": 24000,
+                "fade_in_shape": "equal_power",
                 "fade_out": 36000,
-                "fade_shape": "equal_power",
+                "fade_out_shape": "equal_power",
                 "gain": {
                   "mode": "constant",
                   "value": 1.0
@@ -357,8 +358,9 @@
               "audio": {
                 "effects": [],
                 "fade_in": 12000,
+                "fade_in_shape": "linear",
                 "fade_out": 12000,
-                "fade_shape": "linear",
+                "fade_out_shape": "linear",
                 "gain": {
                   "mode": "constant",
                   "value": 1.0
@@ -441,8 +443,9 @@
               "audio": {
                 "effects": [],
                 "fade_in": 24000,
+                "fade_in_shape": "linear",
                 "fade_out": 0,
-                "fade_shape": "linear",
+                "fade_out_shape": "linear",
                 "gain": {
                   "mode": "constant",
                   "value": 1.0

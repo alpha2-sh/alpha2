@@ -412,15 +412,8 @@ export const PROJECT_SHAPE: unknown = {
     AudioProperties: {
       additionalProperties: false,
       properties: {
-        channels: {
-          items: {
-            format: "uint32",
-            maximum: 4294967295,
-            minimum: 0,
-            type: "integer",
-          },
-          maxItems: 2,
-          type: ["array", "null"],
+        channel_map: {
+          anyOf: [{ $ref: "#/$defs/ChannelMap" }, { type: "null" }],
         },
         effects: {
           default: [],
@@ -429,8 +422,9 @@ export const PROJECT_SHAPE: unknown = {
           type: "array",
         },
         fade_in: { $ref: "#/$defs/MediaTime", default: 0 },
+        fade_in_shape: { $ref: "#/$defs/FadeShape", default: "linear" },
         fade_out: { $ref: "#/$defs/MediaTime", default: 0 },
-        fade_shape: { $ref: "#/$defs/FadeShape", default: "linear" },
+        fade_out_shape: { $ref: "#/$defs/FadeShape", default: "linear" },
         gain: {
           $ref: "#/$defs/Animated_float",
           default: { mode: "constant", value: 1 },
@@ -571,6 +565,37 @@ export const PROJECT_SHAPE: unknown = {
       required: ["data", "max_chars"],
       type: "object",
     },
+    ChannelMap: {
+      additionalProperties: false,
+      properties: {
+        left: {
+          items: { $ref: "#/$defs/ChannelTerm" },
+          maxItems: 24,
+          type: "array",
+        },
+        right: {
+          items: { $ref: "#/$defs/ChannelTerm" },
+          maxItems: 24,
+          type: "array",
+        },
+      },
+      required: ["left", "right"],
+      type: "object",
+    },
+    ChannelTerm: {
+      additionalProperties: false,
+      properties: {
+        channel: {
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
+        },
+        gain: { default: 1, format: "float", type: "number" },
+      },
+      required: ["channel"],
+      type: "object",
+    },
     Clip: {
       additionalProperties: false,
       properties: {
@@ -579,8 +604,9 @@ export const PROJECT_SHAPE: unknown = {
           default: {
             effects: [],
             fade_in: 0,
+            fade_in_shape: "linear",
             fade_out: 0,
-            fade_shape: "linear",
+            fade_out_shape: "linear",
             gain: { mode: "constant", value: 1 },
             muted: false,
             pan: { mode: "constant", value: 0 },

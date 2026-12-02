@@ -2522,9 +2522,9 @@ fn ticks_at_or_after(sample: i64, sample_rate: u32) -> Option<i64> {
     i64::try_from(numerator.div_euclid(rate) + i128::from(numerator.rem_euclid(rate) != 0)).ok()
 }
 
-/// How `clip` folds `source`'s planes into `layout`: its selected channels, or every plane by
+/// How `clip` folds `source`'s planes into `layout`: its channel map, or every plane by
 /// speaker. The engine downmixes so the fold is the same on every platform. `None` when the block
-/// is malformed or lacks a selected channel.
+/// is malformed or lacks a channel the map names.
 pub(crate) fn clip_downmix(
     clip: &ActiveAudioClip,
     source: &AudioBlock,
@@ -2533,8 +2533,8 @@ pub(crate) fn clip_downmix(
     if source.speakers.channels() != source.channels.len() {
         return None;
     }
-    match clip.audio.channels.as_deref() {
-        Some(selection) => Downmix::selected(selection, source.channels.len(), layout),
+    match &clip.audio.channel_map {
+        Some(map) => Downmix::mapped(map, source.channels.len(), layout),
         None => Downmix::new(source.speakers.speakers(), layout),
     }
 }
@@ -2682,7 +2682,7 @@ fn sample_at_or_after(ticks: i64, sample_rate: u32) -> i64 {
 }
 
 /// One project channel's sample at source sample `index`, folded by `mix`. Terms are summed in
-/// plane order so the result is the same on every platform.
+/// the mix's order so the result is the same on every platform.
 fn mixed_sample(mix: &ChannelMix, planes: &[Vec<f32>], index: i64) -> f32 {
     if let Some(plane) = mix.unity() {
         return copied(&planes[plane], index);
@@ -3144,20 +3144,22 @@ fn fades_reach(clip: &ActiveAudioClip, first: i64, count: usize, sample_rate: u3
 fn fade_gain(clip: &ActiveAudioClip, time: MediaTime) -> f32 {
     let start = clip.timeline_range.start().ticks();
     let end = clip.timeline_range.end().ticks();
-    let shape = clip.audio.fade_shape;
     let mut gain = 1.0_f32;
     let fade_in = clip.audio.fade_in.ticks();
     if fade_in > 0 {
         let elapsed = time.ticks().saturating_sub(start);
         if elapsed < fade_in {
-            gain *= shape.amplitude(ratio(elapsed, fade_in));
+            gain *= clip.audio.fade_in_shape.amplitude(ratio(elapsed, fade_in));
         }
     }
     let fade_out = clip.audio.fade_out.ticks();
     if fade_out > 0 {
         let remaining = end.saturating_sub(time.ticks());
         if remaining < fade_out {
-            gain *= shape.amplitude(ratio(remaining, fade_out));
+            gain *= clip
+                .audio
+                .fade_out_shape
+                .amplitude(ratio(remaining, fade_out));
         }
     }
     gain.clamp(0.0, 1.0)

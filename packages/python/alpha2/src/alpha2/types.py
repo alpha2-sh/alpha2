@@ -64,6 +64,9 @@ MAX_CAPTION_STYLES = 32
 MAX_CHAIN_EFFECTS = 16
 """Mirrors `alpha2_model::MAX_CHAIN_EFFECTS`."""
 
+MAX_CHANNEL_GAIN = 16
+"""Mirrors `alpha2_model::MAX_CHANNEL_GAIN`."""
+
 MAX_CLASS_NAME_BYTES = 64
 """Mirrors `alpha2_model::MAX_CLASS_NAME_BYTES`."""
 
@@ -297,9 +300,6 @@ MAX_RUN_CLASSES = 8
 
 MAX_SAMPLE_RATE = 96000
 """Mirrors `alpha2_model::MAX_SAMPLE_RATE`."""
-
-MAX_SELECTED_CHANNELS = 2
-"""Mirrors `alpha2_model::MAX_SELECTED_CHANNELS`."""
 
 MAX_SEQUENCE_FRAMES = 100000
 """Mirrors `alpha2_model::MAX_SEQUENCE_FRAMES`."""
@@ -932,10 +932,9 @@ AudioNodeRef: TypeAlias = "AudioNodeRefVariant1 | AudioNodeRefVariant2"
 class AudioProperties(TypedDict):
     """Per-clip audio presentation controls."""
 
-    channels: NotRequired[list[int] | None]
-    """The stream's channels the clip plays, by index. One index plays that channel as a mono
-    source; two play a stereo pair, left then right. Absent plays every channel, folded by
-    speaker position. At most two distinct indices.
+    channel_map: NotRequired[ChannelMap | None]
+    """What each project channel plays of the stream's channels. Absent plays every channel,
+    folded by speaker position.
     """
     effects: NotRequired[list[AudioEffect]]
     """Ordered effects applied before the track bus, at most `MAX_CHAIN_EFFECTS`. None takes
@@ -948,13 +947,18 @@ class AudioProperties(TypedDict):
 
     Default: `0`.
     """
+    fade_in_shape: NotRequired[FadeShape]
+    """Curve of the fade in.
+
+    Default: `"linear"`.
+    """
     fade_out: NotRequired[MediaTime]
     """Fade-out duration measured back from the clip's timeline end. Non-negative.
 
     Default: `0`.
     """
-    fade_shape: NotRequired[FadeShape]
-    """Curve used by both fades.
+    fade_out_shape: NotRequired[FadeShape]
+    """Curve of the fade out.
 
     Default: `"linear"`.
     """
@@ -1084,6 +1088,34 @@ class CaptionsFromWords(TypedDict):
     track: NotRequired[TrackId | None]
     """For a source-anchored set, the track whose clips showing the source give the words their
     timeline times; forbidden for a timeline-anchored set.
+    """
+
+
+class ChannelMap(TypedDict):
+    """What the left and right channels play of a stream's channels: each a sum of weighted
+    channels, where terms naming one channel add. A mono project plays the average of the two
+    rows. At least one row has a term.
+    """
+
+    left: list[ChannelTerm]
+    """What the left channel plays, at most `alpha2_media::MAX_AUDIO_CHANNELS` terms; empty is
+    silence.
+    """
+    right: list[ChannelTerm]
+    """What the right channel plays, at most `alpha2_media::MAX_AUDIO_CHANNELS` terms; empty
+    is silence.
+    """
+
+
+class ChannelTerm(TypedDict):
+    """One channel of a stream and its weight in a row of a `ChannelMap`."""
+
+    channel: int
+    """A channel of the stream, by index from 0, below `alpha2_media::MAX_AUDIO_CHANNELS`."""
+    gain: NotRequired[float]
+    """Its weight, at most `MAX_CHANNEL_GAIN` either way; negative inverts polarity.
+
+    Default: `1`.
     """
 
 

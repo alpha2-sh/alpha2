@@ -126,7 +126,7 @@ export class AudioWindowSupplier {
   /**
    * Uploads what the engine needs for `frames` samples from `startSample`. `forceSources` are
    * uploaded again even where the engine holds a window; `silentSources` are uploaded as silence
-   * that covers any channel selection.
+   * that covers any channel map.
    */
   async supply(
     startSample,
@@ -279,7 +279,7 @@ export class AudioWindowSupplier {
     }
     if (asset.audioDecodable === false && !asset.audioBuffer) {
       // Undecodable here (`RuntimeAsset.audioDecodable`): silent, though the document keeps it.
-      // As many planes as the stream has, so a clip's channel selection still finds its planes.
+      // As many planes as the stream has, so a clip's channel map still finds its planes.
       uploadSilence(streamPlanes(asset, stream));
       return;
     }
@@ -340,7 +340,7 @@ export class AudioWindowSupplier {
       (code !== "DECODE_UNAVAILABLE" && code !== "AUDIO_STREAM_MISSING")
     )
       return null;
-    // A stream the file lacks covers any channel selection; playing another stream would guess.
+    // A stream the file lacks covers any channel map; playing another stream would guess.
     const planes =
       code === "AUDIO_STREAM_MISSING"
         ? MAX_PLANES

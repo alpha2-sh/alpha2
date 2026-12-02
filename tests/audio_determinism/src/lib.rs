@@ -8,10 +8,10 @@ use alpha2_audio::TransportState;
 use alpha2_engine::{AudioRenderer, AudioTap, EngineProject, TapPoint};
 use alpha2_media::{AudioBlock, AudioBlockProvider, AudioSpan, SourceId};
 use alpha2_model::{
-    Animated, AudioBus, AudioEffect, AudioNodeRef, AudioSend, BusId, Clip, ClipId, CubicBezier,
-    Detector, DetectorFilter, EqBand, EqBandKind, FadeShape, Interpolation, Keyframe, Limiter,
-    LoopMode, MediaKind, MediaSource, Project, ProjectId, ProjectSettings, SendTap, TimeMap,
-    Timeline, Track, TrackId, TrackKind,
+    Animated, AudioBus, AudioEffect, AudioNodeRef, AudioSend, BusId, ChannelMap, ChannelTerm, Clip,
+    ClipId, CubicBezier, Detector, DetectorFilter, EqBand, EqBandKind, FadeShape, Interpolation,
+    Keyframe, Limiter, LoopMode, MediaKind, MediaSource, Project, ProjectId, ProjectSettings,
+    SendTap, TimeMap, Timeline, Track, TrackId, TrackKind,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 
@@ -137,6 +137,24 @@ fn mix_hash(
 pub fn stretch_hash() -> u64 {
     mix_hash(
         stretch_project(),
+        2,
+        &[(0, 48_000), (72_000, 96_000), (24_000, 60_000)],
+        0.0,
+        &UNEVEN_BLOCKS,
+    )
+}
+
+/// Mix hash for clips that play their sources through channel maps: the six channels of a
+/// surround source folded with the map's own weights, a row that inverts polarity, terms that
+/// name one channel twice, and a map under a pitch-preserving stretch, played in
+/// [`UNEVEN_BLOCKS`] with seeks.
+///
+/// # Panics
+/// Panics if the engine refuses the fixed project.
+#[must_use]
+pub fn mapped_mix_hash() -> u64 {
+    mix_hash(
+        mapped_project(),
         2,
         &[(0, 48_000), (72_000, 96_000), (24_000, 60_000)],
         0.0,
@@ -451,6 +469,14 @@ pub fn resample_hash() -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn alpha2_stretch_hash() -> u64 {
     stretch_hash()
+}
+
+/// The wasm entry point for [`mapped_mix_hash`].
+#[cfg(target_arch = "wasm32")]
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn alpha2_mapped_mix_hash() -> u64 {
+    mapped_mix_hash()
 }
 
 /// The wasm entry point for [`tapped_bus_hash`].
@@ -857,6 +883,63 @@ fn stretch_project() -> Project {
     project
 }
 
+fn mapped_project() -> Project {
+    let mut project = project();
+    let rows = |left: &[(u32, f32)], right: &[(u32, f32)]| {
+        let row = |terms: &[(u32, f32)]| {
+            terms
+                .iter()
+                .map(|&(channel, gain)| ChannelTerm { channel, gain })
+                .collect()
+        };
+        ChannelMap {
+            left: row(left),
+            right: row(right),
+        }
+    };
+    let track = |name: &str, source: &str, timeline, source_range, map| {
+        let mut clip = Clip::new(
+            id(ClipId::new, name),
+            id(SourceId::new, source),
+            timeline,
+            source_range,
+        );
+        clip.audio.channel_map = Some(map);
+        let mut track = Track::new(id(TrackId::new, name), name, TrackKind::Audio);
+        track.clips = vec![clip];
+        track
+    };
+    let folded = track(
+        "folded",
+        "surround",
+        range(0, 20),
+        range(0, 20),
+        rows(
+            &[(0, 1.0), (2, 0.5), (4, 0.7), (3, 0.1)],
+            &[(1, 1.0), (2, 0.5), (5, -0.7)],
+        ),
+    );
+    let inverted = track(
+        "inverted",
+        "noise",
+        range(2, 14),
+        range(0, 12),
+        rows(&[(0, 0.5), (1, -1.0), (0, 0.5)], &[(1, -0.25)]),
+    );
+    let mut stretched = track(
+        "stretched",
+        "surround",
+        range(4, 14),
+        range(0, 15),
+        rows(&[(5, 1.5), (0, -0.5)], &[(4, -1.5)]),
+    );
+    stretched.clips[0].audio.preserve_pitch = true;
+    project.timeline = Timeline {
+        tracks: vec![folded, inverted, stretched],
+    };
+    project
+}
+
 fn time_map_project() -> Project {
     let mut project = project();
     let mut track = Track::new(id(TrackId::new, "mapped"), "Mapped", TrackKind::Audio);
@@ -918,7 +1001,8 @@ fn music() -> Track {
     );
     bed.audio.fade_in = ticks(2);
     bed.audio.fade_out = ticks(3);
-    bed.audio.fade_shape = FadeShape::EqualPower;
+    bed.audio.fade_in_shape = FadeShape::EqualPower;
+    bed.audio.fade_out_shape = FadeShape::EqualPower;
     bed.audio.pan = Animated::keyed(vec![
         Keyframe {
             time: ticks(0),
@@ -1264,6 +1348,18 @@ mod tests {
             EXPECTED_BUS_MIX,
             "{:016x}",
             super::bus_mix_hash()
+        );
+    }
+
+    const EXPECTED_MAPPED_MIX: u64 = 0x383c_6685_9c93_09ec;
+
+    #[test]
+    fn the_mapped_mix_hashes_to_the_same_value_everywhere() {
+        assert_eq!(
+            super::mapped_mix_hash(),
+            EXPECTED_MAPPED_MIX,
+            "{:016x}",
+            super::mapped_mix_hash()
         );
     }
 

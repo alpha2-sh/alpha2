@@ -24,6 +24,8 @@ from .types import (
     CaptionCue,
     Captions,
     CaptionsFromWords,
+    ChannelMap,
+    ChannelTerm,
     Clip,
     ClipBlendMode,
     ClipComposition,

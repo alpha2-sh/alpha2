@@ -573,8 +573,8 @@ report({
 `;
 }
 
-// A clip's `audio.stream` and `audio.channels` in a browser: the mediabunny track a stream names,
-// uploaded per stream, mixed with the chosen channels.
+// A clip's `audio.stream` and `audio.channel_map` in a browser: the mediabunny track a stream
+// names, uploaded per stream, mixed with the mapped channels.
 export function audioStreamSelection() {
   return `
 const wasm = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
@@ -584,7 +584,7 @@ const bytes = new Uint8Array(await (await fetch("/tests/corpus/audio-two-streams
 const streams = await probeAudioStreams(bytes);
 const engine = wasm.WebEffectRegistry.createCpu();
 const clip = { id: "c", source_id: "mics", timeline_range: { start: 0, end: 12000 },
-  source_range: { start: 0, end: 12000 }, audio: { stream: 1, channels: [3, 0] } };
+  source_range: { start: 0, end: 12000 }, audio: { stream: 1, channel_map: { left: [{ channel: 3 }], right: [{ channel: 0 }] } } };
 engine.loadProject(JSON.stringify({
   schema_version: 1, id: "lanes", name: "Lanes",
   settings: { width: 16, height: 16, frame_rate: { num: 30, den: 1 }, sample_rate: 48000 },
@@ -640,7 +640,7 @@ const project = {
     { id: "tone", locator: "asset://tone", kind: "audio" },
   ],
   timeline: { tracks: [
-    { id: "a", name: "A", kind: "audio", clips: [clip("surround", { audio: { channels: [0, 1] } })] },
+    { id: "a", name: "A", kind: "audio", clips: [clip("surround", { audio: { channel_map: { left: [{ channel: 0 }], right: [{ channel: 1 }] } } })] },
     { id: "b", name: "B", kind: "audio", clips: [clip("tone")] },
   ] },
   audio: { limiter: null },

@@ -132,7 +132,7 @@ pub(super) fn stretched_request(
 pub(super) struct StretchSlot {
     source: SourceId,
     stream: Option<u32>,
-    channels: Option<Vec<u32>>,
+    channel_map: Option<alpha2_model::ChannelMap>,
     timeline_range: TimeRange,
     source_range: TimeRange,
     time_map: TimeMap,
@@ -150,7 +150,7 @@ fn reader_for<'a>(
     let fresh = || StretchSlot {
         source: clip.source_id.clone(),
         stream: clip.audio.stream,
-        channels: clip.audio.channels.clone(),
+        channel_map: clip.audio.channel_map.clone(),
         timeline_range: clip.timeline_range,
         source_range: clip.source_range,
         time_map: clip.time_map,
@@ -160,7 +160,7 @@ fn reader_for<'a>(
     let slot = slots.entry(clip.clip_id.clone()).or_insert_with(fresh);
     if slot.source != *clip.source_id
         || slot.stream != clip.audio.stream
-        || slot.channels != clip.audio.channels
+        || slot.channel_map != clip.audio.channel_map
         || slot.timeline_range != clip.timeline_range
         || slot.source_range != clip.source_range
         || slot.time_map != clip.time_map

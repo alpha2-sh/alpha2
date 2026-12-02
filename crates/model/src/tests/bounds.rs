@@ -73,7 +73,8 @@ fn document() -> Value {
             { "id": "music", "name": "M", "kind": "audio",
               "audio": { "effects": [eq.clone()], "sends": [{ "to": "group" }] }, "clips": [
                 { "id": "m", "source_id": "a", "timeline_range": { "start": 0, "end": 10 }, "source_range": { "start": 0, "end": 10 },
-                  "audio": { "effects": [eq.clone()], "channels": [0] } }
+                  "audio": { "effects": [eq.clone()],
+                             "channel_map": { "left": [{ "channel": 0 }], "right": [{ "channel": 1 }] } } }
             ] },
             { "id": "subs", "name": "S", "kind": "caption", "captions": { "style": style_patch(),
                 "cues": [{ "timeline_range": { "start": 0, "end": 10 }, "text": "hi" }] } }
@@ -204,9 +205,16 @@ fn every_bounded_sequence_is_refused_by_the_parser_one_past_its_limit() {
             Box::new(copy_of("/timeline/tracks/1/clips/0/audio/effects/0/bands")),
         ),
         (
-            "/timeline/tracks/1/clips/0/audio/channels",
-            crate::MAX_SELECTED_CHANNELS,
-            Box::new(|at| json!(at)),
+            "/timeline/tracks/1/clips/0/audio/channel_map/left",
+            alpha2_media::MAX_AUDIO_CHANNELS,
+            Box::new(copy_of("/timeline/tracks/1/clips/0/audio/channel_map/left")),
+        ),
+        (
+            "/timeline/tracks/1/clips/0/audio/channel_map/right",
+            alpha2_media::MAX_AUDIO_CHANNELS,
+            Box::new(copy_of(
+                "/timeline/tracks/1/clips/0/audio/channel_map/right",
+            )),
         ),
         (
             "/timeline/tracks/1/audio/effects",

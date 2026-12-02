@@ -31340,12 +31340,12 @@
     }
   },
   {
-    "name": "audio-channels-pair",
+    "name": "audio-channel-map-pair",
     "valid": true,
     "project": {
       "schema_version": 1,
-      "id": "audio-channels-pair",
-      "name": "Channel selection",
+      "id": "audio-channel-map-pair",
+      "name": "Channel map",
       "settings": {
         "width": 1920,
         "height": 1080,
@@ -31381,10 +31381,18 @@
                   "end": 120000
                 },
                 "audio": {
-                  "channels": [
-                    1,
-                    0
-                  ]
+                  "channel_map": {
+                    "left": [
+                      {
+                        "channel": 1
+                      }
+                    ],
+                    "right": [
+                      {
+                        "channel": 0
+                      }
+                    ]
+                  }
                 }
               }
             ]
@@ -31394,12 +31402,12 @@
     }
   },
   {
-    "name": "audio-channels-one",
+    "name": "audio-channel-map-one",
     "valid": true,
     "project": {
       "schema_version": 1,
-      "id": "audio-channels-one",
-      "name": "Channel selection",
+      "id": "audio-channel-map-one",
+      "name": "Channel map",
       "settings": {
         "width": 1920,
         "height": 1080,
@@ -31435,9 +31443,18 @@
                   "end": 120000
                 },
                 "audio": {
-                  "channels": [
-                    3
-                  ]
+                  "channel_map": {
+                    "left": [
+                      {
+                        "channel": 3
+                      }
+                    ],
+                    "right": [
+                      {
+                        "channel": 3
+                      }
+                    ]
+                  }
                 }
               }
             ]
@@ -31447,7 +31464,567 @@
     }
   },
   {
-    "name": "audio-channels-repeated",
+    "name": "audio-channel-map-repeated-channel",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "audio-channel-map-repeated-channel",
+      "name": "Channel map",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "music",
+          "locator": "asset://music",
+          "kind": "audio"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "clip",
+                "source_id": "music",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "channel_map": {
+                    "left": [
+                      {
+                        "channel": 1,
+                        "gain": 0.5
+                      },
+                      {
+                        "channel": 1,
+                        "gain": 0.5
+                      }
+                    ],
+                    "right": [
+                      {
+                        "channel": 1
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-channel-map-weights-and-polarity",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "audio-channel-map-weights-and-polarity",
+      "name": "Channel map",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "music",
+          "locator": "asset://music",
+          "kind": "audio"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "clip",
+                "source_id": "music",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "channel_map": {
+                    "left": [
+                      {
+                        "channel": 0,
+                        "gain": 1
+                      },
+                      {
+                        "channel": 2,
+                        "gain": 0.7071
+                      }
+                    ],
+                    "right": [
+                      {
+                        "channel": 1,
+                        "gain": -1
+                      },
+                      {
+                        "channel": 2,
+                        "gain": -16
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-channel-map-one-row-empty",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "audio-channel-map-one-row-empty",
+      "name": "Channel map",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "music",
+          "locator": "asset://music",
+          "kind": "audio"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "clip",
+                "source_id": "music",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "channel_map": {
+                    "left": [],
+                    "right": [
+                      {
+                        "channel": 0,
+                        "gain": 16
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-channel-map-full-rows",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "audio-channel-map-full-rows",
+      "name": "Channel map",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "music",
+          "locator": "asset://music",
+          "kind": "audio"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "clip",
+                "source_id": "music",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "channel_map": {
+                    "left": [
+                      {
+                        "channel": 0
+                      },
+                      {
+                        "channel": 1
+                      },
+                      {
+                        "channel": 2
+                      },
+                      {
+                        "channel": 3
+                      },
+                      {
+                        "channel": 4
+                      },
+                      {
+                        "channel": 5
+                      },
+                      {
+                        "channel": 6
+                      },
+                      {
+                        "channel": 7
+                      },
+                      {
+                        "channel": 8
+                      },
+                      {
+                        "channel": 9
+                      },
+                      {
+                        "channel": 10
+                      },
+                      {
+                        "channel": 11
+                      },
+                      {
+                        "channel": 12
+                      },
+                      {
+                        "channel": 13
+                      },
+                      {
+                        "channel": 14
+                      },
+                      {
+                        "channel": 15
+                      },
+                      {
+                        "channel": 16
+                      },
+                      {
+                        "channel": 17
+                      },
+                      {
+                        "channel": 18
+                      },
+                      {
+                        "channel": 19
+                      },
+                      {
+                        "channel": 20
+                      },
+                      {
+                        "channel": 21
+                      },
+                      {
+                        "channel": 22
+                      },
+                      {
+                        "channel": 23
+                      }
+                    ],
+                    "right": [
+                      {
+                        "channel": 23,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 22,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 21,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 20,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 19,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 18,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 17,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 16,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 15,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 14,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 13,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 12,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 11,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 10,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 9,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 8,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 7,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 6,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 5,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 4,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 3,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 2,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 1,
+                        "gain": -0.25
+                      },
+                      {
+                        "channel": 0,
+                        "gain": -0.25
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-channel-map-row-of-25",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].clips[0].audio.channel_map.left must have at most 24 items"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "audio-channel-map-row-of-25",
+      "name": "Channel map",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "music",
+          "locator": "asset://music",
+          "kind": "audio"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "clip",
+                "source_id": "music",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "channel_map": {
+                    "left": [
+                      {
+                        "channel": 0
+                      },
+                      {
+                        "channel": 1
+                      },
+                      {
+                        "channel": 2
+                      },
+                      {
+                        "channel": 3
+                      },
+                      {
+                        "channel": 4
+                      },
+                      {
+                        "channel": 5
+                      },
+                      {
+                        "channel": 6
+                      },
+                      {
+                        "channel": 7
+                      },
+                      {
+                        "channel": 8
+                      },
+                      {
+                        "channel": 9
+                      },
+                      {
+                        "channel": 10
+                      },
+                      {
+                        "channel": 11
+                      },
+                      {
+                        "channel": 12
+                      },
+                      {
+                        "channel": 13
+                      },
+                      {
+                        "channel": 14
+                      },
+                      {
+                        "channel": 15
+                      },
+                      {
+                        "channel": 16
+                      },
+                      {
+                        "channel": 17
+                      },
+                      {
+                        "channel": 18
+                      },
+                      {
+                        "channel": 19
+                      },
+                      {
+                        "channel": 20
+                      },
+                      {
+                        "channel": 21
+                      },
+                      {
+                        "channel": 22
+                      },
+                      {
+                        "channel": 23
+                      },
+                      {
+                        "channel": 0
+                      }
+                    ],
+                    "right": [
+                      {
+                        "channel": 0
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-channel-map-channel-past-the-last",
     "valid": false,
     "rejected_by": "model",
     "problems": [
@@ -31456,8 +32033,8 @@
     "error": "clip clip has invalid audio properties",
     "project": {
       "schema_version": 1,
-      "id": "audio-channels-repeated",
-      "name": "Channel selection",
+      "id": "audio-channel-map-channel-past-the-last",
+      "name": "Channel map",
       "settings": {
         "width": 1920,
         "height": 1080,
@@ -31493,10 +32070,18 @@
                   "end": 120000
                 },
                 "audio": {
-                  "channels": [
-                    1,
-                    1
-                  ]
+                  "channel_map": {
+                    "left": [
+                      {
+                        "channel": 24
+                      }
+                    ],
+                    "right": [
+                      {
+                        "channel": 0
+                      }
+                    ]
+                  }
                 }
               }
             ]
@@ -31506,16 +32091,471 @@
     }
   },
   {
-    "name": "audio-channels-three",
+    "name": "audio-channel-map-both-rows-empty",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "clip clip has invalid audio properties"
+    ],
+    "error": "clip clip has invalid audio properties",
+    "project": {
+      "schema_version": 1,
+      "id": "audio-channel-map-both-rows-empty",
+      "name": "Channel map",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "music",
+          "locator": "asset://music",
+          "kind": "audio"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "clip",
+                "source_id": "music",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "channel_map": {
+                    "left": [],
+                    "right": []
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-channel-map-gain-past-the-bound",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "clip clip has invalid audio properties"
+    ],
+    "error": "clip clip has invalid audio properties",
+    "project": {
+      "schema_version": 1,
+      "id": "audio-channel-map-gain-past-the-bound",
+      "name": "Channel map",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "music",
+          "locator": "asset://music",
+          "kind": "audio"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "clip",
+                "source_id": "music",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "channel_map": {
+                    "left": [
+                      {
+                        "channel": 0,
+                        "gain": 16.5
+                      }
+                    ],
+                    "right": [
+                      {
+                        "channel": 1
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-channel-map-negative-gain-past-the-bound",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "clip clip has invalid audio properties"
+    ],
+    "error": "clip clip has invalid audio properties",
+    "project": {
+      "schema_version": 1,
+      "id": "audio-channel-map-negative-gain-past-the-bound",
+      "name": "Channel map",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "music",
+          "locator": "asset://music",
+          "kind": "audio"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "clip",
+                "source_id": "music",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "channel_map": {
+                    "left": [
+                      {
+                        "channel": 0
+                      }
+                    ],
+                    "right": [
+                      {
+                        "channel": 1,
+                        "gain": -16.5
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-channel-map-without-a-row",
     "valid": false,
     "rejected_by": "schema",
     "problems": [
-      "project.timeline.tracks[0].clips[0].audio.channels must have at most 2 items"
+      "project.timeline.tracks[0].clips[0].audio.channel_map.right is required"
     ],
     "project": {
       "schema_version": 1,
-      "id": "audio-channels-three",
-      "name": "Channel selection",
+      "id": "audio-channel-map-without-a-row",
+      "name": "Channel map",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "music",
+          "locator": "asset://music",
+          "kind": "audio"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "clip",
+                "source_id": "music",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "channel_map": {
+                    "left": [
+                      {
+                        "channel": 0
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-channel-map-term-without-a-channel",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].clips[0].audio.channel_map.left[0].channel is required"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "audio-channel-map-term-without-a-channel",
+      "name": "Channel map",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "music",
+          "locator": "asset://music",
+          "kind": "audio"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "clip",
+                "source_id": "music",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "channel_map": {
+                    "left": [
+                      {
+                        "gain": 1
+                      }
+                    ],
+                    "right": [
+                      {
+                        "channel": 0
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-channel-map-term-unknown-field",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].clips[0].audio.channel_map.left[0] has unknown field \"weight\""
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "audio-channel-map-term-unknown-field",
+      "name": "Channel map",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "music",
+          "locator": "asset://music",
+          "kind": "audio"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "clip",
+                "source_id": "music",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "channel_map": {
+                    "left": [
+                      {
+                        "channel": 0,
+                        "weight": 1
+                      }
+                    ],
+                    "right": [
+                      {
+                        "channel": 0
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-channel-map-negative-channel",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].clips[0].audio.channel_map.left[0].channel must be at least 0"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "audio-channel-map-negative-channel",
+      "name": "Channel map",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "music",
+          "locator": "asset://music",
+          "kind": "audio"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "clip",
+                "source_id": "music",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "channel_map": {
+                    "left": [
+                      {
+                        "channel": -1
+                      }
+                    ],
+                    "right": [
+                      {
+                        "channel": 0
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-channels-selection-is-gone",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].clips[0].audio has unknown field \"channels\""
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "audio-channels-selection-is-gone",
+      "name": "Channel map",
       "settings": {
         "width": 1920,
         "height": 1080,
@@ -31553,8 +32593,7 @@
                 "audio": {
                   "channels": [
                     0,
-                    1,
-                    2
+                    1
                   ]
                 }
               }
@@ -31565,17 +32604,12 @@
     }
   },
   {
-    "name": "audio-channels-past-the-last",
-    "valid": false,
-    "rejected_by": "model",
-    "problems": [
-      "clip clip has invalid audio properties"
-    ],
-    "error": "clip clip has invalid audio properties",
+    "name": "audio-fade-shape-per-end",
+    "valid": true,
     "project": {
       "schema_version": 1,
-      "id": "audio-channels-past-the-last",
-      "name": "Channel selection",
+      "id": "audio-fade-shape-per-end",
+      "name": "Channel map",
       "settings": {
         "width": 1920,
         "height": 1080,
@@ -31611,9 +32645,10 @@
                   "end": 120000
                 },
                 "audio": {
-                  "channels": [
-                    24
-                  ]
+                  "fade_in": 12000,
+                  "fade_out": 24000,
+                  "fade_in_shape": "linear",
+                  "fade_out_shape": "equal_power"
                 }
               }
             ]
@@ -31623,17 +32658,16 @@
     }
   },
   {
-    "name": "audio-channels-none",
+    "name": "audio-fade-shape-for-both-ends-is-gone",
     "valid": false,
-    "rejected_by": "model",
+    "rejected_by": "schema",
     "problems": [
-      "clip clip has invalid audio properties"
+      "project.timeline.tracks[0].clips[0].audio has unknown field \"fade_shape\""
     ],
-    "error": "clip clip has invalid audio properties",
     "project": {
       "schema_version": 1,
-      "id": "audio-channels-none",
-      "name": "Channel selection",
+      "id": "audio-fade-shape-for-both-ends-is-gone",
+      "name": "Channel map",
       "settings": {
         "width": 1920,
         "height": 1080,
@@ -31669,7 +32703,64 @@
                   "end": 120000
                 },
                 "audio": {
-                  "channels": []
+                  "fade_in": 12000,
+                  "fade_shape": "equal_power"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "audio-fade-in-shape-unknown",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].clips[0].audio.fade_in_shape must be one of \"linear\", \"equal_power\""
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "audio-fade-in-shape-unknown",
+      "name": "Channel map",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "music",
+          "locator": "asset://music",
+          "kind": "audio"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "a",
+            "name": "A",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "clip",
+                "source_id": "music",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "audio": {
+                  "fade_in": 12000,
+                  "fade_in_shape": "sine"
                 }
               }
             ]

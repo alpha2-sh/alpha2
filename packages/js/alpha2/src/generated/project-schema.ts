@@ -56,6 +56,9 @@ export const MAX_CAPTION_STYLES = 32;
 /** Mirrors `alpha2_model::MAX_CHAIN_EFFECTS`. */
 export const MAX_CHAIN_EFFECTS = 16;
 
+/** Mirrors `alpha2_model::MAX_CHANNEL_GAIN`. */
+export const MAX_CHANNEL_GAIN = 16;
+
 /** Mirrors `alpha2_model::MAX_CLASS_NAME_BYTES`. */
 export const MAX_CLASS_NAME_BYTES = 64;
 
@@ -289,9 +292,6 @@ export const MAX_RUN_CLASSES = 8;
 
 /** Mirrors `alpha2_model::MAX_SAMPLE_RATE`. */
 export const MAX_SAMPLE_RATE = 96000;
-
-/** Mirrors `alpha2_model::MAX_SELECTED_CHANNELS`. */
-export const MAX_SELECTED_CHANNELS = 2;
 
 /** Mirrors `alpha2_model::MAX_SEQUENCE_FRAMES`. */
 export const MAX_SEQUENCE_FRAMES = 100000;
@@ -1240,11 +1240,10 @@ export type AudioNodeRef =
  */
 export interface AudioProperties {
   /**
-   * The stream's channels the clip plays, by index. One index plays that channel as a mono
-   * source; two play a stereo pair, left then right. Absent plays every channel, folded by
-   * speaker position. At most two distinct indices.
+   * What each project channel plays of the stream's channels. Absent plays every channel,
+   * folded by speaker position.
    */
-  readonly channels?: readonly number[] | null;
+  readonly channel_map?: ChannelMap | null;
   /**
    * Ordered effects applied before the track bus, at most `MAX_CHAIN_EFFECTS`. None takes
    * a `sidechain`.
@@ -1259,17 +1258,23 @@ export interface AudioProperties {
    */
   readonly fade_in?: MediaTime;
   /**
+   * Curve of the fade in.
+   *
+   * @defaultValue `"linear"`
+   */
+  readonly fade_in_shape?: FadeShape;
+  /**
    * Fade-out duration measured back from the clip's timeline end. Non-negative.
    *
    * @defaultValue `0`
    */
   readonly fade_out?: MediaTime;
   /**
-   * Curve used by both fades.
+   * Curve of the fade out.
    *
    * @defaultValue `"linear"`
    */
-  readonly fade_shape?: FadeShape;
+  readonly fade_out_shape?: FadeShape;
   /**
    * Animated linear amplitude constrained to `0..=MAX_GAIN`.
    *
@@ -1432,6 +1437,40 @@ export interface CaptionsFromWords {
    * timeline times; forbidden for a timeline-anchored set.
    */
   readonly track?: TrackId | null;
+}
+
+/**
+ * What the left and right channels play of a stream's channels: each a sum of weighted
+ * channels, where terms naming one channel add. A mono project plays the average of the two
+ * rows. At least one row has a term.
+ */
+export interface ChannelMap {
+  /**
+   * What the left channel plays, at most `alpha2_media::MAX_AUDIO_CHANNELS` terms; empty is
+   * silence.
+   */
+  readonly left: readonly ChannelTerm[];
+  /**
+   * What the right channel plays, at most `alpha2_media::MAX_AUDIO_CHANNELS` terms; empty
+   * is silence.
+   */
+  readonly right: readonly ChannelTerm[];
+}
+
+/**
+ * One channel of a stream and its weight in a row of a `ChannelMap`.
+ */
+export interface ChannelTerm {
+  /**
+   * A channel of the stream, by index from 0, below `alpha2_media::MAX_AUDIO_CHANNELS`.
+   */
+  readonly channel: number;
+  /**
+   * Its weight, at most `MAX_CHANNEL_GAIN` either way; negative inverts polarity.
+   *
+   * @defaultValue `1`
+   */
+  readonly gain?: number;
 }
 
 /**

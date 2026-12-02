@@ -1026,19 +1026,16 @@
       "additionalProperties": false,
       "description": "Per-clip audio presentation controls.",
       "properties": {
-        "channels": {
-          "description": "The stream's channels the clip plays, by index. One index plays that channel as a mono\nsource; two play a stereo pair, left then right. Absent plays every channel, folded by\nspeaker position. At most two distinct indices.",
-          "items": {
-            "format": "uint32",
-            "maximum": 4294967295,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "maxItems": 2,
-          "type": [
-            "array",
-            "null"
-          ]
+        "channel_map": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChannelMap"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What each project channel plays of the stream's channels. Absent plays every channel,\nfolded by speaker position."
         },
         "effects": {
           "default": [],
@@ -1054,15 +1051,20 @@
           "default": 0,
           "description": "Fade-in duration measured from the clip's timeline start. Non-negative."
         },
+        "fade_in_shape": {
+          "$ref": "#/$defs/FadeShape",
+          "default": "linear",
+          "description": "Curve of the fade in."
+        },
         "fade_out": {
           "$ref": "#/$defs/MediaTime",
           "default": 0,
           "description": "Fade-out duration measured back from the clip's timeline end. Non-negative."
         },
-        "fade_shape": {
+        "fade_out_shape": {
           "$ref": "#/$defs/FadeShape",
           "default": "linear",
-          "description": "Curve used by both fades."
+          "description": "Curve of the fade out."
         },
         "gain": {
           "$ref": "#/$defs/Animated_float",
@@ -1352,6 +1354,56 @@
       ],
       "type": "object"
     },
+    "ChannelMap": {
+      "additionalProperties": false,
+      "description": "What the left and right channels play of a stream's channels: each a sum of weighted\nchannels, where terms naming one channel add. A mono project plays the average of the two\nrows. At least one row has a term.",
+      "properties": {
+        "left": {
+          "description": "What the left channel plays, at most [`alpha2_media::MAX_AUDIO_CHANNELS`] terms; empty is\nsilence.",
+          "items": {
+            "$ref": "#/$defs/ChannelTerm"
+          },
+          "maxItems": 24,
+          "type": "array"
+        },
+        "right": {
+          "description": "What the right channel plays, at most [`alpha2_media::MAX_AUDIO_CHANNELS`] terms; empty\nis silence.",
+          "items": {
+            "$ref": "#/$defs/ChannelTerm"
+          },
+          "maxItems": 24,
+          "type": "array"
+        }
+      },
+      "required": [
+        "left",
+        "right"
+      ],
+      "type": "object"
+    },
+    "ChannelTerm": {
+      "additionalProperties": false,
+      "description": "One channel of a stream and its weight in a row of a [`ChannelMap`].",
+      "properties": {
+        "channel": {
+          "description": "A channel of the stream, by index from 0, below [`alpha2_media::MAX_AUDIO_CHANNELS`].",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gain": {
+          "default": 1.0,
+          "description": "Its weight, at most [`MAX_CHANNEL_GAIN`] either way; negative inverts polarity.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "channel"
+      ],
+      "type": "object"
+    },
     "Clip": {
       "additionalProperties": false,
       "description": "A reference to a source over independent timeline and source ranges.",
@@ -1361,8 +1413,9 @@
           "default": {
             "effects": [],
             "fade_in": 0,
+            "fade_in_shape": "linear",
             "fade_out": 0,
-            "fade_shape": "linear",
+            "fade_out_shape": "linear",
             "gain": {
               "mode": "constant",
               "value": 1.0
