@@ -381,9 +381,9 @@ macro_rules! effect_params {
 /// input: its signal after its effects and before its fader and pan. A clip's effects take
 /// none.
 ///
-/// A parameter documented as animated is keyed in timeline time and takes effect at every 32nd
-/// sample of the effect's own input, counted from timeline zero; the value holds until the
-/// next such sample.
+/// A parameter documented as animated is keyed in timeline time and evaluated at every 32nd
+/// sample of the effect's own input, counted from timeline zero; the effect moves in a straight
+/// line between two such points. A constant parameter keeps its exact value.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
