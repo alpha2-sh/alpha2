@@ -130,7 +130,8 @@ All notable changes to this project are documented in this file.
   blurred layer's samples are added in one pass and stored once on every renderer, so a renderer
   that stores 8 bits between passes averages from as many samples as any other and draws the layer
   within a code of a half-float renderer; where its faint edges then meet what is under them, an
-  8-bit renderer can be a few codes off and differ between devices, as with any soft edge it stores.
+  8-bit renderer stays within 10 codes of a half-float one and differs between devices, as with any
+  soft edge it stores.
 - Compose: `motion_blur` on a `group`'s `transform` and on `media` and `text` nodes (their entrance,
   exit and zoom), and `shutter` on the video; `Media`, `Text` and `Video` in the Python builder take
   them, and `ProjectBuilder` takes `shutter`.
