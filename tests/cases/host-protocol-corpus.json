@@ -2757,6 +2757,7 @@
       "protocolVersion": 2,
       "operation": "export",
       "requestId": "export-audio-only",
+      "project": {},
       "assets": {
         "voice": "/staging/voice.wav"
       },
@@ -2825,6 +2826,7 @@
       "protocolVersion": 2,
       "operation": "export",
       "requestId": "export-audio-stems",
+      "project": {},
       "assets": {
         "voice": "/staging/voice.wav"
       },
@@ -2865,6 +2867,7 @@
       "protocolVersion": 2,
       "operation": "export",
       "requestId": "export-video-stems",
+      "project": {},
       "assets": {
         "voice": "/staging/voice.wav"
       },
@@ -2896,6 +2899,7 @@
       "protocolVersion": 2,
       "operation": "export",
       "requestId": "export-wav-with-video",
+      "project": {},
       "assets": {
         "voice": "/staging/voice.wav"
       },
@@ -2919,6 +2923,7 @@
       "protocolVersion": 2,
       "operation": "export",
       "requestId": "export-stems-without-audio",
+      "project": {},
       "assets": {
         "voice": "/staging/voice.wav"
       },
@@ -2951,6 +2956,7 @@
       "protocolVersion": 2,
       "operation": "export",
       "requestId": "export-stem-extension",
+      "project": {},
       "assets": {
         "voice": "/staging/voice.wav"
       },
