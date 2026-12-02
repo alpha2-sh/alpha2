@@ -32,7 +32,7 @@
       ],
       "audioOnlyExtensions": [],
       "mime": "video/quicktime",
-      "audioMime": "audio/quicktime",
+      "audioMime": "video/quicktime",
       "video": [
         "h264",
         "hevc",

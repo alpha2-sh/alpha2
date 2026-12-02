@@ -171,7 +171,7 @@ impl Container {
     pub const fn audio_mime_type(self) -> &'static str {
         match self {
             Self::Mp4 => "audio/mp4",
-            Self::Mov => "audio/quicktime",
+            Self::Mov => "video/quicktime",
             Self::Mkv => "audio/x-matroska",
             Self::Webm => "audio/webm",
             Self::Wav => "audio/wav",

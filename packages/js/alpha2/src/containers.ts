@@ -55,7 +55,7 @@ export const EXPORT_CONTAINERS: readonly ContainerPolicy[] = [
     extensions: ["mov"],
     audioOnlyExtensions: [],
     mimeType: "video/quicktime",
-    audioMimeType: "audio/quicktime",
+    audioMimeType: "video/quicktime",
     video: ["h264", "hevc", "mpeg4-part2", "prores"],
     audio: ["aac"],
   },
