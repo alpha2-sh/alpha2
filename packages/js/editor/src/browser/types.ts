@@ -277,14 +277,45 @@ export interface BrowserBridgeOptions {
    */
   readonly hdrWithoutPlanes?: "refuse" | "preview-degraded";
 }
+/** One stem of a browser export; see {@link BrowserExportOptions.stems}. */
+export interface BrowserExportStem {
+  /** The track or bus whose signal is written. */
+  readonly node: { readonly track: string } | { readonly bus: string };
+  /** Read after the node's fader and pan (`post_fader`, the default) or before them. */
+  readonly tap?: "post_fader" | "pre_fader";
+  /** Default `mp4`, written as `.m4a`; `wav` takes the PCM codecs. */
+  readonly container?: "mp4" | "mov" | "mkv" | "webm" | "wav";
+  /** Defaults as {@link BrowserExportOptions.audioCodec}; `pcm-f32` for `wav`. */
+  readonly audioCodec?: "aac" | "opus" | "pcm-f32" | "pcm-s24" | "pcm-s16";
+  /** Defaults to the export's `audioQuality`. Does not apply to PCM. */
+  readonly audioQuality?: string;
+  /** Where the stem is written; as {@link BrowserExportOptions.output}. */
+  readonly output?: ExportOutputTarget;
+}
 /** Options of `BrowserBridge.startExport`. */
 export interface BrowserExportOptions {
   /**
-   * File format, default `mp4`. It limits the codecs (see `alpha2/containers`): `mov` takes no
-   * VP9, AV1 or Opus, and `webm` takes only VP9, AV1 and Opus. Other codecs are refused before the
-   * export renders, as `INVALID_INPUT`.
+   * Default `true`. `false` writes the mix alone, as the only stream of the file, over the range
+   * an export with video covers: no frame is rendered and the engine draws on the CPU, so no GPU
+   * device is opened. `videoCodec`, `videoQuality`, `videoDecode`, `videoConversion` and `memory`
+   * then do not apply. Another value is refused when the export starts, with an `EditorError`
+   * `invalid_export_video`.
    */
-  readonly container?: "mp4" | "mov" | "mkv" | "webm";
+  readonly video?: boolean;
+  /**
+   * At most 32 audio files written beside the export, each the signal of one track or bus over
+   * the export's range, read before the master: it carries no master effects, master gain or
+   * limiter. The artifact's `stems` holds them in the order asked. They need the export's audio;
+   * a stem naming a node the project lacks, or a codec this browser cannot encode, is refused
+   * before the export renders, as `INVALID_INPUT`.
+   */
+  readonly stems?: readonly BrowserExportStem[];
+  /**
+   * File format, default `mp4`. It limits the codecs (see `alpha2/containers`): `mov` takes no
+   * VP9, AV1 or Opus, and `webm` takes only VP9, AV1 and Opus. `wav` holds sound only (`video:
+   * false`), as PCM. Other codecs are refused before the export renders, as `INVALID_INPUT`.
+   */
+  readonly container?: "mp4" | "mov" | "mkv" | "webm" | "wav";
   /**
    * Defaults to the container's (`avc`, or `vp9` for `webm`). A codec this browser does not encode
    * ({@link BrowserBridge.videoEncoders}) is refused before the export renders, as `INVALID_INPUT`.
@@ -293,9 +324,11 @@ export interface BrowserExportOptions {
   /**
    * Defaults to the first of the container's audio codecs this browser encodes (AAC then Opus for
    * `mp4` and `mkv`, AAC for `mov`, Opus for `webm`). A codec this browser cannot encode is refused
-   * before the export renders, as `INVALID_INPUT`.
+   * before the export renders, as `INVALID_INPUT`. `wav` takes `pcm-f32` (its default, the mix's
+   * own samples), `pcm-s24` or `pcm-s16` (rounded to the nearest integer, a tie to the even one,
+   * and clipped, without dither), which need no encoder.
    */
-  readonly audioCodec?: "aac" | "opus";
+  readonly audioCodec?: "aac" | "opus" | "pcm-f32" | "pcm-s24" | "pcm-s16";
   /**
    * Engine quality level (`very-low`, `low`, `medium`, `high`, `very-high`), default `high`. The
    * engine resolves it to a bitrate for the codec, size and frame rate, as for a native export.

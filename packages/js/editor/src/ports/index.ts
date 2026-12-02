@@ -100,6 +100,16 @@ export type ExportArtifact = (
       release?(): Promise<void>;
     }
 ) & {
+  /**
+   * The stems a browser export wrote beside this file, in the order asked: each an artifact of
+   * its own kind, with the track or bus it is, where it was read, and how it is stored.
+   */
+  readonly stems?: readonly (ExportArtifact & {
+    readonly node: { readonly track: string } | { readonly bus: string };
+    readonly tap: "post_fader" | "pre_fader";
+    readonly container: string;
+    readonly audioCodec: string;
+  })[];
   /** The media each source read, as the engine selected it, when the exporter reports it. */
   readonly media?: Readonly<Record<string, Selection>>;
   /** The file's length, when known. */

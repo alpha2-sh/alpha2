@@ -424,6 +424,167 @@ report({ ok: hash === fixture.expected && missing.length === 0, hash, expected: 
 `;
 }
 
+const FIXTURE_ENGINE = `
+const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
+await init();
+const { MediabunnyAudioSink } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const { renderOfflineAudio } = await import("/packages/js/alpha2/dist/audio.js");
+const { interleavePcm } = await import("/packages/js/alpha2/dist/pcm.js");
+const fixture = await (await fetch("/tests/golden/audio_bus_mix.json")).json();
+const sourceFrames = fixture.sourceFrames;
+const generate = {
+  noise(channels) {
+    let state = 0x12345678;
+    return Array.from({ length: channels }, () => Float32Array.from({ length: sourceFrames }, () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return Math.fround(Math.fround((state >>> 16) / 65535) - 0.5);
+    }));
+  },
+  triangle(channels) {
+    return Array.from({ length: channels }, () => Float32Array.from({ length: sourceFrames }, (_, index) => {
+      const phase = index % 200;
+      return Math.fround(Math.fround((phase < 100 ? phase : 200 - phase) / 100) - 0.5);
+    }));
+  },
+  saw(channels) {
+    return Array.from({ length: channels }, (_, plane) => Float32Array.from({ length: sourceFrames }, (_, index) =>
+      Math.fround(Math.fround(((index * (2 * plane + 3)) % 400) / 400) - 0.5)));
+  },
+};
+const fixtureEngine = () => {
+  const engine = WebEffectRegistry.createCpu();
+  engine.loadProject(JSON.stringify(fixture.project));
+  for (const source of fixture.sources) {
+    const planes = generate[source.generator](source.channels);
+    const samples = new Float32Array(planes.length * sourceFrames);
+    planes.forEach((plane, index) => samples.set(plane, index * sourceFrames));
+    engine.uploadAudioBlock(source.id, 0n, fixture.sampleRate, source.channels, samples, true);
+  }
+  return engine;
+};
+const RANGE = { start: 4410, frames: 30000 };
+const mixBlock = (engine, startSample, frames) => {
+  const flat = engine.renderAudio(BigInt(RANGE.start) + startSample, frames, true);
+  return {
+    sourceId: "mix",
+    startSample,
+    generation: 0,
+    sampleRate: fixture.sampleRate,
+    channels: [flat.slice(0, frames), flat.slice(frames, 2 * frames)],
+  };
+};
+const tapBlock = (engine, index, startSample) => ({
+  sourceId: "stem-" + index,
+  startSample,
+  generation: 0,
+  sampleRate: fixture.sampleRate,
+  channels: [engine.audioTapChannel(index, 0), engine.audioTapChannel(index, 1)],
+});
+const wholeRange = (engine, taps = 0) => {
+  const planes = () => [new Float32Array(RANGE.frames), new Float32Array(RANGE.frames)];
+  const whole = { mix: planes(), taps: Array.from({ length: taps }, planes) };
+  for (let start = 0; start < RANGE.frames; start += fixture.block) {
+    const frames = Math.min(fixture.block, RANGE.frames - start);
+    mixBlock(engine, BigInt(start), frames).channels.forEach((plane, channel) => whole.mix[channel].set(plane, start));
+    whole.taps.forEach((tap, index) =>
+      tapBlock(engine, index, BigInt(start)).channels.forEach((plane, channel) => tap[channel].set(plane, start)));
+  }
+  return whole;
+};
+const sameBytes = (left, right) => left.length === right.length && left.every((byte, index) => byte === right[index]);
+`;
+
+export function audioOnlyWavIsTheMix() {
+  return `${FIXTURE_ENGINE}
+const whole = wholeRange(fixtureEngine()).mix;
+const results = {};
+for (const codec of ["pcm-f32", "pcm-s24", "pcm-s16"]) {
+  const engine = fixtureEngine();
+  const sink = new MediabunnyAudioSink({ container: "wav", codec, destination: { kind: "memory", maxBytes: 1 << 24 } });
+  await renderOfflineAudio(BigInt(RANGE.frames), [1024, 333, 4096], async (start, frames) => mixBlock(engine, start, frames), sink);
+  const bytes = new Uint8Array(sink.output.buffer);
+  results[codec] = bytes.length === 44 + RANGE.frames * 2 * (codec === "pcm-f32" ? 4 : codec === "pcm-s24" ? 3 : 2)
+    && sameBytes(bytes.subarray(44), interleavePcm(codec, whole, RANGE.frames));
+}
+const loud = whole[0].some((sample) => Math.abs(sample) > 0.01);
+report({ ok: loud && Object.values(results).every(Boolean), loud, results });
+`;
+}
+
+export function audioOnlyMp4AndWebmHoldOneAudioTrack() {
+  return `${FIXTURE_ENGINE}
+const { audioEncoderSampleRate } = await import("/packages/js/alpha2/dist/mediabunny.js");
+const mb = await import("mediabunny");
+if (typeof AudioEncoder === "undefined") {
+  report({ skipped: "this browser has no WebCodecs AudioEncoder", capability: "webcodecs-audio" });
+} else {
+  const written = {};
+  for (const [container, codec] of [["mp4", "aac"], ["webm", "opus"], ["mkv", "opus"], ["mov", "aac"]]) {
+    const sampleRate = await audioEncoderSampleRate(codec, { sampleRate: fixture.sampleRate, numberOfChannels: 2, bitrate: 128000 });
+    if (sampleRate === null) {
+      written[container] = "no " + codec + " encoder";
+      continue;
+    }
+    const engine = fixtureEngine();
+    const sink = new MediabunnyAudioSink({
+      container, codec, bitrate: 128000, sampleRate,
+      audioResampler: await import("/packages/js/alpha2/wasm/alpha2_wasm.js"),
+      destination: { kind: "memory", maxBytes: 1 << 24 },
+    });
+    await renderOfflineAudio(BigInt(RANGE.frames), [4096], async (start, frames) => mixBlock(engine, start, frames), sink);
+    const input = new mb.Input({ source: new mb.BufferSource(sink.output.buffer), formats: mb.ALL_FORMATS });
+    try {
+      const tracks = await input.getTracks();
+      const audio = await input.getPrimaryAudioTrack();
+      const duration = await audio.computeDuration();
+      // One encoder frame at the rate it runs at: 1 024 samples of AAC, 960 of Opus.
+      const expected = RANGE.frames / fixture.sampleRate;
+      written[container] = tracks.length === 1 && tracks[0].type === "audio" && audio.codec === codec
+        && Math.abs(duration - expected) <= 1024 / sampleRate + 1e-3
+        ? "ok" : { tracks: tracks.map((track) => track.type), codec: audio.codec, duration, expected };
+    } finally {
+      input.dispose();
+    }
+  }
+  const failed = Object.entries(written).filter(([, outcome]) => typeof outcome !== "string");
+  const encoded = Object.values(written).filter((outcome) => outcome === "ok").length;
+  report({ ok: failed.length === 0 && encoded > 0, written });
+}
+`;
+}
+
+export function stemsAreWrittenFromTaps() {
+  return `${FIXTURE_ENGINE}
+const buses = fixture.project.audio.buses.map((bus) => ({ node: { bus: bus.id }, tap: "post_fader" }));
+const tracks = fixture.project.timeline.tracks.slice(0, 1).map((track) => ({ node: { track: track.id }, tap: "pre_fader" }));
+const taps = [...buses, ...tracks];
+const untapped = wholeRange(fixtureEngine()).mix;
+const reference = fixtureEngine();
+reference.setAudioTaps(JSON.stringify(taps));
+const whole = wholeRange(reference, taps.length);
+
+const engine = fixtureEngine();
+engine.setAudioTaps(JSON.stringify(taps));
+const sinks = taps.map(() => new MediabunnyAudioSink({ container: "wav", destination: { kind: "memory", maxBytes: 1 << 24 } }));
+const main = new MediabunnyAudioSink({ container: "wav", destination: { kind: "memory", maxBytes: 1 << 24 } });
+await renderOfflineAudio(BigInt(RANGE.frames), [1024, 777], async (start, frames) => {
+  const block = mixBlock(engine, start, frames);
+  for (const [index, sink] of sinks.entries()) await sink.writeAudio(tapBlock(engine, index, start));
+  return block;
+}, main);
+for (const sink of sinks) await sink.finish();
+const data = (sink) => new Uint8Array(sink.output.buffer).subarray(44);
+const stems = taps.map((tap, index) => ({
+  node: tap.node,
+  same: sameBytes(data(sinks[index]), interleavePcm("pcm-f32", whole.taps[index], RANGE.frames)),
+  loud: whole.taps[index][0].some((sample) => Math.abs(sample) > 0.001),
+}));
+const mixUnchanged = sameBytes(data(main), interleavePcm("pcm-f32", untapped, RANGE.frames))
+  && sameBytes(data(main), interleavePcm("pcm-f32", whole.mix, RANGE.frames));
+report({ ok: taps.length > 1 && mixUnchanged && stems.every((stem) => stem.same) && stems.some((stem) => stem.loud), mixUnchanged, stems });
+`;
+}
+
 export function audioSeekState() {
   return `
 const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");

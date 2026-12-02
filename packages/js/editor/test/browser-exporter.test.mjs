@@ -357,6 +357,20 @@ test(
   },
 );
 
+test("stems of an export with video need its audio", { skip }, async () => {
+  const { log, run } = scripted();
+  await assert.rejects(
+    run({
+      options: { stems: [{ node: { track: "dialogue" }, container: "wav" }] },
+    }),
+    (error) =>
+      error.failure.code === "INVALID_INPUT" &&
+      /Stems are written from the export's audio/.test(error.message),
+  );
+  assert.equal(log.order.includes("beginExport"), false);
+  assert.ok(log.order.includes("output.abort"));
+});
+
 test("abort during a pending write cancels", { skip }, async () => {
   const controller = new AbortController();
   const { log, run } = scripted({ frames: 30, holdWrites: true });

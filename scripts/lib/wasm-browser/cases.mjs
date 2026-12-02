@@ -26,6 +26,8 @@ import {
   aacLayoutRefusal,
   audioContinuity,
   audioMatroskaCodecDelay,
+  audioOnlyMp4AndWebmHoldOneAudioTrack,
+  audioOnlyWavIsTheMix,
   audioSeekState,
   audioSpeakerLayout,
   audioStoreCapacity,
@@ -34,6 +36,7 @@ import {
   silentChannelSelection,
   fixedAudioMix,
   loudnessUnderLimiter,
+  stemsAreWrittenFromTaps,
 } from "./audio.mjs";
 import {
   audioClockTracking,
@@ -200,6 +203,10 @@ export const cases = {
   "aac-layout-refusal": aacLayoutRefusal,
   "fixed-audio-mix": () => fixedAudioMix(),
   "fixed-audio-bus-mix": () => fixedAudioMix(false, "audio_bus_mix"),
+  "audio-only-wav-is-the-mix": audioOnlyWavIsTheMix,
+  "audio-only-mp4-and-webm-hold-one-audio-track":
+    audioOnlyMp4AndWebmHoldOneAudioTrack,
+  "stems-are-written-from-taps": stemsAreWrittenFromTaps,
   "export-every-project-rate": exportEveryProjectRate,
   "export-every-container": exportEveryContainer,
   "export-pixels": exportPixels,

@@ -2634,6 +2634,13 @@ export function createBrowserBridge(options) {
         `Export undecodableAudio must be "refuse" or "silence"; received ${JSON.stringify(undecodableAudio)}`,
         "export",
       );
+    if (options.video !== undefined && typeof options.video !== "boolean")
+      throw new EditorError(
+        "invalid_export_video",
+        `Export video must be true or false; received ${JSON.stringify(options.video)}`,
+        "export",
+      );
+    const withVideo = options.video !== false;
     materializeText(editor.document);
     const snapshot = editor.document,
       revision = editor.revision,
@@ -2691,6 +2698,8 @@ export function createBrowserBridge(options) {
       async run(document, signal, progress, attempt) {
         const { Engine } = await import("./runtime/engine.js");
         const { exportTimeline } = await import("./runtime/exporter.js");
+        const { audioFileName, exportAudioTimeline } =
+          await import("./runtime/audio-files.js");
         const { openExportOutput } = await import("./runtime/output.js");
         const project = compiled.project,
           lib = { get: (id) => map.get(id) };
@@ -2706,7 +2715,8 @@ export function createBrowserBridge(options) {
           runtimeAssets,
           {
             videoConversion: exportConversion,
-            renderer: attempt.renderer === "cpu" ? "cpu" : rendererMode,
+            renderer:
+              attempt.renderer === "cpu" || !withVideo ? "cpu" : rendererMode,
           },
         );
         const audio = new AudioWindowSupplier(lib);
@@ -2737,7 +2747,8 @@ export function createBrowserBridge(options) {
               "export",
             );
           const settings = project.settings;
-          const { written, output, result } = await exportTimeline({
+          const jobId = attempt.id.replace(/[^\w-]/g, "_");
+          const shared = {
             engine: renderer.wasm,
             project,
             doc: {
@@ -2753,12 +2764,16 @@ export function createBrowserBridge(options) {
             audioSupplier: audio,
             range: { start: range.start / 120000, end: range.end / 120000 },
             options: attemptOptions(options, attempt, project.settings),
-            openOutput: ({ container, ...estimate }) =>
+            openStemOutput: ({ index, stem, container, ...estimate }) =>
               openExportOutput({
-                jobId: attempt.id.replace(/[^\w-]/g, "_"),
-                name: `${project.name}.${containerPolicy(container).extensions[0]}`,
+                jobId: `${jobId}-stem-${index}`,
+                name: audioFileName(
+                  `${project.name}.${stem.node.track ?? stem.node.bus}`,
+                  container,
+                ),
                 container,
-                target: options.output,
+                audioOnly: true,
+                target: stem.output,
                 ...estimate,
               }),
             signal,
@@ -2770,15 +2785,39 @@ export function createBrowserBridge(options) {
                   ? {}
                   : { frames: { completed: p.frame, total: p.frameCount } }),
               }),
-            supplyFrame: (seconds) =>
-              renderer.supply(seconds, { context: context(project, lib) }),
-            renderFrame: () => renderer.beginExportFrame(),
-            sourceTransfer: () => renderer.sourceTransfer,
-            videoEncoder: attempt.videoEncoder,
-            onSoftwareEncoder: (available) => {
-              retryPolicy.softwareVideoEncoder = available;
-            },
-          });
+          };
+          const { written, output, stems, result } = withVideo
+            ? await exportTimeline({
+                ...shared,
+                openOutput: ({ container, ...estimate }) =>
+                  openExportOutput({
+                    jobId,
+                    name: `${project.name}.${containerPolicy(container).extensions[0]}`,
+                    container,
+                    target: options.output,
+                    ...estimate,
+                  }),
+                supplyFrame: (seconds) =>
+                  renderer.supply(seconds, { context: context(project, lib) }),
+                renderFrame: () => renderer.beginExportFrame(),
+                sourceTransfer: () => renderer.sourceTransfer,
+                videoEncoder: attempt.videoEncoder,
+                onSoftwareEncoder: (available) => {
+                  retryPolicy.softwareVideoEncoder = available;
+                },
+              })
+            : await exportAudioTimeline({
+                ...shared,
+                openOutput: ({ container, ...estimate }) =>
+                  openExportOutput({
+                    jobId,
+                    name: audioFileName(project.name, container),
+                    container,
+                    audioOnly: true,
+                    target: options.output,
+                    ...estimate,
+                  }),
+              });
           progress({ phase: "publishing", fraction: 0.99 });
           let artifact;
           try {
@@ -2790,6 +2829,7 @@ export function createBrowserBridge(options) {
           }
           return {
             ...artifact,
+            ...(stems.length === 0 ? {} : { stems }),
             media: Object.fromEntries(selection),
             report: {
               ...result,

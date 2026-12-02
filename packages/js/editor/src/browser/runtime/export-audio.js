@@ -24,16 +24,19 @@ export function exportAudioWindow(engine) {
 /**
  * Writes the running export's audio into `sink` as the video advances: `writeThrough(seconds)`
  * mixes and encodes every block up to `seconds` past the output's zero (`Infinity` for the rest).
- * Create it after `beginExport`.
+ * Each block's tap `i` of the engine (`setAudioTaps`) goes to `stems[i]`, and `onBlock` hears the
+ * samples written after each block. Create it after `beginExport`.
  */
 export function exportAudioWriter({
   engine,
   audioSupplier,
   sink,
+  stems = [],
   sampleRate,
   signal,
   metrics,
   enter,
+  onBlock,
 }) {
   const window = exportAudioWindow(engine);
   const blockFrames = Math.min(AUDIO_BLOCK_FRAMES, engine.audioMaxBlock);
@@ -80,9 +83,21 @@ export function exportAudioWriter({
         sampleRate,
         channels: [left, right],
       });
+      for (const [index, stem] of stems.entries())
+        await stem.writeAudio({
+          sourceId: `alpha2-web-stem-${index}`,
+          startSample: BigInt(offset),
+          generation: 0,
+          sampleRate,
+          channels: [
+            engine.audioTapChannel(index, 0),
+            engine.audioTapChannel(index, 1),
+          ],
+        });
       metrics.audioEncodeMs += performance.now() - audioEncodeStarted;
       metrics.audioBlocksInterleaved += 1;
       written += frames;
+      onBlock?.(written);
     }
   };
 }

@@ -101,6 +101,7 @@
     "invalid_document": "INVALID_INPUT",
     "invalid_effect": "INVALID_INPUT",
     "invalid_effect_resource": "INVALID_INPUT",
+    "invalid_export_video": "INVALID_INPUT",
     "invalid_font": "INVALID_INPUT",
     "invalid_frame_rate": "INVALID_INPUT",
     "invalid_metadata": "INVALID_INPUT",
