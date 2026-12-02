@@ -476,7 +476,6 @@ try {
 } catch (error) {
   refused = error.code;
 }
-const phases = new Set();
 const job = bridge.startExport({
   video: false, container: "wav", output: { kind: "memory" },
   stems: [
@@ -484,9 +483,8 @@ const job = bridge.startExport({
     { node: { track: "a" }, tap: "pre_fader", container: "wav", audioCodec: "pcm-s16", output: { kind: "memory" } },
   ],
 });
-job.onProgress?.((progress) => phases.add(progress.phase));
 const artifact = await job.result;
-const frames = artifact.report.audioFrames;
+const frames = Number(artifact.report?.audioFrames);
 const mix = wave(await bytesOf(artifact));
 const stems = await Promise.all((artifact.stems ?? []).map(async (stem) => ({
   name: stem.name, node: stem.node, tap: stem.tap, container: stem.container, audioCodec: stem.audioCodec,
@@ -502,6 +500,7 @@ const audioOnly = frames === RATE / 2 && artifact.report.frames === 0 && artifac
   && stems[1].tag === 1 && stems[1].bits === 16 && stems[1].dataBytes === frames * 4 && stems[1].loud
   && stems[1].name.endsWith(".a.pre.wav") && stems[1].tap === "pre_fader" && stems[1].audioCodec === "pcm-s16";
 
+/** @type {unknown} */
 let withVideo = "no video encoder";
 if (typeof VideoEncoder !== "undefined") {
   try {
