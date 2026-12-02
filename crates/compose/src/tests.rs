@@ -989,6 +989,61 @@ fn a_group_composites_its_children_into_one_layer_with_effects_and_a_transform()
 }
 
 #[test]
+fn a_group_marked_for_motion_blur_lowers_to_a_marked_transform() {
+    let spec = |marked: bool| {
+        json!({
+            "canvas": "youtube-1080p",
+            "duration": 4,
+            "shutter": {"angle_degrees": 360, "samples": 32},
+            "body": {
+                "type": "group",
+                "transform": {"rotation": {"from": 0, "to": 90}, "motion_blur": marked},
+                "children": [{"type": "media", "path": "logo.png", "fit": "cover"}],
+            },
+            "overlays": [
+                {"type": "media", "path": "logo.png", "duration": 2, "motion_blur": marked,
+                 "enter": {"type": "slide", "duration": 0.5}},
+                {"type": "text", "text": "Hello", "duration": 2, "motion_blur": marked,
+                 "enter": {"type": "rise", "duration": 0.5}},
+            ],
+        })
+    };
+    let compiled = compile(&spec(true));
+    assert_eq!(
+        compiled["project"]["settings"]["shutter"],
+        json!({"angle_degrees": 360.0, "phase_degrees": -90.0, "samples": 32})
+    );
+    let group = composition(&compiled, &tracks(&compiled)[0]["clips"][0]);
+    let output = group["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == group["output"])
+        .expect("the output node");
+    assert_eq!(output["op"]["type"], "transform");
+    assert_eq!(output["op"]["motion_blur"], true);
+    let marked_clips = |compiled: &Value| {
+        tracks(compiled)
+            .iter()
+            .flat_map(|track| track["clips"].as_array().expect("clips").clone())
+            .filter(|clip| clip["motion_blur"] == true)
+            .map(|clip| clip["visual"]["position"]["mode"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(marked_clips(&compiled), ["keyframes", "keyframes"]);
+
+    let plain = compile(&spec(false));
+    assert!(!plain.to_string().contains("motion_blur"));
+    assert!(
+        compile_error(&json!({
+            "shutter": {"samples": 3},
+            "body": {"type": "media", "path": "logo.png"},
+        }))
+        .contains("spec.shutter")
+    );
+}
+
+#[test]
 fn a_video_in_a_group_keeps_its_sound_outside_the_picture() {
     let compiled = compile(&json!({
         "duration": 3,

@@ -108,6 +108,13 @@ pub enum LintIssue {
         /// `root.children[1].text_animators[0]`.
         at: String,
     },
+    /// A clip or a composition `transform` node marked `motion_blur` whose position, scale,
+    /// rotation and opacity are all constants, so nothing is averaged and the flag changes
+    /// nothing.
+    MotionBlurWithoutMotion {
+        /// The clip or the node.
+        owner: LintOwner,
+    },
     /// A highlight over a text with no timed run, which draws nothing.
     HighlightWithoutTimedRuns {
         /// What holds the text: a text generator, or a caption track none of whose cues has a
@@ -116,6 +123,13 @@ pub enum LintIssue {
         /// The highlight, like `style.highlight` or `styles.loud.highlight`.
         at: String,
     },
+}
+
+fn never_moves(visual: &crate::VisualProperties) -> bool {
+    matches!(visual.position, AnimatedPoint::Constant { .. })
+        && matches!(visual.scale, Animated::Constant { .. })
+        && matches!(visual.rotation_degrees, Animated::Constant { .. })
+        && matches!(visual.opacity, Animated::Constant { .. })
 }
 
 /// The shapes or layout generator a shape [`LintIssue`] is about.
@@ -225,7 +239,8 @@ impl Project {
 
     /// Diagnostics that do not stop the project rendering, in a fixed order: unused sources,
     /// shapes generators (sources', then composition nodes'), HDR sources, each track's clips,
-    /// transitions and cues, composition nodes, then generated sources' trees.
+    /// transitions and cues, transform nodes marked for motion blur, composition nodes, then
+    /// generated sources' trees.
     #[must_use]
     pub fn lint(&self) -> Vec<LintIssue> {
         let mut issues = Vec::new();
@@ -278,6 +293,9 @@ impl Project {
                         by: by.clone(),
                     });
                 }
+                if clip.motion_blur && never_moves(&clip.visual) {
+                    issues.push(LintIssue::MotionBlurWithoutMotion { owner });
+                }
             }
             for transition in &track.transitions {
                 let owner = LintOwner::Transition {
@@ -307,10 +325,32 @@ impl Project {
                 lint_caption_animators(&track.id, captions, &mut issues);
             }
         }
+        self.lint_marked_nodes_without_motion(&mut issues);
         self.lint_keyframes_in_other_times(&mut issues);
         self.lint_text_animators(&mut issues);
         self.lint_data_past_its_source(&mut issues);
         issues
+    }
+
+    fn lint_marked_nodes_without_motion(&self, issues: &mut Vec<LintIssue>) {
+        for composition in &self.compositions {
+            for node in &composition.nodes {
+                if let crate::NodeOp::Transform {
+                    transform,
+                    motion_blur: true,
+                    ..
+                } = &node.op
+                    && never_moves(transform)
+                {
+                    issues.push(LintIssue::MotionBlurWithoutMotion {
+                        owner: LintOwner::CompositionNode {
+                            composition: composition.id.clone(),
+                            node: node.id.clone(),
+                        },
+                    });
+                }
+            }
+        }
     }
 
     /// Every source-anchored data set with a time past its source's recorded duration.

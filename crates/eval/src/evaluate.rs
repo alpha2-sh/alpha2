@@ -102,6 +102,10 @@ pub fn evaluate<'a>(
         audio,
         transitions,
         captions,
+        shutter: Some(crate::FrameShutter::new(
+            project.settings.shutter,
+            project.settings.frame_rate,
+        )),
     })
 }
 
@@ -129,6 +133,8 @@ fn active_clip<'a>(
         source_time,
         visual: (entry.track_kind == TrackKind::Video)
             .then(|| sample_visual(&entry.visual, time, aspect, context)),
+        motion: (entry.track_kind == TrackKind::Video && entry.motion_blur)
+            .then_some(&entry.visual),
         composition: active_composition(entry, time)?.map(|plan| plan.with_data(*context)),
         blend_mode: entry.blend_mode,
         cache: entry.cache,

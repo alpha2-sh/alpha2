@@ -327,6 +327,80 @@ fn layer_bounds_cover_the_transformed_rectangle_and_cull_what_misses() {
 }
 
 #[test]
+fn a_layers_corners_are_the_corners_of_its_bounds() {
+    let size = RenderSize::new(200, 100).expect("size");
+    let near = |actual: [f64; 2], expected: [f64; 2]| {
+        assert!(
+            (actual[0] - expected[0]).abs() < 1e-4 && (actual[1] - expected[1]).abs() < 1e-4,
+            "{actual:?} is not {expected:?}"
+        );
+    };
+    let placed = LayerTransform {
+        position: [0.5, 0.5],
+        anchor: [0.0, 1.0],
+        scale: [0.25, 0.5],
+        rotation_degrees: 0.0,
+        opacity: 1.0,
+    };
+    let corners = placed.corners(200.0, 100.0);
+    near(corners[0], [100.0, 0.0]);
+    near(corners[1], [150.0, 0.0]);
+    near(corners[2], [100.0, 50.0]);
+    near(corners[3], [150.0, 50.0]);
+    let turned = LayerTransform {
+        rotation_degrees: 90.0,
+        ..placed
+    };
+    let corners = turned.corners(200.0, 100.0);
+    near(corners[0], [150.0, 50.0]);
+    near(corners[1], [150.0, 100.0]);
+    near(corners[2], [100.0, 50.0]);
+    near(corners[3], [100.0, 100.0]);
+
+    for visual in [
+        placed,
+        turned,
+        LayerTransform {
+            position: [0.4, 0.6],
+            anchor: [0.3, 0.7],
+            scale: [0.3, -0.2],
+            rotation_degrees: 33.0,
+            opacity: 0.5,
+        },
+    ] {
+        let corners = visual.corners(200.0, 100.0);
+        let extreme = |axis: usize, pick: fn(f64, f64) -> f64, start: f64| {
+            corners.iter().map(|corner| corner[axis]).fold(start, pick)
+        };
+        let bounds = crate::composite::layer_bounds(visual, size).expect("on the target");
+        let margin = 4.0;
+        assert_eq!(
+            (
+                f64::from(bounds.x),
+                f64::from(bounds.y),
+                f64::from(bounds.x + bounds.width),
+                f64::from(bounds.y + bounds.height),
+            ),
+            (
+                (extreme(0, f64::min, f64::INFINITY) - margin)
+                    .floor()
+                    .max(0.0),
+                (extreme(1, f64::min, f64::INFINITY) - margin)
+                    .floor()
+                    .max(0.0),
+                (extreme(0, f64::max, f64::NEG_INFINITY) + margin)
+                    .ceil()
+                    .min(200.0),
+                (extreme(1, f64::max, f64::NEG_INFINITY) + margin)
+                    .ceil()
+                    .min(100.0),
+            ),
+            "{visual:?}"
+        );
+    }
+}
+
+#[test]
 fn a_composite_over_a_background_treats_it_as_the_bottom_layer() {
     let _lock = gpu_test_lock();
     for gpu in gpus_by_intermediate() {

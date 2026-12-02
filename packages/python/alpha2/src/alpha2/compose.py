@@ -429,6 +429,7 @@ def Media(
     inset: float | abc.Sequence[float] | None = None,
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
+    motion_blur: bool | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
@@ -439,7 +440,8 @@ def Media(
     ``error``) and ``when_long`` (``trim``, ``stretch``, ``error``) say what a video does when its
     node outlasts it or it outlasts its node. At a ``speed`` other than 1 its sound keeps its pitch
     unless ``preserve_pitch`` is false; a video that loops (``loop``, ``when_short="loop"`` or a
-    ``longest_loop`` grid) takes only speed 1."""
+    ``longest_loop`` grid) takes only speed 1. ``motion_blur`` draws its movement (``enter``,
+    ``exit``, ``zoom``) averaged over the video's ``shutter``."""
     return _node(
         "media",
         **_rename_loop(
@@ -466,6 +468,7 @@ def Media(
                 "inset": inset,
                 "enter": enter,
                 "exit": exit,
+                "motion_blur": motion_blur,
                 "id": id,
                 "at": at,
                 "duration": duration,
@@ -494,6 +497,7 @@ def Text(
     reveal: Mapping[str, Any] | None = None,
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
+    motion_blur: bool | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
@@ -501,7 +505,8 @@ def Text(
     """Text in a theme style (``title``, ``subtitle``, ``body``, ``label``). It shrinks within
     ``fit`` (``{"min": px, "max": px}``) to fit its area and ``max_lines``, then lines past
     ``max_lines`` are cut and end with ``ellipsis``. ``reveal`` (:func:`Reveal`) shows it a word
-    or line at a time."""
+    or line at a time. ``motion_blur`` draws its movement (``enter``, ``exit``) averaged over
+    the video's ``shutter``."""
     return _node(
         "text",
         text=text,
@@ -522,6 +527,7 @@ def Text(
         reveal=reveal,
         enter=enter,
         exit=exit,
+        motion_blur=motion_blur,
         id=id,
         at=at,
         duration=duration,
@@ -1419,8 +1425,10 @@ class Video:
     ``canvas`` is a preset (``youtube-1080p``, the default; ``youtube-4k``, ``youtube-720p``,
     ``shorts``, ``square``, ``portrait``) or ``{"preset", "width", "height", "frame_rate",
     "background"}``; ``theme`` a built-in name (:data:`THEMES`) or a theme dict. ``loudness`` is
-    LUFS (under -1 dBTP) or ``{"target_lufs", "true_peak_ceiling_dbtp"}``. :attr:`spec` is the
-    plain spec.
+    LUFS (under -1 dBTP) or ``{"target_lufs", "true_peak_ceiling_dbtp"}``. ``shutter`` is the
+    part of each frame nodes marked ``motion_blur`` are averaged over, ``{"angle_degrees",
+    "phase_degrees", "samples"}`` (default 180 degrees centred on the frame time, 16 samples).
+    :attr:`spec` is the plain spec.
     """
 
     def __init__(
@@ -1433,6 +1441,7 @@ class Video:
         audio: Node | Iterable[Node] = (),
         duration: float | None = None,
         loudness: float | LoudnessTarget | None = None,
+        shutter: Mapping[str, Any] | None = None,
         name: str | None = None,
     ) -> None:
         audio_nodes = [audio] if isinstance(audio, Mapping) else list(audio)
@@ -1449,6 +1458,7 @@ class Video:
                     "audio": audio_nodes or None,
                     "duration": duration,
                     "loudness": loudness,
+                    "shutter": None if shutter is None else dict(shutter),
                 }
             ),
         )

@@ -446,6 +446,7 @@ export const PROJECT_SHAPE: unknown = {
           anyOf: [{ $ref: "#/$defs/Matte" }, { type: "null" }],
           default: null,
         },
+        motion_blur: { type: "boolean" },
         source_id: { $ref: "#/$defs/SourceId" },
         source_range: { $ref: "#/$defs/TimeRange" },
         time_map: { $ref: "#/$defs/TimeMap", default: { type: "forward" } },
@@ -2183,6 +2184,7 @@ export const PROJECT_SHAPE: unknown = {
               anyOf: [{ $ref: "#/$defs/NodeId" }, { type: "null" }],
               default: null,
             },
+            motion_blur: { type: "boolean" },
             transform: {
               $ref: "#/$defs/VisualProperties",
               default: {
@@ -2444,6 +2446,7 @@ export const PROJECT_SHAPE: unknown = {
           minimum: 0,
           type: "integer",
         },
+        shutter: { $ref: "#/$defs/Shutter" },
         width: {
           format: "uint32",
           maximum: 4294967295,
@@ -2866,6 +2869,21 @@ export const PROJECT_SHAPE: unknown = {
         scale: {
           $ref: "#/$defs/Animated_Vec2",
           default: { mode: "constant", value: { x: 1, y: 1 } },
+        },
+      },
+      type: "object",
+    },
+    Shutter: {
+      additionalProperties: false,
+      properties: {
+        angle_degrees: { default: 180, format: "float", type: "number" },
+        phase_degrees: { default: -90, format: "float", type: "number" },
+        samples: {
+          default: 16,
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
         },
       },
       type: "object",

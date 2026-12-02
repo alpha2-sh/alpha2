@@ -347,6 +347,24 @@ def test_motion_constructors_write_plain_dicts() -> None:
     assert c.Counter(1, 2)["start"] == 1
 
 
+def test_motion_blur_marks_nodes_and_a_video_sets_its_shutter() -> None:
+    assert c.Media("a.mp4", enter=c.Slide("left", 0.3), motion_blur=True) == {
+        "type": "media",
+        "path": "a.mp4",
+        "enter": {"type": "slide", "direction": "left", "duration": 0.3},
+        "motion_blur": True,
+    }
+    assert c.Text("Hi", motion_blur=True) == {"type": "text", "text": "Hi", "motion_blur": True}
+    assert "motion_blur" not in c.Text("Hi")
+    video = c.Video(
+        c.Group([c.Text("Hi")], transform={"rotation": c.Ramp(0, 90), "motion_blur": True}),
+        shutter={"angle_degrees": 360, "samples": 32},
+    )
+    assert video.spec["shutter"] == {"angle_degrees": 360, "samples": 32}
+    assert video.spec["body"]["transform"]["motion_blur"] is True
+    assert "shutter" not in c.Video(c.Text("Hi")).spec
+
+
 def test_a_template_binds_its_data_and_says_what_it_takes() -> None:
     template = {
         "template": {"id": "acme/card", "version": 1, "kind": "video", "title": "Card"},

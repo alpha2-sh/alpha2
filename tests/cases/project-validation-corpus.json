@@ -23659,6 +23659,689 @@
     }
   },
   {
+    "name": "shutter-defaults-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-defaults-ok",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {}
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "shutter-range-ends-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-range-ends-ok",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "angle_degrees": 720,
+          "phase_degrees": -360,
+          "samples": 2
+        }
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "shutter-marked-clip-and-node-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-marked-clip-and-node-ok",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "angle_degrees": 360,
+          "phase_degrees": 0,
+          "samples": 64
+        }
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "graph"
+                },
+                "motion_blur": true
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c2",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "motion_blur": true
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "graph",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "placed",
+              "op": {
+                "type": "transform",
+                "input": "clip",
+                "motion_blur": true
+              }
+            }
+          ],
+          "output": "placed"
+        }
+      ]
+    }
+  },
+  {
+    "name": "shutter-angle-that-rounds-to-two-frames-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-angle-that-rounds-to-two-frames-ok",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "angle_degrees": 720.00001
+        }
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "shutter-angle-zero",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the shutter angle must be above 0 and at most 720 degrees"
+    ],
+    "error": "the shutter angle must be above 0 and at most 720 degrees",
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-angle-zero",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "angle_degrees": 0
+        }
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "shutter-angle-above-two-frames",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the shutter angle must be above 0 and at most 720 degrees"
+    ],
+    "error": "the shutter angle must be above 0 and at most 720 degrees",
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-angle-above-two-frames",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "angle_degrees": 720.5
+        }
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "shutter-phase-before-a-frame",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the shutter phase must be within -360..=360 degrees"
+    ],
+    "error": "the shutter phase must be within -360..=360 degrees",
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-phase-before-a-frame",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "phase_degrees": -360.5
+        }
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "shutter-phase-beyond-a-frame",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the shutter phase must be within -360..=360 degrees"
+    ],
+    "error": "the shutter phase must be within -360..=360 degrees",
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-phase-beyond-a-frame",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "phase_degrees": 361
+        }
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "shutter-samples-not-a-power-of-two",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the shutter samples must be a power of two from 2 to 64"
+    ],
+    "error": "the shutter samples must be a power of two from 2 to 64",
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-samples-not-a-power-of-two",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "samples": 3
+        }
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "shutter-samples-one",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the shutter samples must be a power of two from 2 to 64"
+    ],
+    "error": "the shutter samples must be a power of two from 2 to 64",
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-samples-one",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "samples": 1
+        }
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "shutter-samples-above-the-limit",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the shutter samples must be a power of two from 2 to 64"
+    ],
+    "error": "the shutter samples must be a power of two from 2 to 64",
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-samples-above-the-limit",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "samples": 128
+        }
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "shutter-angle-not-finite",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the shutter angle must be above 0 and at most 720 degrees"
+    ],
+    "error": "the shutter angle must be above 0 and at most 720 degrees",
+    "json": "{\"schema_version\": 1, \"id\": \"shutter-angle-not-finite\", \"name\": \"Shared shutter fixture\", \"settings\": {\"width\": 1920, \"height\": 1080, \"frame_rate\": {\"num\": 30, \"den\": 1}, \"sample_rate\": 48000, \"shutter\": {\"angle_degrees\": 1e39}}, \"sources\": [], \"timeline\": {\"tracks\": []}}"
+  },
+  {
+    "name": "shutter-unknown-field",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.settings.shutter has unknown field \"speed\""
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-unknown-field",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "speed": 2
+        }
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "shutter-samples-fractional",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.settings.shutter.samples must be integer"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-samples-fractional",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "samples": 2.5
+        }
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "shutter-motion-blur-not-a-boolean",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].clips[0].motion_blur must be boolean"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-motion-blur-not-a-boolean",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "angle_degrees": 360,
+          "phase_degrees": 0,
+          "samples": 64
+        }
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "graph"
+                },
+                "motion_blur": 1
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c2",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "motion_blur": true
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "graph",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "placed",
+              "op": {
+                "type": "transform",
+                "input": "clip",
+                "motion_blur": true
+              }
+            }
+          ],
+          "output": "placed"
+        }
+      ]
+    }
+  },
+  {
+    "name": "shutter-motion-blur-on-a-merge-node",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.compositions[0].nodes[1].op has unknown field \"motion_blur\""
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "shutter-motion-blur-on-a-merge-node",
+      "name": "Shared shutter fixture",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000,
+        "shutter": {
+          "angle_degrees": 360,
+          "phase_degrees": 0,
+          "samples": 64
+        }
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "graph"
+                },
+                "motion_blur": true
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c2",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "motion_blur": true
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "graph",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "placed",
+              "op": {
+                "type": "merge",
+                "layers": [
+                  {
+                    "input": "clip"
+                  }
+                ],
+                "motion_blur": true
+              }
+            }
+          ],
+          "output": "placed"
+        }
+      ]
+    }
+  },
+  {
     "name": "source-fingerprint-full",
     "valid": true,
     "project": {

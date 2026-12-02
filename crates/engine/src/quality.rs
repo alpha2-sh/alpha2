@@ -19,6 +19,10 @@ pub struct QualityProfile {
     pub max_filter_samples: u32,
     /// Soft budget available to reusable GPU textures.
     pub texture_budget_bytes: u64,
+    /// Most shutter samples a layer marked for motion blur is averaged from: `None` for as many
+    /// as the project's shutter allows, otherwise at most this many, rounded down to a power of
+    /// two. Below two no layer is averaged, and a frame is drawn as if nothing were marked.
+    pub shutter_samples: Option<u32>,
 }
 
 impl Default for QualityProfile {
@@ -33,6 +37,10 @@ impl QualityProfile {
     /// Largest per-pass filter sampling budget
     /// ([`alpha2_render::RenderQualityControls::MAX_FILTER_SAMPLES`]). Tier B applies less.
     pub const MAX_FILTER_SAMPLES: u32 = alpha2_render::RenderQualityControls::MAX_FILTER_SAMPLES;
+    /// Largest accepted [`Self::shutter_samples`].
+    pub const MAX_SHUTTER_SAMPLES: u32 = alpha2_model::MAX_SHUTTER_SAMPLES;
+    /// The shutter samples of [`Self::preview`].
+    pub const PREVIEW_SHUTTER_SAMPLES: u32 = 8;
     /// Smallest useful reusable-texture pool budget.
     pub const MIN_TEXTURE_BUDGET_BYTES: u64 = 1024 * 1024;
     /// Largest accepted reusable-texture pool budget.
@@ -45,6 +53,7 @@ impl QualityProfile {
             resolution_scale: 1.0,
             max_filter_samples: 64,
             texture_budget_bytes: 512 * 1024 * 1024,
+            shutter_samples: None,
         }
     }
 
@@ -55,6 +64,7 @@ impl QualityProfile {
             resolution_scale: 0.5,
             max_filter_samples: 32,
             texture_budget_bytes: 256 * 1024 * 1024,
+            shutter_samples: Some(Self::PREVIEW_SHUTTER_SAMPLES),
         }
     }
 
@@ -63,6 +73,21 @@ impl QualityProfile {
     pub const fn with_resolution_scale(mut self, scale: f32) -> Self {
         self.resolution_scale = scale;
         self
+    }
+
+    /// This profile averaging marked layers from at most `samples` shutter samples (checked by
+    /// [`Self::validate`]); `None` leaves the project's.
+    #[must_use]
+    pub const fn with_shutter_samples(mut self, samples: Option<u32>) -> Self {
+        self.shutter_samples = samples;
+        self
+    }
+
+    /// Applies [`Self::shutter_samples`] to an evaluated frame before it is drawn.
+    pub fn cap_shutter(self, frame: &mut alpha2_eval::FrameDesc<'_>) {
+        if let Some(samples) = self.shutter_samples {
+            frame.shutter = frame.shutter.and_then(|shutter| shutter.capped(samples));
+        }
     }
 
     /// Checks that all controls are finite and within runtime-safe bounds.
@@ -76,6 +101,9 @@ impl QualityProfile {
             && (1..=Self::MAX_FILTER_SAMPLES).contains(&self.max_filter_samples)
             && (Self::MIN_TEXTURE_BUDGET_BYTES..=Self::MAX_TEXTURE_BUDGET_BYTES)
                 .contains(&self.texture_budget_bytes)
+            && self
+                .shutter_samples
+                .is_none_or(|samples| samples <= Self::MAX_SHUTTER_SAMPLES)
         {
             Ok(())
         } else {

@@ -275,6 +275,15 @@ export const MAX_SHAPE_DEPTH = 32;
 /** Mirrors `alpha2_model::MAX_SHAPE_ITEMS`. */
 export const MAX_SHAPE_ITEMS = 1024;
 
+/** Mirrors `alpha2_model::MAX_SHUTTER_ANGLE_DEGREES`. */
+export const MAX_SHUTTER_ANGLE_DEGREES = 720;
+
+/** Mirrors `alpha2_model::MAX_SHUTTER_PHASE_DEGREES`. */
+export const MAX_SHUTTER_PHASE_DEGREES = 360;
+
+/** Mirrors `alpha2_model::MAX_SHUTTER_SAMPLES`. */
+export const MAX_SHUTTER_SAMPLES = 64;
+
 /** Mirrors `alpha2_model::MAX_SUPPLIED_FILES`. */
 export const MAX_SUPPLIED_FILES = 1024;
 
@@ -370,6 +379,9 @@ export const MIN_RANGE_PERCENT = -100;
 
 /** Mirrors `alpha2_model::MIN_SAMPLE_RATE`. */
 export const MIN_SAMPLE_RATE = 8000;
+
+/** Mirrors `alpha2_model::MIN_SHUTTER_SAMPLES`. */
+export const MIN_SHUTTER_SAMPLES = 2;
 
 /** Mirrors `alpha2_model::REVERB_DELAY_MS`. */
 export const REVERB_DELAY_MS = 160;
@@ -1184,6 +1196,11 @@ export interface Clip {
    * @defaultValue `null`
    */
   readonly matte?: Matte | null;
+  /**
+   * Whether the motion of the clip's transform is averaged over the project's shutter. The
+   * picture placed is the one at the frame time. Has no effect on a clip without a picture.
+   */
+  readonly motion_blur?: boolean;
   /**
    * Source consumed by this clip.
    */
@@ -3049,6 +3066,11 @@ export type NodeOp =
        */
       readonly input?: NodeId | null;
       /**
+       * Whether the transform's motion is averaged over the project's shutter, measured in
+       * composition time. The image placed is the one at the frame's composition time.
+       */
+      readonly motion_blur?: boolean;
+      /**
        * Position, anchor, scale, rotation, and opacity.
        */
       readonly transform?: VisualProperties;
@@ -3381,6 +3403,11 @@ export interface ProjectSettings {
    * Internal audio sample rate, within `SAMPLE_RATE_RANGE`.
    */
   readonly sample_rate: number;
+  /**
+   * The interval of each frame over which clips and transform nodes marked `motion_blur` are
+   * averaged.
+   */
+  readonly shutter?: Shutter;
   /**
    * Canvas width in output pixels, at most `MAX_CANVAS_DIMENSION`.
    */
@@ -3999,6 +4026,38 @@ export interface ShapeTransform {
    * @defaultValue `{"mode":"constant","value":{"x":1,"y":1}}`
    */
   readonly scale?: Animated<Vec2>;
+}
+
+/**
+ * A rotary shutter: the part of each frame during which motion is recorded.
+ *
+ * A clip or transform node marked `motion_blur` is drawn as the average of its placements at the
+ * midpoints of equal parts of the open interval; the picture placed is the one at the frame
+ * time.
+ */
+export interface Shutter {
+  /**
+   * How long the shutter is open, 360 being one whole frame. Above 0, at most
+   * `MAX_SHUTTER_ANGLE_DEGREES`.
+   *
+   * @defaultValue `180`
+   */
+  readonly angle_degrees?: number;
+  /**
+   * Where the open interval starts relative to the frame time, 360 being one frame. Within
+   * `MAX_SHUTTER_PHASE_DEGREES` either way; -90 with an angle of 180 centres the interval on
+   * the frame time.
+   *
+   * @defaultValue `-90`
+   */
+  readonly phase_degrees?: number;
+  /**
+   * Most samples averaged: a power of two from `MIN_SHUTTER_SAMPLES` to
+   * `MAX_SHUTTER_SAMPLES`. Slow motion uses fewer.
+   *
+   * @defaultValue `16`
+   */
+  readonly samples?: number;
 }
 
 /**

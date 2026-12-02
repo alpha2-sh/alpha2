@@ -88,6 +88,7 @@ impl ActiveIndex {
                     source_range: clip.source_range,
                     time_map: clip.time_map,
                     visual: clip.visual.clone(),
+                    motion_blur: clip.motion_blur,
                     // Validation guarantees the composition exists.
                     composition: clip.composition.as_ref().and_then(|reference| {
                         plans

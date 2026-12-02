@@ -328,3 +328,26 @@ test("a faster clip can keep its pitch", () => {
   });
   assert.deepEqual(validateProject(project), []);
 });
+
+test("the builder sets the shutter and a clip takes motion blur", () => {
+  const options = { name: "Blur", width: 320, height: 180, frameRate: 30 };
+  const marked = (shutter) => {
+    const builder = new ProjectBuilder({ ...options, shutter });
+    const image = builder.source("image", "asset://image-1");
+    builder.videoTrack({ name: "Video" }).clip({
+      source: image,
+      at: 0,
+      duration: 1,
+      with: { motion_blur: true },
+    });
+    return builder;
+  };
+  const built = marked({ angle_degrees: 360, samples: 32 }).build();
+  assert.deepEqual(built.settings.shutter, { angle_degrees: 360, samples: 32 });
+  assert.equal(built.timeline.tracks[0].clips[0].motion_blur, true);
+  assert.equal("shutter" in marked(undefined).build().settings, false);
+  assert.throws(
+    () => marked({ samples: 3 }).build(),
+    /the shutter samples must be a power of two from 2 to 64/,
+  );
+});

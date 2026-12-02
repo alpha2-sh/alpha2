@@ -220,6 +220,10 @@ pub enum NodeOp {
         /// Position, anchor, scale, rotation, and opacity.
         #[serde(default)]
         transform: VisualProperties,
+        /// Whether the transform's motion is averaged over the project's shutter, measured in
+        /// composition time. The image placed is the one at the frame's composition time.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        motion_blur: bool,
     },
     /// Ordered layers composited over transparency.
     Merge {

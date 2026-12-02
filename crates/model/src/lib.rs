@@ -33,6 +33,7 @@ mod resource;
 #[cfg(feature = "schema")]
 mod schema;
 mod shapes;
+mod shutter;
 mod source;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -128,6 +129,10 @@ pub use shapes::{
     Path, PathGeometry, PathVertex, PolystarGeometry, PolystarKind, RectangleGeometry,
     ShapeGeometry, ShapeIssue, ShapeItem, ShapeProblem, ShapeTransform, StrokeItem, Subpath,
     TrimItem, TrimMode, validate_shape_items,
+};
+pub use shutter::{
+    MAX_SHUTTER_ANGLE_DEGREES, MAX_SHUTTER_PHASE_DEGREES, MAX_SHUTTER_SAMPLES, MIN_SHUTTER_SAMPLES,
+    Shutter, ShutterProblem,
 };
 pub use source::{MediaKind, MediaSource};
 pub use text::{

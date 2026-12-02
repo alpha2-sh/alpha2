@@ -6933,6 +6933,10 @@
             "null"
           ]
         },
+        "motion_blur": {
+          "description": "Draws the movement with motion blur, averaged over the video's `shutter`.",
+          "type": "boolean"
+        },
         "position": {
           "anyOf": [
             {
@@ -8201,6 +8205,10 @@
               "description": "Plays a video again from its start while the node lasts. Its `speed` must be 1.",
               "type": "boolean"
             },
+            "motion_blur": {
+              "description": "Draws its movement (entrance, exit, zoom) with motion blur, averaged over the video's\n`shutter`. What moves inside a video's own picture is not blurred.",
+              "type": "boolean"
+            },
             "muted": {
               "description": "Silences a video's sound.",
               "type": "boolean"
@@ -8450,6 +8458,10 @@
                 "integer",
                 "null"
               ]
+            },
+            "motion_blur": {
+              "description": "Draws its movement (entrance, exit) with motion blur, averaged over the video's\n`shutter`. A reveal is not blurred.",
+              "type": "boolean"
             },
             "opacity": {
               "description": "Opacity, 0..=1. Default 1.",
@@ -11331,6 +11343,33 @@
       ],
       "description": "A straight (not premultiplied), sRGB-encoded color with alpha, each component in `0..=1`.\n\nRead from the object or CSS hex (`\"#rgb\"`, `\"#rgba\"`, `\"#rrggbb\"`, `\"#rrggbbaa\"`, any\ncase). Always written back as the object, since components need not be multiples of 1/255."
     },
+    "Shutter": {
+      "additionalProperties": false,
+      "description": "A rotary shutter: the part of each frame during which motion is recorded.\n\nA clip or transform node marked `motion_blur` is drawn as the average of its placements at the\nmidpoints of equal parts of the open interval; the picture placed is the one at the frame\ntime.",
+      "properties": {
+        "angle_degrees": {
+          "default": 180.0,
+          "description": "How long the shutter is open, 360 being one whole frame. Above 0, at most\n[`MAX_SHUTTER_ANGLE_DEGREES`].",
+          "format": "float",
+          "type": "number"
+        },
+        "phase_degrees": {
+          "default": -90.0,
+          "description": "Where the open interval starts relative to the frame time, 360 being one frame. Within\n[`MAX_SHUTTER_PHASE_DEGREES`] either way; -90 with an angle of 180 centres the interval on\nthe frame time.",
+          "format": "float",
+          "type": "number"
+        },
+        "samples": {
+          "default": 16,
+          "description": "Most samples averaged: a power of two from [`MIN_SHUTTER_SAMPLES`] to\n[`MAX_SHUTTER_SAMPLES`]. Slow motion uses fewer.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "Size": {
       "anyOf": [
         {
@@ -12039,6 +12078,17 @@
         "$ref": "#/$defs/Node"
       },
       "type": "array"
+    },
+    "shutter": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Shutter"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The part of each frame over which nodes marked `motion_blur` are averaged: the project's\n`settings.shutter`. Default: 180 degrees centred on the frame time, 16 samples."
     },
     "theme": {
       "$ref": "#/$defs/ThemeChoice",

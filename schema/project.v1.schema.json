@@ -1062,6 +1062,10 @@
           "default": null,
           "description": "Another visual clip whose picture sets where this clip is visible."
         },
+        "motion_blur": {
+          "description": "Whether the motion of the clip's transform is averaged over the project's shutter. The\npicture placed is the one at the frame time. Has no effect on a clip without a picture.",
+          "type": "boolean"
+        },
         "source_id": {
           "$ref": "#/$defs/SourceId",
           "description": "Source consumed by this clip."
@@ -5317,6 +5321,10 @@
               "default": null,
               "description": "The image placed."
             },
+            "motion_blur": {
+              "description": "Whether the transform's motion is averaged over the project's shutter, measured in\ncomposition time. The image placed is the one at the frame's composition time.",
+              "type": "boolean"
+            },
             "transform": {
               "$ref": "#/$defs/VisualProperties",
               "default": {
@@ -5895,6 +5903,10 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "shutter": {
+          "$ref": "#/$defs/Shutter",
+          "description": "The interval of each frame over which clips and transform nodes marked `motion_blur` are\naveraged."
         },
         "width": {
           "description": "Canvas width in output pixels, at most [`MAX_CANVAS_DIMENSION`].",
@@ -6874,6 +6886,33 @@
             }
           },
           "description": "Per-axis scale; 1 leaves the items unscaled. Stroke widths scale with it."
+        }
+      },
+      "type": "object"
+    },
+    "Shutter": {
+      "additionalProperties": false,
+      "description": "A rotary shutter: the part of each frame during which motion is recorded.\n\nA clip or transform node marked `motion_blur` is drawn as the average of its placements at the\nmidpoints of equal parts of the open interval; the picture placed is the one at the frame\ntime.",
+      "properties": {
+        "angle_degrees": {
+          "default": 180.0,
+          "description": "How long the shutter is open, 360 being one whole frame. Above 0, at most\n[`MAX_SHUTTER_ANGLE_DEGREES`].",
+          "format": "float",
+          "type": "number"
+        },
+        "phase_degrees": {
+          "default": -90.0,
+          "description": "Where the open interval starts relative to the frame time, 360 being one frame. Within\n[`MAX_SHUTTER_PHASE_DEGREES`] either way; -90 with an angle of 180 centres the interval on\nthe frame time.",
+          "format": "float",
+          "type": "number"
+        },
+        "samples": {
+          "default": 16,
+          "description": "Most samples averaged: a power of two from [`MIN_SHUTTER_SAMPLES`] to\n[`MAX_SHUTTER_SAMPLES`]. Slow motion uses fewer.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "type": "object"
