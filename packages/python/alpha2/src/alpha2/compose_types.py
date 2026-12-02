@@ -49,6 +49,8 @@ from .types import (
     EffectValue,
     EqBand,
     EqBandKind,
+    Extrapolation,
+    ExtrapolationWithoutOffset,
     FadeShape,
     FillRule,
     FlexDirection,
@@ -61,6 +63,7 @@ from .types import (
     GridAutoFlow,
     GridPlacement,
     HighlightGap,
+    HoldExtrapolation,
     Insets,
     Interpolation,
     JustifyContent,
@@ -107,6 +110,7 @@ from .types import (
     ShapeItem,
     ShapeMask,
     ShapeTransform,
+    Shutter,
     SourceId,
     Spread,
     StreamTopology,
@@ -133,6 +137,7 @@ from .types import (
     TimeMap,
     TimeRange,
     TimeScale,
+    TimingInterpolation,
     Track,
     TrackAudio,
     TrackId,
@@ -206,6 +211,7 @@ VideoSpec = TypedDict(
         "loudness": "NotRequired[Loudness | None]",
         "name": "NotRequired[str | None]",
         "overlays": "NotRequired[list[Node]]",
+        "shutter": "NotRequired[Shutter | None]",
         "theme": "NotRequired[ThemeChoice]",
     },
 )
@@ -1105,6 +1111,65 @@ FrameRateChoice: TypeAlias = "float | FrameRate"
 """A frame rate, as a number or exactly."""
 
 
+class GeneratorUseFractalNoise(TypedDict):
+    brightness: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    complexity: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    contrast: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    effect: Literal["fractal-noise"]
+    evolution: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    kind: NotRequired[Literal["smooth", "turbulent"] | EffectRamp_choice | EffectKeys_choice]
+    offset: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    rotation: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    scale: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    seed: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    stretch: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    sub_influence: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    sub_scaling: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
+class GeneratorUseCellularNoise(TypedDict):
+    effect: Literal["cellular-noise"]
+    evolution: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    invert: NotRequired[bool | EffectRamp_bool | EffectKeys_bool]
+    jitter: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    kind: NotRequired[Literal["distance", "edges", "cells"] | EffectRamp_choice | EffectKeys_choice]
+    offset: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    rotation: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    scale: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    seed: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
+class GeneratorUseCheckerboard(TypedDict):
+    color_a: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    color_b: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    effect: Literal["checkerboard"]
+    offset: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    rotation: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    size: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
+class GeneratorUseGrid(TypedDict):
+    background: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    effect: Literal["grid"]
+    line_width: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    offset: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    rotation: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    size: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
+GeneratorUse: TypeAlias = "GeneratorUseFractalNoise | GeneratorUseCellularNoise | GeneratorUseCheckerboard | GeneratorUseGrid | dict[str, Any]"
+"""One generator: a built-in by its short name, or any generator by its full id, with its parameters by name. A parameter is a constant, a ramp or keys."""
+
+
 class GeometryRect(TypedDict):
     """A rectangle, optionally with rounded corners."""
 
@@ -1203,6 +1268,8 @@ class GroupTransform(TypedDict):
     """The point it scales and turns about, `[0, 0]` the area's top left to `[1, 1]` its bottom
     right. Default `[0.5, 0.5]`.
     """
+    motion_blur: NotRequired[bool]
+    """Draws the movement with motion blur, averaged over the video's `shutter`."""
     position: NotRequired[Anim2 | None]
     """Offset in pixels, `[x, y]`. Default `[0, 0]`."""
     rotation: NotRequired[Anim | None]
@@ -1438,6 +1505,10 @@ class NodeMedia(TypedDict):
     """A label a comparison grid shows on the cell."""
     loop: NotRequired[bool]
     """Plays a video again from its start while the node lasts. Its `speed` must be 1."""
+    motion_blur: NotRequired[bool]
+    """Draws its movement (entrance, exit, zoom) with motion blur, averaged over the video's
+    `shutter`. What moves inside a video's own picture is not blurred.
+    """
     muted: NotRequired[bool]
     """Silences a video's sound."""
     opacity: NotRequired[float | None]
@@ -1511,6 +1582,10 @@ class NodeText(TypedDict):
     """The most lines it may take. It first shrinks within `fit`; text still longer is cut after
     its last line, ended by `ellipsis`. Default: no limit.
     """
+    motion_blur: NotRequired[bool]
+    """Draws its movement (entrance, exit) with motion blur, averaged over the video's
+    `shutter`. A reveal is not blurred.
+    """
     opacity: NotRequired[float | None]
     """Opacity, 0..=1. Default 1."""
     reveal: NotRequired[Reveal | None]
@@ -1551,6 +1626,28 @@ class NodeColor(TypedDict):
     inset: NotRequired[Inset | None]
     """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
     type: Literal["color"]
+
+
+class NodeGenerator(TypedDict):
+    """An area drawn by a generator: noise, a pattern, or a generator the host registers."""
+
+    at: NotRequired[float | None]
+    """Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence."""
+    duration: NotRequired[float | None]
+    """Length in seconds. Default: what its parent gives it."""
+    enter: NotRequired[Motion | None]
+    """How it comes in at its start."""
+    exit: NotRequired[Motion | None]
+    """How it goes out, ending at its end."""
+    generator: GeneratorUse
+    """The generator: a built-in by its short name (`fractal-noise`) or any generator by its full
+    id, under `effect`, with its parameters by name.
+    """
+    id: NotRequired[str | None]
+    """The node's name, for other nodes to refer to."""
+    inset: NotRequired[Inset | None]
+    """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
+    type: Literal["generator"]
 
 
 class NodeCaptions(TypedDict):
@@ -2289,8 +2386,8 @@ NodeAlpha2ComparisonGrid = TypedDict(
 NodeAlpha2ComparisonGrid.__doc__ = "Clips side by side in a grid, each with an optional label; one of them may be heard."
 
 
-NodeVariant37 = TypedDict(
-    "NodeVariant37",
+NodeVariant38 = TypedDict(
+    "NodeVariant38",
     {
         "at": "NotRequired[float]",
         "duration": "NotRequired[float]",
@@ -2303,10 +2400,10 @@ NodeVariant37 = TypedDict(
         "with": "NotRequired[dict[str, Never]]",
     },
 )
-NodeVariant37.__doc__ = "A node template by its id, bound to `with`."
+NodeVariant38.__doc__ = "A node template by its id, bound to `with`."
 
 
-Node: TypeAlias = "NodeSequence | NodeStack | NodeGrid | NodeMedia | NodeText | NodeColor | NodeCaptions | NodeLayout | NodeAudio | NodeRaw | NodeSlideshow | NodeCaptionedVideo | NodeMusicBed | NodeCounter | NodeGroup | NodeAdjustment | NodeShape | NodeMatte | NodeMask | dict[str, Any] | NodeAlpha2CircleReveal | NodeAlpha2WipeReveal | NodeTitle | NodeAlpha2Title | NodeTitleCard | NodeAlpha2TitleCard | NodeLowerThird | NodeAlpha2LowerThird | NodeEndCard | NodeAlpha2EndCard | NodeLogo | NodeAlpha2Logo | NodeReframe | NodeAlpha2Reframe | NodeComparisonGrid | NodeAlpha2ComparisonGrid | NodeVariant37"
+Node: TypeAlias = "NodeSequence | NodeStack | NodeGrid | NodeMedia | NodeText | NodeColor | NodeGenerator | NodeCaptions | NodeLayout | NodeAudio | NodeRaw | NodeSlideshow | NodeCaptionedVideo | NodeMusicBed | NodeCounter | NodeGroup | NodeAdjustment | NodeShape | NodeMatte | NodeMask | dict[str, Any] | NodeAlpha2CircleReveal | NodeAlpha2WipeReveal | NodeTitle | NodeAlpha2Title | NodeTitleCard | NodeAlpha2TitleCard | NodeLowerThird | NodeAlpha2LowerThird | NodeEndCard | NodeAlpha2EndCard | NodeLogo | NodeAlpha2Logo | NodeReframe | NodeAlpha2Reframe | NodeComparisonGrid | NodeAlpha2ComparisonGrid | NodeVariant38"
 """One part of a video."""
 
 

@@ -423,8 +423,8 @@ impl Project {
             });
         }
 
-        let sources = self.validate_sources()?;
         let effect_resource_ids = self.validate_effect_resources()?;
+        let sources = self.validate_sources(&effect_resource_ids)?;
         let inlined = crate::composition::validate_compositions(
             &self.compositions,
             &self.sources,
@@ -500,6 +500,7 @@ impl Project {
     /// Checks each source, and returns them by ID.
     fn validate_sources(
         &self,
+        effect_resources: &HashSet<&EffectResourceId>,
     ) -> Result<HashMap<&alpha2_media::SourceId, &MediaSource>, ModelError> {
         let mut sources = HashMap::with_capacity(self.sources.len());
         for source in &self.sources {
@@ -511,7 +512,11 @@ impl Project {
                     });
                 }
             } else {
-                validate_source_content(source, (self.settings.width, self.settings.height))?;
+                validate_source_content(
+                    source,
+                    (self.settings.width, self.settings.height),
+                    effect_resources,
+                )?;
             }
             if sources.insert(&source.id, source).is_some() {
                 return Err(ModelError::DuplicateSourceId(source.id.clone()));
@@ -1122,23 +1127,62 @@ fn validate_captions(track: &crate::Track) -> Result<(), ModelError> {
     }
 }
 
+#[derive(Copy, Clone)]
+pub(crate) enum GeneratorOwner<'a> {
+    Source(&'a alpha2_media::SourceId),
+    Node {
+        composition: &'a crate::CompositionId,
+        node: &'a crate::NodeId,
+    },
+}
+
+impl GeneratorOwner<'_> {
+    fn of_tree(self) -> crate::ShapeOwner {
+        match self {
+            Self::Source(source) => crate::ShapeOwner::Source(source.clone()),
+            Self::Node { composition, node } => crate::ShapeOwner::Node {
+                composition: composition.clone(),
+                node: node.clone(),
+            },
+        }
+    }
+
+    fn of_effect(self) -> crate::EffectOwner {
+        match self {
+            Self::Source(source) => crate::EffectOwner::Source(source.clone()),
+            Self::Node { composition, node } => crate::EffectOwner::Node {
+                composition: composition.clone(),
+                node: node.clone(),
+            },
+        }
+    }
+}
+
 pub(crate) fn generator_error(
-    owner: crate::ShapeOwner,
+    owner: GeneratorOwner<'_>,
     issue: crate::GeneratorIssue,
 ) -> Option<ModelError> {
     Some(match issue {
         crate::GeneratorIssue::Invalid => return None,
         crate::GeneratorIssue::Shape(issue) => ModelError::InvalidShape {
-            owner,
+            owner: owner.of_tree(),
             at: issue.at,
             problem: issue.problem,
         },
         crate::GeneratorIssue::Layout(issue) => ModelError::InvalidLayout {
-            owner,
+            owner: owner.of_tree(),
             at: issue.at,
             problem: issue.problem,
         },
-        crate::GeneratorIssue::TextRun { run } => ModelError::InvalidTextRunStyle { owner, run },
+        crate::GeneratorIssue::TextRun { run } => ModelError::InvalidTextRunStyle {
+            owner: owner.of_tree(),
+            run,
+        },
+        crate::GeneratorIssue::Effect { id, problem } => ModelError::InvalidEffect {
+            owner: Box::new(owner.of_effect()),
+            id,
+            problem,
+        },
     })
 }
 
@@ -1146,7 +1190,11 @@ pub(crate) fn generator_error(
 /// supply; any other source has a locator and no generator, and an image has no audio. A
 /// declared color is HDR exactly when its transfer is PQ or HLG. `canvas` is the project's,
 /// which a layout's pixel lengths refer to.
-fn validate_source_content(source: &MediaSource, canvas: (u32, u32)) -> Result<(), ModelError> {
+fn validate_source_content(
+    source: &MediaSource,
+    canvas: (u32, u32),
+    effect_resources: &HashSet<&EffectResourceId>,
+) -> Result<(), ModelError> {
     if let Some(fingerprint) = &source.fingerprint
         && (source.kind == MediaKind::Generated || !fingerprint.is_valid())
     {
@@ -1192,12 +1240,11 @@ fn validate_source_content(source: &MediaSource, canvas: (u32, u32)) -> Result<(
         });
     }
     if source.kind == MediaKind::Generated {
-        let owner = || crate::ShapeOwner::Source(source.id.clone());
         if let Some(Err(issue)) = source
             .generator
             .as_ref()
             .map(|generator| generator.validate_on(canvas.0, canvas.1))
-            && let Some(error) = generator_error(owner(), issue)
+            && let Some(error) = generator_error(GeneratorOwner::Source(&source.id), issue)
         {
             return Err(error);
         }
@@ -1205,13 +1252,23 @@ fn validate_source_content(source: &MediaSource, canvas: (u32, u32)) -> Result<(
             && source.locator.is_empty()
             && source.color_metadata.is_none()
             && !source.has_audio;
-        return if valid {
-            Ok(())
-        } else {
-            Err(ModelError::InvalidGenerator {
+        if !valid {
+            return Err(ModelError::InvalidGenerator {
                 source: source.id.clone(),
-            })
-        };
+            });
+        }
+        if let Some(Generator::Effect { effect }) = &source.generator
+            && let Some(resource) = effect
+                .resources
+                .values()
+                .find(|resource| !effect_resources.contains(resource))
+        {
+            return Err(ModelError::UnknownSourceResource {
+                source: source.id.clone(),
+                resource: resource.clone(),
+            });
+        }
+        return Ok(());
     }
     if source.generator.is_some() {
         return Err(ModelError::InvalidGenerator {
@@ -1282,6 +1339,10 @@ pub struct ProjectSettings {
     /// How sources' colors come into the working space.
     #[serde(default)]
     pub color: ColorPipeline,
+    /// The interval of each frame over which clips and transform nodes marked `motion_blur` are
+    /// averaged.
+    #[serde(default, skip_serializing_if = "crate::Shutter::is_default")]
+    pub shutter: crate::Shutter,
 }
 
 /// How sources' colors come into the working space.
@@ -1397,6 +1458,7 @@ impl ProjectSettings {
             background: Rgb::BLACK,
             blend_space: BlendSpace::LinearLight,
             color: ColorPipeline::default(),
+            shutter: crate::Shutter::default(),
         };
         settings.validate()?;
         Ok(settings)
@@ -1408,6 +1470,16 @@ impl ProjectSettings {
     /// Returns [`ModelError::InvalidBackground`] for a non-finite or out-of-range component.
     pub fn with_background(mut self, background: Rgb) -> Result<Self, ModelError> {
         self.background = background;
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// Replaces the shutter.
+    ///
+    /// # Errors
+    /// Returns [`ModelError::InvalidShutter`] for a field out of range.
+    pub fn with_shutter(mut self, shutter: crate::Shutter) -> Result<Self, ModelError> {
+        self.shutter = shutter;
         self.validate()?;
         Ok(self)
     }
@@ -1436,6 +1508,9 @@ impl ProjectSettings {
         if !self.background.is_valid() {
             return Err(ModelError::InvalidBackground);
         }
+        self.shutter
+            .validate()
+            .map_err(ModelError::InvalidShutter)?;
         if !SAMPLE_RATE_RANGE.contains(&self.sample_rate) {
             return Err(ModelError::UnsupportedSampleRate {
                 found: self.sample_rate,

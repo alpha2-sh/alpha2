@@ -308,15 +308,14 @@ fn a_position_without_tangents_is_the_animated_vector_it_always_was() {
 #[test]
 fn a_clip_position_with_a_non_finite_tangent_is_refused() {
     let mut project = project();
-    project.timeline.tracks[0].clips[0].visual.position = AnimatedPoint::Keyframes {
-        keyframes: vec![crate::PointKeyframe {
+    project.timeline.tracks[0].clips[0].visual.position =
+        AnimatedPoint::keyed(vec![crate::PointKeyframe {
             time: MediaTime::ZERO,
             value: crate::Vec2::new(0.5, 0.5),
             interpolation: crate::Interpolation::Linear,
             out_tangent: crate::Vec2::new(f32::INFINITY, 0.0),
             in_tangent: crate::Vec2::default(),
-        }],
-    };
+        }]);
     assert!(matches!(
         project.validate(),
         Err(ModelError::InvalidVisualProperties { .. })

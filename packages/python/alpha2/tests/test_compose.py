@@ -56,6 +56,11 @@ def test_constructors_write_the_spec_as_plain_dicts() -> None:
         "effects": [{"effect": "invert"}],
         "opacity": 0.5,
     }
+    assert c.Generator("fractal-noise", scale=4, evolution=c.Ramp(0, 360), duration=3) == {
+        "type": "generator",
+        "generator": {"effect": "fractal-noise", "scale": 4, "evolution": {"from": 0, "to": 360}},
+        "duration": 3,
+    }
     assert c.Shape([{"shape": "ellipse"}], fill=c.ThemeColor("accent", 0.5)) == {
         "type": "shape",
         "shapes": [{"shape": "ellipse"}],
@@ -89,6 +94,19 @@ def test_constructors_write_the_spec_as_plain_dicts() -> None:
     assert video.spec["audio"] == [{"type": "music_bed", "path": "music.m4a"}]
     assert json.loads(video.to_json())["loudness"] == -14
     assert c.THEMES == ("clean-dark", "clean-light")
+
+
+def test_a_generator_node_compiles_to_a_generated_source() -> None:
+    video = c.Video(c.Generator("fractal-noise", scale=4, evolution=c.Ramp(0, 360), duration=2))
+    compiled = video.compile()
+    assert alpha2.validate_project(compiled.project) == []
+    (source,) = compiled.project["sources"]
+    effect = source["generator"]["effect"]
+    assert (source["generator"]["type"], effect["id"]) == (
+        "effect",
+        "alpha2.generator.fractal-noise",
+    )
+    assert sorted(effect["params"]) == ["evolution", "scale"]
 
 
 def test_a_spec_with_all_its_facts_compiles_without_a_host() -> None:
@@ -327,6 +345,24 @@ def test_motion_constructors_write_plain_dicts() -> None:
     assert c.Scale(size=0.5, fade=False) == {"type": "scale", "size": 0.5, "fade": False}
     assert c.Reveal("line") == {"by": "line"}
     assert c.Counter(1, 2)["start"] == 1
+
+
+def test_motion_blur_marks_nodes_and_a_video_sets_its_shutter() -> None:
+    assert c.Media("a.mp4", enter=c.Slide("left", 0.3), motion_blur=True) == {
+        "type": "media",
+        "path": "a.mp4",
+        "enter": {"type": "slide", "direction": "left", "duration": 0.3},
+        "motion_blur": True,
+    }
+    assert c.Text("Hi", motion_blur=True) == {"type": "text", "text": "Hi", "motion_blur": True}
+    assert "motion_blur" not in c.Text("Hi")
+    video = c.Video(
+        c.Group([c.Text("Hi")], transform={"rotation": c.Ramp(0, 90), "motion_blur": True}),
+        shutter={"angle_degrees": 360, "samples": 32},
+    )
+    assert video.spec["shutter"] == {"angle_degrees": 360, "samples": 32}
+    assert video.spec["body"]["transform"]["motion_blur"] is True
+    assert "shutter" not in c.Video(c.Text("Hi")).spec
 
 
 def test_a_template_binds_its_data_and_says_what_it_takes() -> None:

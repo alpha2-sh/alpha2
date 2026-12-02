@@ -80,7 +80,7 @@ impl fmt::Display for DataOwner {
 /// What holds the effect a [`ModelError::InvalidEffect`] names.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EffectOwner {
-    /// A composition's effect, transition or group node.
+    /// A composition's effect, transition, generator or group node.
     Node {
         /// The composition.
         composition: CompositionId,
@@ -96,6 +96,8 @@ pub enum EffectOwner {
         /// The clip at progress one.
         to: ClipId,
     },
+    /// A generated source's effect generator.
+    Source(SourceId),
 }
 
 impl fmt::Display for EffectOwner {
@@ -110,6 +112,7 @@ impl fmt::Display for EffectOwner {
                     "the transition from {from} to {to} on track {track}"
                 )
             }
+            Self::Source(source) => write!(formatter, "source {source}"),
         }
     }
 }
@@ -465,8 +468,8 @@ pub enum ModelError {
         /// The adjustment clip it names, its `from_clip` first.
         clip: ClipId,
     },
-    /// An effect or transition under [`crate::BUILTIN_EFFECT_PREFIX`] that does not match its
-    /// built-in definition.
+    /// An effect, transition or generator under [`crate::BUILTIN_EFFECT_PREFIX`] that does not
+    /// match its built-in definition.
     InvalidEffect {
         /// Where it is used.
         owner: Box<EffectOwner>,
@@ -481,6 +484,13 @@ pub enum ModelError {
         composition: CompositionId,
         /// The node.
         node: NodeId,
+        /// The resource named.
+        resource: EffectResourceId,
+    },
+    /// A generated source's effect generator references an absent effect resource.
+    UnknownSourceResource {
+        /// The source.
+        source: SourceId,
         /// The resource named.
         resource: EffectResourceId,
     },
@@ -671,6 +681,8 @@ pub enum ModelError {
     InvalidBackground,
     /// The color pipeline's HDR peak is outside [`crate::HDR_PEAK_NITS_RANGE`].
     InvalidColorPipeline,
+    /// A field of the project's shutter is out of range.
+    InvalidShutter(crate::ShutterProblem),
     /// The project sample rate is outside the supported DSP interval.
     UnsupportedSampleRate {
         /// Supplied rate.
@@ -726,6 +738,7 @@ impl ModelError {
             | Self::CanvasPixelBudgetExceeded { .. }
             | Self::InvalidBackground
             | Self::InvalidColorPipeline
+            | Self::InvalidShutter(_)
             | Self::UnsupportedSampleRate { .. } => return None,
             Self::DuplicateDataSetId(data) | Self::InvalidDataSet { data, .. } => DataSet(data),
             Self::InvalidDataBinding { owner, .. } => match owner {
@@ -745,6 +758,7 @@ impl ModelError {
             Self::InvalidEffect { owner, .. } => match &**owner {
                 EffectOwner::Node { composition, .. } => Composition(composition),
                 EffectOwner::Transition { from, .. } => Clip(from),
+                EffectOwner::Source(source) => Source(source),
             },
             Self::DuplicateSourceId(source)
             | Self::EmptyLocator { source }
@@ -753,6 +767,7 @@ impl ModelError {
             | Self::InvalidFingerprint { source }
             | Self::ContradictoryColor { source }
             | Self::InvalidGenerator { source }
+            | Self::UnknownSourceResource { source, .. }
             | Self::InvalidCompositionSource { source }
             | Self::InvalidAdjustmentSource { source } => Source(source),
             Self::DuplicateEffectResourceId(resource)
@@ -1035,6 +1050,10 @@ impl fmt::Display for ModelError {
                 formatter,
                 "node {node} of composition {composition} references unknown effect resource {resource}"
             ),
+            Self::UnknownSourceResource { source, resource } => write!(
+                formatter,
+                "source {source} references unknown effect resource {resource}"
+            ),
             Self::InvalidClipMask { clip } => write!(formatter, "clip {clip} has an invalid mask"),
             Self::InvalidMatte { clip } => write!(formatter, "clip {clip} has an invalid matte"),
             Self::InvalidCaptions { track } => {
@@ -1171,6 +1190,7 @@ impl fmt::Display for ModelError {
             Self::InvalidColorPipeline => {
                 formatter.write_str("the HDR peak must be within 100..=10000 nits")
             }
+            Self::InvalidShutter(problem) => problem.fmt(formatter),
             Self::TooManyDataSets { found, maximum } => write!(
                 formatter,
                 "project has {found} data sets; the maximum is {maximum}"

@@ -33,6 +33,7 @@ mod resource;
 #[cfg(feature = "schema")]
 mod schema;
 mod shapes;
+mod shutter;
 mod source;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -45,8 +46,8 @@ mod timeline;
 mod timeline_values;
 
 pub use animation::{
-    Animated, AnimatedPoint, AnimatedValue, Interpolation, Keyframe, MAX_KEYFRAMES, PointKeyframe,
-    Vec2, VisualProperties,
+    Animated, AnimatedPoint, AnimatedValue, Extrapolation, Interpolation, Keyframe, MAX_KEYFRAMES,
+    PointKeyframe, SegmentShape, Vec2, VisualProperties,
 };
 pub use audio::{
     AUDIO_EFFECT_STATE_MARGIN_MS, AudioEffect, AudioProperties, Ducking, EQ_FREQUENCY_RANGE_HZ,
@@ -81,7 +82,7 @@ pub use data::{
     SuppliedFile, valid_interval, valid_word, value_in_bounds,
 };
 pub use domain::Domain;
-pub use easing::{CubicBezier, Easing};
+pub use easing::{CubicBezier, Easing, ValueBezier, time_handles_valid};
 pub use effect::{ClipBlendMode, ClipEffect, EffectValue};
 pub use effect_spec::{
     BUILTIN_EFFECT_PREFIX, EffectKind, EffectParamSpec, EffectParamType, EffectParamUnit,
@@ -129,6 +130,10 @@ pub use shapes::{
     Path, PathGeometry, PathVertex, PolystarGeometry, PolystarKind, RectangleGeometry,
     ShapeGeometry, ShapeIssue, ShapeItem, ShapeProblem, ShapeTransform, StrokeItem, Subpath,
     TrimItem, TrimMode, validate_shape_items,
+};
+pub use shutter::{
+    MAX_SHUTTER_ANGLE_DEGREES, MAX_SHUTTER_PHASE_DEGREES, MAX_SHUTTER_SAMPLES, MIN_SHUTTER_SAMPLES,
+    Shutter, ShutterProblem,
 };
 pub use source::{MediaKind, MediaSource};
 pub use text::{

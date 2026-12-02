@@ -85,8 +85,8 @@ pub use backend::{EffectCatalog, RenderControls};
 pub use blend::{BlendMode, BlendSpace};
 pub use builtins::{
     CHROMA_KEY_ID, GAUSSIAN_BLUR_ID, GLOW_ID, LUT_3D_ID, builtin_effect_definitions,
-    builtin_transition_definitions, chroma_key_definition, gaussian_blur_definition,
-    glow_definition, lut_3d_definition,
+    builtin_generator_definitions, builtin_transition_definitions, chroma_key_definition,
+    gaussian_blur_definition, glow_definition, lut_3d_definition,
 };
 pub use catalog::{builtin_catalog, builtin_catalog_document, builtin_catalog_json};
 pub use color::{

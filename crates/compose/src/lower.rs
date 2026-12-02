@@ -55,7 +55,7 @@ pub(crate) struct NodeMotion {
 }
 
 /// One entrance or exit.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Preset {
     pub duration: i64,
     pub easing: Easing,
@@ -179,6 +179,7 @@ pub(crate) struct TransformPrim {
     pub scale: Option<AnimPrim<f32>>,
     pub rotation: Option<AnimPrim<f32>>,
     pub anchor: [f32; 2],
+    pub motion_blur: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -195,7 +196,7 @@ pub(crate) enum AnimPrim<T> {
     Keys(Vec<KeyPrim<T>>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct KeyPrim<T> {
     pub at: KeyTime,
     pub value: T,
@@ -220,6 +221,7 @@ pub(crate) struct Visual {
     pub fade_in: i64,
     pub fade_out: i64,
     pub zoom: Option<AnimPrim<f32>>,
+    pub motion_blur: bool,
     pub content: Content,
 }
 
@@ -233,9 +235,17 @@ pub(crate) enum Content {
     },
     Text(TextContent),
     Color(Rgba),
+    Generator(Box<GeneratorContent>),
     Shape(Box<ShapeContent>),
     Layout(Box<LayoutNode>),
     Counter(Box<CounterContent>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GeneratorContent {
+    pub id: String,
+    pub version: u32,
+    pub params: BTreeMap<String, AnimPrim<EffectValue>>,
 }
 
 /// Outlines in their area's unit square, with what fills, strokes and trims them.
@@ -535,6 +545,7 @@ fn motion_fields(node: &Node) -> (Option<&Motion>, Option<&Motion>, Option<f64>)
         Node::Media(node) => (node.enter.as_ref(), node.exit.as_ref(), None),
         Node::Text(node) => (node.enter.as_ref(), node.exit.as_ref(), None),
         Node::Color(node) => (node.enter.as_ref(), node.exit.as_ref(), None),
+        Node::Generator(node) => (node.enter.as_ref(), node.exit.as_ref(), None),
         Node::Layout(node) => (node.enter.as_ref(), node.exit.as_ref(), None),
         Node::Counter(node) => (node.enter.as_ref(), node.exit.as_ref(), None),
         Node::Group(node) => (node.enter.as_ref(), node.exit.as_ref(), None),
@@ -862,10 +873,10 @@ impl Context<'_> {
             Some(EasingChoice::Curve(Easing::CubicBezier(curve))) if !curve.is_valid() => {
                 Err(Self::error(
                     &format!("{path}.easing"),
-                    "a cubic_bezier has finite points with x1 and x2 in 0..=1",
+                    "a cubic_bezier has finite points, and x1 and x2 that never run time backwards",
                 ))
             }
-            Some(EasingChoice::Curve(easing)) => Ok(*easing),
+            Some(EasingChoice::Curve(easing)) => Ok(easing.clone()),
         }
     }
 
@@ -1060,12 +1071,28 @@ impl Context<'_> {
                 fade_in: 0,
                 fade_out: 0,
                 zoom: None,
+                motion_blur: false,
                 content: Content::Color(
                     color
                         .color
                         .as_ref()
                         .map_or(self.theme.surface, |color| self.solid(color)),
                 ),
+            }))),
+            Node::Generator(node) => Ok(Prim::Visual(Box::new(Visual {
+                head: Self::head(path, node.id.as_ref(), node.at, node.duration)?,
+                inset: inset_sides(node.inset),
+                fit: Fit::Fill,
+                align: Align::Center,
+                opacity: 1.0,
+                fade_in: 0,
+                fade_out: 0,
+                zoom: None,
+                motion_blur: false,
+                content: Content::Generator(Box::new(Self::lower_generator(
+                    &node.generator,
+                    &format!("{path}.generator"),
+                )?)),
             }))),
             Node::Captions(captions) => self.lower_captions(captions, path),
             Node::Layout(layout) => {
@@ -1085,6 +1112,7 @@ impl Context<'_> {
                     fade_in: 0,
                     fade_out: 0,
                     zoom: None,
+                    motion_blur: false,
                     content: Content::Layout(layout.root.clone()),
                 })))
             }
@@ -1160,6 +1188,7 @@ impl Context<'_> {
                 Some(_) => return Err(Self::error(&format!("{at}.anchor"), "an anchor is finite")),
                 None => [0.5, 0.5],
             },
+            motion_blur: transform.motion_blur,
         };
         let effects = group
             .effects
@@ -1254,6 +1283,7 @@ impl Context<'_> {
             fade_in: 0,
             fade_out: 0,
             zoom: None,
+            motion_blur: false,
             content: Content::Shape(Box::new(ShapeContent {
                 geometry,
                 fill,
@@ -1571,10 +1601,17 @@ impl Context<'_> {
                 ),
             ));
         }
-        if spec.is_some_and(|spec| spec.kind != alpha2_model::EffectKind::Effect) {
+        if let Some(spec) = spec
+            && spec.kind != alpha2_model::EffectKind::Effect
+        {
+            let kind = if spec.kind == alpha2_model::EffectKind::Generator {
+                "generator"
+            } else {
+                "transition"
+            };
             return Err(Self::error(
                 &format!("{path}.effect"),
-                format!("\"{}\" is a transition, not an effect", effect.effect),
+                format!("\"{}\" is a {kind}, not an effect", effect.effect),
             ));
         }
         let mut params = BTreeMap::new();
@@ -1588,37 +1625,10 @@ impl Context<'_> {
                 inputs.insert(name.clone(), self.lower(&node, &at)?);
                 continue;
             }
-            let param = match spec {
-                Some(spec) => Some(spec.param(name).ok_or_else(|| {
-                    let names = spec
-                        .params
-                        .iter()
-                        .map(|param| param.name.as_str())
-                        .chain(spec.inputs.iter().map(String::as_str))
-                        .collect::<Vec<_>>();
-                    Self::error(
-                        &at,
-                        format!(
-                            "{} has no parameter {name}; it takes {}",
-                            effect.effect,
-                            if names.is_empty() {
-                                "none".to_owned()
-                            } else {
-                                names.join(", ")
-                            }
-                        ),
-                    )
-                })?),
-                None => None,
-            };
-            let anim: Anim<serde_json::Value> = crate::de::from_value(value.clone())
-                .map_err(|error| Self::error(&at, error.message))?;
-            let typed = map_anim(&anim, |value| effect_value(param, value))
-                .ok_or_else(|| Self::error(&at, "a value of the parameter's type"))?;
-            let lowered = Self::anim(&at, &typed, |value| {
-                param.is_none_or(|param| param.accepts(value))
-            })?;
-            params.insert(name.clone(), lowered);
+            params.insert(
+                name.clone(),
+                Self::lower_param(spec, &effect.effect, name, value, &at)?,
+            );
         }
         if let Some(spec) = spec
             && let Some(missing) = spec.inputs.iter().find(|name| !inputs.contains_key(*name))
@@ -1640,6 +1650,86 @@ impl Context<'_> {
             id,
             params,
             inputs,
+        })
+    }
+
+    fn lower_param(
+        spec: Option<&alpha2_model::EffectSpec>,
+        shown: &str,
+        name: &str,
+        value: &serde_json::Value,
+        at: &str,
+    ) -> Result<AnimPrim<EffectValue>, ComposeError> {
+        let param = match spec {
+            Some(spec) => Some(spec.param(name).ok_or_else(|| {
+                let names = spec
+                    .params
+                    .iter()
+                    .map(|param| param.name.as_str())
+                    .chain(spec.inputs.iter().map(String::as_str))
+                    .collect::<Vec<_>>();
+                Self::error(
+                    at,
+                    format!(
+                        "{shown} has no parameter {name}; it takes {}",
+                        if names.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            names.join(", ")
+                        }
+                    ),
+                )
+            })?),
+            None => None,
+        };
+        let anim: Anim<serde_json::Value> =
+            crate::de::from_value(value.clone()).map_err(|error| Self::error(at, error.message))?;
+        let typed = map_anim(&anim, |value| effect_value(param, value))
+            .ok_or_else(|| Self::error(at, "a value of the parameter's type"))?;
+        Self::anim(at, &typed, |value| {
+            param.is_none_or(|param| param.accepts(value))
+        })
+    }
+
+    fn lower_generator(
+        generator: &EffectUse,
+        path: &str,
+    ) -> Result<GeneratorContent, ComposeError> {
+        let id = generator_id(&generator.effect);
+        let spec = alpha2_model::builtin_effect(&id);
+        if spec.is_none() && id.starts_with(alpha2_model::BUILTIN_EFFECT_PREFIX) {
+            return Err(Self::error(
+                &format!("{path}.effect"),
+                format!(
+                    "\"{}\" is not a built-in generator; schema/effects.v1.json lists them",
+                    generator.effect
+                ),
+            ));
+        }
+        if spec.is_some_and(|spec| spec.kind != alpha2_model::EffectKind::Generator) {
+            return Err(Self::error(
+                &format!("{path}.effect"),
+                format!("\"{}\" is not a generator", generator.effect),
+            ));
+        }
+        let params = generator
+            .params
+            .iter()
+            .map(|(name, value)| {
+                let at = format!("{path}.{name}");
+                Ok((
+                    name.clone(),
+                    Self::lower_param(spec, &generator.effect, name, value, &at)?,
+                ))
+            })
+            .collect::<Result<_, ComposeError>>()?;
+        Ok(GeneratorContent {
+            version: generator
+                .version
+                .or_else(|| spec.map(|spec| spec.version))
+                .unwrap_or(1),
+            id,
+            params,
         })
     }
 
@@ -1801,6 +1891,7 @@ impl Context<'_> {
             fade_in: Self::optional_time(path, "fade_in", media.fade_in)?.unwrap_or(0),
             fade_out: Self::optional_time(path, "fade_out", media.fade_out)?.unwrap_or(0),
             zoom,
+            motion_blur: media.motion_blur,
             content,
         })))
     }
@@ -1858,6 +1949,7 @@ impl Context<'_> {
             fade_in: 0,
             fade_out: 0,
             zoom: None,
+            motion_blur: false,
             content: Content::Counter(Box::new(CounterContent {
                 start: counter.start,
                 end: counter.end,
@@ -1998,6 +2090,7 @@ impl Context<'_> {
             fade_in: fade,
             fade_out: fade,
             zoom: None,
+            motion_blur: text.motion_blur,
             content: Content::Text(TextContent {
                 text: text.text.clone(),
                 font_px,
@@ -2447,6 +2540,14 @@ pub(crate) fn effect_id(name: &str) -> String {
         name.to_owned()
     } else {
         format!("{}effect.{name}", alpha2_model::BUILTIN_EFFECT_PREFIX)
+    }
+}
+
+pub(crate) fn generator_id(name: &str) -> String {
+    if name.contains('.') {
+        name.to_owned()
+    } else {
+        format!("{}generator.{name}", alpha2_model::BUILTIN_EFFECT_PREFIX)
     }
 }
 

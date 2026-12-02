@@ -46,16 +46,34 @@ pub fn finish_json_schema(value: &mut Value) {
 
 /// Removes the `data` variant from an `Animated` schema whose value type takes no data.
 pub(crate) fn drop_data_mode(schema: &mut schemars::Schema) {
-    let is_data = |variant: &Value| {
+    drop_variant(schema, "mode", "data");
+}
+
+pub(crate) fn drop_variant(schema: &mut schemars::Schema, tag: &str, name: &str) {
+    let named = |variant: &Value| {
         variant
-            .pointer("/properties/mode/const")
+            .get("properties")
+            .and_then(|properties| properties.get(tag))
+            .and_then(|tag| tag.get("const"))
             .and_then(Value::as_str)
-            == Some("data")
+            == Some(name)
     };
     for union in ["oneOf", "anyOf"] {
         if let Some(variants) = schema.get_mut(union).and_then(Value::as_array_mut) {
-            variants.retain(|variant| !is_data(variant));
+            variants.retain(|variant| !named(variant));
         }
+    }
+}
+
+pub(crate) fn drop_word(schema: &mut schemars::Schema, word: &str) {
+    let named = |variant: &Value| variant.get("const").and_then(Value::as_str) == Some(word);
+    for union in ["oneOf", "anyOf"] {
+        if let Some(variants) = schema.get_mut(union).and_then(Value::as_array_mut) {
+            variants.retain(|variant| !named(variant));
+        }
+    }
+    if let Some(words) = schema.get_mut("enum").and_then(Value::as_array_mut) {
+        words.retain(|other| other.as_str() != Some(word));
     }
 }
 
@@ -149,6 +167,16 @@ pub fn project_limits_json() -> Value {
             json!(crate::HDR_PEAK_NITS_RANGE.start()),
         ),
         ("MAX_HDR_PEAK_NITS", json!(crate::HDR_PEAK_NITS_RANGE.end())),
+        ("MIN_SHUTTER_SAMPLES", json!(crate::MIN_SHUTTER_SAMPLES)),
+        ("MAX_SHUTTER_SAMPLES", json!(crate::MAX_SHUTTER_SAMPLES)),
+        (
+            "MAX_SHUTTER_ANGLE_DEGREES",
+            json!(crate::MAX_SHUTTER_ANGLE_DEGREES),
+        ),
+        (
+            "MAX_SHUTTER_PHASE_DEGREES",
+            json!(crate::MAX_SHUTTER_PHASE_DEGREES),
+        ),
         ("MAX_TRACKS", json!(crate::MAX_TRACKS)),
         ("MAX_CLIPS", json!(crate::MAX_CLIPS)),
         ("MAX_CLIPS_PER_TRACK", json!(crate::MAX_CLIPS_PER_TRACK)),

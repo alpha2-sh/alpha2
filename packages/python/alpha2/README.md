@@ -350,7 +350,8 @@ compiled = video.compile(fonts=["DejaVuSans-Bold.ttf"])  # compiled.project is a
 alpha2.export(compiled, "summer.mp4")
 ```
 
-- Nodes: `Sequence`, `Stack`, `Grid`, `Media`, `Text`, `Color`, `Captions` (SubRip, WebVTT, cues
+- Nodes: `Sequence`, `Stack`, `Grid`, `Media`, `Text`, `Color`, `Generator` (noise and patterns:
+  `Generator("fractal-noise", scale=4)`), `Captions` (SubRip, WebVTT, cues
   or word timestamps), `Layout`, `Audio`, `Raw` (part of a project, as an overlay); components
   `Slideshow`, `CaptionedVideo`, `Title`, `TitleCard`, `LowerThird`, `EndCard`,
   `ComparisonGrid`, `Reframe`, `Logo`, `MusicBed`. Themes `clean-dark` and `clean-light`, or your

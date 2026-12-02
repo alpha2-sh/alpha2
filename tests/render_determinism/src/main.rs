@@ -7,6 +7,7 @@ fn main() {
     println!("{:016x}", alpha2_render_determinism::text_fit_hash());
     println!("{:016x}", alpha2_render_determinism::sources_hash());
     println!("{:016x}", alpha2_render_determinism::rich_text_hash());
+    println!("{:016x}", alpha2_render_determinism::generators_hash());
     let times: Vec<String> = alpha2_render_determinism::project_frame_times()
         .iter()
         .map(ToString::to_string)

@@ -131,6 +131,7 @@ impl CpuRenderer {
                 crate::builtin_effect_definitions()
                     .into_iter()
                     .chain(crate::builtin_transition_definitions())
+                    .chain(crate::builtin_generator_definitions())
                     .map(|definition| (definition, false)),
             )
         {
@@ -192,6 +193,7 @@ impl CpuRenderer {
         crate::builtin_effect_definitions()
             .into_iter()
             .chain(crate::builtin_transition_definitions())
+            .chain(crate::builtin_generator_definitions())
             .chain(crate::builtins::internal_effect_definitions())
             .filter(|definition| kernel(&definition.id, definition.version).is_none())
             .map(|definition| (definition.id, definition.version))

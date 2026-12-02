@@ -121,7 +121,9 @@ fn complete_builtin_catalog_compiles_and_survives_host_cleanup() {
         .expect("the complete built-in catalog compiles");
     assert_eq!(
         ids.len(),
-        crate::builtin_effect_definitions().len() + crate::builtin_transition_definitions().len()
+        crate::builtin_effect_definitions().len()
+            + crate::builtin_transition_definitions().len()
+            + crate::builtin_generator_definitions().len()
     );
     let internal = crate::EffectId::new("alpha2.internal.gaussian-blur-pass".into(), 1);
     assert!(renderer.is_effect_registered(&internal));
@@ -151,6 +153,7 @@ fn complete_builtin_catalog_compiles_and_survives_host_cleanup() {
     for definition in crate::builtin_effect_definitions()
         .into_iter()
         .chain(crate::builtin_transition_definitions())
+        .chain(crate::builtin_generator_definitions())
     {
         assert_eq!(
             renderer

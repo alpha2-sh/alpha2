@@ -3,7 +3,7 @@
 
 import type { BuiltinEffectRules } from "../project.js";
 
-/** Each built-in effect and transition's contract, by id. */
+/** Each built-in effect, transition and generator's contract, by id. */
 export const BUILTIN_EFFECT_RULES: Readonly<
   Record<string, BuiltinEffectRules>
 > = {
@@ -1804,6 +1804,69 @@ export const BUILTIN_EFFECT_RULES: Readonly<
       amount: { type: "float", min: 0, max: 1 },
       block_size: { type: "float", min: 0.004999999888241291, max: 0.5 },
       seed: { type: "float", min: 0, max: 1000 },
+    },
+  },
+  "alpha2.generator.fractal-noise": {
+    version: 1,
+    kind: "generator",
+    inputs: [],
+    resources: [],
+    params: {
+      kind: { type: "enum", choices: 2 },
+      scale: { type: "float", min: 0.5, max: 256 },
+      stretch: { type: "vec2", min: 0.05000000074505806, max: 20 },
+      rotation: { type: "float", min: -3600, max: 3600 },
+      offset: { type: "vec2" },
+      complexity: { type: "float", min: 1, max: 8 },
+      sub_influence: { type: "float", min: 0, max: 1 },
+      sub_scaling: { type: "float", min: 1, max: 4 },
+      evolution: { type: "float", min: -360000, max: 360000 },
+      contrast: { type: "float", min: 0, max: 10 },
+      brightness: { type: "float", min: -1, max: 1 },
+      seed: { type: "float", min: 0, max: 65535 },
+    },
+  },
+  "alpha2.generator.cellular-noise": {
+    version: 1,
+    kind: "generator",
+    inputs: [],
+    resources: [],
+    params: {
+      kind: { type: "enum", choices: 3 },
+      scale: { type: "float", min: 0.5, max: 256 },
+      jitter: { type: "float", min: 0, max: 1 },
+      rotation: { type: "float", min: -3600, max: 3600 },
+      offset: { type: "vec2" },
+      evolution: { type: "float", min: -360000, max: 360000 },
+      seed: { type: "float", min: 0, max: 65535 },
+      invert: { type: "bool" },
+    },
+  },
+  "alpha2.generator.checkerboard": {
+    version: 1,
+    kind: "generator",
+    inputs: [],
+    resources: [],
+    params: {
+      size: { type: "float", min: 0.0010000000474974513, max: 1 },
+      color_a: { type: "color" },
+      color_b: { type: "color" },
+      offset: { type: "vec2" },
+      rotation: { type: "float", min: -3600, max: 3600 },
+    },
+  },
+  "alpha2.generator.grid": {
+    version: 1,
+    kind: "generator",
+    inputs: [],
+    resources: [],
+    params: {
+      size: { type: "float", min: 0.0010000000474974513, max: 1 },
+      line_width: { type: "float", min: 0, max: 1 },
+      color: { type: "color" },
+      background: { type: "color" },
+      offset: { type: "vec2" },
+      rotation: { type: "float", min: -3600, max: 3600 },
     },
   },
 };

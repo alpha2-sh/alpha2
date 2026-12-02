@@ -283,6 +283,15 @@ MAX_SHAPE_DEPTH = 32
 MAX_SHAPE_ITEMS = 1024
 """Mirrors `alpha2_model::MAX_SHAPE_ITEMS`."""
 
+MAX_SHUTTER_ANGLE_DEGREES = 720
+"""Mirrors `alpha2_model::MAX_SHUTTER_ANGLE_DEGREES`."""
+
+MAX_SHUTTER_PHASE_DEGREES = 360
+"""Mirrors `alpha2_model::MAX_SHUTTER_PHASE_DEGREES`."""
+
+MAX_SHUTTER_SAMPLES = 64
+"""Mirrors `alpha2_model::MAX_SHUTTER_SAMPLES`."""
+
 MAX_SUPPLIED_FILES = 1024
 """Mirrors `alpha2_model::MAX_SUPPLIED_FILES`."""
 
@@ -379,6 +388,9 @@ MIN_RANGE_PERCENT = -100
 MIN_SAMPLE_RATE = 8000
 """Mirrors `alpha2_model::MIN_SAMPLE_RATE`."""
 
+MIN_SHUTTER_SAMPLES = 2
+"""Mirrors `alpha2_model::MIN_SHUTTER_SAMPLES`."""
+
 REVERB_DELAY_MS = 160
 """Mirrors `alpha2_model::REVERB_DELAY_MS`."""
 
@@ -431,6 +443,12 @@ EFFECT_RESOURCE_KIND_VALUES: tuple[EffectResourceKind, ...] = ("lut3d",)
 EQ_BAND_KIND_VALUES: tuple[EqBandKind, ...] = ("peaking", "low_pass", "high_pass")
 """Every `EqBandKind`, in the model's order."""
 
+EXTRAPOLATION_VALUES: tuple[Extrapolation, ...] = ("hold", "linear", "repeat", "repeat_offset", "ping_pong")
+"""Every `Extrapolation`, in the model's order."""
+
+EXTRAPOLATION_WITHOUT_OFFSET_VALUES: tuple[ExtrapolationWithoutOffset, ...] = ("hold", "linear", "repeat", "ping_pong")
+"""Every `ExtrapolationWithoutOffset`, in the model's order."""
+
 FADE_SHAPE_VALUES: tuple[FadeShape, ...] = ("linear", "equal_power")
 """Every `FadeShape`, in the model's order."""
 
@@ -454,6 +472,9 @@ HDR_SOURCES_VALUES: tuple[HdrSources, ...] = ("tone_map", "reject")
 
 HIGHLIGHT_GAP_VALUES: tuple[HighlightGap, ...] = ("hold", "hide")
 """Every `HighlightGap`, in the model's order."""
+
+HOLD_EXTRAPOLATION_VALUES: tuple[HoldExtrapolation, ...] = ("hold", "repeat", "ping_pong")
+"""Every `HoldExtrapolation`, in the model's order."""
 
 JUSTIFY_CONTENT_VALUES: tuple[JustifyContent, ...] = ("start", "center", "end", "space_between", "space_around", "space_evenly")
 """Every `JustifyContent`, in the model's order."""
@@ -560,8 +581,12 @@ class AnimatedConstant(TypedDict, Generic[T]):
 class AnimatedKeyframes(TypedDict, Generic[T]):
     """Values evaluated from their keyframe sequence."""
 
+    after: NotRequired[Extrapolation]
+    """What the value does after the last keyframe."""
+    before: NotRequired[Extrapolation]
+    """What the value does before the first keyframe."""
     keyframes: list[Keyframe[T]]
-    """Strictly ascending keyframes. The evaluator clamps outside the sequence."""
+    """Strictly ascending keyframes."""
     mode: Literal["keyframes"]
 
 
@@ -600,8 +625,16 @@ class AnimatedPointConstant(TypedDict):
 class AnimatedPointKeyframes(TypedDict):
     """Values evaluated from their keyframe sequence."""
 
+    after: NotRequired[Extrapolation]
+    """What the value does after the last keyframe. `linear` continues along the path's end
+    tangent.
+    """
+    before: NotRequired[Extrapolation]
+    """What the value does before the first keyframe. `linear` continues along the path's
+    start tangent.
+    """
     keyframes: list[PointKeyframe]
-    """Strictly ascending keyframes. The evaluator clamps outside the sequence."""
+    """Strictly ascending keyframes."""
     mode: Literal["keyframes"]
 
 
@@ -856,6 +889,10 @@ class Clip(TypedDict):
 
     Default: `null`.
     """
+    motion_blur: NotRequired[bool]
+    """Whether the motion of the clip's transform is averaged over the project's shutter. The
+    picture placed is the one at the frame time. Has no effect on a clip without a picture.
+    """
     source_id: SourceId
     """Source consumed by this clip."""
     source_range: TimeRange
@@ -901,8 +938,8 @@ class ClipComposition(TypedDict):
 
 
 class ClipEffect(TypedDict):
-    """One versioned effect invocation: a composition's effect or transition node, or a timeline
-    transition.
+    """One versioned effect invocation: a composition's effect or transition node, a timeline
+    transition, or an effect generator.
     """
 
     id: str
@@ -913,10 +950,11 @@ class ClipEffect(TypedDict):
     params: NotRequired[dict[str, Animated[EffectValue]]]
     """Named parameter values, constant or keyframed. Omitted entries use definition defaults.
 
-    Keyframe times are composition times in a composition node and timeline times in a
-    timeline transition. A parameter's keyframes share one value type, and `enum` and `bool`
-    keyframes only hold. Interpolated overshoot is clamped to the parameter's range; an
-    authored value outside it is an error.
+    Keyframe times are composition times in a composition node, timeline times in a
+    timeline transition and picture times in a generator, whose parameters take no data. A
+    parameter's keyframes share one value type, and `enum` and `bool` keyframes only hold.
+    Interpolated overshoot is clamped to the parameter's range; an authored value outside it
+    is an error.
 
     Default: `{}`.
     """
@@ -1328,9 +1366,9 @@ class EasingCubicBezier(TypedDict):
 
     type: Literal["cubic_bezier"]
     x1: float
-    """Horizontal coordinate of the first control point, in `0..=1`."""
+    """Horizontal coordinate of the first control point."""
     x2: float
-    """Horizontal coordinate of the second control point, in `0..=1`."""
+    """Horizontal coordinate of the second control point."""
     y1: float
     """Vertical coordinate of the first control point."""
     y2: float
@@ -1432,6 +1470,19 @@ EqBandKind: TypeAlias = Literal["peaking", "low_pass", "high_pass"]
 """The filter shape of one equalizer band."""
 
 
+Extrapolation: TypeAlias = Literal["hold", "linear", "repeat", "repeat_offset", "ping_pong"]
+"""What a keyframed value does before its first keyframe or after its last.
+
+With one keyframe every choice holds its value.
+"""
+
+
+ExtrapolationWithoutOffset: TypeAlias = Literal["hold", "linear", "repeat", "ping_pong"]
+"""What a keyframed value that has no difference to add does before its first keyframe or after its
+last: every choice but `repeat_offset`.
+"""
+
+
 FadeShape: TypeAlias = Literal["linear", "equal_power"]
 """Curve applied by a clip's fade in and fade out."""
 
@@ -1522,13 +1573,25 @@ class GeneratorLayout(TypedDict):
     type: Literal["layout"]
 
 
-Generator: TypeAlias = "GeneratorFill | GeneratorShapes | GeneratorText | GeneratorLayout"
+class GeneratorEffect(TypedDict):
+    """A generator effect drawn over the whole picture: a built-in generator of
+    `schema/effects.v1.json` or one the host registers.
+    """
+
+    effect: ClipEffect
+    """The versioned generator and its parameters, which may be keyframed in picture time
+    and take no data.
+    """
+    type: Literal["effect"]
+
+
+Generator: TypeAlias = "GeneratorFill | GeneratorShapes | GeneratorText | GeneratorLayout | GeneratorEffect"
 """The picture of a generated source.
 
 A generated picture has the canvas's size and aspect. Positions are normalized, `(0, 0)`
 top-left to `(1, 1)` bottom-right, and lengths are fractions of the shorter side, so the
 picture is the same at any render resolution. A fill never changes over time; text
-changes only through its style's animators; shapes and layouts may change.
+changes only through its style's animators; shapes, layouts and effects may change.
 """
 
 
@@ -1555,6 +1618,12 @@ HdrSources: TypeAlias = Literal["tone_map", "reject"]
 
 HighlightGap: TypeAlias = Literal["hold", "hide"]
 """What a highlight does after its run ends, before the next starts."""
+
+
+HoldExtrapolation: TypeAlias = Literal["hold", "repeat", "ping_pong"]
+"""What a keyframed value that only holds does before its first keyframe or after its last: `hold`,
+`repeat` or `ping_pong`.
+"""
 
 
 class InsetsVariant3(TypedDict):
@@ -1585,16 +1654,36 @@ class InterpolationCubicBezier(TypedDict):
 
     type: Literal["cubic_bezier"]
     x1: float
-    """Horizontal coordinate of the first control point, in `0..=1`."""
+    """Horizontal coordinate of the first control point."""
     x2: float
-    """Horizontal coordinate of the second control point, in `0..=1`."""
+    """Horizontal coordinate of the second control point."""
     y1: float
     """Vertical coordinate of the first control point."""
     y2: float
     """Vertical coordinate of the second control point."""
 
 
-Interpolation: TypeAlias = "InterpolationHold | InterpolationLinear | InterpolationCubicBezier"
+class InterpolationValueBezier(TypedDict):
+    """Move to the next value along a value curve, which can move between equal values. Numbers
+    only: an animated number, or an effect parameter between `float` keyframes.
+    """
+
+    arrive: float
+    """The second control point's value minus the next keyframe's value."""
+    leave: float
+    """The first control point's value minus this keyframe's value."""
+    type: Literal["value_bezier"]
+    x1: NotRequired[float | None]
+    """Time of the first control point as a fraction of the segment. Given with `x2` or not at
+    all; the pair is any for which the curve never runs backwards in time.
+    """
+    x2: NotRequired[float | None]
+    """Time of the second control point as a fraction of the segment. Given with `x1` or not at
+    all.
+    """
+
+
+Interpolation: TypeAlias = "InterpolationHold | InterpolationLinear | InterpolationCubicBezier | InterpolationValueBezier"
 """Interpolation from one keyframe to the next.
 
 Values interpolate numerically: a rotation from 0 to 720 degrees turns twice. A host that
@@ -1630,8 +1719,12 @@ class KeyframedConstant(TypedDict, Generic[T]):
 class KeyframedKeyframes(TypedDict, Generic[T]):
     """Values evaluated from their keyframe sequence."""
 
+    after: NotRequired[Extrapolation]
+    """What the value does after the last keyframe."""
+    before: NotRequired[Extrapolation]
+    """What the value does before the first keyframe."""
     keyframes: list[Keyframe[T]]
-    """Strictly ascending keyframes. The evaluator clamps outside the sequence."""
+    """Strictly ascending keyframes."""
     mode: Literal["keyframes"]
 
 
@@ -2188,6 +2281,10 @@ class NodeOpTransform(TypedDict):
 
     Default: `null`.
     """
+    motion_blur: NotRequired[bool]
+    """Whether the transform's motion is averaged over the project's shutter, measured in
+    composition time. The image placed is the one at the frame's composition time.
+    """
     transform: NotRequired[VisualProperties]
     """Position, anchor, scale, rotation, and opacity."""
     type: Literal["transform"]
@@ -2425,7 +2522,7 @@ class PointKeyframe(TypedDict):
 
     in_tangent: NotRequired[Vec2]
     """The curve's second control point from the previous keyframe, relative to this value."""
-    interpolation: Interpolation
+    interpolation: TimingInterpolation
     """Interpolation from this keyframe to its successor: how fast the value travels along the
     way.
     """
@@ -2476,6 +2573,10 @@ class ProjectSettings(TypedDict):
     """
     sample_rate: int
     """Internal audio sample rate, within `SAMPLE_RATE_RANGE`."""
+    shutter: NotRequired[Shutter]
+    """The interval of each frame over which clips and transform nodes marked `motion_blur` are
+    averaged.
+    """
     width: int
     """Canvas width in output pixels, at most `MAX_CANVAS_DIMENSION`."""
 
@@ -2978,6 +3079,35 @@ class ShapeTransform(TypedDict):
     """Per-axis scale; 1 leaves the items unscaled. Stroke widths scale with it.
 
     Default: `{"mode":"constant","value":{"x":1,"y":1}}`.
+    """
+
+
+class Shutter(TypedDict):
+    """A rotary shutter: the part of each frame during which motion is recorded.
+
+    A clip or transform node marked `motion_blur` is drawn as the average of its placements at the
+    midpoints of equal parts of the open interval; the picture placed is the one at the frame
+    time.
+    """
+
+    angle_degrees: NotRequired[float]
+    """How long the shutter is open, 360 being one whole frame. Above 0, at most
+    `MAX_SHUTTER_ANGLE_DEGREES`.
+
+    Default: `180`.
+    """
+    phase_degrees: NotRequired[float]
+    """Where the open interval starts relative to the frame time, 360 being one frame. Within
+    `MAX_SHUTTER_PHASE_DEGREES` either way; -90 with an angle of 180 centres the interval on
+    the frame time.
+
+    Default: `-90`.
+    """
+    samples: NotRequired[int]
+    """Most samples averaged: a power of two from `MIN_SHUTTER_SAMPLES` to
+    `MAX_SHUTTER_SAMPLES`. Slow motion uses fewer.
+
+    Default: `16`.
     """
 
 
@@ -3597,6 +3727,38 @@ class Timeline(TypedDict):
 
     tracks: list[Track]
     """Tracks in composition order."""
+
+
+class TimingInterpolationHold(TypedDict):
+    """Keep this keyframe's value until the next keyframe."""
+
+    type: Literal["hold"]
+
+
+class TimingInterpolationLinear(TypedDict):
+    """Move to the next value at a constant rate."""
+
+    type: Literal["linear"]
+
+
+class TimingInterpolationCubicBezier(TypedDict):
+    """Move to the next value along a CSS `cubic-bezier()` timing curve."""
+
+    type: Literal["cubic_bezier"]
+    x1: float
+    """Horizontal coordinate of the first control point."""
+    x2: float
+    """Horizontal coordinate of the second control point."""
+    y1: float
+    """Vertical coordinate of the first control point."""
+    y2: float
+    """Vertical coordinate of the second control point."""
+
+
+TimingInterpolation: TypeAlias = "TimingInterpolationHold | TimingInterpolationLinear | TimingInterpolationCubicBezier"
+"""Interpolation from one keyframe to the next for a value that is not a number: every kind but
+the value curve.
+"""
 
 
 class Track(TypedDict):

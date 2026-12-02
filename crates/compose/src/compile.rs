@@ -316,6 +316,23 @@ fn frame_rate(choice: FrameRateChoice) -> Result<FrameRate, String> {
     }
 }
 
+fn project_settings(
+    (width, height): (u32, u32),
+    rate: FrameRate,
+    background: Rgb,
+    shutter: Option<alpha2_model::Shutter>,
+) -> Result<ProjectSettings, ComposeError> {
+    let settings = ProjectSettings::new(width, height, rate, 48_000)
+        .and_then(|settings| settings.with_background(background))
+        .map_err(|error| ComposeError::new("spec.canvas", error.to_string()))?;
+    match shutter {
+        Some(shutter) => settings
+            .with_shutter(shutter)
+            .map_err(|error| ComposeError::new("spec.shutter", error.to_string())),
+        None => Ok(settings),
+    }
+}
+
 impl<'a> Context<'a> {
     fn new(spec: &VideoSpec, facts: &'a Facts, fonts: &[Arc<[u8]>]) -> Result<Self, ComposeError> {
         let theme = crate::theme::resolve(&spec.theme)
@@ -346,15 +363,8 @@ impl<'a> Context<'a> {
             )
             .map_err(|error| ComposeError::new("spec.canvas.frame_rate", error))?;
         let background = custom.background.unwrap_or(theme.background);
-        let settings = ProjectSettings::new(width, height, rate, 48_000)
-            .and_then(|settings| {
-                settings.with_background(Rgb::new(
-                    background.red,
-                    background.green,
-                    background.blue,
-                ))
-            })
-            .map_err(|error| ComposeError::new("spec.canvas", error.to_string()))?;
+        let background = Rgb::new(background.red, background.green, background.blue);
+        let settings = project_settings((width, height), rate, background, spec.shutter)?;
         let measurer = if fonts.is_empty() {
             None
         } else {
@@ -611,6 +621,7 @@ impl<'a> Context<'a> {
                 }
                 Content::Text(_)
                 | Content::Color(_)
+                | Content::Generator(_)
                 | Content::Shape(_)
                 | Content::Layout(_)
                 | Content::Counter(_) => {
@@ -854,7 +865,10 @@ impl<'a> Context<'a> {
                     from_clip: from.clip,
                     to_clip: to,
                     timeline_range: range(start, (start + overlap).min(end)),
-                    easing: transition.easing.unwrap_or(alpha2_model::Easing::Linear),
+                    easing: transition
+                        .easing
+                        .clone()
+                        .unwrap_or(alpha2_model::Easing::Linear),
                     effect: ClipEffect {
                         id: transition_effect_id(&transition.kind),
                         version: transition.version.unwrap_or(1),
@@ -1035,6 +1049,7 @@ impl<'a> Context<'a> {
         node = graph.add(NodeOp::Transform {
             input: Some(node),
             transform: self.group_transform(group, rect, len),
+            motion_blur: group.transform.motion_blur,
         });
         if graph.nodes.len() > alpha2_model::MAX_COMPOSITION_NODES {
             return Err(ComposeError::new(
@@ -1196,7 +1211,7 @@ impl<'a> Context<'a> {
                 .iter()
                 .map(|ramp| Ramp {
                     opacity: [1.0, 1.0],
-                    ..*ramp
+                    ..ramp.clone()
                 })
                 .collect(),
             ..slot.clone()
@@ -1834,16 +1849,16 @@ impl<'a> Context<'a> {
         let position = match &moved.position {
             AnimatedPoint::Constant { value } => Animated::Constant { value: *value },
             AnimatedPoint::Data(binding) => Animated::Data(binding.clone()),
-            AnimatedPoint::Keyframes { keyframes } => Animated::Keyframes {
-                keyframes: keyframes
+            AnimatedPoint::Keyframes { keyframes, .. } => Animated::keyed(
+                keyframes
                     .iter()
                     .map(|keyframe| Keyframe {
                         time: keyframe.time,
                         value: keyframe.value,
-                        interpolation: keyframe.interpolation,
+                        interpolation: keyframe.interpolation.clone(),
                     })
                     .collect(),
-            },
+            ),
         };
         let travel = map_animated(
             position,
@@ -1947,6 +1962,7 @@ impl<'a> Context<'a> {
                 scale: None,
                 rotation: None,
                 anchor: [0.5, 0.5],
+                motion_blur: false,
             },
         };
         let mut lanes = Lanes::default();
@@ -2165,6 +2181,7 @@ impl<'a> Context<'a> {
         Ok(graph.add(NodeOp::Transform {
             input: Some(node),
             transform,
+            motion_blur: false,
         }))
     }
 
@@ -2295,6 +2312,37 @@ impl<'a> Context<'a> {
         }
     }
 
+    fn area_clip(
+        &mut self,
+        generator: Generator,
+        rect: Rect,
+        (start, end): (i64, i64),
+        opacity: &Opacity,
+    ) -> Clip {
+        let (width, height) = self.canvas_px();
+        let source = self.generated_source(generator);
+        let mut clip = Clip::new(
+            self.clip_id(),
+            source,
+            range(start, end),
+            range(0, end - start),
+        );
+        clip.visual = VisualProperties {
+            correction: None,
+            position: AnimatedPoint::Constant {
+                value: Vec2::new(
+                    (rect.x + 0.5 * rect.width) / width,
+                    (rect.y + 0.5 * rect.height) / height,
+                ),
+            },
+            anchor: Vec2::new(0.5, 0.5),
+            scale: constant(Vec2::new(rect.width / width, rect.height / height)),
+            rotation_degrees: constant(0.0),
+            opacity: opacity.animation(clip.timeline_range),
+        };
+        clip
+    }
+
     #[allow(clippy::too_many_lines)]
     fn emit_visual(
         &mut self,
@@ -2421,30 +2469,30 @@ impl<'a> Context<'a> {
                 lane.clips.push(clip);
             }
             Content::Color(color) => {
-                let (width, height) = self.canvas_px();
-                let source = self.generated_source(Generator::Fill {
+                let fill = Generator::Fill {
                     paint: Paint::Solid { color: *color },
-                });
-                let mut clip = Clip::new(
-                    self.clip_id(),
-                    source,
-                    range(start, end),
-                    range(0, slot.len),
-                );
-                clip.visual = VisualProperties {
-                    correction: None,
-                    position: AnimatedPoint::Constant {
-                        value: Vec2::new(
-                            (rect.x + 0.5 * rect.width) / width,
-                            (rect.y + 0.5 * rect.height) / height,
-                        ),
-                    },
-                    anchor: Vec2::new(0.5, 0.5),
-                    scale: constant(Vec2::new(rect.width / width, rect.height / height)),
-                    rotation_degrees: constant(0.0),
-                    opacity: opacity.animation(clip.timeline_range),
                 };
-                lane.clips.push(clip);
+                lane.clips
+                    .push(self.area_clip(fill, rect, (start, end), &opacity));
+            }
+            Content::Generator(generator) => {
+                let whole = range(0, slot.len);
+                let effect = ClipEffect {
+                    id: generator.id.clone(),
+                    version: generator.version,
+                    params: generator
+                        .params
+                        .iter()
+                        .map(|(name, anim)| (name.clone(), animated(anim, whole)))
+                        .collect(),
+                    resources: BTreeMap::new(),
+                };
+                lane.clips.push(self.area_clip(
+                    Generator::Effect { effect },
+                    rect,
+                    (start, end),
+                    &opacity,
+                ));
             }
             Content::Layout(root) => {
                 let (width, height) = self.canvas_px();
@@ -2564,6 +2612,9 @@ impl<'a> Context<'a> {
                 self.apply_motion(&mut clip.visual, &opacity, &slot.motions, range);
             }
         }
+        for clip in &mut lane.clips {
+            clip.motion_blur = visual.motion_blur;
+        }
         out.visual.push(lane);
         Ok(())
     }
@@ -2665,7 +2716,7 @@ impl<'a> Context<'a> {
             };
             let breakpoints = match &base {
                 Animated::Constant { .. } | Animated::Data(_) => Vec::new(),
-                Animated::Keyframes { keyframes } => keyframes
+                Animated::Keyframes { keyframes, .. } => keyframes
                     .iter()
                     .map(|keyframe| keyframe.time.ticks())
                     .collect(),
@@ -2759,7 +2810,7 @@ impl<'a> Context<'a> {
         let text = if keyframes.len() == 1 {
             constant(keyframes.remove(0).value)
         } else {
-            Animated::Keyframes { keyframes }
+            Animated::keyed(keyframes)
         };
         let (x, y) = align_point(visual.align);
         let place = |fraction: f32| match fraction {
@@ -2820,16 +2871,16 @@ impl<'a> Context<'a> {
         let scale = match &visual.zoom {
             None => constant(fitted.scale),
             Some(AnimPrim::Value(zoom)) => constant(scaled(*zoom)),
-            Some(AnimPrim::Keys(keys)) => Animated::Keyframes {
-                keyframes: resolve_keys(keys, span)
+            Some(AnimPrim::Keys(keys)) => Animated::keyed(
+                resolve_keys(keys, span)
                     .into_iter()
                     .map(|(time, zoom, easing)| Keyframe {
                         time,
                         value: scaled(zoom),
-                        interpolation: interpolation(easing),
+                        interpolation: interpolation(&easing),
                     })
                     .collect(),
-            },
+            ),
         };
         VisualProperties {
             correction: None,
@@ -2894,7 +2945,7 @@ impl<'a> Context<'a> {
             let steps = 8_i64;
             let mut samples = Vec::with_capacity(keys.len() * 8 + 1);
             for pair in keys.windows(2) {
-                let ((start, from, easing), (end, to, _)) = (pair[0], pair[1]);
+                let ((start, from, easing), (end, to, _)) = (&pair[0], &pair[1]);
                 let length = end.ticks() - start.ticks();
                 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
                 for step in 0..steps {
@@ -2906,18 +2957,18 @@ impl<'a> Context<'a> {
             let (end, last, _) = keys[keys.len() - 1];
             samples.push((end, visible(last)));
             (
-                AnimatedPoint::from(Animated::Keyframes {
-                    keyframes: samples
+                AnimatedPoint::from(Animated::keyed(
+                    samples
                         .iter()
                         .map(|(time, (center, _))| linear(*time, *center))
                         .collect(),
-                }),
-                Animated::Keyframes {
-                    keyframes: samples
+                )),
+                Animated::keyed(
+                    samples
                         .iter()
                         .map(|(time, (_, size))| linear(*time, *size))
                         .collect(),
-                },
+                ),
             )
         };
         vec![ShapeMask {
@@ -3271,7 +3322,7 @@ fn resolve_keys<T: Clone>(keys: &[KeyPrim<T>], clip: TimeRange) -> Vec<(MediaTim
             (
                 MediaTime::from_ticks(clip.start().ticks() + ticks),
                 key.value.clone(),
-                key.easing,
+                key.easing.clone(),
             )
         })
         .collect()
@@ -3320,16 +3371,16 @@ fn keys_fit(
 fn animated<T: Copy>(anim: &AnimPrim<T>, clip: TimeRange) -> Animated<T> {
     match anim {
         AnimPrim::Value(value) => constant(*value),
-        AnimPrim::Keys(keys) => Animated::Keyframes {
-            keyframes: resolve_keys(keys, clip)
+        AnimPrim::Keys(keys) => Animated::keyed(
+            resolve_keys(keys, clip)
                 .into_iter()
                 .map(|(time, value, easing)| Keyframe {
                     time,
                     value,
-                    interpolation: interpolation(easing),
+                    interpolation: interpolation(&easing),
                 })
                 .collect(),
-        },
+        ),
     }
 }
 
@@ -3337,8 +3388,8 @@ fn map_animated<T, U>(animation: Animated<T>, map: impl Fn(T) -> U) -> Animated<
     match animation {
         Animated::Constant { value } => Animated::Constant { value: map(value) },
         Animated::Data(binding) => Animated::Data(binding),
-        Animated::Keyframes { keyframes } => Animated::Keyframes {
-            keyframes: keyframes
+        Animated::Keyframes { keyframes, .. } => Animated::keyed(
+            keyframes
                 .into_iter()
                 .map(|keyframe| Keyframe {
                     time: keyframe.time,
@@ -3346,7 +3397,7 @@ fn map_animated<T, U>(animation: Animated<T>, map: impl Fn(T) -> U) -> Animated<
                     interpolation: keyframe.interpolation,
                 })
                 .collect(),
-        },
+        ),
     }
 }
 
@@ -3367,7 +3418,7 @@ fn windowed(opacity: &Animated<f32>, start: i64, end: i64, len: i64) -> Animated
     match opacity {
         Animated::Constant { value } => keyframes.push(hold(start, *value)),
         Animated::Data(_) => keyframes.push(hold(start, sample_scalar(opacity, start))),
-        Animated::Keyframes { keyframes: own } => {
+        Animated::Keyframes { keyframes: own, .. } => {
             let inside = own
                 .iter()
                 .filter(|keyframe| (start..end).contains(&keyframe.time.ticks()))
@@ -3388,7 +3439,7 @@ fn windowed(opacity: &Animated<f32>, start: i64, end: i64, len: i64) -> Animated
         }
         keyframes.push(hold(end, 0.0));
     }
-    Animated::Keyframes { keyframes }
+    Animated::keyed(keyframes)
 }
 
 /// `animation` at `time`, linear between keys, holding outside them.
@@ -3397,7 +3448,7 @@ fn sample_scalar(animation: &Animated<f32>, time: i64) -> f32 {
     match animation {
         Animated::Constant { value } => *value,
         Animated::Data(_) => 0.0,
-        Animated::Keyframes { keyframes } => {
+        Animated::Keyframes { keyframes, .. } => {
             let after = keyframes.partition_point(|keyframe| keyframe.time.ticks() <= time);
             match (
                 after.checked_sub(1).map(|index| &keyframes[index]),
@@ -3434,6 +3485,11 @@ fn still_source(source: &MediaSource) -> bool {
                     Generator::Fill { .. } => true,
                     Generator::Text { text, style } => {
                         style.animators.is_empty() && style.highlight.is_none() && !text.varies()
+                    }
+                    Generator::Effect { effect }
+                        if !effect.id.starts_with(alpha2_model::BUILTIN_EFFECT_PREFIX) =>
+                    {
+                        false
                     }
                     other => !serde_json::to_string(other)
                         .is_ok_and(|text| text.contains("\"keyframes\"")),
@@ -3650,7 +3706,7 @@ fn layout_animation(
                 .map(|(time, value, easing)| json!({
                     "time": time.ticks(),
                     "value": value,
-                    "interpolation": to_json(&interpolation(easing)),
+                    "interpolation": to_json(&interpolation(&easing)),
                 }))
                 .collect::<Vec<_>>(),
         }),
@@ -3924,10 +3980,10 @@ fn remap_inputs(op: &mut NodeOp, ids: &BTreeMap<NodeId, NodeId>) {
     }
 }
 
-const fn interpolation(easing: Easing) -> Interpolation {
+const fn interpolation(easing: &Easing) -> Interpolation {
     match easing {
         Easing::Linear => Interpolation::Linear,
-        Easing::CubicBezier(curve) => Interpolation::CubicBezier(curve),
+        Easing::CubicBezier(curve) => Interpolation::CubicBezier(*curve),
     }
 }
 
@@ -3983,7 +4039,7 @@ fn keyed<T: Clone + PartialEq>(
     {
         return constant(keyframes.swap_remove(0).value);
     }
-    Animated::Keyframes { keyframes }
+    Animated::keyed(keyframes)
 }
 
 /// `animation` at `time`, its keyframes read as linear.
@@ -3992,7 +4048,7 @@ fn sample_linear(animation: &Animated<Vec2>, time: i64) -> Vec2 {
     match animation {
         Animated::Constant { value } => *value,
         Animated::Data(_) => Vec2::default(),
-        Animated::Keyframes { keyframes } => {
+        Animated::Keyframes { keyframes, .. } => {
             let after = keyframes.partition_point(|keyframe| keyframe.time.ticks() <= time);
             match (
                 after.checked_sub(1).map(|index| &keyframes[index]),
@@ -4015,7 +4071,7 @@ fn sample_linear(animation: &Animated<Vec2>, time: i64) -> Vec2 {
 
 /// One entrance or exit at timeline times: opacity, travel (canvas pixels) and scale move from
 /// their first value to their second over `start..end` along `easing`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Ramp {
     start: i64,
     end: i64,
@@ -4031,7 +4087,7 @@ impl Ramp {
         Self {
             start,
             end,
-            easing: preset.easing,
+            easing: preset.easing.clone(),
             opacity: [if preset.fade { 0.0 } else { 1.0 }, 1.0],
             offset: [[-x, -y], [0.0, 0.0]],
             scale: [preset.scale.unwrap_or(1.0), 1.0],
@@ -4042,7 +4098,7 @@ impl Ramp {
         Self {
             start,
             end,
-            easing: preset.easing,
+            easing: preset.easing.clone(),
             opacity: [1.0, if preset.fade { 0.0 } else { 1.0 }],
             offset: [[0.0, 0.0], preset.travel],
             scale: [1.0, preset.scale.unwrap_or(1.0)],
@@ -4118,12 +4174,10 @@ fn reveal_animator(reveal: RevealPrim, font_px: f32, len: i64) -> TextAnimator {
             units: RangeUnits::Index,
             start: constant(0.0),
             end: constant(width as f32),
-            offset: Animated::Keyframes {
-                keyframes: vec![
-                    linear(MediaTime::from_ticks(0), offset(0.0)),
-                    linear(MediaTime::from_ticks(last as i64), offset(last.floor())),
-                ],
-            },
+            offset: Animated::keyed(vec![
+                linear(MediaTime::from_ticks(0), offset(0.0)),
+                linear(MediaTime::from_ticks(last as i64), offset(last.floor())),
+            ]),
             shape: RangeShape::RampUp,
             amount: constant(1.0),
         },
@@ -4244,7 +4298,7 @@ impl Opacity {
                     .map_or(self.base, |keyframe| keyframe.value),
             )
         } else {
-            Animated::Keyframes { keyframes }
+            Animated::keyed(keyframes)
         }
     }
 }
@@ -4258,6 +4312,7 @@ pub(crate) fn issue_text(issue: &alpha2_model::GeneratorIssue) -> String {
         alpha2_model::GeneratorIssue::TextRun { run } => {
             format!("text run {run} has a style out of range")
         }
+        alpha2_model::GeneratorIssue::Effect { id, problem } => format!("effect {id} {problem}"),
     }
 }
 

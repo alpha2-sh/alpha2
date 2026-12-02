@@ -52,6 +52,7 @@ enum ResourceKind {
 enum Kind {
     Effect,
     Transition,
+    Generator,
 }
 
 #[derive(Copy, Clone, Debug, Deserialize)]
@@ -115,6 +116,7 @@ impl EffectRequest {
         let kind = match self.kind {
             Kind::Effect => EffectKind::Effect,
             Kind::Transition => EffectKind::Transition,
+            Kind::Generator => EffectKind::Generator,
         };
         let inputs = self
             .inputs
@@ -276,6 +278,22 @@ mod tests {
         )
         .expect_err("an input has only a name");
         assert!(error.contains("unknown field"), "{error}");
+    }
+
+    #[test]
+    fn parses_a_generator_and_refuses_another_kind() {
+        let definition = EffectRequest::parse(
+            r#"{
+                "id":"example.stripes","version":1,"kind":"generator",
+                "wgslBody":"fn generate(uv: vec2f) -> vec4f { return vec4f(fract(uv.x * 8.0)); }"
+            }"#,
+        )
+        .expect("valid wire definition");
+        assert_eq!(definition.kind, EffectKind::Generator);
+        let error =
+            EffectRequest::parse(r#"{"id":"odd","version":1,"kind":"source","wgslBody":""}"#)
+                .expect_err("a kind the engine has not");
+        assert!(error.contains("unknown variant"), "{error}");
     }
 
     #[test]

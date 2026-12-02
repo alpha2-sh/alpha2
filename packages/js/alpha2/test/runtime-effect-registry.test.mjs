@@ -22,7 +22,8 @@ function recordingBinding() {
       return id === "known";
     },
     clearEffects: () => calls.push(["clearEffects"]),
-    builtinCatalog: () => JSON.stringify({ effects: [], transitions: [] }),
+    builtinCatalog: () =>
+      JSON.stringify({ effects: [], transitions: [], generators: [] }),
     registerLut3d: (id, cube) => calls.push(["registerLut3d", id, cube]),
     unregisterEffectResource: (id) => {
       calls.push(["unregisterEffectResource", id]);
@@ -74,7 +75,11 @@ test("the rest of the registry passes straight through to the binding", async ()
   assert.equal(registry.unregister("known", 2), true);
   assert.equal(registry.unregister("other", 1), false);
   registry.clearHostEffects();
-  assert.deepEqual(registry.builtinCatalog(), { effects: [], transitions: [] });
+  assert.deepEqual(registry.builtinCatalog(), {
+    effects: [],
+    transitions: [],
+    generators: [],
+  });
   registry.registerResource({
     id: "lut",
     kind: "lut3d",

@@ -229,7 +229,7 @@ pub(crate) fn motion_path(point_json: &str, width: u32, height: u32) -> Result<S
             alpha2_geometry::kurbo::Vec2::ZERO,
             alpha2_geometry::kurbo::Vec2::ZERO,
         )],
-        AnimatedPoint::Keyframes { keyframes } => keyframes
+        AnimatedPoint::Keyframes { keyframes, .. } => keyframes
             .iter()
             .map(|keyframe| {
                 (

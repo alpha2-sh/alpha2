@@ -329,6 +329,7 @@ pub trait GpuFrameRenderer: FrameRenderer<Image = RenderedTexture> {
 /// [`FrameRenderer::build_frame_graph`] for any renderer; only the effect catalog differs.
 fn build_frame_graph<'a>(
     catalog: &dyn EffectCatalog,
+    most_shutter_samples: u32,
     size: RenderSize,
     frame: &'a FrameDesc<'a>,
     frames: &'a dyn FrameProvider,
@@ -344,7 +345,8 @@ fn build_frame_graph<'a>(
     }
     attach_texts(&mut available, frames, size);
     let captions = caption_layers(frame, frames, size)?;
-    let graph = frame_graph(catalog, size, frame, &available, &captions)?;
+    let motion = shutter::FrameMotion::new(frame, size, most_shutter_samples);
+    let graph = frame_graph(catalog, size, frame, motion, &available, &captions)?;
     Ok(FrameGraph {
         report,
         graph: Some(graph),
@@ -361,7 +363,13 @@ impl FrameRenderer for Renderer {
         frame: &'a FrameDesc<'a>,
         frames: &'a dyn FrameProvider,
     ) -> Result<FrameGraph<'a>, RenderError> {
-        build_frame_graph(self, size, frame, frames)
+        build_frame_graph(
+            self,
+            crate::capabilities::max_shutter_samples(self),
+            size,
+            frame,
+            frames,
+        )
     }
 
     fn render_frame_graph(
@@ -442,7 +450,7 @@ impl FrameRenderer for CpuRenderer {
         frame: &'a FrameDesc<'a>,
         frames: &'a dyn FrameProvider,
     ) -> Result<FrameGraph<'a>, RenderError> {
-        build_frame_graph(self, size, frame, frames)
+        build_frame_graph(self, alpha2_model::MAX_SHUTTER_SAMPLES, size, frame, frames)
     }
 
     fn render_frame_graph(
@@ -637,11 +645,23 @@ fn frame_effects<'a>(frame: &'a FrameDesc) -> impl Iterator<Item = (&'a str, u32
         .flat_map(|clip| clip.composition.into_iter().chain(clip.source_composition))
         .flat_map(|composition| composition.plan().effects())
         .map(|effect| (effect.id.as_str(), effect.version));
+    let generator_effects = frame.visual.iter().filter_map(|clip| match clip.generator {
+        Some(Generator::Effect { effect })
+            if clip
+                .composition
+                .is_none_or(|composition| composition.plan().uses_clip()) =>
+        {
+            Some((effect.id.as_str(), effect.version))
+        }
+        _ => None,
+    });
     let transition_effects = frame
         .transitions
         .iter()
         .map(|transition| (transition.effect.id(), transition.effect.version()));
-    composition_effects.chain(transition_effects)
+    composition_effects
+        .chain(transition_effects)
+        .chain(generator_effects)
 }
 
 /// Checks that `renderer` draws every effect `frame` uses, naming the first missing one
@@ -1040,6 +1060,7 @@ fn frame_graph<'a>(
     renderer: &dyn EffectCatalog,
     size: RenderSize,
     frame: &'a FrameDesc<'a>,
+    motion: shutter::FrameMotion,
     available: &[(&'a ActiveClip<'a>, ClipFrames<'a>)],
     captions: &[CaptionLayer<'a>],
 ) -> Result<RenderGraph<'a>, RenderError> {
@@ -1049,7 +1070,8 @@ fn frame_graph<'a>(
         alpha2_model::BlendSpace::SrgbEncoded => alpha2_render::BlendSpace::SrgbEncoded,
     });
     let runtime = frame_runtime(frame, size);
-    let (mut nodes, mut inputs) = clip_inputs(renderer, &mut graph, frame, available, runtime)?;
+    let (mut nodes, mut inputs) =
+        clip_inputs(renderer, &mut graph, frame, available, (runtime, motion))?;
     let background = background_color(frame.background);
     let suppressed = fold_transitions(frame, available, &mut nodes, &mut inputs)?;
     let mut layers = Vec::with_capacity(available.len() + captions.len());
@@ -1069,7 +1091,9 @@ fn frame_graph<'a>(
                 layers.push(layer);
                 continue;
             }
-            FrameInputKind::Adjustment { .. } if changes_nothing(clip) => continue,
+            FrameInputKind::Adjustment { .. } if changes_nothing(clip, frame.time, motion) => {
+                continue;
+            }
             FrameInputKind::Adjustment { .. } => {
                 let backdrop = graph
                     .add_composite_over(std::mem::take(&mut layers), background)
@@ -1079,7 +1103,7 @@ fn frame_graph<'a>(
                     &mut graph,
                     (clip, textures),
                     backdrop,
-                    (frame.time, runtime),
+                    (frame.time, runtime, motion),
                 )?;
                 layers.push(identity_layer(scene));
                 continue;
@@ -1104,7 +1128,7 @@ fn frame_graph<'a>(
                 layers: backdrop,
                 background: uses_backdrop.then_some(background),
             },
-            (available, frame.time, runtime),
+            (available, frame.time, runtime, motion),
             renderer,
         )?;
         if uses_backdrop {
@@ -1137,7 +1161,7 @@ fn clip_inputs<'a>(
     graph: &mut RenderGraph<'a>,
     frame: &'a FrameDesc<'a>,
     available: &[(&'a ActiveClip<'a>, ClipFrames<'a>)],
-    runtime: EffectRuntime,
+    (runtime, motion): (EffectRuntime, shutter::FrameMotion),
 ) -> Result<ClipInputs<'a>, RenderError> {
     let mut nodes = HashMap::with_capacity(available.len());
     let mut inputs = Vec::with_capacity(available.len() + frame.transitions.len());
@@ -1157,7 +1181,13 @@ fn clip_inputs<'a>(
             });
             continue;
         }
-        let mut layer = clip_layer(renderer, graph, clip, textures, frame.time, runtime)?;
+        let mut layer = clip_layer(
+            renderer,
+            graph,
+            clip,
+            textures,
+            (frame.time, runtime, motion),
+        )?;
         if let Some(matte) = clip.matte {
             layer = apply_matte(
                 renderer,
@@ -1165,7 +1195,7 @@ fn clip_inputs<'a>(
                 layer,
                 matte,
                 available,
-                (frame.time, runtime),
+                (frame.time, runtime, motion),
                 &mut coverages,
             )?;
         }
@@ -1287,7 +1317,7 @@ fn apply_matte<'a, 'c>(
     mut layer: GraphLayer,
     matte: &'c alpha2_model::Matte,
     available: &[(&'a ActiveClip<'a>, ClipFrames<'a>)],
-    (time, runtime): (MediaTime, EffectRuntime),
+    (time, runtime, motion): (MediaTime, EffectRuntime, shutter::FrameMotion),
     coverages: &mut HashMap<&'c alpha2_model::ClipId, RenderNodeId>,
 ) -> Result<GraphLayer, RenderError> {
     let source = available
@@ -1298,7 +1328,8 @@ fn apply_matte<'a, 'c>(
             let coverage = if let Some(coverage) = coverages.get(&matte.source) {
                 *coverage
             } else {
-                let matte_layer = clip_layer(renderer, graph, source, textures, time, runtime)?;
+                let matte_layer =
+                    clip_layer(renderer, graph, source, textures, (time, runtime, motion))?;
                 let coverage = alone(graph, matte_layer)?;
                 coverages.insert(&matte.source, coverage);
                 coverage
@@ -1313,13 +1344,27 @@ fn apply_matte<'a, 'c>(
     Ok(layer)
 }
 
-fn changes_nothing(clip: &ActiveClip<'_>) -> bool {
+fn changes_nothing(clip: &ActiveClip<'_>, time: MediaTime, motion: shutter::FrameMotion) -> bool {
     clip.composition.is_none_or(|composition| {
         let plan = composition.plan();
         plan.steps
             .get(plan.output)
             .is_some_and(|step| step.op == StepOp::Clip)
-    }) || clip.visual.is_none_or(|visual| visual.opacity <= 0.0)
+    }) || clip_placement(clip, time, motion).is_none_or(|placement| placement.is_invisible())
+}
+
+fn clip_placement(
+    clip: &ActiveClip<'_>,
+    time: MediaTime,
+    motion: shutter::FrameMotion,
+) -> Option<shutter::Placement> {
+    let sampled = clip.motion.map(|properties| shutter::Motion {
+        properties,
+        time,
+        aspect: motion.aspect(),
+        context: &clip.data,
+    });
+    Some(motion.placement(clip.visual?, sampled))
 }
 
 fn adjusted_scene<'a>(
@@ -1327,9 +1372,9 @@ fn adjusted_scene<'a>(
     graph: &mut RenderGraph<'a>,
     (clip, textures): (&'a ActiveClip<'a>, &ClipFrames<'a>),
     backdrop: RenderNodeId,
-    (time, runtime): (MediaTime, EffectRuntime),
+    (time, runtime, motion): (MediaTime, EffectRuntime, shutter::FrameMotion),
 ) -> Result<RenderNodeId, RenderError> {
-    let visual = clip.visual.ok_or(RenderError::InvalidVisual)?;
+    let placed = clip_placement(clip, time, motion).ok_or(RenderError::InvalidVisual)?;
     let composition = clip.composition.ok_or(RenderError::InvalidGraph)?;
     let mut adjusted = plan_node(
         renderer,
@@ -1337,7 +1382,7 @@ fn adjusted_scene<'a>(
         composition,
         &textures.media,
         ClipStep::Backdrop(backdrop),
-        runtime,
+        (runtime, motion),
     )?;
     if clip.blend_mode != ClipBlendMode::Normal {
         adjusted = graph
@@ -1350,25 +1395,37 @@ fn adjusted_scene<'a>(
             ])
             .map_err(GraphError::into_render_error)?;
     }
-    let placement = LayerTransform {
-        opacity: 1.0,
-        ..layer_transform(visual)
+    let coverage = |graph: &mut RenderGraph<'a>| {
+        let frame = fill_node(graph, &OPAQUE_WHITE, runtime);
+        mask_node(graph, frame, clip.masks, time, runtime, &clip.data)
     };
-    let mask = if clip.masks.is_empty() && placement == identity_layer(backdrop).visual {
-        None
-    } else {
-        let frame = generator_node(graph, &OPAQUE_WHITE, runtime);
-        let cut = mask_node(graph, frame, clip.masks, time, runtime, &clip.data)?;
-        Some(
-            graph
-                .add_composite(vec![GraphLayer {
-                    visual: placement,
-                    ..identity_layer(cut)
-                }])
-                .map_err(GraphError::into_render_error)?,
-        )
+    let (mask, opacity) = match placed {
+        shutter::Placement::Plain(visual) => {
+            let placement = LayerTransform {
+                opacity: 1.0,
+                ..layer_transform(visual)
+            };
+            let mask = if clip.masks.is_empty() && placement == identity_layer(backdrop).visual {
+                None
+            } else {
+                let cut = coverage(graph)?;
+                Some(
+                    graph
+                        .add_composite(vec![GraphLayer {
+                            visual: placement,
+                            ..identity_layer(cut)
+                        }])
+                        .map_err(GraphError::into_render_error)?,
+                )
+            };
+            (mask, visual.opacity.clamp(0.0, 1.0))
+        }
+        averaged @ shutter::Placement::Averaged(_) => {
+            let cut = coverage(graph)?;
+            let (covered, opacity) = averaged.node_under_opacity(graph, cut)?;
+            (Some(covered), opacity)
+        }
     };
-    let opacity = visual.opacity.clamp(0.0, 1.0);
     let scene = if mask.is_none() && opacity >= 1.0 {
         adjusted
     } else {
@@ -1383,10 +1440,8 @@ fn adjusted_scene<'a>(
     Ok(scene)
 }
 
-static OPAQUE_WHITE: Generator = Generator::Fill {
-    paint: alpha2_model::Paint::Solid {
-        color: alpha2_model::Rgba::new(1.0, 1.0, 1.0, 1.0),
-    },
+static OPAQUE_WHITE: alpha2_model::Paint = alpha2_model::Paint::Solid {
+    color: alpha2_model::Rgba::new(1.0, 1.0, 1.0, 1.0),
 };
 
 fn background_color(background: Option<Rgb>) -> Color {
@@ -1410,18 +1465,17 @@ fn clip_layer<'a>(
     graph: &mut RenderGraph<'a>,
     clip: &'a ActiveClip<'a>,
     textures: &ClipFrames<'a>,
-    time: MediaTime,
-    runtime: EffectRuntime,
+    (time, runtime, motion): (MediaTime, EffectRuntime, shutter::FrameMotion),
 ) -> Result<GraphLayer, RenderError> {
     let mut source = match clip.composition {
-        None => clip_picture(renderer, graph, clip, textures, runtime)?,
+        None => clip_picture(renderer, graph, clip, textures, (runtime, motion))?,
         Some(composition) => plan_node(
             renderer,
             graph,
             composition,
             &textures.media,
             ClipStep::Picture(clip, textures),
-            runtime,
+            (runtime, motion),
         )?,
     };
     if !clip.masks.is_empty() {
@@ -1444,11 +1498,9 @@ fn clip_layer<'a>(
             }])
             .map_err(GraphError::into_render_error)?;
     }
-    Ok(GraphLayer {
-        source,
-        visual: layer_transform(clip.visual.ok_or(RenderError::InvalidVisual)?),
-        blend_mode: blend_mode(clip.blend_mode),
-    })
+    clip_placement(clip, time, motion)
+        .ok_or(RenderError::InvalidVisual)?
+        .layer(graph, source, blend_mode(clip.blend_mode))
 }
 
 fn clip_picture<'a>(
@@ -1456,7 +1508,7 @@ fn clip_picture<'a>(
     graph: &mut RenderGraph<'a>,
     clip: &'a ActiveClip<'a>,
     textures: &ClipFrames<'a>,
-    runtime: EffectRuntime,
+    (runtime, motion): (EffectRuntime, shutter::FrameMotion),
 ) -> Result<RenderNodeId, RenderError> {
     if let Some(source) = clip.source_composition {
         // A composition source's plan has no clip steps.
@@ -1466,7 +1518,7 @@ fn clip_picture<'a>(
             source,
             &textures.source_media,
             ClipStep::Unbound,
-            runtime,
+            (runtime, motion),
         );
     }
     match (clip.generator, textures.source) {
@@ -1485,15 +1537,24 @@ fn clip_picture<'a>(
                 .ok_or(RenderError::InvalidGraph)?;
             Ok(shapes_node(graph, plan, clip.source_time))
         }
-        (Some(generator), _) => Ok(generator_node(graph, generator, runtime)),
+        (Some(Generator::Effect { effect }), _) => generator_effect_node(
+            renderer,
+            graph,
+            effect,
+            clip.source_time,
+            clip.data,
+            runtime,
+        ),
+        (Some(Generator::Fill { paint }), _) => Ok(fill_node(graph, paint, runtime)),
         (None, Some(frame)) => Ok(frame.add_to(graph)),
         (None, None) => Err(RenderError::InvalidGraph),
     }
 }
 
 fn shifted_clip_picture<'a>(
+    renderer: &dyn EffectCatalog,
     graph: &mut RenderGraph<'a>,
-    clip: &ActiveClip<'_>,
+    clip: &'a ActiveClip<'a>,
     source_time: MediaTime,
     frame: Option<&StepFrame<'a>>,
     runtime: EffectRuntime,
@@ -1514,7 +1575,10 @@ fn shifted_clip_picture<'a>(
                 .ok_or(RenderError::InvalidGraph)?;
             Ok(shapes_node(graph, plan, source_time))
         }
-        (Some(generator), _) => Ok(generator_node(graph, generator, runtime)),
+        (Some(Generator::Effect { effect }), _) => {
+            generator_effect_node(renderer, graph, effect, source_time, clip.data, runtime)
+        }
+        (Some(Generator::Fill { paint }), _) => Ok(fill_node(graph, paint, runtime)),
         (None, Some(StepFrame::Media(frame))) => Ok(frame.add_to(graph)),
         (None, _) => Err(RenderError::InvalidGraph),
     }
@@ -1532,16 +1596,38 @@ fn shapes_node(graph: &mut RenderGraph<'_>, plan: &ShapesPlan, time: MediaTime) 
 }
 
 /// A fill is timeless, so its node has the same cache key in every frame.
-fn generator_node(
+fn fill_node(
     graph: &mut RenderGraph<'_>,
-    generator: &alpha2_model::Generator,
+    paint: &alpha2_model::Paint,
     runtime: EffectRuntime,
 ) -> RenderNodeId {
     graph.add_generator(
         EffectId::from_static(GENERATOR_EFFECT_ID, 1),
-        crate::generated::generator_params(generator),
+        crate::generated::fill_params(paint),
         timeless(runtime),
     )
+}
+
+fn generator_effect_node<'a>(
+    renderer: &dyn EffectCatalog,
+    graph: &mut RenderGraph<'a>,
+    effect: &'a alpha2_model::ClipEffect,
+    picture_time: MediaTime,
+    context: SampleContext<'a>,
+    runtime: EffectRuntime,
+) -> Result<RenderNodeId, RenderError> {
+    let id = project_effect_id(renderer, &effect.id, effect.version)?;
+    let active = ActiveEffect::new(effect, picture_time, context);
+    let params = effect_params(renderer, &id, active);
+    let runtime = effect_runtime(
+        renderer,
+        &id,
+        EffectRuntime {
+            time: picture_time,
+            ..runtime
+        },
+    );
+    Ok(graph.add_generator_with_resources(id, params, effect_resources(active), runtime))
 }
 
 #[derive(Clone, Copy)]
@@ -1559,7 +1645,7 @@ fn plan_node<'a>(
     composition: ActiveComposition<'a>,
     media: &[Option<StepFrame<'a>>],
     clip: ClipStep<'_, 'a>,
-    runtime: EffectRuntime,
+    (runtime, motion): (EffectRuntime, shutter::FrameMotion),
 ) -> Result<RenderNodeId, RenderError> {
     let plan = composition.plan();
     let time = composition.time();
@@ -1576,15 +1662,19 @@ fn plan_node<'a>(
             // Every clip step draws the same picture.
             StepOp::Clip => match (picture, clip) {
                 (Some(node), _) | (None, ClipStep::Backdrop(node)) => node,
-                (None, ClipStep::Picture(clip, textures)) => {
-                    *picture.insert(clip_picture(renderer, graph, clip, textures, runtime)?)
-                }
+                (None, ClipStep::Picture(clip, textures)) => *picture.insert(clip_picture(
+                    renderer,
+                    graph,
+                    clip,
+                    textures,
+                    (runtime, motion),
+                )?),
                 (None, ClipStep::Unbound) => return Err(RenderError::InvalidGraph),
             },
             StepOp::ShiftedClip { shift } => match (clip, composition.shifted_clip_time(*shift)) {
                 (ClipStep::Picture(clip, _), Some(source_time)) => {
                     let frame = media.get(index).and_then(Option::as_ref);
-                    shifted_clip_picture(graph, clip, source_time, frame, runtime)?
+                    shifted_clip_picture(renderer, graph, clip, source_time, frame, runtime)?
                 }
                 (ClipStep::Picture(..), None) => match outside_the_clip {
                     Some(node) => node,
@@ -1616,6 +1706,25 @@ fn plan_node<'a>(
                 Some(StepFrame::Layout(layout)) => layout.add_to(graph)?,
                 _ => return Err(RenderError::MissingText),
             },
+            StepOp::Transform {
+                input,
+                transform,
+                motion_blur: true,
+            } => {
+                let aspect = graph_aspect(graph);
+                let context = composition.step_data(index);
+                motion
+                    .placement(
+                        sample_visual(transform, at, aspect, &context),
+                        Some(shutter::Motion {
+                            properties: transform,
+                            time: at,
+                            aspect,
+                            context: &context,
+                        }),
+                    )
+                    .node(graph, step_input(&built, *input)?)?
+            }
             op => step_node(
                 renderer,
                 graph,
@@ -1650,9 +1759,13 @@ fn step_node<'a>(
 ) -> Result<RenderNodeId, RenderError> {
     let input = |step: usize| step_input(built, step);
     let node = match op {
-        StepOp::Clip | StepOp::ShiftedClip { .. } | StepOp::Media { .. } => {
-            return Err(RenderError::InvalidGraph);
-        }
+        StepOp::Clip
+        | StepOp::ShiftedClip { .. }
+        | StepOp::Media { .. }
+        | StepOp::Generator {
+            generator: Generator::Text { .. } | Generator::Layout { .. },
+            ..
+        } => return Err(RenderError::InvalidGraph),
         StepOp::Generator {
             generator: Generator::Shapes { .. },
             start,
@@ -1665,7 +1778,18 @@ fn step_node<'a>(
             let at = MediaTime(time.ticks().saturating_add(start.ticks()));
             shapes_node(graph, plan, at)
         }
-        StepOp::Generator { generator, .. } => generator_node(graph, generator, runtime),
+        StepOp::Generator {
+            generator: Generator::Effect { effect },
+            start,
+            ..
+        } => {
+            let at = MediaTime(time.ticks().saturating_add(start.ticks()));
+            generator_effect_node(renderer, graph, effect, at, context, runtime)?
+        }
+        StepOp::Generator {
+            generator: Generator::Fill { paint },
+            ..
+        } => fill_node(graph, paint, runtime),
         StepOp::Effect {
             input: from,
             inputs,
@@ -1715,6 +1839,7 @@ fn step_node<'a>(
         StepOp::Transform {
             input: from,
             transform,
+            ..
         } => graph
             .add_composite(vec![GraphLayer {
                 source: input(*from)?,
@@ -2012,10 +2137,11 @@ fn compile_frame_input<'a>(
     inputs: &[FrameInput<'a>],
     index: usize,
     backdrop: &Backdrop<'_>,
-    (available, time, runtime): (
+    (available, time, runtime, motion): (
         &[(&'a ActiveClip<'a>, ClipFrames<'a>)],
         MediaTime,
         EffectRuntime,
+        shutter::FrameMotion,
     ),
     renderer: &dyn EffectCatalog,
 ) -> Result<RenderNodeId, RenderError> {
@@ -2041,10 +2167,16 @@ fn compile_frame_input<'a>(
                     Some(scene) => scene,
                     None => *beneath.insert(backdrop.with(graph, None)?),
                 };
-                compiled[current] = Some(if changes_nothing(clip) {
+                compiled[current] = Some(if changes_nothing(clip, time, motion) {
                     scene
                 } else {
-                    adjusted_scene(renderer, graph, (clip, textures), scene, (time, runtime))?
+                    adjusted_scene(
+                        renderer,
+                        graph,
+                        (clip, textures),
+                        scene,
+                        (time, runtime, motion),
+                    )?
                 });
             }
             FrameInputKind::Transition {
@@ -2228,5 +2360,6 @@ const fn blend_mode(mode: ClipBlendMode) -> BlendMode {
     }
 }
 
+mod shutter;
 #[cfg(test)]
 mod tests;

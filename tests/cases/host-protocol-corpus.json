@@ -430,6 +430,60 @@
     "expectedErrorCode": "INVALID_INPUT"
   },
   {
+    "name": "export with a generator definition",
+    "requestValid": true,
+    "request": {
+      "protocolVersion": 2,
+      "operation": "export",
+      "requestId": "export-generator",
+      "project": {},
+      "assets": {},
+      "effects": [
+        {
+          "id": "studio.stripes",
+          "version": 1,
+          "kind": "generator",
+          "params": [
+            {
+              "name": "count",
+              "type": "float",
+              "default": 8,
+              "min": 1,
+              "max": 64,
+              "unit": "normalized"
+            }
+          ],
+          "wgslBody": "fn generate(uv: vec2f) -> vec4f { let lit = step(0.5, fract(uv.x * params.count)); return vec4f(lit, lit, lit, 1.0); }"
+        }
+      ],
+      "startTicks": 0,
+      "endTicks": 120000,
+      "frameRate": {
+        "num": 30,
+        "den": 1
+      },
+      "includeAudio": false,
+      "videoCodec": "h264",
+      "output": "/staging/output.mp4"
+    },
+    "messages": [
+      {
+        "protocolVersion": 2,
+        "requestId": "export-generator",
+        "ok": true,
+        "result": {
+          "frames": 30,
+          "publish": {
+            "method": "rename-no-replace",
+            "stagedLocally": false,
+            "retries": 0
+          }
+        },
+        "hostState": "ready"
+      }
+    ]
+  },
+  {
     "name": "export with caption fonts",
     "requestValid": true,
     "request": {

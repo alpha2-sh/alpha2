@@ -5,9 +5,11 @@
 //!   prepends a preamble generated from each effect's parameter schema at runtime.
 
 mod effects;
+mod generators;
 mod transitions;
 
 pub use effects::*;
+pub use generators::*;
 pub use transitions::*;
 
 /// Embeds a WESL module compiled by `build.rs` into `OUT_DIR`.

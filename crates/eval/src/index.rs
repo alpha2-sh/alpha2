@@ -88,6 +88,7 @@ impl ActiveIndex {
                     source_range: clip.source_range,
                     time_map: clip.time_map,
                     visual: clip.visual.clone(),
+                    motion_blur: clip.motion_blur,
                     // Validation guarantees the composition exists.
                     composition: clip.composition.as_ref().and_then(|reference| {
                         plans
@@ -118,7 +119,7 @@ impl ActiveIndex {
                     from_clip: transition.from_clip.clone(),
                     to_clip: transition.to_clip.clone(),
                     timeline_range: transition.timeline_range,
-                    easing: transition.easing,
+                    easing: transition.easing.clone(),
                     effect: transition.effect.clone(),
                     track_order,
                     list_order,
@@ -240,7 +241,8 @@ impl ActiveIndex {
     }
 
     /// Every effect invocation the project can draw: steps of each compiled composition (once
-    /// each, in order of first use) and each transition.
+    /// each, in order of first use), each transition, and the effect generator of each clip
+    /// that shows its own picture.
     pub fn effects(&self) -> impl Iterator<Item = &alpha2_model::ClipEffect> {
         let mut seen = std::collections::HashSet::new();
         let plans = self
@@ -255,6 +257,11 @@ impl ActiveIndex {
             .into_iter()
             .flat_map(crate::CompositionPlan::effects)
             .chain(self.transitions.iter().map(|transition| &transition.effect))
+            .chain(
+                self.nodes
+                    .iter()
+                    .filter_map(|node| drawn_generator_effect(node.entry())),
+            )
     }
 
     /// Peak number of concurrent host-source reads selected by `counted` in `range`, or 0.
@@ -380,6 +387,20 @@ pub struct SourceRead {
     pub reader: Option<alpha2_model::NodeId>,
     /// Where on the timeline it may read.
     pub span: TimeRange,
+}
+
+fn drawn_generator_effect(entry: &IndexedClip) -> Option<&alpha2_model::ClipEffect> {
+    let Some(alpha2_model::Generator::Effect { effect }) = &entry.generator else {
+        return None;
+    };
+    let [composition, _] = clip_plans(entry);
+    composition
+        .is_none_or(|slot| {
+            slot.as_ref()
+                .as_ref()
+                .is_ok_and(crate::CompositionPlan::uses_clip)
+        })
+        .then_some(effect)
 }
 
 fn draws_own_source(entry: &IndexedClip) -> bool {

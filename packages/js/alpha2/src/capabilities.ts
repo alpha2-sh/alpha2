@@ -40,6 +40,11 @@ export interface GpuCapability {
    */
   readonly intermediateFormat: "rgba16float" | "rgba8unorm";
   readonly maxTextureDimension2d: number;
+  /**
+   * Most shutter samples a clip or transform node marked `motion_blur` is averaged from: 64, or
+   * 8 on an 8-bit intermediate. A project's `settings.shutter.samples` above it is capped.
+   */
+  readonly maxShutterSamples: number;
   readonly timestampQueries: boolean;
   /** Byte budget of the idle intermediate texture pool. */
   readonly textureBudgetBytes: number;

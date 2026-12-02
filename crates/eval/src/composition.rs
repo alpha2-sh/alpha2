@@ -40,10 +40,15 @@ pub struct CompositionPlan {
 }
 
 impl CompositionPlan {
-    /// The effect and transition invocations the steps run, in step order.
+    /// The effect, transition and generator effect invocations the steps run, in step order.
     pub fn effects(&self) -> impl Iterator<Item = &ClipEffect> {
         self.steps.iter().filter_map(|step| match &step.op {
-            StepOp::Effect { effect, .. } | StepOp::Transition { effect, .. } => Some(effect),
+            StepOp::Effect { effect, .. }
+            | StepOp::Transition { effect, .. }
+            | StepOp::Generator {
+                generator: Generator::Effect { effect },
+                ..
+            } => Some(effect),
             _ => None,
         })
     }
@@ -162,6 +167,8 @@ pub enum StepOp {
         input: usize,
         /// The transform.
         transform: VisualProperties,
+        /// Whether its motion is averaged over the frame's shutter.
+        motion_blur: bool,
     },
     /// Layers composited over transparency, bottom first.
     Merge {
@@ -572,9 +579,14 @@ impl<'a> Planner<'a, '_> {
                 effect: controlled(scope, &node.id, effect),
                 progress: progress.clone(),
             },
-            NodeOp::Transform { input, transform } => StepOp::Transform {
+            NodeOp::Transform {
+                input,
+                transform,
+                motion_blur,
+            } => StepOp::Transform {
                 input: at(input),
                 transform: transform.clone(),
+                motion_blur: *motion_blur,
             },
             NodeOp::Merge { layers } => StepOp::Merge {
                 layers: layers
@@ -786,7 +798,7 @@ fn step_bytes(step: &Step) -> u64 {
 fn keyframe_bytes<T>(value: &Animated<T>) -> usize {
     match value {
         Animated::Constant { .. } => 0,
-        Animated::Keyframes { keyframes } => keyframes.len() * size_of::<Keyframe<T>>(),
+        Animated::Keyframes { keyframes, .. } => keyframes.len() * size_of::<Keyframe<T>>(),
         Animated::Data(binding) => binding.channel.len(),
     }
 }
@@ -821,7 +833,7 @@ fn mask_bytes(mask: &ShapeMask) -> usize {
 fn point_bytes(point: &AnimatedPoint) -> usize {
     match point {
         AnimatedPoint::Constant { .. } | AnimatedPoint::Data(_) => 0,
-        AnimatedPoint::Keyframes { keyframes } => {
+        AnimatedPoint::Keyframes { keyframes, .. } => {
             keyframes.len() * size_of::<alpha2_model::PointKeyframe>()
         }
     }
@@ -835,7 +847,7 @@ fn path_bytes(path: &Animated<alpha2_model::Path>) -> usize {
     match path {
         Animated::Data(_) => 0,
         Animated::Constant { value } => one(value),
-        Animated::Keyframes { keyframes } => keyframes
+        Animated::Keyframes { keyframes, .. } => keyframes
             .iter()
             .map(|keyframe| size_of::<Keyframe<alpha2_model::Path>>() + one(&keyframe.value))
             .sum(),
@@ -884,7 +896,7 @@ fn animated_paint_bytes(paint: &Animated<Paint>) -> usize {
     match paint {
         Animated::Data(_) => 0,
         Animated::Constant { value } => paint_bytes(value),
-        Animated::Keyframes { keyframes } => keyframes
+        Animated::Keyframes { keyframes, .. } => keyframes
             .iter()
             .map(|keyframe| size_of::<Keyframe<Paint>>() + paint_bytes(&keyframe.value))
             .sum(),
@@ -961,6 +973,7 @@ fn generator_bytes(generator: &Generator) -> usize {
         }
         // Counted twice: the tree and its plan.
         Generator::Layout { root } => 2 * crate::layout::layout_bytes(root, &shape_items_bytes),
+        Generator::Effect { effect } => effect_bytes(effect),
     }
 }
 

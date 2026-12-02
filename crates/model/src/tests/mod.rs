@@ -13,11 +13,13 @@ mod bounds;
 mod captions;
 mod curves;
 mod documents;
+mod generators;
 mod layouts;
 mod provider_sources;
 mod scaling;
 mod shapes;
 mod shared_corpora;
+mod shutter;
 mod text_boxes;
 mod text_fit;
 mod text_runs;
@@ -42,6 +44,7 @@ pub(crate) fn project() -> Project {
         time_map: crate::TimeMap::Forward,
         audio: crate::AudioProperties::default(),
         cache: crate::CacheIntent::Auto,
+        motion_blur: false,
     };
     Project {
         data: Vec::new(),
@@ -56,6 +59,7 @@ pub(crate) fn project() -> Project {
             background: crate::Rgb::BLACK,
             blend_space: crate::BlendSpace::LinearLight,
             color: crate::ColorPipeline::default(),
+            shutter: crate::Shutter::default(),
         },
         sources: vec![MediaSource {
             id: source_id,
@@ -125,6 +129,7 @@ fn audio_project() -> Project {
                 ..crate::AudioProperties::default()
             },
             cache: crate::CacheIntent::Auto,
+            motion_blur: false,
         }],
         transitions: Vec::new(),
         audio: crate::TrackAudio::default(),

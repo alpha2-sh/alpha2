@@ -275,6 +275,15 @@ export const MAX_SHAPE_DEPTH = 32;
 /** Mirrors `alpha2_model::MAX_SHAPE_ITEMS`. */
 export const MAX_SHAPE_ITEMS = 1024;
 
+/** Mirrors `alpha2_model::MAX_SHUTTER_ANGLE_DEGREES`. */
+export const MAX_SHUTTER_ANGLE_DEGREES = 720;
+
+/** Mirrors `alpha2_model::MAX_SHUTTER_PHASE_DEGREES`. */
+export const MAX_SHUTTER_PHASE_DEGREES = 360;
+
+/** Mirrors `alpha2_model::MAX_SHUTTER_SAMPLES`. */
+export const MAX_SHUTTER_SAMPLES = 64;
+
 /** Mirrors `alpha2_model::MAX_SUPPLIED_FILES`. */
 export const MAX_SUPPLIED_FILES = 1024;
 
@@ -370,6 +379,9 @@ export const MIN_RANGE_PERCENT = -100;
 
 /** Mirrors `alpha2_model::MIN_SAMPLE_RATE`. */
 export const MIN_SAMPLE_RATE = 8000;
+
+/** Mirrors `alpha2_model::MIN_SHUTTER_SAMPLES`. */
+export const MIN_SHUTTER_SAMPLES = 2;
 
 /** Mirrors `alpha2_model::REVERB_DELAY_MS`. */
 export const REVERB_DELAY_MS = 160;
@@ -484,6 +496,19 @@ export const EQ_BAND_KIND_VALUES: readonly EqBandKind[] = [
   "high_pass",
 ];
 
+/** Every {@link Extrapolation}, in the model's order. */
+export const EXTRAPOLATION_VALUES: readonly Extrapolation[] = [
+  "hold",
+  "linear",
+  "repeat",
+  "repeat_offset",
+  "ping_pong",
+];
+
+/** Every {@link ExtrapolationWithoutOffset}, in the model's order. */
+export const EXTRAPOLATION_WITHOUT_OFFSET_VALUES: readonly ExtrapolationWithoutOffset[] =
+  ["hold", "linear", "repeat", "ping_pong"];
+
 /** Every {@link FadeShape}, in the model's order. */
 export const FADE_SHAPE_VALUES: readonly FadeShape[] = [
   "linear",
@@ -524,6 +549,13 @@ export const HDR_SOURCES_VALUES: readonly HdrSources[] = ["tone_map", "reject"];
 
 /** Every {@link HighlightGap}, in the model's order. */
 export const HIGHLIGHT_GAP_VALUES: readonly HighlightGap[] = ["hold", "hide"];
+
+/** Every {@link HoldExtrapolation}, in the model's order. */
+export const HOLD_EXTRAPOLATION_VALUES: readonly HoldExtrapolation[] = [
+  "hold",
+  "repeat",
+  "ping_pong",
+];
 
 /** Every {@link JustifyContent}, in the model's order. */
 export const JUSTIFY_CONTENT_VALUES: readonly JustifyContent[] = [
@@ -762,7 +794,15 @@ export type Animated<T> =
     }
   | {
       /**
-       * Strictly ascending keyframes. The evaluator clamps outside the sequence.
+       * What the value does after the last keyframe.
+       */
+      readonly after?: Extrapolation;
+      /**
+       * What the value does before the first keyframe.
+       */
+      readonly before?: Extrapolation;
+      /**
+       * Strictly ascending keyframes.
        */
       readonly keyframes: readonly Keyframe<T>[];
       /**
@@ -823,7 +863,17 @@ export type AnimatedPoint =
     }
   | {
       /**
-       * Strictly ascending keyframes. The evaluator clamps outside the sequence.
+       * What the value does after the last keyframe. `linear` continues along the path's end
+       * tangent.
+       */
+      readonly after?: Extrapolation;
+      /**
+       * What the value does before the first keyframe. `linear` continues along the path's
+       * start tangent.
+       */
+      readonly before?: Extrapolation;
+      /**
+       * Strictly ascending keyframes.
        */
       readonly keyframes: readonly PointKeyframe[];
       /**
@@ -1147,6 +1197,11 @@ export interface Clip {
    */
   readonly matte?: Matte | null;
   /**
+   * Whether the motion of the clip's transform is averaged over the project's shutter. The
+   * picture placed is the one at the frame time. Has no effect on a clip without a picture.
+   */
+  readonly motion_blur?: boolean;
+  /**
    * Source consumed by this clip.
    */
   readonly source_id: SourceId;
@@ -1221,8 +1276,8 @@ export interface ClipComposition {
 }
 
 /**
- * One versioned effect invocation: a composition's effect or transition node, or a timeline
- * transition.
+ * One versioned effect invocation: a composition's effect or transition node, a timeline
+ * transition, or an effect generator.
  */
 export interface ClipEffect {
   /**
@@ -1234,10 +1289,11 @@ export interface ClipEffect {
   /**
    * Named parameter values, constant or keyframed. Omitted entries use definition defaults.
    *
-   * Keyframe times are composition times in a composition node and timeline times in a
-   * timeline transition. A parameter's keyframes share one value type, and `enum` and `bool`
-   * keyframes only hold. Interpolated overshoot is clamped to the parameter's range; an
-   * authored value outside it is an error.
+   * Keyframe times are composition times in a composition node, timeline times in a
+   * timeline transition and picture times in a generator, whose parameters take no data. A
+   * parameter's keyframes share one value type, and `enum` and `bool` keyframes only hold.
+   * Interpolated overshoot is clamped to the parameter's range; an authored value outside it
+   * is an error.
    *
    * @defaultValue `{}`
    */
@@ -1802,11 +1858,11 @@ export type Easing =
        */
       readonly type: "cubic_bezier";
       /**
-       * Horizontal coordinate of the first control point, in `0..=1`.
+       * Horizontal coordinate of the first control point.
        */
       readonly x1: number;
       /**
-       * Horizontal coordinate of the second control point, in `0..=1`.
+       * Horizontal coordinate of the second control point.
        */
       readonly x2: number;
       /**
@@ -1926,6 +1982,21 @@ export interface EqBand {
 export type EqBandKind = "peaking" | "low_pass" | "high_pass";
 
 /**
+ * What a keyframed value does before its first keyframe or after its last.
+ *
+ * With one keyframe every choice holds its value.
+ */
+export type Extrapolation =
+  "hold" | "linear" | "repeat" | "repeat_offset" | "ping_pong";
+
+/**
+ * What a keyframed value that has no difference to add does before its first keyframe or after its
+ * last: every choice but `repeat_offset`.
+ */
+export type ExtrapolationWithoutOffset =
+  "hold" | "linear" | "repeat" | "ping_pong";
+
+/**
  * Curve applied by a clip's fade in and fade out.
  */
 export type FadeShape = "linear" | "equal_power";
@@ -1990,7 +2061,7 @@ export interface FrameRate {
  * A generated picture has the canvas's size and aspect. Positions are normalized, `(0, 0)`
  * top-left to `(1, 1)` bottom-right, and lengths are fractions of the shorter side, so the
  * picture is the same at any render resolution. A fill never changes over time; text
- * changes only through its style's animators; shapes and layouts may change.
+ * changes only through its style's animators; shapes, layouts and effects may change.
  */
 export type Generator =
   | {
@@ -2041,6 +2112,18 @@ export type Generator =
        * value in the tree may be keyframed in picture time. See `LayoutNode`.
        */
       readonly type: "layout";
+    }
+  | {
+      /**
+       * The versioned generator and its parameters, which may be keyframed in picture time
+       * and take no data.
+       */
+      readonly effect: ClipEffect;
+      /**
+       * A generator effect drawn over the whole picture: a built-in generator of
+       * `schema/effects.v1.json` or one the host registers.
+       */
+      readonly type: "effect";
     };
 
 /**
@@ -2076,6 +2159,12 @@ export type HdrSources = "tone_map" | "reject";
  * What a highlight does after its run ends, before the next starts.
  */
 export type HighlightGap = "hold" | "hide";
+
+/**
+ * What a keyframed value that only holds does before its first keyframe or after its last: `hold`,
+ * `repeat` or `ping_pong`.
+ */
+export type HoldExtrapolation = "hold" | "repeat" | "ping_pong";
 
 /**
  * A length on each side of a box: one length for every side, the CSS shorthand of one to four lengths ("8px 16px": top first, clockwise), or the sides object, missing sides 0.
@@ -2115,11 +2204,11 @@ export type Interpolation =
        */
       readonly type: "cubic_bezier";
       /**
-       * Horizontal coordinate of the first control point, in `0..=1`.
+       * Horizontal coordinate of the first control point.
        */
       readonly x1: number;
       /**
-       * Horizontal coordinate of the second control point, in `0..=1`.
+       * Horizontal coordinate of the second control point.
        */
       readonly x2: number;
       /**
@@ -2130,6 +2219,31 @@ export type Interpolation =
        * Vertical coordinate of the second control point.
        */
       readonly y2: number;
+    }
+  | {
+      /**
+       * The second control point's value minus the next keyframe's value.
+       */
+      readonly arrive: number;
+      /**
+       * The first control point's value minus this keyframe's value.
+       */
+      readonly leave: number;
+      /**
+       * Move to the next value along a value curve, which can move between equal values. Numbers
+       * only: an animated number, or an effect parameter between `float` keyframes.
+       */
+      readonly type: "value_bezier";
+      /**
+       * Time of the first control point as a fraction of the segment. Given with `x2` or not at
+       * all; the pair is any for which the curve never runs backwards in time.
+       */
+      readonly x1?: number | null;
+      /**
+       * Time of the second control point as a fraction of the segment. Given with `x1` or not at
+       * all.
+       */
+      readonly x2?: number | null;
     };
 
 /**
@@ -2178,7 +2292,15 @@ export type Keyframed<T> =
     }
   | {
       /**
-       * Strictly ascending keyframes. The evaluator clamps outside the sequence.
+       * What the value does after the last keyframe.
+       */
+      readonly after?: Extrapolation;
+      /**
+       * What the value does before the first keyframe.
+       */
+      readonly before?: Extrapolation;
+      /**
+       * Strictly ascending keyframes.
        */
       readonly keyframes: readonly Keyframe<T>[];
       /**
@@ -2944,6 +3066,11 @@ export type NodeOp =
        */
       readonly input?: NodeId | null;
       /**
+       * Whether the transform's motion is averaged over the project's shutter, measured in
+       * composition time. The image placed is the one at the frame's composition time.
+       */
+      readonly motion_blur?: boolean;
+      /**
        * Position, anchor, scale, rotation, and opacity.
        */
       readonly transform?: VisualProperties;
@@ -3230,7 +3357,7 @@ export interface PointKeyframe {
    * Interpolation from this keyframe to its successor: how fast the value travels along the
    * way.
    */
-  readonly interpolation: Interpolation;
+  readonly interpolation: TimingInterpolation;
   /**
    * The curve's first control point toward the next keyframe, relative to this value.
    */
@@ -3296,6 +3423,11 @@ export interface ProjectSettings {
    * Internal audio sample rate, within `SAMPLE_RATE_RANGE`.
    */
   readonly sample_rate: number;
+  /**
+   * The interval of each frame over which clips and transform nodes marked `motion_blur` are
+   * averaged.
+   */
+  readonly shutter?: Shutter;
   /**
    * Canvas width in output pixels, at most `MAX_CANVAS_DIMENSION`.
    */
@@ -3914,6 +4046,38 @@ export interface ShapeTransform {
    * @defaultValue `{"mode":"constant","value":{"x":1,"y":1}}`
    */
   readonly scale?: Animated<Vec2>;
+}
+
+/**
+ * A rotary shutter: the part of each frame during which motion is recorded.
+ *
+ * A clip or transform node marked `motion_blur` is drawn as the average of its placements at the
+ * midpoints of equal parts of the open interval; the picture placed is the one at the frame
+ * time.
+ */
+export interface Shutter {
+  /**
+   * How long the shutter is open, 360 being one whole frame. Above 0, at most
+   * `MAX_SHUTTER_ANGLE_DEGREES`.
+   *
+   * @defaultValue `180`
+   */
+  readonly angle_degrees?: number;
+  /**
+   * Where the open interval starts relative to the frame time, 360 being one frame. Within
+   * `MAX_SHUTTER_PHASE_DEGREES` either way; -90 with an angle of 180 centres the interval on
+   * the frame time.
+   *
+   * @defaultValue `-90`
+   */
+  readonly phase_degrees?: number;
+  /**
+   * Most samples averaged: a power of two from `MIN_SHUTTER_SAMPLES` to
+   * `MAX_SHUTTER_SAMPLES`. Slow motion uses fewer.
+   *
+   * @defaultValue `16`
+   */
+  readonly samples?: number;
 }
 
 /**
@@ -4746,6 +4910,46 @@ export interface Timeline {
    */
   readonly tracks: readonly Track[];
 }
+
+/**
+ * Interpolation from one keyframe to the next for a value that is not a number: every kind but
+ * the value curve.
+ */
+export type TimingInterpolation =
+  | {
+      /**
+       * Keep this keyframe's value until the next keyframe.
+       */
+      readonly type: "hold";
+    }
+  | {
+      /**
+       * Move to the next value at a constant rate.
+       */
+      readonly type: "linear";
+    }
+  | {
+      /**
+       * Move to the next value along a CSS `cubic-bezier()` timing curve.
+       */
+      readonly type: "cubic_bezier";
+      /**
+       * Horizontal coordinate of the first control point.
+       */
+      readonly x1: number;
+      /**
+       * Horizontal coordinate of the second control point.
+       */
+      readonly x2: number;
+      /**
+       * Vertical coordinate of the first control point.
+       */
+      readonly y1: number;
+      /**
+       * Vertical coordinate of the second control point.
+       */
+      readonly y2: number;
+    };
 
 /**
  * A homogeneous visual or audio timeline lane.

@@ -37,6 +37,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/Extrapolation" },
+            before: { $ref: "#/$defs/Extrapolation" },
             keyframes: {
               items: { $ref: "#/$defs/PointKeyframe" },
               maxItems: 100000,
@@ -82,6 +84,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/Extrapolation" },
+            before: { $ref: "#/$defs/Extrapolation" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_EffectValue" },
               maxItems: 100000,
@@ -127,6 +131,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/Extrapolation" },
+            before: { $ref: "#/$defs/Extrapolation" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_Vec2" },
               maxItems: 100000,
@@ -172,6 +178,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/Extrapolation" },
+            before: { $ref: "#/$defs/Extrapolation" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_float" },
               maxItems: 100000,
@@ -438,6 +446,7 @@ export const PROJECT_SHAPE: unknown = {
           anyOf: [{ $ref: "#/$defs/Matte" }, { type: "null" }],
           default: null,
         },
+        motion_blur: { type: "boolean" },
         source_id: { $ref: "#/$defs/SourceId" },
         source_range: { $ref: "#/$defs/TimeRange" },
         time_map: { $ref: "#/$defs/TimeMap", default: { type: "forward" } },
@@ -1058,6 +1067,23 @@ export const PROJECT_SHAPE: unknown = {
         { const: "high_pass", type: "string" },
       ],
     },
+    Extrapolation: {
+      oneOf: [
+        { const: "hold", type: "string" },
+        { const: "linear", type: "string" },
+        { const: "repeat", type: "string" },
+        { const: "repeat_offset", type: "string" },
+        { const: "ping_pong", type: "string" },
+      ],
+    },
+    ExtrapolationWithoutOffset: {
+      oneOf: [
+        { const: "hold", type: "string" },
+        { const: "linear", type: "string" },
+        { const: "repeat", type: "string" },
+        { const: "ping_pong", type: "string" },
+      ],
+    },
     FadeShape: {
       oneOf: [
         { const: "linear", type: "string" },
@@ -1179,6 +1205,15 @@ export const PROJECT_SHAPE: unknown = {
           required: ["type", "root"],
           type: "object",
         },
+        {
+          additionalProperties: false,
+          properties: {
+            effect: { $ref: "#/$defs/ClipEffect" },
+            type: { const: "effect", type: "string" },
+          },
+          required: ["type", "effect"],
+          type: "object",
+        },
       ],
     },
     GradientStop: {
@@ -1214,6 +1249,13 @@ export const PROJECT_SHAPE: unknown = {
       oneOf: [
         { const: "hold", type: "string" },
         { const: "hide", type: "string" },
+      ],
+    },
+    HoldExtrapolation: {
+      oneOf: [
+        { const: "hold", type: "string" },
+        { const: "repeat", type: "string" },
+        { const: "ping_pong", type: "string" },
       ],
     },
     Insets: {
@@ -1262,6 +1304,18 @@ export const PROJECT_SHAPE: unknown = {
           required: ["type", "x1", "y1", "x2", "y2"],
           type: "object",
         },
+        {
+          additionalProperties: false,
+          properties: {
+            arrive: { format: "float", type: "number" },
+            leave: { format: "float", type: "number" },
+            type: { const: "value_bezier", type: "string" },
+            x1: { format: "float", type: ["number", "null"] },
+            x2: { format: "float", type: ["number", "null"] },
+          },
+          required: ["type", "leave", "arrive"],
+          type: "object",
+        },
       ],
     },
     JustifyContent: {
@@ -1287,7 +1341,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_Insets: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/Insets" },
       },
@@ -1297,7 +1351,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_LayoutLength: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/LayoutLength" },
       },
@@ -1307,7 +1361,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_LayoutOffset: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/LayoutOffset" },
       },
@@ -1317,7 +1371,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_LayoutSize: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/LayoutSize" },
       },
@@ -1327,7 +1381,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_Paint: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/Paint" },
       },
@@ -1337,7 +1391,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_Path: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/Path" },
       },
@@ -1347,7 +1401,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_Rgba: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/Rgba" },
       },
@@ -1357,7 +1411,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_TextContent: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/TextContent" },
       },
@@ -1367,7 +1421,7 @@ export const PROJECT_SHAPE: unknown = {
     Keyframe_Vec2: {
       additionalProperties: false,
       properties: {
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/Vec2" },
       },
@@ -1398,6 +1452,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_Insets" },
               maxItems: 100000,
@@ -1424,6 +1480,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_LayoutLength" },
               maxItems: 100000,
@@ -1450,6 +1508,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_LayoutOffset" },
               maxItems: 100000,
@@ -1476,6 +1536,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_LayoutSize" },
               maxItems: 100000,
@@ -1502,6 +1564,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_Paint" },
               maxItems: 100000,
@@ -1528,6 +1592,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_Path" },
               maxItems: 100000,
@@ -1554,6 +1620,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_Rgba" },
               maxItems: 100000,
@@ -1580,6 +1648,8 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            after: { $ref: "#/$defs/HoldExtrapolation" },
+            before: { $ref: "#/$defs/HoldExtrapolation" },
             keyframes: {
               items: { $ref: "#/$defs/Keyframe_TextContent" },
               maxItems: 100000,
@@ -2114,6 +2184,7 @@ export const PROJECT_SHAPE: unknown = {
               anyOf: [{ $ref: "#/$defs/NodeId" }, { type: "null" }],
               default: null,
             },
+            motion_blur: { type: "boolean" },
             transform: {
               $ref: "#/$defs/VisualProperties",
               default: {
@@ -2342,7 +2413,7 @@ export const PROJECT_SHAPE: unknown = {
       additionalProperties: false,
       properties: {
         in_tangent: { $ref: "#/$defs/Vec2" },
-        interpolation: { $ref: "#/$defs/Interpolation" },
+        interpolation: { $ref: "#/$defs/TimingInterpolation" },
         out_tangent: { $ref: "#/$defs/Vec2" },
         time: { $ref: "#/$defs/MediaTime" },
         value: { $ref: "#/$defs/Vec2" },
@@ -2388,6 +2459,7 @@ export const PROJECT_SHAPE: unknown = {
           minimum: 0,
           type: "integer",
         },
+        shutter: { $ref: "#/$defs/Shutter" },
         width: {
           format: "uint32",
           maximum: 4294967295,
@@ -2810,6 +2882,21 @@ export const PROJECT_SHAPE: unknown = {
         scale: {
           $ref: "#/$defs/Animated_Vec2",
           default: { mode: "constant", value: { x: 1, y: 1 } },
+        },
+      },
+      type: "object",
+    },
+    Shutter: {
+      additionalProperties: false,
+      properties: {
+        angle_degrees: { default: 180, format: "float", type: "number" },
+        phase_degrees: { default: -90, format: "float", type: "number" },
+        samples: {
+          default: 16,
+          format: "uint32",
+          maximum: 4294967295,
+          minimum: 0,
+          type: "integer",
         },
       },
       type: "object",
@@ -3316,6 +3403,34 @@ export const PROJECT_SHAPE: unknown = {
       },
       required: ["tracks"],
       type: "object",
+    },
+    TimingInterpolation: {
+      oneOf: [
+        {
+          additionalProperties: false,
+          properties: { type: { const: "hold", type: "string" } },
+          required: ["type"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: { type: { const: "linear", type: "string" } },
+          required: ["type"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            type: { const: "cubic_bezier", type: "string" },
+            x1: { format: "float", type: "number" },
+            x2: { format: "float", type: "number" },
+            y1: { format: "float", type: "number" },
+            y2: { format: "float", type: "number" },
+          },
+          required: ["type", "x1", "y1", "x2", "y2"],
+          type: "object",
+        },
+      ],
     },
     Track: {
       additionalProperties: false,
