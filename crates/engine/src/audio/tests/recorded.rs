@@ -1,4 +1,4 @@
-//! Mixes of projects without buses, pinned to the samples the mixer gave before it routed.
+//! Mixes of projects without buses, pinned to recorded samples.
 
 use super::*;
 
