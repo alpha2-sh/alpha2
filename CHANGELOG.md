@@ -2,6 +2,455 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.9.0] - 2026-12-02
+
+### Added
+
+- Value curves on numbers. A keyframe `interpolation` of `{ "type": "value_bezier", "leave",
+  "arrive" }` is a cubic Bezier in (time, value) whose control points are `leave` above the
+  keyframe's value and `arrive` above the next one's, in the property's own unit, so it can move
+  between two equal keyframes and keeps its slopes when a keyframe's value is edited. With `x1` and
+  `x2` (given together) the control points sit at those fractions of the segment; without them they
+  sit at one third and two thirds and the segment is a cubic Hermite curve. An animated number and a
+  `float` effect parameter take it; every other value type refuses it when the document is read. A
+  value curve may overshoot; the property's range is applied after it, as for `cubic_bezier`.
+- Keyframes say what they do outside their range: `before` and `after` on a `keyframes` value, each
+  `hold` (the default, not written), `linear` (continue at the slope the curve has at that end),
+  `repeat`, `repeat_offset` (each pass starts where the last ended) or `ping_pong`. Under `after:
+  repeat` and `repeat_offset` the last keyframe's time shows the first keyframe's value, so the
+  keyed range is an exact period. `linear` is refused where a value only holds (text, `enum` and
+  `bool` effect parameters) and `repeat_offset` where a value has no difference to add (colours,
+  paints, paths, layout lengths, text).
+- `split` values: a `Vec2` value, a position and a `vec2` or `vec4` effect parameter can be `{
+  "mode": "split", "channels": [...] }`, one animated number per component, each with its own
+  keyframes and times, any curve kind including `value_bezier`, its own `before` and `after`, or its
+  own data binding. A split position has no spatial path. Paths in reports name a channel as
+  `<property>.channels[i]`, `bake` takes one as its target, and `bindableProperties` lists them.
+- `steps` and `points` curves, for an `easing` and for a keyframe `interpolation` of every value
+  type: `{ "type": "steps", "count", "position" }` is CSS `steps()` with `position` `start`, `end`
+  (the default), `none` or `both`, and `{ "type": "points", "points": [{ "x", "y" }] }` is CSS
+  `linear()`, straight lines from (0, 0) through at most `MAX_EASING_POINTS` (256) points to (1, 1).
+  A step count is at most `MAX_EASING_STEPS` (65,536). A stepped keyframe segment is placed by whole
+  ticks: a step starts on the first tick at or after its exact time.
+- Positions on a path: a position can be `{ "mode": "path", "path", "distance" }`, a point
+  `distance` of the way along a path of one subpath with 2 to `MAX_MOTION_PATH_VERTICES` (256)
+  vertices, measured by arc length as it shows on screen. `distance` is an animated number
+  (keyframes with any curve, or a data binding, which `bindableProperties` lists); it is clamped to
+  `0..=1` on an open path and wraps on a closed one. `orient: "path"` on visual properties adds the
+  direction of the position's path to `rotation_degrees`, along the spatial curve between keyframes
+  or along a `path` position's path.
+- Named easings and springs. `alpha2_model::easing_presets` makes an easing from a name (`named`:
+  the CSS names, `step-start`, `step-end`, and `ease-in-`, `ease-out-` or `ease-in-out-` before
+  `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`, `elastic` or `bounce`), from a
+  function (`sampled`, a `points` table within a tolerance) or from a spring (`spring`, with the
+  seconds it takes to settle). `EASING_PRESETS` in the TypeScript and Python packages holds all 37,
+  generated from the engine (`schema/easing-presets.v1.json`); `alpha2/curves` adds `easingPreset`
+  and `springEasing`.
+- Compose easings take every name above, the CSS functions `cubic-bezier()`, `steps()` and
+  `linear()`, and `{ "type": "spring", "stiffness", "damping", "mass", "velocity" }`; an entrance or
+  exit with a spring and no `duration` lasts the spring's settle time. `keys` take `before` and
+  `after`.
+- Constructors for the curve kinds and modes. TypeScript `alpha2/project`: `valueBezier(leave,
+  arrive, x1?, x2?)`, `steps(count, position?)`, `easingPoints(points)`, `split(...channels)` and
+  `keyed(keyframes, { before, after })`. Python: `value_bezier`, `steps`, `easing_points`, `split`,
+  `before=` and `after=` on `keyframes`, and `orient=` on `visual`. The layout builder takes a
+  `split` scale.
+- `alpha2/curves` npm export, for a graph editor: the keyframe curve arithmetic bit for bit as the
+  engine's (`cubicBezierAt`, `valueCurveAt`, `curveValueAt`, `stepsAt`, `pointsAt`,
+  `timeHandlesValid`, `timingCurveBetween`, `valueCurveBetween`), and services computed by the
+  engine's own code: `curveSegments` (the control points of each segment, the same for a timing
+  curve and the value curve that draws the same line), `sampleCurve` (value and velocity per
+  second), `curveRange`, `insertKey` and `insertPointKey` (a keyframe that changes neither the curve
+  nor, for a position, the path and the speed along it), `toValueCurves` and `toTimingCurves`,
+  `autoTangents` (`smooth`, `monotone`, `flat`, `linear`), `curveFromSpeedInfluence`,
+  `curveFromSlopes`, `curveFromHandlePoints`, `containCurve`, `materializeCurve` (extrapolation
+  written out as keyframes) and `pathAngle`. `motionPath` in `alpha2/geometry` draws a `path`
+  position. The Rust functions are `alpha2_eval::curves`. `curveFromSpeedInfluence` follows the
+  formula the After Effects scripting community documents and is not checked against the
+  application.
+- `@alpha2-sh/editor` re-exports `cubicBezierAt`, `valueCurveAt` and `curveValueAt`, and its
+  keyframe edits (`moveKeyframe`, `removeKeyframe`, `setInterpolation`, `setHandles`,
+  `setKeyframeValue`) keep a value's `before` and `after`.
+- Gain and pan curves in sound step and turn on their own sample under every extrapolation and
+  inside `steps` segments: at a wrap of `repeat` or `repeat_offset`, a turn of `ping_pong`, a
+  repeated keyframe and a jump of `steps`, for clip, track, bus, send and master faders
+  (`alpha2_eval::next_knot`).
+- `docs/animation.md` states what every interpolation kind, extrapolation word and mode means, what
+  a property clamps, how curves are evaluated to the same bits everywhere, how sound follows them,
+  the editing services and the conversions from other tools.
+- Rust, for curves. `alpha2_model`: `ValueBezier` (`between`, `reversed`, `rebased`),
+  `SegmentShape`, `Extrapolation`, `Steps`, `StepPosition`, `EasingPoint`, `MotionPath`, `Orient`,
+  `time_handles_valid`, `Animated::keyed`, `AnimatedPoint::keyed`, `Animated::<f32>::is_valid`,
+  `AnimatedPoint::is_valid`, `CubicBezier::reversed` and `slope`, and `end_slope` on `CubicBezier`,
+  `ValueBezier` and `Interpolation`. `alpha2_eval`: `next_knot` and `path_angle`.
+  `alpha2_geometry::spatial::cut_along`.
+- **Breaking:** generator effects. A generator gains the form `{ "type": "effect", "effect": { id,
+  version, params, resources } }`: a registered generator draws the whole picture from no input, as
+  a generated source's `generator` or a composition's generator node. Its parameters are constant or
+  keyframed in picture time (the source time a clip selects, composition time in a node, plus a
+  media node's `start`) and take no data. An id under `alpha2.` must name a built-in generator; any
+  other id is the host's and is checked when drawn. Hosts and engines of 0.8.x refuse documents that
+  use it.
+- Four built-in generators, each with a GPU shader and a CPU kernel:
+  `alpha2.generator.fractal-noise` (layered value noise: `kind` smooth or turbulent, `scale`,
+  `stretch`, `complexity`, the number of layers, `sub_influence`, the weight of each layer against
+  the one before, `sub_scaling`, its size against the one before, from 0.25 to 1 with finer detail
+  the smaller it is, `evolution`, `contrast`, `brightness`, `seed`),
+  `alpha2.generator.cellular-noise` (`kind` distance, edges or cells, `scale`, `jitter`,
+  `evolution`, `seed`, `invert`), `alpha2.generator.checkerboard` (`size`, `color_a`, `color_b`) and
+  `alpha2.generator.grid` (`size`, `line_width`, `color`, `background`). All take `offset` and
+  `rotation`, which place the pattern. None moves by itself: animate `evolution`, `offset` or
+  `rotation`. A generator whose parameters do not change is drawn once and reused.
+- A host registers its own generators where it registers effects: an effect definition of `kind:
+  "generator"` whose WGSL body defines `generate(uv: vec2f) -> vec4f`, through the browser binding
+  (`compileEffect`, `registerCompiledEffect`), the `effects` field of host requests and the Rust
+  renderer. It declares no named inputs. The CPU renderer draws the built-in generators and refuses
+  a host generator when a frame draws it, as it refuses runtime effects; `projectRuntimeEffects()`
+  lists it.
+- Compose `generator` node (`generator`: an effect use such as `{ "effect": "fractal-noise",
+  "scale": 4 }`, with `at`, `duration`, `inset`, `enter`, `exit`; `Generator` in the Python
+  builder): the generator's picture scaled to the node's area, its ramps and keys over the node's
+  time. Short names are the built-in generators'.
+- **Breaking:** motion blur for moving layers. `settings.shutter` is the part of each frame during
+  which motion is recorded (`angle_degrees`, 360 being one frame, default 180; `phase_degrees`,
+  where the interval starts from the frame time, default -90; `samples`, a power of two from 2 to
+  64, default 16), and a clip on a video track or a composition `transform` node with `motion_blur:
+  true` is drawn as the average of its transform's placements (position, scale, rotation, opacity)
+  across it, in the project's blend space. The picture placed is the one at the frame time, so video
+  content, shape and text animation, generator and effect parameters are not blurred. A layer that
+  does not move during the interval stores the bytes it stores without the flag; a moving one is
+  averaged from the smallest power of two of samples that is at least the project pixels its fastest
+  corner travels, at most `samples`, whatever the render size. The blurred layer keeps its blend
+  mode, transitions and mattes; an adjustment clip's samples place its coverage and a matte clip's
+  place the matte. A transform node's interval is one project frame of composition time. Hosts and
+  engines of 0.8.x refuse documents that use either field.
+- Previews cap the shutter's samples: `QualityProfile::shutter_samples` (8 in the preview profile,
+  the project's in export), `setPreviewShutterSamples` on the browser engine and
+  `PlayerRequest.shutter_samples` on iOS and Android; below 2, marked layers are drawn unblurred. A
+  blurred layer's samples are added in one pass and stored once on every renderer, so a renderer
+  that stores 8 bits between passes averages from as many samples as any other and draws the layer
+  within a code of a half-float renderer; where its faint edges then meet what is under them, an
+  8-bit renderer can be a few codes off and differ between devices, as with any soft edge it stores.
+- Compose: `motion_blur` on a `group`'s `transform` and on `media` and `text` nodes (their entrance,
+  exit and zoom), and `shutter` on the video; `Media`, `Text` and `Video` in the Python builder take
+  them, and `ProjectBuilder` takes `shutter`.
+- **Breaking:** a composition `time_offset` node shows its `input` as it is `offset` ticks of
+  composition time later (earlier when negative): every node the input is drawn from is sampled at
+  the shifted time (settings, generators, media reads, the time an effect reads, the interval of a
+  transform marked `motion_blur`), and a `clip` node under it shows the clip at the matching
+  timeline time, `offset * den / num` of the clip's composition scale away and rounded toward zero,
+  through the clip's time map, transparent outside the clip. Offsets nest and add, and the same
+  nodes read without an offset are unaffected, so an echo or a trail is offsets merged with falling
+  opacity and a frame difference is an offset under a difference blend. Bypassed, the node passes
+  its input through unshifted. Hosts and engines of 0.8.x refuse documents that use it.
+- A `time_offset` node's input may not reach a `group_input`, nor the `clip` node of a composition
+  that an adjustment clip or a clip of a composition source shows (`ModelError::InvalidTimeOffset`,
+  `INVALID_INPUT`). A clip's masks, matte, correction and transform stay at the frame's own time,
+  and so does the motion blur of a clip marked `motion_blur`.
+- Each video read through a `time_offset` node (a `clip` node of a video clip, a `media` node) is a
+  frame need of its own with the step's path as its reader (`earlier/clip`), so it has a decoder
+  cursor of its own: `frame_needs`, `ActiveIndex::source_reads` and `peak_source_reads`, the
+  browser's `frameNeeds` (`readerId`) and the native host's decoder session count include them. A
+  still or a generated picture under an offset costs only its drawing.
+- Lint: `motion_blur_without_motion` reports a clip or transform node marked `motion_blur` whose
+  position, scale, rotation and opacity are all constants, and `many_shifted_reads` a clip that
+  reads one video at more than four other times.
+- `@alpha2-sh/editor`: graph commands, `inputKeys`, `graphIssues` and `shownSources` know the
+  `time_offset` node, and `shiftedTimelineTime(clip, tick, shift)` gives the timeline time such a
+  node reads the clip at.
+- Audio buses. A project names buses under `audio.buses` (at most 64), each with `gain`, `pan`,
+  `muted`, `solo` and `effects` like a track's. A track and a bus each have an `output` (a bus;
+  absent is the master) and up to 8 `sends`: a copy at its own animated `gain` into a bus, taken
+  after the fader and pan (`post_fader`, the default) or before them (`pre_fader`). Outputs, sends
+  and effect keys must form no cycle. Every sum adds its inputs in a fixed order (tracks in timeline
+  order, then buses in `audio.buses` order; an output before its sends), so a routed mix is
+  bit-identical on every platform, for every block schedule and after a seek. Latency stays
+  compensated inside the engine: a path that is read earlier than another waits in a delay line, and
+  that delay counts toward `MAX_AUDIO_DELAY_MS`. Bus and send gains take data bindings
+  (`bindableProperties` lists `gain`, `pan` and `sends[n].gain` for a `{ kind: "bus" }` owner and
+  `audio.sends[n].gain` for a track), and their keyframes move with timeline edits as the master
+  gain's do.
+- Mute and solo follow the routing. A muted track or bus is silent on its output, its sends and as a
+  key. With a solo, an output or send is heard when its source is soloed or fed by a soloed track or
+  bus, or its target is soloed or feeds one: soloing a track hears it through its output and its
+  sends, soloing a bus hears what flows into it and only through it. A bus that is both fed by one
+  soloed node and feeds another passes all it receives.
+- Keyed effects. `compressor` takes an optional `sidechain` (`{ "track": id }` or `{ "bus": id }`)
+  and follows that node's level instead of its own input; the new `ducker` effect requires one. The
+  key is the node's signal after its effects and before its fader and pan, aligned with the effect's
+  own input wherever the effect sits in a track's, a bus's or the master's chain. Solo does not
+  silence a key. A clip's effects take no key.
+- Animated effect parameters. An equalizer band's `frequency_hz`, `q` and `gain_db`, a compressor's
+  `threshold_db` and `ratio`, a ducker's `threshold` and `depth_db` and a reverb's `mix` take
+  keyframes or a data binding like `gain` and `pan`. Each is evaluated at every 32nd sample of the
+  effect's own input, counted from timeline zero, and the effect moves in a straight line between
+  two such points, so the sound is the same for every block schedule and after a seek; a jump or a
+  wrap of the curve is a ramp of 32 samples. Values between keyframes are clamped to the parameter's
+  range; a keyframe outside it is refused. `bindableProperties` lists the parameters
+  (`audio.effects[0].threshold_db`, `effects[1].bands[0].gain_db`), and their keyframes move with
+  timeline edits.
+- More audio effects. `eq` bands take five more shapes: `low_shelf`, `high_shelf`, `notch`,
+  `band_pass` and `all_pass` (shelves use `q` and `gain_db`). `compressor` takes `knee_db` (0 to 24,
+  a quadratic soft knee), `makeup_db` (-24 to 24), `detector` (`peak` or `rms`) and
+  `detector_filter` (one static filter before the detector; with a high-pass, a de-esser); a
+  compressor that sets none of them sounds as before, bit for bit. New: `expander` (a downward
+  expander with `range_db`, `hold_ms` and `lookahead_ms`; a gate at a high `ratio`; takes a
+  `sidechain` and a `detector_filter`), `delay` (`time_ms` 1 to 2,000, `feedback` up to 0.95, `mix`;
+  its time counts toward `MAX_AUDIO_DELAY_MS`) and `matrix` (`left: [ll, lr]`, `right: [rl, rr]`,
+  each -4 to 4: width, swap, mono, polarity, balance). Their levels and shapes animate like the
+  others'. The audio effect budget (`MAX_AUDIO_EFFECTS`, `MAX_AUDIO_DELAY_MS`) counts bus effects,
+  and as delay the lookahead each output, send or key waits for a longer path.
+- Audio taps and levels. `setAudioTaps` (JSON of `{ node: { track } | { bus }, tap }`, at most 32)
+  chooses tracks and buses to read beside the mix, before (`pre_fader`) or after (`post_fader`, the
+  default) the fader; after `renderAudio`, `audioTapChannel(index, channel)` holds each tap's
+  samples, sample for sample in line with the mix, read before the master. A tapped track or bus is
+  mixed even when a solo leaves it out; a muted one taps silence. `setAudioLevels(true)` makes
+  `audioLevels()` report, for every mixed track and bus and the master, the peak and RMS of each
+  channel over the block and the timeline sample measured from. Neither changes the mix. Rust:
+  `AudioRenderer::with_taps`, `set_taps`, `tap_channel`, `tap_block`, `set_levels`, `levels`;
+  `AudioTap`, `TapPoint`, `NodeLevels`, `MAX_AUDIO_TAPS`;
+  `alpha2_host_core::render_project_audio_with_taps` writes each tap to its own sink.
+- Clip pitch shift: `clips[].audio.pitch_cents` (-2400 to 2400, default 0, left out of the document
+  at 0) shifts a clip's pitch without changing its length. With `preserve_pitch` the clip sounds
+  that far from the source's pitch, without it that far from the pitch its speed gives. The read is
+  a time stretch followed by band-limited resampling, each left out when its factor is exactly 1, so
+  a clip at 0 cents mixes the samples it mixed. Formants move with the pitch: the shift is fit for
+  speech and for intervals of a few semitones; music and wide intervals sound rougher. Loops and
+  freezes ignore it, as they ignore `preserve_pitch`. Builders: `pitchCents` on `clip()`
+  (TypeScript), `pitch_cents` on `clip()` (Python) and on a compose `media` node
+  (`Media(pitch_cents=)`; a video that loops refuses it, as it refuses a speed).
+- A clip whose read time-stretches (it keeps its pitch at a speed other than 1, or shifts its pitch)
+  counts as one effect toward the 8,192 a project holds at once, in the engine and in the TypeScript
+  validator alike. A shift of whole octaves that a speed cancels (`preserve_pitch` at speed 2 with
+  1,200 cents) is the plain resampled read and counts none.
+- Exports without video. A host export request with `includeVideo: false` (`alpha2-host export
+  --no-video`, `exportProject` with an `AudioExportProjectRequest` in `@alpha2-sh/node`,
+  `export_audio` and `python -m alpha2 export --no-video` in the Python package, `video: false` in
+  the editor's browser export) writes the project's mix alone, over the range the same request
+  covers with video. The host opens no renderer, GPU device or video encoder for it, so it completes
+  on a machine with no GPU adapter; its result (`NativeAudioExportResult`, `AudioExportResult`)
+  reports `renderer`, `adapter` and the video fields as `null`, `frames: 0`, and
+  `performance.realTimeFactor`, and its progress counts samples (phase `samples`). A video codec,
+  `alpha`, `bitDepth` or `videoEncoder` together with `includeVideo: false` is refused. A ten-minute
+  stereo project exported to float WAVE about 480 times faster than real time on a workstation.
+- The `wav` container and the PCM audio codecs `pcm-f32` (default for `wav`), `pcm-s24` and
+  `pcm-s16`. Integer samples are `sample * 2^(bits - 1)` rounded to nearest, ties to even, clamped;
+  no dither. A layout other than mono or stereo is written as WAVE_FORMAT_EXTENSIBLE with its
+  channel mask. An `mp4` export without video may end in `.m4a` (the file carries the `M4A ` brand);
+  `mov`, `mkv` and `webm` outputs without video keep their extensions.
+  `capabilities.encode.containers` lists `wav`, and each entry gains `audioOnlyExtensions`.
+- Stems: `stems` on an export request (`--stem track|bus:<id>[:pre]=<path>` on the command line)
+  writes a track's or a bus's signal, post-fader or pre-fader, as its own audio file beside the
+  output, each with its own container, codec and quality; at most 32. A stem is read before the
+  master, so it carries no master effects, gain, loudness normalization or limiter. The result lists
+  them in `stems`. A stem of an export with video is written in a pass of its own before the export
+  renders and is moved into place after the output; without video the stems are moved into place
+  first, in the order listed, then the output.
+- Every export result reports `audioFrames`, the samples per channel written (`null` when the
+  source's audio packets were copied).
+- Browser: `MediabunnyAudioSink` in `alpha2/mediabunny` writes a file of sound alone (`wav` with a
+  PCM codec, or one AAC or Opus track in MP4, MOV, MKV or WebM), and `MediabunnySink` writes `wav`
+  with a PCM codec; `alpha2/containers` adds `isPcmAudioCodec` and
+  `containerFromAudioOnlyExtension`. The editor's browser export takes `video: false`, `stems`, the
+  `wav` container and the PCM codecs, and its export artifact lists `stems`.
+- **Breaking:** an audio extractor over the timeline runs. `input.from: "timeline"` with an audio
+  extractor is supplied the project mixer's output on every surface (native host, mobile, browser)
+  instead of failing with `INVALID_INPUT`: the master output after the master effects, gain and
+  limiter, as an export of the project mixes it, without an export's `loudness` normalization. The
+  mix is stereo at the project's sample rate, converted to the rate the extractor reads by the
+  engine's resampler; a `mono` extractor gets the mean of left and right and `source` both channels.
+  Past the last clip the sound is what the mixer gives there. The data is anchored to the timeline.
+  A client that relied on the refusal to fall back to a source extraction now gets timeline-anchored
+  data.
+- `input.node` (`{ "track": id }` or `{ "bus": id }`) and `input.tap` (`post_fader`, the default, or
+  `pre_fader`) on an extract request read a track or a bus in place of the master output: the same
+  taps stems and meters read, before the master, mixed whatever is soloed and silent when muted.
+  Both are refused outside timeline audio, `tap` without `node` is refused, and a `node` that is no
+  track or bus of the project is refused before anything is decoded (`INVALID_REQUEST` from the
+  host, `INVALID_INPUT` from `runExtractor`).
+- `alpha2/extract`: `runExtractor` takes `timelineAudio`, a function that mixes blocks of the
+  timeline's sound; `engineTimelineAudio(engine, supply)` makes one over an engine with the project
+  loaded, and `mediaAudioSupply(engine, media, wasm)` uploads what each block reads from the
+  sources' files. `ExtractRun.input` has `node` and `tap`. The wasm `ExtractSession` has
+  `timelineMixWanted`, `supplyTimelineMix` and `supplyTimelineAudio`, and its `timeline_audio` need
+  carries `tap`.
+- `@alpha2-sh/editor`: `bridge.extract` supplies the timeline's sound to an audio extractor or
+  plugin, mixed on an engine of its own on the page or for the extraction worker, and
+  `extractCapabilities().inputs.audio` lists `timeline`. A timeline that plays sound the browser
+  cannot decode refuses such a run with `unsupported_media`.
+- `alpha2.silence` 1.2.0 and `alpha2.transcribe` 1.2.0 read the timeline as well as a source, as
+  `alpha2.beats` does: pauses, words and beats of the edit rather than of one file.
+- Rust, for audio. `alpha2-model`: `AudioBus`, `AudioSend`, `SendTap`, `AudioNodeRef`, `BusId`,
+  `Project::audio_routing` (`AudioRouting` with its edges in summing order, `alignment`, `liveness`
+  and `liveness_tapped`), `AudioEffect::sidechain`, `for_each_param` and `AudioEffectParam`,
+  `Detector`, `DetectorFilter`, `ChannelMap`, `AudioRead`, `AudioProperties::read`,
+  `Clip::audio_read`, `impl From<f32> for Animated<f32>`, `DataOwner::Bus`, `ErrorSubject::Bus`,
+  `TimelineOwner::Bus`, and the limits `MAX_AUDIO_BUSES`, `MAX_AUDIO_SENDS`, `MAX_PITCH_CENTS`,
+  `MAX_CHANNEL_GAIN`, `MAX_KNEE_DB`, `MAX_MAKEUP_DB`, `MAX_EXPANDER_RANGE_DB`, `MAX_HOLD_MS`,
+  `MAX_DELAY_MS`, `MAX_DELAY_FEEDBACK` and `MAX_MATRIX_GAIN`. `alpha2-audio`: `DelayLine`,
+  `Expander`, `Delay`, `Matrix`, `CompressorSettings`, `Compressor::keyed`, five more `BiquadKind`s,
+  `CONTROL_INTERVAL`, `Controls`, `ControlLane`, `ControlSpan`, `Processor::control` and
+  `control_params`, and `ProcessorChain::push_keyed`, `process_keyed`, `process_controlled`,
+  `process_in_place_controlled`, `latency_from` and `key_slots`.
+- Rust, for audio files and timeline audio. `alpha2_media`: `PcmSampleFormat`, `pcm_integer`,
+  `ExportAudioCodec`, `Container::Wav`, `ExportFormatRequest`, `ExportFormat`,
+  `Container::audio_only_extensions`, `audio_mime_type` and `from_audio_only_extension`.
+  `alpha2_native`: `NativeAudioFileSink`, `NativeAudioEncodeSink`, `AudioFileConfig`,
+  `AudioFileCodec`, `NativeWavEncodeSink::create_with_format`. `alpha2_engine`:
+  `export_effective_range`, `extract::TimelineAudioRead` (the blocks of the project mix a timeline
+  audio need asks for, with the resampling and the mono mean, shared by every surface) and
+  `extract::TIMELINE_MIX_BLOCK`. `alpha2-host-core`: `timeline_audio::TimelineAudioSupplier`.
+
+### Changed
+
+- **Breaking:** `tracks[].audio.ducking` is removed; ducking is an effect. `"ducking": {
+  "sidechain_track": "voice", "threshold": 0.05, "depth_db": -12, "attack_ms": 20, "release_ms": 300
+  }` becomes, at the end of `tracks[].audio.effects`, `{ "type": "ducker", "sidechain": { "track":
+  "voice" }, "threshold": { "mode": "constant", "value": 0.05 }, "depth_db": { "mode": "constant",
+  "value": -12 }, "attack_ms": 20, "release_ms": 300 }`. The sound of a track ducked by a track that
+  is not itself ducked is unchanged; a ducked track that is itself another ducker's key is now read
+  after its own ducker (the key is the node's signal after all its effects), where the key was the
+  track before its ducking. Compose's `duck_under` compiles to that effect, and a spec sounds as
+  before.
+- **Breaking:** the animating parameters of audio effects are tagged objects, never bare numbers:
+  `"threshold_db": -18` becomes `"threshold_db": { "mode": "constant", "value": -18 }`, and likewise
+  a compressor's `ratio`, a reverb's `mix` and an equalizer band's `frequency_hz`, `q` and
+  `gain_db`. Times and sizes stay numbers (`attack_ms`, `release_ms`, `lookahead_ms`, `room_size`,
+  `damping`).
+- **Breaking:** `clips[].audio.channels` is replaced by `channel_map`, which gives each of `left`
+  and `right` a list of `{ channel, gain }` terms over the channels of the clip's audio stream (gain
+  from -16 to 16, 1 when absent; terms naming one channel add; an empty row is silence; a mono
+  project plays the average of the rows), so swap, mono sum, polarity inversion and a custom fold of
+  a surround source are maps. `"channels": [3]` becomes `"channel_map": { "left": [{ "channel": 3
+  }], "right": [{ "channel": 3 }] }` and `"channels": [2, 3]` becomes `{ "left": [{ "channel": 2 }],
+  "right": [{ "channel": 3 }] }`; both play the same samples as before. Conform refuses a map over a
+  channel the file does not list. In Rust, `MAX_SELECTED_CHANNELS` is replaced by
+  `MAX_CHANNEL_GAIN`, and `ChannelMap::mono(3)` and `ChannelMap::pair(2, 3)` build the two forms.
+- **Breaking:** `clips[].audio.fade_shape` is replaced by `fade_in_shape` and `fade_out_shape`, each
+  `linear` or `equal_power`; set both to the old value to keep the sound.
+- **Breaking:** `ModelError::InvalidDuckingSidechain` is replaced by
+  `ModelError::UnknownAudioSidechain` and `ModelError::AudioRoutingCycle`; a track keyed by itself
+  is a cycle. Routing adds `InvalidAudioBus`, `InvalidAudioSend`, `UnknownAudioBus`,
+  `DuplicateAudioBus` and `TooManyAudioBuses`. The TypeScript validator's messages follow (`track t
+  keys an effect from unknown track x`, `track t is on an audio routing cycle`).
+- **Breaking:** the AudioWorklet master record is version 2. `encodeMasterAudio` writes it and the
+  worklet module refuses a version 1 record, so a page must load the worklet module of the package
+  it encodes with. `encodeMasterAudio` throws a `RangeError` for a master effect with a `sidechain`
+  and for a master effect parameter that is not a constant; preview such a master through
+  `configureEngineMixedAudio`.
+- **Breaking:** `capabilities.encode.containers[].defaultVideoCodec` is `null` for a container that
+  holds sound only (`wav`), and `video` is empty for it. Clients that read the list as containers of
+  video must skip those entries (`ContainerCapability.defaultVideoCodec` may be `null` in
+  `@alpha2-sh/node`). In `alpha2`'s TypeScript, `ExportContainer` includes `"wav"`,
+  `ExportFormatError.reason` has new values and the container policy's `defaultVideoCodec` may be
+  `null`.
+- **Breaking (Rust):** audio. `alpha2_model::Ducking`, `TrackAudio::is_silenced` and
+  `Timeline::any_solo` are removed (use `AudioRouting::liveness`). The animating fields of
+  `AudioEffect` and `EqBand` are `Animated<f32>` (`4.0.into()` for a constant) and `EqBand` is no
+  longer `Copy`; `AudioEffect::Compressor` gains `knee_db`, `makeup_db`, `detector`,
+  `detector_filter` and `sidechain`; `AudioEffect`, `EqBandKind` and `BiquadKind` gain variants;
+  `AudioProperties` gains `pitch_cents` and `alpha2_compose::spec::Media` gains `pitch_cents`
+  (struct literals need it, `..Default::default()` or `Media::new`). `Compressor::new` takes
+  `CompressorSettings` (`Compressor::new(CompressorSettings::new(-18.0, 4.0, 5.0,
+  80.0).lookahead(2.5))`), and `ChainError` gains `NotKeyed`. `ProjectAudioRequest` gains `taps`
+  (`&[]` for none); `alpha2_engine::extract::RequestInput` gains `node` and `tap` (with
+  `audio_tap()`) and `Need::TimelineAudio` gains `tap`.
+- **Breaking (Rust, Python):** `alpha2_media::resolve_export_format` takes an `ExportFormatRequest`
+  and returns an `ExportFormat` whose `video` is an `Option` and whose `audio` is an
+  `ExportAudioCodec`. `Container::default_video_codec` returns an `Option`,
+  `Container::audio_codecs` returns `ExportAudioCodec`s, and `ContainerError` has new variants. The
+  Python native module's `resolve_export_format` takes `include_video` and `include_audio` and
+  returns the video codec as `None` for an output without video.
+- **Breaking:** `cubic_bezier` accepts every `x1`, `x2` for which the curve never runs backwards in
+  time, not only `0..=1`: `x1` up to 4/3 and `x2` down to -1/3, each only with a partner that keeps
+  time increasing (`x1 >= 0`, `x2 <= 1`, and `x2 >= x1` or `(x1 - x2)^2 <= x1 (1 - x2)`). No valid
+  document becomes invalid, and every project and compose spec valid in 0.8.1 renders the same bits.
+  `validateProject` follows; a consumer that assumed `0..=1` (an export to CSS) clamps for itself.
+- **Breaking (Rust):** curves. `Interpolation::amount` is replaced by `Interpolation::shape`, which
+  returns a `SegmentShape` (`Hold`, `Amount(f64)`, or `Value(ValueBezier)`), since a value curve has
+  no amount. `Interpolation` gains `ValueBezier`, and `Easing` and `Interpolation` gain `Steps` and
+  `Points` (`Interpolation: From<Easing>`); both are `Clone` and no longer `Copy`, and their
+  `shape`, `is_valid` and `apply` take `&self`. `Animated::Keyframes` and `AnimatedPoint::Keyframes`
+  gain `before` and `after` (build them with `Animated::keyed` and `AnimatedPoint::keyed`, match
+  them with `{ keyframes, .. }`); `Animated` and `AnimatedPoint` gain `Split` and `AnimatedPoint`
+  gains `Path`; `VisualProperties` gains `orient` (struct literals need it or
+  `..Default::default()`). `TimelineValue::via_clip` and `via_clip_mut` are replaced by the visitors
+  `via_clips` and `via_clips_mut`, since a split value can read through more than one clip.
+  `AnimatedValue` gains `VALUE_CURVES`, `INTERPOLATES`, `OFFSETS`, `SPLIT`, `takes_value_curve` and
+  `extrapolates`.
+- **Breaking (TypeScript, Python):** the `Interpolation` union gains `value_bezier`, `steps` and
+  `points` and the `Easing` union `steps` and `points`; a keyed `Animated` / `Keyframed` value gains
+  `before` and `after`; `Animated<T>` and `AnimatedPoint` gain the `split` mode and `AnimatedPoint`
+  the `path` mode; `PointKeyframe.interpolation` is a `TimingInterpolation`, which leaves
+  `value_bezier` out. Exhaustive switches stop compiling.
+- **Breaking (`@alpha2-sh/editor`):** `setHandles` no longer clamps the time handles to `0..=1`; it
+  takes every pair the engine does and throws `invalid_curve` (class `INVALID_INPUT`) for a curve
+  that runs backwards in time or has a handle that is not finite. `handlesOf` takes the two keyframe
+  values as optional arguments and gives a value curve's handles in the same fractions when they
+  differ; it returns nothing for a value curve between equal values and for `steps` and `points`.
+- `CubicBezier::between` (and the ripple edits that use it) no longer clamps the time coordinates of
+  a curve's part into `0..=1`: the part of a curve such as `cubic-bezier(0.9, 0, 0, 1)` is now
+  exact, and its `x1` or `x2` may lie outside `0..=1`.
+- A ripple (`remove_ranges` with `ripple`, and the TypeScript `rippleDelete`, `rippleTrim`, `retime`
+  and `insert`) keeps every kind of bus curve exactly, so it can write other keyframes than 0.8.1
+  did: a `value_bezier` segment is cut by subdivision, a `cubic_bezier` part that ends where it
+  began keeps its bulge as a `value_bezier`, a cut of a `steps` or `points` segment may add more
+  than one keyframe, and a bus value whose `before` or `after` repeats (or continues `linear` where
+  the edit reaches) is first written out as keyframes over the old timeline, since the edit changes
+  the keyed range a repetition is measured by. Keys the edit writes stay inside the property's range
+  (`0..=MAX_GAIN`, `-1..=1`): a curve that leaves it is keyed where it crosses the edge and held
+  there, which is what was rendered. An edit that would write more than `MAX_KEYFRAMES` keyframes
+  for one value is refused with `result_too_large` (`EditError::TooManyKeyframes`; TypeScript
+  `EditErrorCode` gains `result_too_large`).
+- The lint's `unreached_keyframe` counts every keyframe of a repeating value as reached wherever its
+  repetitions are shown, and the two keyframes of an end that continues `linear`.
+- The compose message for an unknown easing lists every name it now takes.
+- Python `is_animated` knows every mode (`constant`, `keyframes`, `split`, `path`, `data`), so
+  `lift` and the builders pass a split, path or data value through instead of wrapping it as a
+  constant; `map_values` returns those modes unchanged.
+- A keyed number is read faster than in 0.8.1 (one linear sample 7 ns against 12, one cubic Bezier
+  sample 27 against 30 on a workstation), and no result changes. A number keyframe is 48 bytes in
+  memory, 32 before.
+- **Breaking:** `schema/effects.v1.json` and the catalog every surface returns (`builtinCatalog()`,
+  `effectCatalog`) gain a third list, `generators`, beside `effects` and `transitions`. A consumer
+  that enumerates the catalog's keys sees a new one.
+- **Breaking (Rust, TypeScript):** `EffectKind` gains `generator` in `alpha2-model` and in
+  `alpha2/effects` (`alpha2-render`'s already had it), and `BuiltinEffectCatalog` gains
+  `generators`. In Rust, `Generator` and `GeneratorIssue` gain `Effect`, `EffectOwner` gains
+  `Source`, `NodeOp` gains `TimeOffset`, `StepOp` gains `ShiftedClip { shift }`, `LintIssue` gains
+  `MotionBlurWithoutMotion` and `ManyShiftedReads`, and `ModelError` gains `UnknownSourceResource`,
+  `InvalidShutter` and `InvalidTimeOffset`; `FrameDesc` has `shutter`, `ActiveClip` has `motion`,
+  `Clip`, `NodeOp::Transform` and `StepOp::Transform` have `motion_blur`, `ProjectSettings` has
+  `shutter` and `QualityProfile` has `shutter_samples`. `RenderGraph::add_sum` adds a node that
+  places one source by up to `MAX_SUM_PLACEMENTS` (64) placements and stores their sum once;
+  `RenderNodeKind` has `Sum` and `GraphError` has `TooManyPlacements`. Exhaustive matches add an arm
+  and struct literals a field. Error codes are unchanged (`INVALID_INPUT`).
+- No stored byte of an existing project changes: the shutter does nothing unless a clip or a
+  transform node is marked, and generator effects and time offsets are new constructs.
+- A `time_offset` node counts toward `MAX_INLINED_NODES` as one plus the nodes it draws again (those
+  its input reads up to the next `time_offset` nodes), and each one on a path of inputs adds one to
+  the nesting depth held to `MAX_COMPOSITION_DEPTH`. The two limit errors now read "nests
+  compositions and time offsets more than 64 deep" and "... counting each group and composition
+  source as the nodes it draws and each time offset as the nodes it draws again".
+- `alpha2_render::builtin_generator_definitions()` lists the built-in generators, and
+  `Renderer::register_builtins` registers them. A registration that declares named inputs on a
+  transition or a generator is refused with a message that names both.
+- The cost of motion blur is its samples: each one filters the picture as an unblurred layer does.
+  On the GPU a blurred full-frame layer adds little (an export of a fast full-frame turn at 64
+  samples took 1.2 times as long as the unblurred one); a layer shown much smaller than its picture
+  pays its filter taps once per sample (an export of 20 moving stickers at a tenth of their
+  picture's size, 8 samples each, took about 3 times as long). On the CPU renderer a 1080p layer
+  costs a few milliseconds per sample: the same exports took about 40 times and about 10 times as
+  long as unblurred, and a full-frame pan at 2 samples about twice.
+- The CPU renderer draws small filtered layers and turned layers faster, with the same bytes: a
+  small region is split over the threads by its cost, and the turned sampler divides less.
+- A routed mix costs its passes: 32 tracks through 8 buses with two sends each mixed in about 1.25
+  times the time of the same tracks and effects without buses, 170 to 197 times faster than real
+  time in blocks of 1,024 at 48 kHz on a workstation. Eight taps added 2 percent to that mix and
+  levels 11 percent.
+- `@alpha2-sh/editor`'s `graphIssues` stops walking an unvalidated draft once it has walked
+  `MAX_INLINED_NODES` nodes, as the engine's planner stops planning one.
+
 ## [0.8.1] - 2026-12-01
 
 ### Changed
@@ -1373,6 +1822,7 @@ All notable changes to this project are documented in this file.
 - `alpha2` Rust crate (facade over the engine crates) for programs that supply decoded frames and
   take rendered frames or YUV planes; Rust 1.88 or later.
 
+[0.9.0]: https://github.com/alpha2-sh/alpha2/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/alpha2-sh/alpha2/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/alpha2-sh/alpha2/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/alpha2-sh/alpha2/compare/v0.6.2...v0.7.0
