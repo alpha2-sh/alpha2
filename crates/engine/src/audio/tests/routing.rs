@@ -1123,3 +1123,50 @@ fn a_ducked_key_is_read_after_its_own_ducker() {
         "the music under the voice as the narration leaves it",
     );
 }
+
+#[test]
+fn a_mono_render_of_a_centred_routed_mix_is_its_left_channel() {
+    let ms = |value: i64| value * TICKS_PER_SECOND / 1_000;
+    let (mut music, mut voice) = music_and_silent_voice_tracks();
+    voice.audio.gain = Animated::Constant { value: 0.5 };
+    voice.audio.output = Some(bus_id("dialogue"));
+    music.audio.output = Some(bus_id("music"));
+    music.audio.gain = keyframed(&[0, ms(100)], &[1.0, 0.5], Interpolation::Linear);
+    music.audio.sends = vec![
+        send("room", 0.5, SendTap::PostFader),
+        send("ahead", 0.25, SendTap::PreFader),
+    ];
+    let mut project = project(vec![music, voice], vec!["music", "voice"]);
+    let mut music_bus = bus("music");
+    music_bus.effects = vec![sensitive_ducker(bus_key("dialogue"))];
+    music_bus.sends = vec![send("room", 0.5, SendTap::PostFader)];
+    music_bus.gain = keyframed(&[0, ms(80)], &[0.5, 1.0], Interpolation::Linear);
+    let mut ahead = bus("ahead");
+    ahead.effects = vec![latency(5.0)];
+    project.audio.buses = vec![music_bus, bus("dialogue"), bus("room"), ahead];
+    project.audio.effects = vec![keyed_compressor(track_key("voice"))];
+    let snapshot = EngineProject::new(project).expect("valid project");
+    let sources = music_and_voice();
+    let render = |channels: usize| {
+        let mut renderer = AudioRenderer::new(&snapshot, channels, 512).expect("renderer");
+        let mut left = Vec::new();
+        for start in (0..MIXED).step_by(500) {
+            let frames = 500.min(MIXED - start);
+            let status = renderer
+                .render(
+                    &snapshot,
+                    i64::try_from(start).expect("small"),
+                    frames,
+                    &sources,
+                    TransportState::Playing,
+                )
+                .expect("render");
+            assert!(status.is_complete());
+            left.extend_from_slice(&renderer.channel(0)[..frames]);
+        }
+        left
+    };
+    let stereo = render(2);
+    assert!(stereo.iter().any(|&sample| sample != 0.0), "the mix sounds");
+    assert_same_bits(&render(1), &stereo, "mono against the stereo left channel");
+}
