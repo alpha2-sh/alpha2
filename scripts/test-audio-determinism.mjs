@@ -26,7 +26,7 @@ const [
   nativeStretch,
   nativeBusMix,
   nativeTappedBus,
-  nativeMappedMix,
+  nativeMappedAndPitchedMix,
 ] = cargo(["run", "--quiet", "--release", "-p", "alpha2-audio-determinism"])
   .trim()
   .split("\n");
@@ -172,14 +172,17 @@ assert.equal(
 console.log(
   `verified the tapped bus and its levels hash to ${nativeTappedBus} natively and as wasm`,
 );
-const wasmMappedMix = BigInt.asUintN(64, hashes.alpha2_mapped_mix_hash())
+const wasmMappedAndPitchedMix = BigInt.asUintN(
+  64,
+  hashes.alpha2_mapped_and_pitched_mix_hash(),
+)
   .toString(16)
   .padStart(16, "0");
 assert.equal(
-  wasmMappedMix,
-  nativeMappedMix,
-  `wasm mapped mix ${wasmMappedMix} != native ${nativeMappedMix}`,
+  wasmMappedAndPitchedMix,
+  nativeMappedAndPitchedMix,
+  `wasm mapped and pitched mix ${wasmMappedAndPitchedMix} != native ${nativeMappedAndPitchedMix}`,
 );
 console.log(
-  `verified the mapped mix hashes to ${nativeMappedMix} natively and as wasm`,
+  `verified the mapped and pitched mix hashes to ${nativeMappedAndPitchedMix} natively and as wasm`,
 );
