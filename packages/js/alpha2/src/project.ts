@@ -32,6 +32,12 @@ import type {
 } from "./generated/project-schema.js";
 import { BUILTIN_EFFECT_RULES } from "./generated/builtin-effects.js";
 import { dataProblems } from "./project-data.js";
+import {
+  routeAudio,
+  type RoutedAudio,
+  type RoutedKey,
+  type RoutedNode,
+} from "./audio-routing.js";
 import { shortestFloat32 } from "./float32.js";
 import { timeHandlesValid } from "./curve-kernel.js";
 export {
@@ -89,8 +95,10 @@ import {
   MIN_POLYSTAR_POINTS,
   MAX_CLIPS,
   MAX_CLIPS_PER_TRACK,
+  MAX_AUDIO_BUSES,
   MAX_AUDIO_DELAY_MS,
   MAX_AUDIO_EFFECTS,
+  MAX_AUDIO_SENDS,
   MAX_CAPTION_FONT_SIZE,
   MAX_CAPTION_NAME_BYTES,
   MAX_CAPTION_STYLES,
@@ -130,10 +138,18 @@ import {
   MAX_TEXT_STROKE_EXTENT,
   MAX_TEXT_STROKES,
   MAX_CHAIN_EFFECTS,
+  MAX_CHANNEL_GAIN,
   MAX_COMPRESSOR_RATIO,
+  MAX_DELAY_FEEDBACK,
+  MAX_DELAY_MS,
   MAX_ENVELOPE_MS,
   MAX_EQ_BANDS,
+  MAX_EXPANDER_RANGE_DB,
+  MAX_HOLD_MS,
+  MAX_KNEE_DB,
   MAX_LOOKAHEAD_MS,
+  MAX_MAKEUP_DB,
+  MAX_MATRIX_GAIN,
   MIN_FONT_WEIGHT,
   MIN_LETTER_SPACING,
   MIN_LINE_HEIGHT,
@@ -156,7 +172,6 @@ import {
   MAX_SHUTTER_ANGLE_DEGREES,
   MAX_SHUTTER_PHASE_DEGREES,
   MAX_SEQUENCE_FRAMES,
-  MAX_SELECTED_CHANNELS,
   MAX_AUDIO_CHANNELS,
   MAX_LATEX_BYTES,
   MAX_LATEX_FONT_SIZE,
@@ -341,12 +356,12 @@ function invariantProblems(value: unknown): string[] {
     );
     if (frame !== undefined) problems.push(frame);
   }
-  for (const problem of audioEffectProblems(
-    project.audio,
-    tracks.map(trackAudioLoad),
-  ))
+  const loads = tracks.map(trackAudioLoad);
+  for (const problem of busProblems(project.audio, tracks))
     problems.push(problem);
-  for (const problem of duckingProblems(tracks, trackIds))
+  const routed = routedAudio(project.audio, loads);
+  for (const problem of routed.problems) problems.push(problem);
+  for (const problem of audioEffectProblems(project.audio, loads, routed))
     problems.push(problem);
   return problems;
 }
@@ -884,30 +899,6 @@ function adjustmentTransitionProblems(
   return problems;
 }
 
-function duckingProblems(
-  tracks: readonly unknown[],
-  trackIds: ReadonlySet<string>,
-): string[] {
-  const problems: string[] = [];
-  const cyclic = duckingCycles(tracks as readonly Track[]);
-  for (const track of tracks) {
-    if (!isRecord(track)) continue;
-    const ducking = isRecord(track.audio) ? track.audio.ducking : undefined;
-    if (ducking == null) continue;
-    const trackId = text(track.id);
-    if (!validDucking(ducking)) {
-      problems.push(`track ${trackId} has invalid ducking settings`);
-    }
-    const sidechain = isRecord(ducking) ? text(ducking.sidechain_track) : "";
-    if (sidechain === trackId || cyclic.has(trackId)) {
-      problems.push(`track ${trackId} has an unusable ducking sidechain`);
-    } else if (!trackIds.has(sidechain)) {
-      problems.push(`track ${trackId} ducks from unknown track ${sidechain}`);
-    }
-  }
-  return problems;
-}
-
 // Validation caches. Deep-frozen plain data cannot change, so an edit pays only for what it
 // changed. Only passes are cached; problems are always rewalked.
 const immutable = new WeakSet<object>();
@@ -1091,16 +1082,16 @@ function invariantsHold(value: unknown): boolean {
     if (summary === undefined) return false;
     summaries.push(summary);
   }
+  const loads = summaries.map((summary) => summary.audio);
+  const routed = routedAudio(project.audio, loads);
   return (
     clipIdsUnique(summaries) &&
     mattesHold(summaries) &&
     projectDataProblems(project).length === 0 &&
     frameNodesOver(summaries.map((summary) => summary.frames)) === undefined &&
-    audioEffectProblems(
-      project.audio,
-      summaries.map((summary) => summary.audio),
-    ).length === 0 &&
-    duckingProblems(tracks, trackIds).length === 0
+    busProblems(project.audio, tracks).length === 0 &&
+    routed.problems.length === 0 &&
+    audioEffectProblems(project.audio, loads, routed).length === 0
   );
 }
 
@@ -2615,29 +2606,37 @@ function audioProblems(clipId: string, audio: unknown): string[] {
   ) {
     problems.push(`clip ${clipId} has a negative fade`);
   }
-  if (!validEffects(audio.effects)) {
+  if (!validEffects(audio.effects) || effectKeys(audio.effects).length > 0) {
     problems.push(`clip ${clipId} has invalid audio effects`);
   }
-  if (audio.channels != null && !validChannelSelection(audio.channels)) {
+  if (audio.channel_map != null && !validChannelMap(audio.channel_map)) {
     problems.push(`clip ${clipId} has invalid audio properties`);
   }
   return problems;
 }
 
-/** Mirrors `valid_channel_selection`: one or two distinct stream channels, each in range. */
-function validChannelSelection(channels: unknown): boolean {
-  return (
-    Array.isArray(channels) &&
-    channels.length >= 1 &&
-    channels.length <= MAX_SELECTED_CHANNELS &&
-    channels.every(
-      (channel) =>
-        Number.isInteger(channel) &&
-        (channel as number) >= 0 &&
-        (channel as number) < MAX_AUDIO_CHANNELS,
-    ) &&
-    channels[0] !== channels[1]
-  );
+/**
+ * Mirrors `ChannelMap::is_valid`: a term in at least one row, and every term a stream channel
+ * in range with a gain within the bound.
+ */
+function validChannelMap(map: unknown): boolean {
+  if (!isRecord(map)) return false;
+  const rows = [map.left, map.right];
+  const validRow = (row: unknown): row is readonly unknown[] =>
+    Array.isArray(row) &&
+    row.length <= MAX_AUDIO_CHANNELS &&
+    row.every((term) => {
+      if (!isRecord(term)) return false;
+      const gain = term.gain ?? 1;
+      return (
+        Number.isInteger(term.channel) &&
+        (term.channel as number) >= 0 &&
+        (term.channel as number) < MAX_AUDIO_CHANNELS &&
+        finiteNumber(gain) &&
+        Math.abs(gain) <= MAX_CHANNEL_GAIN
+      );
+    });
+  return rows.every(validRow) && rows.some((row) => row.length > 0);
 }
 
 // Composition time is largest at the clip's last instant: `offset + floor((end - 1 - start) *
@@ -3070,6 +3069,31 @@ function f32Within(value: unknown, min: number, max: number): boolean {
   return single >= min && single <= max;
 }
 
+// Mirrors the model's `valid_range` over an animating effect parameter: a constant and every
+// keyframe value within the range as 32-bit floats; a binding holds no authored value.
+function paramWithin(animation: unknown, min: number, max: number): boolean {
+  const values = animationValues<unknown>(animation);
+  return (
+    values !== undefined && values.every((value) => f32Within(value, min, max))
+  );
+}
+
+const SMALLEST_POSITIVE_F32 = 2 ** -149;
+
+// Mirrors `DetectorFilter::is_valid`.
+function validDetectorFilter(filter: unknown): boolean {
+  return (
+    filter == null ||
+    (isRecord(filter) &&
+      f32Within(
+        filter.frequency_hz,
+        MIN_EQ_FREQUENCY_HZ,
+        MAX_EQ_FREQUENCY_HZ,
+      ) &&
+      f32Within(filter.q, MIN_EQ_Q, MAX_EQ_Q))
+  );
+}
+
 function validAudioEffect(effect: unknown): boolean {
   if (!isRecord(effect)) return false;
   switch (effect.type) {
@@ -3079,43 +3103,99 @@ function validAudioEffect(effect: unknown): boolean {
         Array.isArray(bands) &&
         bands.length > 0 &&
         bands.length <= MAX_EQ_BANDS &&
-        bands.every((band: unknown) => {
-          if (!isRecord(band)) return false;
-          const gainDb = optionalFinite(band.gain_db, 0);
-          return (
-            f32Within(
+        bands.every(
+          (band: unknown) =>
+            isRecord(band) &&
+            paramWithin(
               band.frequency_hz,
               MIN_EQ_FREQUENCY_HZ,
               MAX_EQ_FREQUENCY_HZ,
             ) &&
-            f32Within(band.q, MIN_EQ_Q, MAX_EQ_Q) &&
-            gainDb !== undefined &&
-            f32Within(gainDb, -MAX_EQ_GAIN_DB, MAX_EQ_GAIN_DB)
-          );
-        })
+            paramWithin(band.q, MIN_EQ_Q, MAX_EQ_Q) &&
+            (band.gain_db === undefined ||
+              paramWithin(band.gain_db, -MAX_EQ_GAIN_DB, MAX_EQ_GAIN_DB)),
+        )
       );
     }
-    case "compressor": {
-      const lookahead = optionalFinite(effect.lookahead_ms, 0);
+    case "compressor":
       return (
-        finiteNumber(effect.threshold_db) &&
-        effect.threshold_db >= MIN_LEVEL_DB &&
-        effect.threshold_db <= 0 &&
-        f32Within(effect.ratio, 1, MAX_COMPRESSOR_RATIO) &&
+        (effect.sidechain == null || isRecord(effect.sidechain)) &&
+        paramWithin(effect.threshold_db, MIN_LEVEL_DB, 0) &&
+        paramWithin(effect.ratio, 1, MAX_COMPRESSOR_RATIO) &&
+        (effect.knee_db === undefined ||
+          paramWithin(effect.knee_db, 0, MAX_KNEE_DB)) &&
+        (effect.makeup_db === undefined ||
+          paramWithin(effect.makeup_db, -MAX_MAKEUP_DB, MAX_MAKEUP_DB)) &&
         positiveMs(effect.attack_ms) &&
         positiveMs(effect.release_ms) &&
-        lookahead !== undefined &&
-        lookahead >= 0 &&
-        lookahead <= MAX_LOOKAHEAD_MS
+        f32Within(effect.lookahead_ms ?? 0, 0, MAX_LOOKAHEAD_MS) &&
+        validDetectorFilter(effect.detector_filter)
       );
-    }
+    case "expander":
+      return (
+        (effect.sidechain == null || isRecord(effect.sidechain)) &&
+        paramWithin(effect.threshold_db, MIN_LEVEL_DB, 0) &&
+        paramWithin(effect.ratio, 1, MAX_COMPRESSOR_RATIO) &&
+        (effect.range_db === undefined ||
+          paramWithin(effect.range_db, 0, MAX_EXPANDER_RANGE_DB)) &&
+        positiveMs(effect.attack_ms) &&
+        f32Within(effect.hold_ms ?? 0, 0, MAX_HOLD_MS) &&
+        positiveMs(effect.release_ms) &&
+        f32Within(effect.lookahead_ms ?? 0, 0, MAX_LOOKAHEAD_MS) &&
+        validDetectorFilter(effect.detector_filter)
+      );
+    case "delay":
+      return (
+        f32Within(effect.time_ms, 1, MAX_DELAY_MS) &&
+        paramWithin(effect.feedback, 0, MAX_DELAY_FEEDBACK) &&
+        paramWithin(effect.mix, 0, 1)
+      );
+    case "matrix":
+      return [effect.left, effect.right].every(
+        (row) =>
+          Array.isArray(row) &&
+          row.length === 2 &&
+          row.every((gain: unknown) =>
+            paramWithin(gain, -MAX_MATRIX_GAIN, MAX_MATRIX_GAIN),
+          ),
+      );
     case "reverb":
-      return [effect.room_size, effect.damping, effect.mix].every(
-        (value) => finiteNumber(value) && value >= 0 && value <= 1,
+      return (
+        [effect.room_size, effect.damping].every(
+          (value) => finiteNumber(value) && value >= 0 && value <= 1,
+        ) && paramWithin(effect.mix, 0, 1)
+      );
+    case "ducker":
+      return (
+        isRecord(effect.sidechain) &&
+        paramWithin(effect.threshold, SMALLEST_POSITIVE_F32, Infinity) &&
+        paramWithin(effect.depth_db, MIN_LEVEL_DB, 0) &&
+        positiveMs(effect.attack_ms) &&
+        positiveMs(effect.release_ms)
       );
     default:
       return false;
   }
+}
+
+// Mirrors `AudioEffect::sidechain` over a chain, with the lookahead a key is aligned by.
+function effectKeys(effects: unknown): RoutedKey[] {
+  if (!Array.isArray(effects)) return [];
+  const keys: RoutedKey[] = [];
+  let lookaheadFromEffect = 0;
+  for (const effect of [...(effects as unknown[])].reverse()) {
+    if (!isRecord(effect)) continue;
+    lookaheadFromEffect += effectLookaheadTicks(effect);
+    const sidechain = effect.sidechain;
+    if (
+      !isRecord(sidechain) ||
+      !["compressor", "expander", "ducker"].includes(text(effect.type))
+    )
+      continue;
+    const kind = "track" in sidechain ? "track" : "bus";
+    keys.unshift({ kind, id: text(sidechain[kind]), lookaheadFromEffect });
+  }
+  return keys;
 }
 
 function validEffects(effects: unknown): boolean {
@@ -3129,17 +3209,23 @@ function validEffects(effects: unknown): boolean {
 
 const TICKS_PER_MS = TICKS_PER_SECOND / 1000;
 
-// Delay in whole ticks, rounded up, so sums match the model in any order.
+// Mirrors the model's `ms_ticks`: whole ticks, rounded up, so sums match the model in any order.
+function msTicks(milliseconds: unknown): number {
+  if (!finiteNumber(milliseconds)) return 0;
+  const single = Math.fround(milliseconds);
+  return single > 0 ? Math.ceil(single * TICKS_PER_MS) : 0;
+}
+
 function effectDelayTicks(effect: Record<string, unknown>): number {
   if (effect.type === "reverb") return REVERB_DELAY_MS * TICKS_PER_MS;
+  if (effect.type === "delay") return msTicks(effect.time_ms);
   return effectLookaheadTicks(effect);
 }
 
 function effectLookaheadTicks(effect: Record<string, unknown>): number {
-  if (effect.type !== "compressor" || !finiteNumber(effect.lookahead_ms))
-    return 0;
-  const lookahead = Math.fround(effect.lookahead_ms);
-  return lookahead > 0 ? Math.ceil(lookahead * TICKS_PER_MS) : 0;
+  return effect.type === "compressor" || effect.type === "expander"
+    ? msTicks(effect.lookahead_ms)
+    : 0;
 }
 
 function chainLoad(effects: unknown): {
@@ -3158,11 +3244,19 @@ function chainLoad(effects: unknown): {
   return load;
 }
 
-// The bus holds state throughout; `edges` mark where each clip's effects start and stop.
 interface TrackAudioLoad {
+  readonly id: string;
   readonly count: number;
   readonly delay: number;
-  readonly edges: readonly AudioLoadEdge[];
+  readonly clips: readonly ClipEffectHold[];
+  readonly route: RoutedNode;
+}
+
+interface ClipEffectHold {
+  readonly startLessOwnAndTrackLead: number;
+  readonly end: number;
+  readonly count: number;
+  readonly delay: number;
 }
 
 interface AudioLoadEdge {
@@ -3170,6 +3264,87 @@ interface AudioLoadEdge {
   readonly ends: boolean;
   readonly count: number;
   readonly delay: number;
+}
+
+function routedNode(label: string, audio: unknown): RoutedNode {
+  const record = isRecord(audio) ? audio : {};
+  const sends = Array.isArray(record.sends) ? record.sends : [];
+  return {
+    label,
+    output: record.output == null ? undefined : text(record.output),
+    sends: sends.map((send: unknown) => (isRecord(send) ? text(send.to) : "")),
+    lookahead: chainLoad(record.effects).lookahead,
+    keys: effectKeys(record.effects),
+  };
+}
+
+function audioBuses(master: unknown): readonly unknown[] {
+  return isRecord(master) && Array.isArray(master.buses) ? master.buses : [];
+}
+
+// Mirrors `Project::audio_routing` and the alignment `Project::audio_effect_load` counts.
+function routedAudio(
+  master: unknown,
+  tracks: readonly (TrackAudioLoad | undefined)[],
+): RoutedAudio {
+  const buses = audioBuses(master).filter(isRecord);
+  const masterEffects = isRecord(master) ? master.effects : undefined;
+  return routeAudio(
+    tracks.map((track) => track?.route ?? routedNode("track ", undefined)),
+    tracks.map((track) => track?.id ?? ""),
+    buses.map((bus) => routedNode(`bus ${text(bus.id)}`, bus)),
+    buses.map((bus) => text(bus.id)),
+    {
+      lookahead: chainLoad(masterEffects).lookahead,
+      keys: effectKeys(masterEffects),
+    },
+  );
+}
+
+function validSends(sends: unknown): boolean {
+  return (
+    sends === undefined ||
+    (Array.isArray(sends) && sends.length <= MAX_AUDIO_SENDS)
+  );
+}
+
+// Mirrors the bus and send checks of the model's `validate_audio_graph`.
+function busProblems(master: unknown, tracks: readonly unknown[]): string[] {
+  const problems: string[] = [];
+  const buses = audioBuses(master);
+  if (buses.length > MAX_AUDIO_BUSES)
+    problems.push(
+      `project has ${buses.length} audio buses; the maximum is ${MAX_AUDIO_BUSES}`,
+    );
+  for (const bus of buses)
+    if (!(
+      isRecord(bus) &&
+      validScalarAnimation(bus.gain, 0, MAX_GAIN) &&
+      validScalarAnimation(bus.pan, -1, 1) &&
+      validEffects(bus.effects) &&
+      validSends(bus.sends)
+    ))
+      problems.push(
+        `bus ${isRecord(bus) ? text(bus.id) : ""} has invalid audio bus settings`,
+      );
+  const senders = [
+    ...tracks.map((track): [string, unknown] =>
+      isRecord(track) ? [`track ${text(track.id)}`, track.audio] : ["", {}],
+    ),
+    ...buses.map((bus): [string, unknown] =>
+      isRecord(bus) ? [`bus ${text(bus.id)}`, bus] : ["", {}],
+    ),
+  ];
+  for (const [label, audio] of senders) {
+    const sends = isRecord(audio) ? audio.sends : undefined;
+    if (!Array.isArray(sends)) continue;
+    for (const send of sends)
+      if (!(isRecord(send) && validScalarAnimation(send.gain, 0, MAX_GAIN)))
+        problems.push(
+          `${label} has an invalid send to bus ${isRecord(send) ? text(send.to) : ""}`,
+        );
+  }
+  return problems;
 }
 
 // Mirrors `Clip::stretches_audio`.
@@ -3197,7 +3372,7 @@ function trackAudioLoad(track: unknown): TrackAudioLoad | undefined {
   const bus = chainLoad(
     isRecord(track.audio) ? track.audio.effects : undefined,
   );
-  const edges: AudioLoadEdge[] = [];
+  const clips: ClipEffectHold[] = [];
   if (Array.isArray(track.clips))
     for (const clip of track.clips) {
       if (!isRecord(clip) || !isRecord(clip.audio)) continue;
@@ -3214,31 +3389,60 @@ function trackAudioLoad(track: unknown): TrackAudioLoad | undefined {
         start: number;
         end: number;
       };
-      edges.push({ at: Math.max(0, start - lead), ends: false, ...own });
-      edges.push({ at: end, ends: true, ...own });
+      clips.push({
+        startLessOwnAndTrackLead: start - lead,
+        end,
+        count: own.count,
+        delay: own.delay,
+      });
     }
-  return { count: bus.count, delay: bus.delay, edges };
+  return {
+    id: text(track.id),
+    count: bus.count,
+    delay: bus.delay,
+    clips,
+    route: routedNode(`track ${text(track.id)}`, track.audio),
+  };
 }
 
 /**
- * Mirrors `Project::audio_effect_load`. Master and track effects hold state throughout; a clip's
- * hold from {@link AUDIO_EFFECT_STATE_MARGIN_MS} plus lookahead before its start to its end.
- * Each limit reports its peak and the earliest tick it is reached, in whole ticks, to match the
- * native result.
+ * Mirrors `Project::audio_effect_load`. Master, bus and track effects hold state throughout, as
+ * does each routing edge that waits for a longer path; a clip's hold from
+ * {@link AUDIO_EFFECT_STATE_MARGIN_MS} plus lookahead before its start to its end. Each limit
+ * reports its peak and the earliest tick it is reached, in whole ticks, to match the native
+ * result.
  */
 function audioEffectProblems(
   master: unknown,
   tracks: readonly (TrackAudioLoad | undefined)[],
+  routed: RoutedAudio,
 ): string[] {
   const held = chainLoad(isRecord(master) ? master.effects : undefined);
   let effects = held.count;
-  let delay = held.delay;
+  let delay = held.delay + routed.edgeDelay;
+  for (const bus of audioBuses(master)) {
+    const load = chainLoad(isRecord(bus) ? bus.effects : undefined);
+    effects += load.count;
+    delay += load.delay;
+  }
   for (const track of tracks) {
     if (track === undefined) continue;
     effects += track.count;
     delay += track.delay;
   }
-  const edges = tracks.flatMap((track) => track?.edges ?? []);
+  const edges = tracks.flatMap((track, position): AudioLoadEdge[] => {
+    if (track === undefined) return [];
+    const laterLead = routed.trackLeads[position] - held.lookahead;
+    return track.clips.flatMap(({ count, delay, ...clip }) => [
+      {
+        at: Math.max(0, clip.startLessOwnAndTrackLead - laterLead),
+        ends: false,
+        count,
+        delay,
+      },
+      { at: clip.end, ends: true, count, delay },
+    ]);
+  });
   // Starts sort before ends at one position: a clip ending where another starts overlaps it.
   edges.sort((a, b) => a.at - b.at || Number(a.ends) - Number(b.ends));
   const peak = { effects, effectsAt: 0, delay, delayAt: 0 };
@@ -3269,19 +3473,6 @@ function audioEffectProblems(
   return problems;
 }
 
-function validDucking(ducking: unknown): boolean {
-  return (
-    isRecord(ducking) &&
-    finiteNumber(ducking.threshold) &&
-    ducking.threshold > 0 &&
-    finiteNumber(ducking.depth_db) &&
-    ducking.depth_db >= MIN_LEVEL_DB &&
-    ducking.depth_db <= 0 &&
-    positiveMs(ducking.attack_ms) &&
-    positiveMs(ducking.release_ms)
-  );
-}
-
 function validTrackAudio(audio: unknown): boolean {
   if (audio === undefined) return true;
   return (
@@ -3289,7 +3480,7 @@ function validTrackAudio(audio: unknown): boolean {
     validScalarAnimation(audio.gain, 0, MAX_GAIN) &&
     validScalarAnimation(audio.pan, -1, 1) &&
     validEffects(audio.effects) &&
-    (audio.ducking == null || validDucking(audio.ducking))
+    validSends(audio.sends)
   );
 }
 
@@ -5924,42 +6115,6 @@ function matteProblems(
     }
   }
   return problems;
-}
-
-// Tracks whose ducking sidechain leads back to themselves. Each track names at most one sidechain,
-// so each step is visited once over all walks. A repeated id means its first track, as in Rust.
-function duckingCycles(tracks: readonly Track[]): ReadonlySet<string> {
-  const sidechains = new Map<string, string | undefined>();
-  for (const track of tracks) {
-    if (!isRecord(track) || sidechains.has(text(track.id))) continue;
-    const audio = track.audio;
-    const ducking = isRecord(audio) ? audio.ducking : undefined;
-    sidechains.set(
-      text(track.id),
-      isRecord(ducking) ? text(ducking.sidechain_track) : undefined,
-    );
-  }
-  const cyclic = new Set<string>();
-  // A walk that meets its own mark has closed a cycle.
-  const walkOf = new Map<string, number>();
-  let walk = 0;
-  for (const start of sidechains.keys()) {
-    walk += 1;
-    let cursor: string | undefined = start;
-    const path: string[] = [];
-    while (cursor !== undefined && sidechains.has(cursor)) {
-      const seen = walkOf.get(cursor);
-      if (seen !== undefined) {
-        if (seen === walk)
-          for (const id of path.slice(path.indexOf(cursor))) cyclic.add(id);
-        break;
-      }
-      walkOf.set(cursor, walk);
-      path.push(cursor);
-      cursor = sidechains.get(cursor);
-    }
-  }
-  return cyclic;
 }
 
 /** What a {@link LintIssue} is about. */

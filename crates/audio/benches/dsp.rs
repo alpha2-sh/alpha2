@@ -7,7 +7,8 @@
 use std::{hint::black_box, time::Instant};
 
 use alpha2_audio::{
-    Biquad, BiquadKind, Compressor, Ducker, LoudnessMeter, PeakLimiter, ProcessCtx, Processor,
+    Biquad, BiquadKind, Compressor, CompressorSettings, Delay, Detector, DetectorFilter, Ducker,
+    Expander, ExpanderSettings, LoudnessMeter, Matrix, PeakLimiter, ProcessCtx, Processor,
     SchroederReverb, TransportState,
 };
 use alpha2_time::MediaTime;
@@ -27,7 +28,11 @@ fn main() {
         ),
         (
             "compressor",
-            Box::new(|| Box::new(Compressor::new(-24.0, 4.0, 5.0, 80.0, 0.0))),
+            Box::new(|| {
+                Box::new(Compressor::new(CompressorSettings::new(
+                    -24.0, 4.0, 5.0, 80.0,
+                )))
+            }),
             StateFloats::First,
         ),
         (
@@ -89,11 +94,61 @@ fn main() {
         silent / fresh,
     );
     let compressing = measure(
-        Box::new(Compressor::new(-24.0, 4.0, 5.0, 80.0, 0.0)),
+        Box::new(Compressor::new(CompressorSettings::new(
+            -24.0, 4.0, 5.0, 80.0,
+        ))),
         Signal::Loud,
     )
     .0;
     println!("dsp processor=compressor loud_ns_per_block={compressing:.0}");
+    for (name, make) in loud_cases() {
+        let cost = measure(make(), Signal::Loud).0;
+        println!("dsp processor={name} loud_ns_per_block={cost:.0}");
+    }
+}
+
+fn loud_cases() -> [(&'static str, Make); 7] {
+    [
+        (
+            "compressor_keyed",
+            Box::new(|| {
+                Box::new(Compressor::new(CompressorSettings::new(-24.0, 4.0, 5.0, 80.0)).keyed())
+            }),
+        ),
+        (
+            "compressor_soft_rms_filtered",
+            Box::new(|| {
+                Box::new(Compressor::new(CompressorSettings {
+                    knee_db: 6.0,
+                    makeup_db: 3.0,
+                    detector: Detector::Rms,
+                    detector_filter: Some(DetectorFilter {
+                        kind: BiquadKind::HighPass,
+                        frequency_hz: 200.0,
+                        q: 0.7,
+                    }),
+                    ..CompressorSettings::new(-24.0, 4.0, 5.0, 80.0)
+                }))
+            }),
+        ),
+        (
+            "expander",
+            Box::new(|| Box::new(Expander::new(ExpanderSettings::new(0.0, 2.0, 5.0, 80.0)))),
+        ),
+        ("delay", Box::new(|| Box::new(Delay::new(250.0, 0.5, 0.3)))),
+        (
+            "matrix",
+            Box::new(|| Box::new(Matrix::new([0.75, -0.25], [-0.25, 0.75]))),
+        ),
+        (
+            "bell",
+            Box::new(|| Box::new(Biquad::new(BiquadKind::Peaking, 1_000.0, 0.7, 6.0))),
+        ),
+        (
+            "low_shelf",
+            Box::new(|| Box::new(Biquad::new(BiquadKind::LowShelf, 1_000.0, 0.7, 6.0))),
+        ),
+    ]
 }
 
 /// Which bytes of a processor's saved state are `f32` values to inspect.

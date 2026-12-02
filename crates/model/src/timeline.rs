@@ -37,13 +37,6 @@ impl Timeline {
         TimeRange::new(start, end).ok()
     }
 
-    /// Whether any track solos its bus, which silences every bus that does not
-    /// ([`TrackAudio::is_silenced`]).
-    #[must_use]
-    pub fn any_solo(&self) -> bool {
-        self.tracks.iter().any(|track| track.audio.solo)
-    }
-
     /// The clips that are another clip's matte. Such a clip is drawn only into the mattes that
     /// name it and never composited itself.
     #[must_use]

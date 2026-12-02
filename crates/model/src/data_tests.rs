@@ -849,6 +849,26 @@ mod schema {
         ("TrackAudio.gain", "timeline"),
         ("TrackAudio.pan", "timeline"),
         ("MasterAudio.gain", "timeline"),
+        ("AudioBus.gain", "timeline"),
+        ("AudioBus.pan", "timeline"),
+        ("AudioSend.gain", "timeline"),
+        ("EqBand.frequency_hz", "timeline"),
+        ("EqBand.q", "timeline"),
+        ("EqBand.gain_db", "timeline"),
+        ("AudioEffect[compressor].threshold_db", "timeline"),
+        ("AudioEffect[compressor].ratio", "timeline"),
+        ("AudioEffect[compressor].knee_db", "timeline"),
+        ("AudioEffect[compressor].makeup_db", "timeline"),
+        ("AudioEffect[expander].threshold_db", "timeline"),
+        ("AudioEffect[expander].ratio", "timeline"),
+        ("AudioEffect[expander].range_db", "timeline"),
+        ("AudioEffect[delay].feedback", "timeline"),
+        ("AudioEffect[delay].mix", "timeline"),
+        ("AudioEffect[matrix].left", "timeline"),
+        ("AudioEffect[matrix].right", "timeline"),
+        ("AudioEffect[ducker].threshold", "timeline"),
+        ("AudioEffect[ducker].depth_db", "timeline"),
+        ("AudioEffect[reverb].mix", "timeline"),
         (
             "VisualProperties.position",
             "holder: clip timeline, transform node composition",
@@ -1100,6 +1120,26 @@ mod schema {
         .expect("transition");
         project.timeline.tracks[0].clips = vec![clip];
         project.timeline.tracks[0].transitions = vec![transition];
+        project.audio.buses = serde_json::from_value(json!([
+            { "id": "a", "sends": [{ "to": "b" }] },
+            { "id": "b" }
+        ]))
+        .expect("buses");
+        project.timeline.tracks[0].audio.sends =
+            serde_json::from_value(json!([{ "to": "a" }])).expect("sends");
+        project.audio.effects = serde_json::from_value(json!([
+            { "type": "eq", "bands": [{ "kind": "peaking", "frequency_hz": number, "q": number }] },
+            { "type": "compressor", "threshold_db": number, "ratio": number, "attack_ms": 1.0,
+              "release_ms": 1.0 },
+            { "type": "ducker", "sidechain": { "bus": "a" }, "threshold": number,
+              "depth_db": number, "attack_ms": 1.0, "release_ms": 1.0 },
+            { "type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": number },
+            { "type": "expander", "threshold_db": number, "ratio": number, "attack_ms": 1.0,
+              "release_ms": 1.0 },
+            { "type": "delay", "time_ms": 10.0, "feedback": number, "mix": number },
+            { "type": "matrix", "left": [number, number], "right": [number, number] }
+        ]))
+        .expect("effects");
         project
     }
 
@@ -1139,6 +1179,7 @@ mod schema {
         project.timeline.tracks[0].clips[0].visual.opacity = through();
         project.timeline.tracks[0].audio.pan = through();
         project.audio.gain = through();
+        project.audio.buses[0].sends[0].gain = through();
         let mut references = Vec::new();
         project.for_each_clip_reference_mut(&mut |owner, kind, clip| {
             let owner = match owner {
@@ -1146,6 +1187,7 @@ mod schema {
                 crate::TimelineOwner::Transition { .. } => "transition",
                 crate::TimelineOwner::Track { .. } => "track",
                 crate::TimelineOwner::Master => "master",
+                crate::TimelineOwner::Bus { .. } => "bus",
             };
             references.push((owner, kind));
             *clip = crate::ClipId::new("renamed").expect("id");
@@ -1159,6 +1201,7 @@ mod schema {
                 ("transition", TransitionTo),
                 ("track", Via),
                 ("master", Via),
+                ("bus", Via),
             ]
         );
         assert_eq!(

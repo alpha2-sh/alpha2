@@ -302,8 +302,11 @@ fn a_music_bed_ducks_under_the_body() {
     }));
     let tracks = tracks(&compiled);
     assert_eq!(
-        tracks[1]["audio"]["ducking"]["sidechain_track"],
-        tracks[0]["id"]
+        tracks[1]["audio"]["effects"],
+        json!([{
+            "type": "ducker", "sidechain": {"track": tracks[0]["id"]}, "threshold": { "mode": "constant", "value": 0.05 },
+            "depth_db": { "mode": "constant", "value": -12.0 }, "attack_ms": 20.0, "release_ms": 300.0
+        }])
     );
     assert_eq!(tracks[1]["clips"][0]["timeline_range"]["end"], 10 * SECOND);
 }
@@ -2047,8 +2050,8 @@ fn a_zoom_runs_over_its_node_across_a_held_last_frame() {
     }
 }
 
-/// Each sounding clip's `(fade_in, fade_out, fade_shape)`, track by track.
-fn sound_fades(compiled: &Value) -> Vec<(i64, i64, String)> {
+/// Each sounding clip's `(fade_in, fade_out, [fade_in_shape, fade_out_shape])`, track by track.
+fn sound_fades(compiled: &Value) -> Vec<(i64, i64, [String; 2])> {
     tracks(compiled)
         .iter()
         .flat_map(|track| track["clips"].as_array().into_iter().flatten())
@@ -2058,7 +2061,8 @@ fn sound_fades(compiled: &Value) -> Vec<(i64, i64, String)> {
             (
                 audio["fade_in"].as_i64().expect("ticks"),
                 audio["fade_out"].as_i64().expect("ticks"),
-                audio["fade_shape"].as_str().expect("shape").to_owned(),
+                ["fade_in_shape", "fade_out_shape"]
+                    .map(|end| audio[end].as_str().expect("shape").to_owned()),
             )
         })
         .collect()
@@ -2073,7 +2077,8 @@ fn the_sound_of_two_joined_clips_crosses_over_their_transition() {
         )
     };
     let talk = json!({"type": "media", "path": "talk.mp4", "duration": 6});
-    let equal = "equal_power".to_owned();
+    let equal = ["equal_power", "equal_power"].map(str::to_owned);
+    let linear = ["linear", "linear"].map(str::to_owned);
     for transition in [
         json!({"type": "crossfade", "duration": 1}),
         json!({"type": "wipe-left", "duration": 1}),
@@ -2084,10 +2089,7 @@ fn the_sound_of_two_joined_clips_crosses_over_their_transition() {
         );
     }
     let cut = sound_fades(&joined(json!("cut"), talk));
-    assert_eq!(
-        cut,
-        [(0, 0, "linear".to_owned()), (0, 0, "linear".to_owned())]
-    );
+    assert_eq!(cut, [(0, 0, linear.clone()), (0, 0, linear.clone())]);
     let muted = joined(
         json!({"type": "crossfade", "duration": 1}),
         json!({"type": "media", "path": "talk.mp4", "duration": 6, "muted": true}),
@@ -2105,7 +2107,7 @@ fn the_sound_of_two_joined_clips_crosses_over_their_transition() {
     ]}}));
     assert_eq!(
         sound_fades(&sounds),
-        [(0, 2 * SECOND, "linear".to_owned()), (SECOND, 0, equal)]
+        [(0, 2 * SECOND, linear), (SECOND, 0, equal)]
     );
 }
 

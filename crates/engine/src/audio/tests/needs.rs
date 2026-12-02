@@ -142,7 +142,7 @@ fn a_seek_needs_each_clip_only_from_where_its_own_stages_settle() {
     verb.audio.effects = vec![alpha2_model::AudioEffect::Reverb {
         room_size: 0.5,
         damping: 0.5,
-        mix: 0.5,
+        mix: 0.5.into(),
     }];
     let dry = track("dry", vec![audio_clip("c2", "dry", 0, seconds)]);
     let mut project = project(vec![verb, dry], vec!["wet", "dry"]);

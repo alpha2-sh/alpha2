@@ -1107,8 +1107,8 @@ test(
         effects: [
           {
             type: "compressor",
-            threshold_db: 0,
-            ratio: 2,
+            threshold_db: { mode: "constant", value: 0 },
+            ratio: { mode: "constant", value: 2 },
             attack_ms: 10,
             release_ms: 100,
             lookahead_ms,
@@ -1188,8 +1188,8 @@ test(
       effects: [
         {
           type: "compressor",
-          threshold_db: 0,
-          ratio: 2,
+          threshold_db: { mode: "constant", value: 0 },
+          ratio: { mode: "constant", value: 2 },
           attack_ms: 10,
           release_ms: 100,
           lookahead_ms: 10,
@@ -1463,8 +1463,8 @@ test(
       effects: [
         {
           type: "compressor",
-          threshold_db: 0,
-          ratio: 2,
+          threshold_db: { mode: "constant", value: 0 },
+          ratio: { mode: "constant", value: 2 },
           attack_ms: 10,
           release_ms: 100,
           lookahead_ms: 10,

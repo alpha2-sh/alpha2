@@ -20,6 +20,31 @@ impl Domain {
     pub const PAN: Self = Self::new(-1.0, 1.0);
     /// `0..=MAX_GAIN`: clip and bus gains.
     pub const GAIN: Self = Self::new(0.0, crate::MAX_GAIN);
+    /// Greater than zero: a ducker's threshold.
+    pub const POSITIVE: Self = Self::new(f32::from_bits(1), f32::INFINITY);
+    /// [`crate::EQ_FREQUENCY_RANGE_HZ`]: equalizer band frequencies.
+    pub const EQ_FREQUENCY_HZ: Self = Self::new(
+        *crate::EQ_FREQUENCY_RANGE_HZ.start(),
+        *crate::EQ_FREQUENCY_RANGE_HZ.end(),
+    );
+    /// [`crate::EQ_Q_RANGE`]: equalizer band resonances.
+    pub const EQ_Q: Self = Self::new(*crate::EQ_Q_RANGE.start(), *crate::EQ_Q_RANGE.end());
+    /// Up to [`crate::MAX_EQ_GAIN_DB`] either way: equalizer band gains.
+    pub const EQ_GAIN_DB: Self = Self::new(-crate::MAX_EQ_GAIN_DB, crate::MAX_EQ_GAIN_DB);
+    /// [`crate::MIN_LEVEL_DB`] to 0: compressor thresholds and ducker depths.
+    pub const LEVEL_DB: Self = Self::new(crate::MIN_LEVEL_DB, 0.0);
+    /// 1 to [`crate::MAX_COMPRESSOR_RATIO`]: compressor ratios.
+    pub const COMPRESSOR_RATIO: Self = Self::new(1.0, crate::MAX_COMPRESSOR_RATIO);
+    /// 0 to [`crate::MAX_KNEE_DB`]: compressor knees.
+    pub const KNEE_DB: Self = Self::new(0.0, crate::MAX_KNEE_DB);
+    /// Up to [`crate::MAX_MAKEUP_DB`] either way: compressor makeup gains.
+    pub const MAKEUP_DB: Self = Self::new(-crate::MAX_MAKEUP_DB, crate::MAX_MAKEUP_DB);
+    /// 0 to [`crate::MAX_EXPANDER_RANGE_DB`]: expander ranges.
+    pub const EXPANDER_RANGE_DB: Self = Self::new(0.0, crate::MAX_EXPANDER_RANGE_DB);
+    /// 0 to [`crate::MAX_DELAY_FEEDBACK`]: delay feedbacks.
+    pub const DELAY_FEEDBACK: Self = Self::new(0.0, crate::MAX_DELAY_FEEDBACK);
+    /// Up to [`crate::MAX_MATRIX_GAIN`] either way: matrix gains.
+    pub const MATRIX_GAIN: Self = Self::new(-crate::MAX_MATRIX_GAIN, crate::MAX_MATRIX_GAIN);
     /// The points of a polystar.
     pub const POLYSTAR_POINTS: Self =
         Self::new(crate::MIN_POLYSTAR_POINTS, crate::MAX_POLYSTAR_POINTS);

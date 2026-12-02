@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "host-parity-effects",
-  "name": "Host parity: every built-in effect, and every built-in transition between a video and a still",
+  "name": "Host parity: every built-in effect, every built-in transition between a video and a still, and every built-in generator",
   "settings": {
     "width": 96,
     "height": 64,
@@ -21,6 +21,536 @@
       "id": "still",
       "locator": "fixture://parity-image",
       "kind": "image"
+    },
+    {
+      "id": "generator-0",
+      "kind": "generated",
+      "generator": {
+        "type": "effect",
+        "effect": {
+          "id": "alpha2.generator.fractal-noise",
+          "version": 1,
+          "params": {
+            "scale": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 5
+              }
+            },
+            "stretch": {
+              "mode": "constant",
+              "value": {
+                "type": "vec2",
+                "value": [
+                  2,
+                  1
+                ]
+              }
+            },
+            "rotation": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 20
+              }
+            },
+            "offset": {
+              "mode": "constant",
+              "value": {
+                "type": "vec2",
+                "value": [
+                  0.1,
+                  -0.2
+                ]
+              }
+            },
+            "complexity": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 4.5
+              }
+            },
+            "sub_influence": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 0.6
+              }
+            },
+            "sub_scaling": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 0.4
+              }
+            },
+            "contrast": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 1.4
+              }
+            },
+            "brightness": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": -0.05
+              }
+            },
+            "seed": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 7
+              }
+            },
+            "evolution": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": {
+                    "type": "float",
+                    "value": 0
+                  },
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 10000,
+                  "value": {
+                    "type": "float",
+                    "value": 120
+                  },
+                  "interpolation": {
+                    "type": "hold"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "generator-1",
+      "kind": "generated",
+      "generator": {
+        "type": "effect",
+        "effect": {
+          "id": "alpha2.generator.fractal-noise",
+          "version": 1,
+          "params": {
+            "kind": {
+              "mode": "constant",
+              "value": {
+                "type": "enum",
+                "value": 1
+              }
+            },
+            "scale": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 3
+              }
+            },
+            "complexity": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 3
+              }
+            },
+            "offset": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": {
+                    "type": "vec2",
+                    "value": [
+                      0,
+                      0
+                    ]
+                  },
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 10000,
+                  "value": {
+                    "type": "vec2",
+                    "value": [
+                      0.3,
+                      0.1
+                    ]
+                  },
+                  "interpolation": {
+                    "type": "hold"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "generator-2",
+      "kind": "generated",
+      "generator": {
+        "type": "effect",
+        "effect": {
+          "id": "alpha2.generator.cellular-noise",
+          "version": 1,
+          "params": {
+            "scale": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 5
+              }
+            },
+            "jitter": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 0.8
+              }
+            },
+            "rotation": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 15
+              }
+            },
+            "evolution": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": {
+                    "type": "float",
+                    "value": 0
+                  },
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 10000,
+                  "value": {
+                    "type": "float",
+                    "value": 90
+                  },
+                  "interpolation": {
+                    "type": "hold"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "generator-3",
+      "kind": "generated",
+      "generator": {
+        "type": "effect",
+        "effect": {
+          "id": "alpha2.generator.cellular-noise",
+          "version": 1,
+          "params": {
+            "kind": {
+              "mode": "constant",
+              "value": {
+                "type": "enum",
+                "value": 1
+              }
+            },
+            "scale": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 4
+              }
+            },
+            "seed": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 3
+              }
+            },
+            "offset": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": {
+                    "type": "vec2",
+                    "value": [
+                      0,
+                      0
+                    ]
+                  },
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 10000,
+                  "value": {
+                    "type": "vec2",
+                    "value": [
+                      0.2,
+                      0.1
+                    ]
+                  },
+                  "interpolation": {
+                    "type": "hold"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "generator-4",
+      "kind": "generated",
+      "generator": {
+        "type": "effect",
+        "effect": {
+          "id": "alpha2.generator.cellular-noise",
+          "version": 1,
+          "params": {
+            "kind": {
+              "mode": "constant",
+              "value": {
+                "type": "enum",
+                "value": 2
+              }
+            },
+            "scale": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 4
+              }
+            },
+            "invert": {
+              "mode": "constant",
+              "value": {
+                "type": "bool",
+                "value": true
+              }
+            },
+            "evolution": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": {
+                    "type": "float",
+                    "value": 30
+                  },
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 10000,
+                  "value": {
+                    "type": "float",
+                    "value": 150
+                  },
+                  "interpolation": {
+                    "type": "hold"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "generator-5",
+      "kind": "generated",
+      "generator": {
+        "type": "effect",
+        "effect": {
+          "id": "alpha2.generator.checkerboard",
+          "version": 1,
+          "params": {
+            "size": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 0.2
+              }
+            },
+            "color_a": {
+              "mode": "constant",
+              "value": {
+                "type": "color",
+                "value": [
+                  0.9,
+                  0.3,
+                  0.1,
+                  1
+                ]
+              }
+            },
+            "color_b": {
+              "mode": "constant",
+              "value": {
+                "type": "color",
+                "value": [
+                  0.1,
+                  0.2,
+                  0.6,
+                  0.5
+                ]
+              }
+            },
+            "rotation": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 25
+              }
+            },
+            "offset": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": {
+                    "type": "vec2",
+                    "value": [
+                      0,
+                      0
+                    ]
+                  },
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 10000,
+                  "value": {
+                    "type": "vec2",
+                    "value": [
+                      0.15,
+                      0.05
+                    ]
+                  },
+                  "interpolation": {
+                    "type": "hold"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "generator-6",
+      "kind": "generated",
+      "generator": {
+        "type": "effect",
+        "effect": {
+          "id": "alpha2.generator.grid",
+          "version": 1,
+          "params": {
+            "size": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 0.25
+              }
+            },
+            "line_width": {
+              "mode": "constant",
+              "value": {
+                "type": "float",
+                "value": 0.03
+              }
+            },
+            "color": {
+              "mode": "constant",
+              "value": {
+                "type": "color",
+                "value": [
+                  0.2,
+                  0.8,
+                  0.9,
+                  1
+                ]
+              }
+            },
+            "background": {
+              "mode": "constant",
+              "value": {
+                "type": "color",
+                "value": [
+                  0.3,
+                  0.1,
+                  0.3,
+                  0.6
+                ]
+              }
+            },
+            "offset": {
+              "mode": "constant",
+              "value": {
+                "type": "vec2",
+                "value": [
+                  0.05,
+                  0.1
+                ]
+              }
+            },
+            "rotation": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": {
+                    "type": "float",
+                    "value": 0
+                  },
+                  "interpolation": {
+                    "type": "linear"
+                  }
+                },
+                {
+                  "time": 10000,
+                  "value": {
+                    "type": "float",
+                    "value": 40
+                  },
+                  "interpolation": {
+                    "type": "hold"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
     }
   ],
   "effect_resources": [
@@ -4827,6 +5357,90 @@
             "source_range": {
               "start": 20000,
               "end": 55000
+            }
+          },
+          {
+            "id": "generator-0",
+            "source_id": "generator-0",
+            "timeline_range": {
+              "start": 3095000,
+              "end": 3105000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 10000
+            }
+          },
+          {
+            "id": "generator-1",
+            "source_id": "generator-1",
+            "timeline_range": {
+              "start": 3105000,
+              "end": 3115000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 10000
+            }
+          },
+          {
+            "id": "generator-2",
+            "source_id": "generator-2",
+            "timeline_range": {
+              "start": 3115000,
+              "end": 3125000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 10000
+            }
+          },
+          {
+            "id": "generator-3",
+            "source_id": "generator-3",
+            "timeline_range": {
+              "start": 3125000,
+              "end": 3135000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 10000
+            }
+          },
+          {
+            "id": "generator-4",
+            "source_id": "generator-4",
+            "timeline_range": {
+              "start": 3135000,
+              "end": 3145000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 10000
+            }
+          },
+          {
+            "id": "generator-5",
+            "source_id": "generator-5",
+            "timeline_range": {
+              "start": 3145000,
+              "end": 3155000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 10000
+            }
+          },
+          {
+            "id": "generator-6",
+            "source_id": "generator-6",
+            "timeline_range": {
+              "start": 3155000,
+              "end": 3165000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 10000
             }
           }
         ],

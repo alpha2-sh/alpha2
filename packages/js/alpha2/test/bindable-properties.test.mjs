@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { bindableProperties, validateProject } from "../dist/project.js";
 
 const range = (start, end) => ({ start, end });
+const constant = (value) => ({ mode: "constant", value });
 
 function project() {
   return {
@@ -74,10 +75,68 @@ function project() {
               source_id: "a1",
               timeline_range: range(0, 120000),
               source_range: range(0, 120000),
+              audio: {
+                effects: [
+                  {
+                    type: "reverb",
+                    room_size: 0.5,
+                    damping: 0.5,
+                    mix: constant(0.25),
+                  },
+                ],
+              },
+            },
+          ],
+          audio: {
+            sends: [{ to: "b1" }],
+            effects: [
+              {
+                type: "compressor",
+                threshold_db: constant(-12),
+                ratio: constant(4),
+                attack_ms: 10,
+                release_ms: 100,
+              },
+            ],
+          },
+        },
+        { id: "subs", name: "Subs", kind: "caption", captions: { cues: [] } },
+      ],
+    },
+    audio: {
+      effects: [
+        {
+          type: "ducker",
+          sidechain: { bus: "b2" },
+          threshold: constant(0.1),
+          depth_db: constant(-12),
+          attack_ms: 5,
+          release_ms: 120,
+        },
+      ],
+      buses: [
+        {
+          id: "b1",
+          sends: [{ to: "b2" }, { to: "b2" }],
+          effects: [
+            {
+              type: "eq",
+              bands: [
+                {
+                  kind: "peaking",
+                  frequency_hz: constant(1000),
+                  q: constant(1),
+                },
+                {
+                  kind: "low_pass",
+                  frequency_hz: constant(8000),
+                  q: constant(0.7),
+                },
+              ],
             },
           ],
         },
-        { id: "subs", name: "Subs", kind: "caption", captions: { cues: [] } },
+        { id: "b2" },
       ],
     },
     data: [
@@ -132,6 +191,8 @@ function ownerObject(doc, owner) {
         (entry) => entry.from_clip === owner.from && entry.to_clip === owner.to,
       );
   if (owner.kind === "master") return doc;
+  if (owner.kind === "bus")
+    return doc.audio.buses.find((bus) => bus.id === owner.bus);
   throw new Error(owner.kind);
 }
 
@@ -155,6 +216,7 @@ const OWNERS = [
   { kind: "track", track: "subs" },
   { kind: "transition", track: "t1", from: "c1", to: "c2" },
   { kind: "master" },
+  { kind: "bus", bus: "b1" },
 ];
 
 test("the base project of the bindable properties test is valid", () => {
@@ -199,7 +261,39 @@ test("bindable properties follow the owner's kind and what the project has", () 
   assert.deepEqual(paths({ kind: "clip", clip: "c3" }), [
     "audio.gain",
     "audio.pan",
+    "audio.effects[0].mix",
   ]);
+  assert.deepEqual(paths({ kind: "track", track: "t1" }), [
+    "audio.gain",
+    "audio.pan",
+  ]);
+  assert.deepEqual(paths({ kind: "track", track: "t2" }), [
+    "audio.gain",
+    "audio.pan",
+    "audio.sends[0].gain",
+    "audio.effects[0].threshold_db",
+    "audio.effects[0].ratio",
+    "audio.effects[0].knee_db",
+    "audio.effects[0].makeup_db",
+  ]);
+  assert.deepEqual(paths({ kind: "master" }), [
+    "audio.gain",
+    "audio.effects[0].threshold",
+    "audio.effects[0].depth_db",
+  ]);
+  assert.deepEqual(paths({ kind: "bus", bus: "b1" }), [
+    "gain",
+    "pan",
+    "sends[0].gain",
+    "sends[1].gain",
+    "effects[0].bands[0].frequency_hz",
+    "effects[0].bands[0].q",
+    "effects[0].bands[0].gain_db",
+    "effects[0].bands[1].frequency_hz",
+    "effects[0].bands[1].q",
+    "effects[0].bands[1].gain_db",
+  ]);
+  assert.deepEqual(paths({ kind: "bus", bus: "missing" }), []);
   assert.deepEqual(paths({ kind: "track", track: "subs" }), ["captions"]);
   assert.deepEqual(paths({ kind: "clip", clip: "missing" }), []);
   assert.deepEqual(paths({ kind: "source", source: "v1" }), []);

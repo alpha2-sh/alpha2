@@ -156,6 +156,65 @@ test(
 );
 
 test(
+  "conform refuses a map over a channel the file does not list",
+  { skip },
+  async () => {
+    const wasm = await binding();
+    const mapped = (audio) => ({
+      ...project,
+      timeline: {
+        tracks: [
+          {
+            ...project.timeline.tracks[0],
+            clips: [{ ...project.timeline.tracks[0].clips[0], audio }],
+          },
+        ],
+      },
+    });
+    const listed = {
+      assets: [
+        {
+          source_id: "video",
+          revision: 0,
+          original: { state: "online", fingerprint: recorded },
+          audio_streams: [{ channels: 2 }, { channels: 4, default: true }],
+          proxies: [],
+        },
+      ],
+    };
+    const channel_map = {
+      left: [{ channel: 0 }],
+      right: [{ channel: 1 }, { channel: 2, gain: -0.5 }],
+    };
+    const fits = conformProject(
+      wasm,
+      mapped({ channel_map }),
+      listed,
+      "export_original",
+    );
+    assert.deepEqual(blockingIssues(fits), []);
+    const lacks = conformProject(
+      wasm,
+      mapped({ stream: 0, channel_map }),
+      listed,
+      "export_original",
+    );
+    assert.equal(lacks.ready, false);
+    assert.deepEqual(blockingIssues(lacks), [
+      {
+        sourceId: "video",
+        issue: {
+          kind: "audio_selection",
+          clip: "a",
+          reason: "channel 2 does not exist; the audio stream has 2 channels",
+          blocking: true,
+        },
+      },
+    ]);
+  },
+);
+
+test(
   "a composition scale with a zero denominator is refused as input, and the binding keeps working",
   { skip },
   async () => {

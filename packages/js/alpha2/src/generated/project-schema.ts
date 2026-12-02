@@ -17,6 +17,9 @@ export const MAX_ANIMATOR_SCALE = 10;
 /** Mirrors `alpha2_model::MAX_ASPECT_RATIO`. */
 export const MAX_ASPECT_RATIO = 10000;
 
+/** Mirrors `alpha2_model::MAX_AUDIO_BUSES`. */
+export const MAX_AUDIO_BUSES = 64;
+
 /** Mirrors `alpha2_model::MAX_AUDIO_CHANNELS`. */
 export const MAX_AUDIO_CHANNELS = 24;
 
@@ -25,6 +28,9 @@ export const MAX_AUDIO_DELAY_MS = 120000;
 
 /** Mirrors `alpha2_model::MAX_AUDIO_EFFECTS`. */
 export const MAX_AUDIO_EFFECTS = 8192;
+
+/** Mirrors `alpha2_model::MAX_AUDIO_SENDS`. */
+export const MAX_AUDIO_SENDS = 8;
 
 /** Mirrors `alpha2_model::MAX_CANVAS_DIMENSION`. */
 export const MAX_CANVAS_DIMENSION = 16384;
@@ -49,6 +55,9 @@ export const MAX_CAPTION_STYLES = 32;
 
 /** Mirrors `alpha2_model::MAX_CHAIN_EFFECTS`. */
 export const MAX_CHAIN_EFFECTS = 16;
+
+/** Mirrors `alpha2_model::MAX_CHANNEL_GAIN`. */
+export const MAX_CHANNEL_GAIN = 16;
 
 /** Mirrors `alpha2_model::MAX_CLASS_NAME_BYTES`. */
 export const MAX_CLASS_NAME_BYTES = 64;
@@ -113,6 +122,12 @@ export const MAX_DATA_VALUES = 4000000;
 /** Mirrors `alpha2_model::MAX_DATA_WORDS`. */
 export const MAX_DATA_WORDS = 200000;
 
+/** Mirrors `alpha2_model::MAX_DELAY_FEEDBACK`. */
+export const MAX_DELAY_FEEDBACK = 0.95;
+
+/** Mirrors `alpha2_model::MAX_DELAY_MS`. */
+export const MAX_DELAY_MS = 2000;
+
 /** Mirrors `alpha2_model::MAX_DERIVED_CUES`. */
 export const MAX_DERIVED_CUES = 65536;
 
@@ -136,6 +151,9 @@ export const MAX_EQ_GAIN_DB = 36;
 
 /** Mirrors `alpha2_model::MAX_EQ_Q`. */
 export const MAX_EQ_Q = 50;
+
+/** Mirrors `alpha2_model::MAX_EXPANDER_RANGE_DB`. */
+export const MAX_EXPANDER_RANGE_DB = 96;
 
 /** Mirrors `alpha2_model::MAX_FLEX_FACTOR`. */
 export const MAX_FLEX_FACTOR = 1000000;
@@ -173,11 +191,17 @@ export const MAX_HDR_PEAK_NITS = 10000;
 /** Mirrors `alpha2_model::MAX_HIGHLIGHT_TRANSITION`. */
 export const MAX_HIGHLIGHT_TRANSITION = 1200000;
 
+/** Mirrors `alpha2_model::MAX_HOLD_MS`. */
+export const MAX_HOLD_MS = 10000;
+
 /** Mirrors `alpha2_model::MAX_INLINED_NODES`. */
 export const MAX_INLINED_NODES = 65536;
 
 /** Mirrors `alpha2_model::MAX_KEYFRAMES`. */
 export const MAX_KEYFRAMES = 100000;
+
+/** Mirrors `alpha2_model::MAX_KNEE_DB`. */
+export const MAX_KNEE_DB = 24;
 
 /** Mirrors `alpha2_model::MAX_LATEX_BYTES`. */
 export const MAX_LATEX_BYTES = 4096;
@@ -224,6 +248,12 @@ export const MAX_LOOP_PASSES = 65536;
 /** Mirrors `alpha2_model::MAX_LOTTIE_DOCUMENT_BYTES`. */
 export const MAX_LOTTIE_DOCUMENT_BYTES = 16777216;
 
+/** Mirrors `alpha2_model::MAX_MAKEUP_DB`. */
+export const MAX_MAKEUP_DB = 24;
+
+/** Mirrors `alpha2_model::MAX_MATRIX_GAIN`. */
+export const MAX_MATRIX_GAIN = 4;
+
 /** Mirrors `alpha2_model::MAX_MERGE_LAYERS`. */
 export const MAX_MERGE_LAYERS = 32;
 
@@ -262,9 +292,6 @@ export const MAX_RUN_CLASSES = 8;
 
 /** Mirrors `alpha2_model::MAX_SAMPLE_RATE`. */
 export const MAX_SAMPLE_RATE = 96000;
-
-/** Mirrors `alpha2_model::MAX_SELECTED_CHANNELS`. */
-export const MAX_SELECTED_CHANNELS = 2;
 
 /** Mirrors `alpha2_model::MAX_SEQUENCE_FRAMES`. */
 export const MAX_SEQUENCE_FRAMES = 100000;
@@ -478,6 +505,9 @@ export const DATA_INTERPOLATION_VALUES: readonly DataInterpolation[] = [
 /** Every {@link DataSpace}, in the model's order. */
 export const DATA_SPACE_VALUES: readonly DataSpace[] = ["picture", "canvas"];
 
+/** Every {@link Detector}, in the model's order. */
+export const DETECTOR_VALUES: readonly Detector[] = ["peak", "rms"];
+
 /** Every {@link Display}, in the model's order. */
 export const DISPLAY_VALUES: readonly Display[] = ["flex", "grid"];
 
@@ -494,6 +524,11 @@ export const EQ_BAND_KIND_VALUES: readonly EqBandKind[] = [
   "peaking",
   "low_pass",
   "high_pass",
+  "low_shelf",
+  "high_shelf",
+  "notch",
+  "band_pass",
+  "all_pass",
 ];
 
 /** Every {@link Extrapolation}, in the model's order. */
@@ -652,6 +687,9 @@ export const RUN_STATE_VALUES: readonly RunState[] = [
   "active",
   "spoken",
 ];
+
+/** Every {@link SendTap}, in the model's order. */
+export const SEND_TAP_VALUES: readonly SendTap[] = ["post_fader", "pre_fader"];
 
 /** Every {@link Spread}, in the model's order. */
 export const SPREAD_VALUES: readonly Spread[] = ["pad", "repeat", "reflect"];
@@ -920,9 +958,70 @@ export type AnimatedPoint =
 export type AnimatorGrouping = "character" | "word" | "line" | "all";
 
 /**
- * A serializable single-input audio effect applied to a clip or track bus.
+ * A named bus: it sums what tracks and other buses route into it, runs its effects, and
+ * outputs through its fader to another bus or the master.
+ */
+export interface AudioBus {
+  /**
+   * Ordered effects applied to the summed input, at most `MAX_CHAIN_EFFECTS`.
+   *
+   * @defaultValue `[]`
+   */
+  readonly effects?: readonly AudioEffect[];
+  /**
+   * Animated linear bus amplitude constrained to `0..=MAX_GAIN`.
+   *
+   * @defaultValue `{"mode":"constant","value":1}`
+   */
+  readonly gain?: Animated<number>;
+  /**
+   * Stable identity, unique among the project's buses.
+   */
+  readonly id: BusId;
+  /**
+   * Silences this bus on its output, its sends and as a key.
+   *
+   * @defaultValue `false`
+   */
+  readonly muted?: boolean;
+  /**
+   * Display name.
+   *
+   * @defaultValue `""`
+   */
+  readonly name?: string;
+  /**
+   * The bus this one outputs to; absent is the master.
+   */
+  readonly output?: BusId | null;
+  /**
+   * Animated stereo position applied after the effects, from `-1` (left) to `1` (right).
+   *
+   * @defaultValue `{"mode":"constant","value":0}`
+   */
+  readonly pan?: Animated<number>;
+  /**
+   * Copies of this bus's signal sent into other buses, at most `MAX_AUDIO_SENDS`.
+   */
+  readonly sends?: readonly AudioSend[];
+  /**
+   * Restricts the mix to what flows through soloed tracks and buses when any sets this.
+   *
+   * @defaultValue `false`
+   */
+  readonly solo?: boolean;
+}
+
+/**
+ * A serializable audio effect applied to a clip, a track, a bus or the master.
  *
- * Sidechain ducking takes a second input, so it is authored per track through `Ducking`.
+ * An effect with a `sidechain` follows the level of that track or bus instead of its own
+ * input: its signal after its effects and before its fader and pan. A clip's effects take
+ * none.
+ *
+ * A parameter documented as animated is keyed in timeline time and takes effect at every 32nd
+ * sample of the effect's own input, counted from timeline zero; the value holds until the
+ * next such sample.
  */
 export type AudioEffect =
   | {
@@ -941,27 +1040,182 @@ export type AudioEffect =
        */
       readonly attack_ms: number;
       /**
+       * How the level is measured.
+       *
+       * @defaultValue `"peak"`
+       */
+      readonly detector?: Detector;
+      /**
+       * A filter before the detector.
+       */
+      readonly detector_filter?: DetectorFilter | null;
+      /**
+       * Animated width of the knee centred on the threshold, in decibels from 0 (a hard
+       * knee) to `MAX_KNEE_DB`.
+       *
+       * @defaultValue `{"mode":"constant","value":0}`
+       */
+      readonly knee_db?: Animated<number>;
+      /**
        * Lookahead in milliseconds, at most `MAX_LOOKAHEAD_MS`. Reported as graph latency.
        *
        * @defaultValue `0`
        */
       readonly lookahead_ms?: number;
       /**
-       * Downward ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`.
+       * Animated gain applied after the reduction, in decibels, at most `MAX_MAKEUP_DB`
+       * either way.
+       *
+       * @defaultValue `{"mode":"constant","value":0}`
        */
-      readonly ratio: number;
+      readonly makeup_db?: Animated<number>;
+      /**
+       * Animated downward ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`.
+       */
+      readonly ratio: Animated<number>;
       /**
        * Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
        */
       readonly release_ms: number;
       /**
-       * Level above which gain reduction begins, in decibels from `MIN_LEVEL_DB` to 0.
+       * The track or bus whose level drives the reduction; absent, the effect's own input.
        */
-      readonly threshold_db: number;
+      readonly sidechain?: AudioNodeRef | null;
       /**
-       * Lookahead dynamic range compression.
+       * Animated level above which gain reduction begins, in decibels from `MIN_LEVEL_DB`
+       * to 0.
+       */
+      readonly threshold_db: Animated<number>;
+      /**
+       * Lookahead dynamic range compression with linked channels.
+       *
+       * With the level `x`, the threshold `T`, the ratio `R` and the knee `W` in decibels, the
+       * gain is 0 dB while `2 (x - T) < -W`, `(1/R - 1) (x - T + W/2)^2 / (2 W)` while
+       * `2 |x - T| <= W`, and `T + (x - T) / R - x` above; the makeup gain is added to it.
        */
       readonly type: "compressor";
+    }
+  | {
+      /**
+       * Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
+       */
+      readonly attack_ms: number;
+      /**
+       * A filter before the detector.
+       */
+      readonly detector_filter?: DetectorFilter | null;
+      /**
+       * Hold time in milliseconds, at most `MAX_HOLD_MS`.
+       *
+       * @defaultValue `0`
+       */
+      readonly hold_ms?: number;
+      /**
+       * Lookahead in milliseconds, at most `MAX_LOOKAHEAD_MS`. Reported as graph latency.
+       *
+       * @defaultValue `0`
+       */
+      readonly lookahead_ms?: number;
+      /**
+       * Animated limit of the attenuation, in decibels from 0 to
+       * `MAX_EXPANDER_RANGE_DB`, which is the default.
+       *
+       * @defaultValue `{"mode":"constant","value":96}`
+       */
+      readonly range_db?: Animated<number>;
+      /**
+       * Animated ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`: under the threshold
+       * the output falls this many decibels for each decibel the level falls.
+       */
+      readonly ratio: Animated<number>;
+      /**
+       * Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
+       */
+      readonly release_ms: number;
+      /**
+       * The track or bus whose level drives the gain; absent, the effect's own input.
+       */
+      readonly sidechain?: AudioNodeRef | null;
+      /**
+       * Animated level below which attenuation begins, in decibels from `MIN_LEVEL_DB`
+       * to 0.
+       */
+      readonly threshold_db: Animated<number>;
+      /**
+       * Downward expansion with linked channels; with a high ratio, a gate.
+       *
+       * The level is a peak follower with the attack and release times. Under the threshold
+       * `T` a level `x` in decibels asks for `min((T - x) (R - 1), range_db)` decibels of
+       * attenuation. The gain opens with the attack time; before it closes it holds for
+       * `hold_ms`, then closes with the release time.
+       */
+      readonly type: "expander";
+    }
+  | {
+      /**
+       * Animated share of the delayed signal fed back into the line, from 0 to
+       * `MAX_DELAY_FEEDBACK`.
+       */
+      readonly feedback: Animated<number>;
+      /**
+       * Animated wet mix, in `0..=1`.
+       */
+      readonly mix: Animated<number>;
+      /**
+       * Delay time in milliseconds, from 1 to `MAX_DELAY_MS`.
+       */
+      readonly time_ms: number;
+      /**
+       * A feedback delay line: each channel repeats after `time_ms`. With the sample `x` and
+       * the line's oldest sample `d`, the line takes `x + feedback * d` and the output is
+       * `x * (1 - mix) + d * mix`. It adds no latency.
+       */
+      readonly type: "delay";
+    }
+  | {
+      /**
+       * The animated gains the left output takes from left and right, each at most
+       * `MAX_MATRIX_GAIN` either way.
+       */
+      readonly left: readonly [Animated<number>, Animated<number>];
+      /**
+       * The animated gains the right output takes from left and right, each at most
+       * `MAX_MATRIX_GAIN` either way.
+       */
+      readonly right: readonly [Animated<number>, Animated<number>];
+      /**
+       * A two-by-two gain matrix over the stereo pair: the left output is
+       * `left[0] * L + left[1] * R` and the right `right[0] * L + right[1] * R`. Width, swap,
+       * mono, polarity and balance are settings of it. A mono mix takes
+       * `((left[0] + left[1]) + (right[0] + right[1])) / 2` times the sample.
+       */
+      readonly type: "matrix";
+    }
+  | {
+      /**
+       * Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
+       */
+      readonly attack_ms: number;
+      /**
+       * Animated maximum attenuation in decibels, from `MIN_LEVEL_DB` to 0.
+       */
+      readonly depth_db: Animated<number>;
+      /**
+       * Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
+       */
+      readonly release_ms: number;
+      /**
+       * The track or bus whose level drives the attenuation.
+       */
+      readonly sidechain: AudioNodeRef;
+      /**
+       * Animated linear key level above which attenuation begins. Positive.
+       */
+      readonly threshold: Animated<number>;
+      /**
+       * Lowers the signal while its key sounds.
+       */
+      readonly type: "ducker";
     }
   | {
       /**
@@ -969,9 +1223,9 @@ export type AudioEffect =
        */
       readonly damping: number;
       /**
-       * Wet mix, in `0..=1`.
+       * Animated wet mix, in `0..=1`.
        */
-      readonly mix: number;
+      readonly mix: Animated<number>;
       /**
        * Room size, in `0..=1`.
        */
@@ -983,17 +1237,28 @@ export type AudioEffect =
     };
 
 /**
+ * A track or a bus, named by its id.
+ */
+export type AudioNodeRef =
+  | {
+      readonly track: TrackId;
+    }
+  | {
+      readonly bus: BusId;
+    };
+
+/**
  * Per-clip audio presentation controls.
  */
 export interface AudioProperties {
   /**
-   * The stream's channels the clip plays, by index. One index plays that channel as a mono
-   * source; two play a stereo pair, left then right. Absent plays every channel, folded by
-   * speaker position. At most two distinct indices.
+   * What each project channel plays of the stream's channels. Absent plays every channel,
+   * folded by speaker position.
    */
-  readonly channels?: readonly number[] | null;
+  readonly channel_map?: ChannelMap | null;
   /**
-   * Ordered single-input effects applied before the track bus, at most `MAX_CHAIN_EFFECTS`.
+   * Ordered effects applied before the track bus, at most `MAX_CHAIN_EFFECTS`. None takes
+   * a `sidechain`.
    *
    * @defaultValue `[]`
    */
@@ -1005,17 +1270,23 @@ export interface AudioProperties {
    */
   readonly fade_in?: MediaTime;
   /**
+   * Curve of the fade in.
+   *
+   * @defaultValue `"linear"`
+   */
+  readonly fade_in_shape?: FadeShape;
+  /**
    * Fade-out duration measured back from the clip's timeline end. Non-negative.
    *
    * @defaultValue `0`
    */
   readonly fade_out?: MediaTime;
   /**
-   * Curve used by both fades.
+   * Curve of the fade out.
    *
    * @defaultValue `"linear"`
    */
-  readonly fade_shape?: FadeShape;
+  readonly fade_out_shape?: FadeShape;
   /**
    * Animated linear amplitude constrained to `0..=MAX_GAIN`.
    *
@@ -1044,6 +1315,28 @@ export interface AudioProperties {
    * container order. Absent plays the stream the host picks by default.
    */
   readonly stream?: number | null;
+}
+
+/**
+ * A copy of a track's or bus's signal added into a bus.
+ */
+export interface AudioSend {
+  /**
+   * Animated linear amplitude of the copy, constrained to `0..=MAX_GAIN`.
+   *
+   * @defaultValue `{"mode":"constant","value":1}`
+   */
+  readonly gain?: Animated<number>;
+  /**
+   * Where the copy is taken.
+   *
+   * @defaultValue `"post_fader"`
+   */
+  readonly tap?: SendTap;
+  /**
+   * The bus that receives the copy.
+   */
+  readonly to: BusId;
 }
 
 /**
@@ -1078,6 +1371,11 @@ export type BlockEllipsis =
   | {
       readonly string: string;
     };
+
+/**
+ * A stable audio-bus identifier.
+ */
+export type BusId = string;
 
 /**
  * Whether a runtime may keep and reuse a clip's rendered picture.
@@ -1151,6 +1449,40 @@ export interface CaptionsFromWords {
    * timeline times; forbidden for a timeline-anchored set.
    */
   readonly track?: TrackId | null;
+}
+
+/**
+ * What the left and right channels play of a stream's channels: each a sum of weighted
+ * channels, where terms naming one channel add. A mono project plays the average of the two
+ * rows. At least one row has a term.
+ */
+export interface ChannelMap {
+  /**
+   * What the left channel plays, at most `alpha2_media::MAX_AUDIO_CHANNELS` terms; empty is
+   * silence.
+   */
+  readonly left: readonly ChannelTerm[];
+  /**
+   * What the right channel plays, at most `alpha2_media::MAX_AUDIO_CHANNELS` terms; empty
+   * is silence.
+   */
+  readonly right: readonly ChannelTerm[];
+}
+
+/**
+ * One channel of a stream and its weight in a row of a `ChannelMap`.
+ */
+export interface ChannelTerm {
+  /**
+   * A channel of the stream, by index from 0, below `alpha2_media::MAX_AUDIO_CHANNELS`.
+   */
+  readonly channel: number;
+  /**
+   * Its weight, at most `MAX_CHANNEL_GAIN` either way; negative inverts polarity.
+   *
+   * @defaultValue `1`
+   */
+  readonly gain?: number;
 }
 
 /**
@@ -1805,35 +2137,33 @@ export interface DataWord {
 }
 
 /**
+ * How a compressor measures the level it compresses by.
+ */
+export type Detector = "peak" | "rms";
+
+/**
+ * One static filter before a compressor's or expander's level detector, so that only a band
+ * of the detected signal drives the gain. A compressor with a high-pass here is a de-esser.
+ */
+export interface DetectorFilter {
+  /**
+   * Centre or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`.
+   */
+  readonly frequency_hz: number;
+  /**
+   * Filter shape. A peaking or shelving shape has a gain of 0 dB.
+   */
+  readonly kind: EqBandKind;
+  /**
+   * Resonance, within `EQ_Q_RANGE`.
+   */
+  readonly q: number;
+}
+
+/**
  * How a box lays its children out.
  */
 export type Display = "flex" | "grid";
-
-/**
- * Sidechain ducking authored on the track that is attenuated.
- */
-export interface Ducking {
-  /**
-   * Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
-   */
-  readonly attack_ms: number;
-  /**
-   * Maximum attenuation in decibels, from `MIN_LEVEL_DB` to 0.
-   */
-  readonly depth_db: number;
-  /**
-   * Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
-   */
-  readonly release_ms: number;
-  /**
-   * Track whose mixed output drives the envelope follower.
-   */
-  readonly sidechain_track: TrackId;
-  /**
-   * Linear level above which attenuation begins. Positive.
-   */
-  readonly threshold: number;
-}
 
 /**
  * Standard or high dynamic range; must agree with the transfer.
@@ -1956,30 +2286,38 @@ export type EffectValue =
  */
 export interface EqBand {
   /**
-   * Center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`.
+   * Animated center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`.
    */
-  readonly frequency_hz: number;
+  readonly frequency_hz: Animated<number>;
   /**
-   * Peaking gain in decibels, at most `MAX_EQ_GAIN_DB` either way. Ignored by the pass
-   * filters.
+   * Animated gain of a peaking or shelving band in decibels, at most `MAX_EQ_GAIN_DB`
+   * either way. Ignored by the other shapes.
    *
-   * @defaultValue `0`
+   * @defaultValue `{"mode":"constant","value":0}`
    */
-  readonly gain_db?: number;
+  readonly gain_db?: Animated<number>;
   /**
    * Filter shape.
    */
   readonly kind: EqBandKind;
   /**
-   * Resonance, within `EQ_Q_RANGE`. Larger values produce narrower bands.
+   * Animated resonance, within `EQ_Q_RANGE`. Larger values produce narrower bands.
    */
-  readonly q: number;
+  readonly q: Animated<number>;
 }
 
 /**
- * The filter shape of one equalizer band.
+ * The filter shape of one equalizer band, by the Audio EQ Cookbook's second-order forms.
  */
-export type EqBandKind = "peaking" | "low_pass" | "high_pass";
+export type EqBandKind =
+  | "peaking"
+  | "low_pass"
+  | "high_pass"
+  | "low_shelf"
+  | "high_shelf"
+  | "notch"
+  | "band_pass"
+  | "all_pass";
 
 /**
  * What a keyframed value does before its first keyframe or after its last.
@@ -2785,8 +3123,12 @@ export type MaskMode = "add" | "subtract" | "intersect";
  */
 export interface MasterAudio {
   /**
-   * Ordered single-input effects applied to the summed track buses, at most
-   * `MAX_CHAIN_EFFECTS`.
+   * Buses that tracks and other buses route into before the master, at most
+   * `MAX_AUDIO_BUSES`.
+   */
+  readonly buses?: readonly AudioBus[];
+  /**
+   * Ordered effects applied to what is routed to the master, at most `MAX_CHAIN_EFFECTS`.
    *
    * @defaultValue `[]`
    */
@@ -3632,6 +3974,11 @@ export interface RunTime {
    */
   readonly start: MediaTime;
 }
+
+/**
+ * Where a send takes its copy of the signal.
+ */
+export type SendTap = "post_fader" | "pre_fader";
 
 /**
  * A geometry alone, as a mask's outline is.
@@ -4997,14 +5344,7 @@ export interface Track {
  */
 export interface TrackAudio {
   /**
-   * Optional sidechain attenuation driven by another track.
-   *
-   * @defaultValue `null`
-   */
-  readonly ducking?: Ducking | null;
-  /**
-   * Ordered single-input effects applied to the summed clip signal, at most
-   * `MAX_CHAIN_EFFECTS`.
+   * Ordered effects applied to the summed clip signal, at most `MAX_CHAIN_EFFECTS`.
    *
    * @defaultValue `[]`
    */
@@ -5016,11 +5356,15 @@ export interface TrackAudio {
    */
   readonly gain?: Animated<number>;
   /**
-   * Silences this bus.
+   * Silences this bus on its output, its sends and as a key.
    *
    * @defaultValue `false`
    */
   readonly muted?: boolean;
+  /**
+   * The bus this track outputs to; absent is the master.
+   */
+  readonly output?: BusId | null;
   /**
    * Animated stereo position applied after the clip mix, from `-1` (left) to `1` (right).
    *
@@ -5028,7 +5372,11 @@ export interface TrackAudio {
    */
   readonly pan?: Animated<number>;
   /**
-   * Restricts the mix to soloed buses when any track sets this.
+   * Copies of this track's signal sent into buses, at most `MAX_AUDIO_SENDS`.
+   */
+  readonly sends?: readonly AudioSend[];
+  /**
+   * Restricts the mix to what flows through soloed tracks and buses when any sets this.
    *
    * @defaultValue `false`
    */

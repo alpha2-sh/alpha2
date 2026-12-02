@@ -6,6 +6,7 @@
 mod animation;
 mod audio;
 mod audio_load;
+mod audio_routing;
 mod bounded;
 mod caption;
 mod caption_import;
@@ -50,13 +51,19 @@ pub use animation::{
     PointKeyframe, SegmentShape, Vec2, VisualProperties,
 };
 pub use audio::{
-    AUDIO_EFFECT_STATE_MARGIN_MS, AudioEffect, AudioProperties, Ducking, EQ_FREQUENCY_RANGE_HZ,
-    EQ_Q_RANGE, EqBand, EqBandKind, FadeShape, Limiter, MAX_AUDIO_DELAY_MS, MAX_AUDIO_EFFECTS,
-    MAX_CHAIN_EFFECTS, MAX_COMPRESSOR_RATIO, MAX_ENVELOPE_MS, MAX_EQ_BANDS, MAX_EQ_GAIN_DB,
-    MAX_GAIN, MAX_LOOKAHEAD_MS, MAX_SELECTED_CHANNELS, MIN_LEVEL_DB, MasterAudio, REVERB_DELAY_MS,
+    AUDIO_EFFECT_STATE_MARGIN_MS, AudioBus, AudioEffect, AudioEffectParam, AudioNodeRef,
+    AudioProperties, AudioSend, ChannelMap, ChannelTerm, Detector, DetectorFilter,
+    EQ_FREQUENCY_RANGE_HZ, EQ_Q_RANGE, EqBand, EqBandKind, FadeShape, Limiter, MAX_AUDIO_BUSES,
+    MAX_AUDIO_DELAY_MS, MAX_AUDIO_EFFECTS, MAX_AUDIO_SENDS, MAX_CHAIN_EFFECTS, MAX_CHANNEL_GAIN,
+    MAX_COMPRESSOR_RATIO, MAX_DELAY_FEEDBACK, MAX_DELAY_MS, MAX_ENVELOPE_MS, MAX_EQ_BANDS,
+    MAX_EQ_GAIN_DB, MAX_EXPANDER_RANGE_DB, MAX_GAIN, MAX_HOLD_MS, MAX_KNEE_DB, MAX_LOOKAHEAD_MS,
+    MAX_MAKEUP_DB, MAX_MATRIX_GAIN, MIN_LEVEL_DB, MasterAudio, REVERB_DELAY_MS, SendTap,
     TrackAudio,
 };
 pub use audio_load::AudioEffectLoad;
+pub use audio_routing::{
+    AudioAlignment, AudioEdge, AudioEdgeKind, AudioLiveness, AudioNode, AudioRouting, AudioSink,
+};
 pub use caption::{
     CaptionCue, Captions, MAX_CAPTION_FONT_SIZE, MAX_CAPTION_NAME_BYTES, MAX_CAPTION_STYLES,
     MAX_DERIVED_CUES, TextStylePatch, WORD_PAUSE_TICKS, clip_runs, end_cues_where_the_next_starts,
@@ -95,7 +102,9 @@ pub use error::{
 };
 pub use fingerprint::{AudioStreamShape, MediaFingerprint, StreamTopology, VideoStreamShape};
 pub use generator::{Generator, GradientStop, MAX_GRADIENT_STOPS, Paint, Rgba, Spread};
-pub use ids::{ClipId, CompositionId, DataSetId, EffectResourceId, NodeId, ProjectId, TrackId};
+pub use ids::{
+    BusId, ClipId, CompositionId, DataSetId, EffectResourceId, NodeId, ProjectId, TrackId,
+};
 pub use layout::{
     ASPECT_RATIO_RANGE, AlignContent, AlignItems, Display, FlexDirection, FlexWrap, GeneratorIssue,
     GridAutoFlow, JustifyContent, LAYOUT_TEXT_DEFAULTS, LayoutBorder, LayoutFontSizeFit,

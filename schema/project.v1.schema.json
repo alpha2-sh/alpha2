@@ -591,8 +591,81 @@
         }
       ]
     },
+    "AudioBus": {
+      "additionalProperties": false,
+      "description": "A named bus: it sums what tracks and other buses route into it, runs its effects, and\noutputs through its fader to another bus or the master.",
+      "properties": {
+        "effects": {
+          "default": [],
+          "description": "Ordered effects applied to the summed input, at most [`MAX_CHAIN_EFFECTS`].",
+          "items": {
+            "$ref": "#/$defs/AudioEffect"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "gain": {
+          "$ref": "#/$defs/Animated_float",
+          "default": {
+            "mode": "constant",
+            "value": 1.0
+          },
+          "description": "Animated linear bus amplitude constrained to `0..=MAX_GAIN`."
+        },
+        "id": {
+          "$ref": "#/$defs/BusId",
+          "description": "Stable identity, unique among the project's buses."
+        },
+        "muted": {
+          "default": false,
+          "description": "Silences this bus on its output, its sends and as a key.",
+          "type": "boolean"
+        },
+        "name": {
+          "default": "",
+          "description": "Display name.",
+          "type": "string"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BusId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bus this one outputs to; absent is the master."
+        },
+        "pan": {
+          "$ref": "#/$defs/Animated_float",
+          "default": {
+            "mode": "constant",
+            "value": 0.0
+          },
+          "description": "Animated stereo position applied after the effects, from `-1` (left) to `1` (right)."
+        },
+        "sends": {
+          "description": "Copies of this bus's signal sent into other buses, at most [`MAX_AUDIO_SENDS`].",
+          "items": {
+            "$ref": "#/$defs/AudioSend"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "solo": {
+          "default": false,
+          "description": "Restricts the mix to what flows through soloed tracks and buses when any sets this.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "AudioEffect": {
-      "description": "A serializable single-input audio effect applied to a clip or track bus.\n\nSidechain ducking takes a second input, so it is authored per track through [`Ducking`].",
+      "description": "A serializable audio effect applied to a clip, a track, a bus or the master.\n\nAn effect with a `sidechain` follows the level of that track or bus instead of its own\ninput: its signal after its effects and before its fader and pan. A clip's effects take\nnone.\n\nA parameter documented as animated is keyed in timeline time and takes effect at every 32nd\nsample of the effect's own input, counted from timeline zero; the value holds until the\nnext such sample.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -619,12 +692,36 @@
         },
         {
           "additionalProperties": false,
-          "description": "Lookahead dynamic range compression.",
+          "description": "Lookahead dynamic range compression with linked channels.\n\nWith the level `x`, the threshold `T`, the ratio `R` and the knee `W` in decibels, the\ngain is 0 dB while `2 (x - T) < -W`, `(1/R - 1) (x - T + W/2)^2 / (2 W)` while\n`2 |x - T| <= W`, and `T + (x - T) / R - x` above; the makeup gain is added to it.",
           "properties": {
             "attack_ms": {
               "description": "Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
               "format": "float",
               "type": "number"
+            },
+            "detector": {
+              "$ref": "#/$defs/Detector",
+              "default": "peak",
+              "description": "How the level is measured."
+            },
+            "detector_filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DetectorFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A filter before the detector."
+            },
+            "knee_db": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "Animated width of the knee centred on the threshold, in decibels from 0 (a hard\nknee) to [`MAX_KNEE_DB`]."
             },
             "lookahead_ms": {
               "default": 0.0,
@@ -632,20 +729,37 @@
               "format": "float",
               "type": "number"
             },
+            "makeup_db": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "Animated gain applied after the reduction, in decibels, at most [`MAX_MAKEUP_DB`]\neither way."
+            },
             "ratio": {
-              "description": "Downward ratio, from one (unity) to [`MAX_COMPRESSOR_RATIO`].",
-              "format": "float",
-              "type": "number"
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated downward ratio, from one (unity) to [`MAX_COMPRESSOR_RATIO`]."
             },
             "release_ms": {
               "description": "Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
               "format": "float",
               "type": "number"
             },
+            "sidechain": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AudioNodeRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The track or bus whose level drives the reduction; absent, the effect's own input."
+            },
             "threshold_db": {
-              "description": "Level above which gain reduction begins, in decibels from [`MIN_LEVEL_DB`] to 0.",
-              "format": "float",
-              "type": "number"
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated level above which gain reduction begins, in decibels from [`MIN_LEVEL_DB`]\nto 0."
             },
             "type": {
               "const": "compressor",
@@ -663,6 +777,189 @@
         },
         {
           "additionalProperties": false,
+          "description": "Downward expansion with linked channels; with a high ratio, a gate.\n\nThe level is a peak follower with the attack and release times. Under the threshold\n`T` a level `x` in decibels asks for `min((T - x) (R - 1), range_db)` decibels of\nattenuation. The gain opens with the attack time; before it closes it holds for\n`hold_ms`, then closes with the release time.",
+          "properties": {
+            "attack_ms": {
+              "description": "Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "detector_filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DetectorFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A filter before the detector."
+            },
+            "hold_ms": {
+              "default": 0.0,
+              "description": "Hold time in milliseconds, at most [`MAX_HOLD_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "lookahead_ms": {
+              "default": 0.0,
+              "description": "Lookahead in milliseconds, at most [`MAX_LOOKAHEAD_MS`]. Reported as graph latency.",
+              "format": "float",
+              "type": "number"
+            },
+            "range_db": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 96.0
+              },
+              "description": "Animated limit of the attenuation, in decibels from 0 to\n[`MAX_EXPANDER_RANGE_DB`], which is the default."
+            },
+            "ratio": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated ratio, from one (unity) to [`MAX_COMPRESSOR_RATIO`]: under the threshold\nthe output falls this many decibels for each decibel the level falls."
+            },
+            "release_ms": {
+              "description": "Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "sidechain": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AudioNodeRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The track or bus whose level drives the gain; absent, the effect's own input."
+            },
+            "threshold_db": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated level below which attenuation begins, in decibels from [`MIN_LEVEL_DB`]\nto 0."
+            },
+            "type": {
+              "const": "expander",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "threshold_db",
+            "ratio",
+            "attack_ms",
+            "release_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A feedback delay line: each channel repeats after `time_ms`. With the sample `x` and\nthe line's oldest sample `d`, the line takes `x + feedback * d` and the output is\n`x * (1 - mix) + d * mix`. It adds no latency.",
+          "properties": {
+            "feedback": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated share of the delayed signal fed back into the line, from 0 to\n[`MAX_DELAY_FEEDBACK`]."
+            },
+            "mix": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated wet mix, in `0..=1`."
+            },
+            "time_ms": {
+              "description": "Delay time in milliseconds, from 1 to [`MAX_DELAY_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "type": {
+              "const": "delay",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "time_ms",
+            "feedback",
+            "mix"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A two-by-two gain matrix over the stereo pair: the left output is\n`left[0] * L + left[1] * R` and the right `right[0] * L + right[1] * R`. Width, swap,\nmono, polarity and balance are settings of it. A mono mix takes\n`((left[0] + left[1]) + (right[0] + right[1])) / 2` times the sample.",
+          "properties": {
+            "left": {
+              "description": "The animated gains the left output takes from left and right, each at most\n[`MAX_MATRIX_GAIN`] either way.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "right": {
+              "description": "The animated gains the right output takes from left and right, each at most\n[`MAX_MATRIX_GAIN`] either way.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": {
+              "const": "matrix",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Lowers the signal while its key sounds.",
+          "properties": {
+            "attack_ms": {
+              "description": "Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "depth_db": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated maximum attenuation in decibels, from [`MIN_LEVEL_DB`] to 0."
+            },
+            "release_ms": {
+              "description": "Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "sidechain": {
+              "$ref": "#/$defs/AudioNodeRef",
+              "description": "The track or bus whose level drives the attenuation."
+            },
+            "threshold": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated linear key level above which attenuation begins. Positive."
+            },
+            "type": {
+              "const": "ducker",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sidechain",
+            "threshold",
+            "depth_db",
+            "attack_ms",
+            "release_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Schroeder reverberation.",
           "properties": {
             "damping": {
@@ -671,9 +968,8 @@
               "type": "number"
             },
             "mix": {
-              "description": "Wet mix, in `0..=1`.",
-              "format": "float",
-              "type": "number"
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated wet mix, in `0..=1`."
             },
             "room_size": {
               "description": "Room size, in `0..=1`.",
@@ -695,27 +991,55 @@
         }
       ]
     },
+    "AudioNodeRef": {
+      "description": "A track or a bus, named by its id.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A track.",
+          "properties": {
+            "track": {
+              "$ref": "#/$defs/TrackId"
+            }
+          },
+          "required": [
+            "track"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A bus.",
+          "properties": {
+            "bus": {
+              "$ref": "#/$defs/BusId"
+            }
+          },
+          "required": [
+            "bus"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "AudioProperties": {
       "additionalProperties": false,
       "description": "Per-clip audio presentation controls.",
       "properties": {
-        "channels": {
-          "description": "The stream's channels the clip plays, by index. One index plays that channel as a mono\nsource; two play a stereo pair, left then right. Absent plays every channel, folded by\nspeaker position. At most two distinct indices.",
-          "items": {
-            "format": "uint32",
-            "maximum": 4294967295,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "maxItems": 2,
-          "type": [
-            "array",
-            "null"
-          ]
+        "channel_map": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChannelMap"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What each project channel plays of the stream's channels. Absent plays every channel,\nfolded by speaker position."
         },
         "effects": {
           "default": [],
-          "description": "Ordered single-input effects applied before the track bus, at most [`MAX_CHAIN_EFFECTS`].",
+          "description": "Ordered effects applied before the track bus, at most [`MAX_CHAIN_EFFECTS`]. None takes\na `sidechain`.",
           "items": {
             "$ref": "#/$defs/AudioEffect"
           },
@@ -727,15 +1051,20 @@
           "default": 0,
           "description": "Fade-in duration measured from the clip's timeline start. Non-negative."
         },
+        "fade_in_shape": {
+          "$ref": "#/$defs/FadeShape",
+          "default": "linear",
+          "description": "Curve of the fade in."
+        },
         "fade_out": {
           "$ref": "#/$defs/MediaTime",
           "default": 0,
           "description": "Fade-out duration measured back from the clip's timeline end. Non-negative."
         },
-        "fade_shape": {
+        "fade_out_shape": {
           "$ref": "#/$defs/FadeShape",
           "default": "linear",
-          "description": "Curve used by both fades."
+          "description": "Curve of the fade out."
         },
         "gain": {
           "$ref": "#/$defs/Animated_float",
@@ -773,6 +1102,33 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "AudioSend": {
+      "additionalProperties": false,
+      "description": "A copy of a track's or bus's signal added into a bus.",
+      "properties": {
+        "gain": {
+          "$ref": "#/$defs/Animated_float",
+          "default": {
+            "mode": "constant",
+            "value": 1.0
+          },
+          "description": "Animated linear amplitude of the copy, constrained to `0..=MAX_GAIN`."
+        },
+        "tap": {
+          "$ref": "#/$defs/SendTap",
+          "default": "post_fader",
+          "description": "Where the copy is taken."
+        },
+        "to": {
+          "$ref": "#/$defs/BusId",
+          "description": "The bus that receives the copy."
+        }
+      },
+      "required": [
+        "to"
+      ],
       "type": "object"
     },
     "AudioStreamShape": {
@@ -842,6 +1198,11 @@
           "type": "object"
         }
       ]
+    },
+    "BusId": {
+      "description": "A stable audio-bus identifier.",
+      "minLength": 1,
+      "type": "string"
     },
     "CacheIntent": {
       "description": "Whether a runtime may keep and reuse a clip's rendered picture.",
@@ -993,6 +1354,56 @@
       ],
       "type": "object"
     },
+    "ChannelMap": {
+      "additionalProperties": false,
+      "description": "What the left and right channels play of a stream's channels: each a sum of weighted\nchannels, where terms naming one channel add. A mono project plays the average of the two\nrows. At least one row has a term.",
+      "properties": {
+        "left": {
+          "description": "What the left channel plays, at most [`alpha2_media::MAX_AUDIO_CHANNELS`] terms; empty is\nsilence.",
+          "items": {
+            "$ref": "#/$defs/ChannelTerm"
+          },
+          "maxItems": 24,
+          "type": "array"
+        },
+        "right": {
+          "description": "What the right channel plays, at most [`alpha2_media::MAX_AUDIO_CHANNELS`] terms; empty\nis silence.",
+          "items": {
+            "$ref": "#/$defs/ChannelTerm"
+          },
+          "maxItems": 24,
+          "type": "array"
+        }
+      },
+      "required": [
+        "left",
+        "right"
+      ],
+      "type": "object"
+    },
+    "ChannelTerm": {
+      "additionalProperties": false,
+      "description": "One channel of a stream and its weight in a row of a [`ChannelMap`].",
+      "properties": {
+        "channel": {
+          "description": "A channel of the stream, by index from 0, below [`alpha2_media::MAX_AUDIO_CHANNELS`].",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gain": {
+          "default": 1.0,
+          "description": "Its weight, at most [`MAX_CHANNEL_GAIN`] either way; negative inverts polarity.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "channel"
+      ],
+      "type": "object"
+    },
     "Clip": {
       "additionalProperties": false,
       "description": "A reference to a source over independent timeline and source ranges.",
@@ -1002,8 +1413,9 @@
           "default": {
             "effects": [],
             "fade_in": 0,
+            "fade_in_shape": "linear",
             "fade_out": 0,
-            "fade_shape": "linear",
+            "fade_out_shape": "linear",
             "gain": {
               "mode": "constant",
               "value": 1.0
@@ -2144,6 +2556,47 @@
       ],
       "type": "object"
     },
+    "Detector": {
+      "description": "How a compressor measures the level it compresses by.",
+      "oneOf": [
+        {
+          "const": "peak",
+          "description": "The largest sample magnitude, smoothed by the attack and release.",
+          "type": "string"
+        },
+        {
+          "const": "rms",
+          "description": "The square root of the mean square, smoothed by the attack and release: a sine reads\n3 dB under its peak.",
+          "type": "string"
+        }
+      ]
+    },
+    "DetectorFilter": {
+      "additionalProperties": false,
+      "description": "One static filter before a compressor's or expander's level detector, so that only a band\nof the detected signal drives the gain. A compressor with a high-pass here is a de-esser.",
+      "properties": {
+        "frequency_hz": {
+          "description": "Centre or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].",
+          "format": "float",
+          "type": "number"
+        },
+        "kind": {
+          "$ref": "#/$defs/EqBandKind",
+          "description": "Filter shape. A peaking or shelving shape has a gain of 0 dB."
+        },
+        "q": {
+          "description": "Resonance, within [`EQ_Q_RANGE`].",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind",
+        "frequency_hz",
+        "q"
+      ],
+      "type": "object"
+    },
     "Display": {
       "description": "How a box lays its children out.",
       "oneOf": [
@@ -2158,44 +2611,6 @@
           "type": "string"
         }
       ]
-    },
-    "Ducking": {
-      "additionalProperties": false,
-      "description": "Sidechain ducking authored on the track that is attenuated.",
-      "properties": {
-        "attack_ms": {
-          "description": "Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
-          "format": "float",
-          "type": "number"
-        },
-        "depth_db": {
-          "description": "Maximum attenuation in decibels, from [`MIN_LEVEL_DB`] to 0.",
-          "format": "float",
-          "type": "number"
-        },
-        "release_ms": {
-          "description": "Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
-          "format": "float",
-          "type": "number"
-        },
-        "sidechain_track": {
-          "$ref": "#/$defs/TrackId",
-          "description": "Track whose mixed output drives the envelope follower."
-        },
-        "threshold": {
-          "description": "Linear level above which attenuation begins. Positive.",
-          "format": "float",
-          "type": "number"
-        }
-      },
-      "required": [
-        "sidechain_track",
-        "threshold",
-        "depth_db",
-        "attack_ms",
-        "release_ms"
-      ],
-      "type": "object"
     },
     "DynamicRange": {
       "description": "Standard or high dynamic range; must agree with the transfer.",
@@ -2448,24 +2863,24 @@
       "description": "A single equalizer section stored independently from its DSP implementation.",
       "properties": {
         "frequency_hz": {
-          "description": "Center or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Animated_float",
+          "description": "Animated center or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`]."
         },
         "gain_db": {
-          "default": 0.0,
-          "description": "Peaking gain in decibels, at most [`MAX_EQ_GAIN_DB`] either way. Ignored by the pass\nfilters.",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Animated_float",
+          "default": {
+            "mode": "constant",
+            "value": 0.0
+          },
+          "description": "Animated gain of a peaking or shelving band in decibels, at most [`MAX_EQ_GAIN_DB`]\neither way. Ignored by the other shapes."
         },
         "kind": {
           "$ref": "#/$defs/EqBandKind",
           "description": "Filter shape."
         },
         "q": {
-          "description": "Resonance, within [`EQ_Q_RANGE`]. Larger values produce narrower bands.",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Animated_float",
+          "description": "Animated resonance, within [`EQ_Q_RANGE`]. Larger values produce narrower bands."
         }
       },
       "required": [
@@ -2476,7 +2891,7 @@
       "type": "object"
     },
     "EqBandKind": {
-      "description": "The filter shape of one equalizer band.",
+      "description": "The filter shape of one equalizer band, by the Audio EQ Cookbook's second-order forms.",
       "oneOf": [
         {
           "const": "peaking",
@@ -2491,6 +2906,31 @@
         {
           "const": "high_pass",
           "description": "Second-order high-pass.",
+          "type": "string"
+        },
+        {
+          "const": "low_shelf",
+          "description": "Raises or lowers everything below the corner by `gain_db`, half of it at the corner.",
+          "type": "string"
+        },
+        {
+          "const": "high_shelf",
+          "description": "Raises or lowers everything above the corner by `gain_db`, half of it at the corner.",
+          "type": "string"
+        },
+        {
+          "const": "notch",
+          "description": "Removes the centre frequency and passes the rest.",
+          "type": "string"
+        },
+        {
+          "const": "band_pass",
+          "description": "Passes the centre frequency at unity and falls away on both sides.",
+          "type": "string"
+        },
+        {
+          "const": "all_pass",
+          "description": "Passes every frequency at unity and turns the phase through 180 degrees at the centre.",
           "type": "string"
         }
       ]
@@ -4825,9 +5265,17 @@
       "additionalProperties": false,
       "description": "Project-wide master bus settings.",
       "properties": {
+        "buses": {
+          "description": "Buses that tracks and other buses route into before the master, at most\n[`MAX_AUDIO_BUSES`].",
+          "items": {
+            "$ref": "#/$defs/AudioBus"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
         "effects": {
           "default": [],
-          "description": "Ordered single-input effects applied to the summed track buses, at most\n[`MAX_CHAIN_EFFECTS`].",
+          "description": "Ordered effects applied to what is routed to the master, at most [`MAX_CHAIN_EFFECTS`].",
           "items": {
             "$ref": "#/$defs/AudioEffect"
           },
@@ -6316,6 +6764,21 @@
         "end"
       ],
       "type": "object"
+    },
+    "SendTap": {
+      "description": "Where a send takes its copy of the signal.",
+      "oneOf": [
+        {
+          "const": "post_fader",
+          "description": "After the fader and pan.",
+          "type": "string"
+        },
+        {
+          "const": "pre_fader",
+          "description": "After the effects, before the fader and pan.",
+          "type": "string"
+        }
+      ]
     },
     "ShapeGeometry": {
       "description": "A geometry alone, as a mask's outline is.",
@@ -8386,7 +8849,6 @@
         "audio": {
           "$ref": "#/$defs/TrackAudio",
           "default": {
-            "ducking": null,
             "effects": [],
             "gain": {
               "mode": "constant",
@@ -8455,21 +8917,9 @@
       "additionalProperties": false,
       "description": "Per-track audio bus controls.",
       "properties": {
-        "ducking": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Ducking"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Optional sidechain attenuation driven by another track."
-        },
         "effects": {
           "default": [],
-          "description": "Ordered single-input effects applied to the summed clip signal, at most\n[`MAX_CHAIN_EFFECTS`].",
+          "description": "Ordered effects applied to the summed clip signal, at most [`MAX_CHAIN_EFFECTS`].",
           "items": {
             "$ref": "#/$defs/AudioEffect"
           },
@@ -8486,8 +8936,19 @@
         },
         "muted": {
           "default": false,
-          "description": "Silences this bus.",
+          "description": "Silences this bus on its output, its sends and as a key.",
           "type": "boolean"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BusId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bus this track outputs to; absent is the master."
         },
         "pan": {
           "$ref": "#/$defs/Animated_float",
@@ -8497,9 +8958,17 @@
           },
           "description": "Animated stereo position applied after the clip mix, from `-1` (left) to `1` (right)."
         },
+        "sends": {
+          "description": "Copies of this track's signal sent into buses, at most [`MAX_AUDIO_SENDS`].",
+          "items": {
+            "$ref": "#/$defs/AudioSend"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
         "solo": {
           "default": false,
-          "description": "Restricts the mix to soloed buses when any track sets this.",
+          "description": "Restricts the mix to what flows through soloed tracks and buses when any sets this.",
           "type": "boolean"
         }
       },

@@ -9,14 +9,14 @@ use std::sync::Arc;
 
 use alpha2_media::SourceId;
 use alpha2_model::{
-    Animated, AnimatedPoint, CaptionCue, Captions, Clip, ClipComposition, ClipEffect, ClipId,
-    ClipTransition, Composition, CompositionId, CompositionNode, Ducking, Easing, EffectValue,
-    ErrorSubject, FontSizeFit, Generator, Interpolation, Keyframe, LayoutNode, LineClamp, LoopMode,
-    MediaKind as ModelKind, MediaSource, MergeLayer, ModelError, NodeId, NodeOp, Paint, Project,
-    ProjectId, ProjectSettings, RangeShape, RangeUnits, RectangleGeometry, Rgb, Rgba,
-    ShapeGeometry, ShapeMask, TextAlign, TextAnimator, TextAnimatorProperties, TextBackground,
-    TextSelector, TextStyle, TimeMap, TimeScale, Timeline, Track, TrackId, TrackKind, Vec2,
-    VisualProperties,
+    Animated, AnimatedPoint, AudioEffect, AudioNodeRef, CaptionCue, Captions, Clip,
+    ClipComposition, ClipEffect, ClipId, ClipTransition, Composition, CompositionId,
+    CompositionNode, Easing, EffectValue, ErrorSubject, FontSizeFit, Generator, Interpolation,
+    Keyframe, LayoutNode, LineClamp, LoopMode, MediaKind as ModelKind, MediaSource, MergeLayer,
+    ModelError, NodeId, NodeOp, Paint, Project, ProjectId, ProjectSettings, RangeShape, RangeUnits,
+    RectangleGeometry, Rgb, Rgba, ShapeGeometry, ShapeMask, TextAlign, TextAnimator,
+    TextAnimatorProperties, TextBackground, TextSelector, TextStyle, TimeMap, TimeScale, Timeline,
+    Track, TrackId, TrackKind, Vec2, VisualProperties,
 };
 use alpha2_model::{
     Dash, EllipseGeometry, FillRule, GradientStop, PathGeometry, PolystarGeometry, ShapeItem,
@@ -950,7 +950,8 @@ impl<'a> Context<'a> {
                 faded = true;
             }
             if faded && !own {
-                audio.fade_shape = alpha2_model::FadeShape::EqualPower;
+                audio.fade_in_shape = alpha2_model::FadeShape::EqualPower;
+                audio.fade_out_shape = alpha2_model::FadeShape::EqualPower;
             }
         }
     }
@@ -4591,10 +4592,10 @@ fn assemble(
                     ));
                 }
             };
-            track.audio.ducking = Some(Ducking {
-                sidechain_track: sidechain,
-                threshold: 0.05,
-                depth_db: *depth,
+            track.audio.effects.push(AudioEffect::Ducker {
+                sidechain: AudioNodeRef::Track(sidechain),
+                threshold: 0.05.into(),
+                depth_db: (*depth).into(),
                 attack_ms: 20.0,
                 release_ms: 300.0,
             });
