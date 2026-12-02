@@ -134,6 +134,11 @@ const fn wraps_at_the_last_keyframe(after: Extrapolation) -> bool {
     matches!(after, Extrapolation::Repeat | Extrapolation::RepeatOffset)
 }
 
+#[expect(
+    clippy::inline_always,
+    reason = "returned through memory, a segment costs an audio envelope more than its arithmetic"
+)]
+#[inline(always)]
 pub(crate) fn read<K: Key>(
     keys: &[K],
     before: Extrapolation,
@@ -143,6 +148,9 @@ pub(crate) fn read<K: Key>(
     let [first, .., last] = keys else {
         return (inside(keys, time), 0);
     };
+    if first.time() <= time && time < last.time() {
+        return (inside(keys, time), 0);
+    }
     match placed(first.time(), last.time(), time, before, after) {
         Placed::Inside { time, passes } => (inside(keys, time), passes),
         Placed::Beyond { ticks } => (beyond(keys, ticks), 0),
@@ -164,6 +172,11 @@ pub(crate) fn held<K: Key>(
     keys.get(next.saturating_sub(1))
 }
 
+#[expect(
+    clippy::inline_always,
+    reason = "returned through memory, a segment costs an audio envelope more than its arithmetic"
+)]
+#[inline(always)]
 fn inside<K: Key>(keys: &[K], time: MediaTime) -> NumberSegment<'_, K> {
     let timed = NumberSegment::Timed;
     let next = keys.partition_point(|key| key.time() <= time);

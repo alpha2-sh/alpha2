@@ -764,8 +764,14 @@ fn segment<T>(
 
 #[allow(clippy::cast_precision_loss)]
 pub(crate) fn interpolation_amount(start: MediaTime, end: MediaTime, time: MediaTime) -> f64 {
-    (i128::from(time.ticks()) - i128::from(start.ticks())) as f64
-        / (i128::from(end.ticks()) - i128::from(start.ticks())) as f64
+    let (start, end, time) = (start.ticks(), end.ticks(), time.ticks());
+    match (time.checked_sub(start), end.checked_sub(start)) {
+        (Some(elapsed), Some(length)) => elapsed as f64 / length as f64,
+        _ => {
+            (i128::from(time) - i128::from(start)) as f64
+                / (i128::from(end) - i128::from(start)) as f64
+        }
+    }
 }
 
 /// Linear interpolation clamped to finite `f32`, since overshoot can exceed its range.

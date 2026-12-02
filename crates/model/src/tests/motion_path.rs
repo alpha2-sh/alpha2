@@ -132,6 +132,7 @@ fn the_lint_names_the_distance_of_an_unreached_key() {
     );
 }
 
+#[cfg(feature = "schema")]
 #[test]
 fn the_schema_bounds_the_path_of_a_position() {
     let schema = crate::project_json_schema();

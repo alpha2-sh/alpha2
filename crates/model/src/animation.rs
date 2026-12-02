@@ -962,10 +962,11 @@ impl Interpolation {
     /// What the segment does at linear `progress` (clamped to `0..=1` for an amount). The
     /// keyframe sampler places `steps` by whole ticks instead ([`Steps::index`]).
     #[must_use]
+    #[inline]
     pub fn shape(&self, progress: f64) -> SegmentShape {
         match self {
             Self::Hold => SegmentShape::Hold,
-            Self::Linear => SegmentShape::Amount(Easing::Linear.apply(progress)),
+            Self::Linear => SegmentShape::Amount(progress.clamp(0.0, 1.0)),
             Self::CubicBezier(curve) => SegmentShape::Amount(curve.apply(progress)),
             Self::ValueBezier(curve) => SegmentShape::Value(*curve),
             Self::Steps(steps) => SegmentShape::Amount(steps.apply(progress)),
