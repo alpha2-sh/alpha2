@@ -10,11 +10,13 @@ use alpha2_time::{MediaTime, TICKS_PER_SECOND, TimeRange};
 
 mod materialize;
 mod tangents;
+mod within;
 
 pub use materialize::materialize;
 pub use tangents::{
     AutoTangent, auto_tangents, contain, from_handle_points, from_slopes, from_speed_influence,
 };
+pub(crate) use within::keys_within;
 
 /// Why a curve service did not do what was asked.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]

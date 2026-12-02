@@ -35,6 +35,14 @@ fn extrapolated(
     }
 }
 
+fn keyed_from(keyframes: Vec<Keyframe<f32>>) -> Animated<f32> {
+    Animated::Keyframes {
+        keyframes,
+        before: Extrapolation::Hold,
+        after: Extrapolation::Hold,
+    }
+}
+
 fn keys_of(animation: &Animated<f32>) -> &[Keyframe<f32>] {
     match animation {
         Animated::Keyframes { keyframes, .. } => keyframes,
@@ -1091,6 +1099,34 @@ fn materialize_leaves_alone_what_the_range_does_not_reach() {
             "{tick}"
         );
     }
+    for after in [Extrapolation::Repeat, Extrapolation::RepeatOffset] {
+        let wrapping = extrapolated(&short_curve(), Extrapolation::PingPong, after);
+        let mut untouched = wrapping.clone();
+        materialize(&mut untouched, ticks(100, 112)).expect("nothing to spell");
+        assert_eq!(untouched, wrapping);
+        let mut before_only = wrapping.clone();
+        materialize(&mut before_only, ticks(70, 112)).expect("one side");
+        let Animated::Keyframes {
+            keyframes,
+            before,
+            after: kept,
+        } = &before_only
+        else {
+            panic!("a keyed value");
+        };
+        assert_eq!((*before, *kept), (Extrapolation::Hold, after));
+        assert_eq!(
+            keyframes.last(),
+            keys_of(&wrapping).last(),
+            "the last key keeps the value its segment ends at"
+        );
+        for tick in 70..112 {
+            assert!(
+                (at(&before_only, tick) - at(&wrapping, tick)).abs() < 1e-5,
+                "{after:?} at {tick}"
+            );
+        }
+    }
     let mut constant = Animated::Constant { value: 1.0 };
     materialize(&mut constant, ticks(0, 10)).expect("nothing keyed");
     assert_eq!(constant, Animated::Constant { value: 1.0 });
@@ -1115,4 +1151,63 @@ fn materialize_refuses_past_the_key_limit() {
     let mut reachable = live.clone();
     materialize(&mut reachable, ticks(0, 50_000)).expect("under the limit");
     assert!(keys_of(&reachable).len() <= MAX_KEYFRAMES);
+}
+
+#[test]
+fn keys_within_a_range_show_the_same_once_the_range_is_applied() {
+    use alpha2_model::Domain;
+    let mut seeded = Seeded(0x5eed_0106);
+    let mut rewritten = 0;
+    for case in 0..400 {
+        let domain = match case % 3 {
+            0 => Domain::PAN,
+            1 => Domain::new(0.0, f32::INFINITY),
+            _ => Domain::new(-0.25, 0.5),
+        };
+        let count = seeded.whole(2, 7);
+        let mut time = seeded.whole(-50, 50);
+        let points: Vec<_> = (0..count)
+            .map(|_| {
+                time += seeded.whole(1, 400);
+                let interpolation = match seeded.interpolation() {
+                    Interpolation::ValueBezier(curve) => value(ValueBezier {
+                        leave: curve.leave / 40.0,
+                        arrive: curve.arrive / 40.0,
+                        ..curve
+                    }),
+                    other => other,
+                };
+                (time, seeded.within(-2.0, 2.0), interpolation)
+            })
+            .collect();
+        let old = keyed(&points);
+        let within = keyed_from(keys_within(keys_of(&old), domain));
+        assert!(well_formed(&within), "{within:?}");
+        assert!(
+            keys_of(&within)
+                .iter()
+                .all(|key| domain.contains(key.value)),
+            "{old:?} became {within:?}"
+        );
+        rewritten += usize::from(within != old);
+        let (first, last) = (points[0].0, points[points.len() - 1].0);
+        for tick in first - 3..=last + 3 {
+            let clamp = |value: f64| value.clamp(f64::from(domain.min), f64::from(domain.max));
+            let (shown, kept) = (clamp(at(&old, tick)), clamp(at(&within, tick)));
+            assert!(
+                (shown - kept).abs() < 2e-6,
+                "{old:?} within {domain:?} at {tick}: {shown} {kept}\n{within:?}"
+            );
+        }
+    }
+    assert!(rewritten > 200, "{rewritten} curves left their range");
+    let inside = keyed(&[
+        (0, 0.25, timing(0.3, -2.0, 0.7, 3.0)),
+        (100, 0.75, Interpolation::Linear),
+    ]);
+    assert_eq!(
+        keyed_from(keys_within(keys_of(&inside), Domain::UNIT)),
+        inside,
+        "keys inside the range are left alone, whatever the curve between them does"
+    );
 }

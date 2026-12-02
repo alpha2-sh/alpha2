@@ -256,3 +256,241 @@ export function timingCurveBetween(
     ? result
     : undefined;
 }
+
+function narrowed(value: number): number {
+  return Math.fround(Math.min(F32_MAX, Math.max(-F32_MAX, value)));
+}
+
+function parameterWithin(progress: number, x1: number, x2: number): number {
+  return progress <= 0 ? 0 : progress >= 1 ? 1 : parameterAt(progress, x1, x2);
+}
+
+/** A part of a `value_bezier` segment: the values at its two ends and the curve between them. */
+export interface ValueCurvePart {
+  readonly from: number;
+  readonly to: number;
+  readonly curve: ValueCurve;
+}
+
+/**
+ * The part of the `value_bezier` segment from `from` to `to` between linear progress `start` and
+ * `end`, as the engine cuts it: the values at its two ends as 32-bit floats and the curve between
+ * them. An unweighted curve gives an unweighted part. Mirrors `ValueBezier::between`.
+ */
+export function valueCurveBetween(
+  from: number,
+  to: number,
+  curve: ValueCurve,
+  start: number,
+  end: number,
+): ValueCurvePart {
+  const weighted = curve.x1 != null && curve.x2 != null;
+  const x1 = weighted ? Math.fround(curve.x1) : 0;
+  const x2 = weighted ? Math.fround(curve.x2) : 0;
+  const at = (progress: number) =>
+    weighted
+      ? parameterWithin(progress, x1, x2)
+      : progress > 1
+        ? 1
+        : progress < 0
+          ? 0
+          : progress;
+  const [u, v] = [at(start), at(end)];
+  const part = (points: readonly number[]) => [
+    blossom(points, u, u, u),
+    blossom(points, u, u, v),
+    blossom(points, u, v, v),
+    blossom(points, v, v, v),
+  ];
+  const low = narrowed(valueCurveAt(from, to, curve, start));
+  const high = narrowed(valueCurveAt(from, to, curve, end));
+  const first = Math.fround(from);
+  const last = Math.fround(to);
+  const y = part([
+    first,
+    first + Math.fround(curve.leave),
+    last + Math.fround(curve.arrive),
+    last,
+  ]);
+  let weights: [number, number] | undefined;
+  if (weighted) {
+    const x = part([0, x1, x2, 1]);
+    const width = x[3] - x[0];
+    if (width > 0)
+      weights = settleTimeHandles((x[1] - x[0]) / width, (x[2] - x[0]) / width);
+  }
+  return {
+    from: low,
+    to: high,
+    curve: {
+      ...(weights ? { x1: shortestFloat32(weights[0]) } : {}),
+      leave: shortestFloat32(narrowed(y[1] - low)),
+      ...(weights ? { x2: shortestFloat32(weights[1]) } : {}),
+      arrive: shortestFloat32(narrowed(y[2] - high)),
+    },
+  };
+}
+
+/** Mirrors `CubicBezier::reversed`. */
+export function reversedTimingCurve(curve: TimingCurve): TimingCurve {
+  const [x1, x2] = settleTimeHandles(
+    1 - Math.fround(curve.x2),
+    1 - Math.fround(curve.x1),
+  );
+  return {
+    x1: shortestFloat32(x1),
+    y1: shortestFloat32(1 - Math.fround(curve.y2)),
+    x2: shortestFloat32(x2),
+    y2: shortestFloat32(1 - Math.fround(curve.y1)),
+  };
+}
+
+/** Mirrors `ValueBezier::reversed`. */
+export function reversedValueCurve(curve: ValueCurve): ValueCurve {
+  const weights =
+    curve.x1 != null && curve.x2 != null
+      ? settleTimeHandles(1 - Math.fround(curve.x2), 1 - Math.fround(curve.x1))
+      : undefined;
+  return {
+    ...(weights ? { x1: shortestFloat32(weights[0]) } : {}),
+    leave: curve.arrive,
+    ...(weights ? { x2: shortestFloat32(weights[1]) } : {}),
+    arrive: curve.leave,
+  };
+}
+
+function firstLegSlope(
+  legs: readonly (readonly [number, number])[],
+): number | undefined {
+  for (const [run, rise] of legs) if (run > 0) return rise / run;
+  return undefined;
+}
+
+/** Mirrors `CubicBezier::end_slope`. */
+export function timingEndSlope(curve: TimingCurve, atEnd: boolean): number {
+  const [x1, y1] = [Math.fround(curve.x1), Math.fround(curve.y1)];
+  const [x2, y2] = [Math.fround(curve.x2), Math.fround(curve.y2)];
+  return (
+    firstLegSlope(
+      atEnd
+        ? [
+            [1 - x2, 1 - y2],
+            [1 - x1, 1 - y1],
+          ]
+        : [
+            [x1, y1],
+            [x2, y2],
+          ],
+    ) ?? 1
+  );
+}
+
+/** Mirrors `ValueBezier::end_slope`. */
+export function valueEndSlope(
+  from: number,
+  to: number,
+  curve: ValueCurve,
+  atEnd: boolean,
+): number {
+  const weighted = curve.x1 != null && curve.x2 != null;
+  const x1 = weighted ? Math.fround(curve.x1) : 1 / 3;
+  const x2 = weighted ? Math.fround(curve.x2) : 2 / 3;
+  const change = Math.fround(to) - Math.fround(from);
+  const [leave, arrive] = [Math.fround(curve.leave), Math.fround(curve.arrive)];
+  return (
+    firstLegSlope(
+      atEnd
+        ? [
+            [1 - x2, -arrive],
+            [1 - x1, change - leave],
+          ]
+        : [
+            [x1, leave],
+            [x2, change + arrive],
+          ],
+    ) ?? change
+  );
+}
+
+/** A part of a segment: the values at its two ends and the interpolation between them. */
+export interface SegmentPart {
+  readonly from: number;
+  readonly to: number;
+  readonly interpolation: Interpolation;
+}
+
+/**
+ * The part of the segment from `from` to `to` between linear progress `start` and `end`: the
+ * values the engine samples at its two ends and the interpolation that shows the same curve
+ * between them. A timing curve whose part has no rescaled form becomes a value curve. Mirrors
+ * `alpha2_eval::curves::part`.
+ */
+export function segmentPartBetween(
+  interpolation: Interpolation,
+  from: number,
+  to: number,
+  start: number,
+  end: number,
+): SegmentPart {
+  const first = Math.fround(from);
+  const last = Math.fround(to);
+  const eased = (progress: number, amount: (progress: number) => number) =>
+    progress <= 0
+      ? first
+      : progress >= 1
+        ? last
+        : finiteFloat32(first + (last - first) * amount(progress));
+  switch (interpolation.type) {
+    case "hold":
+      return { from: first, to: first, interpolation };
+    case "linear":
+      return {
+        from: eased(start, (progress) => progress),
+        to: eased(end, (progress) => progress),
+        interpolation,
+      };
+    case "value_bezier": {
+      const part = valueCurveBetween(first, last, interpolation, start, end);
+      return {
+        from: part.from,
+        to: part.to,
+        interpolation: { type: "value_bezier", ...part.curve },
+      };
+    }
+    case "cubic_bezier": {
+      const amount = (progress: number) =>
+        cubicBezierAt(interpolation, progress);
+      const [low, high] = [eased(start, amount), eased(end, amount)];
+      const cut = timingCurveBetween(interpolation, start, end);
+      if (cut && !Object.is(low, high))
+        return { from: low, to: high, interpolation: cut };
+      const change = last - first;
+      const own = valueCurveBetween(
+        first,
+        last,
+        {
+          x1: Math.fround(interpolation.x1),
+          leave: finiteFloat32(Math.fround(interpolation.y1) * change),
+          x2: Math.fround(interpolation.x2),
+          arrive: finiteFloat32((Math.fround(interpolation.y2) - 1) * change),
+        },
+        start,
+        end,
+      );
+      return {
+        from: low,
+        to: high,
+        interpolation: {
+          type: "value_bezier",
+          ...own.curve,
+          leave: shortestFloat32(
+            narrowed(own.from + Math.fround(own.curve.leave) - low),
+          ),
+          arrive: shortestFloat32(
+            narrowed(own.to + Math.fround(own.curve.arrive) - high),
+          ),
+        },
+      };
+    }
+  }
+}

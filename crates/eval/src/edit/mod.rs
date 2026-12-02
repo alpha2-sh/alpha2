@@ -17,6 +17,8 @@ mod bake_tests;
 mod clip_reference_tests;
 #[cfg(test)]
 mod corpus_tests;
+#[cfg(test)]
+mod curve_ripple_tests;
 mod json;
 mod plan;
 #[cfg(test)]
@@ -34,8 +36,10 @@ pub use request::{
     RawRange, Ripple, SkipReason, Skipped, Target, TimeList, Times,
 };
 
+use crate::curves;
 use alpha2_model::{
-    Animated, Clip, ClipId, ClipReference, DataAnchor, DataValues, Project, TimelineOwner, Track,
+    Animated, Clip, ClipId, ClipReference, DataAnchor, DataValues, Interpolation, Keyframe,
+    Project, TimelineOwner, Track,
 };
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -361,15 +365,28 @@ fn remove_ranges(
     let transition_spans =
         retarget_transitions(&mut edited, project, &removal, &shifted_tracks, &renamed);
     // Bus keys of every shifted track, and the master's when every track shifts.
-    edited.for_each_bus_value_mut(&mut |owner, _, value| {
+    let end = project.extent().map_or(0, |extent| extent.end().ticks());
+    let mut too_many = None;
+    edited.for_each_bus_value_mut(&mut |owner, property, value| {
         let shifts = match owner {
             TimelineOwner::Track { track, .. } => shifted_tracks.contains(&track),
             _ => ripple == Ripple::Timeline,
         };
-        if shifts {
-            shift_keys(value, &removal);
+        let domain = if property == "TrackAudio.pan" {
+            alpha2_model::Domain::PAN
+        } else {
+            alpha2_model::Domain::GAIN
+        };
+        if shifts && too_many.is_none() && shift_keys(value, &removal, end, domain).is_err() {
+            too_many = Some((Owner::of(owner), property));
         }
     });
+    if let Some((owner, property)) = too_many {
+        return Err(EditError::TooManyKeyframes {
+            of: format!("{property} of {}", owner.describe(project)),
+            maximum: alpha2_model::MAX_KEYFRAMES,
+        });
+    }
     for (position, track) in edited.timeline.tracks.iter_mut().enumerate() {
         if let Some(captions) = &mut track.captions
             && shifted_tracks.contains(&position)
@@ -581,9 +598,46 @@ fn shift_cues(
 /// Keyframes of a bus curve on a rippled timeline. Keys inside removed ranges go and the rest
 /// move; the value at each cut is keyed on both sides, a one-tick hold step across the cut. Every
 /// key takes the part of the old curve up to the next key, so kept moments sample as before.
-fn shift_keys(animation: &mut Animated<f32>, removal: &[(i64, i64)]) {
-    let Animated::Keyframes { keyframes, .. } = animation else {
-        return;
+fn shift_keys(
+    animation: &mut Animated<f32>,
+    removal: &[(i64, i64)],
+    end: i64,
+    domain: alpha2_model::Domain,
+) -> Result<(), curves::CurveError> {
+    use alpha2_model::Extrapolation;
+    let Animated::Keyframes {
+        keyframes,
+        before,
+        after,
+    } = &*animation
+    else {
+        return Ok(());
+    };
+    let (Some(first), Some(last)) = (keyframes.first(), keyframes.last()) else {
+        return Ok(());
+    };
+    let repeats = |side: Extrapolation| {
+        matches!(
+            side,
+            Extrapolation::Repeat | Extrapolation::RepeatOffset | Extrapolation::PingPong
+        )
+    };
+    let reached =
+        |side: Extrapolation, cut: bool| repeats(side) || (side == Extrapolation::Linear && cut);
+    let cut_before = removal.iter().any(|(from, _)| *from <= first.time.ticks());
+    let cut_after = removal.iter().any(|(_, to)| *to > last.time.ticks());
+    if (reached(*before, cut_before) || reached(*after, cut_after))
+        && let Ok(shown) = TimeRange::new(MediaTime(0), MediaTime(end))
+    {
+        curves::materialize(animation, shown)?;
+    }
+    let Animated::Keyframes {
+        keyframes,
+        before,
+        after,
+    } = animation
+    else {
+        return Ok(());
     };
     let old = std::mem::take(keyframes);
     // Each new key at its old time, with the old key it keeps (none for one a cut adds).
@@ -601,63 +655,85 @@ fn shift_keys(animation: &mut Animated<f32>, removal: &[(i64, i64)]) {
     }
     at.sort_by_key(|(tick, kept)| (*tick, kept.is_none()));
     at.dedup_by_key(|(tick, _)| *tick);
-    let curve = Animated::keyed(old);
+    let curve = Animated::Keyframes {
+        keyframes: old,
+        before: *before,
+        after: *after,
+    };
     let Animated::Keyframes { keyframes: old, .. } = &curve else {
-        return;
+        return Ok(());
     };
     let value =
         |tick: i64| crate::sample_scalar(&curve, MediaTime(tick), &crate::SampleContext::NONE);
+    let moved = |tick: i64| MediaTime(tick - shift_of(tick, removal));
     let mut keys = Vec::with_capacity(at.len());
     for (position, (tick, kept)) in at.iter().enumerate() {
+        let own = kept.map(|index| &old[index]);
         let next = at.get(position + 1).map(|(tick, _)| *tick);
-        let interpolation = match next {
-            Some(next)
-                if removal
-                    .iter()
-                    .any(|(from, to)| *tick < *from && *to <= next) =>
-            {
-                alpha2_model::Interpolation::Hold
-            }
-            Some(next) => part_of_curve(old, *tick, next).unwrap_or_else(|| {
-                kept.map_or(alpha2_model::Interpolation::Linear, |index| {
-                    old[index].interpolation.clone()
-                })
-            }),
-            None => kept.map_or(alpha2_model::Interpolation::Linear, |index| {
-                old[index].interpolation.clone()
-            }),
+        let across_a_cut = next.is_some_and(|next| {
+            removal
+                .iter()
+                .any(|(from, to)| *tick < *from && *to <= next)
+        });
+        let mut part = match next {
+            Some(next) if !across_a_cut => part_keys(old, *tick, next).into_iter(),
+            _ => Vec::new().into_iter(),
         };
-        keys.push(alpha2_model::Keyframe {
-            time: MediaTime(tick - shift_of(*tick, removal)),
-            value: kept.map_or_else(|| value(*tick), |index| old[index].value),
+        let interpolation = if across_a_cut {
+            Interpolation::Hold
+        } else if let Some(first) = part.next() {
+            first.interpolation
+        } else {
+            match own.map(|key| &key.interpolation) {
+                None | Some(Interpolation::ValueBezier(_)) => Interpolation::Linear,
+                Some(interpolation) => interpolation.clone(),
+            }
+        };
+        keys.push(Keyframe {
+            time: moved(*tick),
+            value: own.map_or_else(|| value(*tick), |key| key.value),
             interpolation,
         });
+        keys.extend(part.map(|key| Keyframe {
+            time: moved(key.time.ticks()),
+            ..key
+        }));
+    }
+    let keys = curves::keys_within(&keys, domain);
+    if keys.len() > alpha2_model::MAX_KEYFRAMES {
+        return Err(curves::CurveError::TooManyKeys);
     }
     *keyframes = keys;
+    Ok(())
 }
 
-/// The interpolation that shows the old curve from `from` to `to`, which lie in one segment, or
-/// `None` outside every segment, where the curve is constant.
-fn part_of_curve(
-    keys: &[alpha2_model::Keyframe<f32>],
-    from: i64,
-    to: i64,
-) -> Option<alpha2_model::Interpolation> {
+/// The keys that show `keys`' curve from `from` to `to`, which lie in one segment: the key at
+/// `from` and any the kind needs between. Empty outside every segment, where the curve is level.
+fn part_keys(keys: &[Keyframe<f32>], from: i64, to: i64) -> Vec<Keyframe<f32>> {
     let next = keys.partition_point(|key| key.time.ticks() <= from);
-    let (start, end) = (keys.get(next.checked_sub(1)?)?, keys.get(next)?);
-    let alpha2_model::Interpolation::CubicBezier(curve) = start.interpolation else {
-        return Some(start.interpolation.clone());
+    let (Some(start), Some(end)) = (
+        next.checked_sub(1).and_then(|index| keys.get(index)),
+        keys.get(next),
+    ) else {
+        return Vec::new();
     };
+    if from == start.time.ticks() && to == end.time.ticks() {
+        return vec![start.clone()];
+    }
     let progress =
         |tick: i64| crate::animation::interpolation_amount(start.time, end.time, MediaTime(tick));
-    if from == start.time.ticks() && to == end.time.ticks() {
-        return Some(start.interpolation.clone());
-    }
-    // A part whose ends are equal shows a constant; the nearest exact form is a line.
-    Some(curve.between(progress(from), progress(to)).map_or(
-        alpha2_model::Interpolation::Linear,
-        alpha2_model::Interpolation::CubicBezier,
-    ))
+    let (value, _, interpolation) = curves::part(
+        &start.interpolation,
+        start.value,
+        end.value,
+        progress(from),
+        progress(to),
+    );
+    vec![Keyframe {
+        time: MediaTime(from),
+        value,
+        interpolation,
+    }]
 }
 
 /// The parts each processed clip became, as `(old range, new id)`. A clip removed whole has none.

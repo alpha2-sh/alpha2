@@ -2,7 +2,8 @@
  * Keyframe curves for editors.
  *
  * The curve arithmetic (`cubicBezierAt`, `valueCurveAt`, `curveValueAt`, `timeHandlesValid`,
- * `timingCurveBetween`) runs in JavaScript and gives the engine's bits. The services below it are
+ * `timingCurveBetween`, `valueCurveBetween`) runs in JavaScript and gives the engine's bits. The
+ * services below it are
  * computed in wasm by the evaluator's own code, so a graph editor draws and edits exactly what is
  * rendered: control points, speed, range, keyframes inserted without changing the curve,
  * conversions between timing curves and value curves, computed tangents, and extrapolation written
@@ -21,7 +22,17 @@ import type {
   Ticks,
 } from "./project.js";
 
-export * from "./curve-kernel.js";
+export {
+  cubicBezierAt,
+  curveValueAt,
+  timeHandlesValid,
+  timingCurveBetween,
+  valueCurveAt,
+  valueCurveBetween,
+  type TimingCurve,
+  type ValueCurve,
+  type ValueCurvePart,
+} from "./curve-kernel.js";
 
 /** The `alpha2/wasm` functions these wrappers use. */
 export interface CurvesBinding {

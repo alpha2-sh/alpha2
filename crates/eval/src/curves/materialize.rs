@@ -6,15 +6,24 @@ use alpha2_model::{Animated, Extrapolation, Interpolation, Keyframe, MAX_KEYFRAM
 use alpha2_time::{MediaTime, TimeRange};
 
 struct Spelled {
-    keys: Vec<(i128, Interpolation)>,
+    keys: Vec<(i128, Interpolation, Option<f32>)>,
 }
 
 impl Spelled {
     fn push(&mut self, time: i128, interpolation: Interpolation) -> Result<(), CurveError> {
+        self.write(time, interpolation, None)
+    }
+
+    fn write(
+        &mut self,
+        time: i128,
+        interpolation: Interpolation,
+        value: Option<f32>,
+    ) -> Result<(), CurveError> {
         if self.keys.len() >= MAX_KEYFRAMES {
             return Err(CurveError::TooManyKeys);
         }
-        self.keys.push((time, interpolation));
+        self.keys.push((time, interpolation, value));
         Ok(())
     }
 
@@ -102,7 +111,8 @@ impl Spelled {
 /// each side the range reaches to `hold`: copies of the keyframes for every pass of a repeating
 /// mode that meets the range, and one keyframe at the range's edge for `linear`.
 ///
-/// Every keyframe written holds the value the evaluator gives at its tick. Between them the
+/// Every keyframe written holds the value the evaluator gives at its tick (the last keyframe of
+/// a side left as it is keeps its own, which a wrap there does not show). Between them the
 /// curve is the same, with two exceptions that stay within rounding: the last segment of a
 /// `repeat` pass, which ends one tick early and holds across the wrap, and a mirrored
 /// `ping_pong` pass, whose curves are written reversed. A value that is not keyed is left
@@ -175,18 +185,18 @@ pub fn materialize(animation: &mut Animated<f32>, range: TimeRange) -> Result<()
             spelled.push(end, Interpolation::Linear)?;
             spelled.push(to + 1, Interpolation::Linear)?;
         } else {
-            spelled.push(end, last.interpolation.clone())?;
+            spelled.write(end, last.interpolation.clone(), Some(last.value))?;
         }
     }
 
     let written = spelled
         .keys
         .into_iter()
-        .filter_map(|(time, interpolation)| {
+        .filter_map(|(time, interpolation, value)| {
             let time = MediaTime(i64::try_from(time).ok()?);
             Some(Keyframe {
                 time,
-                value: sample_scalar(&live, time, &SampleContext::NONE),
+                value: value.unwrap_or_else(|| sample_scalar(&live, time, &SampleContext::NONE)),
                 interpolation,
             })
         })
