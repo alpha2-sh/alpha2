@@ -27,7 +27,7 @@ fn point(x: f32, y: f32) -> String {
 }
 
 fn panning(travel: f32, canvas_width: u32) -> String {
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a canvas width far below 2^24")]
     let half = travel * 60.0 / canvas_width as f32;
     format!(
         r#""position": {}"#,
@@ -209,7 +209,7 @@ fn encoded(light: f32) -> f32 {
 }
 
 fn mean(pictures: &[Vec<u8>], linear_light: bool) -> Vec<u8> {
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a count of at most 64 pictures")]
     let share = 1.0 / pictures.len() as f32;
     let mut sums = vec![[0.0_f32; 4]; pictures[0].len() / 4];
     for picture in pictures {
@@ -227,7 +227,11 @@ fn mean(pictures: &[Vec<u8>], linear_light: bool) -> Vec<u8> {
             sum[3] += share * alpha;
         }
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a value clamped to 0..=255"
+    )]
     let code = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     sums.iter()
         .flat_map(|sum| {
@@ -529,7 +533,7 @@ fn a_layer_past_its_last_keyframe_or_on_a_value_curve_blurs_at_sub_frame_times()
     let shutter = frame.shutter.expect("a shutter");
     for (index, sample) in straight.iter().enumerate() {
         let time = shutter.sample_time(frame.time, u32::try_from(index).expect("few"), 4);
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(clippy::cast_precision_loss, reason = "tick counts far below 2^24")]
         let expected = 0.2 + 1.2 * (time.ticks() - 60_000) as f32 / 60_000.0;
         assert!((sample.position.x - expected).abs() < 1e-4, "{sample:?}");
     }
@@ -1236,7 +1240,7 @@ fn an_eight_bit_intermediate_sums_every_sample_and_rounds_once() {
 }
 
 fn looping(travel: f32) -> String {
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a canvas width far below 2^24")]
     let half = travel * 30.0 / W as f32;
     let (from, to) = (point(0.5 - half, 0.5), point(0.5 + half, 0.5));
     format!(

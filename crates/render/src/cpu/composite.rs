@@ -403,15 +403,18 @@ fn coverage(position: f32, footprint: f32) -> f32 {
     (1.0 - cut / width).clamp(0.0, 1.0)
 }
 
+const MOST_AXIS_SAMPLES: usize = 8;
+const MOST_AXIS_TAPS: usize = 2 * MOST_AXIS_SAMPLES;
+
 #[allow(clippy::cast_precision_loss)]
 fn filter_grid(dx: [f32; 2], dy: [f32; 2], dimensions: [f32; 2], budget: u32) -> [f32; 2] {
     let length = |v: [f32; 2]| (v[0] * v[0] + v[1] * v[1]).sqrt();
     let wanted_x = (length([dx[0] * dimensions[0], dx[1] * dimensions[1]]) - 0.0001)
         .ceil()
-        .clamp(1.0, 8.0);
+        .clamp(1.0, MOST_AXIS_SAMPLES as f32);
     let wanted_y = (length([dy[0] * dimensions[0], dy[1] * dimensions[1]]) - 0.0001)
         .ceil()
-        .clamp(1.0, 8.0);
+        .clamp(1.0, MOST_AXIS_SAMPLES as f32);
     let budget = (budget as f32).clamp(1.0, 64.0);
     let nx = wanted_x.min(budget);
     let ny = wanted_y.min((budget / nx).floor().max(1.0));
@@ -538,18 +541,16 @@ impl<'a> PreparedLayer<'a> {
         for &(row, _) in row_taps {
             cache.ensure(row, self.image, columns, shared.as_deref_mut());
         }
-        // At most eight samples of two texels each.
-        let mut lines: [(&[[f32; 4]], f32); 32] = [(&[], 0.0); 32];
+        let mut lines: [(&[[f32; 4]], f32); MOST_AXIS_TAPS] = [(&[], 0.0); MOST_AXIS_TAPS];
         for (slot, &(row, weight)) in lines.iter_mut().zip(row_taps) {
             *slot = (cache.row(row), weight);
         }
-        let lines = &lines[..row_taps.len().min(32)];
+        let lines = &lines[..row_taps.len().min(MOST_AXIS_TAPS)];
         for x in first..self.bounds.right() {
             let column = (x - first) as usize;
             if columns.spans[column].0 == columns.spans[column].1 {
                 continue;
             }
-            // Horizontal sums per row, then the vertical one, in per-pixel filter order.
             let mut color = [0.0_f32; 4];
             for &(filtered, row_weight) in lines {
                 let value = filtered[column];
