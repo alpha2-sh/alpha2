@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "host-parity-complex",
-  "name": "Host parity: video, transition, effects, composition graphs with a group, a composition source, blends, masks, generated sources, an adjustment layer",
+  "name": "Host parity: video, transition, effects, composition graphs with a group, a composition source, blends, masks, generated sources, an adjustment layer, a generator effect, a motion-blurred clip, a time offset echo",
   "settings": {
     "width": 96,
     "height": 64,
@@ -58,7 +58,71 @@
       }
     },
     { "id": "card", "kind": "composition", "composition": "card-look" },
-    { "id": "adjust", "kind": "adjustment" }
+    { "id": "adjust", "kind": "adjustment" },
+    {
+      "id": "noise",
+      "kind": "generated",
+      "generator": {
+        "type": "effect",
+        "effect": {
+          "id": "alpha2.generator.fractal-noise",
+          "version": 1,
+          "params": {
+            "scale": {
+              "mode": "constant",
+              "value": { "type": "float", "value": 3 }
+            },
+            "complexity": {
+              "mode": "constant",
+              "value": { "type": "float", "value": 2.5 }
+            },
+            "rotation": {
+              "mode": "constant",
+              "value": { "type": "float", "value": 20 }
+            },
+            "evolution": {
+              "mode": "keyframes",
+              "keyframes": [
+                {
+                  "time": 0,
+                  "value": { "type": "float", "value": 0 },
+                  "interpolation": { "type": "linear" }
+                },
+                {
+                  "time": 60000,
+                  "value": { "type": "float", "value": 180 },
+                  "interpolation": { "type": "hold" }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "streak",
+      "kind": "generated",
+      "generator": {
+        "type": "shapes",
+        "items": [
+          {
+            "type": "rectangle",
+            "center": { "mode": "constant", "value": { "x": 0.5, "y": 0.5 } },
+            "size": { "mode": "constant", "value": { "x": 0.25, "y": 0.375 } }
+          },
+          {
+            "type": "fill",
+            "paint": {
+              "mode": "constant",
+              "value": {
+                "type": "solid",
+                "color": { "red": 0.95, "green": 0.8, "blue": 0.2, "alpha": 1 }
+              }
+            }
+          }
+        ]
+      }
+    }
   ],
   "compositions": [
     {
@@ -266,6 +330,38 @@
         }
       ],
       "output": "blur"
+    },
+    {
+      "id": "echo-look",
+      "nodes": [
+        { "id": "clip", "op": { "type": "clip" } },
+        {
+          "id": "one-frame-earlier",
+          "op": { "type": "time_offset", "input": "clip", "offset": -5000 }
+        },
+        {
+          "id": "three-frames-earlier",
+          "op": { "type": "time_offset", "input": "clip", "offset": -15000 }
+        },
+        {
+          "id": "echo",
+          "op": {
+            "type": "merge",
+            "layers": [
+              {
+                "input": "three-frames-earlier",
+                "opacity": { "mode": "constant", "value": 0.3 }
+              },
+              {
+                "input": "one-frame-earlier",
+                "opacity": { "mode": "constant", "value": 0.6 }
+              },
+              { "input": "clip" }
+            ]
+          }
+        }
+      ],
+      "output": "echo"
     }
   ],
   "timeline": {
@@ -472,6 +568,101 @@
             "source_range": { "start": 0, "end": 30000 }
           }
         ]
+      },
+      {
+        "id": "generated",
+        "name": "Generated",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "noise-clip",
+            "source_id": "noise",
+            "timeline_range": { "start": 0, "end": 60000 },
+            "source_range": { "start": 0, "end": 60000 },
+            "visual": {
+              "position": {
+                "mode": "constant",
+                "value": { "x": 0.8, "y": 0.2 }
+              },
+              "scale": { "mode": "constant", "value": { "x": 0.3, "y": 0.3 } },
+              "opacity": { "mode": "constant", "value": 0.9 }
+            },
+            "blend_mode": "screen"
+          }
+        ],
+        "transitions": []
+      },
+      {
+        "id": "blurred",
+        "name": "Blurred",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "streak-clip",
+            "source_id": "streak",
+            "timeline_range": { "start": 30000, "end": 150000 },
+            "source_range": { "start": 0, "end": 120000 },
+            "motion_blur": true,
+            "visual": {
+              "position": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": { "x": 0.2, "y": 0.3 },
+                    "interpolation": { "type": "linear" }
+                  },
+                  {
+                    "time": 150000,
+                    "value": { "x": 0.8, "y": 0.7 },
+                    "interpolation": { "type": "hold" }
+                  }
+                ]
+              },
+              "anchor": { "x": 0.5, "y": 0.5 },
+              "scale": { "mode": "constant", "value": { "x": 1, "y": 1 } },
+              "rotation_degrees": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": 0,
+                    "interpolation": { "type": "linear" }
+                  },
+                  {
+                    "time": 150000,
+                    "value": 112.5,
+                    "interpolation": { "type": "hold" }
+                  }
+                ]
+              },
+              "opacity": { "mode": "constant", "value": 0.85 }
+            }
+          }
+        ],
+        "transitions": []
+      },
+      {
+        "id": "echo",
+        "name": "Echo",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "echo-clip",
+            "source_id": "video",
+            "timeline_range": { "start": 30000, "end": 90000 },
+            "source_range": { "start": 30000, "end": 90000 },
+            "composition": { "id": "echo-look" },
+            "visual": {
+              "position": {
+                "mode": "constant",
+                "value": { "x": 0.25, "y": 0.25 }
+              },
+              "scale": { "mode": "constant", "value": { "x": 0.4, "y": 0.4 } }
+            }
+          }
+        ],
+        "transitions": []
       }
     ]
   }
