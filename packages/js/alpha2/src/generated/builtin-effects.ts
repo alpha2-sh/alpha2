@@ -1819,7 +1819,7 @@ export const BUILTIN_EFFECT_RULES: Readonly<
       offset: { type: "vec2" },
       complexity: { type: "float", min: 1, max: 8 },
       sub_influence: { type: "float", min: 0, max: 1 },
-      sub_scaling: { type: "float", min: 1, max: 4 },
+      sub_scaling: { type: "float", min: 0.25, max: 1 },
       evolution: { type: "float", min: -360000, max: 360000 },
       contrast: { type: "float", min: 0, max: 10 },
       brightness: { type: "float", min: -1, max: 1 },

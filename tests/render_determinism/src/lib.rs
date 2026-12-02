@@ -74,7 +74,7 @@ pub const RICH_TEXT_TIMES: [i64; 3] = [0, 30_000, 90_000];
 pub const PINNED_SOURCES_HASH: u64 = 13_512_731_293_498_072_585;
 
 /// [`generators_hash`] on linux-x64.
-pub const PINNED_GENERATORS_HASH: u64 = 12_466_069_529_937_575_047;
+pub const PINNED_GENERATORS_HASH: u64 = 17_400_736_031_180_947_340;
 
 /// Captions, text generators and a layout with fitted font sizes and clamped lines.
 pub const TEXT_FIT_PROJECT_JSON: &str = include_str!("../../cases/text-fit-project.json");
@@ -867,7 +867,7 @@ pub fn generators_hash() -> u64 {
                 .with("offset", ParamValue::Vec2([0.2, -0.1]))
                 .with("complexity", float(6.5))
                 .with("sub_influence", float(0.65))
-                .with("sub_scaling", float(2.3))
+                .with("sub_scaling", float(0.43))
                 .with("evolution", float(487.5))
                 .with("contrast", float(1.4))
                 .with("brightness", float(-0.05))

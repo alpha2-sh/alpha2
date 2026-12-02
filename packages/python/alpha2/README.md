@@ -136,8 +136,9 @@ the content box for a shape inside a layout box), so it has no default.
 
 A composition's `time_offset` node shows its input as it is `offset` ticks of composition time
 later (earlier when negative): what the input is drawn from is sampled at that time, and a `clip`
-node under it shows the clip at the matching timeline time, transparent outside the clip. An echo
-is offsets merged with falling opacity.
+node under it shows the clip at the matching timeline time, transparent outside the clip (where
+Nuke's TimeOffset holds a clip's first or last frame). An echo is offsets merged with falling
+opacity.
 
 A keyframe in the wrong base usually falls outside the time its owner is shown.
 `alpha2.lint_project(document)` reports each keyframe no frame reaches as `unreached_keyframe`,

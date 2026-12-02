@@ -72391,7 +72391,7 @@
                   "mode": "constant",
                   "value": {
                     "type": "float",
-                    "value": 2.5
+                    "value": 0.4
                   }
                 },
                 "evolution": {
