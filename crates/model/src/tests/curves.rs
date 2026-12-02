@@ -681,6 +681,15 @@ fn the_lint_counts_a_repeating_values_keys_as_reached() {
         unreached(hold, Extrapolation::Linear, later),
         [200_000, 300_000]
     );
+    let ending = [-300_000, -200_000, 119_999];
+    assert_eq!(unreached(hold, hold, ending), [-300_000]);
+    assert_eq!(unreached(hold, Extrapolation::PingPong, ending), [-300_000]);
+    assert_eq!(unreached(hold, Extrapolation::Linear, ending), [-300_000]);
+    assert_eq!(unreached(hold, Extrapolation::Repeat, ending), [0_i64; 0]);
+    assert_eq!(
+        unreached(hold, Extrapolation::RepeatOffset, ending),
+        [0_i64; 0]
+    );
     let inside = [30_000, 60_000, 90_000];
     assert_eq!(
         unreached(Extrapolation::Repeat, Extrapolation::Repeat, inside),

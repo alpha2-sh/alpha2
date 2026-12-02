@@ -704,21 +704,26 @@ impl Keyframes<'_> {
             return self.check_held(property, times, &[]);
         };
         let shown_before = self.shown.iter().any(|&(first, _)| first < start.ticks());
-        let shown_to_the_end = self.shown.iter().any(|&(_, last)| last >= end.ticks());
+        let shown_after = self.shown.iter().any(|&(_, last)| last > end.ticks());
+        let shown_at_the_end = self.shown.iter().any(|&(_, last)| last >= end.ticks());
         let repeats = |extrapolation| {
             matches!(
                 extrapolation,
                 Extrapolation::Repeat | Extrapolation::RepeatOffset | Extrapolation::PingPong
             )
         };
-        if (shown_before && repeats(before)) || (shown_to_the_end && repeats(after)) {
+        let wraps_at_the_end = matches!(after, Extrapolation::Repeat | Extrapolation::RepeatOffset);
+        if (shown_before && repeats(before))
+            || (shown_after && repeats(after))
+            || (shown_at_the_end && wraps_at_the_end)
+        {
             return;
         }
         let mut continued = Vec::new();
         if shown_before && before == Extrapolation::Linear {
             continued.push(1);
         }
-        if shown_to_the_end && after == Extrapolation::Linear {
+        if shown_after && after == Extrapolation::Linear {
             continued.push(times.len() - 2);
         }
         self.check_held(property, times, &continued);
