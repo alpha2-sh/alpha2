@@ -569,6 +569,41 @@ test("a clip's cache intent is set by clip.update and auto stays implicit", () =
   assert.equal(clip().cache, "pin");
 });
 
+test("clip.update marks a clip motion_blur and false stays implicit", () => {
+  const editor = createEditor({ document: simple() });
+  const clip = () => editor.document.project.timeline.tracks[0].clips[0];
+  const { settings } = editor.document.project;
+  const shutter = { angle_degrees: 270, phase_degrees: -135, samples: 32 };
+  assert.equal(
+    editor.dispatch({
+      type: "transaction",
+      commands: [
+        {
+          type: "project.update",
+          patch: { settings: { ...settings, shutter } },
+        },
+        { type: "clip.update", id: "c", patch: { motion_blur: true } },
+      ],
+    }).ok,
+    true,
+  );
+  assert.equal(clip().motion_blur, true);
+  assert.deepEqual(editor.document.project.settings.shutter, shutter);
+  assert.deepEqual(validateProject(editor.document.project), []);
+  editor.dispatch({
+    type: "clip.update",
+    id: "c",
+    patch: { motion_blur: false },
+  });
+  assert.equal(
+    "motion_blur" in clip(),
+    false,
+    "false is the default the engine omits",
+  );
+  assert.equal(editor.undo(), true);
+  assert.equal(clip().motion_blur, true);
+});
+
 test("a document that validates saves to a file that opens again", () => {
   // Indented, many small deep objects would take several times their compact size.
   const cues = Array.from({ length: 1_400_000 }, (_, i) => ({ t: i }));

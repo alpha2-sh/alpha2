@@ -159,6 +159,10 @@ All notable changes to this project are documented in this file.
 - `@alpha2-sh/editor`: graph commands, `inputKeys`, `graphIssues` and `shownSources` know the
   `time_offset` node, and `shiftedTimelineTime(clip, tick, shift)` gives the timeline time such a
   node reads the clip at.
+- `@alpha2-sh/editor`: `clip.update` sets `motion_blur` (`false` removes it), and the browser
+  bridge caps the preview's shutter samples with `previewShutterSamples` and
+  `setPreviewShutterSamples` (default 8, `0` unblurred, `null` the project's), in worker and
+  main-thread previews alike; diagnostics report it beside `previewScale`.
 - Audio buses. A project names buses under `audio.buses` (at most 64), each with `gain`, `pan`,
   `muted`, `solo` and `effects` like a track's. A track and a bus each have an `output` (a bus;
   absent is the master) and up to 8 `sends`: a copy at its own animated `gain` into a bus, taken

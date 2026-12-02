@@ -179,6 +179,8 @@ function serveEditorWorker(scope) {
             const renderSize = sizeCanvas();
             scope.postMessage({ ...response, ok: true, value: { renderSize } });
             return;
+          } else if (type === "set-preview-shutter-samples") {
+            engine.setPreviewShutterSamples(request.samples);
           } else if (type === "set-tracing") {
             if (request.passTiming !== undefined)
               engine.setPassTiming(request.passTiming);
@@ -402,6 +404,10 @@ export function createWorkerPreview(
     async setPreviewScale(scale) {
       await ready;
       return call("set-preview-scale", { scale });
+    },
+    async setPreviewShutterSamples(samples) {
+      await ready;
+      return call("set-preview-shutter-samples", { samples });
     },
     async setTracing(options) {
       await ready;

@@ -155,6 +155,7 @@ const EDITOR_FAILURE_CODES: Readonly<Record<string, ExportFailureCode>> =
     invalid_metadata: "INVALID_INPUT",
     invalid_policy: "INVALID_INPUT",
     invalid_preview_scale: "INVALID_INPUT",
+    invalid_preview_shutter_samples: "INVALID_INPUT",
     invalid_project: "INVALID_INPUT",
     invalid_projection: "INVALID_INPUT",
     invalid_rate: "INVALID_INPUT",

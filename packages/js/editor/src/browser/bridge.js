@@ -328,9 +328,13 @@ export function createBrowserBridge(options) {
     onError = () => {},
     assetDecisions,
     previewScale: initialPreviewScale = 0.5,
+    previewShutterSamples: initialShutterSamples = 8,
     videoConversion: initialVideoConversion = "engine",
   } = options;
   let previewScale = checkedPreviewScale(initialPreviewScale);
+  let previewShutterSamples = checkedPreviewShutterSamples(
+    initialShutterSamples,
+  );
   if (hdrWithoutPlanes !== "refuse" && hdrWithoutPlanes !== "preview-degraded")
     throw new RangeError(
       'hdrWithoutPlanes must be "refuse" or "preview-degraded"',
@@ -1836,6 +1840,7 @@ export function createBrowserBridge(options) {
     try {
       await engine.start();
       engine.setPreviewScale(previewScale);
+      engine.setPreviewShutterSamples(previewShutterSamples);
       capabilities = capabilityReport(engine.capabilityReport());
       await registerKeptEffects();
       // The worker posts frames to the same bitmap renderer, so copying stays on either way.
@@ -1864,6 +1869,7 @@ export function createBrowserBridge(options) {
           });
           await workerPreview.ready;
           await workerPreview.setPreviewScale(previewScale);
+          await workerPreview.setPreviewShutterSamples(previewShutterSamples);
           if (effectDefinitions.size)
             await workerPreview.registerEffects(keptEffects());
         } catch (error) {
@@ -2059,6 +2065,23 @@ export function createBrowserBridge(options) {
         }
       }
       sizeBoundCanvas(size);
+      await renderAt(tick, await loaded());
+    });
+  }
+  async function setPreviewShutterSamples(samples) {
+    const next = checkedPreviewShutterSamples(samples);
+    if (next === previewShutterSamples) return;
+    previewShutterSamples = next;
+    await enqueue(async () => {
+      if (!engine || disposed) return;
+      engine.setPreviewShutterSamples(previewShutterSamples);
+      if (workerPreview) {
+        try {
+          await workerPreview.setPreviewShutterSamples(previewShutterSamples);
+        } catch (error) {
+          await abandonWorker(error);
+        }
+      }
       await renderAt(tick, await loaded());
     });
   }
@@ -3636,6 +3659,10 @@ export function createBrowserBridge(options) {
       return previewScale;
     },
     setPreviewScale,
+    get previewShutterSamples() {
+      return previewShutterSamples;
+    },
+    setPreviewShutterSamples,
     get diagnostics() {
       // The renderer that draws; in worker mode the main-thread one does not.
       const snapshot = workerPreview
@@ -3649,6 +3676,7 @@ export function createBrowserBridge(options) {
           skippedRequests,
           bitmapTransfers,
           previewScale,
+          previewShutterSamples,
           audioLatencySource: mixer?.latencySource ?? null,
         },
       };
@@ -3701,6 +3729,19 @@ function checkedPreviewScale(scale) {
       "preview",
     );
   return scale;
+}
+
+function checkedPreviewShutterSamples(samples) {
+  if (
+    samples !== null &&
+    !(Number.isInteger(samples) && samples >= 0 && samples <= 64)
+  )
+    throw new EditorError(
+      "invalid_preview_shutter_samples",
+      "The preview shutter samples must be null or an integer from 0 to 64",
+      "preview",
+    );
+  return samples;
 }
 
 function checkedVideoConversion(value, operation) {

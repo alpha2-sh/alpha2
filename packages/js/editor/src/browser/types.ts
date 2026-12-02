@@ -247,6 +247,13 @@ export interface BrowserBridgeOptions {
    */
   readonly previewScale?: number;
   /**
+   * The most shutter samples the preview averages a clip or transform node marked `motion_blur`
+   * from: an integer from 0 to 64, rounded down to a power of two, default 8. Below 2 those layers
+   * are drawn unblurred; `null` takes as many as the project's `settings.shutter` allows. Export
+   * always uses the project's shutter. See `BrowserBridge.setPreviewShutterSamples`.
+   */
+  readonly previewShutterSamples?: number | null;
+  /**
    * Who converts decoded SDR video frames to the engine's pixels, in preview and export (an export
    * may override it with `BrowserExportOptions.videoConversion`). `engine` (the default) copies the
    * planes out and converts them with the engine's shader, as a native export does. `browser`
@@ -531,6 +538,16 @@ export interface BrowserBridge {
    * scale is above 0 and at most 8.
    */
   setPreviewScale(scale: number): Promise<void>;
+  /** The preview's shutter sample cap (see `BrowserBridgeOptions.previewShutterSamples`). */
+  readonly previewShutterSamples: number | null;
+  /**
+   * Caps the preview's shutter samples at `samples` (see
+   * `BrowserBridgeOptions.previewShutterSamples`) and redraws the current frame; resolves once
+   * drawn. On the CPU renderer each sample costs about one more drawing of the layer, so a preview
+   * there may want 0 or 2. Rejects with `invalid_preview_shutter_samples` unless `samples` is
+   * `null` or an integer from 0 to 64.
+   */
+  setPreviewShutterSamples(samples: number | null): Promise<void>;
   /**
    * The latest diagnostics sample of the preview renderer (taken at most every 250 ms), or `null`.
    * Its `host` block adds to the renderer's timing:
@@ -539,7 +556,7 @@ export interface BrowserBridge {
    * - `skippedRequests`: playback refreshes that needed no new frame;
    * - `bitmapTransfers`: frames copied to the bound canvas from another surface;
    * - `renderSize`: `[width, height]` frames render at;
-   * - `previewScale`, and `backend` (`worker` or `main-thread`);
+   * - `previewScale`, `previewShutterSamples`, and `backend` (`worker` or `main-thread`);
    * - `audioLatencySource`: `output-latency`, `output-timestamp`, `base-only`, or `null` if silent.
    * Counters are cumulative (`renders` and `unchanged` per renderer, the others since
    * `bindPreview`): subtract two samples for a rate.
@@ -995,6 +1012,8 @@ export interface WorkerPreview {
   setPreviewScale(scale: number): Promise<{
     renderSize: readonly [number, number] | null;
   }>;
+  /** Caps the worker's preview shutter samples (see `BrowserBridgeOptions.previewShutterSamples`). */
+  setPreviewShutterSamples(samples: number | null): Promise<void>;
   /** Turns per-pass timing and upload logging of the worker's renderer on or off. */
   setTracing(options: {
     passTiming?: boolean;

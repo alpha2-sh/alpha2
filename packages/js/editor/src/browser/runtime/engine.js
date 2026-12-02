@@ -144,6 +144,12 @@ export class Engine {
     return this.previewSize;
   }
 
+  setPreviewShutterSamples(samples) {
+    if (!this.#registry) throw new Error("the renderer is not initialized");
+    this.#registry.setPreviewShutterSamples(samples ?? undefined);
+    this.#revision += 1;
+  }
+
   get previewSize() {
     if (!this.#registry || !this.#project) return null;
     return Array.from(this.#registry.previewSize);
