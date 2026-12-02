@@ -252,6 +252,13 @@ pub fn project_limits_json() -> Value {
         ("MAX_EQ_BANDS", json!(crate::MAX_EQ_BANDS)),
         ("MIN_LEVEL_DB", json!(crate::MIN_LEVEL_DB)),
         ("MAX_LOOKAHEAD_MS", json!(crate::MAX_LOOKAHEAD_MS)),
+        ("MAX_KNEE_DB", json!(crate::MAX_KNEE_DB)),
+        ("MAX_MAKEUP_DB", json!(crate::MAX_MAKEUP_DB)),
+        ("MAX_EXPANDER_RANGE_DB", json!(crate::MAX_EXPANDER_RANGE_DB)),
+        ("MAX_HOLD_MS", json!(crate::MAX_HOLD_MS)),
+        ("MAX_DELAY_MS", json!(crate::MAX_DELAY_MS)),
+        ("MAX_DELAY_FEEDBACK", json!(crate::MAX_DELAY_FEEDBACK)),
+        ("MAX_MATRIX_GAIN", json!(crate::MAX_MATRIX_GAIN)),
         ("MAX_ENVELOPE_MS", json!(crate::MAX_ENVELOPE_MS)),
         ("MAX_CAPTION_FONT_SIZE", json!(crate::MAX_CAPTION_FONT_SIZE)),
         (

@@ -17,9 +17,10 @@
 use std::collections::HashMap;
 
 use alpha2_audio::{
-    Biquad, BiquadKind, ChannelLayout, Compressor, Controls, Ducker, Interpolator, LoudnessMeter,
-    LoudnessReport, PeakLimiter, ProcessCtx, Processor, ProcessorChain, SchroederReverb, Stretch,
-    TransportState,
+    Biquad, BiquadKind, ChannelLayout, Compressor, CompressorSettings, Controls, Delay, Detector,
+    DetectorFilter, Ducker, Expander, ExpanderSettings, Interpolator, LoudnessMeter,
+    LoudnessReport, Matrix, PeakLimiter, ProcessCtx, Processor, ProcessorChain, SchroederReverb,
+    Stretch, TransportState,
 };
 use alpha2_eval::{ActiveAudioClip, AudioSpanScratch, SampleContext, sample_scalar};
 use alpha2_media::{AudioBlock, AudioBlockProvider, SourceId, SpeakerLayout};
@@ -1952,72 +1953,30 @@ fn push_effects(
     effects: &[AudioEffect],
     sample_rate: u32,
 ) -> ChainLayout {
-    let mut layout = ChainLayout {
-        first_processor_of_effect: Vec::with_capacity(effects.len()),
-        key_slot_of_effect: Vec::with_capacity(effects.len()),
-        processors: 0,
-        retuned: Vec::new(),
+    let mut build = ChainBuild {
+        chain,
+        sample_rate,
+        layout: ChainLayout {
+            first_processor_of_effect: Vec::with_capacity(effects.len()),
+            key_slot_of_effect: Vec::with_capacity(effects.len()),
+            processors: 0,
+            retuned: Vec::new(),
+        },
     };
     for effect in effects {
-        layout.first_processor_of_effect.push(layout.processors);
-        let mut key_slot = None;
-        match effect {
+        build
+            .layout
+            .first_processor_of_effect
+            .push(build.layout.processors);
+        let key_slot = match effect {
             AudioEffect::Eq { bands } => {
                 for band in bands {
-                    let kind = match band.kind {
-                        EqBandKind::Peaking => BiquadKind::Peaking,
-                        EqBandKind::LowPass => BiquadKind::LowPass,
-                        EqBandKind::HighPass => BiquadKind::HighPass,
-                    };
-                    let params = vec![
-                        Param::new(&band.frequency_hz, Domain::EQ_FREQUENCY_HZ),
-                        Param::new(&band.q, Domain::EQ_Q),
-                        Param::new(&band.gain_db, Domain::EQ_GAIN_DB),
-                    ];
-                    let filter = control::slowest_to_settle(&params, sample_rate, |values| {
-                        Biquad::new(kind, values[0], values[1], values[2])
-                    });
-                    push_effect(chain, filter);
-                    layout.retune(params);
-                    layout.processors += 1;
+                    build.band(band);
                 }
+                None
             }
-            AudioEffect::Compressor {
-                threshold_db,
-                ratio,
-                attack_ms,
-                release_ms,
-                lookahead_ms,
-                sidechain,
-            } => {
-                let params = vec![
-                    Param::new(threshold_db, Domain::LEVEL_DB),
-                    Param::new(ratio, Domain::COMPRESSOR_RATIO),
-                ];
-                let compressor = control::slowest_to_settle(&params, sample_rate, |values| {
-                    Compressor::new(values[0], values[1], *attack_ms, *release_ms, *lookahead_ms)
-                });
-                if sidechain.is_some() {
-                    key_slot = Some(push_keyed_effect(chain, compressor.keyed()));
-                } else {
-                    push_effect(chain, compressor);
-                }
-                layout.retune(params);
-                layout.processors += 1;
-            }
-            AudioEffect::Reverb {
-                room_size,
-                damping,
-                mix,
-            } => {
-                let params = vec![Param::new(mix, Domain::UNIT)];
-                let reverb = control::slowest_to_settle(&params, sample_rate, |values| {
-                    SchroederReverb::new(*room_size, *damping, values[0])
-                });
-                push_effect(chain, reverb);
-                layout.retune(params);
-                layout.processors += 1;
-            }
+            AudioEffect::Compressor { .. } => build.compressor(effect),
+            AudioEffect::Expander { .. } => build.expander(effect),
             AudioEffect::Ducker {
                 sidechain: _,
                 threshold,
@@ -2029,29 +1988,210 @@ fn push_effects(
                     Param::new(threshold, Domain::POSITIVE),
                     Param::new(depth_db, Domain::LEVEL_DB),
                 ];
-                let ducker = control::slowest_to_settle(&params, sample_rate, |values| {
+                let ducker = build.slowest(&params, |values| {
                     Ducker::new(values[0], values[1], *attack_ms, *release_ms)
                 });
-                key_slot = Some(push_keyed_effect(chain, ducker));
-                layout.retune(params);
-                layout.processors += 1;
+                build.push(ducker, params, Reads::ProgramAndKey)
             }
-        }
-        layout.key_slot_of_effect.push(key_slot);
+            AudioEffect::Delay {
+                time_ms,
+                feedback,
+                mix,
+            } => {
+                let params = vec![
+                    Param::new(feedback, Domain::DELAY_FEEDBACK),
+                    Param::new(mix, Domain::UNIT),
+                ];
+                let delay =
+                    build.slowest(&params, |values| Delay::new(*time_ms, values[0], values[1]));
+                build.push(delay, params, Reads::Program)
+            }
+            AudioEffect::Reverb {
+                room_size,
+                damping,
+                mix,
+            } => {
+                let params = vec![Param::new(mix, Domain::UNIT)];
+                let reverb = build.slowest(&params, |values| {
+                    SchroederReverb::new(*room_size, *damping, values[0])
+                });
+                build.push(reverb, params, Reads::Program)
+            }
+            AudioEffect::Matrix { left, right } => {
+                let params: Vec<Param> = left
+                    .iter()
+                    .chain(right)
+                    .map(|gain| Param::new(gain, Domain::MATRIX_GAIN))
+                    .collect();
+                let matrix = build.slowest(&params, |values| {
+                    Matrix::new([values[0], values[1]], [values[2], values[3]])
+                });
+                build.push(matrix, params, Reads::Program)
+            }
+        };
+        build.layout.key_slot_of_effect.push(key_slot);
     }
-    layout
+    build.layout
 }
 
-fn push_effect(chain: &mut ProcessorChain, effect: impl Processor + 'static) {
-    chain
-        .push(effect)
-        .expect("a model effect reads one input per output");
+#[derive(Clone, Copy)]
+enum Reads {
+    Program,
+    ProgramAndKey,
 }
 
-fn push_keyed_effect(chain: &mut ProcessorChain, effect: impl Processor + 'static) -> usize {
-    chain
-        .push_keyed(effect)
-        .expect("a keyed model effect reads its key as a second input")
+struct ChainBuild<'a> {
+    chain: &'a mut ProcessorChain,
+    sample_rate: u32,
+    layout: ChainLayout,
+}
+
+impl ChainBuild<'_> {
+    fn slowest<P: Processor>(&self, params: &[Param], make: impl Fn(&[f32]) -> P) -> P {
+        control::slowest_to_settle(params, self.sample_rate, make)
+    }
+
+    fn push(
+        &mut self,
+        effect: impl Processor + 'static,
+        params: Vec<Param>,
+        reads: Reads,
+    ) -> Option<usize> {
+        let key_slot = match reads {
+            Reads::Program => {
+                self.chain
+                    .push(effect)
+                    .expect("a model effect reads one input per output");
+                None
+            }
+            Reads::ProgramAndKey => Some(
+                self.chain
+                    .push_keyed(effect)
+                    .expect("a keyed model effect reads its key as a second input"),
+            ),
+        };
+        self.layout.retune(params);
+        self.layout.processors += 1;
+        key_slot
+    }
+
+    fn band(&mut self, band: &alpha2_model::EqBand) {
+        let kind = biquad_kind(band.kind);
+        let params = vec![
+            Param::new(&band.frequency_hz, Domain::EQ_FREQUENCY_HZ),
+            Param::new(&band.q, Domain::EQ_Q),
+            Param::new(&band.gain_db, Domain::EQ_GAIN_DB),
+        ];
+        let filter = self.slowest(&params, |values| {
+            Biquad::new(kind, values[0], values[1], values[2])
+        });
+        self.push(filter, params, Reads::Program);
+    }
+
+    fn compressor(&mut self, effect: &AudioEffect) -> Option<usize> {
+        let AudioEffect::Compressor {
+            threshold_db,
+            ratio,
+            knee_db,
+            makeup_db,
+            attack_ms,
+            release_ms,
+            lookahead_ms,
+            detector,
+            detector_filter,
+            sidechain,
+        } = effect
+        else {
+            return None;
+        };
+        let params = vec![
+            Param::new(threshold_db, Domain::LEVEL_DB),
+            Param::new(ratio, Domain::COMPRESSOR_RATIO),
+            Param::new(knee_db, Domain::KNEE_DB),
+            Param::new(makeup_db, Domain::MAKEUP_DB),
+        ];
+        let compressor = self.slowest(&params, |values| {
+            Compressor::new(CompressorSettings {
+                threshold_db: values[0],
+                ratio: values[1],
+                knee_db: values[2],
+                makeup_db: values[3],
+                attack_ms: *attack_ms,
+                release_ms: *release_ms,
+                lookahead_ms: *lookahead_ms,
+                detector: match detector {
+                    alpha2_model::Detector::Peak => Detector::Peak,
+                    alpha2_model::Detector::Rms => Detector::Rms,
+                },
+                detector_filter: detector_filter.map(detector_filter_of),
+            })
+        });
+        if sidechain.is_some() {
+            self.push(compressor.keyed(), params, Reads::ProgramAndKey)
+        } else {
+            self.push(compressor, params, Reads::Program)
+        }
+    }
+
+    fn expander(&mut self, effect: &AudioEffect) -> Option<usize> {
+        let AudioEffect::Expander {
+            threshold_db,
+            ratio,
+            range_db,
+            attack_ms,
+            hold_ms,
+            release_ms,
+            lookahead_ms,
+            detector_filter,
+            sidechain,
+        } = effect
+        else {
+            return None;
+        };
+        let params = vec![
+            Param::new(threshold_db, Domain::LEVEL_DB),
+            Param::new(ratio, Domain::COMPRESSOR_RATIO),
+            Param::new(range_db, Domain::EXPANDER_RANGE_DB),
+        ];
+        let expander = self.slowest(&params, |values| {
+            Expander::new(ExpanderSettings {
+                threshold_db: values[0],
+                ratio: values[1],
+                range_db: values[2],
+                attack_ms: *attack_ms,
+                hold_ms: *hold_ms,
+                release_ms: *release_ms,
+                lookahead_ms: *lookahead_ms,
+                detector_filter: detector_filter.map(detector_filter_of),
+            })
+        });
+        if sidechain.is_some() {
+            self.push(expander.keyed(), params, Reads::ProgramAndKey)
+        } else {
+            self.push(expander, params, Reads::Program)
+        }
+    }
+}
+
+const fn biquad_kind(kind: EqBandKind) -> BiquadKind {
+    match kind {
+        EqBandKind::Peaking => BiquadKind::Peaking,
+        EqBandKind::LowPass => BiquadKind::LowPass,
+        EqBandKind::HighPass => BiquadKind::HighPass,
+        EqBandKind::LowShelf => BiquadKind::LowShelf,
+        EqBandKind::HighShelf => BiquadKind::HighShelf,
+        EqBandKind::Notch => BiquadKind::Notch,
+        EqBandKind::BandPass => BiquadKind::BandPass,
+        EqBandKind::AllPass => BiquadKind::AllPass,
+    }
+}
+
+const fn detector_filter_of(filter: alpha2_model::DetectorFilter) -> DetectorFilter {
+    DetectorFilter {
+        kind: biquad_kind(filter.kind),
+        frequency_hz: filter.frequency_hz,
+        q: filter.q,
+    }
 }
 
 fn process_block(

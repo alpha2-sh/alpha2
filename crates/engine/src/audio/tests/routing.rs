@@ -42,9 +42,13 @@ fn unity_compressor(lookahead_ms: f32, sidechain: Option<AudioNodeRef>) -> Audio
     AudioEffect::Compressor {
         threshold_db: 0.0.into(),
         ratio: 1.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 5.0,
         release_ms: 50.0,
         lookahead_ms,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
         sidechain,
     }
 }
@@ -884,9 +888,13 @@ fn keyed_compressor(key: AudioNodeRef) -> AudioEffect {
     AudioEffect::Compressor {
         threshold_db: (-60.0).into(),
         ratio: 4.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 2.0,
         release_ms: 40.0,
         lookahead_ms: 0.0,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
         sidechain: Some(key),
     }
 }

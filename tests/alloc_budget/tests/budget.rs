@@ -258,6 +258,34 @@ fn a_block_with_animated_effect_parameters_stays_within_its_allocation_budget() 
     let swept_band = project.timeline.tracks[0].clips[0].audio.effects[0].clone();
     project.audio.buses[0].effects.push(swept_band.clone());
     project.audio.effects.push(swept_band);
+    let constant = |value: f32| alpha2_model::Animated::Constant { value };
+    let first_track = project.timeline.tracks[0].id.clone();
+    project.audio.buses[1].effects.extend([
+        alpha2_model::AudioEffect::Expander {
+            threshold_db: constant(-20.0),
+            ratio: constant(2.0),
+            range_db: constant(40.0),
+            attack_ms: 1.0,
+            hold_ms: 5.0,
+            release_ms: 40.0,
+            lookahead_ms: 2.0,
+            detector_filter: Some(alpha2_model::DetectorFilter {
+                kind: alpha2_model::EqBandKind::HighPass,
+                frequency_hz: 200.0,
+                q: 0.7,
+            }),
+            sidechain: Some(alpha2_model::AudioNodeRef::Track(first_track)),
+        },
+        alpha2_model::AudioEffect::Delay {
+            time_ms: 30.0,
+            feedback: constant(0.3),
+            mix: constant(0.2),
+        },
+        alpha2_model::AudioEffect::Matrix {
+            left: [constant(1.0), constant(0.25)],
+            right: [constant(0.25), constant(1.0)],
+        },
+    ]);
     let snapshot = EngineProject::new(project).expect("project");
     let provider = audio::Sine::new(48_000);
     let mut renderer = AudioRenderer::new(&snapshot, 2, 4_096).expect("renderer");

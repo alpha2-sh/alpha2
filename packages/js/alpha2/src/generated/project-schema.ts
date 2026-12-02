@@ -119,6 +119,12 @@ export const MAX_DATA_VALUES = 4000000;
 /** Mirrors `alpha2_model::MAX_DATA_WORDS`. */
 export const MAX_DATA_WORDS = 200000;
 
+/** Mirrors `alpha2_model::MAX_DELAY_FEEDBACK`. */
+export const MAX_DELAY_FEEDBACK = 0.95;
+
+/** Mirrors `alpha2_model::MAX_DELAY_MS`. */
+export const MAX_DELAY_MS = 2000;
+
 /** Mirrors `alpha2_model::MAX_DERIVED_CUES`. */
 export const MAX_DERIVED_CUES = 65536;
 
@@ -142,6 +148,9 @@ export const MAX_EQ_GAIN_DB = 36;
 
 /** Mirrors `alpha2_model::MAX_EQ_Q`. */
 export const MAX_EQ_Q = 50;
+
+/** Mirrors `alpha2_model::MAX_EXPANDER_RANGE_DB`. */
+export const MAX_EXPANDER_RANGE_DB = 96;
 
 /** Mirrors `alpha2_model::MAX_FLEX_FACTOR`. */
 export const MAX_FLEX_FACTOR = 1000000;
@@ -179,11 +188,17 @@ export const MAX_HDR_PEAK_NITS = 10000;
 /** Mirrors `alpha2_model::MAX_HIGHLIGHT_TRANSITION`. */
 export const MAX_HIGHLIGHT_TRANSITION = 1200000;
 
+/** Mirrors `alpha2_model::MAX_HOLD_MS`. */
+export const MAX_HOLD_MS = 10000;
+
 /** Mirrors `alpha2_model::MAX_INLINED_NODES`. */
 export const MAX_INLINED_NODES = 65536;
 
 /** Mirrors `alpha2_model::MAX_KEYFRAMES`. */
 export const MAX_KEYFRAMES = 100000;
+
+/** Mirrors `alpha2_model::MAX_KNEE_DB`. */
+export const MAX_KNEE_DB = 24;
 
 /** Mirrors `alpha2_model::MAX_LATEX_BYTES`. */
 export const MAX_LATEX_BYTES = 4096;
@@ -229,6 +244,12 @@ export const MAX_LOOP_PASSES = 65536;
 
 /** Mirrors `alpha2_model::MAX_LOTTIE_DOCUMENT_BYTES`. */
 export const MAX_LOTTIE_DOCUMENT_BYTES = 16777216;
+
+/** Mirrors `alpha2_model::MAX_MAKEUP_DB`. */
+export const MAX_MAKEUP_DB = 24;
+
+/** Mirrors `alpha2_model::MAX_MATRIX_GAIN`. */
+export const MAX_MATRIX_GAIN = 4;
 
 /** Mirrors `alpha2_model::MAX_MERGE_LAYERS`. */
 export const MAX_MERGE_LAYERS = 32;
@@ -472,6 +493,9 @@ export const DATA_INTERPOLATION_VALUES: readonly DataInterpolation[] = [
 /** Every {@link DataSpace}, in the model's order. */
 export const DATA_SPACE_VALUES: readonly DataSpace[] = ["picture", "canvas"];
 
+/** Every {@link Detector}, in the model's order. */
+export const DETECTOR_VALUES: readonly Detector[] = ["peak", "rms"];
+
 /** Every {@link Display}, in the model's order. */
 export const DISPLAY_VALUES: readonly Display[] = ["flex", "grid"];
 
@@ -488,6 +512,11 @@ export const EQ_BAND_KIND_VALUES: readonly EqBandKind[] = [
   "peaking",
   "low_pass",
   "high_pass",
+  "low_shelf",
+  "high_shelf",
+  "notch",
+  "band_pass",
+  "all_pass",
 ];
 
 /** Every {@link Extrapolation}, in the model's order. */
@@ -999,11 +1028,35 @@ export type AudioEffect =
        */
       readonly attack_ms: number;
       /**
+       * How the level is measured.
+       *
+       * @defaultValue `"peak"`
+       */
+      readonly detector?: Detector;
+      /**
+       * A filter before the detector.
+       */
+      readonly detector_filter?: DetectorFilter | null;
+      /**
+       * Animated width of the knee centred on the threshold, in decibels from 0 (a hard
+       * knee) to `MAX_KNEE_DB`.
+       *
+       * @defaultValue `{"mode":"constant","value":0}`
+       */
+      readonly knee_db?: Animated<number>;
+      /**
        * Lookahead in milliseconds, at most `MAX_LOOKAHEAD_MS`. Reported as graph latency.
        *
        * @defaultValue `0`
        */
       readonly lookahead_ms?: number;
+      /**
+       * Animated gain applied after the reduction, in decibels, at most `MAX_MAKEUP_DB`
+       * either way.
+       *
+       * @defaultValue `{"mode":"constant","value":0}`
+       */
+      readonly makeup_db?: Animated<number>;
       /**
        * Animated downward ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`.
        */
@@ -1022,9 +1075,109 @@ export type AudioEffect =
        */
       readonly threshold_db: Animated<number>;
       /**
-       * Lookahead dynamic range compression.
+       * Lookahead dynamic range compression with linked channels.
+       *
+       * With the level `x`, the threshold `T`, the ratio `R` and the knee `W` in decibels, the
+       * gain is 0 dB while `2 (x - T) < -W`, `(1/R - 1) (x - T + W/2)^2 / (2 W)` while
+       * `2 |x - T| <= W`, and `T + (x - T) / R - x` above; the makeup gain is added to it.
        */
       readonly type: "compressor";
+    }
+  | {
+      /**
+       * Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
+       */
+      readonly attack_ms: number;
+      /**
+       * A filter before the detector.
+       */
+      readonly detector_filter?: DetectorFilter | null;
+      /**
+       * Hold time in milliseconds, at most `MAX_HOLD_MS`.
+       *
+       * @defaultValue `0`
+       */
+      readonly hold_ms?: number;
+      /**
+       * Lookahead in milliseconds, at most `MAX_LOOKAHEAD_MS`. Reported as graph latency.
+       *
+       * @defaultValue `0`
+       */
+      readonly lookahead_ms?: number;
+      /**
+       * Animated limit of the attenuation, in decibels from 0 to
+       * `MAX_EXPANDER_RANGE_DB`, which is the default.
+       *
+       * @defaultValue `{"mode":"constant","value":96}`
+       */
+      readonly range_db?: Animated<number>;
+      /**
+       * Animated ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`: under the threshold
+       * the output falls this many decibels for each decibel the level falls.
+       */
+      readonly ratio: Animated<number>;
+      /**
+       * Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
+       */
+      readonly release_ms: number;
+      /**
+       * The track or bus whose level drives the gain; absent, the effect's own input.
+       */
+      readonly sidechain?: AudioNodeRef | null;
+      /**
+       * Animated level below which attenuation begins, in decibels from `MIN_LEVEL_DB`
+       * to 0.
+       */
+      readonly threshold_db: Animated<number>;
+      /**
+       * Downward expansion with linked channels; with a high ratio, a gate.
+       *
+       * The level is a peak follower with the attack and release times. Under the threshold
+       * `T` a level `x` in decibels asks for `min((T - x) (R - 1), range_db)` decibels of
+       * attenuation. The gain opens with the attack time; before it closes it holds for
+       * `hold_ms`, then closes with the release time.
+       */
+      readonly type: "expander";
+    }
+  | {
+      /**
+       * Animated share of the delayed signal fed back into the line, from 0 to
+       * `MAX_DELAY_FEEDBACK`.
+       */
+      readonly feedback: Animated<number>;
+      /**
+       * Animated wet mix, in `0..=1`.
+       */
+      readonly mix: Animated<number>;
+      /**
+       * Delay time in milliseconds, from 1 to `MAX_DELAY_MS`.
+       */
+      readonly time_ms: number;
+      /**
+       * A feedback delay line: each channel repeats after `time_ms`. With the sample `x` and
+       * the line's oldest sample `d`, the line takes `x + feedback * d` and the output is
+       * `x * (1 - mix) + d * mix`. It adds no latency.
+       */
+      readonly type: "delay";
+    }
+  | {
+      /**
+       * The animated gains the left output takes from left and right, each at most
+       * `MAX_MATRIX_GAIN` either way.
+       */
+      readonly left: readonly [Animated<number>, Animated<number>];
+      /**
+       * The animated gains the right output takes from left and right, each at most
+       * `MAX_MATRIX_GAIN` either way.
+       */
+      readonly right: readonly [Animated<number>, Animated<number>];
+      /**
+       * A two-by-two gain matrix over the stereo pair: the left output is
+       * `left[0] * L + left[1] * R` and the right `right[0] * L + right[1] * R`. Width, swap,
+       * mono, polarity and balance are settings of it. A mono mix takes
+       * `((left[0] + left[1]) + (right[0] + right[1])) / 2` times the sample.
+       */
+      readonly type: "matrix";
     }
   | {
       /**
@@ -1928,6 +2081,30 @@ export interface DataWord {
 }
 
 /**
+ * How a compressor measures the level it compresses by.
+ */
+export type Detector = "peak" | "rms";
+
+/**
+ * One static filter before a compressor's or expander's level detector, so that only a band
+ * of the detected signal drives the gain. A compressor with a high-pass here is a de-esser.
+ */
+export interface DetectorFilter {
+  /**
+   * Centre or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`.
+   */
+  readonly frequency_hz: number;
+  /**
+   * Filter shape. A peaking or shelving shape has a gain of 0 dB.
+   */
+  readonly kind: EqBandKind;
+  /**
+   * Resonance, within `EQ_Q_RANGE`.
+   */
+  readonly q: number;
+}
+
+/**
  * How a box lays its children out.
  */
 export type Display = "flex" | "grid";
@@ -2057,8 +2234,8 @@ export interface EqBand {
    */
   readonly frequency_hz: Animated<number>;
   /**
-   * Animated peaking gain in decibels, at most `MAX_EQ_GAIN_DB` either way. Ignored by the
-   * pass filters.
+   * Animated gain of a peaking or shelving band in decibels, at most `MAX_EQ_GAIN_DB`
+   * either way. Ignored by the other shapes.
    *
    * @defaultValue `{"mode":"constant","value":0}`
    */
@@ -2074,9 +2251,17 @@ export interface EqBand {
 }
 
 /**
- * The filter shape of one equalizer band.
+ * The filter shape of one equalizer band, by the Audio EQ Cookbook's second-order forms.
  */
-export type EqBandKind = "peaking" | "low_pass" | "high_pass";
+export type EqBandKind =
+  | "peaking"
+  | "low_pass"
+  | "high_pass"
+  | "low_shelf"
+  | "high_shelf"
+  | "notch"
+  | "band_pass"
+  | "all_pass";
 
 /**
  * What a keyframed value does before its first keyframe or after its last.

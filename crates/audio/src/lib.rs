@@ -5,12 +5,15 @@ mod biquad;
 mod compressor;
 mod control;
 mod crossfade;
+mod delay;
 mod ducking;
+mod expander;
 mod fade;
 mod gain;
 mod graph;
 mod limiter;
 mod loudness;
+mod matrix;
 mod processor;
 mod resample;
 mod reverb;
@@ -21,10 +24,14 @@ pub use automation::{AutomatedGain, AutomationCurve, AutomationPoint};
 pub use biquad::{
     Biquad, BiquadKind, MAX_FREQUENCY_FRACTION, MAX_PEAKING_GAIN_DB, MIN_FREQUENCY_HZ, Q_RANGE,
 };
-pub use compressor::{Compressor, MAX_RATIO};
+pub use compressor::{
+    Compressor, CompressorSettings, Detector, DetectorFilter, MAX_KNEE_DB, MAX_MAKEUP_DB, MAX_RATIO,
+};
 pub use control::{CONTROL_INTERVAL, ControlLane, ControlSpan, Controls};
 pub use crossfade::EqualPowerCrossfade;
+pub use delay::{Delay, MAX_DELAY_FEEDBACK, MAX_DELAY_MS};
 pub use ducking::{Ducker, EnvelopeFollower};
+pub use expander::{Expander, ExpanderSettings, MAX_EXPANDER_RANGE_DB, MAX_HOLD_MS};
 pub use fade::{FadeDirection, LinearFade};
 pub use gain::Gain;
 pub use graph::{
@@ -36,6 +43,7 @@ pub use loudness::{
     ABSOLUTE_GATE_LUFS, LIMITER_MARGIN_DB, LoudnessError, LoudnessMeter, LoudnessNormalization,
     LoudnessReport,
 };
+pub use matrix::{MAX_MATRIX_GAIN, Matrix};
 pub use processor::{ChannelLayout, ProcessCtx, Processor, StateBlob, StateError, TransportState};
 pub use resample::{
     Interpolator, MAX_DOWNSAMPLE_FACTOR, MAX_FILTERED_SPEED, MAX_RESAMPLE_RATE, ResampleError,
@@ -51,5 +59,7 @@ pub use waveform::{
 
 #[cfg(test)]
 mod control_tests;
+#[cfg(test)]
+mod effect_tests;
 #[cfg(test)]
 mod tests;

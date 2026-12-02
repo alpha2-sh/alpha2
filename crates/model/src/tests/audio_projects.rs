@@ -69,9 +69,13 @@ fn validation_rejects_out_of_range_audio_values() {
             effects: vec![crate::AudioEffect::Compressor {
                 threshold_db: (-12.0).into(),
                 ratio: 0.5.into(),
+                knee_db: 0.0.into(),
+                makeup_db: 0.0.into(),
                 attack_ms: 5.0,
                 release_ms: 80.0,
                 lookahead_ms: 0.0,
+                detector: crate::Detector::Peak,
+                detector_filter: None,
                 sidechain: None,
             }],
             ..crate::AudioProperties::default()
@@ -134,9 +138,13 @@ fn the_project_bounds_the_audio_effects_it_holds_at_once() {
     let compressor = |lookahead_ms| crate::AudioEffect::Compressor {
         threshold_db: (-12.0).into(),
         ratio: 4.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms,
+        detector: crate::Detector::Peak,
+        detector_filter: None,
         sidechain: None,
     };
     let mut delayed = with_clips(75);
@@ -220,9 +228,13 @@ fn effects_holding_state_at_once_are_bounded_where_they_overlap() {
     let compressor = crate::AudioEffect::Compressor {
         threshold_db: (-12.0).into(),
         ratio: 4.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms: 50.0,
+        detector: crate::Detector::Peak,
+        detector_filter: None,
         sidechain: None,
     };
     let mut looking = reverb_clips(2, start, 120_000 + margin + 1);
@@ -324,9 +336,13 @@ fn keyed_compressor(key: crate::AudioNodeRef, lookahead_ms: f32) -> crate::Audio
     crate::AudioEffect::Compressor {
         threshold_db: (-12.0).into(),
         ratio: 4.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms,
+        detector: crate::Detector::Peak,
+        detector_filter: None,
         sidechain: Some(key),
     }
 }
@@ -756,9 +772,13 @@ fn lookahead_compressor(lookahead_ms: f32) -> crate::AudioEffect {
     crate::AudioEffect::Compressor {
         threshold_db: (-12.0).into(),
         ratio: 4.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms,
+        detector: crate::Detector::Peak,
+        detector_filter: None,
         sidechain: None,
     }
 }
@@ -1229,9 +1249,13 @@ fn animating_effects() -> Vec<crate::AudioEffect> {
         crate::AudioEffect::Compressor {
             threshold_db: (-12.0).into(),
             ratio: 4.0.into(),
+            knee_db: 0.0.into(),
+            makeup_db: 0.0.into(),
             attack_ms: 5.0,
             release_ms: 80.0,
             lookahead_ms: 0.0,
+            detector: crate::Detector::Peak,
+            detector_filter: None,
             sidechain: None,
         },
         ducker(track_node("track-a")),
@@ -1239,6 +1263,26 @@ fn animating_effects() -> Vec<crate::AudioEffect> {
             room_size: 0.5,
             damping: 0.5,
             mix: 0.25.into(),
+        },
+        crate::AudioEffect::Expander {
+            threshold_db: (-40.0).into(),
+            ratio: 2.0.into(),
+            range_db: 48.0.into(),
+            attack_ms: 1.0,
+            hold_ms: 10.0,
+            release_ms: 80.0,
+            lookahead_ms: 0.0,
+            detector_filter: None,
+            sidechain: None,
+        },
+        crate::AudioEffect::Delay {
+            time_ms: 250.0,
+            feedback: 0.5.into(),
+            mix: 0.25.into(),
+        },
+        crate::AudioEffect::Matrix {
+            left: [1.0.into(), 0.0.into()],
+            right: [0.0.into(), 1.0.into()],
         },
     ]
 }
@@ -1289,7 +1333,7 @@ fn an_animating_effect_parameter_keeps_to_its_range_as_a_constant_and_at_every_k
             position += 1;
         });
     }
-    assert_eq!(parameters.len(), 8, "every animating parameter");
+    assert_eq!(parameters.len(), 19, "every animating parameter");
     let refused = Err(crate::ModelError::InvalidTrackAudio {
         track: id(TrackId::new, "track-audio"),
     });
@@ -1359,4 +1403,181 @@ fn a_bare_number_is_not_an_animating_effect_parameter() {
         .expect("the tagged form")
         .validate()
         .expect("a valid master");
+}
+
+fn expander(
+    hold_ms: f32,
+    lookahead_ms: f32,
+    sidechain: Option<crate::AudioNodeRef>,
+) -> crate::AudioEffect {
+    crate::AudioEffect::Expander {
+        threshold_db: (-40.0).into(),
+        ratio: 2.0.into(),
+        range_db: 48.0.into(),
+        attack_ms: 1.0,
+        hold_ms,
+        release_ms: 80.0,
+        lookahead_ms,
+        detector_filter: None,
+        sidechain,
+    }
+}
+
+fn delay(time_ms: f32) -> crate::AudioEffect {
+    crate::AudioEffect::Delay {
+        time_ms,
+        feedback: 0.5.into(),
+        mix: 0.25.into(),
+    }
+}
+
+fn filtered_compressor(frequency_hz: f32, q: f32) -> crate::AudioEffect {
+    crate::AudioEffect::Compressor {
+        threshold_db: (-12.0).into(),
+        ratio: 4.0.into(),
+        knee_db: 6.0.into(),
+        makeup_db: 3.0.into(),
+        attack_ms: 5.0,
+        release_ms: 80.0,
+        lookahead_ms: 0.0,
+        detector: crate::Detector::Rms,
+        detector_filter: Some(crate::DetectorFilter {
+            kind: crate::EqBandKind::HighPass,
+            frequency_hz,
+            q,
+        }),
+        sidechain: None,
+    }
+}
+
+#[test]
+fn the_new_effects_keep_their_fixed_settings_in_range() {
+    let on_the_master = |effect: crate::AudioEffect| {
+        let mut project = audio_project();
+        project.audio.effects = vec![effect];
+        project.validate()
+    };
+    for valid in [
+        expander(0.0, 0.0, None),
+        expander(crate::MAX_HOLD_MS, crate::MAX_LOOKAHEAD_MS, None),
+        delay(1.0),
+        delay(crate::MAX_DELAY_MS),
+        filtered_compressor(10.0, 0.05),
+        filtered_compressor(3_000.0, 50.0),
+    ] {
+        assert_eq!(on_the_master(valid.clone()), Ok(()), "{valid:?}");
+    }
+    for invalid in [
+        expander(-1.0, 0.0, None),
+        expander(crate::MAX_HOLD_MS + 1.0, 0.0, None),
+        expander(0.0, crate::MAX_LOOKAHEAD_MS + 1.0, None),
+        expander(f32::NAN, 0.0, None),
+        delay(0.5),
+        delay(crate::MAX_DELAY_MS + 1.0),
+        delay(f32::NAN),
+        filtered_compressor(5.0, 1.0),
+        filtered_compressor(3_000.0, 51.0),
+        filtered_compressor(f32::INFINITY, 1.0),
+    ] {
+        assert_eq!(
+            on_the_master(invalid.clone()),
+            Err(crate::ModelError::InvalidMasterAudio),
+            "{invalid:?}"
+        );
+    }
+}
+
+#[test]
+fn a_delay_counts_its_time_and_an_expander_its_lookahead() {
+    let mut project = audio_project();
+    let before = project.audio_effect_load();
+    project.audio.effects = vec![delay(250.25), expander(0.0, 12.5, None)];
+    let load = project.audio_effect_load();
+    assert_eq!(load.effects, before.effects + 2);
+    assert_eq!(load.delay_ticks, before.delay_ticks + 30_030 + 1_500);
+    assert_eq!(delay(250.25).lookahead_ticks(), 0);
+    assert_eq!(expander(0.0, 12.5, None).lookahead_ticks(), 1_500);
+    assert_eq!(
+        crate::AudioEffect::Matrix {
+            left: [1.0.into(), 0.0.into()],
+            right: [0.0.into(), 1.0.into()],
+        }
+        .delay_ticks(),
+        0
+    );
+}
+
+#[test]
+fn an_expander_takes_a_key_like_a_compressor() {
+    let mut project = audio_project();
+    project.timeline.tracks[1].audio.effects =
+        vec![expander(0.0, 0.0, Some(track_node("track-a")))];
+    assert_eq!(project.validate(), Ok(()));
+    let routing = project.audio_routing().expect("a routing");
+    assert!(
+        routing
+            .edges
+            .iter()
+            .any(|edge| edge.kind == crate::AudioEdgeKind::Key),
+        "the key is an edge of the routing"
+    );
+    project.timeline.tracks[1].audio.effects = vec![expander(0.0, 0.0, Some(track_node("absent")))];
+    assert!(matches!(
+        project.validate(),
+        Err(crate::ModelError::UnknownAudioSidechain { .. })
+    ));
+    project.timeline.tracks[1].audio.effects.clear();
+    project.timeline.tracks[1].clips[0].audio.effects =
+        vec![expander(0.0, 0.0, Some(track_node("track-a")))];
+    assert!(matches!(
+        project.validate(),
+        Err(crate::ModelError::InvalidAudioProperties { .. })
+    ));
+}
+
+#[test]
+fn every_band_shape_and_the_new_effects_round_trip() {
+    let mut project = audio_project();
+    let bands = [
+        "peaking",
+        "low_pass",
+        "high_pass",
+        "low_shelf",
+        "high_shelf",
+        "notch",
+        "band_pass",
+        "all_pass",
+    ];
+    let constant = |value: f32| serde_json::json!({ "mode": "constant", "value": value });
+    let mut value = serde_json::to_value(&project).expect("a project");
+    value["audio"]["effects"] = serde_json::json!([
+        { "type": "eq", "bands": bands.iter().map(|kind| serde_json::json!({
+            "kind": kind, "frequency_hz": constant(1_000.0), "q": constant(1.0)
+        })).collect::<Vec<_>>() },
+        { "type": "compressor", "threshold_db": constant(-18.0), "ratio": constant(3.0),
+          "knee_db": constant(6.0), "makeup_db": constant(-3.0), "attack_ms": 5.0,
+          "release_ms": 80.0, "detector": "rms",
+          "detector_filter": { "kind": "high_pass", "frequency_hz": 3000.0, "q": 0.7 } },
+        { "type": "expander", "threshold_db": constant(-40.0), "ratio": constant(4.0),
+          "attack_ms": 1.0, "release_ms": 100.0 },
+        { "type": "delay", "time_ms": 250.0, "feedback": constant(0.4), "mix": constant(0.25) },
+        { "type": "matrix", "left": [constant(1.0), constant(0.0)],
+          "right": [constant(0.0), constant(1.0)] }
+    ]);
+    project = serde_json::from_value(value).expect("every new effect");
+    assert_eq!(project.validate(), Ok(()));
+    let written = serde_json::to_string(&project).expect("serialize");
+    let again: Project = serde_json::from_str(&written).expect("deserialize");
+    assert_eq!(again, project);
+    let crate::AudioEffect::Expander {
+        range_db, hold_ms, ..
+    } = &project.audio.effects[2]
+    else {
+        panic!("an expander");
+    };
+    assert_eq!(
+        (range_db, hold_ms.to_bits()),
+        (&crate::MAX_EXPANDER_RANGE_DB.into(), 0.0_f32.to_bits()),
+        "an expander defaults to its whole range and no hold"
+    );
 }

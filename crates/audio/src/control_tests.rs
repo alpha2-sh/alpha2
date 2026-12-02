@@ -141,14 +141,23 @@ fn a_lane_of_equal_values_is_no_lane() {
         ),
         (
             "a compressor",
-            || chain_of(Compressor::new(-30.0, 4.0, 2.0, 40.0, 3.0)),
-            &[-30.0, 4.0],
+            || {
+                chain_of(Compressor::new(
+                    CompressorSettings::new(-30.0, 4.0, 2.0, 40.0).lookahead(3.0),
+                ))
+            },
+            &[-30.0, 4.0, 0.0, 0.0],
             false,
         ),
         (
             "a keyed compressor",
-            || chain_of(Compressor::new(-30.0, 4.0, 2.0, 40.0, 3.0).keyed()),
-            &[-30.0, 4.0],
+            || {
+                chain_of(
+                    Compressor::new(CompressorSettings::new(-30.0, 4.0, 2.0, 40.0).lookahead(3.0))
+                        .keyed(),
+                )
+            },
+            &[-30.0, 4.0, 0.0, 0.0],
             true,
         ),
         (
@@ -279,7 +288,9 @@ fn a_lane_is_read_at_the_position_of_the_audio_its_node_receives() {
     let silence = [vec![0.0; 2_000], vec![0.0; 2_000]];
     let mut chain = ProcessorChain::new(ChannelLayout::Stereo);
     chain
-        .push(Compressor::new(0.0, 4.0, 5.0, 80.0, 10.0))
+        .push(Compressor::new(
+            CompressorSettings::new(0.0, 4.0, 5.0, 80.0).lookahead(10.0),
+        ))
         .expect("one input per output");
     chain
         .push(WritesItsSetting::default())
@@ -442,14 +453,18 @@ fn a_retuned_processor_clamps_as_its_constructor_does() {
         first_sample: 0,
     };
     let built = run.through(
-        &mut chain_of(Compressor::new(-200.0, 1_000.0, 2.0, 40.0, 0.0)),
+        &mut chain_of(Compressor::new(CompressorSettings::new(
+            -200.0, 1_000.0, 2.0, 40.0,
+        ))),
         |_| None,
     );
     let retuned = run.through(
-        &mut chain_of(Compressor::new(-30.0, 4.0, 2.0, 40.0, 0.0)),
+        &mut chain_of(Compressor::new(CompressorSettings::new(
+            -30.0, 4.0, 2.0, 40.0,
+        ))),
         |samples| {
-            Some(Lane::over(0, samples, 2, |_, param| {
-                [-200.0, 1_000.0][param]
+            Some(Lane::over(0, samples, 4, |_, param| {
+                [-200.0, 1_000.0, -5.0, 0.0][param]
             }))
         },
     );

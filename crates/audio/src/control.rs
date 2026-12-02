@@ -96,3 +96,32 @@ impl<'a> Controls<'a> {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Ramp<const N: usize> {
+    from: [f32; N],
+    change: [f32; N],
+    phase: usize,
+}
+
+impl<const N: usize> Ramp<N> {
+    pub(crate) fn between(from: [f32; N], to: [f32; N], phase: usize) -> Self {
+        Self {
+            from,
+            change: core::array::from_fn(|index| to[index] - from[index]),
+            phase,
+        }
+    }
+
+    pub(crate) fn at(&self, frame: usize) -> [f32; N] {
+        let progress = progress(self.phase, frame);
+        core::array::from_fn(|index| self.from[index] + self.change[index] * progress)
+    }
+
+    pub(crate) const fn after(self, frames: usize) -> Self {
+        Self {
+            phase: self.phase.saturating_add(frames),
+            ..self
+        }
+    }
+}

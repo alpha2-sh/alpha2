@@ -183,9 +183,13 @@ pub fn routed(rate: u32, buses: bool) -> Project {
     let compressor = |key: AudioNodeRef| AudioEffect::Compressor {
         threshold_db: (-30.0).into(),
         ratio: 4.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms: 5.0,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
         sidechain: Some(key),
     };
     let ducker = |key: AudioNodeRef| AudioEffect::Ducker {
@@ -280,9 +284,13 @@ pub fn project(clips: usize, rate: u32, effects: bool) -> Project {
                 track.audio.effects.push(AudioEffect::Compressor {
                     threshold_db: (-30.0).into(),
                     ratio: 4.0.into(),
+                    knee_db: 0.0.into(),
+                    makeup_db: 0.0.into(),
                     attack_ms: 5.0,
                     release_ms: 80.0,
                     lookahead_ms: 0.0,
+                    detector: alpha2_model::Detector::Peak,
+                    detector_filter: None,
                     sidechain: None,
                 });
             }

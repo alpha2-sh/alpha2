@@ -273,6 +273,8 @@ test("bindable properties follow the owner's kind and what the project has", () 
     "audio.sends[0].gain",
     "audio.effects[0].threshold_db",
     "audio.effects[0].ratio",
+    "audio.effects[0].knee_db",
+    "audio.effects[0].makeup_db",
   ]);
   assert.deepEqual(paths({ kind: "master" }), [
     "audio.gain",

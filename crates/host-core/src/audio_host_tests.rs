@@ -361,9 +361,13 @@ fn effects_project() -> EngineProject {
         track.audio.effects = vec![AudioEffect::Compressor {
             threshold_db: (-30.0).into(),
             ratio: 4.0.into(),
+            knee_db: 0.0.into(),
+            makeup_db: 0.0.into(),
             attack_ms: 5.0,
             release_ms: 80.0,
             lookahead_ms: 0.0,
+            detector: alpha2_model::Detector::Peak,
+            detector_filter: None,
             sidechain: None,
         }];
         project.audio = MasterAudio::default();

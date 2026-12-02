@@ -24,6 +24,7 @@ const [
   nativeMono,
   nativeRateAndBlocks,
   nativeStretch,
+  nativeBusMix,
 ] = cargo(["run", "--quiet", "--release", "-p", "alpha2-audio-determinism"])
   .trim()
   .split("\n");
@@ -146,4 +147,15 @@ assert.equal(
 );
 console.log(
   `verified the stretched mix hashes to ${nativeStretch} natively and as wasm`,
+);
+const wasmBusMix = BigInt.asUintN(64, hashes.alpha2_bus_mix_hash())
+  .toString(16)
+  .padStart(16, "0");
+assert.equal(
+  wasmBusMix,
+  nativeBusMix,
+  `wasm bus mix ${wasmBusMix} != native ${nativeBusMix}`,
+);
+console.log(
+  `verified the bus mix hashes to ${nativeBusMix} natively and as wasm`,
 );

@@ -367,11 +367,11 @@ report({
 `;
 }
 
-export function fixedAudioMix(cpu = false) {
+export function fixedAudioMix(cpu = false, fixture = "audio_mix") {
   return `
 const { default: init, WebEffectRegistry } = await import("/packages/js/alpha2/wasm/alpha2_wasm.js");
 await init();
-const fixture = await (await fetch("/tests/golden/audio_mix.json")).json();
+const fixture = await (await fetch("/tests/golden/${fixture}.json")).json();
 const frames = fixture.sourceFrames;
 const generate = {
   noise(channels) {

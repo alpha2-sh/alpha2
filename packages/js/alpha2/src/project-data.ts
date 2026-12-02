@@ -1128,8 +1128,10 @@ const audioProperties: BindableProperty[] = [
 ];
 
 const ANIMATING_EFFECT_PARAMS: Readonly<Record<string, readonly string[]>> = {
-  compressor: ["threshold_db", "ratio"],
+  compressor: ["threshold_db", "ratio", "knee_db", "makeup_db"],
+  expander: ["threshold_db", "ratio", "range_db"],
   ducker: ["threshold", "depth_db"],
+  delay: ["feedback", "mix"],
   reverb: ["mix"],
 };
 
@@ -1152,6 +1154,13 @@ function audioEffectParams(
       );
     for (const name of ANIMATING_EFFECT_PARAMS[String(effect.type)] ?? [])
       params.push([`${at}.${name}`, effect[name]]);
+    if (effect.type === "matrix")
+      for (const row of ["left", "right"])
+        (Array.isArray(effect[row]) ? effect[row] : []).forEach(
+          (gain: unknown, from: number) => {
+            params.push([`${at}.${row}[${from}]`, gain]);
+          },
+        );
   });
   return params;
 }

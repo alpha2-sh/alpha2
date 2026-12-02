@@ -35,6 +35,16 @@ impl Domain {
     pub const LEVEL_DB: Self = Self::new(crate::MIN_LEVEL_DB, 0.0);
     /// 1 to [`crate::MAX_COMPRESSOR_RATIO`]: compressor ratios.
     pub const COMPRESSOR_RATIO: Self = Self::new(1.0, crate::MAX_COMPRESSOR_RATIO);
+    /// 0 to [`crate::MAX_KNEE_DB`]: compressor knees.
+    pub const KNEE_DB: Self = Self::new(0.0, crate::MAX_KNEE_DB);
+    /// Up to [`crate::MAX_MAKEUP_DB`] either way: compressor makeup gains.
+    pub const MAKEUP_DB: Self = Self::new(-crate::MAX_MAKEUP_DB, crate::MAX_MAKEUP_DB);
+    /// 0 to [`crate::MAX_EXPANDER_RANGE_DB`]: expander ranges.
+    pub const EXPANDER_RANGE_DB: Self = Self::new(0.0, crate::MAX_EXPANDER_RANGE_DB);
+    /// 0 to [`crate::MAX_DELAY_FEEDBACK`]: delay feedbacks.
+    pub const DELAY_FEEDBACK: Self = Self::new(0.0, crate::MAX_DELAY_FEEDBACK);
+    /// Up to [`crate::MAX_MATRIX_GAIN`] either way: matrix gains.
+    pub const MATRIX_GAIN: Self = Self::new(-crate::MAX_MATRIX_GAIN, crate::MAX_MATRIX_GAIN);
     /// The points of a polystar.
     pub const POLYSTAR_POINTS: Self =
         Self::new(crate::MIN_POLYSTAR_POINTS, crate::MAX_POLYSTAR_POINTS);

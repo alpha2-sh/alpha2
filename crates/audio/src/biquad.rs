@@ -13,10 +13,11 @@ pub const MAX_FREQUENCY_FRACTION: f32 = 0.49;
 /// The resonances a filter renders.
 pub const Q_RANGE: core::ops::RangeInclusive<f32> = 0.05..=50.0;
 
-/// Largest peaking gain a filter renders, in decibels either way.
+/// Largest gain a peaking or shelving filter renders, in decibels either way.
 pub const MAX_PEAKING_GAIN_DB: f32 = 36.0;
 
-/// Common parametric equalizer shapes.
+/// Common parametric equalizer shapes, by the Audio EQ Cookbook's formulas. The gain belongs to
+/// the peaking and shelving shapes; the others ignore it.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum BiquadKind {
     /// Bell-shaped parametric band.
@@ -25,6 +26,16 @@ pub enum BiquadKind {
     LowPass,
     /// Second-order high-pass.
     HighPass,
+    /// Raises or lowers everything below the corner by the gain; half of it at the corner.
+    LowShelf,
+    /// Raises or lowers everything above the corner by the gain; half of it at the corner.
+    HighShelf,
+    /// Removes the centre frequency and passes the rest.
+    Notch,
+    /// Passes the centre frequency at unity and falls away on both sides.
+    BandPass,
+    /// Passes every frequency at unity and turns the phase through 180 degrees at the centre.
+    AllPass,
 }
 
 /// Two-channel transposed-direct-form-II biquad.
@@ -156,11 +167,7 @@ fn coefficients(
             1.0 - alpha,
         ),
         BiquadKind::Peaking => {
-            let amplitude = libm::pow(
-                10.0,
-                f64::from(finite(gain_db, 0.0).clamp(-MAX_PEAKING_GAIN_DB, MAX_PEAKING_GAIN_DB))
-                    / 40.0,
-            );
+            let amplitude = amplitude(gain_db);
             (
                 1.0 + alpha * amplitude,
                 -2.0 * cos,
@@ -170,11 +177,58 @@ fn coefficients(
                 1.0 - alpha / amplitude,
             )
         }
+        BiquadKind::LowShelf => {
+            let amplitude = amplitude(gain_db);
+            let (above, below) = (amplitude + 1.0, amplitude - 1.0);
+            let slope = 2.0 * libm::sqrt(amplitude) * alpha;
+            (
+                amplitude * (above - below * cos + slope),
+                2.0 * amplitude * (below - above * cos),
+                amplitude * (above - below * cos - slope),
+                above + below * cos + slope,
+                -2.0 * (below + above * cos),
+                above + below * cos - slope,
+            )
+        }
+        BiquadKind::HighShelf => {
+            let amplitude = amplitude(gain_db);
+            let (above, below) = (amplitude + 1.0, amplitude - 1.0);
+            let slope = 2.0 * libm::sqrt(amplitude) * alpha;
+            (
+                amplitude * (above + below * cos + slope),
+                -2.0 * amplitude * (below + above * cos),
+                amplitude * (above + below * cos - slope),
+                above - below * cos + slope,
+                2.0 * (below - above * cos),
+                above - below * cos - slope,
+            )
+        }
+        BiquadKind::Notch => (1.0, -2.0 * cos, 1.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
+        BiquadKind::BandPass => (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
+        BiquadKind::AllPass => (
+            1.0 - alpha,
+            -2.0 * cos,
+            1.0 + alpha,
+            1.0 + alpha,
+            -2.0 * cos,
+            1.0 - alpha,
+        ),
     };
     [b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0]
 }
 
+fn amplitude(gain_db: f32) -> f64 {
+    libm::pow(
+        10.0,
+        f64::from(finite(gain_db, 0.0).clamp(-MAX_PEAKING_GAIN_DB, MAX_PEAKING_GAIN_DB)) / 40.0,
+    )
+}
+
 impl Biquad {
+    pub(crate) fn detect(&mut self, channel: usize, input: f32) -> f32 {
+        self.step(channel, input, self.coefficients, true)
+    }
+
     /// Filters one sample of `channel`. When `guarded`, a non-finite input, or an output or
     /// state that overflows, plays as silence and clears the state.
     #[inline]
@@ -409,7 +463,7 @@ mod tests {
                         -0.25
                     }
                 }
-                BiquadKind::Peaking => {
+                _ => {
                     let phase = core::f64::consts::TAU * f64::from(frequency) * index as f64
                         / f64::from(rate);
                     (0.25 * libm::sin(phase)) as f32
@@ -467,5 +521,187 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+    const NEW_KINDS: [BiquadKind; 5] = [
+        BiquadKind::LowShelf,
+        BiquadKind::HighShelf,
+        BiquadKind::Notch,
+        BiquadKind::BandPass,
+        BiquadKind::AllPass,
+    ];
+
+    fn magnitude_and_phase(filter: &Biquad, omega: f64) -> (f64, f64) {
+        let [b0, b1, b2, a1, a2] = filter.coefficients;
+        let (sin, cos) = libm::sincos(omega);
+        let (sin2, cos2) = libm::sincos(2.0 * omega);
+        let numerator = (b0 + b1 * cos + b2 * cos2, -(b1 * sin + b2 * sin2));
+        let denominator = (1.0 + a1 * cos + a2 * cos2, -(a1 * sin + a2 * sin2));
+        let size = |value: (f64, f64)| libm::sqrt(value.0 * value.0 + value.1 * value.1);
+        let angle = |value: (f64, f64)| libm::atan2(value.1, value.0);
+        (
+            size(numerator) / size(denominator),
+            angle(numerator) - angle(denominator),
+        )
+    }
+
+    fn db(magnitude: f64) -> f64 {
+        20.0 * libm::log10(magnitude)
+    }
+
+    fn settled_gain_db_at_a_48th_of_the_rate(filter: &mut Biquad, rate: u32) -> f64 {
+        let settle = (filter.history_samples() as usize).div_ceil(48) * 48;
+        let input: Vec<f32> = (0..settle + 4_800)
+            .map(|index| {
+                let phase = core::f64::consts::TAU * (index % 48) as f64 / 48.0;
+                (0.25 * libm::sin(phase)) as f32
+            })
+            .collect();
+        let output = run(filter, rate, &input);
+        let energy = |samples: &[f32]| {
+            samples
+                .iter()
+                .map(|sample| f64::from(*sample) * f64::from(*sample))
+                .sum::<f64>()
+        };
+        10.0 * libm::log10(energy(&output[settle..]) / energy(&input[settle..]))
+    }
+
+    #[test]
+    fn each_filter_shape_has_its_response() {
+        const GAIN_DB: f64 = 9.0;
+        let mut failures = Vec::new();
+        for rate in [44_100_u32, 48_000, 96_000] {
+            let corner = rate as f32 / 48.0;
+            let omega = core::f64::consts::TAU / 48.0;
+            for kind in NEW_KINDS {
+                let mut filter = Biquad::new(kind, corner, core::f32::consts::FRAC_1_SQRT_2, 9.0);
+                filter.prepare(rate, 128);
+                let at = |omega: f64| db(magnitude_and_phase(&filter, omega).0);
+                let (dc, centre, nyquist) = (at(0.0), at(omega), at(core::f64::consts::PI));
+                let close = |found: f64, expected: f64| (found - expected).abs() <= 0.01;
+                let shaped = match kind {
+                    BiquadKind::LowShelf => {
+                        close(dc, GAIN_DB) && close(centre, GAIN_DB / 2.0) && close(nyquist, 0.0)
+                    }
+                    BiquadKind::HighShelf => {
+                        close(dc, 0.0) && close(centre, GAIN_DB / 2.0) && close(nyquist, GAIN_DB)
+                    }
+                    BiquadKind::Notch => close(dc, 0.0) && centre < -100.0 && close(nyquist, 0.0),
+                    BiquadKind::BandPass => {
+                        dc < -100.0
+                            && close(centre, 0.0)
+                            && nyquist < -100.0
+                            && at(omega / 2.0) < -1.0
+                            && at(omega * 2.0) < -1.0
+                    }
+                    _ => [0.0, omega / 3.0, omega, 2.0, core::f64::consts::PI]
+                        .into_iter()
+                        .all(|omega| (magnitude_and_phase(&filter, omega).0 - 1.0).abs() <= 1e-9),
+                };
+                if !shaped {
+                    failures.push(format!(
+                        "{rate} Hz {kind:?}: {dc:.3} dB at DC, {centre:.3} dB at the corner, \
+                         {nyquist:.3} dB at Nyquist"
+                    ));
+                }
+                if kind != BiquadKind::Notch {
+                    let measured = settled_gain_db_at_a_48th_of_the_rate(&mut filter, rate);
+                    if (measured - centre).abs() > 0.01 {
+                        failures.push(format!(
+                            "{rate} Hz {kind:?}: the running filter gives {measured:.4} dB at \
+                             its corner, its transfer function {centre:.4} dB"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn an_all_pass_changes_phase_only() {
+        for rate in [44_100_u32, 48_000, 96_000] {
+            let mut filter = Biquad::new(BiquadKind::AllPass, 1_000.0, 0.7, 0.0);
+            filter.prepare(rate, 128);
+            let omega_of = |hertz: f64| core::f64::consts::TAU * hertz / f64::from(rate);
+            let mut hertz = 20.0;
+            while hertz <= 20_000.0 {
+                let magnitude = magnitude_and_phase(&filter, omega_of(hertz)).0;
+                assert!(
+                    (magnitude - 1.0).abs() <= 1e-9,
+                    "{rate} Hz: magnitude {magnitude} at {hertz} Hz"
+                );
+                hertz *= 1.1;
+            }
+            let phase = magnitude_and_phase(&filter, omega_of(1_000.0))
+                .1
+                .to_degrees();
+            let turned = (phase + 180.0).rem_euclid(360.0);
+            assert!(
+                turned.min(360.0 - turned) <= 1e-6,
+                "{rate} Hz: phase {phase} degrees at the corner"
+            );
+        }
+    }
+
+    #[test]
+    fn a_notch_at_mains_frequency_removes_a_hum() {
+        let rate = 48_000_u32;
+        for mains in [50.0_f32, 60.0] {
+            let tone = |hertz: f64, frames: usize| -> Vec<f32> {
+                (0..frames)
+                    .map(|index| {
+                        let phase = core::f64::consts::TAU * hertz * index as f64 / f64::from(rate);
+                        (0.25 * libm::sin(phase)) as f32
+                    })
+                    .collect()
+            };
+            let level_db = |filter: &mut Biquad, hertz: f64| {
+                let settle = filter.history_samples() as usize;
+                let input = tone(hertz, settle + rate as usize);
+                let output = run(filter, rate, &input);
+                let energy = |samples: &[f32]| {
+                    samples
+                        .iter()
+                        .map(|sample| f64::from(*sample) * f64::from(*sample))
+                        .sum::<f64>()
+                };
+                10.0 * libm::log10(energy(&output[settle..]) / energy(&input[settle..]))
+            };
+            let notch = || {
+                let mut filter = Biquad::new(BiquadKind::Notch, mains, 10.0, 0.0);
+                filter.prepare(rate, 128);
+                filter
+            };
+            let hum = level_db(&mut notch(), f64::from(mains));
+            let speech = level_db(&mut notch(), 1_000.0);
+            assert!(hum <= -60.0, "{mains} Hz hum is at {hum:.1} dB");
+            assert!(
+                speech.abs() <= 0.01,
+                "1 kHz is at {speech:.4} dB past a {mains} Hz notch"
+            );
+        }
+    }
+
+    #[test]
+    fn every_new_shape_is_stable_at_every_rate() {
+        for rate in RATES {
+            for kind in NEW_KINDS {
+                for frequency in [10.0, 1_000.0, 20_000.0] {
+                    for q in [0.05, 0.707, 50.0] {
+                        for gain_db in [-36.0, 0.0, 36.0] {
+                            let mut filter = Biquad::new(kind, frequency, q, gain_db);
+                            filter.prepare(rate, 128);
+                            let radius = pole_radius(&filter);
+                            assert!(
+                                radius < 1.0,
+                                "{rate} Hz {kind:?} {frequency} Hz Q {q} {gain_db} dB: pole \
+                                 radius {radius}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

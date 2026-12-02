@@ -126,7 +126,10 @@ fn dsp_processors_are_block_size_invariant_below_minus_90_dbfs() {
         || Biquad::new(BiquadKind::Peaking, 1_200.0, 0.8, 4.0),
         &input,
     );
-    assert_processor_invariant(|| Compressor::new(-12.0, 4.0, 5.0, 80.0, 2.0), &input);
+    assert_processor_invariant(
+        || Compressor::new(CompressorSettings::new(-12.0, 4.0, 5.0, 80.0).lookahead(2.0)),
+        &input,
+    );
     assert_processor_invariant(|| SchroederReverb::new(0.7, 0.25, 0.4), &input);
 }
 
@@ -135,7 +138,10 @@ fn stateful_effects_continue_after_save_and_load() {
     let input: Vec<f32> = (0..2_048)
         .map(|index| libm::sinf((index as f32) * 0.021))
         .collect();
-    assert_state_continuity(|| Compressor::new(-18.0, 6.0, 3.0, 120.0, 1.0), &input);
+    assert_state_continuity(
+        || Compressor::new(CompressorSettings::new(-18.0, 6.0, 3.0, 120.0).lookahead(1.0)),
+        &input,
+    );
     assert_state_continuity(|| SchroederReverb::new(0.6, 0.4, 0.5), &input);
 }
 
@@ -219,7 +225,7 @@ fn non_finite_samples_do_not_poison_audio_detectors() {
     assert!((limited[1] - 0.5).abs() < f32::EPSILON);
 
     let mut compressed = [0.0; 3];
-    let mut compressor = Compressor::new(-12.0, 4.0, 5.0, 80.0, 0.0);
+    let mut compressor = Compressor::new(CompressorSettings::new(-12.0, 4.0, 5.0, 80.0));
     compressor.prepare(48_000, 3);
     compressor.process(&context(0), &[&input], &mut [&mut compressed]);
     assert!(compressed.iter().all(|sample| sample.is_finite()));
@@ -241,7 +247,9 @@ fn graph_state_transfers_across_offline_chunk_boundaries() {
         let mut graph = AudioGraph::new(ChannelLayout::Mono, 1);
         graph
             .master_mut()
-            .push(Compressor::new(-18.0, 4.0, 2.0, 90.0, 1.0))
+            .push(Compressor::new(
+                CompressorSettings::new(-18.0, 4.0, 2.0, 90.0).lookahead(1.0),
+            ))
             .expect("one input");
         graph.prepare(48_000, 256);
         graph
@@ -696,7 +704,8 @@ fn a_compressor_follows_its_static_curve_and_is_exactly_unity_under_it() {
         (-30.0, -36.0, 100.0),
     ] {
         let amplitude = libm::exp10f(level_db / 20.0);
-        let mut compressor = Compressor::new(threshold_db, ratio, 1.0, 50.0, 0.0);
+        let mut compressor =
+            Compressor::new(CompressorSettings::new(threshold_db, ratio, 1.0, 50.0));
         compressor.prepare(48_000, 4_800);
         let input = vec![amplitude; 4_800];
         let mut output = vec![0.0; 4_800];
@@ -710,7 +719,7 @@ fn a_compressor_follows_its_static_curve_and_is_exactly_unity_under_it() {
     }
     for level_db in [-24.0_f32, -24.01, -60.0, -200.0] {
         let amplitude = libm::exp10f(level_db / 20.0);
-        let mut compressor = Compressor::new(-24.0, 4.0, 1.0, 50.0, 0.0);
+        let mut compressor = Compressor::new(CompressorSettings::new(-24.0, 4.0, 1.0, 50.0));
         compressor.prepare(48_000, 4_800);
         let input = vec![amplitude; 4_800];
         let mut output = vec![0.0; 4_800];
@@ -772,7 +781,9 @@ fn a_chain_that_is_not_prepared_passes_its_input_through() {
     grown.push(Gain::new(0.5)).expect("one input");
     grown.prepare(48_000, 8);
     grown
-        .push(Compressor::new(-60.0, 100.0, 0.1, 10.0, 0.0))
+        .push(Compressor::new(CompressorSettings::new(
+            -60.0, 100.0, 0.1, 10.0,
+        )))
         .expect("one input");
     assert_samples_close(&run(&mut grown), &input);
     grown.prepare(48_000, 8);
@@ -859,7 +870,7 @@ fn run_chain(chain: &mut ProcessorChain, input: &[f32], block: usize) -> Vec<f32
 
 /// A compressor that never reaches its threshold: a pure 10 ms (480-sample) delay.
 fn lookahead_delay() -> Compressor {
-    Compressor::new(0.0, 4.0, 5.0, 80.0, 10.0)
+    Compressor::new(CompressorSettings::new(0.0, 4.0, 5.0, 80.0).lookahead(10.0))
 }
 
 /// The output of `addressed` after a 480-sample lookahead, fed one second of a constant in
@@ -922,7 +933,9 @@ fn a_bypassed_chain_keeps_its_latency_and_its_nodes_keep_running() {
         let name = format!("in place {in_place}, recorded {recorded}");
         let mut chain = ProcessorChain::new(ChannelLayout::Mono);
         chain
-            .push(Compressor::new(-12.0, 4.0, 10.0, 100.0, 50.0))
+            .push(Compressor::new(
+                CompressorSettings::new(-12.0, 4.0, 10.0, 100.0).lookahead(50.0),
+            ))
             .expect("one input");
         if recorded {
             // The chain keeps an input record from the first `set_bypass`, before prepare.
@@ -972,7 +985,9 @@ fn a_bypassed_chain_keeps_its_latency_and_its_nodes_keep_running() {
             let state = chain.save_state();
             let mut restored = ProcessorChain::new(ChannelLayout::Mono);
             restored
-                .push(Compressor::new(-12.0, 4.0, 10.0, 100.0, 50.0))
+                .push(Compressor::new(
+                    CompressorSettings::new(-12.0, 4.0, 10.0, 100.0).lookahead(50.0),
+                ))
                 .expect("one input");
             restored.set_bypass(true);
             restored.prepare(48_000, 512);
@@ -1139,7 +1154,11 @@ fn a_processor_refuses_a_state_it_cannot_take_whole() {
     nan_z2[24..].copy_from_slice(&f64::NAN.to_le_bytes());
     assert_refused(&mut biquad, &StateBlob::new(nan_z2), "biquad with a NaN z2");
 
-    let mut compressor = played(Compressor::new(-30.0, 4.0, 1.0, 50.0, 5.0), 48_000, 0.0);
+    let mut compressor = played(
+        Compressor::new(CompressorSettings::new(-30.0, 4.0, 1.0, 50.0).lookahead(5.0)),
+        48_000,
+        0.0,
+    );
     let saved = compressor.save_state();
     assert_refused(
         &mut compressor,
@@ -1171,7 +1190,9 @@ fn a_chain_refuses_a_state_one_of_its_nodes_cannot_take_and_keeps_the_others() {
             .push(SchroederReverb::new(0.6, 0.4, 0.5))
             .expect("one input");
         chain
-            .push(Compressor::new(-30.0, 4.0, 1.0, 50.0, lookahead_ms))
+            .push(Compressor::new(
+                CompressorSettings::new(-30.0, 4.0, 1.0, 50.0).lookahead(lookahead_ms),
+            ))
             .expect("one input");
         chain.prepare(sample_rate, 256);
         let input = (0..256)
@@ -1229,7 +1250,9 @@ fn a_graph_refuses_a_state_one_of_its_chains_cannot_take_and_keeps_the_others() 
         graph
             .track_bus_mut(1)
             .expect("bus")
-            .push(Compressor::new(-30.0, 4.0, 1.0, 50.0, lookahead_ms))
+            .push(Compressor::new(
+                CompressorSettings::new(-30.0, 4.0, 1.0, 50.0).lookahead(lookahead_ms),
+            ))
             .expect("one input");
         graph.prepare(48_000, 256);
         let input = (0..256)
@@ -1545,20 +1568,28 @@ fn a_chain_takes_a_processor_by_the_inputs_it_reads() {
     );
     assert_eq!(chain.push_keyed(Gain::new(0.5)), Err(ChainError::NotKeyed));
     assert_eq!(
-        chain.push_keyed(Compressor::new(-20.0, 4.0, 5.0, 50.0, 0.0)),
+        chain.push_keyed(Compressor::new(CompressorSettings::new(
+            -20.0, 4.0, 5.0, 50.0
+        ))),
         Err(ChainError::NotKeyed)
     );
     assert_eq!(
-        chain.push(Compressor::new(-20.0, 4.0, 5.0, 50.0, 2.0)),
+        chain.push(Compressor::new(
+            CompressorSettings::new(-20.0, 4.0, 5.0, 50.0).lookahead(2.0)
+        )),
         Ok(())
     );
     assert_eq!(
-        chain.push_keyed(Compressor::new(-20.0, 4.0, 5.0, 50.0, 1.0).keyed()),
+        chain.push_keyed(
+            Compressor::new(CompressorSettings::new(-20.0, 4.0, 5.0, 50.0).lookahead(1.0)).keyed()
+        ),
         Ok(0)
     );
     assert_eq!(chain.push_keyed(Ducker::new(0.05, -18.0, 2.0, 30.0)), Ok(1));
     assert_eq!(
-        chain.push(Compressor::new(-20.0, 4.0, 5.0, 50.0, 0.5)),
+        chain.push(Compressor::new(
+            CompressorSettings::new(-20.0, 4.0, 5.0, 50.0).lookahead(0.5)
+        )),
         Ok(())
     );
     assert_eq!(chain.latency_from(0), 0, "unprepared");
@@ -1582,7 +1613,7 @@ fn a_keyed_compressor_follows_its_key_not_its_program() {
         compressor.process(&context(0), inputs, &mut [&mut output]);
         output
     };
-    let settings = || Compressor::new(-20.0, 4.0, 1.0, 50.0, 0.0);
+    let settings = || Compressor::new(CompressorSettings::new(-20.0, 4.0, 1.0, 50.0));
     assert_eq!(settings().keyed().inputs_per_output(), 2);
     assert_eq!(settings().inputs_per_output(), 1);
 

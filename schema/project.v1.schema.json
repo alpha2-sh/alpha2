@@ -692,18 +692,50 @@
         },
         {
           "additionalProperties": false,
-          "description": "Lookahead dynamic range compression.",
+          "description": "Lookahead dynamic range compression with linked channels.\n\nWith the level `x`, the threshold `T`, the ratio `R` and the knee `W` in decibels, the\ngain is 0 dB while `2 (x - T) < -W`, `(1/R - 1) (x - T + W/2)^2 / (2 W)` while\n`2 |x - T| <= W`, and `T + (x - T) / R - x` above; the makeup gain is added to it.",
           "properties": {
             "attack_ms": {
               "description": "Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
               "format": "float",
               "type": "number"
             },
+            "detector": {
+              "$ref": "#/$defs/Detector",
+              "default": "peak",
+              "description": "How the level is measured."
+            },
+            "detector_filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DetectorFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A filter before the detector."
+            },
+            "knee_db": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "Animated width of the knee centred on the threshold, in decibels from 0 (a hard\nknee) to [`MAX_KNEE_DB`]."
+            },
             "lookahead_ms": {
               "default": 0.0,
               "description": "Lookahead in milliseconds, at most [`MAX_LOOKAHEAD_MS`]. Reported as graph latency.",
               "format": "float",
               "type": "number"
+            },
+            "makeup_db": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "Animated gain applied after the reduction, in decibels, at most [`MAX_MAKEUP_DB`]\neither way."
             },
             "ratio": {
               "$ref": "#/$defs/Animated_float",
@@ -740,6 +772,148 @@
             "ratio",
             "attack_ms",
             "release_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Downward expansion with linked channels; with a high ratio, a gate.\n\nThe level is a peak follower with the attack and release times. Under the threshold\n`T` a level `x` in decibels asks for `min((T - x) (R - 1), range_db)` decibels of\nattenuation. The gain opens with the attack time; before it closes it holds for\n`hold_ms`, then closes with the release time.",
+          "properties": {
+            "attack_ms": {
+              "description": "Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "detector_filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DetectorFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A filter before the detector."
+            },
+            "hold_ms": {
+              "default": 0.0,
+              "description": "Hold time in milliseconds, at most [`MAX_HOLD_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "lookahead_ms": {
+              "default": 0.0,
+              "description": "Lookahead in milliseconds, at most [`MAX_LOOKAHEAD_MS`]. Reported as graph latency.",
+              "format": "float",
+              "type": "number"
+            },
+            "range_db": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 96.0
+              },
+              "description": "Animated limit of the attenuation, in decibels from 0 to\n[`MAX_EXPANDER_RANGE_DB`], which is the default."
+            },
+            "ratio": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated ratio, from one (unity) to [`MAX_COMPRESSOR_RATIO`]: under the threshold\nthe output falls this many decibels for each decibel the level falls."
+            },
+            "release_ms": {
+              "description": "Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "sidechain": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AudioNodeRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The track or bus whose level drives the gain; absent, the effect's own input."
+            },
+            "threshold_db": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated level below which attenuation begins, in decibels from [`MIN_LEVEL_DB`]\nto 0."
+            },
+            "type": {
+              "const": "expander",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "threshold_db",
+            "ratio",
+            "attack_ms",
+            "release_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A feedback delay line: each channel repeats after `time_ms`. With the sample `x` and\nthe line's oldest sample `d`, the line takes `x + feedback * d` and the output is\n`x * (1 - mix) + d * mix`. It adds no latency.",
+          "properties": {
+            "feedback": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated share of the delayed signal fed back into the line, from 0 to\n[`MAX_DELAY_FEEDBACK`]."
+            },
+            "mix": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated wet mix, in `0..=1`."
+            },
+            "time_ms": {
+              "description": "Delay time in milliseconds, from 1 to [`MAX_DELAY_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "type": {
+              "const": "delay",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "time_ms",
+            "feedback",
+            "mix"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A two-by-two gain matrix over the stereo pair: the left output is\n`left[0] * L + left[1] * R` and the right `right[0] * L + right[1] * R`. Width, swap,\nmono, polarity and balance are settings of it. A mono mix takes\n`((left[0] + left[1]) + (right[0] + right[1])) / 2` times the sample.",
+          "properties": {
+            "left": {
+              "description": "The animated gains the left output takes from left and right, each at most\n[`MAX_MATRIX_GAIN`] either way.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "right": {
+              "description": "The animated gains the right output takes from left and right, each at most\n[`MAX_MATRIX_GAIN`] either way.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": {
+              "const": "matrix",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "left",
+            "right"
           ],
           "type": "object"
         },
@@ -2325,6 +2499,47 @@
       ],
       "type": "object"
     },
+    "Detector": {
+      "description": "How a compressor measures the level it compresses by.",
+      "oneOf": [
+        {
+          "const": "peak",
+          "description": "The largest sample magnitude, smoothed by the attack and release.",
+          "type": "string"
+        },
+        {
+          "const": "rms",
+          "description": "The square root of the mean square, smoothed by the attack and release: a sine reads\n3 dB under its peak.",
+          "type": "string"
+        }
+      ]
+    },
+    "DetectorFilter": {
+      "additionalProperties": false,
+      "description": "One static filter before a compressor's or expander's level detector, so that only a band\nof the detected signal drives the gain. A compressor with a high-pass here is a de-esser.",
+      "properties": {
+        "frequency_hz": {
+          "description": "Centre or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].",
+          "format": "float",
+          "type": "number"
+        },
+        "kind": {
+          "$ref": "#/$defs/EqBandKind",
+          "description": "Filter shape. A peaking or shelving shape has a gain of 0 dB."
+        },
+        "q": {
+          "description": "Resonance, within [`EQ_Q_RANGE`].",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind",
+        "frequency_hz",
+        "q"
+      ],
+      "type": "object"
+    },
     "Display": {
       "description": "How a box lays its children out.",
       "oneOf": [
@@ -2600,7 +2815,7 @@
             "mode": "constant",
             "value": 0.0
           },
-          "description": "Animated peaking gain in decibels, at most [`MAX_EQ_GAIN_DB`] either way. Ignored by the\npass filters."
+          "description": "Animated gain of a peaking or shelving band in decibels, at most [`MAX_EQ_GAIN_DB`]\neither way. Ignored by the other shapes."
         },
         "kind": {
           "$ref": "#/$defs/EqBandKind",
@@ -2619,7 +2834,7 @@
       "type": "object"
     },
     "EqBandKind": {
-      "description": "The filter shape of one equalizer band.",
+      "description": "The filter shape of one equalizer band, by the Audio EQ Cookbook's second-order forms.",
       "oneOf": [
         {
           "const": "peaking",
@@ -2634,6 +2849,31 @@
         {
           "const": "high_pass",
           "description": "Second-order high-pass.",
+          "type": "string"
+        },
+        {
+          "const": "low_shelf",
+          "description": "Raises or lowers everything below the corner by `gain_db`, half of it at the corner.",
+          "type": "string"
+        },
+        {
+          "const": "high_shelf",
+          "description": "Raises or lowers everything above the corner by `gain_db`, half of it at the corner.",
+          "type": "string"
+        },
+        {
+          "const": "notch",
+          "description": "Removes the centre frequency and passes the rest.",
+          "type": "string"
+        },
+        {
+          "const": "band_pass",
+          "description": "Passes the centre frequency at unity and falls away on both sides.",
+          "type": "string"
+        },
+        {
+          "const": "all_pass",
+          "description": "Passes every frequency at unity and turns the phase through 180 degrees at the centre.",
           "type": "string"
         }
       ]

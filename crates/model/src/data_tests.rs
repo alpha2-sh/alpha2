@@ -857,6 +857,15 @@ mod schema {
         ("EqBand.gain_db", "timeline"),
         ("AudioEffect[compressor].threshold_db", "timeline"),
         ("AudioEffect[compressor].ratio", "timeline"),
+        ("AudioEffect[compressor].knee_db", "timeline"),
+        ("AudioEffect[compressor].makeup_db", "timeline"),
+        ("AudioEffect[expander].threshold_db", "timeline"),
+        ("AudioEffect[expander].ratio", "timeline"),
+        ("AudioEffect[expander].range_db", "timeline"),
+        ("AudioEffect[delay].feedback", "timeline"),
+        ("AudioEffect[delay].mix", "timeline"),
+        ("AudioEffect[matrix].left", "timeline"),
+        ("AudioEffect[matrix].right", "timeline"),
         ("AudioEffect[ducker].threshold", "timeline"),
         ("AudioEffect[ducker].depth_db", "timeline"),
         ("AudioEffect[reverb].mix", "timeline"),
@@ -1124,7 +1133,11 @@ mod schema {
               "release_ms": 1.0 },
             { "type": "ducker", "sidechain": { "bus": "a" }, "threshold": number,
               "depth_db": number, "attack_ms": 1.0, "release_ms": 1.0 },
-            { "type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": number }
+            { "type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": number },
+            { "type": "expander", "threshold_db": number, "ratio": number, "attack_ms": 1.0,
+              "release_ms": 1.0 },
+            { "type": "delay", "time_ms": 10.0, "feedback": number, "mix": number },
+            { "type": "matrix", "left": [number, number], "right": [number, number] }
         ]))
         .expect("effects");
         project

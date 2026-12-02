@@ -60,9 +60,13 @@ fn compressor(lookahead_ms: f32) -> AudioEffect {
     AudioEffect::Compressor {
         threshold_db: (-20.0).into(),
         ratio: 3.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 4.0,
         release_ms: 60.0,
         lookahead_ms,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
         sidechain: None,
     }
 }

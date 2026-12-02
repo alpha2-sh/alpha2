@@ -56,16 +56,38 @@ pub const MAX_AUDIO_SENDS: usize = 8;
 /// Most bands one equalizer holds.
 pub const MAX_EQ_BANDS: usize = 16;
 
-/// The quietest compressor threshold or ducker depth, in decibels; both are at most 0 dB.
+/// The quietest compressor or expander threshold or ducker depth, in decibels; each is at most
+/// 0 dB.
 pub const MIN_LEVEL_DB: f32 = -96.0;
 
-/// Longest compressor lookahead, in milliseconds.
+/// Longest compressor or expander lookahead, in milliseconds.
 pub const MAX_LOOKAHEAD_MS: f32 = 100.0;
+
+/// Widest compressor knee, in decibels.
+pub const MAX_KNEE_DB: f32 = 24.0;
+
+/// Largest compressor makeup gain, in decibels either way.
+pub const MAX_MAKEUP_DB: f32 = 24.0;
+
+/// Deepest expander attenuation, in decibels.
+pub const MAX_EXPANDER_RANGE_DB: f32 = 96.0;
+
+/// Longest expander hold, in milliseconds.
+pub const MAX_HOLD_MS: f32 = 10_000.0;
+
+/// Longest delay effect time, in milliseconds; the shortest is one.
+pub const MAX_DELAY_MS: f32 = 2_000.0;
+
+/// Most feedback a delay effect takes.
+pub const MAX_DELAY_FEEDBACK: f32 = 0.95;
+
+/// Largest magnitude of a matrix effect's gain.
+pub const MAX_MATRIX_GAIN: f32 = 4.0;
 
 /// Longest attack or release time, in milliseconds.
 pub const MAX_ENVELOPE_MS: f32 = 10_000.0;
 
-/// The filter shape of one equalizer band.
+/// The filter shape of one equalizer band, by the Audio EQ Cookbook's second-order forms.
 #[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -76,6 +98,49 @@ pub enum EqBandKind {
     LowPass,
     /// Second-order high-pass.
     HighPass,
+    /// Raises or lowers everything below the corner by `gain_db`, half of it at the corner.
+    LowShelf,
+    /// Raises or lowers everything above the corner by `gain_db`, half of it at the corner.
+    HighShelf,
+    /// Removes the centre frequency and passes the rest.
+    Notch,
+    /// Passes the centre frequency at unity and falls away on both sides.
+    BandPass,
+    /// Passes every frequency at unity and turns the phase through 180 degrees at the centre.
+    AllPass,
+}
+
+/// How a compressor measures the level it compresses by.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Detector {
+    /// The largest sample magnitude, smoothed by the attack and release.
+    #[default]
+    Peak,
+    /// The square root of the mean square, smoothed by the attack and release: a sine reads
+    /// 3 dB under its peak.
+    Rms,
+}
+
+/// One static filter before a compressor's or expander's level detector, so that only a band
+/// of the detected signal drives the gain. A compressor with a high-pass here is a de-esser.
+#[derive(Copy, Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DetectorFilter {
+    /// Filter shape. A peaking or shelving shape has a gain of 0 dB.
+    pub kind: EqBandKind,
+    /// Centre or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].
+    pub frequency_hz: f32,
+    /// Resonance, within [`EQ_Q_RANGE`].
+    pub q: f32,
+}
+
+impl DetectorFilter {
+    fn is_valid(self) -> bool {
+        Domain::EQ_FREQUENCY_HZ.contains(self.frequency_hz) && Domain::EQ_Q.contains(self.q)
+    }
 }
 
 /// A single equalizer section stored independently from its DSP implementation.
@@ -89,8 +154,8 @@ pub struct EqBand {
     pub frequency_hz: Animated<f32>,
     /// Animated resonance, within [`EQ_Q_RANGE`]. Larger values produce narrower bands.
     pub q: Animated<f32>,
-    /// Animated peaking gain in decibels, at most [`MAX_EQ_GAIN_DB`] either way. Ignored by the
-    /// pass filters.
+    /// Animated gain of a peaking or shelving band in decibels, at most [`MAX_EQ_GAIN_DB`]
+    /// either way. Ignored by the other shapes.
     #[serde(default = "zero")]
     pub gain_db: Animated<f32>,
 }
@@ -157,9 +222,13 @@ macro_rules! effect_params {
             AudioEffect::Compressor {
                 threshold_db,
                 ratio,
+                knee_db,
+                makeup_db,
                 attack_ms: _,
                 release_ms: _,
                 lookahead_ms: _,
+                detector: _,
+                detector_filter: _,
                 sidechain: _,
             } => {
                 visit(
@@ -175,6 +244,99 @@ macro_rules! effect_params {
                     "AudioEffect[compressor].ratio",
                     Domain::COMPRESSOR_RATIO,
                     ratio,
+                );
+                visit(
+                    None,
+                    "knee_db",
+                    "AudioEffect[compressor].knee_db",
+                    Domain::KNEE_DB,
+                    knee_db,
+                );
+                visit(
+                    None,
+                    "makeup_db",
+                    "AudioEffect[compressor].makeup_db",
+                    Domain::MAKEUP_DB,
+                    makeup_db,
+                );
+            }
+            AudioEffect::Expander {
+                threshold_db,
+                ratio,
+                range_db,
+                attack_ms: _,
+                hold_ms: _,
+                release_ms: _,
+                lookahead_ms: _,
+                detector_filter: _,
+                sidechain: _,
+            } => {
+                visit(
+                    None,
+                    "threshold_db",
+                    "AudioEffect[expander].threshold_db",
+                    Domain::LEVEL_DB,
+                    threshold_db,
+                );
+                visit(
+                    None,
+                    "ratio",
+                    "AudioEffect[expander].ratio",
+                    Domain::COMPRESSOR_RATIO,
+                    ratio,
+                );
+                visit(
+                    None,
+                    "range_db",
+                    "AudioEffect[expander].range_db",
+                    Domain::EXPANDER_RANGE_DB,
+                    range_db,
+                );
+            }
+            AudioEffect::Delay {
+                time_ms: _,
+                feedback,
+                mix,
+            } => {
+                visit(
+                    None,
+                    "feedback",
+                    "AudioEffect[delay].feedback",
+                    Domain::DELAY_FEEDBACK,
+                    feedback,
+                );
+                visit(None, "mix", "AudioEffect[delay].mix", Domain::UNIT, mix);
+            }
+            AudioEffect::Matrix { left, right } => {
+                let [from_left, from_right] = left;
+                visit(
+                    None,
+                    "left[0]",
+                    "AudioEffect[matrix].left",
+                    Domain::MATRIX_GAIN,
+                    from_left,
+                );
+                visit(
+                    None,
+                    "left[1]",
+                    "AudioEffect[matrix].left",
+                    Domain::MATRIX_GAIN,
+                    from_right,
+                );
+                let [from_left, from_right] = right;
+                visit(
+                    None,
+                    "right[0]",
+                    "AudioEffect[matrix].right",
+                    Domain::MATRIX_GAIN,
+                    from_left,
+                );
+                visit(
+                    None,
+                    "right[1]",
+                    "AudioEffect[matrix].right",
+                    Domain::MATRIX_GAIN,
+                    from_right,
                 );
             }
             AudioEffect::Ducker {
@@ -229,13 +391,25 @@ pub enum AudioEffect {
         #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_EQ_BANDS)))]
         bands: Vec<EqBand>,
     },
-    /// Lookahead dynamic range compression.
+    /// Lookahead dynamic range compression with linked channels.
+    ///
+    /// With the level `x`, the threshold `T`, the ratio `R` and the knee `W` in decibels, the
+    /// gain is 0 dB while `2 (x - T) < -W`, `(1/R - 1) (x - T + W/2)^2 / (2 W)` while
+    /// `2 |x - T| <= W`, and `T + (x - T) / R - x` above; the makeup gain is added to it.
     Compressor {
         /// Animated level above which gain reduction begins, in decibels from [`MIN_LEVEL_DB`]
         /// to 0.
         threshold_db: Animated<f32>,
         /// Animated downward ratio, from one (unity) to [`MAX_COMPRESSOR_RATIO`].
         ratio: Animated<f32>,
+        /// Animated width of the knee centred on the threshold, in decibels from 0 (a hard
+        /// knee) to [`MAX_KNEE_DB`].
+        #[serde(default = "zero")]
+        knee_db: Animated<f32>,
+        /// Animated gain applied after the reduction, in decibels, at most [`MAX_MAKEUP_DB`]
+        /// either way.
+        #[serde(default = "zero")]
+        makeup_db: Animated<f32>,
         /// Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].
         attack_ms: f32,
         /// Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].
@@ -243,9 +417,73 @@ pub enum AudioEffect {
         /// Lookahead in milliseconds, at most [`MAX_LOOKAHEAD_MS`]. Reported as graph latency.
         #[serde(default)]
         lookahead_ms: f32,
+        /// How the level is measured.
+        #[serde(default)]
+        detector: Detector,
+        /// A filter before the detector.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detector_filter: Option<DetectorFilter>,
         /// The track or bus whose level drives the reduction; absent, the effect's own input.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sidechain: Option<AudioNodeRef>,
+    },
+    /// Downward expansion with linked channels; with a high ratio, a gate.
+    ///
+    /// The level is a peak follower with the attack and release times. Under the threshold
+    /// `T` a level `x` in decibels asks for `min((T - x) (R - 1), range_db)` decibels of
+    /// attenuation. The gain opens with the attack time; before it closes it holds for
+    /// `hold_ms`, then closes with the release time.
+    Expander {
+        /// Animated level below which attenuation begins, in decibels from [`MIN_LEVEL_DB`]
+        /// to 0.
+        threshold_db: Animated<f32>,
+        /// Animated ratio, from one (unity) to [`MAX_COMPRESSOR_RATIO`]: under the threshold
+        /// the output falls this many decibels for each decibel the level falls.
+        ratio: Animated<f32>,
+        /// Animated limit of the attenuation, in decibels from 0 to
+        /// [`MAX_EXPANDER_RANGE_DB`], which is the default.
+        #[serde(default = "full_range")]
+        range_db: Animated<f32>,
+        /// Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].
+        attack_ms: f32,
+        /// Hold time in milliseconds, at most [`MAX_HOLD_MS`].
+        #[serde(default)]
+        hold_ms: f32,
+        /// Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].
+        release_ms: f32,
+        /// Lookahead in milliseconds, at most [`MAX_LOOKAHEAD_MS`]. Reported as graph latency.
+        #[serde(default)]
+        lookahead_ms: f32,
+        /// A filter before the detector.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detector_filter: Option<DetectorFilter>,
+        /// The track or bus whose level drives the gain; absent, the effect's own input.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sidechain: Option<AudioNodeRef>,
+    },
+    /// A feedback delay line: each channel repeats after `time_ms`. With the sample `x` and
+    /// the line's oldest sample `d`, the line takes `x + feedback * d` and the output is
+    /// `x * (1 - mix) + d * mix`. It adds no latency.
+    Delay {
+        /// Delay time in milliseconds, from 1 to [`MAX_DELAY_MS`].
+        time_ms: f32,
+        /// Animated share of the delayed signal fed back into the line, from 0 to
+        /// [`MAX_DELAY_FEEDBACK`].
+        feedback: Animated<f32>,
+        /// Animated wet mix, in `0..=1`.
+        mix: Animated<f32>,
+    },
+    /// A two-by-two gain matrix over the stereo pair: the left output is
+    /// `left[0] * L + left[1] * R` and the right `right[0] * L + right[1] * R`. Width, swap,
+    /// mono, polarity and balance are settings of it. A mono mix takes
+    /// `((left[0] + left[1]) + (right[0] + right[1])) / 2` times the sample.
+    Matrix {
+        /// The animated gains the left output takes from left and right, each at most
+        /// [`MAX_MATRIX_GAIN`] either way.
+        left: [Animated<f32>; 2],
+        /// The animated gains the right output takes from left and right, each at most
+        /// [`MAX_MATRIX_GAIN`] either way.
+        right: [Animated<f32>; 2],
     },
     /// Lowers the signal while its key sounds.
     Ducker {
@@ -277,21 +515,20 @@ impl AudioEffect {
     #[must_use]
     pub fn delay_ticks(&self) -> u64 {
         match self {
-            Self::Eq { .. } | Self::Ducker { .. } => 0,
-            Self::Compressor { .. } => self.lookahead_ticks(),
+            Self::Eq { .. } | Self::Ducker { .. } | Self::Matrix { .. } => 0,
+            Self::Compressor { .. } | Self::Expander { .. } => self.lookahead_ticks(),
+            Self::Delay { time_ms, .. } => ms_ticks(*time_ms),
             Self::Reverb { .. } => u64::from(REVERB_DELAY_MS) * u64::from(TICKS_PER_MS),
         }
     }
 
-    /// How early a mixer reads this effect's input, in ticks, rounded up: a compressor's
-    /// `lookahead_ms`.
+    /// How early a mixer reads this effect's input, in ticks, rounded up: a compressor's or
+    /// expander's `lookahead_ms`.
     #[must_use]
     pub fn lookahead_ticks(&self) -> u64 {
         match self {
-            // A 32-bit value times 120 is exact in 64 bits, so rounding it up is too.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            Self::Compressor { lookahead_ms, .. } if *lookahead_ms > 0.0 => {
-                (f64::from(*lookahead_ms) * f64::from(TICKS_PER_MS)).ceil() as u64
+            Self::Compressor { lookahead_ms, .. } | Self::Expander { lookahead_ms, .. } => {
+                ms_ticks(*lookahead_ms)
             }
             _ => 0,
         }
@@ -301,9 +538,13 @@ impl AudioEffect {
     #[must_use]
     pub const fn sidechain(&self) -> Option<&AudioNodeRef> {
         match self {
-            Self::Compressor { sidechain, .. } => sidechain.as_ref(),
+            Self::Compressor { sidechain, .. } | Self::Expander { sidechain, .. } => {
+                sidechain.as_ref()
+            }
             Self::Ducker { sidechain, .. } => Some(sidechain),
-            Self::Eq { .. } | Self::Reverb { .. } => None,
+            Self::Eq { .. } | Self::Reverb { .. } | Self::Delay { .. } | Self::Matrix { .. } => {
+                None
+            }
         }
     }
 
@@ -335,16 +576,43 @@ impl AudioEffect {
                 Self::Compressor {
                     threshold_db: _,
                     ratio: _,
+                    knee_db: _,
+                    makeup_db: _,
                     attack_ms,
                     release_ms,
                     lookahead_ms,
+                    detector: _,
+                    detector_filter,
                     sidechain: _,
                 } => {
                     positive_ms(*attack_ms)
                         && positive_ms(*release_ms)
-                        && lookahead_ms.is_finite()
                         && (0.0..=MAX_LOOKAHEAD_MS).contains(lookahead_ms)
+                        && detector_filter.is_none_or(DetectorFilter::is_valid)
                 }
+                Self::Expander {
+                    threshold_db: _,
+                    ratio: _,
+                    range_db: _,
+                    attack_ms,
+                    hold_ms,
+                    release_ms,
+                    lookahead_ms,
+                    detector_filter,
+                    sidechain: _,
+                } => {
+                    positive_ms(*attack_ms)
+                        && (0.0..=MAX_HOLD_MS).contains(hold_ms)
+                        && positive_ms(*release_ms)
+                        && (0.0..=MAX_LOOKAHEAD_MS).contains(lookahead_ms)
+                        && detector_filter.is_none_or(DetectorFilter::is_valid)
+                }
+                Self::Delay {
+                    time_ms,
+                    feedback: _,
+                    mix: _,
+                } => (1.0..=MAX_DELAY_MS).contains(time_ms),
+                Self::Matrix { left: _, right: _ } => true,
                 Self::Reverb {
                     room_size,
                     damping,
@@ -764,6 +1032,23 @@ fn default_limiter() -> Option<Limiter> {
 
 fn zero() -> Animated<f32> {
     Animated::Constant { value: 0.0 }
+}
+
+fn full_range() -> Animated<f32> {
+    Animated::Constant {
+        value: MAX_EXPANDER_RANGE_DB,
+    }
+}
+
+fn ms_ticks(milliseconds: f32) -> u64 {
+    if milliseconds > 0.0 {
+        // A 32-bit value times 120 is exact in 64 bits, so rounding it up is too.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let ticks = (f64::from(milliseconds) * f64::from(TICKS_PER_MS)).ceil() as u64;
+        ticks
+    } else {
+        0
+    }
 }
 
 fn unit_gain() -> Animated<f32> {

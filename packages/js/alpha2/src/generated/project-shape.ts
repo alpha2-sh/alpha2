@@ -269,7 +269,19 @@ export const PROJECT_SHAPE: unknown = {
           additionalProperties: false,
           properties: {
             attack_ms: { format: "float", type: "number" },
+            detector: { $ref: "#/$defs/Detector", default: "peak" },
+            detector_filter: {
+              anyOf: [{ $ref: "#/$defs/DetectorFilter" }, { type: "null" }],
+            },
+            knee_db: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 0 },
+            },
             lookahead_ms: { default: 0, format: "float", type: "number" },
+            makeup_db: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 0 },
+            },
             ratio: { $ref: "#/$defs/Animated_float" },
             release_ms: { format: "float", type: "number" },
             sidechain: {
@@ -285,6 +297,67 @@ export const PROJECT_SHAPE: unknown = {
             "attack_ms",
             "release_ms",
           ],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            attack_ms: { format: "float", type: "number" },
+            detector_filter: {
+              anyOf: [{ $ref: "#/$defs/DetectorFilter" }, { type: "null" }],
+            },
+            hold_ms: { default: 0, format: "float", type: "number" },
+            lookahead_ms: { default: 0, format: "float", type: "number" },
+            range_db: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 96 },
+            },
+            ratio: { $ref: "#/$defs/Animated_float" },
+            release_ms: { format: "float", type: "number" },
+            sidechain: {
+              anyOf: [{ $ref: "#/$defs/AudioNodeRef" }, { type: "null" }],
+            },
+            threshold_db: { $ref: "#/$defs/Animated_float" },
+            type: { const: "expander", type: "string" },
+          },
+          required: [
+            "type",
+            "threshold_db",
+            "ratio",
+            "attack_ms",
+            "release_ms",
+          ],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            feedback: { $ref: "#/$defs/Animated_float" },
+            mix: { $ref: "#/$defs/Animated_float" },
+            time_ms: { format: "float", type: "number" },
+            type: { const: "delay", type: "string" },
+          },
+          required: ["type", "time_ms", "feedback", "mix"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            left: {
+              items: { $ref: "#/$defs/Animated_float" },
+              maxItems: 2,
+              minItems: 2,
+              type: "array",
+            },
+            right: {
+              items: { $ref: "#/$defs/Animated_float" },
+              maxItems: 2,
+              minItems: 2,
+              type: "array",
+            },
+            type: { const: "matrix", type: "string" },
+          },
+          required: ["type", "left", "right"],
           type: "object",
         },
         {
@@ -990,6 +1063,22 @@ export const PROJECT_SHAPE: unknown = {
       required: ["start", "end", "text"],
       type: "object",
     },
+    Detector: {
+      oneOf: [
+        { const: "peak", type: "string" },
+        { const: "rms", type: "string" },
+      ],
+    },
+    DetectorFilter: {
+      additionalProperties: false,
+      properties: {
+        frequency_hz: { format: "float", type: "number" },
+        kind: { $ref: "#/$defs/EqBandKind" },
+        q: { format: "float", type: "number" },
+      },
+      required: ["kind", "frequency_hz", "q"],
+      type: "object",
+    },
     Display: {
       oneOf: [
         { const: "flex", type: "string" },
@@ -1133,6 +1222,11 @@ export const PROJECT_SHAPE: unknown = {
         { const: "peaking", type: "string" },
         { const: "low_pass", type: "string" },
         { const: "high_pass", type: "string" },
+        { const: "low_shelf", type: "string" },
+        { const: "high_shelf", type: "string" },
+        { const: "notch", type: "string" },
+        { const: "band_pass", type: "string" },
+        { const: "all_pass", type: "string" },
       ],
     },
     Extrapolation: {

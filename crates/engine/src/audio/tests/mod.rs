@@ -13,6 +13,7 @@ mod channels;
 mod continuity;
 mod edge_cases;
 mod effect_budget;
+mod effects;
 mod exactness;
 mod held_renders;
 mod lookahead_and_settling;
@@ -317,9 +318,13 @@ fn lookahead() -> alpha2_model::AudioEffect {
     alpha2_model::AudioEffect::Compressor {
         threshold_db: 0.0.into(),
         ratio: 1.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 5.0,
         release_ms: 50.0,
         lookahead_ms: 10.0,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
         sidechain: None,
     }
 }
@@ -368,9 +373,13 @@ fn settling_project() -> EngineProject {
     comp.audio.effects = vec![alpha2_model::AudioEffect::Compressor {
         threshold_db: (-20.0).into(),
         ratio: 4.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 10.0,
         release_ms: 300.0,
         lookahead_ms: 0.0,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
         sidechain: None,
     }];
     comp.clips[0].audio.effects = vec![alpha2_model::AudioEffect::Eq {
@@ -389,9 +398,13 @@ fn settling_project() -> EngineProject {
     project.audio.effects = vec![alpha2_model::AudioEffect::Compressor {
         threshold_db: (-12.0).into(),
         ratio: 2.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 5.0,
         release_ms: 100.0,
         lookahead_ms: 5.0,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
         sidechain: None,
     }];
     project.audio.limiter = Some(Limiter {

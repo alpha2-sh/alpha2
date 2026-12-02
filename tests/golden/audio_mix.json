@@ -31,7 +31,16 @@
         },
         {
           "attack_ms": 10.0,
+          "detector": "peak",
+          "knee_db": {
+            "mode": "constant",
+            "value": 0.0
+          },
           "lookahead_ms": 0.0,
+          "makeup_db": {
+            "mode": "constant",
+            "value": 0.0
+          },
           "ratio": {
             "mode": "constant",
             "value": 2.0
@@ -110,7 +119,16 @@
             "effects": [
               {
                 "attack_ms": 5.0,
+                "detector": "peak",
+                "knee_db": {
+                  "mode": "constant",
+                  "value": 0.0
+                },
                 "lookahead_ms": 5.0,
+                "makeup_db": {
+                  "mode": "constant",
+                  "value": 0.0
+                },
                 "ratio": {
                   "mode": "constant",
                   "value": 4.0

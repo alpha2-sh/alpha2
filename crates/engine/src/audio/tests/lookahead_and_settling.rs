@@ -95,9 +95,13 @@ fn seeking_restores_real_compression_attack_and_release_at_every_level() {
             let effect = alpha2_model::AudioEffect::Compressor {
                 threshold_db: (-18.0).into(),
                 ratio: 4.0.into(),
+                knee_db: 0.0.into(),
+                makeup_db: 0.0.into(),
                 attack_ms: 50.0,
                 release_ms: 100.0,
                 lookahead_ms,
+                detector: alpha2_model::Detector::Peak,
+                detector_filter: None,
                 sidechain: None,
             };
             match place {

@@ -139,9 +139,16 @@ import {
   MAX_TEXT_STROKES,
   MAX_CHAIN_EFFECTS,
   MAX_COMPRESSOR_RATIO,
+  MAX_DELAY_FEEDBACK,
+  MAX_DELAY_MS,
   MAX_ENVELOPE_MS,
   MAX_EQ_BANDS,
+  MAX_EXPANDER_RANGE_DB,
+  MAX_HOLD_MS,
+  MAX_KNEE_DB,
   MAX_LOOKAHEAD_MS,
+  MAX_MAKEUP_DB,
+  MAX_MATRIX_GAIN,
   MIN_FONT_WEIGHT,
   MIN_LETTER_SPACING,
   MIN_LINE_HEIGHT,
@@ -3013,6 +3020,20 @@ function paramWithin(animation: unknown, min: number, max: number): boolean {
 
 const SMALLEST_POSITIVE_F32 = 2 ** -149;
 
+// Mirrors `DetectorFilter::is_valid`.
+function validDetectorFilter(filter: unknown): boolean {
+  return (
+    filter == null ||
+    (isRecord(filter) &&
+      f32Within(
+        filter.frequency_hz,
+        MIN_EQ_FREQUENCY_HZ,
+        MAX_EQ_FREQUENCY_HZ,
+      ) &&
+      f32Within(filter.q, MIN_EQ_Q, MAX_EQ_Q))
+  );
+}
+
 function validAudioEffect(effect: unknown): boolean {
   if (!isRecord(effect)) return false;
   switch (effect.type) {
@@ -3036,19 +3057,48 @@ function validAudioEffect(effect: unknown): boolean {
         )
       );
     }
-    case "compressor": {
-      const lookahead = optionalFinite(effect.lookahead_ms, 0);
+    case "compressor":
       return (
         (effect.sidechain == null || isRecord(effect.sidechain)) &&
         paramWithin(effect.threshold_db, MIN_LEVEL_DB, 0) &&
         paramWithin(effect.ratio, 1, MAX_COMPRESSOR_RATIO) &&
+        (effect.knee_db === undefined ||
+          paramWithin(effect.knee_db, 0, MAX_KNEE_DB)) &&
+        (effect.makeup_db === undefined ||
+          paramWithin(effect.makeup_db, -MAX_MAKEUP_DB, MAX_MAKEUP_DB)) &&
         positiveMs(effect.attack_ms) &&
         positiveMs(effect.release_ms) &&
-        lookahead !== undefined &&
-        lookahead >= 0 &&
-        lookahead <= MAX_LOOKAHEAD_MS
+        f32Within(effect.lookahead_ms ?? 0, 0, MAX_LOOKAHEAD_MS) &&
+        validDetectorFilter(effect.detector_filter)
       );
-    }
+    case "expander":
+      return (
+        (effect.sidechain == null || isRecord(effect.sidechain)) &&
+        paramWithin(effect.threshold_db, MIN_LEVEL_DB, 0) &&
+        paramWithin(effect.ratio, 1, MAX_COMPRESSOR_RATIO) &&
+        (effect.range_db === undefined ||
+          paramWithin(effect.range_db, 0, MAX_EXPANDER_RANGE_DB)) &&
+        positiveMs(effect.attack_ms) &&
+        f32Within(effect.hold_ms ?? 0, 0, MAX_HOLD_MS) &&
+        positiveMs(effect.release_ms) &&
+        f32Within(effect.lookahead_ms ?? 0, 0, MAX_LOOKAHEAD_MS) &&
+        validDetectorFilter(effect.detector_filter)
+      );
+    case "delay":
+      return (
+        f32Within(effect.time_ms, 1, MAX_DELAY_MS) &&
+        paramWithin(effect.feedback, 0, MAX_DELAY_FEEDBACK) &&
+        paramWithin(effect.mix, 0, 1)
+      );
+    case "matrix":
+      return [effect.left, effect.right].every(
+        (row) =>
+          Array.isArray(row) &&
+          row.length === 2 &&
+          row.every((gain: unknown) =>
+            paramWithin(gain, -MAX_MATRIX_GAIN, MAX_MATRIX_GAIN),
+          ),
+      );
     case "reverb":
       return (
         [effect.room_size, effect.damping].every(
@@ -3079,7 +3129,7 @@ function effectKeys(effects: unknown): RoutedKey[] {
     const sidechain = effect.sidechain;
     if (
       !isRecord(sidechain) ||
-      (effect.type !== "compressor" && effect.type !== "ducker")
+      !["compressor", "expander", "ducker"].includes(text(effect.type))
     )
       continue;
     const kind = "track" in sidechain ? "track" : "bus";
@@ -3099,17 +3149,23 @@ function validEffects(effects: unknown): boolean {
 
 const TICKS_PER_MS = TICKS_PER_SECOND / 1000;
 
-// Delay in whole ticks, rounded up, so sums match the model in any order.
+// Mirrors the model's `ms_ticks`: whole ticks, rounded up, so sums match the model in any order.
+function msTicks(milliseconds: unknown): number {
+  if (!finiteNumber(milliseconds)) return 0;
+  const single = Math.fround(milliseconds);
+  return single > 0 ? Math.ceil(single * TICKS_PER_MS) : 0;
+}
+
 function effectDelayTicks(effect: Record<string, unknown>): number {
   if (effect.type === "reverb") return REVERB_DELAY_MS * TICKS_PER_MS;
+  if (effect.type === "delay") return msTicks(effect.time_ms);
   return effectLookaheadTicks(effect);
 }
 
 function effectLookaheadTicks(effect: Record<string, unknown>): number {
-  if (effect.type !== "compressor" || !finiteNumber(effect.lookahead_ms))
-    return 0;
-  const lookahead = Math.fround(effect.lookahead_ms);
-  return lookahead > 0 ? Math.ceil(lookahead * TICKS_PER_MS) : 0;
+  return effect.type === "compressor" || effect.type === "expander"
+    ? msTicks(effect.lookahead_ms)
+    : 0;
 }
 
 function chainLoad(effects: unknown): {

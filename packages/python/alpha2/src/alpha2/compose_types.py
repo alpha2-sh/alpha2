@@ -44,6 +44,8 @@ from .types import (
     DataSetId,
     DataSpace,
     DataVia,
+    Detector,
+    DetectorFilter,
     Display,
     DynamicRange,
     Easing,

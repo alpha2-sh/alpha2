@@ -231,9 +231,13 @@ fn a_parameter_after_a_lookahead_is_timed_by_the_audio_it_receives() {
     let delay = AudioEffect::Compressor {
         threshold_db: 0.0.into(),
         ratio: 1.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 5.0,
         release_ms: 50.0,
         lookahead_ms: 10.5,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
         sidechain: None,
     };
     let source = Fixture::new(vec![("tone", 0.5, 2)]);

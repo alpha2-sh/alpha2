@@ -196,7 +196,8 @@ export const cases = {
   "audio-stream-selection": audioStreamSelection,
   "audio-silent-channel-selection": silentChannelSelection,
   "aac-layout-refusal": aacLayoutRefusal,
-  "fixed-audio-mix": fixedAudioMix,
+  "fixed-audio-mix": () => fixedAudioMix(),
+  "fixed-audio-bus-mix": () => fixedAudioMix(false, "audio_bus_mix"),
   "export-every-project-rate": exportEveryProjectRate,
   "export-every-container": exportEveryContainer,
   "export-pixels": exportPixels,
@@ -257,6 +258,7 @@ export const cases = {
   "cpu-runtime-effect-refused-when-drawn": cpuRuntimeEffectRefusedWhenDrawn,
   "cpu-hdr-frame-refused": cpuHdrFrameRefused,
   "cpu-fixed-audio-mix": () => fixedAudioMix(true),
+  "cpu-fixed-audio-bus-mix": () => fixedAudioMix(true, "audio_bus_mix"),
   "webcodecs-decode-order": webcodecsDecodeOrder,
   "safari-sim-quality-silent": () =>
     underSimulation(

@@ -147,9 +147,13 @@ fn the_effects_a_renderer_holds_at_once_are_within_the_models_count() {
     let compressor = |lookahead_ms| AudioEffect::Compressor {
         threshold_db: (-12.0).into(),
         ratio: 4.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 5.0,
         release_ms: 80.0,
         lookahead_ms,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
         sidechain: None,
     };
     let margin = i64::from(alpha2_model::AUDIO_EFFECT_STATE_MARGIN_MS) * 120;
@@ -207,9 +211,13 @@ fn a_seek_replays_at_most_the_settling_cap_whatever_the_effects() {
     let compressor = AudioEffect::Compressor {
         threshold_db: (-12.0).into(),
         ratio: 4.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 1.0,
         release_ms: 10_000.0,
         lookahead_ms: 5.0,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
         sidechain: None,
     };
     let hour = TICKS_PER_SECOND * 3_600;

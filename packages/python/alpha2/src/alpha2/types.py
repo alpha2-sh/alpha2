@@ -127,6 +127,12 @@ MAX_DATA_VALUES = 4000000
 MAX_DATA_WORDS = 200000
 """Mirrors `alpha2_model::MAX_DATA_WORDS`."""
 
+MAX_DELAY_FEEDBACK = 0.95
+"""Mirrors `alpha2_model::MAX_DELAY_FEEDBACK`."""
+
+MAX_DELAY_MS = 2000
+"""Mirrors `alpha2_model::MAX_DELAY_MS`."""
+
 MAX_DERIVED_CUES = 65536
 """Mirrors `alpha2_model::MAX_DERIVED_CUES`."""
 
@@ -150,6 +156,9 @@ MAX_EQ_GAIN_DB = 36
 
 MAX_EQ_Q = 50
 """Mirrors `alpha2_model::MAX_EQ_Q`."""
+
+MAX_EXPANDER_RANGE_DB = 96
+"""Mirrors `alpha2_model::MAX_EXPANDER_RANGE_DB`."""
 
 MAX_FLEX_FACTOR = 1000000
 """Mirrors `alpha2_model::MAX_FLEX_FACTOR`."""
@@ -187,11 +196,17 @@ MAX_HDR_PEAK_NITS = 10000
 MAX_HIGHLIGHT_TRANSITION = 1200000
 """Mirrors `alpha2_model::MAX_HIGHLIGHT_TRANSITION`."""
 
+MAX_HOLD_MS = 10000
+"""Mirrors `alpha2_model::MAX_HOLD_MS`."""
+
 MAX_INLINED_NODES = 65536
 """Mirrors `alpha2_model::MAX_INLINED_NODES`."""
 
 MAX_KEYFRAMES = 100000
 """Mirrors `alpha2_model::MAX_KEYFRAMES`."""
+
+MAX_KNEE_DB = 24
+"""Mirrors `alpha2_model::MAX_KNEE_DB`."""
 
 MAX_LATEX_BYTES = 4096
 """Mirrors `alpha2_model::MAX_LATEX_BYTES`."""
@@ -237,6 +252,12 @@ MAX_LOOP_PASSES = 65536
 
 MAX_LOTTIE_DOCUMENT_BYTES = 16777216
 """Mirrors `alpha2_model::MAX_LOTTIE_DOCUMENT_BYTES`."""
+
+MAX_MAKEUP_DB = 24
+"""Mirrors `alpha2_model::MAX_MAKEUP_DB`."""
+
+MAX_MATRIX_GAIN = 4
+"""Mirrors `alpha2_model::MAX_MATRIX_GAIN`."""
 
 MAX_MERGE_LAYERS = 32
 """Mirrors `alpha2_model::MAX_MERGE_LAYERS`."""
@@ -425,6 +446,9 @@ DATA_INTERPOLATION_VALUES: tuple[DataInterpolation, ...] = ("hold", "linear")
 DATA_SPACE_VALUES: tuple[DataSpace, ...] = ("picture", "canvas")
 """Every `DataSpace`, in the model's order."""
 
+DETECTOR_VALUES: tuple[Detector, ...] = ("peak", "rms")
+"""Every `Detector`, in the model's order."""
+
 DISPLAY_VALUES: tuple[Display, ...] = ("flex", "grid")
 """Every `Display`, in the model's order."""
 
@@ -434,7 +458,7 @@ DYNAMIC_RANGE_VALUES: tuple[DynamicRange, ...] = ("sdr", "hdr")
 EFFECT_RESOURCE_KIND_VALUES: tuple[EffectResourceKind, ...] = ("lut3d",)
 """Every `EffectResourceKind`, in the model's order."""
 
-EQ_BAND_KIND_VALUES: tuple[EqBandKind, ...] = ("peaking", "low_pass", "high_pass")
+EQ_BAND_KIND_VALUES: tuple[EqBandKind, ...] = ("peaking", "low_pass", "high_pass", "low_shelf", "high_shelf", "notch", "band_pass", "all_pass")
 """Every `EqBandKind`, in the model's order."""
 
 EXTRAPOLATION_VALUES: tuple[Extrapolation, ...] = ("hold", "linear", "repeat", "repeat_offset", "ping_pong")
@@ -723,14 +747,38 @@ class AudioEffectEq(TypedDict):
 
 
 class AudioEffectCompressor(TypedDict):
-    """Lookahead dynamic range compression."""
+    """Lookahead dynamic range compression with linked channels.
+
+    With the level `x`, the threshold `T`, the ratio `R` and the knee `W` in decibels, the
+    gain is 0 dB while `2 (x - T) < -W`, `(1/R - 1) (x - T + W/2)^2 / (2 W)` while
+    `2 |x - T| <= W`, and `T + (x - T) / R - x` above; the makeup gain is added to it.
+    """
 
     attack_ms: float
     """Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
+    detector: NotRequired[Detector]
+    """How the level is measured.
+
+    Default: `"peak"`.
+    """
+    detector_filter: NotRequired[DetectorFilter | None]
+    """A filter before the detector."""
+    knee_db: NotRequired[Animated[float]]
+    """Animated width of the knee centred on the threshold, in decibels from 0 (a hard
+    knee) to `MAX_KNEE_DB`.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
     lookahead_ms: NotRequired[float]
     """Lookahead in milliseconds, at most `MAX_LOOKAHEAD_MS`. Reported as graph latency.
 
     Default: `0`.
+    """
+    makeup_db: NotRequired[Animated[float]]
+    """Animated gain applied after the reduction, in decibels, at most `MAX_MAKEUP_DB`
+    either way.
+
+    Default: `{"mode":"constant","value":0}`.
     """
     ratio: Animated[float]
     """Animated downward ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`."""
@@ -743,6 +791,85 @@ class AudioEffectCompressor(TypedDict):
     to 0.
     """
     type: Literal["compressor"]
+
+
+class AudioEffectExpander(TypedDict):
+    """Downward expansion with linked channels; with a high ratio, a gate.
+
+    The level is a peak follower with the attack and release times. Under the threshold
+    `T` a level `x` in decibels asks for `min((T - x) (R - 1), range_db)` decibels of
+    attenuation. The gain opens with the attack time; before it closes it holds for
+    `hold_ms`, then closes with the release time.
+    """
+
+    attack_ms: float
+    """Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
+    detector_filter: NotRequired[DetectorFilter | None]
+    """A filter before the detector."""
+    hold_ms: NotRequired[float]
+    """Hold time in milliseconds, at most `MAX_HOLD_MS`.
+
+    Default: `0`.
+    """
+    lookahead_ms: NotRequired[float]
+    """Lookahead in milliseconds, at most `MAX_LOOKAHEAD_MS`. Reported as graph latency.
+
+    Default: `0`.
+    """
+    range_db: NotRequired[Animated[float]]
+    """Animated limit of the attenuation, in decibels from 0 to
+    `MAX_EXPANDER_RANGE_DB`, which is the default.
+
+    Default: `{"mode":"constant","value":96}`.
+    """
+    ratio: Animated[float]
+    """Animated ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`: under the threshold
+    the output falls this many decibels for each decibel the level falls.
+    """
+    release_ms: float
+    """Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
+    sidechain: NotRequired[AudioNodeRef | None]
+    """The track or bus whose level drives the gain; absent, the effect's own input."""
+    threshold_db: Animated[float]
+    """Animated level below which attenuation begins, in decibels from `MIN_LEVEL_DB`
+    to 0.
+    """
+    type: Literal["expander"]
+
+
+class AudioEffectDelay(TypedDict):
+    """A feedback delay line: each channel repeats after `time_ms`. With the sample `x` and
+    the line's oldest sample `d`, the line takes `x + feedback * d` and the output is
+    `x * (1 - mix) + d * mix`. It adds no latency.
+    """
+
+    feedback: Animated[float]
+    """Animated share of the delayed signal fed back into the line, from 0 to
+    `MAX_DELAY_FEEDBACK`.
+    """
+    mix: Animated[float]
+    """Animated wet mix, in `0..=1`."""
+    time_ms: float
+    """Delay time in milliseconds, from 1 to `MAX_DELAY_MS`."""
+    type: Literal["delay"]
+
+
+class AudioEffectMatrix(TypedDict):
+    """A two-by-two gain matrix over the stereo pair: the left output is
+    `left[0] * L + left[1] * R` and the right `right[0] * L + right[1] * R`. Width, swap,
+    mono, polarity and balance are settings of it. A mono mix takes
+    `((left[0] + left[1]) + (right[0] + right[1])) / 2` times the sample.
+    """
+
+    left: list[Animated[float]]
+    """The animated gains the left output takes from left and right, each at most
+    `MAX_MATRIX_GAIN` either way.
+    """
+    right: list[Animated[float]]
+    """The animated gains the right output takes from left and right, each at most
+    `MAX_MATRIX_GAIN` either way.
+    """
+    type: Literal["matrix"]
 
 
 class AudioEffectDucker(TypedDict):
@@ -773,7 +900,7 @@ class AudioEffectReverb(TypedDict):
     type: Literal["reverb"]
 
 
-AudioEffect: TypeAlias = "AudioEffectEq | AudioEffectCompressor | AudioEffectDucker | AudioEffectReverb"
+AudioEffect: TypeAlias = "AudioEffectEq | AudioEffectCompressor | AudioEffectExpander | AudioEffectDelay | AudioEffectMatrix | AudioEffectDucker | AudioEffectReverb"
 """A serializable audio effect applied to a clip, a track, a bus or the master.
 
 An effect with a `sidechain` follows the level of that track or bus instead of its own
@@ -1432,6 +1559,23 @@ class DataWord(TypedDict):
     """The word, non-empty, at most `MAX_DATA_LABEL_BYTES` bytes."""
 
 
+Detector: TypeAlias = Literal["peak", "rms"]
+"""How a compressor measures the level it compresses by."""
+
+
+class DetectorFilter(TypedDict):
+    """One static filter before a compressor's or expander's level detector, so that only a band
+    of the detected signal drives the gain. A compressor with a high-pass here is a de-esser.
+    """
+
+    frequency_hz: float
+    """Centre or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`."""
+    kind: EqBandKind
+    """Filter shape. A peaking or shelving shape has a gain of 0 dB."""
+    q: float
+    """Resonance, within `EQ_Q_RANGE`."""
+
+
 Display: TypeAlias = Literal["flex", "grid"]
 """How a box lays its children out."""
 
@@ -1540,8 +1684,8 @@ class EqBand(TypedDict):
     frequency_hz: Animated[float]
     """Animated center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`."""
     gain_db: NotRequired[Animated[float]]
-    """Animated peaking gain in decibels, at most `MAX_EQ_GAIN_DB` either way. Ignored by the
-    pass filters.
+    """Animated gain of a peaking or shelving band in decibels, at most `MAX_EQ_GAIN_DB`
+    either way. Ignored by the other shapes.
 
     Default: `{"mode":"constant","value":0}`.
     """
@@ -1551,8 +1695,8 @@ class EqBand(TypedDict):
     """Animated resonance, within `EQ_Q_RANGE`. Larger values produce narrower bands."""
 
 
-EqBandKind: TypeAlias = Literal["peaking", "low_pass", "high_pass"]
-"""The filter shape of one equalizer band."""
+EqBandKind: TypeAlias = Literal["peaking", "low_pass", "high_pass", "low_shelf", "high_shelf", "notch", "band_pass", "all_pass"]
+"""The filter shape of one equalizer band, by the Audio EQ Cookbook's second-order forms."""
 
 
 Extrapolation: TypeAlias = Literal["hold", "linear", "repeat", "repeat_offset", "ping_pong"]
