@@ -3,13 +3,14 @@
 use super::descriptor::{
     AudioChannels, BLOCK_FRAMES_RANGE, Descriptor, Direction, ExtractRequest, InputFrom, InputSpec,
     MAX_EXTRACTOR_OUTPUTS, MAX_EXTRACTOR_PASSES, MAX_OUTPUT_DESCRIPTION_CHARS,
-    MAX_OUTPUT_LABEL_CHARS, OutputSpec, Pass, VideoFormat, plain_text,
+    MAX_OUTPUT_LABEL_CHARS, OutputSpec, Pass, RequestInput, VideoFormat, plain_text,
 };
 use super::pixels::{luma8_from_rgba8, luma8_into};
+use crate::AudioTap;
 use alpha2_media::SourceId;
 use alpha2_model::{
-    DataAnchor, DataInterval, DataKind, DataSamples, DataSet, DataSetId, DataValues, DataWord,
-    MadeBy, MediaKind, Project,
+    AudioNodeRef, DataAnchor, DataInterval, DataKind, DataSamples, DataSet, DataSetId, DataValues,
+    DataWord, MadeBy, MediaKind, Project,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 use std::collections::{BTreeMap, HashSet};
@@ -65,7 +66,9 @@ pub enum Need {
         /// Always supplied as `rgba8`; the session converts.
         format: VideoFormat,
     },
-    /// Timeline mix audio, answered like [`Need::SourceAudio`].
+    /// The timeline's sound, answered like [`Need::SourceAudio`]: the master output after the
+    /// limiter, or `tap`, as the project mixer gives them under exact continuity, silent before
+    /// timeline zero.
     TimelineAudio {
         /// The first frame, in samples at `rate` from timeline time zero.
         start_sample: i64,
@@ -75,6 +78,8 @@ pub enum Need {
         rate: u32,
         /// The channel layout.
         channels: AudioChannels,
+        /// The track or bus read in place of the master output.
+        tap: Option<AudioTap>,
     },
 }
 
@@ -400,6 +405,7 @@ enum Input {
         rate: u32,
         channels: AudioChannels,
         block: u32,
+        tap: Option<AudioTap>,
     },
 }
 
@@ -620,7 +626,12 @@ impl ExtractSession {
                 },
                 source,
             ) => {
-                if read.stream.is_some() || read.sample_rate.is_some() || read.channels.is_some() {
+                if read.stream.is_some()
+                    || read.sample_rate.is_some()
+                    || read.channels.is_some()
+                    || read.node.is_some()
+                    || read.tap.is_some()
+                {
                     return Err(RequestError::InvalidInput(
                         "video input takes no audio fields".to_owned(),
                     ));
@@ -683,6 +694,11 @@ impl ExtractSession {
                     (None, None) => AudioChannels::Mono,
                 };
                 if let Some(source) = source {
+                    if read.node.is_some() || read.tap.is_some() {
+                        return Err(RequestError::InvalidInput(
+                            "source input takes no node or tap".to_owned(),
+                        ));
+                    }
                     Input::SourceAudio {
                         source,
                         stream: read.stream.unwrap_or(0),
@@ -700,6 +716,7 @@ impl ExtractSession {
                         rate,
                         channels: layout,
                         block: *block_frames,
+                        tap: tap_of_a_node_the_project_has(project, read)?,
                     }
                 }
             }
@@ -770,6 +787,7 @@ impl ExtractSession {
                 rate,
                 channels,
                 block,
+                ..
             } => (None, Some((*rate, *channels, *block)), None),
         };
         RunContext {
@@ -981,6 +999,7 @@ impl ExtractSession {
                 rate,
                 block,
                 channels,
+                ..
             } => {
                 let (first, last) = self.sample_span(*rate);
                 let at = cursor
@@ -1004,12 +1023,16 @@ impl ExtractSession {
                         rate: *rate,
                         channels: *channels,
                     },
-                    _ => Need::TimelineAudio {
+                    Input::TimelineAudio { tap, .. } => Need::TimelineAudio {
                         start_sample,
                         frames,
                         rate: *rate,
                         channels: *channels,
+                        tap: tap.clone(),
                     },
+                    Input::SourceVideo { .. } | Input::TimelineVideo { .. } => {
+                        unreachable!("matched an audio input")
+                    }
                 })
             }
         }
@@ -1196,6 +1219,7 @@ impl ExtractSession {
             frames,
             rate,
             channels,
+            ..
         }) = need
         else {
             return Err(SessionError::UnexpectedSupply(
@@ -1522,6 +1546,27 @@ impl ExtractSession {
                 DataValues::Intervals(gathered.intervals)
             }
         })
+    }
+}
+
+fn tap_of_a_node_the_project_has(
+    project: &Project,
+    read: &RequestInput,
+) -> Result<Option<AudioTap>, RequestError> {
+    let Some(tap) = read.audio_tap() else {
+        return match read.tap {
+            Some(_) => Err(RequestError::InvalidInput("tap needs node".to_owned())),
+            None => Ok(None),
+        };
+    };
+    let known = match &tap.node {
+        AudioNodeRef::Track(id) => project.timeline.tracks.iter().any(|track| &track.id == id),
+        AudioNodeRef::Bus(id) => project.audio.buses.iter().any(|bus| &bus.id == id),
+    };
+    if known {
+        Ok(Some(tap))
+    } else {
+        Err(RequestError::InvalidInput(format!("unknown {}", tap.node)))
     }
 }
 

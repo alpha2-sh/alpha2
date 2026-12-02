@@ -1,7 +1,8 @@
 //! What an extractor declares, and what one run asks of it.
 
+use crate::{AudioTap, TapPoint};
 use alpha2_media::SourceId;
-use alpha2_model::{DataInterpolation, DataKind, DataSetId};
+use alpha2_model::{AudioNodeRef, DataInterpolation, DataKind, DataSetId};
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -275,6 +276,23 @@ pub struct RequestInput {
     /// The audio channels; the descriptor's if fixed, else mono.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channels: Option<AudioChannels>,
+    /// The track or bus whose sound is read, for timeline audio; the master output by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<AudioNodeRef>,
+    /// Where `node` is read, after its fader by default; only with `node`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tap: Option<TapPoint>,
+}
+
+impl RequestInput {
+    /// The track or bus `node` and `tap` name, read after its fader when `tap` is absent.
+    #[must_use]
+    pub fn audio_tap(&self) -> Option<AudioTap> {
+        self.node.clone().map(|node| AudioTap {
+            node,
+            point: self.tap.unwrap_or_default(),
+        })
+    }
 }
 
 /// One pass of a run, from a start time in one direction.

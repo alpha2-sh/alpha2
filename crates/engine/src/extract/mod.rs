@@ -94,6 +94,7 @@
 //!   [`MAX_EXTRACTOR_PASSES`].
 //! - A delivered frame's long edge when the descriptor names none: [`DEFAULT_MAX_SIZE`].
 //! - Frames per audio block: [`BLOCK_FRAMES_RANGE`], [`DEFAULT_BLOCK_FRAMES`] when unnamed.
+//! - Project-rate samples a timeline audio read mixes at once: [`TIMELINE_MIX_BLOCK`].
 //! - Plugin manifest size: [`MAX_MANIFEST_BYTES`]; artifacts and resources per manifest:
 //!   [`MAX_PLUGIN_ARTIFACTS`], [`MAX_PLUGIN_RESOURCES`]; file lengths:
 //!   [`MAX_PLUGIN_ARTIFACT_BYTES`], [`MAX_PLUGIN_RESOURCE_BYTES`],
@@ -117,6 +118,7 @@ mod pixels;
 mod session;
 #[cfg(test)]
 mod tests;
+mod timeline_audio;
 mod wire;
 
 pub use descriptor::{
@@ -148,4 +150,5 @@ pub use session::{
     AudioInput, Delivery, Emit, ExtractSession, FrameFrom, Need, PassProgress, RequestError,
     RunContext, SessionError, Stage, Step, SuppliedAudio, SuppliedFrame, VideoInput,
 };
+pub use timeline_audio::{TIMELINE_MIX_BLOCK, TimelineAudioRead};
 pub use wire::{client_context_json, emit_from_json, progress_json};

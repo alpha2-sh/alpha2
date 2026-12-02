@@ -709,12 +709,15 @@ export interface BrowserBridge {
    * the run started; commit them with `EditorSession.applyExtraction(result, { read })`.
    *
    * Timeline frames are drawn as the CPU renderer draws them at export quality, as every surface
-   * reads them; timeline audio is not supplied (`INVALID_INPUT`).
+   * reads them. The timeline's sound is what an export mixes, on an engine of its own: the master
+   * output after the limiter, or the track or bus `run.input.node` names, read at
+   * `run.input.tap`, without an export's loudness normalization.
    *
    * Rejects without exactly one of `plugin` and `extractor` (`invalid_command`), without the
-   * source's original in this session or, for a timeline input, a file the timeline shows
-   * (`missing_asset`), for a timeline that draws runtime effects or HDR video this browser cannot
-   * read (`unsupported_media`),
+   * source's original in this session or, for a timeline input, a file the timeline shows or
+   * plays (`missing_asset`), for a timeline that draws runtime effects or HDR video this browser
+   * cannot read, or plays sound it cannot decode when the extractor reads sound
+   * (`unsupported_media`),
    * with the plugin loader's and the extractor's errors (`PLUGIN_*`, `INVALID_INPUT`,
    * `INVALID_EMIT`, `EXTRACTOR_FAILED`, `DECODE_UNAVAILABLE`, `PLANAR_DECODE_UNAVAILABLE`,
    * `FRAME_UNREADABLE`), with `cancelled` when `signal` aborts or the bridge is disposed, and
