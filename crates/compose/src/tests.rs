@@ -1112,6 +1112,120 @@ fn a_group_refuses_what_one_picture_over_one_time_cannot_hold() {
 }
 
 #[test]
+fn a_generator_node_is_a_generated_clip() {
+    let compiled = compile(&json!({
+        "canvas": "youtube-1080p",
+        "duration": 4,
+        "body": {"type": "stack", "children": [
+            {"type": "generator", "generator": {
+                "effect": "fractal-noise", "scale": 4, "kind": "turbulent",
+                "evolution": {"from": 0, "to": 360},
+            }},
+            {"type": "generator", "inset": 100, "generator": {
+                "effect": "studio.sparkle", "version": 3, "density": 2,
+            }},
+        ]},
+    }));
+    let project = &compiled["project"];
+    alpha2_model::Project::from_json(&project.to_string()).expect("a valid project");
+    let clips = tracks(&compiled)
+        .iter()
+        .flat_map(|track| track["clips"].as_array().expect("clips"))
+        .collect::<Vec<_>>();
+    let effect_of = |clip: &Value| {
+        let source = project["sources"]
+            .as_array()
+            .expect("sources")
+            .iter()
+            .find(|source| source["id"] == clip["source_id"])
+            .expect("the clip's source");
+        assert_eq!(source["kind"], "generated");
+        assert_eq!(source["generator"]["type"], "effect");
+        source["generator"]["effect"].clone()
+    };
+    assert_eq!(clips.len(), 2);
+    let noise = effect_of(clips[0]);
+    assert_eq!(
+        (&noise["id"], &noise["version"]),
+        (&json!("alpha2.generator.fractal-noise"), &json!(1))
+    );
+    assert_eq!(
+        noise["params"]["scale"]["value"],
+        json!({"type": "float", "value": 4.0})
+    );
+    assert_eq!(
+        noise["params"]["kind"]["value"],
+        json!({"type": "enum", "value": 1})
+    );
+    let evolution = noise["params"]["evolution"]["keyframes"]
+        .as_array()
+        .expect("a ramp over the node's time");
+    assert_eq!(
+        evolution
+            .iter()
+            .map(|key| (key["time"].as_i64(), key["value"]["value"].as_f64()))
+            .collect::<Vec<_>>(),
+        [(Some(0), Some(0.0)), (Some(4 * SECOND), Some(360.0))]
+    );
+    assert_eq!(
+        clips[0]["source_range"],
+        json!({"start": 0, "end": 4 * SECOND})
+    );
+    assert_eq!(
+        clips[0]["visual"]["scale"]["value"],
+        json!({"x": 1.0, "y": 1.0})
+    );
+
+    let sparkle = effect_of(clips[1]);
+    assert_eq!(
+        (&sparkle["id"], &sparkle["version"]),
+        (&json!("studio.sparkle"), &json!(3))
+    );
+    assert_eq!(
+        sparkle["params"]["density"]["value"],
+        json!({"type": "float", "value": 2.0})
+    );
+    let scale = &clips[1]["visual"]["scale"]["value"];
+    let near =
+        |value: &Value, expected: f64| (value.as_f64().expect("a number") - expected).abs() < 1e-6;
+    assert!(
+        near(&scale["x"], 1720.0 / 1920.0) && near(&scale["y"], 880.0 / 1080.0),
+        "{scale}"
+    );
+}
+
+#[test]
+fn a_generator_node_takes_a_generator_with_the_parameters_it_declares() {
+    let refused = |generator: Value| {
+        compile_error(&json!({
+            "duration": 1,
+            "body": {"type": "generator", "generator": generator},
+        }))
+    };
+    let unknown = refused(json!({"effect": "gaussian-blur"}));
+    assert!(unknown.contains("not a built-in generator"), "{unknown}");
+    let effect = refused(json!({"effect": "alpha2.effect.invert"}));
+    assert!(effect.contains("is not a generator"), "{effect}");
+    let param = refused(json!({"effect": "grid", "speed": 1}));
+    assert!(
+        param.contains("grid has no parameter speed") && param.contains("line_width"),
+        "{param}"
+    );
+    let range = refused(json!({"effect": "fractal-noise", "complexity": 20}));
+    assert!(range.contains("complexity"), "{range}");
+    let as_effect = compile_error(&json!({
+        "duration": 1,
+        "body": {"type": "group", "effects": [{"effect": "alpha2.generator.grid"}], "children": [
+            {"type": "color", "color": "#ff0000"},
+        ]},
+    }));
+    assert!(
+        as_effect.contains("is a generator, not an effect"),
+        "{as_effect}"
+    );
+}
+
+#[test]
 fn an_effect_takes_a_node_as_its_named_image_input() {
     let compiled = compile(&json!({
         "duration": 2,

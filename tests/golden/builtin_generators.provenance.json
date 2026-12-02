@@ -1,0 +1,94 @@
+{
+  "tiles": {
+    "cellular-noise": {
+      "adapter": "NVIDIA GeForce RTX 4090",
+      "backend": "Vulkan",
+      "driver": "NVIDIA 580.105.08",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "cellular-noise-cells": {
+      "adapter": "NVIDIA GeForce RTX 4090",
+      "backend": "Vulkan",
+      "driver": "NVIDIA 580.105.08",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "cellular-noise-edges": {
+      "adapter": "NVIDIA GeForce RTX 4090",
+      "backend": "Vulkan",
+      "driver": "NVIDIA 580.105.08",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "checkerboard": {
+      "adapter": "NVIDIA GeForce RTX 4090",
+      "backend": "Vulkan",
+      "driver": "NVIDIA 580.105.08",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "checkerboard-turned": {
+      "adapter": "NVIDIA GeForce RTX 4090",
+      "backend": "Vulkan",
+      "driver": "NVIDIA 580.105.08",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "fractal-noise": {
+      "adapter": "NVIDIA GeForce RTX 4090",
+      "backend": "Vulkan",
+      "driver": "NVIDIA 580.105.08",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "fractal-noise-turbulent": {
+      "adapter": "NVIDIA GeForce RTX 4090",
+      "backend": "Vulkan",
+      "driver": "NVIDIA 580.105.08",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "grid": {
+      "adapter": "NVIDIA GeForce RTX 4090",
+      "backend": "Vulkan",
+      "driver": "NVIDIA 580.105.08",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "grid-turned": {
+      "adapter": "NVIDIA GeForce RTX 4090",
+      "backend": "Vulkan",
+      "driver": "NVIDIA 580.105.08",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    }
+  }
+}

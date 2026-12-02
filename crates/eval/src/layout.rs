@@ -816,7 +816,7 @@ pub(crate) fn layout_bytes(
 ) -> usize {
     fn keys<T>(animation: Option<&Animated<T>>) -> usize {
         match animation {
-            Some(Animated::Keyframes { keyframes }) => {
+            Some(Animated::Keyframes { keyframes, .. }) => {
                 keyframes.len() * size_of::<alpha2_model::Keyframe<T>>()
             }
             _ => 0,
@@ -824,7 +824,7 @@ pub(crate) fn layout_bytes(
     }
     let text = node.text.as_ref().map_or(0, |text| match text {
         Animated::Constant { value } => value.len(),
-        Animated::Keyframes { keyframes } => keyframes
+        Animated::Keyframes { keyframes, .. } => keyframes
             .iter()
             .map(|keyframe| {
                 size_of::<alpha2_model::Keyframe<alpha2_model::TextContent>>()
@@ -845,7 +845,7 @@ pub(crate) fn layout_bytes(
     .map(|tracks| tracks.track_count() * size_of::<alpha2_model::TrackSize>())
     .sum::<usize>();
     let paints = |paint: Option<&Animated<Paint>>| match paint {
-        Some(Animated::Keyframes { keyframes }) => {
+        Some(Animated::Keyframes { keyframes, .. }) => {
             keyframes.len() * size_of::<alpha2_model::Keyframe<Paint>>()
         }
         Some(Animated::Constant { .. } | Animated::Data(_)) | None => 0,
@@ -923,7 +923,9 @@ impl GeneratorPlan {
             alpha2_model::Generator::Layout { root } => {
                 Some(Self::Layout(LayoutPlan::new(root, canvas)))
             }
-            alpha2_model::Generator::Fill { .. } | alpha2_model::Generator::Text { .. } => None,
+            alpha2_model::Generator::Fill { .. }
+            | alpha2_model::Generator::Text { .. }
+            | alpha2_model::Generator::Effect { .. } => None,
         }
     }
 

@@ -9,6 +9,7 @@ import {
   cubicBezierAt,
   frameAt,
   frameStart,
+  valueCurveAt,
 } from "../dist/index.js";
 import { wasmSkip } from "./support/wasm.mjs";
 
@@ -40,6 +41,16 @@ test("a curve's value is the engine's, bit for bit, steep curves included", () =
         cubicBezierAt(curve, progress),
         value,
         `cubic-bezier(${curve.x1}, ${curve.y1}, ${curve.x2}, ${curve.y2}) at ${progress}`,
+      );
+});
+
+test("a value curve's value is the engine's, bit for bit", () => {
+  for (const { curve, from, to, cases } of corpus.valueCurves)
+    for (const [progress, value] of cases)
+      assert.equal(
+        valueCurveAt(from, to, curve, progress),
+        value,
+        `${JSON.stringify(curve)} from ${from} to ${to} at ${progress}`,
       );
 });
 

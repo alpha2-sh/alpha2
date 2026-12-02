@@ -45,8 +45,8 @@ mod timeline;
 mod timeline_values;
 
 pub use animation::{
-    Animated, AnimatedPoint, AnimatedValue, Interpolation, Keyframe, MAX_KEYFRAMES, PointKeyframe,
-    Vec2, VisualProperties,
+    Animated, AnimatedPoint, AnimatedValue, Extrapolation, Interpolation, Keyframe, MAX_KEYFRAMES,
+    PointKeyframe, SegmentShape, Vec2, VisualProperties,
 };
 pub use audio::{
     AUDIO_EFFECT_STATE_MARGIN_MS, AudioEffect, AudioProperties, Ducking, EQ_FREQUENCY_RANGE_HZ,
@@ -81,7 +81,7 @@ pub use data::{
     SuppliedFile, valid_interval, valid_word, value_in_bounds,
 };
 pub use domain::Domain;
-pub use easing::{CubicBezier, Easing};
+pub use easing::{CubicBezier, Easing, ValueBezier, time_handles_valid};
 pub use effect::{ClipBlendMode, ClipEffect, EffectValue};
 pub use effect_spec::{
     BUILTIN_EFFECT_PREFIX, EffectKind, EffectParamSpec, EffectParamType, EffectParamUnit,

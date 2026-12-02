@@ -1,4 +1,4 @@
-use crate::{Animated, TrackId};
+use crate::{Animated, Extrapolation, Interpolation, TrackId};
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 use serde::{Deserialize, Serialize};
 
@@ -319,8 +319,21 @@ impl AudioProperties {
         !self.muted
             && match &self.gain {
                 Animated::Constant { value } => *value > 0.0,
-                Animated::Keyframes { keyframes } => {
-                    keyframes.iter().any(|keyframe| keyframe.value > 0.0)
+                Animated::Keyframes {
+                    keyframes,
+                    before,
+                    after,
+                } => {
+                    [*before, *after].contains(&Extrapolation::Linear)
+                        || keyframes.iter().any(|keyframe| keyframe.value > 0.0)
+                        || keyframes
+                            .windows(2)
+                            .any(|pair| match pair[0].interpolation {
+                                Interpolation::ValueBezier(curve) => {
+                                    curve.range(pair[0].value, pair[1].value)[1] > 0.0
+                                }
+                                _ => false,
+                            })
                 }
                 Animated::Data(_) => true,
             }
@@ -505,8 +518,12 @@ fn valid_range(animation: &Animated<f32>, domain: crate::Domain) -> bool {
     let valid = |value: f32| domain.contains(value);
     match animation {
         Animated::Constant { value } => valid(*value),
-        Animated::Keyframes { keyframes } => {
-            crate::animation::valid_keyframes(keyframes)
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => {
+            crate::animation::valid_keyframes(keyframes, *before, *after)
                 && keyframes.iter().all(|keyframe| valid(keyframe.value))
         }
         Animated::Data(_) => true,

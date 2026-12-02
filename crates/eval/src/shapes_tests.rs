@@ -61,24 +61,22 @@ fn a_static_subtree_beside_an_animated_item_is_shared_between_frames() {
 }
 
 fn point_keys(out_tangent: Vec2, in_tangent: Vec2, interpolation: Interpolation) -> AnimatedPoint {
-    AnimatedPoint::Keyframes {
-        keyframes: vec![
-            PointKeyframe {
-                time: MediaTime(0),
-                value: Vec2::new(0.1, 0.5),
-                interpolation,
-                out_tangent,
-                in_tangent: Vec2::default(),
-            },
-            PointKeyframe {
-                time: MediaTime(1_000),
-                value: Vec2::new(0.9, 0.5),
-                interpolation: Interpolation::Hold,
-                out_tangent: Vec2::default(),
-                in_tangent,
-            },
-        ],
-    }
+    AnimatedPoint::keyed(vec![
+        PointKeyframe {
+            time: MediaTime(0),
+            value: Vec2::new(0.1, 0.5),
+            interpolation,
+            out_tangent,
+            in_tangent: Vec2::default(),
+        },
+        PointKeyframe {
+            time: MediaTime(1_000),
+            value: Vec2::new(0.9, 0.5),
+            interpolation: Interpolation::Hold,
+            out_tangent: Vec2::default(),
+            in_tangent,
+        },
+    ])
 }
 
 #[test]
@@ -86,19 +84,19 @@ fn a_position_without_tangents_samples_bit_for_bit_as_a_vector_does() {
     let curve = alpha2_model::CubicBezier::new(0.3, -0.4, 0.7, 1.4);
     for interpolation in [Interpolation::Linear, Interpolation::CubicBezier(curve)] {
         let point = point_keys(Vec2::default(), Vec2::default(), interpolation);
-        let AnimatedPoint::Keyframes { keyframes } = &point else {
+        let AnimatedPoint::Keyframes { keyframes, .. } = &point else {
             unreachable!()
         };
-        let vector = Animated::Keyframes {
-            keyframes: keyframes
+        let vector = Animated::keyed(
+            keyframes
                 .iter()
                 .map(|keyframe| Keyframe {
                     time: keyframe.time,
                     value: keyframe.value,
-                    interpolation: keyframe.interpolation,
+                    interpolation: keyframe.interpolation.clone(),
                 })
                 .collect(),
-        };
+        );
         for ticks in [0, 1, 137, 500, 999, 1_000, 2_000] {
             let time = MediaTime(ticks);
             let a = sample_point(&point, time, 16.0 / 9.0, &crate::SampleContext::NONE);
@@ -159,40 +157,36 @@ fn paths_and_paints_interpolate_between_keyframes() {
                 .collect(),
         }],
     };
-    let path = Animated::Keyframes {
-        keyframes: vec![
-            Keyframe {
-                time: MediaTime(0),
-                value: square(0.0),
-                interpolation: Interpolation::Linear,
-            },
-            Keyframe {
-                time: MediaTime(100),
-                value: square(1.0),
-                interpolation: Interpolation::Hold,
-            },
-        ],
-    };
+    let path = Animated::keyed(vec![
+        Keyframe {
+            time: MediaTime(0),
+            value: square(0.0),
+            interpolation: Interpolation::Linear,
+        },
+        Keyframe {
+            time: MediaTime(100),
+            value: square(1.0),
+            interpolation: Interpolation::Hold,
+        },
+    ]);
     let halfway = sample_path(&path, MediaTime(50));
     assert!((halfway.subpaths[0].vertices[1].point.x - 1.5).abs() < 1e-12);
-    let paint = Animated::Keyframes {
-        keyframes: vec![
-            Keyframe {
-                time: MediaTime(0),
-                value: Paint::Solid {
-                    color: Rgba::new(1.0, 0.0, 0.0, 0.0),
-                },
-                interpolation: Interpolation::Linear,
+    let paint = Animated::keyed(vec![
+        Keyframe {
+            time: MediaTime(0),
+            value: Paint::Solid {
+                color: Rgba::new(1.0, 0.0, 0.0, 0.0),
             },
-            Keyframe {
-                time: MediaTime(100),
-                value: Paint::Solid {
-                    color: Rgba::new(0.0, 0.0, 1.0, 1.0),
-                },
-                interpolation: Interpolation::Hold,
+            interpolation: Interpolation::Linear,
+        },
+        Keyframe {
+            time: MediaTime(100),
+            value: Paint::Solid {
+                color: Rgba::new(0.0, 0.0, 1.0, 1.0),
             },
-        ],
-    };
+            interpolation: Interpolation::Hold,
+        },
+    ]);
     // Premultiplied: fading in from transparent red is blue all the way.
     let Paint::Solid { color } = sample_paint(&paint, MediaTime(50)) else {
         panic!("solid");

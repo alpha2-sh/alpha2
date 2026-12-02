@@ -847,7 +847,7 @@ fn a_ripple_keeps_every_key_of_a_clip_it_only_moves() {
             .find(|clip| clip.id.as_str() == id)
             .expect("clip");
         match &clip.visual.opacity {
-            alpha2_model::Animated::Keyframes { keyframes } => keyframes
+            alpha2_model::Animated::Keyframes { keyframes, .. } => keyframes
                 .iter()
                 .map(|key| key.time.ticks() / FRAME)
                 .collect::<Vec<_>>(),

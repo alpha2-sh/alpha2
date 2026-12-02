@@ -405,6 +405,37 @@ test("keyframe edits keep their order and fall back to a constant", async () => 
   );
 });
 
+test("keyframe edits keep what a value does outside its keyframes", async () => {
+  const {
+    moveKeyframe,
+    removeKeyframe,
+    setInterpolation,
+    setHandles,
+    setKeyframeValue,
+  } = await import("../dist/index.js");
+  const value = {
+    mode: "keyframes",
+    keyframes: [
+      { time: 0, value: 0, interpolation: { type: "linear" } },
+      { time: 10, value: 1, interpolation: { type: "linear" } },
+      { time: 20, value: 0.5, interpolation: { type: "hold" } },
+    ],
+    before: "ping_pong",
+    after: "repeat",
+  };
+  const edits = [
+    moveKeyframe(value, 10, 12).value,
+    removeKeyframe(value, 10),
+    setInterpolation(value, 0, { type: "hold" }),
+    setHandles(value, 0, { x1: 0.25, y1: 0, x2: 0.75, y2: 1 }),
+    setKeyframeValue(value, 20, 0.75),
+  ];
+  for (const edited of edits) {
+    assert.equal(edited.before, "ping_pong");
+    assert.equal(edited.after, "repeat");
+  }
+});
+
 test("a ripple delete of a dissolve's incoming clip closes only its own time, markers too", () => {
   const e = createEditor({ document: document() });
   e.dispatch({ type: "track.metadata", id: "A1", patch: { syncLock: true } });

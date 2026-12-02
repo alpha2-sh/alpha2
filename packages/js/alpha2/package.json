@@ -125,6 +125,10 @@
       "types": "./dist/geometry.d.ts",
       "import": "./dist/geometry.js"
     },
+    "./curves": {
+      "types": "./dist/curve-kernel.d.ts",
+      "import": "./dist/curve-kernel.js"
+    },
     "./containers": {
       "types": "./dist/containers.d.ts",
       "import": "./dist/containers.js"

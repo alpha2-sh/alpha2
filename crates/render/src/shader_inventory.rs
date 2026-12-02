@@ -19,7 +19,7 @@ pub fn effect_wgsl(definition: &EffectDef) -> String {
 }
 
 /// Every labelled WGSL module the renderer can create: built-in pipelines plus each built-in
-/// effect's and transition's generated module.
+/// effect's, transition's and generator's generated module.
 #[must_use]
 pub fn builtin_wgsl_modules() -> Vec<(String, String)> {
     let mut modules = [
@@ -41,6 +41,7 @@ pub fn builtin_wgsl_modules() -> Vec<(String, String)> {
     let mut definitions = crate::builtins::internal_effect_definitions();
     definitions.extend(crate::builtin_effect_definitions());
     definitions.extend(crate::builtin_transition_definitions());
+    definitions.extend(crate::builtin_generator_definitions());
     modules.extend(
         definitions
             .iter()

@@ -353,6 +353,8 @@ pub enum Node {
     Text(Text),
     /// An area painted one color.
     Color(ColorFill),
+    /// An area drawn by a generator: noise, a pattern, or a generator the host registers.
+    Generator(GeneratorNode),
     /// Timed text from cues, a SubRip or WebVTT file, or word timestamps.
     Captions(Captions),
     /// A layout generator: boxes, text and shapes laid out by CSS flexbox and grid.
@@ -1430,6 +1432,41 @@ pub struct ColorFill {
     /// How it goes out, ending at its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<Motion>,
+}
+
+/// An area drawn by a generator. The generator draws the whole picture, which is scaled to the
+/// node's area, and its ramps and keys run over the node's time.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct GeneratorNode {
+    /// The node's name, for other nodes to refer to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The generator: a built-in by its short name (`fractal-noise`) or any generator by its full
+    /// id, under `effect`, with its parameters by name.
+    #[cfg_attr(feature = "schema", schemars(schema_with = "generator_use_reference"))]
+    pub generator: EffectUse,
+    /// Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<f64>,
+    /// Length in seconds. Default: what its parent gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    /// Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset: Option<Inset>,
+    /// How it comes in at its start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enter: Option<Motion>,
+    /// How it goes out, ending at its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<Motion>,
+}
+
+#[cfg(feature = "schema")]
+fn generator_use_reference(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "$ref": "#/$defs/GeneratorUse" })
 }
 
 /// Timed text.

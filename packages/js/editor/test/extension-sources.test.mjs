@@ -267,7 +267,8 @@ function stillRenderer(sourceId) {
     captionFonts: [],
     deviceLost: false,
     supportsExternalVideoFrame: false,
-    builtinCatalog: () => JSON.stringify({ effects: [], transitions: [] }),
+    builtinCatalog: () =>
+      JSON.stringify({ effects: [], transitions: [], generators: [] }),
     setResultCacheBudget() {},
     loadProject() {},
     resetPlayer() {},

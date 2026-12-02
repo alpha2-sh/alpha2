@@ -117,8 +117,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_EffectValue"
               },
@@ -822,12 +830,12 @@
               "type": "string"
             },
             "x1": {
-              "description": "Horizontal coordinate of the first control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the first control point.",
               "format": "float",
               "type": "number"
             },
             "x2": {
-              "description": "Horizontal coordinate of the second control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the second control point.",
               "format": "float",
               "type": "number"
             },
@@ -5870,6 +5878,36 @@
       ],
       "description": "What ends a cut line: an ellipsis or nothing (`true`, `false`), or a text."
     },
+    "Extrapolation": {
+      "description": "What a keyframed value does before its first keyframe or after its last.\n\nWith one keyframe every choice holds its value.",
+      "oneOf": [
+        {
+          "const": "hold",
+          "description": "Keeps the nearest keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "linear",
+          "description": "Continues at the slope the curve has at that end. Not for values that only hold.",
+          "type": "string"
+        },
+        {
+          "const": "repeat",
+          "description": "Repeats the keyed range. After the last keyframe the range is an exact period: the last\nkeyframe's own time already shows the first keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "repeat_offset",
+          "description": "Repeats the keyed range, each pass starting where the last ended. Numbers and vectors\nonly.",
+          "type": "string"
+        },
+        {
+          "const": "ping_pong",
+          "description": "Repeats the keyed range forward and backward in turn.",
+          "type": "string"
+        }
+      ]
+    },
     "FileKind": {
       "description": "What a media file holds, when its extension does not say.",
       "oneOf": [
@@ -5953,6 +5991,603 @@
         }
       ],
       "description": "A frame rate, as a number or exactly."
+    },
+    "GeneratorUse": {
+      "description": "One generator: a built-in by its short name, or any generator by its full id, with its parameters by name. A parameter is a constant, a ramp or keys.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "brightness": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": -1.0,
+                  "title": "Brightness",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "complexity": {
+              "anyOf": [
+                {
+                  "maximum": 8.0,
+                  "minimum": 1.0,
+                  "title": "Complexity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "contrast": {
+              "anyOf": [
+                {
+                  "maximum": 10.0,
+                  "minimum": 0.0,
+                  "title": "Contrast",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "effect": {
+              "const": "fractal-noise"
+            },
+            "evolution": {
+              "anyOf": [
+                {
+                  "maximum": 360000.0,
+                  "minimum": -360000.0,
+                  "title": "Evolution",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "smooth",
+                    "turbulent"
+                  ],
+                  "title": "Kind"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_choice"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
+            },
+            "offset": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Offset",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "rotation": {
+              "anyOf": [
+                {
+                  "maximum": 3600.0,
+                  "minimum": -3600.0,
+                  "title": "Rotation",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "scale": {
+              "anyOf": [
+                {
+                  "maximum": 256.0,
+                  "minimum": 0.5,
+                  "title": "Scale",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "seed": {
+              "anyOf": [
+                {
+                  "maximum": 65535.0,
+                  "minimum": 0.0,
+                  "title": "Seed",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "stretch": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maximum": 20.0,
+                    "minimum": 0.05000000074505806,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Stretch",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "sub_influence": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Sub Influence",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "sub_scaling": {
+              "anyOf": [
+                {
+                  "maximum": 4.0,
+                  "minimum": 1.0,
+                  "title": "Sub Scaling",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Fractal Noise",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "effect": {
+              "const": "cellular-noise"
+            },
+            "evolution": {
+              "anyOf": [
+                {
+                  "maximum": 360000.0,
+                  "minimum": -360000.0,
+                  "title": "Evolution",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "invert": {
+              "anyOf": [
+                {
+                  "title": "Invert",
+                  "type": "boolean"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_bool"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_bool"
+                }
+              ]
+            },
+            "jitter": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Jitter",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "distance",
+                    "edges",
+                    "cells"
+                  ],
+                  "title": "Kind"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_choice"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
+            },
+            "offset": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Offset",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "rotation": {
+              "anyOf": [
+                {
+                  "maximum": 3600.0,
+                  "minimum": -3600.0,
+                  "title": "Rotation",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "scale": {
+              "anyOf": [
+                {
+                  "maximum": 256.0,
+                  "minimum": 0.5,
+                  "title": "Scale",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "seed": {
+              "anyOf": [
+                {
+                  "maximum": 65535.0,
+                  "minimum": 0.0,
+                  "title": "Seed",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Cellular Noise",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "color_a": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Color A"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "color_b": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Color B"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "effect": {
+              "const": "checkerboard"
+            },
+            "offset": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Offset",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "rotation": {
+              "anyOf": [
+                {
+                  "maximum": 3600.0,
+                  "minimum": -3600.0,
+                  "title": "Rotation",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "size": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0010000000474974513,
+                  "title": "Size",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Checkerboard",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Background"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "effect": {
+              "const": "grid"
+            },
+            "line_width": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Line Width",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "offset": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Offset",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "rotation": {
+              "anyOf": [
+                {
+                  "maximum": 3600.0,
+                  "minimum": -3600.0,
+                  "title": "Rotation",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "size": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0010000000474974513,
+                  "title": "Size",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Grid",
+          "type": "object"
+        },
+        {
+          "additionalProperties": true,
+          "description": "A host's generator by its full id, with its parameters by name.",
+          "properties": {
+            "effect": {
+              "pattern": "^[^.]+\\..+$",
+              "type": "string"
+            },
+            "version": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Geometry": {
       "description": "One outline, in its area's unit square. Masks take the same outlines.",
@@ -6398,12 +7033,12 @@
               "type": "string"
             },
             "x1": {
-              "description": "Horizontal coordinate of the first control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the first control point.",
               "format": "float",
               "type": "number"
             },
             "x2": {
-              "description": "Horizontal coordinate of the second control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the second control point.",
               "format": "float",
               "type": "number"
             },
@@ -6424,6 +7059,48 @@
             "y1",
             "x2",
             "y2"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along a value curve, which can move between equal values. Numbers\nonly: an animated number, or an effect parameter between `float` keyframes.",
+          "properties": {
+            "arrive": {
+              "description": "The second control point's value minus the next keyframe's value.",
+              "format": "float",
+              "type": "number"
+            },
+            "leave": {
+              "description": "The first control point's value minus this keyframe's value.",
+              "format": "float",
+              "type": "number"
+            },
+            "type": {
+              "const": "value_bezier",
+              "type": "string"
+            },
+            "x1": {
+              "description": "Time of the first control point as a fraction of the segment. Given with `x2` or not at\nall; the pair is any for which the curve never runs backwards in time.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "x2": {
+              "description": "Time of the second control point as a fraction of the segment. Given with `x1` or not at\nall.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "leave",
+            "arrive"
           ],
           "type": "object"
         }
@@ -7917,6 +8594,81 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An area drawn by a generator: noise, a pattern, or a generator the host registers.",
+          "properties": {
+            "at": {
+              "description": "Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "duration": {
+              "description": "Length in seconds. Default: what its parent gives it.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "enter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Motion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How it comes in at its start."
+            },
+            "exit": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Motion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How it goes out, ending at its end."
+            },
+            "generator": {
+              "$ref": "#/$defs/GeneratorUse",
+              "description": "The generator: a built-in by its short name (`fractal-noise`) or any generator by its full\nid, under `effect`, with its parameters by name."
+            },
+            "id": {
+              "description": "The node's name, for other nodes to refer to.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "inset": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Inset"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
+            },
+            "type": {
+              "const": "generator",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "generator"
           ],
           "type": "object"
         },

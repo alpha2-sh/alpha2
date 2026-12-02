@@ -196,15 +196,15 @@ fn animated_effects() -> Vec<ClipEffect> {
             let Animated::Constant { value } = *animation else {
                 continue;
             };
-            *animation = Animated::Keyframes {
-                keyframes: (0..8)
+            *animation = Animated::keyed(
+                (0..8)
                     .map(|step| Keyframe {
                         time: MediaTime::from_ticks(step * SPAN_TICKS / 8),
                         value,
                         interpolation: Interpolation::Linear,
                     })
                     .collect(),
-            };
+            );
         }
     }
     effects
@@ -222,11 +222,9 @@ fn keyframes(clip: &mut Clip) {
     };
     #[allow(clippy::cast_precision_loss)]
     let scalar = |step: i64| step as f32 / 8.0;
-    clip.visual.opacity = Animated::Keyframes {
-        keyframes: frames(&scalar),
-    };
-    clip.visual.position = alpha2_model::AnimatedPoint::from(Animated::Keyframes {
-        keyframes: frames(&scalar)
+    clip.visual.opacity = Animated::keyed(frames(&scalar));
+    clip.visual.position = alpha2_model::AnimatedPoint::from(Animated::keyed(
+        frames(&scalar)
             .into_iter()
             .map(|keyframe| Keyframe {
                 time: keyframe.time,
@@ -234,9 +232,9 @@ fn keyframes(clip: &mut Clip) {
                 interpolation: keyframe.interpolation,
             })
             .collect(),
-    });
-    clip.visual.scale = Animated::Keyframes {
-        keyframes: frames(&|step| 1.0 + scalar(step))
+    ));
+    clip.visual.scale = Animated::keyed(
+        frames(&|step| 1.0 + scalar(step))
             .into_iter()
             .map(|keyframe| Keyframe {
                 time: keyframe.time,
@@ -244,5 +242,5 @@ fn keyframes(clip: &mut Clip) {
                 interpolation: keyframe.interpolation,
             })
             .collect(),
-    };
+    );
 }

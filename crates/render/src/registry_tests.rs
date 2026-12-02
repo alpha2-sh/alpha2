@@ -94,6 +94,7 @@ fn a_call_chain_that_inlines_exponentially_is_refused_at_registration() {
     let mut definitions = crate::builtins::internal_effect_definitions();
     definitions.extend(crate::builtin_effect_definitions());
     definitions.extend(crate::builtin_transition_definitions());
+    definitions.extend(crate::builtin_generator_definitions());
     for definition in definitions {
         assert!(
             validate_wgsl_body(&definition.wgsl_body).is_ok(),

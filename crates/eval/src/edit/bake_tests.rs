@@ -110,7 +110,7 @@ fn baking_a_built_in_parameter_clamps_to_its_range() {
     let alpha2_model::NodeOp::Effect { effect, .. } = &edited.compositions[0].nodes[1].op else {
         panic!("effect node");
     };
-    let alpha2_model::Animated::Keyframes { keyframes } = &effect.params["exposure"] else {
+    let alpha2_model::Animated::Keyframes { keyframes, .. } = &effect.params["exposure"] else {
         panic!("keyframes");
     };
     let values = keyframes.iter().map(|key| key.value).collect::<Vec<_>>();

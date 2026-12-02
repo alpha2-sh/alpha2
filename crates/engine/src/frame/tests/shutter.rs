@@ -433,6 +433,79 @@ fn opacity_is_averaged_with_the_placement() {
     assert!(shown.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 2));
 }
 
+#[test]
+fn a_layer_past_its_last_keyframe_or_on_a_value_curve_blurs_at_sub_frame_times() {
+    let _lock = gpu_test_lock();
+    let renderer = gpu_renderer();
+    let position = |after: &str| {
+        format!(
+            r#""position": {{ "mode": "keyframes", "keyframes": [
+                {{ "time": 0, "value": {}, "interpolation": {{ "type": "linear" }} }},
+                {{ "time": 60000, "value": {}, "interpolation": {{ "type": "hold" }} }} ] {after} }}"#,
+            point(-1.0, 0.5),
+            point(0.2, 0.5)
+        )
+    };
+    let turning = r#""rotation_degrees": { "mode": "keyframes", "keyframes": [
+        { "time": 0, "value": 0, "interpolation":
+          { "type": "value_bezier", "x1": 0.4, "leave": 90, "x2": 0.8, "arrive": -45 } },
+        { "time": 240000, "value": 720, "interpolation": { "type": "hold" } } ] }"#;
+    let past_the_last_key = 76_000;
+
+    let held = one_card(&position(""), "");
+    let frame = frame_at(&held, past_the_last_key);
+    assert!(matches!(placement(&frame, 0, size()), Placement::Plain(_)));
+
+    let continued = one_card(&position(r#", "after": "linear""#), "");
+    let frame = over_transparency(&continued, past_the_last_key);
+    let straight = samples(&renderer, &frame, 0);
+    assert_eq!(straight.len(), 4);
+    let shutter = frame.shutter.expect("a shutter");
+    for (index, sample) in straight.iter().enumerate() {
+        let time = shutter.sample_time(frame.time, u32::try_from(index).expect("few"), 4);
+        #[allow(clippy::cast_precision_loss)]
+        let expected = 0.2 + 1.2 * (time.ticks() - 60_000) as f32 / 60_000.0;
+        assert!((sample.position.x - expected).abs() < 1e-4, "{sample:?}");
+    }
+    let blurred = draw(&renderer, &frame, size());
+    let reference =
+        mean_of_placements(&frame, 0, &straight, |fixed| draw(&renderer, fixed, size()));
+    let worst = worst_difference(&blurred, &reference);
+    assert!(
+        worst <= close(&renderer),
+        "{worst} codes from the mean of the placements"
+    );
+
+    let curved = one_card(turning, "");
+    let frame = over_transparency(&curved, AT);
+    let turned = samples(&renderer, &frame, 0);
+    assert!(turned.len() >= 4);
+    assert!(
+        turned
+            .windows(2)
+            .all(|pair| pair[0].rotation_degrees != pair[1].rotation_degrees)
+    );
+    for (index, sample) in turned.iter().enumerate() {
+        let count = u32::try_from(turned.len()).expect("few");
+        let time = shutter.sample_time(frame.time, u32::try_from(index).expect("few"), count);
+        let motion = frame.visual[0].motion.expect("marked");
+        let at_sample = alpha2_eval::sample_visual(
+            motion,
+            time,
+            f64::from(W) / f64::from(H),
+            &frame.visual[0].data,
+        );
+        assert_eq!(*sample, at_sample);
+    }
+    let blurred = draw(&renderer, &frame, size());
+    let reference = mean_of_placements(&frame, 0, &turned, |fixed| draw(&renderer, fixed, size()));
+    let worst = worst_difference(&blurred, &reference);
+    assert!(
+        worst <= close(&renderer) + 1,
+        "{worst} codes from the mean of the placements"
+    );
+}
+
 struct TimedPictures<'a> {
     at_frame: &'a wgpu::TextureView,
     elsewhere: &'a wgpu::TextureView,

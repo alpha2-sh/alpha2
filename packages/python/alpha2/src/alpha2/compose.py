@@ -69,6 +69,7 @@ __all__ = [
     "Effect",
     "EndCard",
     "Fade",
+    "Generator",
     "Grid",
     "Group",
     "Item",
@@ -547,6 +548,34 @@ def Color(
     return _node(
         "color",
         color=color,
+        inset=inset,
+        enter=enter,
+        exit=exit,
+        id=id,
+        at=at,
+        duration=duration,
+    )
+
+
+def Generator(
+    effect: str,
+    /,
+    *,
+    version: int | None = None,
+    inset: float | abc.Sequence[float] | None = None,
+    enter: Mapping[str, Any] | None = None,
+    exit: Mapping[str, Any] | None = None,
+    id: str | None = None,
+    at: float | None = None,
+    duration: float | None = None,
+    **params: Any,
+) -> Node:
+    """An area drawn by a generator: a built-in's short name (``"fractal-noise"``) or a full id,
+    with its parameters by name. A parameter is a constant, a :func:`Ramp` or :func:`Keys` over
+    the node's time."""
+    return _node(
+        "generator",
+        generator={"effect": effect, "version": version, **params},
         inset=inset,
         enter=enter,
         exit=exit,
