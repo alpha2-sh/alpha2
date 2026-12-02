@@ -777,6 +777,187 @@ serve((request) => {
   assert.deepEqual(JSON.parse(await readFile(recorded, "utf8")).resources, {});
 });
 
+test("an export without video sends includeVideo, its PCM codec and its stems with absolute outputs", async () => {
+  const root = await scratch("alpha2-node-audio-only-");
+  const recorded = join(root, "request.json");
+  const executable = await fakeHost(
+    root,
+    `import { writeFileSync } from "node:fs";
+import { respond, send, serve } from ${IO};
+serve((request) => {
+  writeFileSync(${JSON.stringify(recorded)}, JSON.stringify(request));
+  send({ type: "progress", requestId: request.requestId, phase: "samples", completed: 24000, total: 48000 });
+  respond(request, { ok: true, result: { output: request.output, frames: 0, videoPipeline: null, audioFrames: 48000, stems: [] }, hostState: "draining" });
+});
+`,
+  );
+  const client = new Alpha2NodeClient({ hostPath: executable, concurrency: 1 });
+  const progress = [];
+  let result;
+  await client.exportProject(
+    exportRequest(join(root, "mix.wav"), {
+      includeVideo: false,
+      audioCodec: "pcm-s24",
+      stems: [
+        { node: { track: "dialogue" }, output: "stems/dialogue.wav" },
+        {
+          node: { bus: "music" },
+          tap: "pre_fader",
+          output: join(root, "music.m4a"),
+          audioCodec: "aac",
+          audioQuality: { bitrate: 96_000 },
+        },
+      ],
+      onProgress: (report) => progress.push(report),
+      onResult: (value) => (result = value),
+    }),
+  );
+  const request = JSON.parse(await readFile(recorded, "utf8"));
+  assert.equal(request.includeVideo, false);
+  assert.equal(request.includeAudio, true);
+  assert.equal(request.audioCodec, "pcm-s24");
+  assert.equal("videoCodec" in request, false);
+  assert.deepEqual(request.stems, [
+    { node: { track: "dialogue" }, output: resolve("stems/dialogue.wav") },
+    {
+      node: { bus: "music" },
+      tap: "pre_fader",
+      output: join(root, "music.m4a"),
+      audioCodec: "aac",
+      audioQuality: { bitrate: 96_000 },
+    },
+  ]);
+  assert.deepEqual(progress, [
+    { phase: "samples", completed: 24_000, total: 48_000 },
+  ]);
+  assert.equal(result.videoPipeline, null);
+  assert.equal(result.audioFrames, 48_000);
+
+  await client.exportProject(exportRequest(join(root, "video.mp4")));
+  const withVideo = JSON.parse(await readFile(recorded, "utf8"));
+  assert.equal("includeVideo" in withVideo, false);
+  assert.equal("stems" in withVideo, false);
+});
+
+test("an export without video and stems the host would refuse are refused before a host starts", async () => {
+  const root = await scratch("alpha2-node-audio-refusals-");
+  const starts = join(root, "starts");
+  const client = new Alpha2NodeClient({
+    hostPath: await fakeHost(root, STARTED_HOST(starts)),
+    concurrency: 1,
+  });
+  const stem = (output, fields = {}) => ({
+    node: { track: "a" },
+    output,
+    ...fields,
+  });
+  const refusals = [
+    [
+      "/tmp/alpha2-out.mp4",
+      { includeVideo: false, includeAudio: false },
+      "includeVideo: false writes the export's audio alone and needs includeAudio: true",
+    ],
+    [
+      "/tmp/alpha2-out.wav",
+      {},
+      "wav holds sound only; it takes an output without video",
+    ],
+    [
+      "/tmp/alpha2-out.m4a",
+      {},
+      '".m4a" names a mp4 output without video; a mp4 output with video ends in .mp4, .m4v',
+    ],
+    [
+      "/tmp/alpha2-out.mkv",
+      { includeVideo: false, videoCodec: "h264" },
+      "video codec h264 was named for an output without video",
+    ],
+    [
+      "/tmp/alpha2-out.wav",
+      { includeVideo: false, alpha: true },
+      "alpha describes the export's video, and includeVideo is false",
+    ],
+    [
+      "/tmp/alpha2-out.wav",
+      { includeVideo: false, bitDepth: 10 },
+      "bitDepth describes the export's video, and includeVideo is false",
+    ],
+    [
+      "/tmp/alpha2-out.wav",
+      { includeVideo: false, videoEncoder: "libx264" },
+      "videoEncoder describes the export's video, and includeVideo is false",
+    ],
+    [
+      "/tmp/alpha2-out.mp4",
+      { includeVideo: false, audioCodec: "pcm-s16" },
+      "mp4 does not offer audio codec pcm-s16; it offers aac, opus",
+    ],
+    [
+      "/tmp/alpha2-out.mp4",
+      { includeVideo: "no" },
+      "includeVideo must be true or false",
+    ],
+    [
+      "/tmp/alpha2-out.mp4",
+      { includeAudio: false, stems: [stem("/tmp/alpha2-a.wav")] },
+      "stems are written from the export's audio and need includeAudio: true",
+    ],
+    [
+      "/tmp/alpha2-out.mp4",
+      { stems: [stem("/tmp/alpha2-a.flac")] },
+      'stems[0].output: the output extension ".flac" names no container; use one of .mp4, .m4v, .m4a, .mov, .mkv, .webm, .wav',
+    ],
+    [
+      "/tmp/alpha2-out.mp4",
+      { stems: [stem("/tmp/alpha2-a.wav", { audioCodec: "aac" })] },
+      "stems[0].audioCodec: wav does not offer audio codec aac; it offers pcm-f32, pcm-s24, pcm-s16",
+    ],
+    [
+      "/tmp/alpha2-out.mp4",
+      { stems: [stem("/tmp/alpha2-a.wav"), stem("")] },
+      "stems[1].output must not be empty",
+    ],
+    [
+      "/tmp/alpha2-out.mp4",
+      { stems: [{ node: { clip: "a" }, output: "/tmp/alpha2-a.wav" }] },
+      "stems[0].node must be { track: id } or { bus: id }, one of them",
+    ],
+    [
+      "/tmp/alpha2-out.mp4",
+      { stems: [stem("/tmp/alpha2-a.wav", { tap: "post" })] },
+      "stems[0].tap must be post_fader or pre_fader",
+    ],
+    [
+      "/tmp/alpha2-out.mp4",
+      {
+        stems: Array.from({ length: 33 }, (_, index) =>
+          stem(`/tmp/alpha2-${index}.wav`),
+        ),
+      },
+      "stems has 33 entries; an export writes at most 32",
+    ],
+    [
+      "/tmp/alpha2-out.mp4",
+      { stems: [stem("/tmp/alpha2-a.m4a", { audioQuality: "loud" })] },
+      "audioQuality",
+    ],
+  ];
+  for (const [output, fields, message] of refusals) {
+    const error = await client
+      .exportProject(exportRequest(output, fields))
+      .then(
+        () => assert.fail(`${JSON.stringify(fields)}: the export resolved`),
+        (cause) => cause,
+      );
+    assert.equal(error.code, "INVALID_INPUT", JSON.stringify(fields));
+    assert.ok(
+      error.message.includes(message),
+      `${JSON.stringify(fields)}: ${error.message}`,
+    );
+  }
+  assert.deepEqual(await startsIn(starts), []);
+});
+
 test("a failed export keeps the host's failure report and its stderr", async () => {
   // The fake host answers only after stderr is flushed, since macOS pipe writes are async.
   const root = await scratch("alpha2-node-failure-");
@@ -1983,7 +2164,7 @@ test("a memory budget is checked before a host starts, and sent as given", async
   );
 });
 
-test("progress phases other than frames and finalizing are refused", () => {
+test("progress phases other than frames, samples and finalizing are refused", () => {
   assert.throws(() =>
     parseHostMessage(
       JSON.stringify({

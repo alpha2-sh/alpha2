@@ -385,13 +385,17 @@ export type InputPolicy = "auto" | "gpu-required" | "cpu-readback";
 /** One progress report of an export. */
 export interface ExportProgress {
   /**
-   * `frames` while encoding, `finalizing` while the output is flushed and closed. The export is
-   * complete only when `exportProject` resolves.
+   * `frames` while encoding, `finalizing` while the output is flushed and closed. An export
+   * without video reports `samples` instead of `frames`. The export is complete only when
+   * `exportProject` resolves.
    */
   readonly phase: ProgressPhase;
-  /** Frames encoded so far, at most `total`; back to 0 only in a report with `restarted`. */
+  /**
+   * Frames encoded so far (samples per channel written, without video), at most `total`; back to
+   * 0 only in a report with `restarted`.
+   */
   readonly completed: number;
-  /** Frames in the export. */
+  /** Frames in the export, or samples per channel without video. */
   readonly total: number;
   /**
    * The export started over: the host moved it to the readback path after the GPU-resident
@@ -440,6 +444,79 @@ export interface VideoEncoderFallback {
   readonly detail: string;
 }
 
+/** One stem an export wrote; see {@link ExportProjectRequest.stems}. */
+export interface ExportedStem {
+  readonly node: AudioNodeRef;
+  readonly tap: "post_fader" | "pre_fader";
+  /** The absolute path written. */
+  readonly output: string;
+  readonly container: ExportContainer;
+  readonly audioCodec: ExportAudioCodec;
+  /** The FFmpeg encoder that ran; `null` for PCM. */
+  readonly audioEncoder: string | null;
+  /** `null` for PCM, whose rate its sample format fixes. */
+  readonly audioRateControl: ResolvedAudioRateControl | null;
+  readonly publish: PublishReport;
+}
+
+/** The rate an export encoded audio at, as the host resolved it. */
+export interface ResolvedAudioRateControl {
+  readonly bitrate: number;
+  readonly source: string;
+  readonly level: QualityLevel | null;
+}
+
+/**
+ * Successful metadata of an export without video (`includeVideo: false`). No renderer, GPU device
+ * or video encoder was opened for it.
+ */
+export interface NativeAudioExportResult {
+  readonly container: ExportContainer;
+  readonly renderMs: number;
+  readonly frames: 0;
+  readonly audio: true;
+  /** Samples per channel written to the output. */
+  readonly audioFrames: number;
+  readonly renderer: null;
+  readonly adapter: null;
+  readonly videoPipeline: null;
+  readonly videoCodec: null;
+  readonly videoEncoder: null;
+  readonly videoRateControl: null;
+  readonly audioCodec: ExportAudioCodec;
+  /** The FFmpeg encoder that ran; `null` for PCM. */
+  readonly audioEncoder: string | null;
+  /** `null` for PCM, whose rate its sample format fixes. */
+  readonly audioRateControl: ResolvedAudioRateControl | null;
+  /** The absolute path of the file written. */
+  readonly output: string;
+  readonly publish: PublishReport;
+  /**
+   * The range written: the requested range widened to the grid of `frameRate`, as an export of
+   * the same request with video covers it.
+   */
+  readonly effectiveRange: {
+    readonly startTicks: number;
+    readonly endTicks: number;
+  };
+  readonly loudness: NativeExportResult["loudness"];
+  /** The stems written, in the order asked. */
+  readonly stems: readonly ExportedStem[];
+  readonly performance: {
+    readonly setupMs: number;
+    readonly loudnessMs: number;
+    readonly audioDecodeMs: number;
+    readonly audioMixMs: number;
+    readonly audioWriteMs: number;
+    readonly finishMs: number;
+    readonly peakAudioWindowBytes: number;
+    /** Seconds of sound written per second the export took. */
+    readonly realTimeFactor: number;
+  };
+  readonly media: Readonly<Record<string, Selection>>;
+  readonly decodeDiagnostics: NativeExportResult["decodeDiagnostics"];
+}
+
 /** Successful metadata returned by the native host after an export. */
 export interface NativeExportResult {
   /** The container the file was written in. */
@@ -470,6 +547,13 @@ export interface NativeExportResult {
   readonly renderMs: number;
   readonly frames: number;
   readonly audio: boolean;
+  /**
+   * Samples per channel written to the output's audio track: 0 without audio, `null` for a copy
+   * that copied the source's audio packets.
+   */
+  readonly audioFrames: number | null;
+  /** The stems written, in the order asked. */
+  readonly stems: readonly ExportedStem[];
   readonly fps: number;
   /** The renderer that drew the frames. */
   readonly renderer: "gpu" | "cpu";
@@ -873,6 +957,15 @@ export interface ExportProjectRequest {
   readonly frameRate: FrameRate;
   /** Whether the output has an audio track. Defaults to `true`. */
   readonly includeAudio?: boolean;
+  /** `false` is an {@link AudioExportProjectRequest}. */
+  readonly includeVideo?: true;
+  /**
+   * At most 32 audio files written beside the output, each the signal of one track or bus over
+   * the export's range. A stem is read before the master: it carries no master effects, master
+   * gain, loudness normalization or limiter. Needs `includeAudio`. The result's `stems` reports
+   * them; they are moved into place once the output is, and a failed export leaves none.
+   */
+  readonly stems?: readonly ExportStem[];
   /**
    * Defaults to the one `output`'s extension names; both must agree when given. Allowed codecs per
    * container are in `capabilities.encode.containers`; others are `INVALID_INPUT`.
@@ -914,9 +1007,14 @@ export interface ExportProjectRequest {
   readonly strategy?: ExportStrategy;
   /** Output video quality. Defaults to `high`. */
   readonly videoQuality?: VideoQuality;
-  /** Defaults to the container's: `aac`, or `opus` for WebM. */
-  readonly audioCodec?: "aac" | "opus";
-  /** Output audio quality. Defaults to `high`. */
+  /**
+   * Defaults to the container's: `aac`, `opus` for WebM, or `pcm-f32` for WAVE. The PCM codecs go
+   * in a `wav` output, which holds sound only ({@link AudioExportProjectRequest}): `pcm-f32`
+   * stores the mix's own samples, `pcm-s24` and `pcm-s16` round them to the nearest integer (a
+   * tie to the even one) and clip, without dither.
+   */
+  readonly audioCodec?: ExportAudioCodec;
+  /** Output audio quality. Defaults to `high`. Does not apply to PCM. */
   readonly audioQuality?: AudioQuality;
   /**
    * Normalizes audio to an integrated loudness (ITU-R BS.1770-4, EBU R128) under a true-peak
@@ -941,7 +1039,10 @@ export interface ExportProjectRequest {
   readonly videoDecode?: VideoDecodeMode;
   /** Overrides the client's renderer for this export. */
   readonly renderer?: RendererMode;
-  /** File to write; extension `.mp4`, `.m4v`, `.mov`, `.mkv` or `.webm`, matching `container`. */
+  /**
+   * File to write; extension `.mp4`, `.m4v`, `.mov`, `.mkv` or `.webm`, matching `container`.
+   * Without video also `.wav` or `.m4a`.
+   */
   readonly output: string;
   /**
    * Replace an existing regular file at `output` once the export completes. Defaults to `false`.
@@ -960,6 +1061,51 @@ export interface ExportProjectRequest {
    * throw or rejection rejects the export.
    */
   readonly onResult?: (result: NativeExportResult) => void | Promise<void>;
+}
+
+/** A track or a bus of the project's audio graph, by id. */
+export type AudioNodeRef =
+  { readonly track: string } | { readonly bus: string };
+
+/** One stem of an export; see {@link ExportProjectRequest.stems}. */
+export interface ExportStem {
+  readonly node: AudioNodeRef;
+  /** Read after the node's fader and pan (`post_fader`, the default) or before them. */
+  readonly tap?: "post_fader" | "pre_fader";
+  /** File to write; its extension names the container, as for an output without video. */
+  readonly output: string;
+  /** Defaults to the container's. */
+  readonly audioCodec?: ExportAudioCodec;
+  /** Defaults to the export's `audioQuality`. Does not apply to PCM. */
+  readonly audioQuality?: AudioQuality;
+}
+
+/**
+ * An export without video: the mix alone, as the only stream of an MP4 (`.mp4`, `.m4a`), MOV,
+ * Matroska or WebM file or as PCM in a WAVE file, over the range an export of the same request
+ * with video covers. The host opens no renderer, GPU device or video encoder for it, so it runs
+ * on a machine without a GPU. `videoQuality`, `inputPolicy`, `strategy`, `renderCache`,
+ * `effects`, `effectAssets`, `fonts` and `renderer` do not apply.
+ */
+export interface AudioExportProjectRequest extends Omit<
+  ExportProjectRequest,
+  | "includeVideo"
+  | "includeAudio"
+  | "videoCodec"
+  | "alpha"
+  | "bitDepth"
+  | "videoEncoder"
+  | "stems"
+  | "onResult"
+> {
+  readonly includeVideo: false;
+  readonly includeAudio?: true;
+  /**
+   * As {@link ExportProjectRequest.stems}, written from the blocks the mix is. Every file is
+   * completed first; the stems are then moved into place in the order listed and the output last.
+   */
+  readonly stems?: readonly ExportStem[];
+  readonly onResult?: (result: NativeAudioExportResult) => void | Promise<void>;
 }
 
 /** The byte budgets an export runs within. See `memoryPolicy` in the host protocol. */
@@ -1130,8 +1276,12 @@ export interface DecodeCodecCapability {
   readonly softwareDecoder: string | null;
 }
 
-/** A container an export can write. */
-export type ExportContainer = "mp4" | "mov" | "mkv" | "webm";
+/** A container an export can write. `wav` holds sound only. */
+export type ExportContainer = "mp4" | "mov" | "mkv" | "webm" | "wav";
+
+/** What an export's sound is stored as. The PCM codecs are written to `wav`. */
+export type ExportAudioCodec =
+  "aac" | "opus" | "pcm-f32" | "pcm-s24" | "pcm-s16";
 
 /**
  * Codecs a container allows, the same on every host. Whether this host can encode them is in
@@ -1141,9 +1291,13 @@ export interface ContainerCapability {
   readonly id: ExportContainer;
   /** Lowercase file extensions without the dot; the first is the usual one. */
   readonly extensions: readonly string[];
+  /** Further extensions an output without video may end in (`m4a` for `mp4`). */
+  readonly audioOnlyExtensions: readonly string[];
+  /** Empty for a container that holds sound only. */
   readonly video: readonly string[];
   readonly audio: readonly string[];
-  readonly defaultVideoCodec: string;
+  /** `null` for a container that holds sound only. */
+  readonly defaultVideoCodec: string | null;
   readonly defaultAudioCodec: string;
 }
 
@@ -1765,7 +1919,9 @@ export class Alpha2NodeClient {
    * (`DECODE_STALLED`) retries once in software with progress restarting; if that fails too, the
    * stall is its `cause` and `failure.diagnostics.decodeStall`.
    */
-  async exportProject(request: ExportProjectRequest): Promise<string> {
+  async exportProject(
+    request: ExportProjectRequest | AudioExportProjectRequest,
+  ): Promise<string> {
     const problems = projectProblems(request.project);
     if (problems.length > 0) throw new Alpha2ProjectValidationError(problems);
     validateExportRequest(request);
@@ -1773,6 +1929,7 @@ export class Alpha2NodeClient {
     const renderer = request.renderer ?? this.#renderer;
     const inputs = renderInputsPayload(request);
     const output = absolutePath(request.output);
+    const video = request.includeVideo === false ? undefined : request;
     const renderCache =
       request.renderCache === undefined
         ? undefined
@@ -1792,18 +1949,34 @@ export class Alpha2NodeClient {
           endTicks: request.endTicks,
           frameRate: request.frameRate,
           includeAudio: request.includeAudio ?? true,
+          ...(request.includeVideo === false ? { includeVideo: false } : {}),
+          ...(request.stems === undefined || request.stems.length === 0
+            ? {}
+            : {
+                stems: request.stems.map((stem) => ({
+                  node: stem.node,
+                  ...(stem.tap === undefined ? {} : { tap: stem.tap }),
+                  output: absolutePath(stem.output),
+                  ...(stem.audioCodec === undefined
+                    ? {}
+                    : { audioCodec: stem.audioCodec }),
+                  ...(stem.audioQuality === undefined
+                    ? {}
+                    : { audioQuality: stem.audioQuality }),
+                })),
+              }),
           // Omitted fields are resolved by the host from the container.
           ...(request.container === undefined
             ? {}
             : { container: request.container }),
-          ...(request.videoCodec === undefined
+          ...(video?.videoCodec === undefined
             ? {}
-            : { videoCodec: request.videoCodec }),
-          ...(request.alpha === true ? { alpha: true } : {}),
-          ...(request.bitDepth === undefined
+            : { videoCodec: video.videoCodec }),
+          ...(video?.alpha === true ? { alpha: true } : {}),
+          ...(video?.bitDepth === undefined
             ? {}
-            : { bitDepth: request.bitDepth }),
-          videoEncoder: request.videoEncoder,
+            : { bitDepth: video.bitDepth }),
+          videoEncoder: video?.videoEncoder,
           inputPolicy: request.inputPolicy ?? "auto",
           strategy: request.strategy ?? "render",
           videoQuality: request.videoQuality,
@@ -1821,10 +1994,10 @@ export class Alpha2NodeClient {
         request.signal,
         onProgress,
       );
-    let result: NativeExportResult;
+    let result: NativeExportResult | NativeAudioExportResult;
     try {
-      result = (await run(videoDecode, request.onProgress))
-        .result as NativeExportResult;
+      result = (await run(videoDecode, request.onProgress)).result as
+        NativeExportResult | NativeAudioExportResult;
     } catch (error) {
       // A decoder stuck in the driver cannot be recovered in-process, so rerun on a software
       // decode host. Software stalls would recur and `hardware-required` forbids the fallback.
@@ -1837,12 +2010,18 @@ export class Alpha2NodeClient {
         throw error;
       try {
         result = (await run("software", markingRestart(request.onProgress)))
-          .result as NativeExportResult;
+          .result as NativeExportResult | NativeAudioExportResult;
       } catch (retryError) {
         throw recordDecodeStall(retryError, error);
       }
     }
-    await request.onResult?.(result);
+    await (
+      request.onResult as
+        | ((
+            result: NativeExportResult | NativeAudioExportResult,
+          ) => void | Promise<void>)
+        | undefined
+    )?.(result);
     return request.output;
   }
 
@@ -2197,7 +2376,7 @@ export async function getCapabilities(
  * and `options.renderer` apply where the request names none.
  */
 export async function exportProject(
-  request: ExportProjectRequest,
+  request: ExportProjectRequest | AudioExportProjectRequest,
   options: Alpha2NodeOptions = {},
 ): Promise<string> {
   return sharedClient(options).exportProject({
@@ -2456,7 +2635,9 @@ function checkOverwrite(overwrite: unknown): void {
     );
 }
 
-function validateExportRequest(request: ExportProjectRequest): void {
+function validateExportRequest(
+  request: ExportProjectRequest | AudioExportProjectRequest,
+): void {
   const integer = (value: number): boolean => Number.isSafeInteger(value);
   if (
     !integer(request.startTicks) ||
@@ -2519,8 +2700,15 @@ function validateExportRequest(request: ExportProjectRequest): void {
   checkVideoDecode("videoDecode", request.videoDecode);
   checkRenderer("renderer", request.renderer);
   // Apply the engine's container policy here so a bad format never starts a host.
-  for (const field of ["container", "videoCodec", "audioCodec"] as const) {
-    const value = request[field];
+  const video = request as Pick<
+    ExportProjectRequest,
+    "videoCodec" | "alpha" | "bitDepth" | "videoEncoder"
+  >;
+  for (const [field, value] of [
+    ["container", request.container],
+    ["videoCodec", video.videoCodec],
+    ["audioCodec", request.audioCodec],
+  ] as const) {
     if (
       value !== undefined &&
       (typeof value !== "string" || value.length === 0)
@@ -2530,34 +2718,63 @@ function validateExportRequest(request: ExportProjectRequest): void {
         `${field} must be a non-empty string`,
       );
   }
-  if (request.alpha !== undefined && typeof request.alpha !== "boolean")
+  if (video.alpha !== undefined && typeof video.alpha !== "boolean")
     throw new Alpha2HostError("INVALID_INPUT", "alpha must be true or false");
+  for (const field of ["includeVideo", "includeAudio"] as const) {
+    const value: unknown = request[field];
+    if (value !== undefined && typeof value !== "boolean")
+      throw new Alpha2HostError(
+        "INVALID_INPUT",
+        `${field} must be true or false`,
+      );
+  }
+  const includeVideo = request.includeVideo !== false;
+  const includeAudio = request.includeAudio !== false;
+  if (!includeVideo && !includeAudio)
+    throw new Alpha2HostError(
+      "INVALID_INPUT",
+      "includeVideo: false writes the export's audio alone and needs includeAudio: true",
+    );
+  if (!includeVideo)
+    for (const [field, named] of [
+      ["alpha", video.alpha === true],
+      ["bitDepth", video.bitDepth !== undefined],
+      ["videoEncoder", video.videoEncoder !== undefined],
+    ] as const)
+      if (named)
+        throw new Alpha2HostError(
+          "INVALID_INPUT",
+          `${field} describes the export's video, and includeVideo is false`,
+        );
   try {
     const format = resolveEngineExportFormat({
       extension: extname(request.output).slice(1),
       ...(request.container === undefined
         ? {}
         : { container: request.container }),
-      ...(request.videoCodec === undefined
+      ...(video.videoCodec === undefined
         ? {}
-        : { videoCodec: request.videoCodec }),
+        : { videoCodec: video.videoCodec }),
       ...(request.audioCodec === undefined
         ? {}
         : { audioCodec: request.audioCodec }),
+      includeVideo,
+      includeAudio,
     });
-    resolvePixels(format.videoCodec, format.container, {
-      ...(request.bitDepth === undefined ? {} : { bitDepth: request.bitDepth }),
-      alpha: request.alpha === true,
-    });
+    if (format.videoCodec !== null)
+      resolvePixels(format.videoCodec, format.container, {
+        ...(video.bitDepth === undefined ? {} : { bitDepth: video.bitDepth }),
+        alpha: video.alpha === true,
+      });
   } catch (error) {
     if (error instanceof ExportFormatError)
       throw new Alpha2HostError("INVALID_INPUT", error.message);
     throw error;
   }
+  validateStems(request.stems, includeAudio);
   if (
-    request.videoEncoder !== undefined &&
-    (typeof request.videoEncoder !== "string" ||
-      request.videoEncoder.length === 0)
+    video.videoEncoder !== undefined &&
+    (typeof video.videoEncoder !== "string" || video.videoEncoder.length === 0)
   ) {
     throw new Alpha2HostError(
       "INVALID_INPUT",
@@ -2667,8 +2884,76 @@ function nonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
 
+const MAX_EXPORT_STEMS = 32;
+
+/** Mirrors the host's `stems` checks and messages. */
+function validateStems(
+  stems: readonly ExportStem[] | undefined,
+  includeAudio: boolean,
+): void {
+  if (stems === undefined) return;
+  const invalid = (message: string): never => {
+    throw new Alpha2HostError("INVALID_INPUT", message);
+  };
+  if (!Array.isArray(stems)) invalid("stems must be an array");
+  if (stems.length > 0 && !includeAudio)
+    invalid(
+      "stems are written from the export's audio and need includeAudio: true",
+    );
+  if (stems.length > MAX_EXPORT_STEMS)
+    invalid(
+      `stems has ${stems.length} entries; an export writes at most ${MAX_EXPORT_STEMS}`,
+    );
+  stems.forEach((stem: ExportStem | null, index) => {
+    if (typeof stem !== "object" || stem === null)
+      return invalid(`stems[${index}] must be an object`);
+    const node: unknown = stem.node;
+    const ids =
+      typeof node === "object" && node !== null
+        ? Object.entries(node as Record<string, unknown>)
+        : [];
+    const [kind, id] = ids[0] ?? [];
+    if (
+      ids.length !== 1 ||
+      (kind !== "track" && kind !== "bus") ||
+      typeof id !== "string" ||
+      id.length === 0
+    )
+      invalid(
+        `stems[${index}].node must be { track: id } or { bus: id }, one of them`,
+      );
+    const tap: unknown = stem.tap;
+    if (tap !== undefined && tap !== "post_fader" && tap !== "pre_fader")
+      invalid(`stems[${index}].tap must be post_fader or pre_fader`);
+    if (typeof stem.output !== "string" || stem.output.length === 0)
+      invalid(`stems[${index}].output must not be empty`);
+    const codec: unknown = stem.audioCodec;
+    if (codec !== undefined && (typeof codec !== "string" || codec === ""))
+      invalid(`stems[${index}].audioCodec must be a non-empty string`);
+    try {
+      resolveEngineExportFormat({
+        extension: extname(stem.output).slice(1),
+        ...(stem.audioCodec === undefined
+          ? {}
+          : { audioCodec: stem.audioCodec }),
+        includeVideo: false,
+      });
+    } catch (error) {
+      if (!(error instanceof ExportFormatError)) throw error;
+      const field = error.reason.includes("audio-codec")
+        ? "audioCodec"
+        : "output";
+      invalid(`stems[${index}].${field}: ${error.message}`);
+    }
+    if (stem.audioQuality !== undefined)
+      validateQuality("audioQuality", stem.audioQuality, ["bitrate"]);
+  });
+}
+
 /** Mirrors the host's `loudness` checks and messages. */
-function validateLoudness(request: ExportProjectRequest): void {
+function validateLoudness(
+  request: ExportProjectRequest | AudioExportProjectRequest,
+): void {
   const loudness = request.loudness;
   if (loudness === undefined) return;
   const invalid = (message: string): never => {
@@ -3147,7 +3432,9 @@ class Host {
           ? "mux"
           : lastPhase === "frames"
             ? "render"
-            : "prepare";
+            : lastPhase === "samples"
+              ? "encode"
+              : "prepare";
       const stderrTail = (): string => this.#stderrSince(stderrMark);
       const settle = (decide: () => RunOutcome | Error): void => {
         if (settled) return;
