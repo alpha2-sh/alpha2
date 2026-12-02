@@ -163,7 +163,10 @@ fn assert_a_second_of_440_hz_sounds_at(snapshot: &EngineProject, expected: f64, 
             .iter()
             .map(|sample| f64::from(*sample) * f64::from(*sample))
             .sum();
-        #[allow(clippy::cast_precision_loss)]
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "a sample count is far below 2^53"
+        )]
         libm::sqrt(energy / samples.len() as f64)
     };
     let tenth = second / 10;

@@ -1,5 +1,4 @@
-//! Reading a clip that keeps or shifts its pitch through [`StretchReader`] instead of the
-//! resampling read. A shifted clip resamples the stretched signal by its pitch ratio.
+//! Reading a clip that keeps or shifts its pitch through [`StretchReader`], not the plain read.
 //!
 //! Read positions are source samples, negated for a reversed clip, so a grain always reads
 //! forward. Each grain's centre sits where the clip's [`SourceMap`] puts that project sample, so

@@ -207,8 +207,7 @@ impl Clip {
             .read(self.time_map, self.timeline_range, self.source_range)
     }
 
-    /// Whether the clip's audio read time-stretches: it plays forward or reversed and keeps its
-    /// pitch at a speed other than 1, or shifts its pitch.
+    /// Whether [`Self::audio_read`] has a stretch stage ([`AudioRead::stretches`]).
     #[must_use]
     pub fn stretches_audio(&self) -> bool {
         self.audio_read().stretches()
