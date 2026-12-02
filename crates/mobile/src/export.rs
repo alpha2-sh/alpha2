@@ -747,8 +747,8 @@ pub(crate) fn probe_source(path: &Path, media: &MediaBackends) -> Result<(), Str
     })
 }
 
-/// Most bytes of decoded audio an export's mix holds at once, as the desktop host's default.
-const AUDIO_WINDOW_BYTES: u64 = 256 << 20;
+/// Most bytes of decoded audio a project mix holds at once, as the desktop host's default.
+pub(crate) const AUDIO_WINDOW_BYTES: u64 = 256 << 20;
 
 /// Windows over the audio of every audible source the timeline uses, decoded at the project rate
 /// as the mix reaches it, within a quarter of the memory free now and at most `ceiling` bytes.

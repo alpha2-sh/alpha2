@@ -1,6 +1,10 @@
 // The extractor contract every surface shares and its pure helpers; imports no media library.
 
-import type { DataSet, MadeByPlugin } from "./generated/project-schema.js";
+import type {
+  AudioNodeRef,
+  DataSet,
+  MadeByPlugin,
+} from "./generated/project-schema.js";
 
 /** What an extractor reads and emits; the same object `describe()` returns on every surface. */
 export interface ExtractorDescriptor {
@@ -60,6 +64,10 @@ export interface ExtractRun {
     readonly stream?: number;
     readonly sample_rate?: number;
     readonly channels?: "mono" | "source";
+    /** For timeline audio, the track or bus read in place of the master output. */
+    readonly node?: AudioNodeRef;
+    /** Where `node` is read: after its fader (`post_fader`, the default) or before it. */
+    readonly tap?: "post_fader" | "pre_fader";
   };
   /** Output name to the id of the data set it becomes. */
   readonly outputs: Readonly<Record<string, string>>;

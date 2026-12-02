@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use alpha2_engine::extract::{
-    DriveError, ExtractRequest, ExtractSession, Need, PluginManifest, RequestError, SuppliedAudio,
-    SuppliedFrame, Supplier, drive,
+    DriveError, ExtractRequest, ExtractSession, Need, PluginManifest, SuppliedAudio, SuppliedFrame,
+    Supplier, drive,
 };
 use alpha2_eval::edit::{DataRef, EditRequest, Ranges, Ripple, Target, apply};
 use alpha2_first_party_plugins::{MANIFEST_SHA256, Packed, packed};
@@ -322,24 +322,6 @@ fn params_outside_the_schema_fail_the_run_naming_the_key() {
             &Policy::default()
         )
         .is_ok()
-    );
-}
-
-#[test]
-fn a_timeline_request_is_refused_before_the_run() {
-    let manifest = packed_manifest();
-    let refused = ExtractSession::new(
-        &project(120_000, &[]),
-        &manifest.descriptor,
-        silence_request(
-            &json!({ "from": "timeline", "range": { "start": 0, "end": 120_000 } }),
-            &json!({}),
-        ),
-    )
-    .expect_err("refused");
-    assert_eq!(
-        refused,
-        RequestError::InvalidInput("the descriptor does not read this input".to_owned())
     );
 }
 
