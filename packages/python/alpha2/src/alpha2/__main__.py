@@ -20,6 +20,7 @@ from .install import (
     install_host,
     install_openh264,
 )
+from .results import AudioExportResult, ExportResult
 
 
 def _install(arguments: argparse.Namespace) -> int:
@@ -112,6 +113,24 @@ def _export(arguments: argparse.Namespace) -> int:
     project = _read_project(arguments.project, "export")
     if project is None:
         return 1
+    if arguments.no_video:
+        video_only = [
+            flag
+            for flag, given in (
+                ("--no-audio", arguments.no_audio),
+                ("--video-codec", arguments.video_codec is not None),
+                ("--video-quality", arguments.video_quality is not None),
+                ("--font", bool(arguments.font)),
+            )
+            if given
+        ]
+        if video_only:
+            print(
+                f"python -m alpha2 export: INVALID_INPUT: {video_only[0]} does not go with"
+                " --no-video, which writes the export's audio alone",
+                file=sys.stderr,
+            )
+            return 1
     shown = -1
 
     def progress(report: ExportProgress) -> None:
@@ -123,20 +142,31 @@ def _export(arguments: argparse.Namespace) -> int:
             shown = percent
             sys.stderr.write(f"\rexporting {percent}%")
 
+    result: ExportResult | AudioExportResult
     try:
         client = HostClient(host_path=arguments.host)
-        result = client.export(
-            project,
-            arguments.output,
-            assets=_pairs(arguments.asset, "--asset"),
-            fonts=arguments.font,
-            end_ticks=arguments.end_ticks,
-            start_ticks=arguments.start_ticks,
-            include_audio=not arguments.no_audio,
-            video_codec=arguments.video_codec,
-            video_quality=arguments.video_quality,
-            on_progress=progress,
-        )
+        if arguments.no_video:
+            result = client.export_audio(
+                project,
+                arguments.output,
+                assets=_pairs(arguments.asset, "--asset"),
+                end_ticks=arguments.end_ticks,
+                start_ticks=arguments.start_ticks,
+                on_progress=progress,
+            )
+        else:
+            result = client.export(
+                project,
+                arguments.output,
+                assets=_pairs(arguments.asset, "--asset"),
+                fonts=arguments.font,
+                end_ticks=arguments.end_ticks,
+                start_ticks=arguments.start_ticks,
+                include_audio=not arguments.no_audio,
+                video_codec=arguments.video_codec,
+                video_quality=arguments.video_quality,
+                on_progress=progress,
+            )
     except Alpha2HostError as error:
         if shown >= 0:
             sys.stderr.write("\n")
@@ -240,6 +270,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     export.add_argument("--start-ticks", type=int, default=0)
     export.add_argument("--end-ticks", type=int, help="default: where the project ends")
     export.add_argument("--no-audio", action="store_true")
+    export.add_argument(
+        "--no-video",
+        action="store_true",
+        help="write the mix alone, to .wav, .m4a, .mp4, .mov, .mkv or .webm",
+    )
     export.add_argument("--video-codec")
     export.add_argument(
         "--video-quality", choices=["very-low", "low", "medium", "high", "very-high"]
