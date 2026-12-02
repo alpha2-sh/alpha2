@@ -829,6 +829,110 @@ fn a_sum_refuses_a_placement_a_layer_would_refuse_on_both_renderers() {
     }
 }
 
+fn fnv(hash: u64, bytes: impl IntoIterator<Item = u8>) -> u64 {
+    bytes.into_iter().fold(hash, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+fn cpu_sums_hash(cpu: &CpuRenderer) -> u64 {
+    let canvas = RenderSize::new(240, 135).expect("size");
+    let shown_within_the_canvas = {
+        let (size, pixels) = &pictures(false)[0];
+        let small = CpuSource::image(Arc::new(
+            CpuImage::from_premultiplied_rgba8(*size, pixels).expect("picture"),
+        ));
+        let mut graph = RenderGraph::new(canvas);
+        let source = graph.add_source(SourceView::cpu(&small));
+        let shown = layer_alone(
+            &mut graph,
+            source,
+            placed([0.5, 0.5], [0.84375, 1.0], 0.0, 1.0),
+        );
+        graph.set_output(shown).expect("output");
+        CpuSource::image(cpu.execute_graph(&graph).expect("draws"))
+    };
+    let whole = CpuSource::image(Arc::new(
+        CpuImage::from_premultiplied_rgba8(canvas, &test_card(canvas, false)).expect("picture"),
+    ));
+    let motions = [
+        (
+            placed([0.3, 0.2], [0.1, 0.1], 0.0, 0.9),
+            placed([0.34, 0.2], [0.1, 0.1], 0.0, 0.9),
+        ),
+        (
+            placed([0.6, 0.1], [0.1, 0.12], 0.0, 0.9),
+            placed([0.62, 0.9], [0.14, 0.1], 0.0, 0.5),
+        ),
+        (
+            placed([0.45, 0.5], [1.0, 1.0], 0.0, 1.0),
+            placed([0.47, 0.51], [1.0, 1.0], 0.0, 1.0),
+        ),
+        (
+            placed([0.5, 0.5], [1.0, 1.0], 10.0, 1.0),
+            placed([0.5, 0.5], [1.0, 1.0], 40.0, 1.0),
+        ),
+        (
+            placed([0.3, 0.6], [0.31, 0.27], -40.0, 0.8),
+            placed([0.4, 0.5], [0.2, 0.3], 15.0, 0.8),
+        ),
+        (
+            placed([0.5, 0.5], [-2.3, 1.7], 0.0, 1.0),
+            placed([0.5, 0.5], [-2.0, 1.9], 0.0, 1.0),
+        ),
+    ];
+    let mut hash = 0xcbf2_9ce4_8422_2325;
+    for source in [&shown_within_the_canvas, &whole] {
+        for (from, to) in motions {
+            for count in [2, 8, MAX_SUM_PLACEMENTS] {
+                let mut graph = RenderGraph::new(canvas);
+                let node = graph.add_source(SourceView::cpu(source));
+                let sum = graph.add_sum(node, moving(count, from, to)).expect("sum");
+                graph.set_output(sum).expect("output");
+                let image = cpu.execute_graph(&graph).expect("draws");
+                let bounds = image.bounds();
+                hash = fnv(
+                    hash,
+                    [bounds.x, bounds.y, bounds.width, bounds.height]
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes),
+                );
+                hash = fnv(
+                    hash,
+                    image
+                        .stored_bits()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(u16::to_le_bytes),
+                );
+            }
+        }
+    }
+    hash
+}
+
+const PINNED_CPU_SUMS: u64 = 16_206_580_031_520_122_923;
+
+#[test]
+fn cpu_sums_are_the_same_on_every_thread_count_and_band_height_and_stay_pinned() {
+    let one_band = cpu_sums_hash(&CpuRenderer::with_band_rows(1, usize::MAX));
+    for (threads, rows) in [(1, 3), (5, 1), (5, usize::MAX)] {
+        assert_eq!(
+            cpu_sums_hash(&CpuRenderer::with_band_rows(threads, rows)),
+            one_band,
+            "{threads} threads with bands of {rows} rows"
+        );
+    }
+    for threads in [1, 3, 8, 24] {
+        assert_eq!(
+            cpu_sums_hash(&CpuRenderer::new(threads)),
+            one_band,
+            "{threads} threads"
+        );
+    }
+    assert_eq!(one_band, PINNED_CPU_SUMS);
+}
+
 #[test]
 fn the_placements_of_one_pass_fit_the_smallest_uniform_binding_a_device_offers() {
     assert!(

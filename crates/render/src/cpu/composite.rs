@@ -70,7 +70,12 @@ pub(crate) fn composite(
             .map(|_| RowCache::default())
             .collect::<Vec<_>>()
     };
-    workers.bands_with(&mut pixels, width, new_caches, |caches, first_row, band| {
+    let row_work_pixels = width
+        + prepared
+            .iter()
+            .map(PreparedLayer::row_work_pixels)
+            .sum::<usize>();
+    let draw_band = |caches: &mut Vec<RowCache>, first_row: usize, band: &mut [[u16; 4]]| {
         band.fill(fill);
         for cache in caches.iter_mut() {
             cache.reset();
@@ -82,7 +87,8 @@ pub(crate) fn composite(
                 layer.draw_row(y, bounds, line, cache, linear_light);
             }
         }
-    });
+    };
+    workers.weighted_bands_with(&mut pixels, width, row_work_pixels, new_caches, draw_band);
     Ok(CpuImage::pooled(size, bounds, pixels, frames))
 }
 
@@ -195,6 +201,14 @@ impl AxisTaps {
         &self.taps[start as usize..end as usize]
     }
 
+    fn most_taps(&self) -> usize {
+        self.spans
+            .iter()
+            .map(|(start, end)| (end - start) as usize)
+            .max()
+            .unwrap_or(0)
+    }
+
     fn reach(&self) -> Option<(u32, u32)> {
         let first = self.taps.iter().map(|(index, _)| *index).min()?;
         let last = self.taps.iter().map(|(index, _)| *index).max()?;
@@ -218,21 +232,44 @@ impl RowCache {
             .extend(self.rows.drain(..).map(|(_, filtered)| filtered));
     }
 
-    fn ensure(&mut self, row: u32, image: &CpuImage, columns: &AxisTaps) {
+    fn forget_rows_outside(&mut self, taps: &[(u32, f32)]) {
+        let mut index = 0;
+        while index < self.rows.len() {
+            if taps.iter().any(|(row, _)| *row == self.rows[index].0) {
+                index += 1;
+            } else {
+                self.spare.push(self.rows.swap_remove(index).1);
+            }
+        }
+    }
+
+    fn ensure(
+        &mut self,
+        row: u32,
+        image: &CpuImage,
+        columns: &AxisTaps,
+        shared: Option<&mut DecodedRows>,
+    ) {
         if self.rows.iter().any(|(held, _)| *held == row) {
             return;
         }
         let Some((first, last)) = columns.reach() else {
             return;
         };
-        self.decoded.resize((last - first + 1) as usize, [0.0; 4]);
-        image.decode_row(row, first, &mut self.decoded);
+        let (decoded, decoded_from) = if let Some(shared) = shared {
+            let decoded_from = shared.first;
+            (shared.row(image, row), decoded_from)
+        } else {
+            self.decoded.resize((last - first + 1) as usize, [0.0; 4]);
+            image.decode_row(row, first, &mut self.decoded);
+            (self.decoded.as_slice(), first)
+        };
         let mut filtered = self.spare.pop().unwrap_or_default();
         filtered.clear();
         filtered.extend((0..columns.spans.len()).map(|column| {
             let mut sum = [0.0_f32; 4];
             for &(texel, weight) in columns.taps(column) {
-                let value = self.decoded[(texel - first) as usize];
+                let value = decoded[(texel - decoded_from) as usize];
                 for channel in 0..4 {
                     sum[channel] += value[channel] * weight;
                 }
@@ -250,6 +287,63 @@ impl RowCache {
     }
 }
 
+const SHARED_DECODED_BYTES: usize = 4 * 1024 * 1024;
+
+pub(super) struct DecodedRows {
+    first: u32,
+    width: usize,
+    most_rows: usize,
+    rows: Vec<(u32, Vec<[f32; 4]>)>,
+    oldest: usize,
+}
+
+impl DecodedRows {
+    pub(super) fn read_by(layers: &[PreparedLayer<'_>]) -> Option<Self> {
+        let (first, last) = layers
+            .iter()
+            .filter_map(|layer| match &layer.sampler {
+                Sampler::Separable { columns, .. } => columns.reach(),
+                Sampler::General(_) => None,
+            })
+            .reduce(|(first, last), (other_first, other_last)| {
+                (first.min(other_first), last.max(other_last))
+            })?;
+        let width = (last - first + 1) as usize;
+        Some(Self {
+            first,
+            width,
+            most_rows: (SHARED_DECODED_BYTES / (width * size_of::<[f32; 4]>())).clamp(8, 256),
+            rows: Vec::new(),
+            oldest: 0,
+        })
+    }
+
+    pub(super) fn reset(&mut self) {
+        for (row, _) in &mut self.rows {
+            *row = u32::MAX;
+        }
+    }
+
+    fn row(&mut self, image: &CpuImage, row: u32) -> &[[f32; 4]] {
+        let held = self.rows.iter().position(|(held, _)| *held == row);
+        let index = held.unwrap_or_else(|| {
+            let index = if self.rows.len() < self.most_rows {
+                self.rows.push((row, vec![[0.0; 4]; self.width]));
+                self.rows.len() - 1
+            } else {
+                let index = self.oldest;
+                self.oldest = (self.oldest + 1) % self.most_rows;
+                index
+            };
+            let (held, decoded) = &mut self.rows[index];
+            *held = row;
+            image.decode_row(row, self.first, decoded);
+            index
+        });
+        &self.rows[index].1
+    }
+}
+
 enum Sampler {
     /// An unrotated layer: tap tables for its columns and rows.
     Separable { columns: AxisTaps, rows: AxisTaps },
@@ -259,16 +353,29 @@ enum Sampler {
 
 /// The shader's per-pixel mapping for a rotated layer.
 struct General {
-    position: [f32; 2],
+    position_y: f32,
     anchor: [f32; 2],
     scale: [f32; 2],
     cosine: f32,
     sine: f32,
     output: [f32; 2],
-    dx: [f32; 2],
-    dy: [f32; 2],
-    grid: [f32; 2],
+    gate_footprint: [f32; 2],
     footprint: [f32; 2],
+    turned_columns: Vec<TurnedColumn>,
+    sample_steps: Vec<SampleStep>,
+    samples: f32,
+}
+
+#[derive(Copy, Clone)]
+struct TurnedColumn {
+    along_x: f32,
+    along_y: f32,
+}
+
+#[derive(Copy, Clone)]
+struct SampleStep {
+    across_columns: [f32; 2],
+    across_rows: [f32; 2],
 }
 
 pub(super) struct PreparedLayer<'a> {
@@ -287,7 +394,12 @@ pub(super) struct PreparedLayer<'a> {
 fn coverage(position: f32, footprint: f32) -> f32 {
     let width = footprint.max(0.000_000_1);
     let half_width = width * 0.5;
-    let cut = (position + half_width - 1.0).max(0.0) + (half_width - position).max(0.0);
+    let past_the_end = position + half_width - 1.0;
+    let before_the_start = half_width - position;
+    if past_the_end <= 0.0 && before_the_start <= 0.0 {
+        return 1.0;
+    }
+    let cut = past_the_end.max(0.0) + before_the_start.max(0.0);
     (1.0 - cut / width).clamp(0.0, 1.0)
 }
 
@@ -352,18 +464,15 @@ impl<'a> PreparedLayer<'a> {
                 ),
             }
         } else {
-            Sampler::General(General {
-                position: visual.position,
-                anchor: visual.anchor,
-                scale,
-                cosine,
-                sine,
+            Sampler::General(General::new(
+                visual,
+                (cosine, sine),
                 output,
-                dx,
-                dy,
+                [dx, dy],
                 grid,
                 footprint,
-            })
+                bounds.x..bounds.right(),
+            ))
         };
         Self {
             image: layer.image,
@@ -385,7 +494,7 @@ impl<'a> PreparedLayer<'a> {
         cache: &mut RowCache,
         linear_light: bool,
     ) {
-        self.sample_row(y, cache, |x, color| {
+        self.sample_row(y, cache, None, |x, color| {
             let out = &mut line[(x - bounds.x) as usize];
             *out = self.composite_source(*out, self.at_opacity(color), linear_light);
         });
@@ -396,52 +505,75 @@ impl<'a> PreparedLayer<'a> {
         &self,
         y: u32,
         cache: &mut RowCache,
-        mut put: impl FnMut(u32, [f32; 4]),
+        shared: Option<&mut DecodedRows>,
+        put: impl FnMut(u32, [f32; 4]),
     ) {
         if y < self.bounds.y || y >= self.bounds.bottom() {
             return;
         }
-        let first = self.bounds.x;
         match &self.sampler {
             Sampler::Separable { columns, rows } => {
-                let row_taps = rows.taps((y - self.bounds.y) as usize);
-                if row_taps.is_empty() {
-                    return;
-                }
-                for &(row, _) in row_taps {
-                    cache.ensure(row, self.image, columns);
-                }
-                // At most eight samples of two texels each.
-                let mut lines: [(&[[f32; 4]], f32); 32] = [(&[], 0.0); 32];
-                for (slot, &(row, weight)) in lines.iter_mut().zip(row_taps) {
-                    *slot = (cache.row(row), weight);
-                }
-                let lines = &lines[..row_taps.len().min(32)];
-                for x in first..self.bounds.right() {
-                    let column = (x - first) as usize;
-                    if columns.spans[column].0 == columns.spans[column].1 {
-                        continue;
-                    }
-                    // Horizontal sums per row, then the vertical one, in per-pixel filter order.
-                    let mut color = [0.0_f32; 4];
-                    for &(filtered, row_weight) in lines {
-                        let value = filtered[column];
-                        for channel in 0..4 {
-                            color[channel] += value[channel] * row_weight;
-                        }
-                    }
-                    put(x, color);
-                }
+                self.sample_separable_row(columns, rows, y, cache, shared, put);
             }
-            Sampler::General(general) => {
-                for x in first..self.bounds.right() {
-                    let Some(color) = general.sample(&self.texels, x, y) else {
-                        continue;
-                    };
-                    put(x, color);
-                }
-            }
+            Sampler::General(general) => general.sample_row(&self.texels, self.bounds.x, y, put),
         }
+    }
+
+    #[inline]
+    fn sample_separable_row(
+        &self,
+        columns: &AxisTaps,
+        rows: &AxisTaps,
+        y: u32,
+        cache: &mut RowCache,
+        mut shared: Option<&mut DecodedRows>,
+        mut put: impl FnMut(u32, [f32; 4]),
+    ) {
+        let first = self.bounds.x;
+        let row_taps = rows.taps((y - self.bounds.y) as usize);
+        if row_taps.is_empty() {
+            return;
+        }
+        cache.forget_rows_outside(row_taps);
+        for &(row, _) in row_taps {
+            cache.ensure(row, self.image, columns, shared.as_deref_mut());
+        }
+        // At most eight samples of two texels each.
+        let mut lines: [(&[[f32; 4]], f32); 32] = [(&[], 0.0); 32];
+        for (slot, &(row, weight)) in lines.iter_mut().zip(row_taps) {
+            *slot = (cache.row(row), weight);
+        }
+        let lines = &lines[..row_taps.len().min(32)];
+        for x in first..self.bounds.right() {
+            let column = (x - first) as usize;
+            if columns.spans[column].0 == columns.spans[column].1 {
+                continue;
+            }
+            // Horizontal sums per row, then the vertical one, in per-pixel filter order.
+            let mut color = [0.0_f32; 4];
+            for &(filtered, row_weight) in lines {
+                let value = filtered[column];
+                for channel in 0..4 {
+                    color[channel] += value[channel] * row_weight;
+                }
+            }
+            put(x, color);
+        }
+    }
+
+    pub(super) fn row_work_pixels(&self) -> usize {
+        let taps = match &self.sampler {
+            Sampler::Separable { columns, rows } => {
+                columns.most_taps().max(1) * rows.most_taps().max(1)
+            }
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a filter grid of at most 8 by 8"
+            )]
+            Sampler::General(general) => general.samples as usize * 4,
+        };
+        self.bounds.width as usize * taps
     }
 
     #[inline]
@@ -549,42 +681,89 @@ fn axis_taps(
 }
 
 impl General {
-    /// The layer's filtered sample at `(x, y)`, or `None` where coverage is zero.
-    #[allow(clippy::cast_precision_loss)]
-    fn sample(&self, image: &Texels<'_>, x: u32, y: u32) -> Option<[f32; 4]> {
-        let uv = [
-            (x as f32 + 0.5) / self.output[0],
-            (y as f32 + 0.5) / self.output[1],
-        ];
-        let pixel_offset = [
-            (uv[0] - self.position[0]) * self.output[0],
-            (uv[1] - self.position[1]) * self.output[1],
-        ];
-        let rotated = [
-            self.cosine * pixel_offset[0] + self.sine * pixel_offset[1],
-            -self.sine * pixel_offset[0] + self.cosine * pixel_offset[1],
-        ];
-        let source = [
-            rotated[0] / self.output[0] / self.scale[0] + self.anchor[0],
-            rotated[1] / self.output[1] / self.scale[1] + self.anchor[1],
-        ];
-        let gate = coverage(source[0], self.dx[0].abs() + self.dy[0].abs())
-            * coverage(source[1], self.dx[1].abs() + self.dy[1].abs());
-        if gate <= 0.0 {
-            return None;
-        }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let (nx, ny) = (self.grid[0] as u32, self.grid[1] as u32);
-        let mut color = [0.0_f32; 4];
-        for row in 0..ny {
-            for column in 0..nx {
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "pixel columns and a filter grid of at most 8 by 8"
+    )]
+    fn new(
+        visual: LayerTransform,
+        (cosine, sine): (f32, f32),
+        output: [f32; 2],
+        [dx, dy]: [[f32; 2]; 2],
+        grid: [f32; 2],
+        footprint: [f32; 2],
+        columns: std::ops::Range<u32>,
+    ) -> Self {
+        let turned_columns = columns
+            .map(|x| {
+                let u = (x as f32 + 0.5) / output[0];
+                let pixel_offset = (u - visual.position[0]) * output[0];
+                TurnedColumn {
+                    along_x: cosine * pixel_offset,
+                    along_y: -sine * pixel_offset,
+                }
+            })
+            .collect();
+        let (nx, ny) = (grid[0] as u32, grid[1] as u32);
+        let sample_steps = (0..ny)
+            .flat_map(|row| (0..nx).map(move |column| (column, row)))
+            .map(|(column, row)| {
                 let offset = [
-                    (column as f32 + 0.5) / self.grid[0] - 0.5,
-                    (row as f32 + 0.5) / self.grid[1] - 0.5,
+                    (column as f32 + 0.5) / grid[0] - 0.5,
+                    (row as f32 + 0.5) / grid[1] - 0.5,
                 ];
+                SampleStep {
+                    across_columns: [dx[0] * offset[0], dx[1] * offset[0]],
+                    across_rows: [dy[0] * offset[1], dy[1] * offset[1]],
+                }
+            })
+            .collect();
+        Self {
+            position_y: visual.position[1],
+            anchor: visual.anchor,
+            scale: visual.scale,
+            cosine,
+            sine,
+            output,
+            gate_footprint: [dx[0].abs() + dy[0].abs(), dx[1].abs() + dy[1].abs()],
+            footprint,
+            turned_columns,
+            sample_steps,
+            samples: grid[0] * grid[1],
+        }
+    }
+
+    #[inline]
+    #[expect(clippy::cast_precision_loss, reason = "a pixel row")]
+    fn sample_row(
+        &self,
+        image: &Texels<'_>,
+        first_column: u32,
+        y: u32,
+        mut put: impl FnMut(u32, [f32; 4]),
+    ) {
+        let v = (y as f32 + 0.5) / self.output[1];
+        let pixel_offset = (v - self.position_y) * self.output[1];
+        let (across_x, across_y) = (self.sine * pixel_offset, self.cosine * pixel_offset);
+        let one_sample = self.sample_steps.len() == 1;
+        for (x, turned) in (first_column..).zip(&self.turned_columns) {
+            let rotated = [turned.along_x + across_x, turned.along_y + across_y];
+            let source = [
+                rotated[0] / self.output[0] / self.scale[0] + self.anchor[0],
+                rotated[1] / self.output[1] / self.scale[1] + self.anchor[1],
+            ];
+            let gate = coverage(source[0], self.gate_footprint[0])
+                * coverage(source[1], self.gate_footprint[1]);
+            if gate <= 0.0 {
+                continue;
+            }
+            let mut color = [0.0_f32; 4];
+            for step in &self.sample_steps {
                 let point = [
-                    source[0] + self.dx[0] * offset[0] + self.dy[0] * offset[1],
-                    source[1] + self.dx[1] * offset[0] + self.dy[1] * offset[1],
+                    source[0] + step.across_columns[0] + step.across_rows[0],
+                    source[1] + step.across_columns[1] + step.across_rows[1],
                 ];
                 let weight =
                     coverage(point[0], self.footprint[0]) * coverage(point[1], self.footprint[1]);
@@ -596,16 +775,168 @@ impl General {
                     color[channel] += sample[channel] * weight;
                 }
             }
+            put(
+                x,
+                if one_sample {
+                    color
+                } else {
+                    color.map(|value| value / self.samples)
+                },
+            );
         }
-        let samples = self.grid[0] * self.grid[1];
-        Some(color.map(|value| value / samples))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::coverage;
+    use super::{CompositeSettings, LayerInput, PreparedLayer, RowCache, coverage, filter_grid};
+    use crate::cpu::image::{CpuImage, PixelBox, Texels};
     use crate::cpu::kernels::builtin_interval_coverage;
+    use crate::{BlendMode, BlendSpace, LayerTransform, RenderSize};
+
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "pixel coordinates and a filter grid of at most 8 by 8"
+    )]
+    fn shader_loop_sample(
+        image: &Texels<'_>,
+        visual: LayerTransform,
+        output: [f32; 2],
+        dimensions: [f32; 2],
+        budget: u32,
+        (x, y): (u32, u32),
+    ) -> Option<[f32; 4]> {
+        let angle = visual.rotation_degrees.to_radians();
+        let (sine, cosine) = (libm::sinf(angle), libm::cosf(angle));
+        let scale = visual.scale;
+        let dx = [cosine / output[0] / scale[0], -sine / output[1] / scale[1]];
+        let dy = [sine / output[0] / scale[0], cosine / output[1] / scale[1]];
+        let grid = filter_grid(dx, dy, dimensions, budget);
+        let footprint = [
+            dx[0].abs() / grid[0] + dy[0].abs() / grid[1],
+            dx[1].abs() / grid[0] + dy[1].abs() / grid[1],
+        ];
+        let uv = [(x as f32 + 0.5) / output[0], (y as f32 + 0.5) / output[1]];
+        let pixel_offset = [
+            (uv[0] - visual.position[0]) * output[0],
+            (uv[1] - visual.position[1]) * output[1],
+        ];
+        let rotated = [
+            cosine * pixel_offset[0] + sine * pixel_offset[1],
+            -sine * pixel_offset[0] + cosine * pixel_offset[1],
+        ];
+        let source = [
+            rotated[0] / output[0] / scale[0] + visual.anchor[0],
+            rotated[1] / output[1] / scale[1] + visual.anchor[1],
+        ];
+        let gate = coverage(source[0], dx[0].abs() + dy[0].abs())
+            * coverage(source[1], dx[1].abs() + dy[1].abs());
+        if gate <= 0.0 {
+            return None;
+        }
+        let (nx, ny) = (grid[0] as u32, grid[1] as u32);
+        let mut color = [0.0_f32; 4];
+        for row in 0..ny {
+            for column in 0..nx {
+                let offset = [
+                    (column as f32 + 0.5) / grid[0] - 0.5,
+                    (row as f32 + 0.5) / grid[1] - 0.5,
+                ];
+                let point = [
+                    source[0] + dx[0] * offset[0] + dy[0] * offset[1],
+                    source[1] + dx[1] * offset[0] + dy[1] * offset[1],
+                ];
+                let weight = coverage(point[0], footprint[0]) * coverage(point[1], footprint[1]);
+                if weight <= 0.0 {
+                    continue;
+                }
+                let sample = image.sample(point[0], point[1]);
+                for channel in 0..4 {
+                    color[channel] += sample[channel] * weight;
+                }
+            }
+        }
+        let samples = grid[0] * grid[1];
+        Some(color.map(|value| value / samples))
+    }
+
+    #[test]
+    #[expect(clippy::cast_precision_loss, reason = "small picture sizes")]
+    fn a_rotated_layers_rows_hold_the_shaders_per_pixel_loop_bit_for_bit() {
+        let size = RenderSize::new(77, 51).expect("size");
+        let picture = RenderSize::new(40, 28).expect("size");
+        let pixels = (0..picture.width * picture.height)
+            .flat_map(|index| {
+                let (x, y) = (index % picture.width, index / picture.width);
+                let alpha = u8::try_from(55 + (x * 5) % 200).expect("u8");
+                let level = u8::try_from((x * 7 + y * 13) % 256).expect("u8");
+                [level, 255 - level, u8::try_from(y * 9).expect("u8"), 255]
+                    .map(|value| {
+                        u8::try_from(u16::from(value) * u16::from(alpha) / 255).expect("u8")
+                    })
+                    .into_iter()
+                    .take(3)
+                    .chain([alpha])
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let image = CpuImage::from_premultiplied_rgba8(picture, &pixels).expect("picture");
+        let texels = image.texels();
+        let output = [size.width as f32, size.height as f32];
+        let dimensions = [picture.width as f32, picture.height as f32];
+        let turned = |position, scale, rotation_degrees| LayerTransform {
+            position,
+            anchor: [0.4, 0.55],
+            scale,
+            rotation_degrees,
+            opacity: 1.0,
+        };
+        let visuals = [
+            turned([0.5, 0.5], [1.0, 1.0], 17.0),
+            turned([0.3, 0.6], [0.31, 0.27], -40.0),
+            turned([0.7, 0.2], [0.07, 0.11], 123.0),
+            turned([0.02, 0.95], [-0.6, 0.4], 200.0),
+            turned([0.5, 0.5], [2.3, 1.7], 5.0),
+            turned([0.5, 0.5], [0.5, 0.5], 90.0),
+            turned([0.45, 0.5], [0.12, 0.9], 0.25),
+        ];
+        for visual in visuals {
+            for budget in [1, 6, 16, 64] {
+                let settings = CompositeSettings {
+                    size,
+                    background: None,
+                    blend_space: BlendSpace::LinearLight,
+                    max_filter_samples: budget,
+                };
+                let layer = LayerInput {
+                    image: &image,
+                    visual,
+                    blend_mode: BlendMode::Normal,
+                };
+                let prepared = PreparedLayer::new(&layer, PixelBox::whole(size), settings);
+                let mut sampled = 0;
+                for y in 0..size.height {
+                    let mut row = vec![None; size.width as usize];
+                    prepared.sample_row(y, &mut RowCache::default(), None, |x, color| {
+                        row[x as usize] = Some(color.map(f32::to_bits));
+                    });
+                    for x in 0..size.width {
+                        let expected =
+                            shader_loop_sample(&texels, visual, output, dimensions, budget, (x, y))
+                                .map(|color| color.map(f32::to_bits));
+                        assert_eq!(
+                            row[x as usize], expected,
+                            "{visual:?} x{budget} at {x}, {y}"
+                        );
+                        sampled += usize::from(expected.is_some());
+                    }
+                }
+                assert!(sampled > 0, "{visual:?} reaches nothing");
+            }
+        }
+    }
 
     fn clipped_interval(position: f32, footprint: f32) -> f32 {
         let width = footprint.max(0.000_000_1);

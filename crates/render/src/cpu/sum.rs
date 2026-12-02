@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use super::blend::{premultiplied_in_blend_space, summed};
-use super::composite::{CompositeSettings, LayerInput, PreparedLayer, RowCache, prepared_layers};
+use super::composite::{
+    CompositeSettings, DecodedRows, LayerInput, PreparedLayer, RowCache, prepared_layers,
+};
 use super::frames::FramePool;
 use super::half;
 use super::image::{CpuImage, PixelBox};
@@ -56,6 +58,7 @@ impl Total {
 
 struct BandState {
     caches: Vec<RowCache>,
+    decoded: Option<DecodedRows>,
     totals: Vec<Total>,
 }
 
@@ -86,19 +89,32 @@ pub(crate) fn sum(
     let linear_light = settings.blend_space == BlendSpace::LinearLight;
     let new_state = || BandState {
         caches: prepared.iter().map(|_| RowCache::default()).collect(),
+        decoded: DecodedRows::read_by(&prepared),
         totals: vec![Total::Nothing; width],
     };
-    workers.bands_with(&mut pixels, width, new_state, |state, first_row, band| {
-        let BandState { caches, totals } = state;
+    let row_work_pixels = width
+        + prepared
+            .iter()
+            .map(PreparedLayer::row_work_pixels)
+            .sum::<usize>();
+    let draw_band = |state: &mut BandState, first_row: usize, band: &mut [[u16; 4]]| {
+        let BandState {
+            caches,
+            decoded,
+            totals,
+        } = state;
         for cache in caches.iter_mut() {
             cache.reset();
+        }
+        if let Some(decoded) = decoded {
+            decoded.reset();
         }
         for (index, line) in band.chunks_mut(width).enumerate() {
             #[expect(clippy::cast_possible_truncation, reason = "a row of a render target")]
             let y = bounds.y + (first_row + index) as u32;
             totals.fill(Total::Nothing);
             for (placement, cache) in prepared.iter().zip(caches.iter_mut()) {
-                placement.sample_row(y, cache, |x, color| {
+                placement.sample_row(y, cache, decoded.as_mut(), |x, color| {
                     totals[(x - bounds.x) as usize].add(placement.at_opacity(color), linear_light);
                 });
             }
@@ -106,6 +122,7 @@ pub(crate) fn sum(
                 *pixel = total.stored(any_placement, linear_light);
             }
         }
-    });
+    };
+    workers.weighted_bands_with(&mut pixels, width, row_work_pixels, new_state, draw_band);
     Ok(CpuImage::pooled(settings.size, bounds, pixels, frames))
 }
