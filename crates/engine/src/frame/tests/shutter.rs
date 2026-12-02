@@ -382,29 +382,16 @@ fn a_card_that_moves_and_turns_matches_its_golden() {
     let project = card_that_moves_and_turns();
     let frame = frame_at(&project, AT);
     assert_eq!(samples(&frame, 0).len(), 16);
-    // GPUs round the sum's faint 8-bit edges a code apart, which grows where they meet the
-    // background.
-    let rgba8 = |name, backend, adapter_contains| alpha2_golden_support::Variant {
-        name,
-        scope: alpha2_golden_support::Scope {
-            backend,
-            adapter_contains,
-            intermediate: Some("Rgba8Unorm"),
-        },
+    let tolerance = if rgba8_intermediate(&renderer) {
+        EIGHT_BIT_OVER_A_BACKGROUND
+    } else {
+        2
     };
-    alpha2_golden_support::assert_rgba8_golden_tiles(
-        &golden_run(),
-        &[
-            alpha2_golden_support::Variant::everywhere("motion_blur"),
-            rgba8("motion_blur_rgba8", None, None),
-            rgba8("motion_blur_rgba8_llvmpipe", None, Some("llvmpipe")),
-            rgba8("motion_blur_rgba8_radv", None, Some("RADV")),
-            rgba8("motion_blur_rgba8_metal", Some("Metal"), None),
-        ],
+    assert_golden(
+        "motion_blur",
         GOLDEN_CANVAS,
-        &["whole"],
         &draw(&renderer, &frame, golden_size()),
-        2,
+        tolerance,
     );
 }
 
