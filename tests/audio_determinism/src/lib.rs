@@ -6,7 +6,7 @@
 
 use alpha2_audio::TransportState;
 use alpha2_engine::{AudioRenderer, AudioTap, EngineProject, TapPoint};
-use alpha2_media::{AudioBlock, AudioBlockProvider, AudioSpan, SourceId};
+use alpha2_media::{AudioBlock, AudioBlockProvider, AudioSpan, PcmSampleFormat, SourceId};
 use alpha2_model::{
     Animated, AudioBus, AudioEffect, AudioNodeRef, AudioSend, BusId, ChannelMap, ChannelTerm, Clip,
     ClipId, CubicBezier, Detector, DetectorFilter, EqBand, EqBandKind, FadeShape, Interpolation,
@@ -92,14 +92,44 @@ fn mix_hash(
     gain_db: f64,
     blocks: &[usize],
 ) -> u64 {
+    let mut hash = FNV_OFFSET;
+    for run in played_runs(project, channels, playback, gain_db, blocks) {
+        for piece in 0..run[0].len().div_ceil(BLOCK) {
+            for plane in &run {
+                let samples = &plane[piece * BLOCK..plane.len().min((piece + 1) * BLOCK)];
+                for sample in samples {
+                    hash = fnv(hash, &sample.to_bits().to_le_bytes());
+                }
+            }
+        }
+    }
+    hash
+}
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
+fn fnv(mut hash: u64, bytes: &[u8]) -> u64 {
+    for byte in bytes {
+        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn played_runs(
+    project: Project,
+    channels: usize,
+    playback: &[(i64, i64)],
+    gain_db: f64,
+    blocks: &[usize],
+) -> Vec<Vec<Vec<f32>>> {
     let sources = Sources::at(project.settings.sample_rate);
     let snapshot = EngineProject::new(project).expect("valid project");
     let mut renderer = AudioRenderer::new(&snapshot, channels, BLOCK).expect("renderer");
     renderer
         .set_normalization_gain_db(gain_db)
         .expect("normalization gain");
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     let mut sizes = blocks.iter().cycle();
+    let mut runs = Vec::with_capacity(playback.len());
     for &(mut start, end) in playback {
         let mut run = vec![Vec::new(); channels];
         while start < end {
@@ -115,18 +145,54 @@ fn mix_hash(
             }
             start += i64::try_from(frames).expect("small");
         }
-        for piece in 0..run[0].len().div_ceil(BLOCK) {
-            for plane in &run {
-                let samples = &plane[piece * BLOCK..plane.len().min((piece + 1) * BLOCK)];
-                for sample in samples {
-                    for byte in sample.to_bits().to_le_bytes() {
-                        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
-                    }
-                }
-            }
+        runs.push(run);
+    }
+    runs
+}
+
+/// FNV-1a over the bytes of the fixed mix stored as 16-bit and as 24-bit PCM, as an integer WAVE
+/// file holds it, followed by the same conversion of [`pcm_edge_samples`].
+///
+/// # Panics
+/// Panics if the engine refuses the fixed project.
+#[must_use]
+pub fn integer_pcm_hash() -> u64 {
+    let mut runs = played_runs(project(), 2, &PLAYBACK, NORMALIZATION_GAIN_DB, &[BLOCK]);
+    runs.push(pcm_edge_samples());
+    let mut hash = FNV_OFFSET;
+    let mut bytes = Vec::new();
+    for format in [PcmSampleFormat::S16, PcmSampleFormat::S24] {
+        for run in &runs {
+            let planes = run.iter().map(Vec::as_slice).collect::<Vec<_>>();
+            bytes.clear();
+            format.interleave(&planes, &[0, 1], run[0].len(), &mut bytes);
+            hash = fnv(hash, &bytes);
         }
     }
     hash
+}
+
+/// Two planes of samples at and around what an integer conversion rounds and clips: every half
+/// step of 16 bits from past negative to past positive full scale, and half steps of 24 bits
+/// near zero and near full scale.
+#[must_use]
+pub fn pcm_edge_samples() -> Vec<Vec<f32>> {
+    #[expect(clippy::cast_precision_loss, reason = "every value is exact in f32")]
+    let sixteen = (-70_000_i32..=70_000)
+        .map(|half_step| half_step as f32 / 65_536.0)
+        .collect::<Vec<_>>();
+    #[expect(clippy::cast_precision_loss, reason = "every value is exact in f32")]
+    let twenty_four = (-70_000_i32..=70_000)
+        .map(|index| {
+            let near_zero = (2 * (index % 4_000) + 1) as f32 / 16_777_216.0;
+            match index.rem_euclid(3) {
+                0 => near_zero,
+                1 => 1.0 - near_zero,
+                _ => near_zero - 1.0,
+            }
+        })
+        .collect::<Vec<_>>();
+    vec![sixteen, twenty_four]
 }
 
 /// Mix hash for two pitch-preserving stretched clips, played in [`UNEVEN_BLOCKS`] with seeks.
@@ -469,6 +535,14 @@ pub fn resample_hash() -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn alpha2_stretch_hash() -> u64 {
     stretch_hash()
+}
+
+/// The wasm entry point for [`integer_pcm_hash`].
+#[cfg(target_arch = "wasm32")]
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn alpha2_integer_pcm_hash() -> u64 {
+    integer_pcm_hash()
 }
 
 /// The wasm entry point for [`mapped_mix_hash`].
@@ -1361,6 +1435,42 @@ mod tests {
             "{:016x}",
             super::mapped_mix_hash()
         );
+    }
+
+    const EXPECTED_INTEGER_PCM: u64 = 0xbb2d_1edc_d441_debe;
+
+    #[test]
+    fn integer_pcm_bytes_hash_to_the_same_value_everywhere() {
+        assert_eq!(
+            super::integer_pcm_hash(),
+            EXPECTED_INTEGER_PCM,
+            "{:016x}",
+            super::integer_pcm_hash()
+        );
+    }
+
+    #[test]
+    #[expect(clippy::float_cmp, reason = "a tie is exactly half a step")]
+    fn the_pcm_edge_samples_round_ties_and_clip_at_both_widths() {
+        let edges = super::pcm_edge_samples();
+        let ties = |plane: &[f32], bits: u32| {
+            let full_scale = f64::from(1_u32 << (bits - 1));
+            plane
+                .iter()
+                .filter(|sample| (f64::from(**sample) * full_scale).fract().abs() == 0.5)
+                .count()
+        };
+        assert!(ties(&edges[0], 16) > 60_000);
+        assert!(ties(&edges[1], 24) > 40_000);
+        for (plane, bits, limit) in [(&edges[0], 16, 32_767), (&edges[1], 24, 8_388_607)] {
+            let stored = plane
+                .iter()
+                .map(|sample| alpha2_media::pcm_integer(*sample, bits))
+                .collect::<Vec<_>>();
+            assert_eq!(stored.iter().max(), Some(&limit));
+            assert_eq!(stored.iter().min(), Some(&(-limit - 1)));
+        }
+        assert!(edges[0].iter().any(|sample| sample.abs() > 1.0));
     }
 
     const EXPECTED_TAPPED_BUS: u64 = 0xd127_2d05_546f_f71b;

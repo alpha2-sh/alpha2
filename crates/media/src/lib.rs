@@ -9,6 +9,7 @@ mod container;
 mod failure;
 mod ids;
 mod io;
+mod pcm;
 mod pixels;
 mod rate_control;
 
@@ -29,6 +30,7 @@ pub use io::{
     SourceFailure, Speaker, SpeakerLayout, StreamInfo, StreamKind, TextAlign, TextTexture,
     YuvFormat, frame_size_supported, sample_ticks_floor,
 };
+pub use pcm::{PcmSampleFormat, pcm_integer};
 pub use pixels::{
     BitDepth, Chroma, OutputPixels, OutputPixelsError, PixelLayout, PlaneLayout, resolve_pixels,
 };
