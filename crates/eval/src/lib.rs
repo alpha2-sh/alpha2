@@ -4,6 +4,7 @@ mod animation;
 mod audio;
 mod captions;
 mod composition;
+pub mod curves;
 mod data;
 #[cfg(test)]
 mod data_tests;

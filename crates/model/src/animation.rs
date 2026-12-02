@@ -620,7 +620,23 @@ impl From<Animated<Vec2>> for AnimatedPoint {
     }
 }
 
+impl Animated<f32> {
+    /// Whether a project can hold this number: finite values, and keyframes that ascend, stay
+    /// within [`MAX_KEYFRAMES`] and have valid interpolations. A `split` number is not valid.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        valid_scalar_values(self, |_| true)
+    }
+}
+
 impl AnimatedPoint {
+    /// Whether a project can hold this position: finite values and tangents, and keyframes that
+    /// ascend, stay within [`MAX_KEYFRAMES`] and have valid interpolations.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        valid_point_animation(self)
+    }
+
     /// A position controlled by `keyframes`, holding before the first and after the last.
     #[must_use]
     pub const fn keyed(keyframes: Vec<PointKeyframe>) -> Self {

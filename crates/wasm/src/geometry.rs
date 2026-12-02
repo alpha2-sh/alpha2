@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 /// Points sampled per segment of a drawn motion path.
 const MOTION_SAMPLES: u32 = 32;
 
-fn canvas(width: u32, height: u32) -> Result<CanvasSize, String> {
+pub(crate) fn canvas(width: u32, height: u32) -> Result<CanvasSize, String> {
     if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
         return Err(format!(
             "a picture is 1 to 16384 pixels on each side, not {width}x{height}"
@@ -23,7 +23,7 @@ fn canvas(width: u32, height: u32) -> Result<CanvasSize, String> {
     Ok(CanvasSize::new(width, height))
 }
 
-fn aspect(size: CanvasSize) -> f64 {
+pub(crate) fn aspect(size: CanvasSize) -> f64 {
     f64::from(size.width) / f64::from(size.height)
 }
 

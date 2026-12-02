@@ -9,6 +9,7 @@ import {
   cubicBezierAt,
   curveValueAt,
   timeHandlesValid,
+  timingCurveBetween,
   valueCurveAt,
 } from "../dist/curve-kernel.js";
 import {
@@ -189,6 +190,25 @@ test("a value curve's value is the engine's, bit for bit, weighted or not", () =
         );
     }
   }
+});
+
+test("a part of a timing curve is the engine's, bit for bit, outside the box and where time stands still", () => {
+  assert.equal(corpus.curveParts.length, 70);
+  let outside = 0;
+  for (const { curve, from, to, part } of corpus.curveParts) {
+    const label = `cubic-bezier(${curve.x1}, ${curve.y1}, ${curve.x2}, ${curve.y2}) from ${from} to ${to}`;
+    const cut = timingCurveBetween(curve, from, to);
+    if (part === null) {
+      assert.equal(cut, undefined, label);
+      continue;
+    }
+    assert.equal(cut?.type, "cubic_bezier", label);
+    for (const name of ["x1", "y1", "x2", "y2"])
+      assert.equal(Math.fround(cut[name]), part[name], `${label}: ${name}`);
+    assert.ok(timeHandlesValid(part.x1, part.x2), label);
+    if (part.x1 > 1 || part.x2 < 0) outside += 1;
+  }
+  assert.ok(outside >= 10, `${outside} parts leave the box`);
 });
 
 test("a segment samples as the kind of its left keyframe says", () => {

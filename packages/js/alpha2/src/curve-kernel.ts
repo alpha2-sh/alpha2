@@ -175,10 +175,47 @@ function blossom(
   return lerp(lerp(first[0], first[1], v), lerp(first[1], first[2], v), w);
 }
 
+const SETTLE_STEPS = 32;
+const stepValue = new Float32Array(1);
+const stepBits = new Uint32Array(stepValue.buffer);
+
+/** Mirrors `f32::next_up` (`direction > 0`) and `f32::next_down` (`direction < 0`). */
+function stepFloat32(value: number, direction: number): number {
+  if (!(direction > 0 || direction < 0) || !Number.isFinite(value))
+    return value;
+  const up = direction > 0;
+  stepValue[0] = value;
+  const bits = stepBits[0];
+  if ((bits & 0x7fffffff) === 0) stepBits[0] = up ? 1 : 0x80000001;
+  else stepBits[0] = bits >>> 31 === (up ? 0 : 1) ? bits + 1 : bits - 1;
+  return stepValue[0];
+}
+
+/** Mirrors `settle_time_handles`. */
+function settleTimeHandles(x1: number, x2: number): [number, number] {
+  const rounded: [number, number] = [
+    Math.fround(x1 > 0 ? x1 : 0),
+    Math.fround(x2 < 1 ? x2 : 1),
+  ];
+  let [first, second] = rounded;
+  for (let step = 0; step < SETTLE_STEPS; step += 1) {
+    if (timeHandlesValid(first, second)) return [first, second];
+    const apart = 2 * (first - second);
+    [first, second] = [
+      stepFloat32(first, 1 - second - apart),
+      stepFloat32(second, apart - first),
+    ];
+  }
+  if (timeHandlesValid(first, second)) return [first, second];
+  const unit = (value: number) => (value > 1 ? 1 : value < 0 ? 0 : value);
+  return [unit(rounded[0]), unit(rounded[1])];
+}
+
 /**
  * The part of `curve` between linear progress `from` and `to`, rescaled to the unit square so it
- * shows the same output over that part of a segment, as the engine cuts it. `undefined` when the
- * output is equal at both ends, which no rescaled curve can show.
+ * shows the same output over that part of a segment, as the engine cuts it. Its time coordinates
+ * may leave `0..=1`. `undefined` when the output is equal at both ends, which no rescaled curve
+ * can show.
  */
 export function timingCurveBetween(
   curve: TimingCurve,
@@ -204,12 +241,15 @@ export function timingCurveBetween(
   const width = x[3] - x[0];
   const height = y[3] - y[0];
   if (!(width > 0) || height === 0) return undefined;
-  const unit = (value: number) => Math.min(1, Math.max(0, value));
+  const [first, second] = settleTimeHandles(
+    (x[1] - x[0]) / width,
+    (x[2] - x[0]) / width,
+  );
   const result = {
     type: "cubic_bezier",
-    x1: shortestFloat32(unit((x[1] - x[0]) / width)),
+    x1: shortestFloat32(first),
     y1: shortestFloat32((y[1] - y[0]) / height),
-    x2: shortestFloat32(unit((x[2] - x[0]) / width)),
+    x2: shortestFloat32(second),
     y2: shortestFloat32((y[2] - y[0]) / height),
   } as const;
   return [result.x1, result.y1, result.x2, result.y2].every(Number.isFinite)

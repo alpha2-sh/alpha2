@@ -73,6 +73,8 @@ impl CubicBezier {
     /// The part of the curve between linear progress `from` and `to`, rescaled to the unit
     /// square, so that it shows the same output over that part of a segment. `None` when the
     /// output is equal at both ends (or the part is empty), which no rescaled curve can show.
+    /// The part's time coordinates may leave `0..=1`, as far as a curve that never runs
+    /// backwards allows.
     ///
     /// Uses only the operations of [`Self::apply`], so every platform gets the same bits.
     #[must_use]
@@ -102,13 +104,35 @@ impl CubicBezier {
         if width <= 0.0 || height == 0.0 {
             return None;
         }
+        let (x1, x2) = settle_time_handles((x[1] - x[0]) / width, (x[2] - x[0]) / width);
         let curve = Self::new(
-            ((x[1] - x[0]) / width).clamp(0.0, 1.0) as f32,
+            x1,
             ((y[1] - y[0]) / height) as f32,
-            ((x[2] - x[0]) / width).clamp(0.0, 1.0) as f32,
+            x2,
             ((y[2] - y[0]) / height) as f32,
         );
         curve.is_valid().then_some(curve)
+    }
+
+    /// The curve played backwards: its output at `progress` is one minus this curve's at
+    /// `1 - progress`.
+    #[must_use]
+    pub fn reversed(self) -> Self {
+        let (x1, x2) = settle_time_handles(1.0 - f64::from(self.x2), 1.0 - f64::from(self.x1));
+        Self::new(x1, 1.0 - self.y2, x2, 1.0 - self.y1)
+    }
+
+    /// The slope of the output at linear `progress` (clamped to `0..=1`), in output per
+    /// progress. Always finite: a vertical tangent gives the largest finite `f64` with the
+    /// slope's sign.
+    #[must_use]
+    pub fn slope(self, progress: f64) -> f64 {
+        let time = self.time();
+        let u = time.parameter_within(progress);
+        rise_over_run(
+            slope(u, f64::from(self.y1), f64::from(self.y2)),
+            slope(u, time.x1, time.x2),
+        )
     }
 
     /// The slope of the output where the curve starts (`at_end` false) or ends: that of the
@@ -128,6 +152,54 @@ impl CubicBezier {
     fn time(self) -> TimeCurve {
         TimeCurve::new(self.x1, self.x2)
     }
+}
+
+fn rise_over_run(rise: f64, run: f64) -> f64 {
+    if run >= MIN_RUN {
+        rise / run
+    } else if rise > 0.0 {
+        VERTICAL_SLOPE
+    } else if rise < 0.0 {
+        -VERTICAL_SLOPE
+    } else {
+        0.0
+    }
+}
+
+const SETTLE_STEPS: usize = 32;
+
+#[allow(clippy::cast_possible_truncation)]
+fn settle_time_handles(x1: f64, x2: f64) -> (f32, f32) {
+    let step = |value: f32, direction: f64| {
+        if direction > 0.0 {
+            value.next_up()
+        } else if direction < 0.0 {
+            value.next_down()
+        } else {
+            value
+        }
+    };
+    let rounded = (
+        if x1 > 0.0 { x1 } else { 0.0 } as f32,
+        if x2 < 1.0 { x2 } else { 1.0 } as f32,
+    );
+    let (mut first, mut second) = rounded;
+    for _ in 0..SETTLE_STEPS {
+        if time_handles_valid(first, second) {
+            return (first, second);
+        }
+        // x1 (1 - x2) - (x1 - x2)^2 is concave and not negative exactly on the valid pairs
+        // with x1 > x2; its gradient is ((1 - x2) - 2 (x1 - x2), 2 (x1 - x2) - x1).
+        let apart = 2.0 * (f64::from(first) - f64::from(second));
+        (first, second) = (
+            step(first, (1.0 - f64::from(second)) - apart),
+            step(second, apart - f64::from(first)),
+        );
+    }
+    if time_handles_valid(first, second) {
+        return (first, second);
+    }
+    (rounded.0.clamp(0.0, 1.0), rounded.1.clamp(0.0, 1.0))
 }
 
 fn first_leg_slope(legs: [(f64, f64); 2]) -> Option<f64> {
@@ -160,6 +232,16 @@ impl TimeCurve {
         Self {
             x1: f64::from(x1),
             x2: f64::from(x2),
+        }
+    }
+
+    fn parameter_within(self, progress: f64) -> f64 {
+        if progress <= 0.0 {
+            0.0
+        } else if progress >= 1.0 {
+            1.0
+        } else {
+            self.parameter_at(progress)
         }
     }
 
@@ -338,22 +420,83 @@ impl ValueBezier {
             return rise(progress);
         };
         let time = TimeCurve::new(x1, x2);
-        let u = if progress <= 0.0 {
-            0.0
-        } else if progress >= 1.0 {
-            1.0
-        } else {
-            time.parameter_at(progress)
+        let u = time.parameter_within(progress);
+        rise_over_run(rise(u), slope(u, time.x1, time.x2))
+    }
+
+    /// The part of the segment from `from` to `to` between linear progress `start` and `end`:
+    /// the values at its two ends ([`Self::value`] rounded to `f32`) and the curve between
+    /// them. An unweighted curve gives an unweighted part.
+    ///
+    /// Uses only the operations of [`CubicBezier::apply`], so every platform gets the same bits.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn between(self, from: f32, to: f32, start: f64, end: f64) -> (f32, f32, Self) {
+        let time = self.weights().map(|(x1, x2)| TimeCurve::new(x1, x2));
+        let parameter = |progress: f64| {
+            time.map_or(progress.clamp(0.0, 1.0), |time| {
+                time.parameter_within(progress)
+            })
         };
-        let (rise, run) = (rise(u), slope(u, time.x1, time.x2));
-        if run >= MIN_RUN {
-            rise / run
-        } else if rise > 0.0 {
-            VERTICAL_SLOPE
-        } else if rise < 0.0 {
-            -VERTICAL_SLOPE
-        } else {
-            0.0
+        let (u, v) = (parameter(start), parameter(end));
+        let part = |points: [f64; 4]| {
+            [
+                blossom(points, u, u, u),
+                blossom(points, u, u, v),
+                blossom(points, u, v, v),
+                blossom(points, v, v, v),
+            ]
+        };
+        let narrow = |value: f64| value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
+        let (low, high) = (
+            narrow(self.value(from, to, start)),
+            narrow(self.value(from, to, end)),
+        );
+        let (from, to) = (f64::from(from), f64::from(to));
+        let y = part([
+            from,
+            from + f64::from(self.leave),
+            to + f64::from(self.arrive),
+            to,
+        ]);
+        let weights = time.and_then(|time| {
+            let x = part([0.0, time.x1, time.x2, 1.0]);
+            let width = x[3] - x[0];
+            (width > 0.0).then(|| settle_time_handles((x[1] - x[0]) / width, (x[2] - x[0]) / width))
+        });
+        let curve = Self {
+            x1: weights.map(|(x1, _)| x1),
+            leave: narrow(y[1] - f64::from(low)),
+            x2: weights.map(|(_, x2)| x2),
+            arrive: narrow(y[2] - f64::from(high)),
+        };
+        (low, high, curve)
+    }
+
+    /// The curve of the same segment played backwards, from its right keyframe to its left.
+    #[must_use]
+    pub fn reversed(self) -> Self {
+        let weights = self
+            .weights()
+            .map(|(x1, x2)| settle_time_handles(1.0 - f64::from(x2), 1.0 - f64::from(x1)));
+        Self {
+            x1: weights.map(|(x1, _)| x1),
+            leave: self.arrive,
+            x2: weights.map(|(_, x2)| x2),
+            arrive: self.leave,
+        }
+    }
+
+    /// The same curve between other end values: its control points stay where they are while
+    /// the segment's ends move from `from`, `to` to `new_from`, `new_to`.
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn rebased(self, from: f32, to: f32, new_from: f32, new_to: f32) -> Self {
+        let narrow = |value: f64| value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
+        Self {
+            leave: narrow(f64::from(from) + f64::from(self.leave) - f64::from(new_from)),
+            arrive: narrow(f64::from(to) + f64::from(self.arrive) - f64::from(new_to)),
+            ..self
         }
     }
 
@@ -472,6 +615,10 @@ impl Easing {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "easing_parts_tests.rs"]
+mod parts_tests;
 
 #[cfg(test)]
 mod tests {
