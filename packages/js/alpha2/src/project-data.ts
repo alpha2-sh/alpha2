@@ -281,6 +281,10 @@ function slotOf(kind: "point" | "vec2" | "scalar"): Slot {
 }
 
 function channelBindings(value: unknown, at: string): [string, Json, Slot][] {
+  if (isRecord(value) && value.mode === "path")
+    return isData(value.distance)
+      ? [[`${at}.distance`, value.distance, slotOf("scalar")]]
+      : [];
   if (
     !isRecord(value) ||
     value.mode !== "split" ||

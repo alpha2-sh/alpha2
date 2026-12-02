@@ -233,6 +233,9 @@ export const MAX_LOTTIE_DOCUMENT_BYTES = 16777216;
 /** Mirrors `alpha2_model::MAX_MERGE_LAYERS`. */
 export const MAX_MERGE_LAYERS = 32;
 
+/** Mirrors `alpha2_model::MAX_MOTION_PATH_VERTICES`. */
+export const MAX_MOTION_PATH_VERTICES = 256;
+
 /** Mirrors `alpha2_model::MAX_PATH_SUBPATHS`. */
 export const MAX_PATH_SUBPATHS = 256;
 
@@ -615,6 +618,9 @@ export const MISSING_FRAMES_VALUES: readonly MissingFrames[] = [
   "blank",
 ];
 
+/** Every {@link Orient}, in the model's order. */
+export const ORIENT_VALUES: readonly Orient[] = ["none", "path"];
+
 /** Every {@link Overflow}, in the model's order. */
 export const OVERFLOW_VALUES: readonly Overflow[] = ["visible", "hidden"];
 
@@ -906,6 +912,38 @@ export type AnimatedPoint =
        * numbers put it.
        */
       readonly mode: "split";
+    }
+  | {
+      /**
+       * The fraction of the path's length travelled, measured as it shows on screen. Clamped to
+       * `0..=1` on an open path; on a closed one it wraps, so 1.25 is a quarter of the way
+       * round again.
+       */
+      readonly distance: Animated<number>;
+      /**
+       * A point a fraction of the way along a path.
+       */
+      readonly mode: "path";
+      /**
+       * The path, in the position's own space: one subpath of 2 to
+       * `MAX_MOTION_PATH_VERTICES` vertices.
+       */
+      readonly path: {
+        readonly subpaths: readonly [
+          {
+            /**
+             * Whether a segment joins the last vertex back to the first.
+             *
+             * @defaultValue `false`
+             */
+            readonly closed?: boolean;
+            /**
+             * The vertices, in order.
+             */
+            readonly vertices: readonly PathVertex[];
+          },
+        ];
+      };
     }
   | {
       /**
@@ -3280,6 +3318,11 @@ export type NodeOp =
     };
 
 /**
+ * How a transform turns with its position.
+ */
+export type Orient = "none" | "path";
+
+/**
  * Whether content past a box's padding box is drawn.
  */
 export type Overflow = "visible" | "hidden";
@@ -5175,6 +5218,10 @@ export interface VisualProperties {
    * @defaultValue `{"mode":"constant","value":1}`
    */
   readonly opacity?: Animated<number>;
+  /**
+   * Whether the rotation follows the direction of the position's path.
+   */
+  readonly orient?: Orient;
   /**
    * Animated normalized canvas translation, along spatial curves where keyframes have
    * tangents.

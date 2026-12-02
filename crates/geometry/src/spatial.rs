@@ -37,6 +37,92 @@ pub fn point_along(
     arclen::point_at(&segment, t)
 }
 
+/// The unit direction of the cubic of [`point_along`] where `amount` (clamped to `0..=1`) of
+/// its arc length lies: the curve's tangent there, the next control leg where the tangent
+/// vanishes at an end, and the chord's direction when both tangents are zero. `None` for a
+/// segment of no length.
+#[must_use]
+pub fn direction_along(
+    from: Point,
+    out_tangent: Vec2,
+    in_tangent: Vec2,
+    to: Point,
+    amount: f64,
+) -> Option<Vec2> {
+    let curve = CubicBez::new(from, from + out_tangent, to + in_tangent, to);
+    let segment = PathSeg::Cubic(curve);
+    let tolerance = 1e-7 * arclen::gauss(&segment, 0.0, 1.0);
+    let total = arclen::length_within(&segment, 0.0, 1.0, tolerance);
+    if total <= 0.0 {
+        return None;
+    }
+    let t = arclen::parameter_within(&segment, amount.clamp(0.0, 1.0) * total, total, tolerance);
+    Some(direction_at(&curve, t))
+}
+
+fn direction_at(curve: &CubicBez, t: f64) -> Vec2 {
+    let derivative = kurbo::ParamCurveDeriv::deriv(curve);
+    let tangent = kurbo::ParamCurve::eval(&derivative, t).to_vec2();
+    let length = crate::affine::length(tangent);
+    if length > 1e-9 * crate::affine::length(curve.p3 - curve.p0).max(f64::MIN_POSITIVE) {
+        return tangent / length;
+    }
+    let here = kurbo::ParamCurve::eval(curve, t);
+    let legs = if t < 0.5 {
+        [curve.p1 - here, curve.p2 - here, curve.p3 - here]
+    } else {
+        [here - curve.p2, here - curve.p1, here - curve.p0]
+    };
+    legs.into_iter()
+        .map(|leg| (leg, crate::affine::length(leg)))
+        .find(|(_, length)| *length > 0.0)
+        .map_or(Vec2::ZERO, |(leg, length)| leg / length)
+}
+
+/// The point `fraction` of the arc length along `segments`, which join end to end, and the
+/// path's unit direction there. `fraction` is taken modulo 1 when `closed`, else clamped to
+/// `0..=1`. A path of no length gives its first point and no direction (zero).
+#[must_use]
+pub fn along_path(segments: &[PathSeg], closed: bool, fraction: f64) -> (Point, Vec2) {
+    let Some(first) = segments.first() else {
+        return (Point::ZERO, Vec2::ZERO);
+    };
+    let start = kurbo::ParamCurve::eval(first, 0.0);
+    let scale: f64 = segments
+        .iter()
+        .map(|segment| arclen::gauss(segment, 0.0, 1.0))
+        .sum();
+    let tolerance = 1e-7 * scale;
+    let lengths: Vec<f64> = segments
+        .iter()
+        .map(|segment| arclen::length_within(segment, 0.0, 1.0, tolerance))
+        .collect();
+    let total: f64 = lengths.iter().sum();
+    if total.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !fraction.is_finite() {
+        return (start, Vec2::ZERO);
+    }
+    let fraction = if closed {
+        fraction.rem_euclid(1.0)
+    } else {
+        fraction.clamp(0.0, 1.0)
+    };
+    let mut target = fraction * total;
+    let last = lengths
+        .iter()
+        .rposition(|length| *length > 0.0)
+        .unwrap_or(0);
+    for (index, (segment, length)) in segments.iter().zip(&lengths).enumerate() {
+        if *length <= 0.0 || (target > *length && index < last) {
+            target -= *length;
+            continue;
+        }
+        let t = arclen::parameter_within(segment, target.min(*length), *length, tolerance);
+        let cubic = segment.to_cubic();
+        return (arclen::point_at(segment, t), direction_at(&cubic, t));
+    }
+    (start, Vec2::ZERO)
+}
+
 /// The two halves of a spatial segment cut at one point.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct SpatialCut {

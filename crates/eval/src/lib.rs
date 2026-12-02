@@ -23,8 +23,9 @@ mod tests;
 mod text_animation;
 
 pub use animation::{
-    EffectParamValue, sample_effect_param, sample_hold, sample_insets, sample_length, sample_paint,
-    sample_path, sample_point, sample_rgba, sample_scalar, sample_vec2, sample_visual,
+    EffectParamValue, path_angle, sample_effect_param, sample_hold, sample_insets, sample_length,
+    sample_paint, sample_path, sample_point, sample_rgba, sample_scalar, sample_vec2,
+    sample_visual,
 };
 pub use audio::{
     ActiveAudioClip, AudioSpan, AudioSpanDesc, AudioSpanScratch, evaluate_audio, evaluate_audio_in,

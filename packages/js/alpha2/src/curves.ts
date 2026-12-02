@@ -68,6 +68,12 @@ export interface CurvesBinding {
   curveFromSlopes(seconds: number, leave: number, arrive: number): string;
   curveFromHandlePoints(points: Float64Array): string;
   containCurve(interpolationJson: string): string;
+  pathAngle(
+    pointJson: string,
+    time: number,
+    width: number,
+    height: number,
+  ): number;
   easingPreset(name: string): string;
   springEasing(
     mass: number,
@@ -371,6 +377,27 @@ export function materializeCurve(
   return JSON.parse(
     binding.materializeCurve(JSON.stringify(animation), range.start, range.end),
   ) as Animated<number>;
+}
+
+/**
+ * The clockwise angle in degrees of a position's path where the position is at `time`, in a
+ * picture of `size`: what `orient: "path"` adds to the rotation. The direction of the spatial
+ * curve between keyframes, or of the path of a `path` position; 0 for a position that has no
+ * path. It is the path's direction, not the travel's, so a value that backs up keeps pointing
+ * forwards; while a keyed position holds, it is the direction the next move starts with.
+ */
+export function pathAngle(
+  binding: CurvesBinding,
+  position: AnimatedPoint,
+  time: Ticks,
+  size: PictureSize,
+): number {
+  return binding.pathAngle(
+    JSON.stringify(position),
+    time,
+    size.width,
+    size.height,
+  );
 }
 
 /**

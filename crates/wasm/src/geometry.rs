@@ -211,7 +211,8 @@ pub(crate) fn to_path(
     to_text(&document_path(&query::to_path(&evaluated, size)))
 }
 
-/// The normalized polyline a position's spatial curves draw between keyframes: `[{ x, y }]`.
+/// The normalized polyline a position's spatial curves draw between keyframes, or the path of
+/// a `path` position: `[{ x, y }]`.
 pub(crate) fn motion_path(point_json: &str, width: u32, height: u32) -> Result<String, String> {
     let point: AnimatedPoint =
         serde_json::from_str(point_json).map_err(|error| format!("invalid position: {error}"))?;
@@ -254,6 +255,26 @@ pub(crate) fn motion_path(point_json: &str, width: u32, height: u32) -> Result<S
                 )
             })
             .collect(),
+        AnimatedPoint::Path(motion) => motion
+            .path
+            .subpaths
+            .first()
+            .map(|subpath| {
+                let closing = subpath.vertices.first().filter(|_| subpath.closed);
+                subpath
+                    .vertices
+                    .iter()
+                    .chain(closing)
+                    .map(|vertex| {
+                        (
+                            pixel(vertex.point).to_point(),
+                            pixel(vertex.out_tangent),
+                            pixel(vertex.in_tangent),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         AnimatedPoint::Data(_) | AnimatedPoint::Split { .. } => Vec::new(),
     };
     let polyline: Vec<Value> = alpha2_geometry::spatial::motion_polyline(&keys, MOTION_SAMPLES)
@@ -323,7 +344,27 @@ pub(crate) fn parity_cases() -> Vec<(&'static str, String)> {
         star_at_origin = star.replace(r#"{ "x": 0.5, "y": 0.5 }"#, r#"{ "x": 0, "y": 0 }"#),
     );
     let size = (320, 180);
+    let on_a_path = r#"{ "mode": "path",
+        "path": { "subpaths": [ { "closed": false, "vertices": [
+            { "point": { "x": 0.25, "y": 0.25 }, "out_tangent": { "x": 0.15, "y": 0 } },
+            { "point": { "x": 0.75, "y": 0.75 }, "in_tangent": { "x": 0, "y": -0.3 } } ] } ] },
+        "distance": { "mode": "keyframes", "after": "ping_pong", "keyframes": [
+            { "time": 0, "value": 0, "interpolation": { "type": "cubic_bezier", "x1": 0.42, "y1": 0, "x2": 0.58, "y2": 1 } },
+            { "time": 1000, "value": 1, "interpolation": { "type": "linear" } } ] } }"#;
     vec![
+        (
+            "motionPathOnAPath",
+            motion_path(on_a_path, size.0, size.1).expect("motion"),
+        ),
+        (
+            "pathAngle",
+            format!(
+                "{:?}",
+                [0.0, 250.0, 500.0, 1000.0, 1400.0].map(|ticks| {
+                    crate::curves::path_angle(on_a_path, ticks, size.0, size.1).expect("angle")
+                })
+            ),
+        ),
         ("shapeBounds", shape_bounds(&tree, 60_000.0, size.0, size.1).expect("bounds")),
         (
             "hitTest",

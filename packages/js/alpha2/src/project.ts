@@ -4893,6 +4893,24 @@ function shapePointIssue(
   if (animation === undefined) return undefined;
   const channels = splitChannels(animation);
   if (channels !== undefined) return splitIssue(channels, at, () => true);
+  if (isRecord(animation) && animation.mode === "path") {
+    const subpaths = isRecord(animation.path) ? animation.path.subpaths : [];
+    const vertices: readonly unknown[] =
+      Array.isArray(subpaths) && isRecord(subpaths[0])
+        ? ((subpaths[0].vertices as readonly unknown[] | undefined) ?? [])
+        : [];
+    const finite = vertices.every(
+      (vertex) =>
+        isRecord(vertex) &&
+        validVec2(vertex.point) &&
+        (vertex.in_tangent === undefined || validVec2(vertex.in_tangent)) &&
+        (vertex.out_tangent === undefined || validVec2(vertex.out_tangent)),
+    );
+    if (!finite) return { at, problem: SHAPE_PROBLEM.outOfRange };
+    return validScalarAnimation(animation.distance)
+      ? undefined
+      : { at: `${at}.distance`, problem: SHAPE_PROBLEM.invalidKeyframes };
+  }
   const values = animationValues<unknown>(animation);
   if (values === undefined) {
     return { at, problem: SHAPE_PROBLEM.invalidKeyframes };

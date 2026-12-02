@@ -764,6 +764,10 @@ fn point_bytes(point: &AnimatedPoint) -> usize {
     match point {
         AnimatedPoint::Constant { .. } | AnimatedPoint::Data(_) => 0,
         AnimatedPoint::Split { channels } => channel_bytes(channels),
+        AnimatedPoint::Path(motion) => {
+            keyframe_bytes(&motion.distance)
+                + motion.path.vertex_count() * size_of::<alpha2_model::PathVertex>()
+        }
         AnimatedPoint::Keyframes { keyframes, .. } => {
             keyframes.len() * size_of::<alpha2_model::PointKeyframe>()
         }

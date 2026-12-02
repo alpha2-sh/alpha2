@@ -1,8 +1,9 @@
 use crate::keyed::{self, NumberSegment, Segment};
 use crate::{EvaluatedVisual, SampleContext};
 use alpha2_model::{
-    Animated, AnimatedPoint, EffectValue, Extrapolation, GradientStop, Insets, Keyframe,
-    LayoutLength, LayoutOffset, LayoutSize, Paint, Path, Vec2, VisualProperties,
+    Animated, AnimatedPoint, EffectValue, Extrapolation, GradientStop, Insets, Interpolation,
+    Keyframe, LayoutLength, LayoutOffset, LayoutSize, MotionPath, Orient, Paint, Path,
+    PointKeyframe, Vec2, VisualProperties,
 };
 use alpha2_time::MediaTime;
 
@@ -17,12 +18,135 @@ pub fn sample_visual(
     aspect: f64,
     context: &SampleContext<'_>,
 ) -> EvaluatedVisual {
+    let rotation = evaluate_scalar(&properties.rotation_degrees, time, context);
     EvaluatedVisual {
         position: sample_point(&properties.position, time, aspect, context),
         anchor: properties.anchor,
         scale: evaluate_vec2(&properties.scale, time, context),
-        rotation_degrees: evaluate_scalar(&properties.rotation_degrees, time, context),
+        rotation_degrees: match properties.orient {
+            Orient::None => rotation,
+            Orient::Path => finite_f32(
+                f64::from(rotation) + path_angle(&properties.position, time, aspect, context),
+            ),
+        },
         opacity: evaluate_scalar(&properties.opacity, time, context).clamp(0.0, 1.0),
+    }
+}
+
+fn screen_aspect(aspect: f64) -> f64 {
+    if aspect.is_finite() && aspect > 0.0 {
+        aspect
+    } else {
+        1.0
+    }
+}
+
+fn motion_segments(
+    motion: &MotionPath,
+    aspect: f64,
+) -> (Vec<alpha2_geometry::kurbo::PathSeg>, bool) {
+    use alpha2_geometry::kurbo::{CubicBez, PathSeg, Point, Vec2 as Vector};
+    let Some(subpath) = motion.path.subpaths.first() else {
+        return (Vec::new(), false);
+    };
+    let point = |value: Vec2| Point::new(f64::from(value.x) * aspect, f64::from(value.y));
+    let vector = |value: Vec2| Vector::new(f64::from(value.x) * aspect, f64::from(value.y));
+    let vertices = &subpath.vertices;
+    let joined = vertices
+        .iter()
+        .zip(vertices.iter().skip(1).chain(vertices.first()))
+        .take(if subpath.closed {
+            vertices.len()
+        } else {
+            vertices.len().saturating_sub(1)
+        });
+    let segments = joined
+        .map(|(from, to)| {
+            PathSeg::Cubic(CubicBez::new(
+                point(from.point),
+                point(from.point) + vector(from.out_tangent),
+                point(to.point) + vector(to.in_tangent),
+                point(to.point),
+            ))
+        })
+        .collect();
+    (segments, subpath.closed)
+}
+
+fn degrees(direction: alpha2_geometry::kurbo::Vec2) -> f64 {
+    if direction.x == 0.0 && direction.y == 0.0 {
+        0.0
+    } else {
+        libm::atan2(direction.y, direction.x).to_degrees()
+    }
+}
+
+/// The clockwise angle in degrees of a position's path where the position is at `time`,
+/// measured from the positive x axis in a space `aspect` wide per unit high: the direction of
+/// its spatial curve between keyframes, or of the path of a `path` position. 0 for a position
+/// with no path.
+///
+/// It is the path's direction, not the travel's: a value that backs up along its path, by an
+/// overshooting curve or a mirrored `ping_pong` pass, keeps pointing forwards. While a keyed
+/// position holds or stands still it keeps the direction the next move starts with, or after
+/// the last move the one that move ended with.
+#[must_use]
+pub fn path_angle(
+    animation: &AnimatedPoint,
+    time: MediaTime,
+    aspect: f64,
+    context: &SampleContext<'_>,
+) -> f64 {
+    let aspect = screen_aspect(aspect);
+    match animation {
+        AnimatedPoint::Constant { .. } | AnimatedPoint::Data(_) | AnimatedPoint::Split { .. } => {
+            0.0
+        }
+        AnimatedPoint::Path(motion) => {
+            let (segments, closed) = motion_segments(motion, aspect);
+            let distance = f64::from(evaluate_scalar(&motion.distance, time, context));
+            degrees(alpha2_geometry::spatial::along_path(&segments, closed, distance).1)
+        }
+        AnimatedPoint::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => {
+            let point = |value: Vec2| {
+                alpha2_geometry::kurbo::Point::new(f64::from(value.x) * aspect, f64::from(value.y))
+            };
+            let vector = |value: Vec2| {
+                alpha2_geometry::kurbo::Vec2::new(f64::from(value.x) * aspect, f64::from(value.y))
+            };
+            let direction = |index: usize, amount: f64| {
+                let (left, right) = (keyframes.get(index)?, keyframes.get(index + 1)?);
+                if matches!(left.interpolation, Interpolation::Hold) {
+                    return None;
+                }
+                alpha2_geometry::spatial::direction_along(
+                    point(left.value),
+                    vector(left.out_tangent),
+                    vector(right.in_tangent),
+                    point(right.value),
+                    amount,
+                )
+            };
+            let index_of =
+                |key: &PointKeyframe| keyframes.partition_point(|other| other.time < key.time);
+            let (segment, _) = keyed::read(keyframes, *before, *after, time);
+            let (at, own) = match segment.timed() {
+                Segment::Empty => return 0.0,
+                Segment::At(key) => (index_of(key), None),
+                Segment::Between(left, _, amount) => {
+                    let index = index_of(left);
+                    (index, direction(index, amount.clamp(0.0, 1.0)))
+                }
+            };
+            let found = own
+                .or_else(|| (at..keyframes.len()).find_map(|index| direction(index, 0.0)))
+                .or_else(|| (0..at).rev().find_map(|index| direction(index, 1.0)));
+            found.map_or(0.0, degrees)
+        }
     }
 }
 
@@ -192,6 +316,13 @@ pub fn sample_point(
             let [x, y] = channel_values(channels, time, context);
             Vec2::new(x, y)
         }
+        AnimatedPoint::Path(motion) => {
+            let aspect = screen_aspect(aspect);
+            let (segments, closed) = motion_segments(motion, aspect);
+            let distance = f64::from(evaluate_scalar(&motion.distance, time, context));
+            let (at, _) = alpha2_geometry::spatial::along_path(&segments, closed, distance);
+            Vec2::new(finite_f32(at.x / aspect), finite_f32(at.y))
+        }
         AnimatedPoint::Keyframes {
             keyframes,
             before,
@@ -221,11 +352,7 @@ pub fn sample_point(
                     lerp(left.value.y, right.value.y, amount),
                 );
             }
-            let aspect = if aspect.is_finite() && aspect > 0.0 {
-                aspect
-            } else {
-                1.0
-            };
+            let aspect = screen_aspect(aspect);
             let point = |value: Vec2| {
                 alpha2_geometry::kurbo::Point::new(f64::from(value.x) * aspect, f64::from(value.y))
             };

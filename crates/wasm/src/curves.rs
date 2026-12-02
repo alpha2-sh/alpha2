@@ -192,6 +192,26 @@ pub(crate) fn contain_curve(interpolation_json: &str) -> Result<String, String> 
     })
 }
 
+pub(crate) fn path_angle(
+    point_json: &str,
+    ticks: f64,
+    width: u32,
+    height: u32,
+) -> Result<f64, String> {
+    let size = crate::geometry::canvas(width, height)?;
+    let point: AnimatedPoint =
+        serde_json::from_str(point_json).map_err(|error| format!("invalid curve: {error}"))?;
+    if !point.is_valid() {
+        return Err("invalid curve: not a position a project can hold".into());
+    }
+    Ok(alpha2_eval::path_angle(
+        &point,
+        time(ticks)?,
+        crate::geometry::aspect(size),
+        &alpha2_eval::SampleContext::NONE,
+    ))
+}
+
 pub(crate) fn easing_preset(name: &str) -> Result<String, String> {
     let easing = alpha2_model::easing_presets::named(name).ok_or_else(|| {
         format!(
@@ -521,6 +541,20 @@ mod exports {
         end: f64,
     ) -> Result<String, JsValue> {
         super::materialize_curve(animation_json, start, end).map_err(invalid_input)
+    }
+
+    /// The clockwise angle in degrees of a position's path where the position is.
+    ///
+    /// # Errors
+    /// Rejects a value that is not a valid position, or a bad size or time.
+    #[wasm_bindgen(js_name = pathAngle)]
+    pub fn path_angle(
+        point_json: &str,
+        time: f64,
+        width: u32,
+        height: u32,
+    ) -> Result<f64, JsValue> {
+        super::path_angle(point_json, time, width, height).map_err(invalid_input)
     }
 
     /// The easing a name stands for, as JSON.

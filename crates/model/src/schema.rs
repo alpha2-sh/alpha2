@@ -213,6 +213,10 @@ pub fn project_limits_json() -> Value {
         ("MAX_COMPOSITIONS", json!(crate::MAX_COMPOSITIONS)),
         ("MAX_EFFECT_RESOURCES", json!(crate::MAX_EFFECT_RESOURCES)),
         ("MAX_KEYFRAMES", json!(crate::MAX_KEYFRAMES)),
+        (
+            "MAX_MOTION_PATH_VERTICES",
+            json!(crate::MAX_MOTION_PATH_VERTICES),
+        ),
         ("MAX_EASING_STEPS", json!(crate::MAX_EASING_STEPS)),
         ("MAX_EASING_POINTS", json!(crate::MAX_EASING_POINTS)),
         ("MAX_COMPOSITION_NODES", json!(crate::MAX_COMPOSITION_NODES)),

@@ -1841,6 +1841,15 @@ impl<'a> Context<'a> {
             AnimatedPoint::Split { channels } => Animated::Split {
                 channels: channels.clone(),
             },
+            AnimatedPoint::Path(motion) => Animated::Constant {
+                value: motion
+                    .path
+                    .subpaths
+                    .first()
+                    .and_then(|subpath| subpath.vertices.first())
+                    .map(|vertex| vertex.point)
+                    .unwrap_or_default(),
+            },
             AnimatedPoint::Keyframes { keyframes, .. } => Animated::keyed(
                 keyframes
                     .iter()
@@ -2281,6 +2290,7 @@ impl<'a> Context<'a> {
         );
         VisualProperties {
             correction: None,
+            orient: alpha2_model::Orient::None,
             position,
             anchor,
             scale: group
@@ -2319,6 +2329,7 @@ impl<'a> Context<'a> {
         );
         clip.visual = VisualProperties {
             correction: None,
+            orient: alpha2_model::Orient::None,
             position: AnimatedPoint::Constant {
                 value: Vec2::new(
                     (rect.x + 0.5 * rect.width) / width,
@@ -2497,6 +2508,7 @@ impl<'a> Context<'a> {
                 let scale = (rect.width / width).min(rect.height / height);
                 clip.visual = VisualProperties {
                     correction: None,
+                    orient: alpha2_model::Orient::None,
                     position: AnimatedPoint::Constant {
                         value: Vec2::new(
                             (rect.x + x * rect.width) / width,
@@ -2871,6 +2883,7 @@ impl<'a> Context<'a> {
         };
         VisualProperties {
             correction: None,
+            orient: alpha2_model::Orient::None,
             position: AnimatedPoint::Constant {
                 value: Vec2::new(
                     (rect.x + x * rect.width) / width,
@@ -3009,6 +3022,7 @@ impl<'a> Context<'a> {
             );
             clip.visual = VisualProperties {
                 correction: None,
+                orient: alpha2_model::Orient::None,
                 position: AnimatedPoint::Constant {
                     value: Vec2::new(0.5, center),
                 },

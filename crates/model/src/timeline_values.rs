@@ -185,6 +185,7 @@ impl TimelineValue for AnimatedPoint {
                 }
             }
             Self::Split { channels } => shift_channels(channels, delta),
+            Self::Path(motion) => motion.distance.shift(delta),
             Self::Constant { .. } | Self::Data(_) => {}
         }
     }
@@ -203,6 +204,7 @@ impl TimelineValue for AnimatedPoint {
                 }
             }
             Self::Split { channels } => keep_channel_windows(channels, window),
+            Self::Path(motion) => motion.distance.keep_window(window),
             Self::Constant { .. } | Self::Data(_) => {}
         }
     }
@@ -211,6 +213,7 @@ impl TimelineValue for AnimatedPoint {
         match self {
             Self::Data(binding) => via_of(binding).into_iter().for_each(visit),
             Self::Split { channels } => via_channels(channels, visit),
+            Self::Path(motion) => motion.distance.via_clips(visit),
             Self::Constant { .. } | Self::Keyframes { .. } => {}
         }
     }
@@ -219,6 +222,7 @@ impl TimelineValue for AnimatedPoint {
         match self {
             Self::Data(binding) => via_of_mut(binding).into_iter().for_each(visit),
             Self::Split { channels } => via_channels_mut(channels, visit),
+            Self::Path(motion) => motion.distance.via_clips_mut(visit),
             Self::Constant { .. } | Self::Keyframes { .. } => {}
         }
     }

@@ -1072,6 +1072,7 @@ const DEFAULT_VISUAL: Required<Omit<VisualProperties, "correction">> = {
   scale: { mode: "constant", value: { x: 1, y: 1 } },
   rotation_degrees: { mode: "constant", value: 0 },
   opacity: { mode: "constant", value: 1 },
+  orient: "none",
 };
 function compileProjection(document: EditorDocument): CompiledEditorDocument {
   const tracks = projectedTracks(document);

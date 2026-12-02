@@ -1153,3 +1153,247 @@ fn every_sampler_takes_steps_and_tables() {
         );
     }
 }
+
+use alpha2_model::{MotionPath, Orient, PathVertex, Subpath, VisualProperties};
+
+fn vertex(point: (f32, f32), in_tangent: (f32, f32), out_tangent: (f32, f32)) -> PathVertex {
+    PathVertex {
+        point: Vec2::new(point.0, point.1),
+        in_tangent: Vec2::new(in_tangent.0, in_tangent.1),
+        out_tangent: Vec2::new(out_tangent.0, out_tangent.1),
+    }
+}
+
+fn on_path(vertices: Vec<PathVertex>, closed: bool, distance: Animated<f32>) -> AnimatedPoint {
+    AnimatedPoint::Path(Box::new(MotionPath {
+        path: Path {
+            subpaths: vec![Subpath { closed, vertices }],
+        },
+        distance,
+    }))
+}
+
+fn quarter_turn(distance: Animated<f32>) -> AnimatedPoint {
+    // A quarter of a circle of radius r is close to the cubic with handles 4/3 (sqrt(2) - 1) r.
+    let handle = 0.5 * 4.0 / 3.0 * (std::f32::consts::SQRT_2 - 1.0);
+    on_path(
+        vec![
+            vertex((0.25, 0.25), (0.0, 0.0), (handle, 0.0)),
+            vertex((0.75, 0.75), (0.0, -handle), (0.0, 0.0)),
+        ],
+        false,
+        distance,
+    )
+}
+
+#[test]
+fn a_position_on_a_path_travels_by_arc_length() {
+    const ASPECT: f64 = 16.0 / 9.0;
+    let position = quarter_turn(ramp(0.0, 1.0, 0, 160_000));
+    let on_screen = |tick: i64| {
+        let at = sample_point(&position, MediaTime(tick), ASPECT, &NONE);
+        (f64::from(at.x) * ASPECT, f64::from(at.y))
+    };
+    let steps: Vec<f64> = (0..16)
+        .map(|step| {
+            (0..100)
+                .map(|part| {
+                    let tick = step * 10_000 + part * 100;
+                    let (from, to) = (on_screen(tick), on_screen(tick + 100));
+                    libm::hypot(to.0 - from.0, to.1 - from.1)
+                })
+                .sum()
+        })
+        .collect();
+    let total: f64 = steps.iter().sum();
+    for step in &steps {
+        assert!(
+            (step - total / 16.0).abs() < 1e-6,
+            "equal steps of distance are equal lengths: {steps:?}"
+        );
+    }
+    assert_eq!(
+        sample_point(&position, MediaTime(0), ASPECT, &NONE),
+        Vec2::new(0.25, 0.25)
+    );
+    assert_eq!(
+        sample_point(&position, MediaTime(160_000), ASPECT, &NONE),
+        Vec2::new(0.75, 0.75)
+    );
+}
+
+#[test]
+fn distance_wraps_on_a_closed_path_and_clamps_on_an_open_one() {
+    let corners = || {
+        vec![
+            vertex((0.0, 0.0), (0.0, 0.0), (0.0, 0.0)),
+            vertex((1.0, 0.0), (0.0, 0.0), (0.0, 0.0)),
+            vertex((1.0, 1.0), (0.0, 0.0), (0.0, 0.0)),
+            vertex((0.0, 1.0), (0.0, 0.0), (0.0, 0.0)),
+        ]
+    };
+    let at = |closed: bool, distance: f32| {
+        let position = on_path(corners(), closed, Animated::Constant { value: distance });
+        sample_point(&position, MediaTime(0), 1.0, &NONE)
+    };
+    let near = |found: Vec2, x: f32, y: f32| {
+        assert!(
+            (found.x - x).abs() < 1e-6 && (found.y - y).abs() < 1e-6,
+            "{found:?} is not ({x}, {y})"
+        );
+    };
+    near(at(true, 0.125), 0.5, 0.0);
+    near(at(true, 1.125), 0.5, 0.0);
+    near(at(true, -0.125), 0.0, 0.5);
+    near(at(true, 0.875), 0.0, 0.5);
+    near(at(false, 0.5), 1.0, 0.5);
+    near(at(false, 1.5), 0.0, 1.0);
+    near(at(false, -4.0), 0.0, 0.0);
+}
+
+#[test]
+fn a_path_position_with_two_vertices_and_no_tangents_is_a_straight_move() {
+    let path = on_path(
+        vec![
+            vertex((0.1, 0.2), (0.0, 0.0), (0.0, 0.0)),
+            vertex((0.9, 0.6), (0.0, 0.0), (0.0, 0.0)),
+        ],
+        false,
+        ramp(0.0, 1.0, 0, 800),
+    );
+    let keyed = AnimatedPoint::keyed(vec![
+        point_key(0, Vec2::new(0.1, 0.2), Vec2::default(), Vec2::default()),
+        point_key(800, Vec2::new(0.9, 0.6), Vec2::default(), Vec2::default()),
+    ]);
+    for tick in (0..=800).step_by(50) {
+        let (on_path, straight) = (
+            sample_point(&path, MediaTime(tick), 1.5, &NONE),
+            sample_point(&keyed, MediaTime(tick), 1.5, &NONE),
+        );
+        assert!(
+            (on_path.x - straight.x).abs() < 1e-6 && (on_path.y - straight.y).abs() < 1e-6,
+            "{tick}: {on_path:?} {straight:?}"
+        );
+    }
+    assert!((path_angle(&path, MediaTime(400), 1.0, &NONE) - 26.565_051).abs() < 1e-4);
+}
+
+fn oriented(position: AnimatedPoint, rotation: f32) -> VisualProperties {
+    VisualProperties {
+        position,
+        rotation_degrees: Animated::Constant { value: rotation },
+        orient: Orient::Path,
+        ..VisualProperties::default()
+    }
+}
+
+#[test]
+fn orient_adds_the_paths_angle_to_rotation() {
+    let turning = oriented(quarter_turn(ramp(0.0, 1.0, 0, 1000)), 10.0);
+    for (tick, angle) in [(0, 0.0), (500, 45.0), (1000, 90.0)] {
+        let visual = sample_visual(&turning, MediaTime(tick), 1.0, &NONE);
+        assert!(
+            (visual.rotation_degrees - (10.0 + angle)).abs() < 1e-3,
+            "{tick}: {}",
+            visual.rotation_degrees
+        );
+    }
+    let plain = VisualProperties {
+        orient: Orient::None,
+        ..turning.clone()
+    };
+    assert_eq!(
+        sample_visual(&plain, MediaTime(500), 1.0, &NONE)
+            .rotation_degrees
+            .to_bits(),
+        10.0_f32.to_bits()
+    );
+    let wide = sample_visual(&turning, MediaTime(500), 2.0, &NONE);
+    assert!(
+        (25.0..45.0).contains(&wide.rotation_degrees),
+        "on a picture twice as wide as high the path is flatter: {}",
+        wide.rotation_degrees
+    );
+    for still in [
+        AnimatedPoint::Constant {
+            value: Vec2::new(0.5, 0.5),
+        },
+        AnimatedPoint::Split {
+            channels: vec![ramp(0.0, 1.0, 0, 1000), Animated::Constant { value: 0.5 }],
+        },
+    ] {
+        let visual = sample_visual(&oriented(still, 10.0), MediaTime(500), 1.0, &NONE);
+        assert_eq!(visual.rotation_degrees.to_bits(), 10.0_f32.to_bits());
+    }
+}
+
+#[test]
+fn orient_keeps_its_angle_while_the_position_holds() {
+    let mut keys = vec![
+        point_key(0, Vec2::new(0.2, 0.2), Vec2::default(), Vec2::default()),
+        point_key(100, Vec2::new(0.8, 0.2), Vec2::default(), Vec2::default()),
+        point_key(200, Vec2::new(0.8, 0.2), Vec2::default(), Vec2::default()),
+        point_key(300, Vec2::new(0.8, 0.9), Vec2::default(), Vec2::default()),
+    ];
+    keys[1].interpolation = Interpolation::Hold;
+    let position = AnimatedPoint::keyed(keys);
+    let angle = |tick: i64| path_angle(&position, MediaTime(tick), 1.0, &NONE);
+    for (tick, expected) in [
+        (-50, 0.0),
+        (0, 0.0),
+        (50, 0.0),
+        (100, 90.0),
+        (150, 90.0),
+        (200, 90.0),
+        (250, 90.0),
+        (300, 90.0),
+        (900, 90.0),
+    ] {
+        assert!(
+            (angle(tick) - expected).abs() < 1e-9,
+            "{tick}: {}",
+            angle(tick)
+        );
+    }
+    let never = AnimatedPoint::keyed(vec![point_key(
+        0,
+        Vec2::new(0.5, 0.5),
+        Vec2::default(),
+        Vec2::default(),
+    )]);
+    assert_eq!(
+        path_angle(&never, MediaTime(40), 1.0, &NONE).to_bits(),
+        0.0_f64.to_bits()
+    );
+}
+
+#[test]
+fn orient_does_not_flip_when_the_value_overshoots_backwards() {
+    let mut keys = vec![
+        point_key(0, Vec2::new(0.2, 0.5), Vec2::default(), Vec2::default()),
+        point_key(1000, Vec2::new(0.8, 0.5), Vec2::default(), Vec2::default()),
+    ];
+    keys[0].interpolation = Interpolation::CubicBezier(CubicBezier::new(0.3, -0.6, 0.7, 1.6));
+    let position = AnimatedPoint::keyed(keys);
+    let backing = sample_point(&position, MediaTime(100), 1.0, &NONE);
+    assert!(backing.x < 0.2, "the easing backs up first: {backing:?}");
+    for tick in (0..=1000).step_by(50) {
+        let angle = path_angle(&position, MediaTime(tick), 1.0, &NONE);
+        assert!(angle.abs() < 1e-9, "{tick}: {angle}");
+    }
+    let AnimatedPoint::Keyframes { keyframes, .. } = position else {
+        panic!("keys");
+    };
+    let returning = AnimatedPoint::Keyframes {
+        keyframes,
+        before: Extrapolation::Hold,
+        after: Extrapolation::PingPong,
+    };
+    for tick in [1500, 2500] {
+        let angle = path_angle(&returning, MediaTime(tick), 1.0, &NONE);
+        assert!(
+            angle.abs() < 1e-9,
+            "a mirrored pass keeps the path's direction: {angle}"
+        );
+    }
+}

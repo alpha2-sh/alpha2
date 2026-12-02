@@ -15,6 +15,7 @@ mod curves;
 mod documents;
 mod generators;
 mod layouts;
+mod motion_path;
 mod provider_sources;
 mod scaling;
 mod shapes;

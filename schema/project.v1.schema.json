@@ -144,6 +144,64 @@
         },
         {
           "additionalProperties": false,
+          "description": "A point a fraction of the way along a path.",
+          "properties": {
+            "distance": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "The fraction of the path's length travelled, measured as it shows on screen. Clamped to\n`0..=1` on an open path; on a closed one it wraps, so 1.25 is a quarter of the way\nround again."
+            },
+            "mode": {
+              "const": "path",
+              "type": "string"
+            },
+            "path": {
+              "additionalProperties": false,
+              "description": "The path, in the position's own space: one subpath of 2 to\n[`MAX_MOTION_PATH_VERTICES`] vertices.",
+              "properties": {
+                "subpaths": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "closed": {
+                        "default": false,
+                        "description": "Whether a segment joins the last vertex back to the first.",
+                        "type": "boolean"
+                      },
+                      "vertices": {
+                        "description": "The vertices, in order.",
+                        "items": {
+                          "$ref": "#/$defs/PathVertex"
+                        },
+                        "maxItems": 256,
+                        "minItems": 2,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "vertices"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 1,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "subpaths"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "mode",
+            "path",
+            "distance"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "A channel of a data set, followed at render time.",
           "properties": {
             "channel": {
@@ -5775,6 +5833,21 @@
         }
       ]
     },
+    "Orient": {
+      "description": "How a transform turns with its position.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "It does not.",
+          "type": "string"
+        },
+        {
+          "const": "path",
+          "description": "The direction of the position's path where the position is, is added to the rotation:\nthat of its spatial curve between keyframes, or of the path of a `path` position. A\nposition with no path adds nothing.",
+          "type": "string"
+        }
+      ]
+    },
     "Overflow": {
       "description": "Whether content past a box's padding box is drawn.",
       "oneOf": [
@@ -8856,6 +8929,10 @@
             "value": 1.0
           },
           "description": "Animated opacity constrained to `0..=1`."
+        },
+        "orient": {
+          "$ref": "#/$defs/Orient",
+          "description": "Whether the rotation follows the direction of the position's path."
         },
         "position": {
           "$ref": "#/$defs/AnimatedPoint",

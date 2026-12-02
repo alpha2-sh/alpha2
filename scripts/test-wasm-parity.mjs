@@ -408,6 +408,50 @@ for (const key of presetNames) {
 assert.throws(() => curves.easingPreset(wasm, "easeIn"), {
   code: "INVALID_INPUT",
 });
+/** @type {import("../packages/js/alpha2/dist/project.js").AnimatedPoint} */
+const onAPath = {
+  mode: "path",
+  path: {
+    subpaths: [
+      {
+        closed: false,
+        vertices: [
+          { point: { x: 0.25, y: 0.25 }, out_tangent: { x: 0.15, y: 0 } },
+          { point: { x: 0.75, y: 0.75 }, in_tangent: { x: 0, y: -0.3 } },
+        ],
+      },
+    ],
+  },
+  distance: {
+    mode: "keyframes",
+    after: "ping_pong",
+    keyframes: [
+      {
+        time: 0,
+        value: 0,
+        interpolation: {
+          type: "cubic_bezier",
+          x1: 0.42,
+          y1: 0,
+          x2: 0.58,
+          y2: 1,
+        },
+      },
+      { time: 1000, value: 1, interpolation: { type: "linear" } },
+    ],
+  },
+};
+assert.deepEqual(
+  [0, 250, 500, 1000, 1400].map((time) =>
+    curves.pathAngle(wasm, onAPath, time, size),
+  ),
+  JSON.parse(geometryGolden.pathAngle),
+);
+const { motionPath } = await import("../packages/js/alpha2/dist/geometry.js");
+assert.deepEqual(
+  motionPath(wasm, onAPath, size),
+  JSON.parse(geometryGolden.motionPathOnAPath),
+);
 const sprung = curves.springEasing(wasm, { stiffness: 100, damping: 10 });
 assert.equal(sprung.easing.type, "points");
 assert.ok(sprung.settleSeconds > 0.5 && sprung.settleSeconds < 2);

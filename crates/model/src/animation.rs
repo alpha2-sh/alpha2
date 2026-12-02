@@ -496,6 +496,9 @@ pub(crate) fn point_bindings_of<'a>(
     match animated {
         AnimatedPoint::Data(binding) => visit(at, binding, PlaceType::Point),
         AnimatedPoint::Split { channels } => channel_bindings(channels, at, visit),
+        AnimatedPoint::Path(motion) => {
+            bindings_of(&format!("{at}.distance"), &motion.distance, visit);
+        }
         AnimatedPoint::Constant { .. } | AnimatedPoint::Keyframes { .. } => {}
     }
 }
@@ -567,8 +570,109 @@ pub enum AnimatedPoint {
         #[cfg_attr(feature = "schema", schemars(length(min = 2, max = 2)))]
         channels: Vec<Animated<f32>>,
     },
+    /// A point a fraction of the way along a path.
+    Path(Box<MotionPath>),
     /// A channel of a data set, followed at render time.
     Data(Box<DataBinding>),
+}
+
+/// The most vertices the path of a `path` position has.
+pub const MAX_MOTION_PATH_VERTICES: usize = 256;
+
+/// A path and how far along it a position is.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct MotionPath {
+    /// The path, in the position's own space: one subpath of 2 to
+    /// [`MAX_MOTION_PATH_VERTICES`] vertices.
+    #[serde(deserialize_with = "motion_path")]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "motion_path_schema"))]
+    pub path: crate::Path,
+    /// The fraction of the path's length travelled, measured as it shows on screen. Clamped to
+    /// `0..=1` on an open path; on a closed one it wraps, so 1.25 is a quarter of the way
+    /// round again.
+    pub distance: Animated<f32>,
+}
+
+fn motion_path<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<crate::Path, D::Error> {
+    let path = crate::Path::deserialize(deserializer)?;
+    let vertices = match path.subpaths.as_slice() {
+        [subpath] => subpath.vertices.len(),
+        subpaths => {
+            return Err(serde::de::Error::custom(format_args!(
+                "the path of a position has 1 subpath, not {}",
+                subpaths.len()
+            )));
+        }
+    };
+    if !(2..=MAX_MOTION_PATH_VERTICES).contains(&vertices) {
+        return Err(serde::de::Error::custom(format_args!(
+            "the path of a position has 2 to {MAX_MOTION_PATH_VERTICES} vertices, not {vertices}"
+        )));
+    }
+    Ok(path)
+}
+
+#[cfg(feature = "schema")]
+fn motion_path_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let vertex = generator.subschema_for::<crate::PathVertex>();
+    schemars::json_schema!({
+        "description": "One subpath of 2 to `MAX_MOTION_PATH_VERTICES` vertices.",
+        "type": "object",
+        "properties": {
+            "subpaths": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "closed": {
+                            "description": "Whether a segment joins the last vertex back to the first.",
+                            "type": "boolean",
+                            "default": false
+                        },
+                        "vertices": {
+                            "description": "The vertices, in order.",
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": MAX_MOTION_PATH_VERTICES,
+                            "items": vertex
+                        }
+                    },
+                    "required": ["vertices"],
+                    "additionalProperties": false
+                }
+            }
+        },
+        "required": ["subpaths"],
+        "additionalProperties": false
+    })
+}
+
+/// How a transform turns with its position.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Orient {
+    /// It does not.
+    #[default]
+    None,
+    /// The direction of the position's path where the position is, is added to the rotation:
+    /// that of its spatial curve between keyframes, or of the path of a `path` position. A
+    /// position with no path adds nothing.
+    Path,
+}
+
+impl Orient {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde passes a field by reference"
+    )]
+    fn is_none(&self) -> bool {
+        *self == Self::None
+    }
 }
 
 fn two_channels<'de, D: serde::Deserializer<'de>>(
@@ -659,7 +763,9 @@ impl AnimatedPoint {
     pub const fn data(&self) -> Option<&DataBinding> {
         match self {
             Self::Data(binding) => Some(binding),
-            Self::Constant { .. } | Self::Keyframes { .. } | Self::Split { .. } => None,
+            Self::Constant { .. } | Self::Keyframes { .. } | Self::Split { .. } | Self::Path(_) => {
+                None
+            }
         }
     }
 }
@@ -926,6 +1032,9 @@ pub struct VisualProperties {
     /// Clip visuals only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correction: Option<crate::CorrectionRef>,
+    /// Whether the rotation follows the direction of the position's path.
+    #[serde(default, skip_serializing_if = "Orient::is_none")]
+    pub orient: Orient,
 }
 
 impl Default for VisualProperties {
@@ -937,6 +1046,7 @@ impl Default for VisualProperties {
             rotation_degrees: no_rotation(),
             opacity: opaque(),
             correction: None,
+            orient: Orient::None,
         }
     }
 }
@@ -1087,6 +1197,9 @@ pub(crate) fn visit_keyed_point(
             visit(at, Keyed::Times(&times, *before, *after));
         }
         AnimatedPoint::Split { channels } => visit_keyed_channels(at, channels, visit),
+        AnimatedPoint::Path(motion) => {
+            visit_keyed(&format!("{at}.distance"), &motion.distance, visit);
+        }
         AnimatedPoint::Data(binding) => visit(at, Keyed::Data(binding, PlaceType::Point)),
         AnimatedPoint::Constant { .. } => {}
     }
@@ -1124,6 +1237,19 @@ pub(crate) fn valid_point_animation(animation: &AnimatedPoint) -> bool {
         AnimatedPoint::Constant { value } => value.is_finite(),
         AnimatedPoint::Data(_) => true,
         AnimatedPoint::Split { channels } => valid_channels(channels, 2..=2, |_| true),
+        AnimatedPoint::Path(motion) => {
+            let vertices = match motion.path.subpaths.as_slice() {
+                [subpath] => subpath.vertices.as_slice(),
+                _ => &[],
+            };
+            (2..=MAX_MOTION_PATH_VERTICES).contains(&vertices.len())
+                && vertices.iter().all(|vertex| {
+                    vertex.point.is_finite()
+                        && vertex.in_tangent.is_finite()
+                        && vertex.out_tangent.is_finite()
+                })
+                && valid_scalar_values(&motion.distance, |_| true)
+        }
         AnimatedPoint::Keyframes { keyframes, .. } => {
             !keyframes.is_empty()
                 && keyframes.len() <= MAX_KEYFRAMES

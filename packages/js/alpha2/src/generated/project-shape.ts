@@ -66,6 +66,41 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            distance: { $ref: "#/$defs/Animated_float" },
+            mode: { const: "path", type: "string" },
+            path: {
+              additionalProperties: false,
+              properties: {
+                subpaths: {
+                  items: {
+                    additionalProperties: false,
+                    properties: {
+                      closed: { default: false, type: "boolean" },
+                      vertices: {
+                        items: { $ref: "#/$defs/PathVertex" },
+                        maxItems: 256,
+                        minItems: 2,
+                        type: "array",
+                      },
+                    },
+                    required: ["vertices"],
+                    type: "object",
+                  },
+                  maxItems: 1,
+                  minItems: 1,
+                  type: "array",
+                },
+              },
+              required: ["subpaths"],
+              type: "object",
+            },
+          },
+          required: ["mode", "path", "distance"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
             mode: { const: "data", type: "string" },
@@ -2412,6 +2447,12 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
+    Orient: {
+      oneOf: [
+        { const: "none", type: "string" },
+        { const: "path", type: "string" },
+      ],
+    },
     Overflow: {
       oneOf: [
         { const: "visible", type: "string" },
@@ -3672,6 +3713,7 @@ export const PROJECT_SHAPE: unknown = {
           $ref: "#/$defs/Animated_float",
           default: { mode: "constant", value: 1 },
         },
+        orient: { $ref: "#/$defs/Orient" },
         position: {
           $ref: "#/$defs/AnimatedPoint",
           default: { mode: "constant", value: { x: 0.5, y: 0.5 } },

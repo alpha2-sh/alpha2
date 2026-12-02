@@ -241,6 +241,9 @@ MAX_LOTTIE_DOCUMENT_BYTES = 16777216
 MAX_MERGE_LAYERS = 32
 """Mirrors `alpha2_model::MAX_MERGE_LAYERS`."""
 
+MAX_MOTION_PATH_VERTICES = 256
+"""Mirrors `alpha2_model::MAX_MOTION_PATH_VERTICES`."""
+
 MAX_PATH_SUBPATHS = 256
 """Mirrors `alpha2_model::MAX_PATH_SUBPATHS`."""
 
@@ -497,6 +500,9 @@ MEDIA_KIND_VALUES: tuple[MediaKind, ...] = ("video", "audio", "image", "generate
 MISSING_FRAMES_VALUES: tuple[MissingFrames, ...] = ("reject", "hold", "blank")
 """Every `MissingFrames`, in the model's order."""
 
+ORIENT_VALUES: tuple[Orient, ...] = ("none", "path")
+"""Every `Orient`, in the model's order."""
+
 OVERFLOW_VALUES: tuple[Overflow, ...] = ("visible", "hidden")
 """Every `Overflow`, in the model's order."""
 
@@ -658,6 +664,39 @@ class AnimatedPointSplit(TypedDict):
     mode: Literal["split"]
 
 
+class AnimatedPointPathPathSubpathsItem(TypedDict):
+    closed: NotRequired[bool]
+    """Whether a segment joins the last vertex back to the first.
+
+    Default: `false`.
+    """
+    vertices: list[PathVertex]
+    """The vertices, in order."""
+
+
+class AnimatedPointPathPath(TypedDict):
+    """The path, in the position's own space: one subpath of 2 to
+    `MAX_MOTION_PATH_VERTICES` vertices.
+    """
+
+    subpaths: list[AnimatedPointPathPathSubpathsItem]
+
+
+class AnimatedPointPath(TypedDict):
+    """A point a fraction of the way along a path."""
+
+    distance: Animated[float]
+    """The fraction of the path's length travelled, measured as it shows on screen. Clamped to
+    `0..=1` on an open path; on a closed one it wraps, so 1.25 is a quarter of the way
+    round again.
+    """
+    mode: Literal["path"]
+    path: AnimatedPointPathPath
+    """The path, in the position's own space: one subpath of 2 to
+    `MAX_MOTION_PATH_VERTICES` vertices.
+    """
+
+
 class AnimatedPointData(TypedDict):
     """A channel of a data set, followed at render time."""
 
@@ -678,7 +717,7 @@ class AnimatedPointData(TypedDict):
     """
 
 
-AnimatedPoint: TypeAlias = "AnimatedPointConstant | AnimatedPointKeyframes | AnimatedPointSplit | AnimatedPointData"
+AnimatedPoint: TypeAlias = "AnimatedPointConstant | AnimatedPointKeyframes | AnimatedPointSplit | AnimatedPointPath | AnimatedPointData"
 """A position that can move along curves between its keyframes.
 
 Its JSON is an `Animated<Vec2>` plus optional spatial tangents per keyframe. With them,
@@ -2465,6 +2504,10 @@ Animated settings are keyed in composition time (see `ClipComposition`).
 """
 
 
+Orient: TypeAlias = Literal["none", "path"]
+"""How a transform turns with its position."""
+
+
 Overflow: TypeAlias = Literal["visible", "hidden"]
 """Whether content past a box's padding box is drawn."""
 
@@ -3933,6 +3976,8 @@ class VisualProperties(TypedDict):
 
     Default: `{"mode":"constant","value":1}`.
     """
+    orient: NotRequired[Orient]
+    """Whether the rotation follows the direction of the position's path."""
     position: NotRequired[AnimatedPoint]
     """Animated normalized canvas translation, along spatial curves where keyframes have
     tangents.
