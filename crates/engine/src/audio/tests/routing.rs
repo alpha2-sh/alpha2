@@ -4,11 +4,11 @@ use super::*;
 
 use alpha2_model::{AudioBus, AudioSend, BusId, SendTap};
 
-fn bus(id: &str) -> AudioBus {
+pub(super) fn bus(id: &str) -> AudioBus {
     AudioBus::new(bus_id(id))
 }
 
-fn bus_id(id: &str) -> BusId {
+pub(super) fn bus_id(id: &str) -> BusId {
     BusId::new(id).expect("id")
 }
 
@@ -18,7 +18,7 @@ fn all_read(samples: &[f32], value: f32) -> bool {
         .all(|sample| sample.to_bits() == value.to_bits())
 }
 
-fn send(to: &str, gain: f32, tap: SendTap) -> AudioSend {
+pub(super) fn send(to: &str, gain: f32, tap: SendTap) -> AudioSend {
     AudioSend {
         to: bus_id(to),
         gain: Animated::Constant { value: gain },
@@ -26,7 +26,7 @@ fn send(to: &str, gain: f32, tap: SendTap) -> AudioSend {
     }
 }
 
-fn one_second_track(id: &str, source: &str) -> Track {
+pub(super) fn one_second_track(id: &str, source: &str) -> Track {
     track(
         id,
         vec![audio_clip(
@@ -53,7 +53,7 @@ fn unity_compressor(lookahead_ms: f32, sidechain: Option<AudioNodeRef>) -> Audio
     }
 }
 
-fn latency(lookahead_ms: f32) -> AudioEffect {
+pub(super) fn latency(lookahead_ms: f32) -> AudioEffect {
     unity_compressor(lookahead_ms, None)
 }
 
@@ -95,7 +95,7 @@ fn left(project: Project, provider: &dyn AudioBlockProvider, frames: usize) -> V
     render_all(&snapshot, provider, frames, 512)
 }
 
-fn noise_sources(ids: &[&str]) -> Fixture {
+pub(super) fn noise_sources(ids: &[&str]) -> Fixture {
     let mut state = 0x2545_f491_u32;
     Fixture {
         blocks: ids
@@ -124,7 +124,7 @@ fn noise_sources(ids: &[&str]) -> Fixture {
     }
 }
 
-fn routed_project() -> Project {
+pub(super) fn routed_project() -> Project {
     let ms = |value: i64| value * TICKS_PER_SECOND / 1_000;
     let mut voice = one_second_track("voice", "voice");
     voice.audio.output = Some(bus_id("dialogue"));

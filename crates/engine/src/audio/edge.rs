@@ -10,12 +10,14 @@ use super::{MixNode, Stages, constant_value, earliest, fill_envelope, next_keyfr
 pub(super) enum Sink {
     Master,
     Node(usize),
+    HostTap,
 }
 
 pub(super) enum EdgeSignal {
     Output,
     Send { gain: Animated<f32>, tap: SendTap },
     Key,
+    BeforeFader,
 }
 
 impl EdgeSignal {
@@ -32,7 +34,7 @@ impl EdgeSignal {
 
     const fn send_gain(&self) -> Option<&Animated<f32>> {
         match self {
-            Self::Output | Self::Key => None,
+            Self::Output | Self::Key | Self::BeforeFader => None,
             Self::Send { gain, .. } => Some(gain),
         }
     }
@@ -330,10 +332,11 @@ pub(super) fn add_inputs(
                 first_sample,
             });
         match (edge.signal.send_gain(), edge.signal.reads_after_fader()) {
-            (None, _) => match buffered {
+            (None, true) => match buffered {
                 Some(after_fader) => add_planes(after_fader.planes, target, run),
                 None => through_fader(node, &before_fader, target, run, add),
             },
+            (None, false) => add_planes(before_fader.planes, target, run),
             (Some(gain), true) => match buffered {
                 Some(after_fader) => through_send(gain, &after_fader, target, run),
                 None => through_fader_and_send(node, gain, &before_fader, target, run),
@@ -372,4 +375,103 @@ pub(super) fn feed_delayed_taps(node: &mut MixNode, run: &mut BlockRun<'_, '_>, 
         tap.delayed_this_block = true;
     }
     node.delayed_taps = taps;
+}
+
+pub(super) struct Measured {
+    pub(super) peak: [f32; 2],
+    pub(super) sum_of_squares: [f32; 2],
+}
+
+pub(super) const LEVEL_LANES: usize = 16;
+
+struct LevelLanes {
+    peaks: [f32; LEVEL_LANES],
+    sums: [f32; LEVEL_LANES],
+}
+
+impl LevelLanes {
+    const EMPTY: Self = Self {
+        peaks: [0.0; LEVEL_LANES],
+        sums: [0.0; LEVEL_LANES],
+    };
+
+    #[inline]
+    fn take(&mut self, lane: usize, sample: f32) {
+        let magnitude = sample.abs();
+        if magnitude > self.peaks[lane] {
+            self.peaks[lane] = magnitude;
+        }
+        self.sums[lane] += sample * sample;
+    }
+
+    #[inline]
+    fn take_chunk(&mut self, chunk: [f32; LEVEL_LANES]) {
+        for (peak, sample) in self.peaks.iter_mut().zip(chunk) {
+            let magnitude = sample.abs();
+            *peak = if magnitude > *peak { magnitude } else { *peak };
+        }
+        for (sum, sample) in self.sums.iter_mut().zip(chunk) {
+            *sum += sample * sample;
+        }
+    }
+
+    fn peak_and_sum(mut self) -> (f32, f32) {
+        let mut width = LEVEL_LANES;
+        while width > 1 {
+            width /= 2;
+            for lane in 0..width {
+                self.sums[lane] = self.sums[2 * lane] + self.sums[2 * lane + 1];
+            }
+        }
+        (self.peaks.into_iter().fold(0.0, f32::max), self.sums[0])
+    }
+}
+
+pub(super) fn peak_and_sum_of_squares(samples: &[f32]) -> (f32, f32) {
+    peak_and_sum_of_squares_at(samples, 1.0, 1.0)
+}
+
+fn peak_and_sum_of_squares_at(samples: &[f32], gain: f32, weight: f32) -> (f32, f32) {
+    let mut lanes = LevelLanes::EMPTY;
+    let (chunks, rest) = samples.as_chunks::<LEVEL_LANES>();
+    for chunk in chunks {
+        lanes.take_chunk(chunk.map(|sample| sample * gain * weight));
+    }
+    for (lane, sample) in rest.iter().enumerate() {
+        lanes.take(lane, sample * gain * weight);
+    }
+    lanes.peak_and_sum()
+}
+
+fn peak_and_sum_of_squares_through(samples: &[f32], gains: &[f32], weights: &[f32]) -> (f32, f32) {
+    let mut lanes = LevelLanes::EMPTY;
+    let faded = samples.iter().zip(gains).zip(weights);
+    for (index, ((sample, gain), weight)) in faded.enumerate() {
+        lanes.take(index % LEVEL_LANES, sample * gain * weight);
+    }
+    lanes.peak_and_sum()
+}
+
+pub(super) fn measure_after_fader(node: &MixNode, run: &mut BlockRun<'_, '_>) -> Measured {
+    let (channels, frames) = (run.channels, run.frames);
+    let mut measured = Measured {
+        peak: [0.0; 2],
+        sum_of_squares: [0.0; 2],
+    };
+    if !node.live {
+        return measured;
+    }
+    let constant = constant_fader(node, channels);
+    if constant.is_none() {
+        fill_fader_planes(node, run.start + node.ahead_of_output, run);
+    }
+    let [gains, left, right, _] = &*run.envelope;
+    for (channel, weights) in [left, right].into_iter().enumerate().take(channels) {
+        let samples = &node.output[channel][..frames];
+        (measured.peak[channel], measured.sum_of_squares[channel]) = match constant {
+            Some((gain, weight)) => peak_and_sum_of_squares_at(samples, gain, weight[channel]),
+            None => peak_and_sum_of_squares_through(samples, &gains[..frames], &weights[..frames]),
+        };
+    }
+    measured
 }

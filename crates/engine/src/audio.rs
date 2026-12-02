@@ -25,8 +25,8 @@ use alpha2_audio::{
 use alpha2_eval::{ActiveAudioClip, AudioSpanScratch, SampleContext, sample_scalar};
 use alpha2_media::{AudioBlock, AudioBlockProvider, SourceId, SpeakerLayout};
 use alpha2_model::{
-    Animated, AudioEffect, ClipId, Domain, EqBandKind, LOOP_FADE_SECONDS, LoopMode, MAX_GAIN,
-    MasterAudio, TimeMap, TrackId,
+    Animated, AudioEffect, AudioNodeRef, ClipId, Domain, EqBandKind, LOOP_FADE_SECONDS, LoopMode,
+    MAX_GAIN, MasterAudio, TimeMap, TrackId,
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND, TimeRange};
 
@@ -120,7 +120,62 @@ pub struct AudioNeed {
     pub source_range: TimeRange,
 }
 
+/// Most taps one renderer holds.
+pub const MAX_AUDIO_TAPS: usize = 32;
+
+/// Where a tap reads a track or bus. On the wire `pre_fader` or `post_fader`.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TapPoint {
+    /// After the effects, before the fader and pan.
+    PreFader,
+    /// After the fader and pan: what the track or bus puts on its output.
+    #[default]
+    PostFader,
+}
+
+/// A track's or bus's signal that a host reads beside the mix, sample for sample in line with
+/// it. On the wire `{ "node": { "track": id }, "tap": "post_fader" }`, `tap` optional.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AudioTap {
+    /// The track or bus.
+    pub node: AudioNodeRef,
+    /// Where its signal is read; after the fader when absent.
+    #[serde(default, rename = "tap")]
+    pub point: TapPoint,
+}
+
+/// The level of one track, one bus or the master output over one block. Serializes with camel
+/// case keys.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeLevels {
+    /// The track or bus; `None` is the master output, after the limiter.
+    pub node: Option<AudioNodeRef>,
+    /// The timeline sample of the first sample measured. A track or bus is measured where it is
+    /// mixed, which is ahead of the block by the latency of what follows it.
+    pub start_sample: i64,
+    /// How many samples were measured.
+    pub frames: usize,
+    /// The largest sample magnitude of each channel, after the fader and pan. The second is 0 in
+    /// a mono render.
+    pub peak: [f32; 2],
+    /// The root mean square of each channel, after the fader and pan. The squares are added in a
+    /// fixed order (sixteen interleaved partial sums, then those in adjacent pairs), so the
+    /// value is the same on every platform.
+    pub rms: [f32; 2],
+}
+
+struct HostTap {
+    input: Input,
+    planes: [Vec<f32>; 2],
+}
+
 struct MixNode {
+    id: AudioNodeRef,
     track: Option<TrackId>,
     gain: Animated<f32>,
     pan: Animated<f32>,
@@ -245,6 +300,11 @@ pub struct AudioRenderer {
     weights: Vec<f64>,
     /// Scratch for one fraction's weights while `weights` holds them all.
     phase_weights: Vec<f64>,
+    host_taps: Vec<HostTap>,
+    measures_levels: bool,
+    levels: Vec<NodeLevels>,
+    /// Whether `levels` holds the most recent block's.
+    levels_measured: bool,
     /// Pitch-preserving stretch state for clips a block reads.
     stretch: Stretch,
     stretch_slots: HashMap<ClipId, StretchSlot>,
@@ -277,6 +337,20 @@ impl AudioRenderer {
         channels: usize,
         max_block: usize,
     ) -> Result<Self, EngineError> {
+        Self::with_taps(snapshot, channels, max_block, &[])
+    }
+
+    /// [`Self::new`] with `taps` to read beside the mix ([`Self::tap_channel`]).
+    ///
+    /// # Errors
+    /// As [`Self::new`], and [`EngineError::InvalidAudioConfiguration`] for a tap of a track or
+    /// bus the project lacks or for more than [`MAX_AUDIO_TAPS`].
+    pub fn with_taps(
+        snapshot: &EngineProject,
+        channels: usize,
+        max_block: usize,
+        taps: &[AudioTap],
+    ) -> Result<Self, EngineError> {
         let layout =
             ChannelLayout::from_channels(channels).ok_or(EngineError::InvalidAudioConfiguration)?;
         let project = snapshot.project();
@@ -285,15 +359,8 @@ impl AudioRenderer {
             return Err(EngineError::InvalidAudioConfiguration);
         }
 
-        let mut master_chain = ProcessorChain::new(layout);
-        let mut master_layout =
-            push_effects(&mut master_chain, &project.audio.effects, sample_rate);
-        master_chain.prepare(sample_rate, max_block);
-        let master_control = ChainControl::new(
-            std::mem::take(&mut master_layout.retuned),
-            &master_chain,
-            max_block,
-        );
+        let (master_chain, master_layout, master_control) =
+            master_chain_of(&project.audio, layout, sample_rate, max_block);
         let limiter = project.audio.limiter.map(|limiter| {
             let mut peak = PeakLimiter::new(limiter.threshold, limiter.release_ms);
             peak.prepare(sample_rate, max_block);
@@ -311,19 +378,16 @@ impl AudioRenderer {
                 chain: &master_chain,
                 layout: &master_layout,
             },
+            taps,
         )?;
-        let slot_of_clip = graph
-            .nodes
-            .iter()
-            .enumerate()
-            .flat_map(|(bus, track)| {
-                track
-                    .clips
-                    .iter()
-                    .enumerate()
-                    .map(move |(position, slot)| (slot.id.clone(), (bus, position)))
+        let host_taps = std::mem::take(&mut graph.host_taps)
+            .into_iter()
+            .map(|input| HostTap {
+                input,
+                planes: buffers(max_block),
             })
             .collect();
+        let slot_of_clip = slots_by_clip(&graph.nodes);
         let lookahead = graph.longest_read_lead(master_latency);
         let settling = Settling(i64::from(sample_rate) * i64::from(MAX_SETTLING_SECONDS));
         let limiter_lead = settling.lead(0, limiter.as_ref().map_or(0, Processor::history_samples));
@@ -373,11 +437,86 @@ impl AudioRenderer {
             phase_weights: Vec::new(),
             stretch: Stretch::new(sample_rate),
             stretch_slots: HashMap::new(),
+            host_taps,
+            measures_levels: false,
+            levels: Vec::new(),
+            levels_measured: false,
             #[cfg(test)]
             most_held: (0, 0),
             #[cfg(test)]
             samples_read: 0,
         })
+    }
+
+    /// Replaces the taps with `taps` of `snapshot` and resets the renderer: the next block is
+    /// what a renderer built with them mixes. Taps do not change the mix. An unmuted tapped
+    /// track or bus is mixed whatever is soloed, taking every unmuted input; a muted one taps
+    /// silence.
+    ///
+    /// # Errors
+    /// Returns [`EngineError::InvalidAudioConfiguration`] for a tap of a track or bus the
+    /// project lacks or for more than [`MAX_AUDIO_TAPS`], and leaves the renderer as it was.
+    pub fn set_taps(
+        &mut self,
+        snapshot: &EngineProject,
+        taps: &[AudioTap],
+    ) -> Result<(), EngineError> {
+        let mut rebuilt = Self::with_taps(snapshot, self.layout.channels(), self.max_block, taps)?;
+        rebuilt.normalization_gain = self.normalization_gain;
+        rebuilt.hold_incomplete = self.hold_incomplete;
+        rebuilt.continuity = self.continuity;
+        rebuilt.meter = self.meter.take();
+        rebuilt.output_meter = self.output_meter.take();
+        rebuilt.set_levels(self.measures_levels);
+        *self = rebuilt;
+        Ok(())
+    }
+
+    /// How many taps the renderer holds.
+    #[must_use]
+    pub const fn taps(&self) -> usize {
+        self.host_taps.len()
+    }
+
+    /// One channel of tap `index` from the most recent render: its samples are those of the
+    /// mix's samples at the same positions. Empty for a tap or channel the renderer lacks.
+    #[must_use]
+    pub fn tap_channel(&self, index: usize, channel: usize) -> &[f32] {
+        self.host_taps
+            .get(index)
+            .and_then(|tap| tap.planes.get(channel))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Turns the measuring of levels on or off. Levels do not change the mix.
+    pub fn set_levels(&mut self, enabled: bool) {
+        self.measures_levels = enabled;
+        self.levels_measured = false;
+        self.levels.clear();
+        if enabled {
+            let blank = |node: Option<AudioNodeRef>| NodeLevels {
+                node,
+                start_sample: 0,
+                frames: 0,
+                peak: [0.0; 2],
+                rms: [0.0; 2],
+            };
+            let mixed = self.nodes.iter().filter(|node| node.processed);
+            self.levels
+                .extend(mixed.map(|node| blank(Some(node.id.clone()))));
+            self.levels.push(blank(None));
+        }
+    }
+
+    /// The levels of the most recent render: every track and bus that is mixed, tracks first,
+    /// then the master. Empty while levels are off, and for a block that missed a source.
+    #[must_use]
+    pub fn levels(&self) -> &[NodeLevels] {
+        if self.levels_measured {
+            &self.levels
+        } else {
+            &[]
+        }
     }
 
     /// Returns the project sample rate every block uses.
@@ -659,6 +798,7 @@ impl AudioRenderer {
         transport: TransportState,
     ) -> Result<AudioRenderStatus, EngineError> {
         self.check_block(start_sample, frames)?;
+        self.levels_measured = false;
         let end_sample = start_sample + i64::try_from(frames).unwrap_or(i64::MAX);
         if self.hold_incomplete {
             let missing_sources = self.unready_sources(snapshot, start_sample, frames, provider)?;
@@ -875,6 +1015,9 @@ impl AudioRenderer {
         self.stretch_slots.retain(|_, slot| slot.used_in == block);
 
         self.mix_tracks_and_buses(start, transport, frames, stages, &context);
+        if replay_target.is_none() {
+            self.read_host_taps(start, frames, &context);
+        }
         if stages.run(self.master_lead) {
             edge::add_inputs(
                 &self.master_inputs,
@@ -900,8 +1043,70 @@ impl AudioRenderer {
                 &context,
             );
         }
+        if self.measures_levels && replay_target.is_none() && complete_block {
+            self.measure_levels(start, frames, &context);
+        }
         self.blocks_mixed += 1;
         Ok(())
+    }
+
+    fn read_host_taps(&mut self, start: i64, frames: usize, context: &SampleContext<'_>) {
+        let channels = self.layout.channels();
+        for tap in &mut self.host_taps {
+            for plane in tap.planes.iter_mut().take(channels) {
+                plane[..frames].fill(0.0);
+            }
+            edge::add_inputs(
+                &[tap.input],
+                &self.edges,
+                &self.nodes,
+                &mut tap.planes,
+                &mut BlockRun {
+                    start,
+                    frames,
+                    channels,
+                    sample_rate: self.sample_rate,
+                    envelope: &mut self.envelope,
+                    context,
+                },
+            );
+        }
+    }
+
+    fn measure_levels(&mut self, start: i64, frames: usize, context: &SampleContext<'_>) {
+        let channels = self.layout.channels();
+        #[allow(clippy::cast_precision_loss)]
+        let root_mean = |sum_of_squares: f32| libm::sqrtf(sum_of_squares / frames.max(1) as f32);
+        let mixed = self.nodes.iter().filter(|node| node.processed);
+        for (node, levels) in mixed.zip(&mut self.levels) {
+            let measured = edge::measure_after_fader(
+                node,
+                &mut BlockRun {
+                    start,
+                    frames,
+                    channels,
+                    sample_rate: self.sample_rate,
+                    envelope: &mut self.envelope,
+                    context,
+                },
+            );
+            levels.start_sample = start + node.ahead_of_output;
+            levels.frames = frames;
+            levels.peak = measured.peak;
+            levels.rms = measured.sum_of_squares.map(root_mean);
+        }
+        if let Some(master) = self.levels.last_mut() {
+            master.start_sample = start;
+            master.frames = frames;
+            (master.peak, master.rms) = ([0.0; 2], [0.0; 2]);
+            for channel in 0..channels {
+                let (peak, sum_of_squares) =
+                    edge::peak_and_sum_of_squares(&self.output[channel][..frames]);
+                master.peak[channel] = peak;
+                master.rms[channel] = root_mean(sum_of_squares);
+            }
+        }
+        self.levels_measured = true;
     }
 
     /// Drops the chain of every clip the block does not mix, before the block builds any, so only
@@ -1048,6 +1253,24 @@ impl AudioRenderer {
                 .map(|channel| self.output[channel][..status.frames].to_vec())
                 .collect(),
         }
+    }
+
+    /// Copies tap `index` of the most recent render into an owned block, as [`Self::block`]
+    /// copies the mix; `None` for a tap the renderer lacks.
+    #[must_use]
+    pub fn tap_block(&self, index: usize, status: &AudioRenderStatus) -> Option<AudioBlock> {
+        let tap = self.host_taps.get(index)?;
+        Some(AudioBlock {
+            start_sample: status.start_sample,
+            sample_rate: self.sample_rate,
+            speakers: match self.layout {
+                ChannelLayout::Mono => SpeakerLayout::MONO,
+                ChannelLayout::Stereo => SpeakerLayout::STEREO,
+            },
+            channels: (0..self.layout.channels())
+                .map(|channel| tap.planes[channel][..status.frames].to_vec())
+                .collect(),
+        })
     }
 
     /// The bus of a clip's track, by track order or, for another snapshot's clip, by track ID.
@@ -1795,6 +2018,33 @@ impl AudioRenderer {
             let _ = meter.push(&planes[..channels]);
         }
     }
+}
+
+fn master_chain_of(
+    master: &MasterAudio,
+    layout: ChannelLayout,
+    sample_rate: u32,
+    max_block: usize,
+) -> (ProcessorChain, ChainLayout, ChainControl) {
+    let mut chain = ProcessorChain::new(layout);
+    let mut chain_layout = push_effects(&mut chain, &master.effects, sample_rate);
+    chain.prepare(sample_rate, max_block);
+    let control = ChainControl::new(std::mem::take(&mut chain_layout.retuned), &chain, max_block);
+    (chain, chain_layout, control)
+}
+
+fn slots_by_clip(nodes: &[MixNode]) -> HashMap<ClipId, (usize, usize)> {
+    nodes
+        .iter()
+        .enumerate()
+        .flat_map(|(bus, track)| {
+            track
+                .clips
+                .iter()
+                .enumerate()
+                .map(move |(position, slot)| (slot.id.clone(), (bus, position)))
+        })
+        .collect()
 }
 
 /// One slot per clip. Chains are measured here and built when their clip is mixed.

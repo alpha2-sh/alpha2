@@ -195,6 +195,14 @@ impl AudioRouting {
     /// both heard under a solo and a key carries what the solo leaves it.
     #[must_use]
     pub fn liveness(&self, project: &Project) -> AudioLiveness {
+        self.liveness_tapped(project, &[])
+    }
+
+    /// [`Self::liveness`] when a host also reads the signal of each node in `tapped`: an
+    /// unmuted tapped node is mixed whatever is soloed, taking every unmuted input as a node
+    /// that forms a key does.
+    #[must_use]
+    pub fn liveness_tapped(&self, project: &Project, tapped: &[AudioNode]) -> AudioLiveness {
         let tracks = project.timeline.tracks.len();
         let flags = |of_track: fn(&crate::TrackAudio) -> bool,
                      of_bus: fn(&crate::AudioBus) -> bool| {
@@ -227,6 +235,12 @@ impl AudioRouting {
         let mut feeds_solo = soloed;
         let mut heard = vec![false; muted.len()];
         let mut processed = vec![false; muted.len()];
+        for &node in tapped {
+            let node = node_index(node, tracks);
+            if let Some(read) = processed.get_mut(node) {
+                *read = !muted[node];
+            }
+        }
         let mut live = vec![false; self.edges.len()];
         for &node in self.order.iter().rev() {
             let node = node_index(node, tracks);

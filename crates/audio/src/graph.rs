@@ -846,14 +846,15 @@ impl DelayLine {
             output.copy_from_slice(input);
             return;
         }
+        let frames = input.len().min(output.len());
         let mut cursor = self.cursor;
-        for (input, output) in input.iter().zip(output.iter_mut()) {
-            *output = line[cursor];
-            line[cursor] = *input;
-            cursor += 1;
-            if cursor == line.len() {
-                cursor = 0;
-            }
+        let mut done = 0;
+        while done < frames {
+            let run = (frames - done).min(line.len() - cursor);
+            output[done..done + run].copy_from_slice(&line[cursor..cursor + run]);
+            line[cursor..cursor + run].copy_from_slice(&input[done..done + run]);
+            done += run;
+            cursor = (cursor + run) % line.len();
         }
     }
     /// Replaces one channel's `samples` with themselves delayed.
@@ -863,12 +864,12 @@ impl DelayLine {
             return;
         }
         let mut cursor = self.cursor;
-        for sample in samples {
-            core::mem::swap(&mut line[cursor], sample);
-            cursor += 1;
-            if cursor == line.len() {
-                cursor = 0;
-            }
+        let mut done = 0;
+        while done < samples.len() {
+            let run = (samples.len() - done).min(line.len() - cursor);
+            line[cursor..cursor + run].swap_with_slice(&mut samples[done..done + run]);
+            done += run;
+            cursor = (cursor + run) % line.len();
         }
     }
     /// Records `input` as [`Self::delay`] would, without writing it out.

@@ -93,6 +93,7 @@ fn a_project_range_after_sample_zero_is_written_from_the_files_first_sample() {
             start_sample: 24_000,
             total_frames: 4_800,
             block_sizes: &[1_024],
+            taps: &[],
         },
         &mut decoded_ramp(48_000),
         &mut sink,

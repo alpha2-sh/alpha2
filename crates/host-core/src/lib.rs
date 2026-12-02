@@ -57,7 +57,9 @@ pub use audio_host::{
     negotiate_output_config, render_offline,
 };
 #[cfg(feature = "engine")]
-pub use audio_host::{ProjectAudioRequest, ProjectAudioSources, render_project_audio};
+pub use audio_host::{
+    ProjectAudioRequest, ProjectAudioSources, render_project_audio, render_project_audio_with_taps,
+};
 pub use encode_watch::{EncodeCallWatch, watch_encode_calls};
 pub use partial::{
     ExistingOutput, OutputTarget, PARTIAL_OUTPUT_IN_USE, PublishReport,

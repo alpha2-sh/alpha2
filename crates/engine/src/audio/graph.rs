@@ -5,14 +5,14 @@ use std::collections::HashMap;
 
 use alpha2_audio::{ChannelLayout, ProcessorChain};
 use alpha2_model::{
-    Animated, AudioAlignment, AudioEdgeKind, AudioEffect, AudioLiveness, AudioNode, AudioRouting,
-    AudioSink, Project, Track, TrackId,
+    Animated, AudioAlignment, AudioEdgeKind, AudioEffect, AudioLiveness, AudioNode, AudioNodeRef,
+    AudioRouting, AudioSink, Project, Track, TrackId,
 };
 
 use super::edge::{AfterFader, DelayedTap, Edge, EdgeSignal, Input, KeyInput, Sink};
 use super::{
-    ChainControl, ChainLayout, ClipSlot, MixNode, Settling, buffers, clip_slots, constant_value,
-    push_effects,
+    AudioTap, ChainControl, ChainLayout, ClipSlot, MAX_AUDIO_TAPS, MixNode, Settling, TapPoint,
+    buffers, clip_slots, constant_value, push_effects,
 };
 use crate::EngineError;
 
@@ -25,6 +25,7 @@ pub(super) struct MixGraph {
     pub(super) master_keys: Vec<KeyInput>,
     pub(super) nodes_with_delayed_taps: Vec<usize>,
     pub(super) node_of_track: HashMap<TrackId, usize>,
+    pub(super) host_taps: Vec<Input>,
 }
 
 #[derive(Clone, Copy)]
@@ -41,6 +42,7 @@ pub(super) struct MasterChain<'a> {
 
 impl MixNode {
     fn new(
+        id: AudioNodeRef,
         track: Option<&Track>,
         (gain, pan): (&Animated<f32>, &Animated<f32>),
         effects: &[AudioEffect],
@@ -61,6 +63,7 @@ impl MixNode {
             clip_slots(&track.clips, layout, sample_rate, max_block)
         });
         let node = Self {
+            id,
             track: track.map(|track| track.id.clone()),
             gain: gain.clone(),
             pan: pan.clone(),
@@ -107,17 +110,22 @@ impl MixNode {
 fn nodes_of(project: &Project, format: Format) -> (Vec<MixNode>, Vec<ChainLayout>) {
     let tracks = project.timeline.tracks.iter().map(|track| {
         MixNode::new(
+            AudioNodeRef::Track(track.id.clone()),
             Some(track),
             (&track.audio.gain, &track.audio.pan),
             &track.audio.effects,
             format,
         )
     });
-    let buses = project
-        .audio
-        .buses
-        .iter()
-        .map(|bus| MixNode::new(None, (&bus.gain, &bus.pan), &bus.effects, format));
+    let buses = project.audio.buses.iter().map(|bus| {
+        MixNode::new(
+            AudioNodeRef::Bus(bus.id.clone()),
+            None,
+            (&bus.gain, &bus.pan),
+            &bus.effects,
+            format,
+        )
+    });
     tracks.chain(buses).unzip()
 }
 
@@ -134,6 +142,7 @@ struct Connected {
     edges: Vec<Edge>,
     master_inputs: Vec<Input>,
     master_keys: Vec<KeyInput>,
+    host_taps: Vec<Input>,
 }
 
 impl Routed<'_> {
@@ -168,6 +177,7 @@ impl Routed<'_> {
             edges: Vec::with_capacity(self.routing.edges.len()),
             master_inputs: Vec::new(),
             master_keys: Vec::new(),
+            host_taps: Vec::new(),
         };
         for (index, edge) in self.routing.edges.iter().enumerate() {
             let from = self.index_of(edge.from);
@@ -209,6 +219,36 @@ impl Routed<'_> {
         connected
     }
 
+    fn connect_host_taps(
+        &self,
+        taps: &[(AudioNode, TapPoint)],
+        nodes: &mut [MixNode],
+        connected: &mut Connected,
+        format: Format,
+    ) {
+        for &(node, point) in taps {
+            let from = self.index_of(node);
+            let index = connected.edges.len();
+            let live = nodes[from].processed;
+            let waits = usize::try_from(self.alignment.lead(node)).unwrap_or(0);
+            nodes[from].outputs.push(index);
+            connected.host_taps.push(Input {
+                edge: index,
+                from,
+                delayed_tap: (live && waits > 0).then(|| nodes[from].delayed_tap(waits, format)),
+            });
+            connected.edges.push(Edge {
+                to: Sink::HostTap,
+                signal: match point {
+                    TapPoint::PostFader => EdgeSignal::Output,
+                    TapPoint::PreFader => EdgeSignal::BeforeFader,
+                },
+                live,
+                waits,
+            });
+        }
+    }
+
     fn mark_processed(&self, nodes: &mut [MixNode]) {
         let tracks = &self.liveness.processed_tracks;
         let processed = tracks.iter().chain(&self.liveness.processed_buses);
@@ -216,6 +256,35 @@ impl Routed<'_> {
             node.processed = processed;
         }
     }
+}
+
+fn tapped_nodes(
+    project: &Project,
+    taps: &[AudioTap],
+) -> Result<Vec<(AudioNode, TapPoint)>, EngineError> {
+    if taps.len() > MAX_AUDIO_TAPS {
+        return Err(EngineError::InvalidAudioConfiguration);
+    }
+    taps.iter()
+        .map(|tap| {
+            let node = match &tap.node {
+                AudioNodeRef::Track(id) => project
+                    .timeline
+                    .tracks
+                    .iter()
+                    .position(|track| track.id == *id)
+                    .map(AudioNode::Track),
+                AudioNodeRef::Bus(id) => project
+                    .audio
+                    .buses
+                    .iter()
+                    .position(|bus| bus.id == *id)
+                    .map(AudioNode::Bus),
+            };
+            node.map(|node| (node, tap.point))
+                .ok_or(EngineError::InvalidAudioConfiguration)
+        })
+        .collect()
 }
 
 fn buffer_moving_faders_read_twice(nodes: &mut [MixNode], edges: &[Edge], max_block: usize) {
@@ -239,11 +308,16 @@ impl MixGraph {
         project: &Project,
         format: Format,
         master: &MasterChain<'_>,
+        taps: &[AudioTap],
     ) -> Result<Self, EngineError> {
         let routing = project
             .audio_routing()
             .map_err(|_| EngineError::InvalidAudioConfiguration)?;
-        let liveness = routing.liveness(project);
+        let tapped = tapped_nodes(project, taps)?;
+        let liveness = routing.liveness_tapped(
+            project,
+            &tapped.iter().map(|&(node, _)| node).collect::<Vec<_>>(),
+        );
         let track_count = project.timeline.tracks.len();
         let (mut nodes, chain_layouts) = nodes_of(project, format);
         debug_assert!(
@@ -283,8 +357,9 @@ impl MixGraph {
             chain_layouts: &chain_layouts,
             master,
         };
-        let connected = routed.connect(&mut nodes, format);
+        let mut connected = routed.connect(&mut nodes, format);
         routed.mark_processed(&mut nodes);
+        routed.connect_host_taps(&tapped, &mut nodes, &mut connected, format);
         buffer_moving_faders_read_twice(&mut nodes, &connected.edges, format.max_block);
 
         Ok(Self {
@@ -303,6 +378,7 @@ impl MixGraph {
                 .map(|(index, track)| (track.id.clone(), index))
                 .collect(),
             edges: connected.edges,
+            host_taps: connected.host_taps,
             nodes,
         })
     }
@@ -337,6 +413,7 @@ impl MixGraph {
             let consumer_lead = match edge.to {
                 Sink::Master => master_lead,
                 Sink::Node(consumer) => self.nodes[consumer].chain_lead,
+                Sink::HostTap => 0,
             };
             let (live, waits) = (edge.live, edge.waits);
             let tap = self.nodes[node]

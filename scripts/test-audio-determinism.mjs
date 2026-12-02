@@ -25,6 +25,7 @@ const [
   nativeRateAndBlocks,
   nativeStretch,
   nativeBusMix,
+  nativeTappedBus,
 ] = cargo(["run", "--quiet", "--release", "-p", "alpha2-audio-determinism"])
   .trim()
   .split("\n");
@@ -158,4 +159,15 @@ assert.equal(
 );
 console.log(
   `verified the bus mix hashes to ${nativeBusMix} natively and as wasm`,
+);
+const wasmTappedBus = BigInt.asUintN(64, hashes.alpha2_tapped_bus_hash())
+  .toString(16)
+  .padStart(16, "0");
+assert.equal(
+  wasmTappedBus,
+  nativeTappedBus,
+  `wasm tapped bus ${wasmTappedBus} != native ${nativeTappedBus}`,
+);
+console.log(
+  `verified the tapped bus and its levels hash to ${nativeTappedBus} natively and as wasm`,
 );

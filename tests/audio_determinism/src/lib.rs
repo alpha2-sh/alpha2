@@ -5,7 +5,7 @@
 //! compares the native hashes with the wasm exports.
 
 use alpha2_audio::TransportState;
-use alpha2_engine::{AudioRenderer, EngineProject};
+use alpha2_engine::{AudioRenderer, AudioTap, EngineProject, TapPoint};
 use alpha2_media::{AudioBlock, AudioBlockProvider, AudioSpan, SourceId};
 use alpha2_model::{
     Animated, AudioBus, AudioEffect, AudioNodeRef, AudioSend, BusId, Clip, ClipId, CubicBezier,
@@ -159,6 +159,50 @@ pub fn bus_mix_hash() -> u64 {
         NORMALIZATION_GAIN_DB,
         &UNEVEN_BLOCKS,
     )
+}
+
+/// FNV-1a over a post-fader tap of the music bus of [`bus_mix_hash`]'s project and over the
+/// levels of every node, block by block, played as that mix is.
+///
+/// # Panics
+/// Panics if the engine refuses the fixed project or the tap.
+#[must_use]
+pub fn tapped_bus_hash() -> u64 {
+    let sources = Sources::at(RATE_44K);
+    let snapshot = EngineProject::new(bus_project()).expect("valid project");
+    let tap = AudioTap {
+        node: AudioNodeRef::Bus(id(BusId::new, "music")),
+        point: TapPoint::PostFader,
+    };
+    let mut renderer = AudioRenderer::with_taps(&snapshot, 2, BLOCK, &[tap]).expect("renderer");
+    renderer.set_levels(true);
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut take = |bits: u32| {
+        for byte in bits.to_le_bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for &(mut start, end) in &PLAYBACK_44K {
+        while start < end {
+            let frames = BLOCK.min(usize::try_from(end - start).expect("small"));
+            let status = renderer
+                .render(&snapshot, start, frames, &sources, TransportState::Playing)
+                .expect("render");
+            assert!(status.is_complete(), "every source is supplied");
+            for channel in 0..2 {
+                for sample in &renderer.tap_channel(0, channel)[..frames] {
+                    take(sample.to_bits());
+                }
+            }
+            for levels in renderer.levels() {
+                for value in levels.peak.into_iter().chain(levels.rms) {
+                    take(value.to_bits());
+                }
+            }
+            start += i64::try_from(frames).expect("small");
+        }
+    }
+    hash
 }
 
 /// The fixture `scripts/test-wasm-browser.mjs` uses to replay [`bus_mix_hash`]'s mix in the
@@ -407,6 +451,14 @@ pub fn resample_hash() -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn alpha2_stretch_hash() -> u64 {
     stretch_hash()
+}
+
+/// The wasm entry point for [`tapped_bus_hash`].
+#[cfg(target_arch = "wasm32")]
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub extern "C" fn alpha2_tapped_bus_hash() -> u64 {
+    tapped_bus_hash()
 }
 
 /// The wasm entry point for [`bus_mix_hash`].
@@ -1212,6 +1264,18 @@ mod tests {
             EXPECTED_BUS_MIX,
             "{:016x}",
             super::bus_mix_hash()
+        );
+    }
+
+    const EXPECTED_TAPPED_BUS: u64 = 0xd127_2d05_546f_f71b;
+
+    #[test]
+    fn the_tapped_bus_hashes_to_the_same_value_everywhere() {
+        assert_eq!(
+            super::tapped_bus_hash(),
+            EXPECTED_TAPPED_BUS,
+            "{:016x}",
+            super::tapped_bus_hash()
         );
     }
 

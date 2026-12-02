@@ -249,6 +249,7 @@ fn project_audio_renders_through_irregular_blocks_into_a_public_sink() {
             start_sample: 0,
             total_frames: 1_001,
             block_sizes: &[32, 127, 511],
+            taps: &[],
         },
         &mut sources,
         &mut sink,
@@ -297,6 +298,7 @@ fn project_range(start_sample: i64, block_sizes: &[usize]) -> CollectSink {
             start_sample,
             total_frames: 1_001,
             block_sizes,
+            taps: &[],
         },
         &mut decoded_ramp(48_000),
         &mut sink,
@@ -413,6 +415,7 @@ fn project_audio_with_effects_is_the_same_bits_in_any_block_schedule() {
                 start_sample: start,
                 total_frames: 4_096,
                 block_sizes,
+                taps: &[],
             },
             &mut sources,
             &mut sink,
@@ -451,6 +454,7 @@ fn project_audio_reports_missing_media_instead_of_committing_silence() {
             start_sample: 0,
             total_frames: 256,
             block_sizes: &[128],
+            taps: &[],
         },
         &mut empty,
         &mut sink,
@@ -482,6 +486,7 @@ fn project_audio_rejects_empty_schedules_and_cancels_cleanly() {
                     start_sample: 0,
                     total_frames: frames,
                     block_sizes: blocks,
+                    taps: &[],
                 },
                 &mut sources,
                 &mut sink,
@@ -501,6 +506,7 @@ fn project_audio_rejects_empty_schedules_and_cancels_cleanly() {
                 start_sample: 0,
                 total_frames: 256,
                 block_sizes: &[128],
+                taps: &[],
             },
             &mut sources,
             &mut sink,
@@ -670,4 +676,79 @@ fn output_negotiation_is_deterministic_without_an_audio_device() {
     ];
     assert_eq!(negotiate_output_config(&configs, 48_000), Some(configs[2]));
     assert_eq!(negotiate_output_config(&configs, 192_000), None);
+}
+
+#[test]
+#[cfg(feature = "engine")]
+fn a_tap_is_written_beside_the_mix_block_for_block() {
+    use alpha2_engine::{AudioTap, TapPoint};
+    use alpha2_model::{AudioNodeRef, TrackId};
+
+    let snapshot = audio_project_with(0.5, |project| {
+        project.audio.gain = alpha2_model::Animated::Constant { value: 0.25 };
+    });
+    let track = AudioNodeRef::Track(TrackId::new(String::from("a1")).expect("id"));
+    let taps = [AudioTap {
+        node: track,
+        point: TapPoint::PostFader,
+    }];
+    let request = ProjectAudioRequest {
+        channels: 2,
+        start_sample: 4_800,
+        total_frames: 1_001,
+        block_sizes: &[32, 127, 511],
+        taps: &taps,
+    };
+    let mut mix = CollectSink::default();
+    let mut stem = CollectSink::default();
+    render_project_audio_with_taps(
+        &snapshot,
+        &request,
+        &mut decoded(1.0, 48_000),
+        &mut mix,
+        &mut [&mut stem],
+        &CancelToken::default(),
+    )
+    .expect("project audio render");
+    assert!(mix.finished && stem.finished);
+    assert_eq!(stem.starts, mix.starts, "a tap block for each mix block");
+    assert_eq!(stem.samples.len(), 1_001);
+    assert!(
+        stem.samples
+            .iter()
+            .zip(&mix.samples)
+            .all(|(stem, mix)| (stem * 0.25).to_bits() == mix.to_bits() && *stem != 0.0),
+        "the tap is read before the master's gain"
+    );
+
+    let mut unpaired = CollectSink::default();
+    assert_eq!(
+        render_project_audio(
+            &snapshot,
+            &request,
+            &mut decoded(1.0, 48_000),
+            &mut unpaired,
+            &CancelToken::default(),
+        ),
+        Err(OfflineAudioError::InvalidInput),
+        "a tap without its sink"
+    );
+    let absent = [AudioTap {
+        node: AudioNodeRef::Track(TrackId::new(String::from("absent")).expect("id")),
+        point: TapPoint::PreFader,
+    }];
+    assert!(matches!(
+        render_project_audio_with_taps(
+            &snapshot,
+            &ProjectAudioRequest {
+                taps: &absent,
+                ..request
+            },
+            &mut decoded(1.0, 48_000),
+            &mut unpaired,
+            &mut [&mut CollectSink::default()],
+            &CancelToken::default(),
+        ),
+        Err(OfflineAudioError::Engine(_))
+    ));
 }

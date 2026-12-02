@@ -1,16 +1,16 @@
 //! Standalone benchmark for the timeline audio mixer. Prints one line per case; times are
-//! recorded, never gated. An argument (`mix`, `seek`, `routed`, `band`, `nudge`, `hold`, or a full
-//! case name) filters the cases by substring.
+//! recorded, never gated. An argument (`mix`, `seek`, `routed`, `tapped`, `band`, `nudge`, `hold`,
+//! or a full case name) filters the cases by substring.
 
 use std::{hint::black_box, time::Instant};
 
 use alpha2_audio::TransportState;
-use alpha2_engine::{AudioContinuity, AudioRenderer, EngineProject};
+use alpha2_engine::{AudioContinuity, AudioRenderer, AudioTap, EngineProject, TapPoint};
 
 #[path = "support/audio.rs"]
 mod audio;
 
-use alpha2_model::{CubicBezier, Interpolation};
+use alpha2_model::{AudioNodeRef, CubicBezier, Interpolation};
 use audio::{
     ROUTED_TRACKS, SECONDS, Sine, automated, banded, lengthened, project, retimed, routed,
     staggered,
@@ -44,6 +44,11 @@ fn main() {
     if runs("audio_routed") {
         for buses in [false, true] {
             routed_case(buses);
+        }
+    }
+    if runs("audio_tapped") {
+        for (taps, levels) in [(0, false), (8, false), (0, true), (8, true)] {
+            tapped_case(taps, levels);
         }
     }
     if runs("audio_band") {
@@ -352,6 +357,54 @@ fn run(clips: usize, rate: u32, effects: bool, block: usize, retime: Option<i64>
                     Some(0) => "1.25",
                     Some(_) => "1.25+1tick",
                 },
+                per_block * 1e6,
+            );
+        }
+    }
+}
+
+fn tapped_case(taps: usize, levels: bool) {
+    const RATE: u32 = 48_000;
+    const BLOCK: usize = 1_024;
+    let project = routed(RATE, true);
+    let tapped: Vec<AudioTap> = project
+        .audio
+        .buses
+        .iter()
+        .map(|bus| AudioNodeRef::Bus(bus.id.clone()))
+        .zip(
+            [TapPoint::PostFader, TapPoint::PreFader]
+                .into_iter()
+                .cycle(),
+        )
+        .take(taps)
+        .map(|(node, point)| AudioTap { node, point })
+        .collect();
+    assert_eq!(tapped.len(), taps, "the routed project has that many buses");
+    let snapshot = EngineProject::new(project).expect("valid project");
+    let provider = Sine::new(RATE);
+    let mut renderer = AudioRenderer::with_taps(&snapshot, 2, BLOCK, &tapped).expect("renderer");
+    renderer.set_levels(levels);
+    let blocks = usize::try_from(SECONDS).expect("small") * RATE as usize / BLOCK;
+    for pass in 0..2 {
+        renderer.reset();
+        let started = Instant::now();
+        for index in 0..blocks {
+            let start = i64::try_from(index * BLOCK).expect("small");
+            let status = renderer
+                .render(&snapshot, start, BLOCK, &provider, TransportState::Playing)
+                .expect("render");
+            assert!(status.is_complete(), "every source is supplied");
+            black_box(renderer.channel(0));
+            black_box(renderer.levels());
+        }
+        if pass == 1 {
+            #[allow(clippy::cast_precision_loss)]
+            let per_block = started.elapsed().as_secs_f64() / blocks as f64;
+            println!(
+                "audio_tapped tracks={ROUTED_TRACKS} buses=8 rate={RATE} block={BLOCK} taps={taps} \
+                 levels={} us_per_block={:.2}",
+                if levels { "on" } else { "off" },
                 per_block * 1e6,
             );
         }

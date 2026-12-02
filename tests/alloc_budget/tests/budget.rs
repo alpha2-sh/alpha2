@@ -219,10 +219,32 @@ fn one_audio_block_stays_within_its_allocation_budget() {
 }
 
 #[test]
-fn a_routed_audio_block_with_keys_stays_within_its_allocation_budget() {
-    let snapshot = EngineProject::new(audio::routed(48_000, true)).expect("project");
+fn a_routed_audio_block_with_keys_taps_and_levels_stays_within_its_allocation_budget() {
+    let project = audio::routed(48_000, true);
+    let taps: Vec<alpha2_engine::AudioTap> = project
+        .audio
+        .buses
+        .iter()
+        .map(|bus| alpha2_engine::AudioTap {
+            node: alpha2_model::AudioNodeRef::Bus(bus.id.clone()),
+            point: alpha2_engine::TapPoint::PostFader,
+        })
+        .chain(
+            project
+                .timeline
+                .tracks
+                .iter()
+                .take(4)
+                .map(|track| alpha2_engine::AudioTap {
+                    node: alpha2_model::AudioNodeRef::Track(track.id.clone()),
+                    point: alpha2_engine::TapPoint::PreFader,
+                }),
+        )
+        .collect();
+    let snapshot = EngineProject::new(project).expect("project");
     let provider = audio::Sine::new(48_000);
-    let mut renderer = AudioRenderer::new(&snapshot, 2, 4_096).expect("renderer");
+    let mut renderer = AudioRenderer::with_taps(&snapshot, 2, 4_096, &taps).expect("renderer");
+    renderer.set_levels(true);
     let mut start = 0_i64;
     let mut block = || {
         renderer
