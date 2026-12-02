@@ -107,11 +107,11 @@ pub(crate) fn placed(
         Extrapolation::Linear => Placed::Beyond {
             ticks: at - if at < start { start } else { end },
         },
-        Extrapolation::Repeat => inside(within((at - start).rem_euclid(period))),
+        Extrapolation::Repeat => inside(within(passes_and_offset(at - start, period).1)),
         Extrapolation::RepeatOffset => {
-            let passes = (at - start).div_euclid(period);
+            let (passes, offset) = passes_and_offset(at - start, period);
             Placed::Inside {
-                time: within((at - start).rem_euclid(period)),
+                time: within(offset),
                 passes: i64::try_from(passes).unwrap_or(if passes < 0 {
                     i64::MIN
                 } else {
@@ -120,13 +120,23 @@ pub(crate) fn placed(
             }
         }
         Extrapolation::PingPong => {
-            let offset = (at - start).rem_euclid(2 * period);
+            let offset = passes_and_offset(at - start, 2 * period).1;
             inside(within(if offset <= period {
                 offset
             } else {
                 2 * period - offset
             }))
         }
+    }
+}
+
+fn passes_and_offset(elapsed: i128, period: i128) -> (i128, i128) {
+    match (i64::try_from(elapsed), i64::try_from(period)) {
+        (Ok(elapsed), Ok(period)) => (
+            i128::from(elapsed.div_euclid(period)),
+            i128::from(elapsed.rem_euclid(period)),
+        ),
+        _ => (elapsed.div_euclid(period), elapsed.rem_euclid(period)),
     }
 }
 

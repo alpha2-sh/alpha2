@@ -164,26 +164,34 @@ fn evaluate_vec2(animation: &Animated<Vec2>, time: MediaTime, context: &SampleCo
             keyframes,
             before,
             after,
-        } => {
-            let (segment, passes) = keyed::read(keyframes, *before, *after, time);
-            let (Some(first), Some(last)) = (keyframes.first(), keyframes.last()) else {
-                return Vec2::default();
+        } => keyed_vec2(keyframes, *before, *after, time),
+    }
+}
+
+#[inline(never)]
+fn keyed_vec2(
+    keyframes: &[Keyframe<Vec2>],
+    before: Extrapolation,
+    after: Extrapolation,
+    time: MediaTime,
+) -> Vec2 {
+    let (segment, passes) = keyed::read(keyframes, before, after, time);
+    let (Some(first), Some(last)) = (keyframes.first(), keyframes.last()) else {
+        return Vec2::default();
+    };
+    match segment.timed() {
+        Segment::At(keyframe) if passes == 0 => keyframe.value,
+        segment => {
+            let component = |read: fn(&Vec2) -> f32| {
+                let wide = timed_number(&segment, read);
+                finite_f32(offset_by_passes(
+                    wide,
+                    passes,
+                    read(&first.value),
+                    read(&last.value),
+                ))
             };
-            match segment.timed() {
-                Segment::At(keyframe) if passes == 0 => keyframe.value,
-                segment => {
-                    let component = |read: fn(&Vec2) -> f32| {
-                        let wide = timed_number(&segment, read);
-                        finite_f32(offset_by_passes(
-                            wide,
-                            passes,
-                            read(&first.value),
-                            read(&last.value),
-                        ))
-                    };
-                    Vec2::new(component(|value| value.x), component(|value| value.y))
-                }
-            }
+            Vec2::new(component(|value| value.x), component(|value| value.y))
         }
     }
 }
@@ -223,18 +231,26 @@ fn evaluate_scalar(animation: &Animated<f32>, time: MediaTime, context: &SampleC
             keyframes,
             before,
             after,
-        } => {
-            let (segment, passes) = keyed::read(keyframes, *before, *after, time);
-            let (Some(first), Some(last)) = (keyframes.first(), keyframes.last()) else {
-                return 0.0;
-            };
-            match segment {
-                NumberSegment::Timed(Segment::At(keyframe)) if passes == 0 => keyframe.value,
-                segment => {
-                    let wide = number(&segment, |value| *value);
-                    finite_f32(offset_by_passes(wide, passes, first.value, last.value))
-                }
-            }
+        } => keyed_scalar(keyframes, *before, *after, time),
+    }
+}
+
+#[inline(never)]
+fn keyed_scalar(
+    keyframes: &[Keyframe<f32>],
+    before: Extrapolation,
+    after: Extrapolation,
+    time: MediaTime,
+) -> f32 {
+    let (segment, passes) = keyed::read(keyframes, before, after, time);
+    let (Some(first), Some(last)) = (keyframes.first(), keyframes.last()) else {
+        return 0.0;
+    };
+    match segment {
+        NumberSegment::Timed(Segment::At(keyframe)) if passes == 0 => keyframe.value,
+        segment => {
+            let wide = number(&segment, |value| *value);
+            finite_f32(offset_by_passes(wide, passes, first.value, last.value))
         }
     }
 }
@@ -309,6 +325,19 @@ pub fn sample_point(
 ) -> Vec2 {
     match animation {
         AnimatedPoint::Constant { value } => *value,
+        moving => moving_point(moving, time, aspect, context),
+    }
+}
+
+#[inline(never)]
+fn moving_point(
+    animation: &AnimatedPoint,
+    time: MediaTime,
+    aspect: f64,
+    context: &SampleContext<'_>,
+) -> Vec2 {
+    match animation {
+        AnimatedPoint::Constant { value } => *value,
         AnimatedPoint::Data(binding) => {
             crate::data::bound_vec2(binding, time, context).unwrap_or_default()
         }
@@ -327,48 +356,56 @@ pub fn sample_point(
             keyframes,
             before,
             after,
-        } => {
-            let (segment, passes) = keyed::read(keyframes, *before, *after, time);
-            let (Some(first), Some(last)) = (keyframes.first(), keyframes.last()) else {
-                return Vec2::default();
-            };
-            let moved = |x: f64, y: f64| {
-                Vec2::new(
-                    finite_f32(offset_by_passes(x, passes, first.value.x, last.value.x)),
-                    finite_f32(offset_by_passes(y, passes, first.value.y, last.value.y)),
-                )
-            };
-            let (left, right, amount) = match segment.timed() {
-                Segment::Empty => return Vec2::default(),
-                Segment::At(keyframe) if passes == 0 => return keyframe.value,
-                Segment::At(keyframe) => {
-                    return moved(f64::from(keyframe.value.x), f64::from(keyframe.value.y));
-                }
-                Segment::Between(left, right, amount) => (left, right, amount),
-            };
-            if left.out_tangent.is_zero() && right.in_tangent.is_zero() {
-                return moved(
-                    lerp(left.value.x, right.value.x, amount),
-                    lerp(left.value.y, right.value.y, amount),
-                );
-            }
-            let aspect = screen_aspect(aspect);
-            let point = |value: Vec2| {
-                alpha2_geometry::kurbo::Point::new(f64::from(value.x) * aspect, f64::from(value.y))
-            };
-            let vector = |value: Vec2| {
-                alpha2_geometry::kurbo::Vec2::new(f64::from(value.x) * aspect, f64::from(value.y))
-            };
-            let at = alpha2_geometry::spatial::point_along(
-                point(left.value),
-                vector(left.out_tangent),
-                vector(right.in_tangent),
-                point(right.value),
-                amount,
-            );
-            moved(at.x / aspect, at.y)
-        }
+        } => keyed_point(keyframes, *before, *after, time, aspect),
     }
+}
+
+fn keyed_point(
+    keyframes: &[PointKeyframe],
+    before: Extrapolation,
+    after: Extrapolation,
+    time: MediaTime,
+    aspect: f64,
+) -> Vec2 {
+    let (segment, passes) = keyed::read(keyframes, before, after, time);
+    let (Some(first), Some(last)) = (keyframes.first(), keyframes.last()) else {
+        return Vec2::default();
+    };
+    let moved = |x: f64, y: f64| {
+        Vec2::new(
+            finite_f32(offset_by_passes(x, passes, first.value.x, last.value.x)),
+            finite_f32(offset_by_passes(y, passes, first.value.y, last.value.y)),
+        )
+    };
+    let (left, right, amount) = match segment.timed() {
+        Segment::Empty => return Vec2::default(),
+        Segment::At(keyframe) if passes == 0 => return keyframe.value,
+        Segment::At(keyframe) => {
+            return moved(f64::from(keyframe.value.x), f64::from(keyframe.value.y));
+        }
+        Segment::Between(left, right, amount) => (left, right, amount),
+    };
+    if left.out_tangent.is_zero() && right.in_tangent.is_zero() {
+        return moved(
+            lerp(left.value.x, right.value.x, amount),
+            lerp(left.value.y, right.value.y, amount),
+        );
+    }
+    let aspect = screen_aspect(aspect);
+    let point = |value: Vec2| {
+        alpha2_geometry::kurbo::Point::new(f64::from(value.x) * aspect, f64::from(value.y))
+    };
+    let vector = |value: Vec2| {
+        alpha2_geometry::kurbo::Vec2::new(f64::from(value.x) * aspect, f64::from(value.y))
+    };
+    let at = alpha2_geometry::spatial::point_along(
+        point(left.value),
+        vector(left.out_tangent),
+        vector(right.in_tangent),
+        point(right.value),
+        amount,
+    );
+    moved(at.x / aspect, at.y)
 }
 
 /// Nearest finite `f32`; NaN becomes zero.
