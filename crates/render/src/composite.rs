@@ -642,6 +642,37 @@ struct BatchPreparationContext<'a> {
     background: [f32; 4],
 }
 
+pub(crate) const LAYER_SLOT_FLOATS: usize = 16;
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "pixel coordinates far below 2^24"
+)]
+pub(crate) fn layer_slot(
+    visual: LayerTransform,
+    blend_mode: f32,
+    bounds: PixelRect,
+) -> [f32; LAYER_SLOT_FLOATS] {
+    [
+        visual.position[0],
+        visual.position[1],
+        visual.anchor[0],
+        visual.anchor[1],
+        visual.scale[0],
+        visual.scale[1],
+        visual.rotation_degrees.to_radians(),
+        visual.opacity,
+        blend_mode,
+        0.0,
+        0.0,
+        0.0,
+        bounds.x as f32,
+        bounds.y as f32,
+        (bounds.x + bounds.width) as f32,
+        (bounds.y + bounds.height) as f32,
+    ]
+}
+
 /// Writes a batch's `BatchParams` and binds its textures, filling unused slots with the first
 /// layer's. Without `backdrop` the batch composites over the background.
 fn prepare_batch(
@@ -668,30 +699,12 @@ fn prepare_batch(
         context.background[3],
     ];
     values[..controls.len()].copy_from_slice(&controls);
-    for ((layer, bounds, _), slot) in batch
-        .iter()
-        .zip(values[controls.len()..].as_chunks_mut::<16>().0)
-    {
-        let visual = layer.visual;
-        #[allow(clippy::cast_precision_loss)]
-        slot.copy_from_slice(&[
-            visual.position[0],
-            visual.position[1],
-            visual.anchor[0],
-            visual.anchor[1],
-            visual.scale[0],
-            visual.scale[1],
-            visual.rotation_degrees.to_radians(),
-            visual.opacity,
-            layer.blend_mode.shader_value(),
-            0.0,
-            0.0,
-            0.0,
-            bounds.x as f32,
-            bounds.y as f32,
-            (bounds.x + bounds.width) as f32,
-            (bounds.y + bounds.height) as f32,
-        ]);
+    for ((layer, bounds, _), slot) in batch.iter().zip(
+        values[controls.len()..]
+            .as_chunks_mut::<LAYER_SLOT_FLOATS>()
+            .0,
+    ) {
+        *slot = layer_slot(layer.visual, layer.blend_mode.shader_value(), *bounds);
     }
     let uniform = uniforms.write(bytemuck::cast_slice(&values))?;
     let texture = |slot: usize| {

@@ -1,8 +1,8 @@
 use crate::bind_group::OffsetBindGroup;
 use crate::composite::{
-    COMPOSITE_SAMPLE_COST, PassTarget, PixelRect, UNIFORM_BINDING, clear_target, encode_batch,
-    is_degenerate, is_invisible, layer_bounds, layer_samples, stored_format_pipeline,
-    texture_entry, validate_visual,
+    COMPOSITE_SAMPLE_COST, LAYER_SLOT_FLOATS, PassTarget, PixelRect, UNIFORM_BINDING, clear_target,
+    encode_batch, is_degenerate, is_invisible, layer_bounds, layer_samples, layer_slot,
+    stored_format_pipeline, texture_entry, validate_visual,
 };
 use crate::effect_cost::EffectCost;
 use crate::pipeline::CachedPipeline;
@@ -14,8 +14,8 @@ use alpha2_shaders::COMPOSITE_SUM_WGSL;
 pub const MAX_SUM_PLACEMENTS: usize = 64;
 
 const CONTROL_FLOATS: usize = 12;
-const PLACEMENT_FLOATS: usize = 16;
-pub(crate) const SUM_UNIFORM_FLOATS: usize = CONTROL_FLOATS + PLACEMENT_FLOATS * MAX_SUM_PLACEMENTS;
+pub(crate) const SUM_UNIFORM_FLOATS: usize =
+    CONTROL_FLOATS + LAYER_SLOT_FLOATS * MAX_SUM_PLACEMENTS;
 
 const SUM_ENCODE_COST: EffectCost = EffectCost::fixed(0, 3);
 const SUM_DECODE_COST: EffectCost = EffectCost::fixed(0, 3);
@@ -160,32 +160,14 @@ impl Renderer {
         values[..controls.len()].copy_from_slice(&controls);
         for ((index, bounds), slot) in prepared.drawn.iter().zip(
             values[CONTROL_FLOATS..]
-                .as_chunks_mut::<PLACEMENT_FLOATS>()
+                .as_chunks_mut::<LAYER_SLOT_FLOATS>()
                 .0,
         ) {
-            let visual = placements[*index];
-            #[expect(
-                clippy::cast_precision_loss,
-                reason = "pixel coordinates far below 2^24"
-            )]
-            slot.copy_from_slice(&[
-                visual.position[0],
-                visual.position[1],
-                visual.anchor[0],
-                visual.anchor[1],
-                visual.scale[0],
-                visual.scale[1],
-                visual.rotation_degrees.to_radians(),
-                visual.opacity,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                bounds.x as f32,
-                bounds.y as f32,
-                (bounds.x + bounds.width) as f32,
-                (bounds.y + bounds.height) as f32,
-            ]);
+            *slot = layer_slot(
+                placements[*index],
+                crate::BlendMode::Normal.shader_value(),
+                *bounds,
+            );
         }
         let uniform = uniforms.write(bytemuck::cast_slice(&values))?;
         Ok(OffsetBindGroup {

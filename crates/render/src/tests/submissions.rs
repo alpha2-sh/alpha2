@@ -899,6 +899,57 @@ fn a_composite_batch_past_the_budget_is_drawn_in_bands_of_the_same_picture() {
 }
 
 #[test]
+fn a_sum_past_the_budget_is_drawn_in_bands_of_the_same_picture() {
+    let _lock = gpu_test_lock();
+    let gpu = own_device();
+    let renderer = Renderer::new(gpu.clone());
+    let size = RenderSize::new(1920, 1080).expect("size");
+    let views = layer_sources(&renderer, size);
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "an index of at most 64 placements"
+    )]
+    let turning = |from: f32, scale: [f32; 2]| {
+        (0..crate::MAX_SUM_PLACEMENTS)
+            .map(|index| LayerTransform {
+                position: [from + 0.003 * index as f32, 0.45],
+                rotation_degrees: index as f32 * 0.5,
+                ..visual(scale, 1.0 / 64.0)
+            })
+            .collect::<Vec<_>>()
+    };
+    for (name, placements) in [
+        ("whole", turning(0.4, [0.9, 0.9])),
+        ("small", turning(0.3, [0.2, 0.3])),
+    ] {
+        let mut graph = RenderGraph::new(size);
+        let source = graph.add_source(SourceView::from_wgpu(&views[0]));
+        let sum = graph.add_sum(source, placements).expect("sum");
+        let over = graph
+            .add_composite_over(
+                vec![GraphLayer {
+                    source: sum,
+                    visual: visual([1.0, 1.0], 0.8),
+                    blend_mode: BlendMode::Normal,
+                }],
+                crate::Color::rgba(0.2, 0.3, 0.4, 1.0),
+            )
+            .expect("composite");
+        graph.set_output(over).expect("output");
+        let (_, _, whole) = frame_planned_at(&gpu, &renderer, &graph, 0.5);
+        for budgets in [3.0, 6.0, 12.0] {
+            let (planned, longest, cut) = frame_planned_at(&gpu, &renderer, &graph, budgets);
+            assert!(planned.submissions >= 3, "{name}: {planned:?}");
+            assert_within_the_budget(longest, planned, name);
+            assert!(
+                whole == cut,
+                "{name}: the sum banded at {budgets} budgets drew other bytes"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_composite_is_charged_for_the_pixels_and_samples_its_layers_take() {
     let _lock = gpu_test_lock();
     let renderer = Renderer::new(gpu());

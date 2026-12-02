@@ -164,8 +164,10 @@ fn stored_step(format: wgpu::TextureFormat, left: &[u8], right: &[u8]) -> (usize
         })
 }
 
+// The sum and a layer alone are two programs, and Metal, D3D12 and GL compilers contract two
+// programs differently, so the last stored bit can differ.
 #[test]
-fn a_sum_of_one_placement_stores_what_the_layer_alone_stores() {
+fn a_sum_of_one_placement_stores_the_layer_alone_within_a_code() {
     let _lock = gpu_test_lock();
     for gpu in gpus_by_intermediate() {
         let mut renderer = Renderer::new(gpu);
@@ -200,7 +202,7 @@ fn a_sum_of_one_placement_stores_what_the_layer_alone_stores() {
                         assert!(layer.iter().any(|byte| *byte != 0), "{name} draws nothing");
                         let (differing, worst) = stored_step(format, &layer, &sum);
                         assert!(
-                            layer == sum,
+                            worst <= 1.0,
                             "{format:?} {size:?} {space:?} {name}, opaque {opaque}: {differing} \
                              stored values differ, by up to {worst} codes"
                         );
@@ -931,6 +933,61 @@ fn cpu_sums_are_the_same_on_every_thread_count_and_band_height_and_stay_pinned()
         );
     }
     assert_eq!(one_band, PINNED_CPU_SUMS);
+}
+
+#[test]
+fn each_composite_shader_has_the_slots_its_renderer_fills() {
+    for (shader, slots) in [
+        (alpha2_shaders::COMPOSITE_WGSL, COMPOSITE_BATCH_LAYERS),
+        (alpha2_shaders::COMPOSITE_SUM_WGSL, MAX_SUM_PLACEMENTS),
+    ] {
+        assert!(
+            shader.contains(&format!("const BATCH_LAYERS: u32 = {slots}u;")),
+            "{slots}"
+        );
+    }
+}
+
+#[test]
+fn a_sum_on_a_reused_target_leaves_nothing_of_the_frame_before_it() {
+    let _lock = gpu_test_lock();
+    for gpu in gpus_by_intermediate() {
+        let renderer = Renderer::new(gpu);
+        let size = whole_size();
+        let card = rgba_image_texture(&renderer, size, &test_card(size, true))
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let small_sum = || {
+            let mut graph = RenderGraph::new(size);
+            let source = graph.add_source(SourceView::from_wgpu(&card));
+            let sum = graph
+                .add_sum(
+                    source,
+                    moving(
+                        8,
+                        placed([0.3, 0.3], [0.2, 0.2], 0.0, 1.0),
+                        placed([0.4, 0.35], [0.2, 0.2], 0.0, 1.0),
+                    ),
+                )
+                .expect("sum");
+            graph.set_output(sum).expect("output");
+            read_stored(&renderer, &renderer.execute_graph(&graph).expect("draws"))
+        };
+        renderer.clear_texture_pool();
+        let fresh = small_sum();
+        assert!(fresh.iter().any(|byte| *byte != 0));
+        for _ in 0..4 {
+            let mut graph = RenderGraph::new(size);
+            let source = graph.add_source(SourceView::from_wgpu(&card));
+            let once = layer_alone(&mut graph, source, identity(1.0));
+            let twice = layer_alone(&mut graph, once, identity(1.0));
+            graph.set_output(twice).expect("output");
+            drop(renderer.execute_graph(&graph).expect("draws"));
+            assert!(
+                fresh == small_sum(),
+                "a reused target shows the frame before it"
+            );
+        }
+    }
 }
 
 #[test]

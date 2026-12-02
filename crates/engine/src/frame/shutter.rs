@@ -9,6 +9,9 @@ use alpha2_time::MediaTime;
 
 use super::{identity_layer, layer_transform};
 
+const _: () =
+    assert!(alpha2_model::MAX_SHUTTER_SAMPLES as usize <= alpha2_render::MAX_SUM_PLACEMENTS);
+
 #[derive(Copy, Clone, Debug)]
 pub(super) struct FrameMotion {
     shutter: Option<FrameShutter>,
