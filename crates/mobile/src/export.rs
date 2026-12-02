@@ -1182,6 +1182,53 @@ mod tests {
     }
 
     #[test]
+    fn an_export_draws_a_built_in_generator_and_refuses_one_that_is_not_registered() {
+        let second = alpha2_time::TICKS_PER_SECOND;
+        let project = |generator: &str| {
+            json!({
+                "schema_version": 1, "id": "generated", "name": "Generated",
+                "settings": {"width": 64, "height": 48, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+                "sources": [{"id": "made", "kind": "generated", "generator": {"type": "effect",
+                    "effect": {"id": generator, "version": 1}}}],
+                "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+                    {"id": "clip", "source_id": "made",
+                        "timeline_range": {"start": 0, "end": second},
+                        "source_range": {"start": 0, "end": second}}
+                ]}]}
+            })
+        };
+        let export = |name: &str, generator: &str| {
+            let output = std::env::temp_dir()
+                .join(format!("alpha2-mobile-{}-{name}.mp4", std::process::id()));
+            let _ = std::fs::remove_file(&output);
+            let encoders = Arc::new(Encoders::default());
+            let outcome = run(
+                &encoders,
+                crate::ExportRequest {
+                    project_json: project(generator).to_string(),
+                    output_path: output.to_string_lossy().into_owned(),
+                    video_codec: Some("h264".into()),
+                    include_audio: false,
+                    ..crate::ExportRequest::default()
+                },
+            );
+            let written = output.exists();
+            let _ = std::fs::remove_file(&output);
+            (outcome, written)
+        };
+        let (outcome, written) = export("host-generator", "studio.sparkle");
+        assert!(
+            matches!(&outcome, Err(Alpha2Error::Failed { reason, .. })
+                if reason.contains("studio.sparkle@1")),
+            "{outcome:?}"
+        );
+        assert!(!written, "a refused export leaves no output");
+        let (outcome, written) = export("builtin-generator", "alpha2.generator.grid");
+        outcome.expect("a built-in generator exports");
+        assert!(written);
+    }
+
+    #[test]
     fn a_dropped_alpha_reads_as_the_desktop_reports_it() {
         let dropped = alpha2_host_core::video_stream::DroppedLayer {
             code: "alpha-dropped",

@@ -44,6 +44,7 @@ import {
 import {
   bindingBrowserExceptions,
   bitmapUploads,
+  generatorEffects,
   layers,
   layout,
   layoutGrid,
@@ -211,6 +212,8 @@ export const cases = {
   "webgl2-else-if-chain": webgl2ElseIfChain,
   "webgpu-named-inputs": () => namedInputs(false),
   "webgl2-named-inputs": () => namedInputs(true),
+  "webgpu-generator-effects": () => generatorEffects(false),
+  "webgl2-generator-effects": () => generatorEffects(true),
   "webgpu-shapes": () => shapes(false),
   "webgl2-shapes": () => shapes(true),
   "webgpu-layout": () => layout(false),

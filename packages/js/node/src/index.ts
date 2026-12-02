@@ -861,7 +861,10 @@ export interface ExportProjectRequest {
   readonly effectAssets?: Readonly<Record<string, string>>;
   /** Font files for all text, in fallback order. A project that shows text fails without them. */
   readonly fonts?: readonly string[];
-  /** Definitions of custom effects the project uses beyond the built-in catalog. */
+  /**
+   * Definitions of the custom effects, transitions and generators the project uses beyond the
+   * built-in catalog.
+   */
   readonly effects?: readonly EffectDefinition[];
   /** The timeline range to export, in ticks; widened to the frame grid (see `effectiveRange`). */
   readonly startTicks: number;

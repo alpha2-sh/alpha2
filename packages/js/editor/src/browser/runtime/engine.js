@@ -106,7 +106,9 @@ export class Engine {
     this.catalog = effectCatalog;
     return {
       registeredEffects:
-        effectCatalog.effects.length + effectCatalog.transitions.length,
+        effectCatalog.effects.length +
+        effectCatalog.transitions.length +
+        effectCatalog.generators.length,
       failures: [],
       effectCatalog,
     };

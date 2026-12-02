@@ -611,6 +611,7 @@ impl<'a> Context<'a> {
                 }
                 Content::Text(_)
                 | Content::Color(_)
+                | Content::Generator(_)
                 | Content::Shape(_)
                 | Content::Layout(_)
                 | Content::Counter(_) => {
@@ -2295,6 +2296,37 @@ impl<'a> Context<'a> {
         }
     }
 
+    fn area_clip(
+        &mut self,
+        generator: Generator,
+        rect: Rect,
+        (start, end): (i64, i64),
+        opacity: &Opacity,
+    ) -> Clip {
+        let (width, height) = self.canvas_px();
+        let source = self.generated_source(generator);
+        let mut clip = Clip::new(
+            self.clip_id(),
+            source,
+            range(start, end),
+            range(0, end - start),
+        );
+        clip.visual = VisualProperties {
+            correction: None,
+            position: AnimatedPoint::Constant {
+                value: Vec2::new(
+                    (rect.x + 0.5 * rect.width) / width,
+                    (rect.y + 0.5 * rect.height) / height,
+                ),
+            },
+            anchor: Vec2::new(0.5, 0.5),
+            scale: constant(Vec2::new(rect.width / width, rect.height / height)),
+            rotation_degrees: constant(0.0),
+            opacity: opacity.animation(clip.timeline_range),
+        };
+        clip
+    }
+
     #[allow(clippy::too_many_lines)]
     fn emit_visual(
         &mut self,
@@ -2421,30 +2453,30 @@ impl<'a> Context<'a> {
                 lane.clips.push(clip);
             }
             Content::Color(color) => {
-                let (width, height) = self.canvas_px();
-                let source = self.generated_source(Generator::Fill {
+                let fill = Generator::Fill {
                     paint: Paint::Solid { color: *color },
-                });
-                let mut clip = Clip::new(
-                    self.clip_id(),
-                    source,
-                    range(start, end),
-                    range(0, slot.len),
-                );
-                clip.visual = VisualProperties {
-                    correction: None,
-                    position: AnimatedPoint::Constant {
-                        value: Vec2::new(
-                            (rect.x + 0.5 * rect.width) / width,
-                            (rect.y + 0.5 * rect.height) / height,
-                        ),
-                    },
-                    anchor: Vec2::new(0.5, 0.5),
-                    scale: constant(Vec2::new(rect.width / width, rect.height / height)),
-                    rotation_degrees: constant(0.0),
-                    opacity: opacity.animation(clip.timeline_range),
                 };
-                lane.clips.push(clip);
+                lane.clips
+                    .push(self.area_clip(fill, rect, (start, end), &opacity));
+            }
+            Content::Generator(generator) => {
+                let whole = range(0, slot.len);
+                let effect = ClipEffect {
+                    id: generator.id.clone(),
+                    version: generator.version,
+                    params: generator
+                        .params
+                        .iter()
+                        .map(|(name, anim)| (name.clone(), animated(anim, whole)))
+                        .collect(),
+                    resources: BTreeMap::new(),
+                };
+                lane.clips.push(self.area_clip(
+                    Generator::Effect { effect },
+                    rect,
+                    (start, end),
+                    &opacity,
+                ));
             }
             Content::Layout(root) => {
                 let (width, height) = self.canvas_px();
@@ -3435,6 +3467,11 @@ fn still_source(source: &MediaSource) -> bool {
                     Generator::Text { text, style } => {
                         style.animators.is_empty() && style.highlight.is_none() && !text.varies()
                     }
+                    Generator::Effect { effect }
+                        if !effect.id.starts_with(alpha2_model::BUILTIN_EFFECT_PREFIX) =>
+                    {
+                        false
+                    }
                     other => !serde_json::to_string(other)
                         .is_ok_and(|text| text.contains("\"keyframes\"")),
                 })
@@ -4256,6 +4293,7 @@ pub(crate) fn issue_text(issue: &alpha2_model::GeneratorIssue) -> String {
         alpha2_model::GeneratorIssue::TextRun { run } => {
             format!("text run {run} has a style out of range")
         }
+        alpha2_model::GeneratorIssue::Effect { id, problem } => format!("effect {id} {problem}"),
     }
 }
 

@@ -25,7 +25,7 @@ class FakeRegistry {
     return new FakeRegistry(canvas);
   }
   builtinCatalog() {
-    return JSON.stringify({ effects: [], transitions: [] });
+    return JSON.stringify({ effects: [], transitions: [], generators: [] });
   }
   setResultCacheBudget(bytes) {
     this.budgets.push(bytes);

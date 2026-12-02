@@ -637,11 +637,23 @@ fn frame_effects<'a>(frame: &'a FrameDesc) -> impl Iterator<Item = (&'a str, u32
         .flat_map(|clip| clip.composition.into_iter().chain(clip.source_composition))
         .flat_map(|composition| composition.plan().effects())
         .map(|effect| (effect.id.as_str(), effect.version));
+    let generator_effects = frame.visual.iter().filter_map(|clip| match clip.generator {
+        Some(Generator::Effect { effect })
+            if clip
+                .composition
+                .is_none_or(|composition| composition.plan().uses_clip()) =>
+        {
+            Some((effect.id.as_str(), effect.version))
+        }
+        _ => None,
+    });
     let transition_effects = frame
         .transitions
         .iter()
         .map(|transition| (transition.effect.id(), transition.effect.version()));
-    composition_effects.chain(transition_effects)
+    composition_effects
+        .chain(transition_effects)
+        .chain(generator_effects)
 }
 
 /// Checks that `renderer` draws every effect `frame` uses, naming the first missing one
@@ -1328,7 +1340,7 @@ fn adjusted_scene<'a>(
     let mask = if clip.masks.is_empty() && placement == identity_layer(backdrop).visual {
         None
     } else {
-        let frame = generator_node(graph, &OPAQUE_WHITE, runtime);
+        let frame = fill_node(graph, &OPAQUE_WHITE, runtime);
         let cut = mask_node(graph, frame, clip.masks, time, runtime, &clip.data)?;
         Some(
             graph
@@ -1354,10 +1366,8 @@ fn adjusted_scene<'a>(
     Ok(scene)
 }
 
-static OPAQUE_WHITE: Generator = Generator::Fill {
-    paint: alpha2_model::Paint::Solid {
-        color: alpha2_model::Rgba::new(1.0, 1.0, 1.0, 1.0),
-    },
+static OPAQUE_WHITE: alpha2_model::Paint = alpha2_model::Paint::Solid {
+    color: alpha2_model::Rgba::new(1.0, 1.0, 1.0, 1.0),
 };
 
 fn background_color(background: Option<Rgb>) -> Color {
@@ -1456,7 +1466,15 @@ fn clip_picture<'a>(
                 .ok_or(RenderError::InvalidGraph)?;
             Ok(shapes_node(graph, plan, clip.source_time))
         }
-        (Some(generator), _) => Ok(generator_node(graph, generator, runtime)),
+        (Some(Generator::Effect { effect }), _) => generator_effect_node(
+            renderer,
+            graph,
+            effect,
+            clip.source_time,
+            clip.data,
+            runtime,
+        ),
+        (Some(Generator::Fill { paint }), _) => Ok(fill_node(graph, paint, runtime)),
         (None, Some(frame)) => Ok(frame.add_to(graph)),
         (None, None) => Err(RenderError::InvalidGraph),
     }
@@ -1474,16 +1492,38 @@ fn shapes_node(graph: &mut RenderGraph<'_>, plan: &ShapesPlan, time: MediaTime) 
 }
 
 /// A fill is timeless, so its node has the same cache key in every frame.
-fn generator_node(
+fn fill_node(
     graph: &mut RenderGraph<'_>,
-    generator: &alpha2_model::Generator,
+    paint: &alpha2_model::Paint,
     runtime: EffectRuntime,
 ) -> RenderNodeId {
     graph.add_generator(
         EffectId::from_static(GENERATOR_EFFECT_ID, 1),
-        crate::generated::generator_params(generator),
+        crate::generated::fill_params(paint),
         timeless(runtime),
     )
+}
+
+fn generator_effect_node<'a>(
+    renderer: &dyn EffectCatalog,
+    graph: &mut RenderGraph<'a>,
+    effect: &'a alpha2_model::ClipEffect,
+    picture_time: MediaTime,
+    context: SampleContext<'a>,
+    runtime: EffectRuntime,
+) -> Result<RenderNodeId, RenderError> {
+    let id = project_effect_id(renderer, &effect.id, effect.version)?;
+    let active = ActiveEffect::new(effect, picture_time, context);
+    let params = effect_params(renderer, &id, active);
+    let runtime = effect_runtime(
+        renderer,
+        &id,
+        EffectRuntime {
+            time: picture_time,
+            ..runtime
+        },
+    );
+    Ok(graph.add_generator_with_resources(id, params, effect_resources(active), runtime))
 }
 
 #[derive(Clone, Copy)]
@@ -1574,7 +1614,12 @@ fn step_node<'a>(
 ) -> Result<RenderNodeId, RenderError> {
     let input = |step: usize| step_input(built, step);
     let node = match op {
-        StepOp::Clip | StepOp::Media { .. } => return Err(RenderError::InvalidGraph),
+        StepOp::Clip
+        | StepOp::Media { .. }
+        | StepOp::Generator {
+            generator: Generator::Text { .. } | Generator::Layout { .. },
+            ..
+        } => return Err(RenderError::InvalidGraph),
         StepOp::Generator {
             generator: Generator::Shapes { .. },
             start,
@@ -1587,7 +1632,18 @@ fn step_node<'a>(
             let at = MediaTime(time.ticks().saturating_add(start.ticks()));
             shapes_node(graph, plan, at)
         }
-        StepOp::Generator { generator, .. } => generator_node(graph, generator, runtime),
+        StepOp::Generator {
+            generator: Generator::Effect { effect },
+            start,
+            ..
+        } => {
+            let at = MediaTime(time.ticks().saturating_add(start.ticks()));
+            generator_effect_node(renderer, graph, effect, at, context, runtime)?
+        }
+        StepOp::Generator {
+            generator: Generator::Fill { paint },
+            ..
+        } => fill_node(graph, paint, runtime),
         StepOp::Effect {
             input: from,
             inputs,

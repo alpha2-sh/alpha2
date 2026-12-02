@@ -867,7 +867,7 @@ mod schema {
         ),
         (
             "ClipEffect.params",
-            "holder: transition timeline, effect node composition",
+            "holder: transition timeline, effect node composition, generator picture",
         ),
         (
             "ShapeMask.feather",

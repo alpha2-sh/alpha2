@@ -1093,6 +1093,7 @@ fn only_the_listed_builtins_read_the_time() {
     let reading: Vec<String> = crate::builtin_effect_definitions()
         .into_iter()
         .chain(crate::builtin_transition_definitions())
+        .chain(crate::builtin_generator_definitions())
         .chain(crate::builtins::internal_effect_definitions())
         .chain([crate::chroma_key_definition(), crate::lut_3d_definition()])
         .filter(|definition| crate::registry::body_reads_time(&definition.wgsl_body))

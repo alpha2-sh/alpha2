@@ -27,6 +27,7 @@ mod composition;
 mod data_driven;
 mod effects_and_transitions;
 mod export_steps;
+mod generators;
 mod layers;
 mod layout;
 mod missing_sources;
