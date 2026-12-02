@@ -465,12 +465,16 @@ class TrackBuilder:
         id: str | None = None,
         effects: Sequence[ClipEffect] | None = None,
         preserve_pitch: bool | None = None,
+        pitch_cents: float | None = None,
         **fields: Any,
     ) -> str:
         """Places a clip of ``source``; returns its id.
 
         ``source_duration`` defaults to ``duration``; twice ``duration`` plays twice as fast, and
-        ``preserve_pitch`` then time-stretches instead of resampling. ``effects``
+        ``preserve_pitch`` then time-stretches instead of resampling. ``pitch_cents`` (-2400 to
+        2400) shifts the pitch without changing the length: from the source's pitch with
+        ``preserve_pitch``, else from the pitch the speed gives. It suits speech and intervals of
+        a few semitones; music and wide intervals sound rougher. ``effects``
         (:func:`alpha2.effect`) adds a composition chaining them. ``fields`` are other clip fields:
         ``visual`` (:func:`alpha2.visual`), ``composition``, ``blend_mode``, ``masks``, and so on.
 
@@ -495,6 +499,8 @@ class TrackBuilder:
             clip["composition"] = {"id": self._project._effect_chain(effects)}
         if preserve_pitch is not None:
             clip["audio"] = {**clip.get("audio", {}), "preserve_pitch": preserve_pitch}
+        if pitch_cents is not None:
+            clip["audio"] = {**clip.get("audio", {}), "pitch_cents": pitch_cents}
         clip.update(
             {
                 "id": clip_id,

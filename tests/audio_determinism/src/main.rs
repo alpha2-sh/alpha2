@@ -20,5 +20,8 @@ fn main() {
     println!("{:016x}", alpha2_audio_determinism::stretch_hash());
     println!("{:016x}", alpha2_audio_determinism::bus_mix_hash());
     println!("{:016x}", alpha2_audio_determinism::tapped_bus_hash());
-    println!("{:016x}", alpha2_audio_determinism::mapped_mix_hash());
+    println!(
+        "{:016x}",
+        alpha2_audio_determinism::mapped_and_pitched_mix_hash()
+    );
 }

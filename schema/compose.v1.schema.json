@@ -7472,6 +7472,14 @@
               "description": "The file. It becomes the source's locator and the export's asset.",
               "type": "string"
             },
+            "pitch_cents": {
+              "description": "Shifts the pitch of a video's sound by this many cents (100 to a semitone), within\n2,400 either way, without changing its length. It suits speech and intervals of a few\nsemitones; music and wide intervals sound rougher. Default 0. A video that loops takes\nnone.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "preserve_pitch": {
               "description": "Keeps a video's sound at its pitch when `speed` is not 1 (time-stretched instead of\nresampled). Default true.",
               "type": [

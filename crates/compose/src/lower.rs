@@ -394,6 +394,7 @@ pub(crate) struct VideoContent {
     /// Source ticks per timeline tick.
     pub speed: f64,
     pub preserve_pitch: bool,
+    pub pitch_cents: f32,
     pub looped: bool,
     pub volume: f32,
     pub muted: bool,
@@ -1844,6 +1845,16 @@ impl Context<'_> {
                         format!("{speed} is not a speed: it is positive"),
                     ));
                 }
+                let pitch_cents = media.pitch_cents.unwrap_or(0.0);
+                if !pitch_cents.is_finite() || pitch_cents.abs() > alpha2_model::MAX_PITCH_CENTS {
+                    return Err(Self::error(
+                        &format!("{path}.pitch_cents"),
+                        format!(
+                            "{pitch_cents} is outside -{0}..={0} (cents)",
+                            alpha2_model::MAX_PITCH_CENTS
+                        ),
+                    ));
+                }
                 let rate = facts.frame_rate.unwrap_or(self.rate);
                 let frame_ticks = rate
                     .frame_start(1)
@@ -1856,6 +1867,7 @@ impl Context<'_> {
                     trim_end,
                     speed,
                     preserve_pitch: media.preserve_pitch.unwrap_or(true),
+                    pitch_cents,
                     looped: media.r#loop,
                     when_short: media.when_short,
                     when_long: media.when_long.unwrap_or(crate::spec::WhenLong::Trim),

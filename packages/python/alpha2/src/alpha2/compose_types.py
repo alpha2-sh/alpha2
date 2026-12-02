@@ -1522,6 +1522,12 @@ class NodeMedia(TypedDict):
     """Opacity, 0..=1. Default 1."""
     path: str
     """The file. It becomes the source's locator and the export's asset."""
+    pitch_cents: NotRequired[float | None]
+    """Shifts the pitch of a video's sound by this many cents (100 to a semitone), within
+    2,400 either way, without changing its length. It suits speech and intervals of a few
+    semitones; music and wide intervals sound rougher. Default 0. A video that loops takes
+    none.
+    """
     preserve_pitch: NotRequired[bool | None]
     """Keeps a video's sound at its pitch when `speed` is not 1 (time-stretched instead of
     resampled). Default true.

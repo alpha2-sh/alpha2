@@ -52,13 +52,13 @@ pub use animation::{
 };
 pub use audio::{
     AUDIO_EFFECT_STATE_MARGIN_MS, AudioBus, AudioEffect, AudioEffectParam, AudioNodeRef,
-    AudioProperties, AudioSend, ChannelMap, ChannelTerm, Detector, DetectorFilter,
+    AudioProperties, AudioRead, AudioSend, ChannelMap, ChannelTerm, Detector, DetectorFilter,
     EQ_FREQUENCY_RANGE_HZ, EQ_Q_RANGE, EqBand, EqBandKind, FadeShape, Limiter, MAX_AUDIO_BUSES,
     MAX_AUDIO_DELAY_MS, MAX_AUDIO_EFFECTS, MAX_AUDIO_SENDS, MAX_CHAIN_EFFECTS, MAX_CHANNEL_GAIN,
     MAX_COMPRESSOR_RATIO, MAX_DELAY_FEEDBACK, MAX_DELAY_MS, MAX_ENVELOPE_MS, MAX_EQ_BANDS,
     MAX_EQ_GAIN_DB, MAX_EXPANDER_RANGE_DB, MAX_GAIN, MAX_HOLD_MS, MAX_KNEE_DB, MAX_LOOKAHEAD_MS,
-    MAX_MAKEUP_DB, MAX_MATRIX_GAIN, MIN_LEVEL_DB, MasterAudio, REVERB_DELAY_MS, SendTap,
-    TrackAudio,
+    MAX_MAKEUP_DB, MAX_MATRIX_GAIN, MAX_PITCH_CENTS, MIN_LEVEL_DB, MasterAudio, REVERB_DELAY_MS,
+    SendTap, TrackAudio,
 };
 pub use audio_load::AudioEffectLoad;
 pub use audio_routing::{

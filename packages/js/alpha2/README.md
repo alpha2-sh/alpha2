@@ -75,6 +75,8 @@ A `waiting` ticket names the source frames the next frame needs (`missingFrames`
 
 The engine mixes the project's audio. The application uploads each source's decoded audio, resampled to the project's sample rate (`uploadAudioBlock`), and `renderAudio` mixes a block of the timeline: clip gain, pan and fades, effects, track mute and solo, ducking, and the master bus. A block that needs audio the engine does not have yet is listed by `audioMissingSources` rather than mixed with a gap.
 
+A clip at a speed other than 1 is resampled, so its pitch moves with its speed, unless `audio.preserve_pitch` time-stretches it instead. `audio.pitch_cents` (-2400 to 2400; 100 cents are a semitone) shifts a clip's pitch without changing its length: from the source's pitch with `preserve_pitch`, from the pitch the speed gives without it. The shift is a time stretch followed by resampling, so formants move with the pitch: it is fit for speech and for intervals of a few semitones, while music and wide intervals sound rougher. Loops and freezes take neither.
+
 For preview, `alpha2/audio-timeline` moves the mixed blocks to the audio thread through a ring in shared memory, which needs a cross-origin isolated page (`canShareAudioMemory()` says whether this page is one), and `alpha2/audio-worklet` plays them in an AudioWorklet. `alpha2/loudness` measures loudness (ITU-R BS.1770-4, EBU R128) and plans normalization; `alpha2/waveform` computes waveform summaries.
 
 ## Extract data

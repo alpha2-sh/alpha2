@@ -330,6 +330,7 @@ pub fn project_limits_json() -> Value {
         ),
         ("MAX_SEQUENCE_FRAMES", json!(crate::MAX_SEQUENCE_FRAMES)),
         ("MAX_CHANNEL_GAIN", json!(crate::MAX_CHANNEL_GAIN)),
+        ("MAX_PITCH_CENTS", json!(crate::MAX_PITCH_CENTS)),
         (
             "MAX_AUDIO_CHANNELS",
             json!(alpha2_media::MAX_AUDIO_CHANNELS),

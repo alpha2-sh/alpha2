@@ -37,7 +37,7 @@ impl ActiveAudioClip<'_> {
     /// freeze.
     ///
     /// The mixer resamples, so a rate of 2 raises pitch an octave unless `preserve_pitch`
-    /// time-stretches instead.
+    /// time-stretches instead; `pitch_cents` moves the pitch from either by its own interval.
     #[must_use]
     pub fn speed(&self) -> f64 {
         match self.time_map {

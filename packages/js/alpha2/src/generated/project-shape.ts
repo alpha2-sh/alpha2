@@ -434,6 +434,7 @@ export const PROJECT_SHAPE: unknown = {
           $ref: "#/$defs/Animated_float",
           default: { mode: "constant", value: 0 },
         },
+        pitch_cents: { format: "float", type: "number" },
         preserve_pitch: { type: "boolean" },
         stream: {
           format: "uint32",

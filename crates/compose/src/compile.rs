@@ -2427,8 +2427,12 @@ impl<'a> Context<'a> {
                     clip.audio.gain = constant(video.volume);
                     clip.audio.muted = video.muted;
                     // At speed 1 the document stays unchanged.
-                    clip.audio.preserve_pitch = video.preserve_pitch;
-                    clip.audio.preserve_pitch = clip.stretches_audio();
+                    let plays = matches!(clip.time_map, TimeMap::Forward | TimeMap::Reverse);
+                    let sped = clip.timeline_range.duration() != clip.source_range.duration();
+                    clip.audio.preserve_pitch = video.preserve_pitch && plays && sped;
+                    if plays {
+                        clip.audio.pitch_cents = video.pitch_cents;
+                    }
                 }
                 lane.clips = clips;
             }
@@ -3205,6 +3209,12 @@ fn video_plan(
             return Err(ComposeError::new(
                 &format!("{path}.speed"),
                 "a video that loops (loop, when_short loop or a longest_loop grid) plays at speed 1",
+            ));
+        }
+        if video.pitch_cents != 0.0 {
+            return Err(ComposeError::new(
+                &format!("{path}.pitch_cents"),
+                "a video that loops (loop, when_short loop or a longest_loop grid) keeps its pitch",
             ));
         }
         return Ok(VideoPlan::Loop);
