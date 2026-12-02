@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Writes tests/cases/host-parity-effects-project.json: every built-in effect and transition. A
-// built-in missing from the tables fails the browser parity check. `--check` fails when stale.
+// Writes tests/cases/host-parity-effects-project.json: every built-in effect, transition and
+// generator. A built-in missing from the tables fails the browser parity check. `--check` fails
+// when stale.
 //
 //   node scripts/generate-effects-project.mjs [--check]
 
@@ -14,6 +15,7 @@ const projectPath = join(root, "tests/cases/host-parity-effects-project.json");
 const EFFECT_TICKS = 10_000;
 const CHAIN_TICKS = 35_000;
 const TRANSITION_TICKS = 15_000;
+const GENERATOR_TICKS = 10_000;
 const VIDEO_STARTS = [0, 20_000, 40_000, 60_000, 80_000];
 
 const float = (value) => ({ type: "float", value });
@@ -316,6 +318,81 @@ const TRANSITIONS = [
   ["water-drop"],
 ];
 
+/** @type {[string, EffectSettings & { ramps?: Record<string, [unknown, unknown]> }][]} */
+const GENERATORS = [
+  [
+    "fractal-noise",
+    {
+      params: {
+        scale: float(5),
+        stretch: vec2([2, 1]),
+        rotation: float(20),
+        offset: vec2([0.1, -0.2]),
+        complexity: float(4.5),
+        sub_influence: float(0.6),
+        sub_scaling: float(0.4),
+        contrast: float(1.4),
+        brightness: float(-0.05),
+        seed: float(7),
+      },
+      ramps: { evolution: [float(0), float(120)] },
+    },
+  ],
+  [
+    "fractal-noise",
+    {
+      params: { kind: choice(1), scale: float(3), complexity: float(3) },
+      ramps: { offset: [vec2([0, 0]), vec2([0.3, 0.1])] },
+    },
+  ],
+  [
+    "cellular-noise",
+    {
+      params: { scale: float(5), jitter: float(0.8), rotation: float(15) },
+      ramps: { evolution: [float(0), float(90)] },
+    },
+  ],
+  [
+    "cellular-noise",
+    {
+      params: { kind: choice(1), scale: float(4), seed: float(3) },
+      ramps: { offset: [vec2([0, 0]), vec2([0.2, 0.1])] },
+    },
+  ],
+  [
+    "cellular-noise",
+    {
+      params: { kind: choice(2), scale: float(4), invert: bool(true) },
+      ramps: { evolution: [float(30), float(150)] },
+    },
+  ],
+  [
+    "checkerboard",
+    {
+      params: {
+        size: float(0.2),
+        color_a: color([0.9, 0.3, 0.1, 1]),
+        color_b: color([0.1, 0.2, 0.6, 0.5]),
+        rotation: float(25),
+      },
+      ramps: { offset: [vec2([0, 0]), vec2([0.15, 0.05])] },
+    },
+  ],
+  [
+    "grid",
+    {
+      params: {
+        size: float(0.25),
+        line_width: float(0.03),
+        color: color([0.2, 0.8, 0.9, 1]),
+        background: color([0.3, 0.1, 0.3, 0.6]),
+        offset: vec2([0.05, 0.1]),
+      },
+      ramps: { rotation: [float(0), float(40)] },
+    },
+  ],
+];
+
 function constants(values) {
   return Object.fromEntries(
     Object.entries(values).map(([name, value]) => [
@@ -335,6 +412,43 @@ function effect(id, { params, resources } = {}) {
     version: 1,
     ...(params ? { params: constants(params) } : {}),
     ...(resources ? { resources } : {}),
+  };
+}
+
+function ramps(values) {
+  return Object.fromEntries(
+    Object.entries(values).map(([name, [from, to]]) => [
+      name,
+      {
+        mode: "keyframes",
+        keyframes: [
+          { time: 0, value: from, interpolation: { type: "linear" } },
+          {
+            time: GENERATOR_TICKS,
+            value: to,
+            interpolation: { type: "hold" },
+          },
+        ],
+      },
+    ]),
+  );
+}
+
+function generatorSource([name, settings], index) {
+  return {
+    id: `generator-${index}`,
+    kind: "generated",
+    generator: {
+      type: "effect",
+      effect: {
+        id: `alpha2.generator.${name}`,
+        version: 1,
+        params: {
+          ...constants(settings.params ?? {}),
+          ...ramps(settings.ramps ?? {}),
+        },
+      },
+    },
   };
 }
 
@@ -407,10 +521,20 @@ function project() {
       effect: effect(`alpha2.transition.${name}`, settings),
     };
   });
+  const generatorsStart = chainStart + TRANSITIONS.length * step + CHAIN_TICKS;
+  const generatorClips = GENERATORS.map((_, index) => ({
+    id: `generator-${index}`,
+    source_id: `generator-${index}`,
+    timeline_range: {
+      start: generatorsStart + index * GENERATOR_TICKS,
+      end: generatorsStart + (index + 1) * GENERATOR_TICKS,
+    },
+    source_range: { start: 0, end: GENERATOR_TICKS },
+  }));
   return {
     schema_version: 1,
     id: "host-parity-effects",
-    name: "Host parity: every built-in effect, and every built-in transition between a video and a still",
+    name: "Host parity: every built-in effect, every built-in transition between a video and a still, and every built-in generator",
     settings: {
       width: 96,
       height: 64,
@@ -420,6 +544,7 @@ function project() {
     sources: [
       { id: "video", locator: "fixture://parity-rgb", kind: "video" },
       { id: "still", locator: "fixture://parity-image", kind: "image" },
+      ...GENERATORS.map(generatorSource),
     ],
     effect_resources: [
       { id: "grade", kind: "lut3d", locator: "fixture://parity-grade" },
@@ -431,7 +556,7 @@ function project() {
           id: "base",
           name: "Base",
           kind: "video",
-          clips: [...effectClips, ...chainClips],
+          clips: [...effectClips, ...chainClips, ...generatorClips],
           transitions,
         },
       ],
