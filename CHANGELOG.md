@@ -358,6 +358,22 @@ All notable changes to this project are documented in this file.
   `export_effective_range`, `extract::TimelineAudioRead` (the blocks of the project mix a timeline
   audio need asks for, with the resampling and the mono mean, shared by every surface) and
   `extract::TIMELINE_MIX_BLOCK`. `alpha2-host-core`: `timeline_audio::TimelineAudioSupplier`.
+- `audioRouting` in `alpha2/project`: the routing the engine mixes, as `Project::audio_routing`
+  and `AudioRouting::liveness` resolve it, or every problem that stops it from resolving. It gives
+  every track and bus in mixing order, every output, send and effect key with whether it carries
+  signal under mute and solo, and whether each track and bus is heard and mixed.
+  `tests/cases/audio-routing-corpus.json` holds both to the same answers.
+- Preview meters in `@alpha2-sh/editor/browser`: `subscribeAudioLevels(listener)` on the bridge
+  calls `listener` with `{ timelineSample, frames, nodes: [{ node, peak, rms }] }` for every block
+  of preview audio once it is heard, output latency and the audio offset included, whether the
+  preview renders in a worker or on the main thread. `node` is `{ track }`, `{ bus }` or `"master"`.
+  The engine measures levels only while a listener is subscribed.
+- `pathToKeys` in `alpha2/curves` (`alpha2_eval::curves::path_to_keys`): a position on a path
+  written as position keyframes over a range, tracing the same path at the same speed. The
+  distance is cut where it turns back and where it passes a vertex, each part becomes the piece of
+  the path it covers with its own timing curve, and the result is off by at most the travel of one
+  tick next to a cut. `alpha2_geometry::spatial::segment_fractions` gives where each segment of a
+  path starts as a fraction of its length.
 
 ### Changed
 
