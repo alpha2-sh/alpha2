@@ -271,6 +271,7 @@ fn media_nodes_show_visual_sources_only() {
     let media = |source: &str| NodeOp::Media {
         source_id: SourceId::new(source).expect("non-empty"),
         start: MediaTime(0),
+        frame_interpolation: crate::FrameInterpolation::Hold,
     };
     project.compositions[0].nodes[4].op = media("source-a");
     project.validate().expect("a video source");
@@ -544,6 +545,7 @@ fn sources_read_through_a_shown_composition_are_used() {
     project.compositions[0].nodes[4].op = NodeOp::Media {
         source_id: still.clone(),
         start: MediaTime(0),
+        frame_interpolation: crate::FrameInterpolation::Hold,
     };
     project.validate().expect("valid");
     assert_eq!(used(&project), ["source-a"]);
@@ -709,6 +711,7 @@ fn compositions_may_not_use_themselves() {
         NodeOp::Media {
             source_id: alpha2_media::SourceId::new("wrapped").expect("non-empty"),
             start: MediaTime::ZERO,
+            frame_interpolation: crate::FrameInterpolation::Hold,
         },
     ));
     assert!(matches!(
@@ -741,6 +744,7 @@ fn project_with_composition_sources() -> Project {
         NodeOp::Media {
             source_id: alpha2_media::SourceId::new("title").expect("non-empty"),
             start: MediaTime::ZERO,
+            frame_interpolation: crate::FrameInterpolation::Hold,
         },
     )];
     reads.output = input("title");
@@ -840,6 +844,7 @@ fn compositions_nest_at_most_the_depth_drawing_one_recurses_through() {
     project.compositions[MAX_COMPOSITION_DEPTH - 1].nodes[0].op = NodeOp::Media {
         source_id: alpha2_media::SourceId::new("last").expect("non-empty"),
         start: MediaTime::ZERO,
+        frame_interpolation: crate::FrameInterpolation::Hold,
     };
     assert!(matches!(
         project.validate(),

@@ -128,6 +128,7 @@ fn an_adjustment_clip_needs_no_source_frame_and_reports_its_media_steps() {
                 NodeOp::Media {
                     source_id: grain.clone(),
                     start: MediaTime(500),
+                    frame_interpolation: alpha2_model::FrameInterpolation::Hold,
                 },
             ),
             CompositionNode::new(
@@ -1264,6 +1265,7 @@ fn the_planner_finds_each_composition_and_source_in_time_linear_in_the_plans() {
                     NodeOp::Media {
                         source_id: source.clone(),
                         start: MediaTime::ZERO,
+                        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
                     },
                 ),
                 node(
@@ -1575,4 +1577,244 @@ fn a_generator_effect_is_listed_with_the_projects_effects_where_it_is_drawn() {
     let index = ActiveIndex::build(&as_node).expect("valid project");
     let frame = evaluate(&as_node, &index, MediaTime(175)).expect("matching index");
     assert!(!frame.visual[0].needs_source());
+}
+
+const CORPUS_PROJECTS: [(&str, u64, u64); 17] = [
+    ("builder-tutorial-project.json", 30, 0xc59d_4bc4_82b2_1e35),
+    ("host-audio-export-project.json", 12, 0xb9ba_5307_2686_0a31),
+    ("host-decoder-session-grid.json", 270, 0x63ab_15cb_10a6_0e34),
+    (
+        "host-first-frame-small-layer-project.json",
+        30,
+        0x71b6_4735_2181_69d1,
+    ),
+    (
+        "host-parity-complex-project.json",
+        68,
+        0x0546_7626_ce96_7292,
+    ),
+    (
+        "host-parity-effects-project.json",
+        989,
+        0x42a9_e3af_becf_712c,
+    ),
+    (
+        "host-parity-extensions-project.json",
+        60,
+        0xb2a3_bc7f_f755_eca8,
+    ),
+    ("host-parity-hdr-project.json", 12, 0x69c1_95dc_a134_d161),
+    ("host-parity-layout-project.json", 0, 0xcbf2_9ce4_8422_2325),
+    (
+        "host-parity-orientation-project.json",
+        16,
+        0x9466_6050_6ac5_b103,
+    ),
+    ("host-parity-project.json", 1, 0xfe44_b05c_d48e_cc70),
+    ("host-parity-shapes-project.json", 36, 0xe42e_cb4f_dabc_21dd),
+    (
+        "host-shared-source-export-project.json",
+        30,
+        0x7bbe_4890_b9cb_9065,
+    ),
+    (
+        "host-time-offset-export-project.json",
+        58,
+        0x666e_7d2e_196f_aa73,
+    ),
+    ("host-video-export-project.json", 30, 0x17f2_29ec_9e1b_0af1),
+    ("rich-text-project.json", 0, 0xcbf2_9ce4_8422_2325),
+    ("text-fit-project.json", 0, 0xcbf2_9ce4_8422_2325),
+];
+
+fn corpus_needs(file: &str) -> (u64, u64) {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/cases")
+        .join(file);
+    let text = std::fs::read_to_string(path).expect("corpus project");
+    let project: Project = serde_json::from_str(&text).expect("a project");
+    let index = ActiveIndex::build(&project).expect("indexes");
+    let end = project
+        .timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .map(|clip| clip.timeline_range.end().ticks())
+        .max()
+        .unwrap_or(0);
+    let rate = project.settings.frame_rate;
+    let mut hash = FNV_OFFSET;
+    let mut count = 0;
+    let mut frame = 0_i64;
+    loop {
+        let time = MediaTime(
+            frame * alpha2_time::TICKS_PER_SECOND * i64::from(rate.denominator())
+                / i64::from(rate.numerator()),
+        );
+        if time.ticks() >= end {
+            break;
+        }
+        for need in frame_needs(&project, &index, time).expect("needs") {
+            assert!(!need.following, "{file} at {}", time.ticks());
+            let line = format!(
+                "{}|{}|{}|{}|{}\n",
+                time.ticks(),
+                need.clip_id.as_str(),
+                need.reader
+                    .as_ref()
+                    .map_or("", alpha2_model::NodeId::as_str),
+                need.source_id.as_str(),
+                need.media_time.ticks(),
+            );
+            for byte in line.bytes() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME);
+            }
+            count += 1;
+        }
+        frame += 1;
+    }
+    (count, hash)
+}
+
+#[test]
+fn a_clip_that_does_not_mix_asks_as_before() {
+    for (file, needs, hash) in CORPUS_PROJECTS {
+        let found = corpus_needs(file);
+        assert_eq!(found, (needs, hash), "{file}");
+    }
+}
+
+fn mixing_document(tracks: &str, compositions: &str) -> Project {
+    let json = format!(
+        r#"{{
+          "schema_version": 1, "id": "p", "name": "P",
+          "settings": {{ "width": 64, "height": 36, "frame_rate": {{ "num": 30, "den": 1 }}, "sample_rate": 48000 }},
+          "sources": [
+            {{ "id": "video", "kind": "video", "locator": "asset://video" }},
+            {{ "id": "other", "kind": "video", "locator": "asset://other" }},
+            {{ "id": "still", "kind": "image", "locator": "asset://still" }}
+          ],
+          "compositions": [ {compositions} ],
+          "timeline": {{ "tracks": [ {tracks} ] }}
+        }}"#
+    );
+    Project::from_json(&json).expect("a valid project")
+}
+
+fn mixing_track(id: &str, source: &str, rest: &str) -> String {
+    format!(
+        r#"{{ "id": "{id}", "name": "{id}", "kind": "video", "clips": [
+          {{ "id": "{id}-clip", "source_id": "{source}",
+            "timeline_range": {{ "start": 0, "end": 120000 }},
+            "source_range": {{ "start": 0, "end": 120000 }} {rest} }} ] }}"#
+    )
+}
+
+fn needs_at(project: &Project, ticks: i64) -> Vec<(String, Option<String>, String, i64, bool)> {
+    let index = ActiveIndex::build(project).expect("indexes");
+    frame_needs(project, &index, MediaTime(ticks))
+        .expect("needs")
+        .into_iter()
+        .map(|need| {
+            (
+                need.clip_id.as_str().to_owned(),
+                need.reader.map(|reader| reader.as_str().to_owned()),
+                need.source_id.as_str().to_owned(),
+                need.media_time.ticks(),
+                need.following,
+            )
+        })
+        .collect()
+}
+
+const MIXES: &str = r#", "frame_interpolation": "mix""#;
+
+#[test]
+fn a_mixing_clip_asks_for_the_following_frame() {
+    let echo = r#"{ "id": "look", "nodes": [
+        { "id": "clip", "op": { "type": "clip" } },
+        { "id": "earlier", "op": { "type": "time_offset", "input": "clip", "offset": -8000 } },
+        { "id": "both", "op": { "type": "merge", "layers": [ { "input": "earlier" }, { "input": "clip" } ] } }
+      ], "output": "both" }"#;
+    let shown = r#", "composition": { "id": "look" }"#;
+    for (rest, following) in [(format!("{MIXES}{shown}"), true), (shown.to_owned(), false)] {
+        let project = mixing_document(&mixing_track("v", "video", &rest), echo);
+        let mut needs = needs_at(&project, 30_000);
+        needs.sort();
+        assert_eq!(
+            needs,
+            [
+                (
+                    "v-clip".to_owned(),
+                    None,
+                    "video".to_owned(),
+                    30_000,
+                    following
+                ),
+                (
+                    "v-clip".to_owned(),
+                    Some("earlier/clip".to_owned()),
+                    "video".to_owned(),
+                    22_000,
+                    following
+                ),
+            ]
+        );
+    }
+
+    for (below, above, following) in [("", MIXES, true), (MIXES, "", true), ("", "", false)] {
+        let tracks = [
+            mixing_track("below", "video", below),
+            mixing_track("above", "video", above),
+        ]
+        .join(",");
+        assert_eq!(
+            needs_at(&mixing_document(&tracks, ""), 30_000),
+            [(
+                "below-clip".to_owned(),
+                None,
+                "video".to_owned(),
+                30_000,
+                following
+            )]
+        );
+    }
+
+    let still = mixing_document(&mixing_track("v", "still", MIXES), "");
+    assert_eq!(
+        needs_at(&still, 30_000),
+        [("v-clip".to_owned(), None, "still".to_owned(), 30_000, false)]
+    );
+}
+
+#[test]
+fn a_media_node_that_mixes_asks_with_its_step_as_reader() {
+    let look = |source: &str, rest: &str| {
+        format!(
+            r#"{{ "id": "look", "nodes": [
+              {{ "id": "b-roll", "op": {{ "type": "media", "source_id": "{source}", "start": 4000 {rest} }} }}
+            ], "output": "b-roll" }}"#
+        )
+    };
+    let shown = r#", "composition": { "id": "look" }"#;
+    for (source, rest, following) in [
+        ("other", MIXES, true),
+        ("other", "", false),
+        ("still", MIXES, false),
+    ] {
+        let project = mixing_document(&mixing_track("v", "video", shown), &look(source, rest));
+        assert_eq!(
+            needs_at(&project, 30_000),
+            [(
+                "v-clip".to_owned(),
+                Some("b-roll".to_owned()),
+                source.to_owned(),
+                34_000,
+                following
+            )],
+            "{source} {rest}"
+        );
+    }
 }

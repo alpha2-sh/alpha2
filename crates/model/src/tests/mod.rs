@@ -48,6 +48,7 @@ pub(crate) fn project() -> Project {
         audio: crate::AudioProperties::default(),
         cache: crate::CacheIntent::Auto,
         motion_blur: false,
+        frame_interpolation: crate::FrameInterpolation::Hold,
     };
     Project {
         data: Vec::new(),
@@ -133,6 +134,7 @@ fn audio_project() -> Project {
             },
             cache: crate::CacheIntent::Auto,
             motion_blur: false,
+            frame_interpolation: crate::FrameInterpolation::Hold,
         }],
         transitions: Vec::new(),
         audio: crate::TrackAudio::default(),

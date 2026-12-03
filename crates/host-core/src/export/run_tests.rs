@@ -653,6 +653,7 @@ fn cursor_picks(path: &std::path::Path, frames: &[i64], times: &[MediaTime]) -> 
         clip_id: ClipId::new("c").expect("id"),
         source_id: SourceId::new("v").expect("id"),
         media_time,
+        following: false,
     };
     times
         .iter()
@@ -992,6 +993,7 @@ fn random_reads_over_more_cursors_than_the_limit_show_the_same_frames() {
             media_time: MediaTime::from_ticks(
                 i64::try_from(next(60)).expect("small") * alpha2_time::TICKS_PER_SECOND / 30,
             ),
+            following: false,
         };
         assert_eq!(
             shown(&mut few, &need, index),
@@ -1035,6 +1037,7 @@ fn every_clip_of_an_image_source_shares_one_decoded_still() {
             clip_id: ClipId::new(format!("c{clip}")).expect("id"),
             source_id: SourceId::new("v").expect("id"),
             media_time: MediaTime::ZERO,
+            following: false,
         };
         sources
             .frame(&need, clip, &CancelToken::default())
@@ -1061,6 +1064,7 @@ fn the_frames_a_cursor_holds_count_against_the_budget() {
         clip_id: ClipId::new("c").expect("id"),
         source_id: SourceId::new("v").expect("id"),
         media_time: MediaTime::ZERO,
+        following: false,
     };
     sources
         .frame(&need, 0, &CancelToken::default())

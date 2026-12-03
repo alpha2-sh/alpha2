@@ -2166,6 +2166,7 @@ impl<'a> Context<'a> {
             graph.add(NodeOp::Media {
                 source_id: clip.source_id.clone(),
                 start: MediaTime::from_ticks(if still { 0 } else { from }),
+                frame_interpolation: alpha2_model::FrameInterpolation::Hold,
             })
         };
         let mut node = picture.clone();

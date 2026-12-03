@@ -12,6 +12,7 @@ fn frame_needs(index: u64, needs: &[(&str, i64)]) -> ExportFrameNeeds {
                 clip_id: ClipId::new(*clip).expect("clip ID"),
                 source_id: source.clone(),
                 media_time: MediaTime::from_ticks(*ticks),
+                following: false,
             })
             .collect(),
     }
@@ -96,6 +97,7 @@ fn a_still_is_decoded_each_time_it_comes_into_the_picture() {
         clip_id: ClipId::new(clip).expect("id"),
         media_time: MediaTime::ZERO,
         reader: None,
+        following: false,
     };
     let names = |needs: &[alpha2_eval::FrameNeed]| {
         needs
@@ -212,12 +214,14 @@ fn shared_source_clips_keep_independent_decoder_cursors() {
                             clip_id: first_clip.clone(),
                             source_id: source.clone(),
                             media_time: first_time,
+                            following: false,
                         },
                         FrameNeed {
                             reader: None,
                             clip_id: second_clip.clone(),
                             source_id: source.clone(),
                             media_time: second_time,
+                            following: false,
                         },
                     ],
                     reverse_runs: HashMap::new(),
@@ -301,6 +305,7 @@ fn repeated_requests_retain_one_physical_decoded_frame() {
                 clip_id: clip.clone(),
                 source_id: source.clone(),
                 media_time: first_request,
+                following: false,
             },
             &cancel,
         )
@@ -315,6 +320,7 @@ fn repeated_requests_retain_one_physical_decoded_frame() {
                 clip_id: clip,
                 source_id: source,
                 media_time: MediaTime::from_ticks(3_000),
+                following: false,
             },
             &cancel,
         )
@@ -377,6 +383,7 @@ fn sequential_requests_get_the_frame_presented_at_each_time() {
                         clip_id: clip.clone(),
                         source_id: source.clone(),
                         media_time: MediaTime::from_ticks(ticks),
+                        following: false,
                     },
                     &cancel,
                 )
@@ -417,6 +424,7 @@ fn shown_source_frames(name: &str, frames: &[i64], times: &[MediaTime]) -> Vec<u
             clip_id: ClipId::new("clip-a").expect("clip ID"),
             source_id: SourceId::new("video-source").expect("source ID"),
             media_time: time,
+            following: false,
         };
         let pts = state
             .decode_need(&need, &CancelToken::default())
@@ -617,6 +625,7 @@ fn the_synchronous_supply_shows_the_frames_of_the_frame_selection_table() {
                 clip_id: ClipId::new("clip-a").expect("clip ID"),
                 source_id: SourceId::new("video-source").expect("source ID"),
                 media_time,
+                following: false,
             };
             times
                 .map(|time| {
@@ -687,6 +696,7 @@ fn a_long_jump_forward_seeks_instead_of_decoding_every_frame_between() {
                     clip_id: ClipId::new("clip-a").expect("clip ID"),
                     source_id: SourceId::new("video-source").expect("source ID"),
                     media_time: MediaTime::from_ticks(ticks),
+                    following: false,
                 },
                 &cancel,
             )
@@ -931,6 +941,7 @@ fn frame_job(frame: u64, clips: &[&str]) -> DecodeJob {
                     clip_id,
                     source_id,
                     media_time: time,
+                    following: false,
                 }
             })
             .collect(),
@@ -1110,6 +1121,7 @@ fn placed(
             clip_id: ClipId::new(clip).expect("clip ID"),
             source_id: SourceId::new(source).expect("source ID"),
             media_time: MediaTime::ZERO,
+            following: false,
         })
         .collect::<Vec<_>>();
     placement.place(&needs, &[], &kinds, |_| None::<()>).0
@@ -1173,6 +1185,7 @@ fn placed_with_providers(
             clip_id: ClipId::new(*clip).expect("clip ID"),
             source_id: SourceId::new(*source).expect("source ID"),
             media_time: MediaTime::ZERO,
+            following: false,
         })
         .collect::<Vec<_>>();
     let provider_source = |(source, clip, _): &crate::decode::DecodeCursorKey| {
@@ -1468,6 +1481,7 @@ fn composition_readers_of_one_source_keep_their_own_cursors() {
             reader: reader(step),
             source_id: source.clone(),
             media_time: MediaTime::from_ticks(ticks),
+            following: false,
         };
         state
             .decode_job(

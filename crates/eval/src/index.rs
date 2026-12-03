@@ -135,6 +135,11 @@ impl ActiveIndex {
                     }),
                     blend_mode: clip.blend_mode,
                     cache: clip.cache,
+                    frame_interpolation: source
+                        .filter(|source| source.kind == alpha2_model::MediaKind::Video)
+                        .map_or(alpha2_model::FrameInterpolation::Hold, |_| {
+                            clip.frame_interpolation
+                        }),
                     masks: clip.masks.clone(),
                     matte: clip.matte.clone(),
                     is_matte: matte_sources.contains(&clip.id),

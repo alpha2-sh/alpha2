@@ -175,5 +175,7 @@ pub use time_map::{
     loop_passes,
 };
 pub use time_offset::TimeOffsetProblem;
-pub use timeline::{CacheIntent, Clip, ClipTransition, Timeline, Track, TrackKind};
+pub use timeline::{
+    CacheIntent, Clip, ClipTransition, FrameInterpolation, Timeline, Track, TrackKind,
+};
 pub use timeline_values::{ClipReference, TimelineOwner, TimelineValue, TimelineVisit};

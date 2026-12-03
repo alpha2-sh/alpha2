@@ -589,6 +589,11 @@ pub enum ModelError {
         /// Clip whose matte is invalid.
         clip: ClipId,
     },
+    /// A clip outside a video track sets a frame interpolation.
+    InvalidFrameInterpolation {
+        /// Clip whose frame interpolation is invalid.
+        clip: ClipId,
+    },
     /// A transition is not contained in two distinct visual clips on its track.
     InvalidClipTransition {
         /// Track containing the invalid transition.
@@ -861,7 +866,8 @@ impl ModelError {
             | Self::InvalidTimeMap { clip, .. }
             | Self::TooManyLoopPasses { clip, .. }
             | Self::InvalidAdjustmentTransition { clip, .. }
-            | Self::InvalidMatte { clip } => Clip(clip),
+            | Self::InvalidMatte { clip }
+            | Self::InvalidFrameInterpolation { clip } => Clip(clip),
             Self::DuplicateCompositionId(composition)
             | Self::InvalidNodeId { composition, .. }
             | Self::DuplicateNodeId { composition, .. }
@@ -1142,6 +1148,10 @@ impl fmt::Display for ModelError {
             ),
             Self::InvalidClipMask { clip } => write!(formatter, "clip {clip} has an invalid mask"),
             Self::InvalidMatte { clip } => write!(formatter, "clip {clip} has an invalid matte"),
+            Self::InvalidFrameInterpolation { clip } => write!(
+                formatter,
+                "clip {clip} sets a frame interpolation outside a video track"
+            ),
             Self::InvalidCaptions { track } => {
                 write!(formatter, "track {track} has invalid captions")
             }

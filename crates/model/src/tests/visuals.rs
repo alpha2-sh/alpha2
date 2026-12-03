@@ -261,3 +261,48 @@ fn a_clip_freezes_only_inside_its_source_range() {
         Err(crate::ModelError::InvalidTimeMap { .. })
     ));
 }
+
+#[test]
+fn frame_interpolation_is_written_only_when_it_mixes_and_belongs_to_video_tracks() {
+    use crate::FrameInterpolation;
+
+    let mut project = audio_project();
+    let written = |project: &Project| serde_json::to_string(project).expect("serializes");
+    assert!(!written(&project).contains("frame_interpolation"));
+
+    project.timeline.tracks[0].clips[0].frame_interpolation = FrameInterpolation::Mix;
+    project.validate().expect("a clip of a video track may mix");
+    let json = written(&project);
+    assert!(json.contains(r#""frame_interpolation":"mix""#));
+    assert_eq!(Project::from_json(&json).expect("reads back"), project);
+
+    project.timeline.tracks[1].clips[0].frame_interpolation = FrameInterpolation::Mix;
+    assert_eq!(
+        project.validate().map_err(|error| error.to_string()),
+        Err("clip clip-music sets a frame interpolation outside a video track".into())
+    );
+
+    let node: crate::NodeOp =
+        serde_json::from_str(r#"{ "type": "media", "source_id": "source-a" }"#).expect("a node");
+    assert!(
+        !serde_json::to_string(&node)
+            .expect("serializes")
+            .contains("frame_interpolation")
+    );
+    let mixing: crate::NodeOp = serde_json::from_str(
+        r#"{ "type": "media", "source_id": "source-a", "frame_interpolation": "mix" }"#,
+    )
+    .expect("a node");
+    assert!(matches!(
+        mixing,
+        crate::NodeOp::Media {
+            frame_interpolation: FrameInterpolation::Mix,
+            ..
+        }
+    ));
+    assert!(
+        serde_json::to_string(&mixing)
+            .expect("serializes")
+            .contains(r#""frame_interpolation":"mix""#)
+    );
+}

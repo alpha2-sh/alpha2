@@ -48,6 +48,7 @@ fn the_project_blend_space_decides_how_a_frame_blends() {
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     };
     let render_with = |blend_space, mode| {
         let frame = FrameDesc {
@@ -130,6 +131,7 @@ fn a_track_matte_keeps_its_clip_where_the_matte_says_and_is_never_drawn() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         };
         let target = clip(
             leak(ClipId::new("target").expect("id")),
@@ -239,6 +241,7 @@ fn clip_masks_are_applied_after_its_effects_in_source_space() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         }],
         audio: Vec::new(),
         transitions: Vec::new(),
@@ -326,6 +329,7 @@ fn stacked_clips_keep_their_own_source_across_repeated_frames() {
                 generator: None,
                 plan: None,
                 source_composition: None,
+                frame_interpolation: alpha2_model::FrameInterpolation::Hold,
             })
             .collect(),
         audio: Vec::new(),
@@ -418,6 +422,7 @@ fn a_transformed_top_layer_never_samples_another_track_across_many_frames() {
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     };
     let faint = |opacity: f32| EvaluatedVisual {
         position: Vec2::new(0.5, 0.5),
@@ -537,6 +542,7 @@ fn two_effected_clips_do_not_share_an_intermediate_texture() {
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     };
     let faint = |opacity: f32| EvaluatedVisual {
         position: Vec2::new(0.5, 0.5),
@@ -629,6 +635,7 @@ fn stacked_effect_frame(sources: &[SourceId]) -> FrameDesc<'static> {
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     };
     FrameDesc {
         background: Some(alpha2_model::Rgb::BLACK),
@@ -801,6 +808,7 @@ fn a_matte_is_drawn_once_where_it_is_named_and_mask_and_matte_keep_their_cache_k
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     };
     let frame = |time: i64, visual: Vec<ActiveClip<'static>>| FrameDesc {
         time: MediaTime(time),
@@ -930,6 +938,7 @@ fn a_clip_filling_a_uhd_canvas_keeps_its_columns() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         };
         let frame = FrameDesc {
             background: Some(alpha2_model::Rgb::BLACK),

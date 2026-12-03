@@ -22,6 +22,7 @@ fn white_clip(opacity: f32, scale: Vec2) -> ActiveClip<'static> {
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     }
 }
 
@@ -213,6 +214,7 @@ fn an_odd_canvas_previews_even_though_it_cannot_be_exported() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         }],
         audio: Vec::new(),
         transitions: Vec::new(),

@@ -139,6 +139,7 @@ fn active_clip<'a>(
             .map(|plan| plan.with_data(*context)),
         blend_mode: entry.blend_mode,
         cache: entry.cache,
+        frame_interpolation: entry.frame_interpolation,
         masks: &entry.masks,
         matte: entry.matte.as_ref(),
         is_matte: entry.is_matte,
@@ -258,8 +259,15 @@ pub fn frame_needs(
     let frame = evaluate(project, index, time)?;
     let mut needs = Needs::default();
     for item in frame.visual.iter().filter(|item| frame.draws(item)) {
+        let mixes = !item.frame_interpolation.is_hold();
         if item.needs_source() {
-            needs.ask(item.clip_id, item.source_id, item.source_time, || None);
+            needs.ask(
+                item.clip_id,
+                item.source_id,
+                item.source_time,
+                mixes,
+                || None,
+            );
         }
         let plans = item
             .composition
@@ -272,22 +280,28 @@ pub fn frame_needs(
             );
         for (composition, of_source) in plans {
             let steps = &composition.plan().steps;
-            for (step, source_id, time) in composition.media() {
+            for (step, source_id, time, interpolation) in composition.media() {
                 let node = &steps[step].node;
                 // Prefix source-composition steps with `/`, which no own-composition path starts with.
-                needs.ask(item.clip_id, source_id, time, || {
-                    if of_source {
-                        alpha2_model::NodeId::new(format!("/{node}")).ok()
-                    } else {
-                        Some(node.clone())
-                    }
-                });
+                needs.ask(
+                    item.clip_id,
+                    source_id,
+                    time,
+                    !interpolation.is_hold(),
+                    || {
+                        if of_source {
+                            alpha2_model::NodeId::new(format!("/{node}")).ok()
+                        } else {
+                            Some(node.clone())
+                        }
+                    },
+                );
             }
         }
         for composition in item.composition.iter().filter(|_| item.has_host_picture()) {
             for (step, time) in composition.shifted_clips() {
                 if let Some(time) = time {
-                    needs.ask(item.clip_id, item.source_id, time, || {
+                    needs.ask(item.clip_id, item.source_id, time, mixes, || {
                         Some(composition.plan().steps[step].node.clone())
                     });
                 }
@@ -322,6 +336,7 @@ impl<'a> Needs<'a> {
         clip_id: &alpha2_model::ClipId,
         source_id: &'a alpha2_media::SourceId,
         media_time: MediaTime,
+        following: bool,
         reader: impl FnOnce() -> Option<alpha2_model::NodeId>,
     ) {
         let scanned = &self.list[..self.list.len().min(SCANNED_NEEDS)];
@@ -332,6 +347,9 @@ impl<'a> Needs<'a> {
             .any(|need| need.media_time == media_time && need.source_id == *source_id)
             || (self.list.len() > SCANNED_NEEDS && self.hashed.contains(&(source_id, media_time)));
         if repeat {
+            if following {
+                self.follow(source_id, media_time);
+            }
             return;
         }
         if self.list.len() >= SCANNED_NEEDS {
@@ -342,7 +360,18 @@ impl<'a> Needs<'a> {
             reader: reader(),
             source_id: source_id.clone(),
             media_time,
+            following,
         });
+    }
+
+    fn follow(&mut self, source_id: &alpha2_media::SourceId, media_time: MediaTime) {
+        if let Some(need) = self
+            .list
+            .iter_mut()
+            .find(|need| need.media_time == media_time && need.source_id == *source_id)
+        {
+            need.following = true;
+        }
     }
 }
 

@@ -31,6 +31,7 @@ fn clip(id: &str, time: i64, visual: EvaluatedVisual, mode: ClipBlendMode) -> Ac
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     }
 }
 

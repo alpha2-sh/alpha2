@@ -701,11 +701,7 @@ fn validate_clip<'a>(
         at: issue.at,
         problem: issue.problem,
     })?;
-    if (!visual || source.kind == MediaKind::Adjustment) && clip.matte.is_some() {
-        return Err(ModelError::InvalidMatte {
-            clip: clip.id.clone(),
-        });
-    }
+    ensure_picture_settings_have_a_picture(clip, visual, source.kind)?;
     if let Some(problem) = clip
         .time_map
         .problem(clip.timeline_range, clip.source_range)
@@ -953,6 +949,24 @@ fn ensure_frames_fit(
                 maximum: crate::MAX_FRAME_INLINED_NODES,
             });
         }
+    }
+    Ok(())
+}
+
+fn ensure_picture_settings_have_a_picture(
+    clip: &crate::Clip,
+    visual: bool,
+    source: MediaKind,
+) -> Result<(), ModelError> {
+    if (!visual || source == MediaKind::Adjustment) && clip.matte.is_some() {
+        return Err(ModelError::InvalidMatte {
+            clip: clip.id.clone(),
+        });
+    }
+    if !visual && !clip.frame_interpolation.is_hold() {
+        return Err(ModelError::InvalidFrameInterpolation {
+            clip: clip.id.clone(),
+        });
     }
     Ok(())
 }

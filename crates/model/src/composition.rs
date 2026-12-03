@@ -179,6 +179,9 @@ pub enum NodeOp {
         /// Source time shown at composition time zero. Non-negative.
         #[serde(default)]
         start: MediaTime,
+        /// What the node shows at a source time between two frames of a video source.
+        #[serde(default, skip_serializing_if = "crate::FrameInterpolation::is_hold")]
+        frame_interpolation: crate::FrameInterpolation,
     },
     /// A picture the engine draws.
     Generator {
@@ -1086,7 +1089,9 @@ fn validate_node(
     }
     let valid = match &node.op {
         NodeOp::Clip {} | NodeOp::Matte { .. } | NodeOp::TimeOffset { .. } => true,
-        NodeOp::Media { source_id, start } => {
+        NodeOp::Media {
+            source_id, start, ..
+        } => {
             let visual = sources.get(source_id).is_some_and(|source| {
                 matches!(
                     source.kind,

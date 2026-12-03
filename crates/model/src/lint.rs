@@ -987,7 +987,9 @@ impl<'a> Shown<'a> {
                                 .or_default()
                                 .extend(spans);
                         }
-                        crate::NodeOp::Media { source_id, start } => {
+                        crate::NodeOp::Media {
+                            source_id, start, ..
+                        } => {
                             next.sources
                                 .entry(source_id)
                                 .or_default()

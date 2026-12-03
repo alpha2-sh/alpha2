@@ -694,7 +694,7 @@ fn pending_source_work<'a>(
             work.extend(frames.pending_source_work(clip.source_id, clip.source_time));
         }
         for composition in clip.composition.iter().chain(&clip.source_composition) {
-            for (_, source, time) in composition.media() {
+            for (_, source, time, _) in composition.media() {
                 work.extend(frames.pending_source_work(source, time));
             }
         }
@@ -868,7 +868,7 @@ fn available_textures<'frame, 'eval, 'texture>(
                 continue;
             };
             *media = vec![None; composition.plan().steps.len()];
-            for (step, source, time) in composition.media() {
+            for (step, source, time, _) in composition.media() {
                 media[step] = lookup(source, time).map(StepFrame::Media);
                 complete &= media[step].is_some();
             }
