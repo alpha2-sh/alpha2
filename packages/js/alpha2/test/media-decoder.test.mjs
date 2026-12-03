@@ -1252,7 +1252,6 @@ function thirtyFrameSource(frames, count) {
 
 test("a request that follows is answered with the frame after the one it shows, decoded once", async () => {
   const original = globalThis.VideoDecoder;
-  // Chromium's Windows decoder leaves about five spare surfaces.
   globalThis.VideoDecoder = pooledDecoderClass(5);
   const count = { decoded: 0 };
   const frames = 20;

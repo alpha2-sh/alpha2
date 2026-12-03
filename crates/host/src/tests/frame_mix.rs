@@ -40,7 +40,6 @@ fn followed(state: &mut ExportDecodeState, clip: &str, ticks: i64) -> (i64, Opti
 
 #[test]
 fn a_following_frame_is_decoded_once() {
-    // vfr.mp4 presents frames at 0, 4000, 12000, 24000 and 40000 ticks.
     let mut state = decode_state("vfr.mp4");
     let pairs = [
         0, 2_000, 4_000, 6_000, 12_000, 20_000, 24_000, 30_000, 40_000, 43_000,
@@ -81,7 +80,6 @@ fn a_need_that_stops_following_reads_on_from_the_kept_frame() {
 
 #[test]
 fn a_reverse_window_keeps_the_frame_after_its_top() {
-    // long-gop.mp4 has 33 frames at 30 fps; its last is at 128 000 ticks.
     let mut state = decode_state("long-gop.mp4");
     presented(&mut state, "probe", 0);
     let frame_bytes = state.decoded[&cursor_of("probe")].frame.retained_bytes();

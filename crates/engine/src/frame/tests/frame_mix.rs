@@ -134,7 +134,6 @@ fn draw(project: &crate::EngineProject, time: i64) -> Drawn {
 
 fn assert_grey(drawn: &Drawn, grey: u8) {
     let flat = [grey, grey, grey, 255].repeat((SIZE * SIZE) as usize);
-    // 8-bit and float intermediates round a weighted sum one step apart on some GPUs.
     assert_rgba8_near(&drawn.gpu, &flat, 1);
     assert_rgba8_near(&drawn.cpu, &flat, 1);
 }

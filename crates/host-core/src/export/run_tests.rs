@@ -1570,7 +1570,6 @@ fn pair_at(sources: &mut dyn SourceFrames, ticks: i64) -> (i64, Option<i64>) {
 
 #[test]
 fn a_stream_cursor_answers_the_frame_after_the_one_it_shows() {
-    // vfr.mp4 presents frames at 0, 4000, 12000, 24000 and 40000 ticks.
     let mut sources = vfr_cursor();
     let pairs = [
         0, 2_000, 4_000, 6_000, 12_000, 20_000, 24_000, 30_000, 40_000, 43_000,

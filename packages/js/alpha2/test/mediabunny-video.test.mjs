@@ -487,7 +487,6 @@ async function pairAt(video, ticks, reason = "prefetch") {
 const pairOf = (frame) => [frame, frame === FRAMES - 1 ? null : frame + 1];
 
 test("a request that follows is answered with the frame after the one it shows, decoded once", async () => {
-  // Chromium's Windows decoder leaves about five spare surfaces.
   pool.size = 5;
   const video = await open({ stallTimeoutMs: 1_000 });
   try {
