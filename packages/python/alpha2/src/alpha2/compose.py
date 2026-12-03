@@ -434,6 +434,7 @@ def Media(
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
     motion_blur: bool | None = None,
+    frame_interpolation: str | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
@@ -451,7 +452,9 @@ def Media(
     video lasts until they have played it. ``reverse`` plays a video backward, at its ``speed``
     or stretched to fit. Neither goes with a loop or with the other, and ``speed_points`` go
     with no ``speed`` other than 1 and no ``stretch``. ``motion_blur`` draws its movement
-    (``enter``, ``exit``, ``zoom``) averaged over the video's ``shutter``."""
+    (``enter``, ``exit``, ``zoom``) averaged over the video's ``shutter``.
+    ``frame_interpolation`` says what a video shows at a time between two of its frames:
+    ``hold`` (default) keeps the earlier one, ``mix`` blends the two."""
     return _node(
         "media",
         **_rename_loop(
@@ -482,6 +485,7 @@ def Media(
                 "enter": enter,
                 "exit": exit,
                 "motion_blur": motion_blur,
+                "frame_interpolation": frame_interpolation,
                 "id": id,
                 "at": at,
                 "duration": duration,

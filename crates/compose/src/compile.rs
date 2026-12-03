@@ -2166,7 +2166,11 @@ impl<'a> Context<'a> {
             graph.add(NodeOp::Media {
                 source_id: clip.source_id.clone(),
                 start: MediaTime::from_ticks(if still { 0 } else { from }),
-                frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                frame_interpolation: if still {
+                    alpha2_model::FrameInterpolation::Hold
+                } else {
+                    clip.frame_interpolation
+                },
             })
         };
         let mut node = picture.clone();
@@ -2457,6 +2461,9 @@ impl<'a> Context<'a> {
                     clip.audio.preserve_pitch = video.preserve_pitch && plays && sped;
                     if plays {
                         clip.audio.pitch_cents = video.pitch_cents;
+                    }
+                    if !matches!(clip.time_map, TimeMap::Freeze { .. }) {
+                        clip.frame_interpolation = video.frame_interpolation;
                     }
                 }
                 lane.clips = clips;

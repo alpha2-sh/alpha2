@@ -1327,6 +1327,46 @@ fn a_video_in_a_group_keeps_its_sound_outside_the_picture() {
 }
 
 #[test]
+fn a_mixing_video_says_so_on_its_clip_or_on_its_media_node() {
+    let mixing = json!({"type": "media", "path": "talk.mp4", "frame_interpolation": "mix"});
+    let alone = compile(&json!({ "duration": 30, "body": mixing }));
+    let clips = tracks(&alone)
+        .iter()
+        .flat_map(|track| track["clips"].as_array().into_iter().flatten())
+        .map(|clip| {
+            (
+                clip["time_map"]["type"].as_str().unwrap_or("forward"),
+                clip["frame_interpolation"].as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(clips.contains(&("forward", Some("mix"))), "{clips:?}");
+    assert!(
+        clips
+            .iter()
+            .all(|(map, mix)| mix.is_none() || *map == "forward"),
+        "{clips:?}"
+    );
+
+    let grouped = compile(&json!({
+        "duration": 3,
+        "body": {"type": "group", "children": [mixing]},
+    }));
+    let nodes = grouped["project"]["compositions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|composition| composition["nodes"].as_array().into_iter().flatten())
+        .filter(|node| node["op"]["type"] == "media")
+        .map(|node| node["op"]["frame_interpolation"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(nodes, [Some("mix")]);
+
+    let held = compile(&json!({ "body": {"type": "media", "path": "talk.mp4"} }));
+    assert!(!held.to_string().contains("frame_interpolation"));
+}
+
+#[test]
 fn a_group_refuses_what_one_picture_over_one_time_cannot_hold() {
     let late_video = compile_error(&json!({
         "duration": 4,

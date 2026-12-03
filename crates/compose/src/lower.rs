@@ -404,6 +404,7 @@ pub(crate) struct VideoContent {
     pub preserve_pitch: bool,
     pub pitch_cents: f32,
     pub looped: bool,
+    pub frame_interpolation: alpha2_model::FrameInterpolation,
     pub volume: f32,
     pub muted: bool,
     pub has_audio: bool,
@@ -2021,6 +2022,7 @@ impl Context<'_> {
                     preserve_pitch: media.preserve_pitch.unwrap_or(true),
                     pitch_cents,
                     looped: media.r#loop,
+                    frame_interpolation: media.frame_interpolation.unwrap_or_default(),
                     when_short: media.when_short,
                     when_long: media.when_long.unwrap_or(crate::spec::WhenLong::Trim),
                     volume: media

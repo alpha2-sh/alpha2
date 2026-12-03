@@ -681,6 +681,11 @@ pub struct Media {
     /// with `speed_points` or a loop.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reverse: bool,
+    /// What a video shows at a time between two of its frames: `hold` keeps the earlier frame,
+    /// `mix` blends the two by how far the time is between them, which smooths slow motion and a
+    /// frame rate that differs from the output's. Default `hold`. A still takes neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_interpolation: Option<alpha2_model::FrameInterpolation>,
     /// What a video does when the node outlasts it. Default: what its parent asks (a grid's
     /// length rule), else `freeze`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -756,6 +761,7 @@ impl Media {
             pitch_cents: None,
             r#loop: false,
             reverse: false,
+            frame_interpolation: None,
             volume: None,
             muted: false,
             opacity: None,
