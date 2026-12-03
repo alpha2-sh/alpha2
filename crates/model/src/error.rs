@@ -566,10 +566,13 @@ pub enum ModelError {
         /// The cue's position among the track's cues.
         cue: usize,
     },
-    /// A clip freezes on an instant outside its source range.
+    /// A clip's time map cannot be played: a freeze outside the source range, or a curve
+    /// with unusable keyframes.
     InvalidTimeMap {
         /// The clip.
         clip: ClipId,
+        /// What is wrong with it.
+        problem: crate::TimeMapProblem,
     },
     /// A looping clip makes more than [`crate::MAX_LOOP_PASSES`] passes.
     TooManyLoopPasses {
@@ -855,7 +858,7 @@ impl ModelError {
             | Self::InvalidClipComposition { clip }
             | Self::FrameDrawsTooManyNodes { clip, .. }
             | Self::InvalidClipMask { clip }
-            | Self::InvalidTimeMap { clip }
+            | Self::InvalidTimeMap { clip, .. }
             | Self::TooManyLoopPasses { clip, .. }
             | Self::InvalidAdjustmentTransition { clip, .. }
             | Self::InvalidMatte { clip } => Clip(clip),
@@ -1150,8 +1153,38 @@ impl fmt::Display for ModelError {
                 formatter,
                 "cue {cue} of track {track} has a style out of range once its patch is applied"
             ),
-            Self::InvalidTimeMap { clip } => {
-                write!(formatter, "clip {clip} freezes outside its source range")
+            Self::InvalidTimeMap { clip, problem } => {
+                use crate::TimeMapProblem as Problem;
+                match problem {
+                    Problem::FreezeOutsideSource => {
+                        write!(formatter, "clip {clip} freezes outside its source range")
+                    }
+                    Problem::KeyframeCount { found } => write!(
+                        formatter,
+                        "the time curve of clip {clip} takes 2 to {} keyframes, not {found}",
+                        crate::MAX_KEYFRAMES
+                    ),
+                    Problem::TimeOrder { keyframe } => write!(
+                        formatter,
+                        "keyframe {keyframe} of clip {clip}'s time curve is not after the one \
+                         before it"
+                    ),
+                    Problem::OutsideSource { keyframe } => write!(
+                        formatter,
+                        "keyframe {keyframe} of clip {clip}'s time curve is outside its source \
+                         range"
+                    ),
+                    Problem::Interpolation { keyframe } => write!(
+                        formatter,
+                        "keyframe {keyframe} of clip {clip}'s time curve has an invalid \
+                         interpolation"
+                    ),
+                    Problem::Passes { found } => write!(
+                        formatter,
+                        "clip {clip}'s time curve plays {found} segments; the maximum is {}",
+                        crate::MAX_KEYFRAMES
+                    ),
+                }
             }
             Self::TooManyLoopPasses {
                 clip,

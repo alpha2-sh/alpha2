@@ -3,7 +3,7 @@
 
 use crate::{
     Animated, AnimatedPoint, AudioEffect, AudioProperties, BusId, Clip, ClipId, ClipTransition,
-    DataBinding, DataVia, Extrapolation, Project, ShapeGeometry, ShapeMask, TrackId,
+    DataBinding, DataVia, Extrapolation, Project, ShapeGeometry, ShapeMask, TimeMap, TrackId,
     VisualProperties,
 };
 use alpha2_time::{MediaTime, TimeRange};
@@ -236,6 +236,35 @@ impl TimelineValue for AnimatedPoint {
     }
 }
 
+impl TimelineValue for TimeMap {
+    fn shift(&mut self, delta: i64) {
+        if let Self::Curve { keyframes, .. } = self {
+            for key in keyframes {
+                key.time = MediaTime(key.time.ticks() + delta);
+            }
+        }
+    }
+
+    fn keep_window(&mut self, window: (i64, i64)) {
+        if let Self::Curve {
+            keyframes,
+            before,
+            after,
+        } = self
+            && !reaches_past_its_keys(keyframes, |key| key.time, window, *before, *after)
+        {
+            let (first, last) = decisive(keyframes, |key| key.time, window);
+            let last = last.max(first + 2).min(keyframes.len());
+            keyframes.truncate(last);
+            keyframes.drain(..first.min(last.saturating_sub(2)));
+        }
+    }
+
+    fn via_clips(&self, _: &mut dyn FnMut(&ClipId)) {}
+
+    fn via_clips_mut(&mut self, _: &mut dyn FnMut(&mut ClipId)) {}
+}
+
 /// A visitor of timeline-clock values, given each value's place as `Type.field` (`Type[tag]`
 /// for an enum variant), the names of the model's JSON schema.
 pub type TimelineVisit<'v> = dyn FnMut(&'static str, &mut dyn TimelineValue) + 'v;
@@ -244,6 +273,7 @@ fn clip_values(
     visual: &mut VisualProperties,
     masks: &mut [ShapeMask],
     audio: &mut AudioProperties,
+    time_map: &mut TimeMap,
     visit: &mut TimelineVisit<'_>,
 ) {
     visit("VisualProperties.position", &mut visual.position);
@@ -260,6 +290,7 @@ fn clip_values(
     visit("AudioProperties.gain", &mut audio.gain);
     visit("AudioProperties.pan", &mut audio.pan);
     effect_values(&mut audio.effects, &mut |at, value| visit(at, value));
+    visit("Clip.time_map", time_map);
 }
 
 fn effect_values(
@@ -324,7 +355,13 @@ fn geometry_values(geometry: &mut ShapeGeometry, visit: &mut TimelineVisit<'_>) 
 impl Clip {
     /// Calls `visit` with each of the clip's values keyed in timeline time.
     pub fn for_each_timeline_value_mut(&mut self, visit: &mut TimelineVisit<'_>) {
-        clip_values(&mut self.visual, &mut self.masks, &mut self.audio, visit);
+        clip_values(
+            &mut self.visual,
+            &mut self.masks,
+            &mut self.audio,
+            &mut self.time_map,
+            visit,
+        );
     }
 }
 
@@ -355,6 +392,7 @@ impl Project {
                     &mut clip.visual,
                     &mut clip.masks,
                     &mut clip.audio,
+                    &mut clip.time_map,
                     &mut |at, value| visit(owner, at, value),
                 );
             }
@@ -434,6 +472,7 @@ impl Project {
                     &mut clip.visual,
                     &mut clip.masks,
                     &mut clip.audio,
+                    &mut clip.time_map,
                     &mut |_, value| {
                         value.via_clips_mut(&mut |via| visit(owner, ClipReference::Via, via));
                     },

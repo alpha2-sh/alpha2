@@ -1400,7 +1400,7 @@ impl AudioRenderer {
         let rate = self.sample_rate;
         match clip.time_map {
             // A frozen clip is silent.
-            TimeMap::Freeze { .. } => true,
+            TimeMap::Freeze { .. } | TimeMap::Curve { .. } => true,
             TimeMap::Forward | TimeMap::Reverse if stretches(clip) => {
                 self.read_stretched(clip, first_sample, count, provider, fill)
             }
@@ -2578,7 +2578,7 @@ fn source_requests(
         return;
     }
     match clip.time_map {
-        TimeMap::Freeze { .. } => {}
+        TimeMap::Freeze { .. } | TimeMap::Curve { .. } => {}
         TimeMap::Forward | TimeMap::Reverse if stretches(clip) => {
             if let Some((from, to)) = stretched_request(stretch, clip, first_sample, count, rate) {
                 request(from, to);

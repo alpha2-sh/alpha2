@@ -11,7 +11,8 @@ use crate::SampleContext;
 ///
 /// Where the number steps, the tick is the first one with the new value. On the way back of
 /// `ping_pong` that is one tick after the mirrored keyframe or jump, so the tick returned
-/// there is always that later one.
+/// there is always that later one. A number bound to `linear` data read through a bending
+/// segment of a time curve turns on every tick.
 #[must_use]
 pub fn next_knot(
     animation: &Animated<f32>,
@@ -20,7 +21,7 @@ pub fn next_knot(
 ) -> Option<i64> {
     match animation {
         Animated::Data(binding) => {
-            crate::next_data_change(binding, MediaTime(ticks), context).map(MediaTime::ticks)
+            crate::data::next_data_knot(binding, MediaTime(ticks), context).map(MediaTime::ticks)
         }
         Animated::Keyframes {
             keyframes,

@@ -835,3 +835,21 @@ fn an_adjustment_clip_in_the_range_makes_the_frame_a_composite() {
     passthrough_plan(&adjusted(5 * SECOND), range(SECOND, 5 * SECOND), false)
         .expect("an adjustment outside the range");
 }
+
+#[test]
+fn a_time_curve_at_the_sources_own_speed_is_still_retimed() {
+    let one_to_one = |value: &mut serde_json::Value| {
+        let clip = clip(value);
+        let key = |end: &str| {
+            json!({
+                "time": clip["timeline_range"][end],
+                "source_time": clip["source_range"][end],
+                "interpolation": {"type": "linear"}
+            })
+        };
+        clip["time_map"] = json!({"type": "curve", "keyframes": [key("start"), key("end")]});
+    };
+    let reason = passthrough_plan(&project(one_to_one), range(SECOND, 5 * SECOND), false)
+        .expect_err("must refuse");
+    assert!(reason.contains("retimed"), "{reason:?}");
+}

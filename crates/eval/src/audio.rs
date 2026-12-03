@@ -34,14 +34,15 @@ pub struct ActiveAudioClip<'a> {
 
 impl ActiveAudioClip<'_> {
     /// Source consumption rate: the source-to-timeline duration ratio, 1 for a loop, 0 for a
-    /// freeze.
+    /// freeze. A curve has no one rate and reports 1; [`crate::TimeCurve::position`] gives
+    /// its speed at a time.
     ///
     /// The mixer resamples, so a rate of 2 raises pitch an octave unless `preserve_pitch`
     /// time-stretches instead; `pitch_cents` moves the pitch from either by its own interval.
     #[must_use]
     pub fn speed(&self) -> f64 {
         match self.time_map {
-            TimeMap::Loop { .. } => return 1.0,
+            TimeMap::Loop { .. } | TimeMap::Curve { .. } => return 1.0,
             TimeMap::Freeze { .. } => return 0.0,
             TimeMap::Forward | TimeMap::Reverse => {}
         }

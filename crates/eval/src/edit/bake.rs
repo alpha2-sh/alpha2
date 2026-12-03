@@ -2,6 +2,7 @@
 
 use super::{BakeTarget, EditError, EditReport};
 use crate::SampleContext;
+use crate::time_curve::Motion;
 use alpha2_model::{
     Animated, AnimatedPoint, DataAnchor, DataBinding, DataInterpolation, DataSpace, DataValues,
     DataVia, Domain, Interpolation, Keyframe, PointKeyframe, Project, Vec2,
@@ -302,8 +303,10 @@ fn binding_of<'a>(slot: &'a Slot<'_>) -> Option<&'a DataBinding> {
 /// The times a baked binding gets keyframes at: where its value can change inside `window`
 /// (timeline places) or at each sample (composition places), plus every frame start for canvas
 /// space, which also follows the other clip's motion. A `linear` binding also keys the first
-/// change after the window, so its last line keeps its slope, and where the clip it reads
-/// through stops showing source time along one line, past which no change is read.
+/// change after the window, so its last line keeps its slope, where the clip it reads through
+/// stops showing source time along one line, past which no change is read, and under a time
+/// curve the tick before each keyframe, turn and jump and every frame start inside a segment
+/// that bends.
 fn key_times(
     project: &Project,
     binding: &DataBinding,
@@ -352,7 +355,8 @@ fn key_times(
         cursor = next.ticks();
     }
     if linear {
-        times.extend(line_breaks(project, set, binding, window));
+        let breaks = line_breaks(project, set, binding, window, &times);
+        times.extend(breaks);
     }
     if binding.space == Some(DataSpace::Canvas) {
         let rate = project.settings.frame_rate;
@@ -378,6 +382,7 @@ fn line_breaks(
     set: &alpha2_model::DataSet,
     binding: &DataBinding,
     window: TimeRange,
+    changes: &[i64],
 ) -> Vec<i64> {
     let (DataAnchor::Source { .. }, Some(DataVia::Clip(via))) = (&set.anchor, &binding.via) else {
         return Vec::new();
@@ -399,6 +404,27 @@ fn line_breaks(
         project.settings.frame_rate,
     )
     .unwrap_or_default();
+    if let Some(curve) = crate::TimeCurve::of(&clip.time_map) {
+        let rate = project.settings.frame_rate;
+        let mut frame = rate.frame_at_or_before(window.start()).unwrap_or(0);
+        while let Some(time) = rate.frame_start(frame) {
+            if time.ticks() >= end {
+                break;
+            }
+            if curve.motion_at(time.ticks()) == Motion::Bend {
+                breaks.push(time.ticks());
+            }
+            frame += 1;
+        }
+        let jumps = changes
+            .iter()
+            .map(|change| change - 1)
+            .filter(|before| curve.motion_at(*before) == Motion::Stairs);
+        let cuts = curve
+            .cuts(start, end, crate::retime::MAX_STRETCHES)
+            .unwrap_or_default();
+        breaks.extend(jumps.chain(cuts.iter().map(|cut| cut - 1)));
+    }
     breaks.push(end - 1);
     breaks.retain(|tick| (start..end).contains(tick));
     breaks

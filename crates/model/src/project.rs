@@ -706,11 +706,13 @@ fn validate_clip<'a>(
             clip: clip.id.clone(),
         });
     }
-    if let crate::TimeMap::Freeze { source_time } = &clip.time_map
-        && !clip.source_range.contains(*source_time)
+    if let Some(problem) = clip
+        .time_map
+        .problem(clip.timeline_range, clip.source_range)
     {
         return Err(ModelError::InvalidTimeMap {
             clip: clip.id.clone(),
+            problem,
         });
     }
     if let crate::TimeMap::Loop { .. } = &clip.time_map {

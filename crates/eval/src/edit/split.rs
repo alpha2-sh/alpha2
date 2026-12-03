@@ -85,9 +85,11 @@ pub(super) fn pieces(clip: &Clip, window: (i64, i64)) -> Vec<Clip> {
                 .into_iter()
                 .collect()
         }
-        TimeMap::Freeze { .. } => piece(clip, window, (s0, s1), clip.time_map.clone())
-            .into_iter()
-            .collect(),
+        TimeMap::Freeze { .. } | TimeMap::Curve { .. } => {
+            piece(clip, window, (s0, s1), clip.time_map.clone())
+                .into_iter()
+                .collect()
+        }
         TimeMap::Loop { mode } => {
             let mut out = Vec::new();
             let mut cursor = a;

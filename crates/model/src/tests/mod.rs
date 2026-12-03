@@ -25,6 +25,7 @@ mod split;
 mod text_boxes;
 mod text_fit;
 mod text_runs;
+mod time_curves;
 mod visuals;
 
 fn id<T>(make: impl FnOnce(String) -> Result<T, alpha2_media::IdError>, value: &str) -> T {
