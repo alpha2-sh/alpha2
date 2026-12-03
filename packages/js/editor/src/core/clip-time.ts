@@ -69,8 +69,8 @@ export function clipSourceTime(
  * inverse of {@link clipSourceTime} on a clip's first pass. A freeze shows its instant from its
  * start.
  *
- * `undefined` for a curve, which may show a source time in several stretches or in none; the
- * engine's own inverse answers for each stretch.
+ * `undefined` for a curve, which may show a source time in several stretches or in none;
+ * `clipTimelineTimes` in `alpha2/curves` answers for each stretch.
  */
 export function clipTimelineTime(
   clip: Clip,

@@ -129,6 +129,26 @@ Data on a source's clock read through a clip (`via`), captions made from a sourc
 
 `alpha2/edit` treats the curve as part of the clip. `split` gives each half the keyframes that decide it and leaves the source range. `trim`, `rippleTrim`, `rollTrim` and `slide` move the timeline range only, and a clip on a curve can always be extended, since the curve is defined at every tick. `slip` adds its delta to every `source_time`, as far as the source range allows. `retime` scales the keyframe times from the clip's start, so the clip plays the same source in its new length; a length that would put two keyframes on one tick is refused (`collapsed_time_map`), and so is `reverse` (`unsupported_time_map`). Moves and ripples carry the keyframes with the clip. The engine's `remove_ranges` and `split_at` cut a clip on a curve like any other, exactly.
 
+### Time curve services
+
+`alpha2/curves` (and `alpha2_eval` in Rust) answers what a speed editor needs, from the engine's own code:
+
+| Function | Result |
+|---|---|
+| `timeCurveFromSpeeds` (`time_curve_from_speeds`) | the time curve of speed points `{ time, speed }`: the speed is linear between points, of either sign, and two points at one time are a jump. Each keyframe holds the integral of the speed, rounded down to a tick, and the curve stays within one tick of the integral between them. Its `before` and `after` are `linear`, so the first and last speeds go on. It comes with the least and greatest source time it names, which the clip's `source_range` has to cover |
+| `sampleTimeCurve` (`sample_time_curve`) | the source time and the speed of a clip at each time, for any time map: a forward clip's speed is the ratio of its two lengths, a freeze's 0, a curve's its slope |
+| `timeCurveSegments` (`time_curve_segments`) | each segment's ends and control points in (timeline tick, source tick), for drawing the curve and its handles |
+| `clipStretches` (`clip_stretches`) | the spans of a clip over which its picture's source time rises, falls or stands still, each with the least and greatest source tick it shows |
+| `insertTimeKey` (`insert_time_key`) | a keyframe added at a time, after which the curve names source times within one tick of those it named |
+| `timeAutoTangents` (`time_auto_tangents`) | `value_bezier` handles from the neighbouring keyframes, by the modes of `autoTangents`; `monotone` keeps a rising run rising, so a ramp never plays backward |
+| `clipSourceTimes` (`picture_source_time`) | the source tick a clip's picture shows at each timeline time |
+| `clipTimelineRanges` (`ClipTimes::timeline_ranges`) | for a range of source time, every timeline range at which the clip shows a time inside it |
+| `clipTimelineTimes` (`ClipTimes::timeline_times`) | for a source instant, the timeline time at which each stretch that passes it reaches it |
+
+The last three answer for every time map. A curve has no single inverse, so `clipTimelineTime` in `@alpha2-sh/editor` answers `undefined` for one; `clipTimelineTimes` gives every answer.
+
+A compose spec states a changing speed on a video without ticks: `media.speed_points` is a list of `{ "at": seconds, "speed" }`, linear between points, 0 holding the frame, and the node's natural length is the time its speeds take to play the trimmed range. `media.reverse` plays the trimmed range backward. Neither goes with a loop, and `speed_points` not with a `speed` other than 1 or a stretch to fit.
+
 ## Curves on sound
 
 A gain or a pan (of a clip, a track, a bus, a send or the master) is read every 32 samples and moves in a straight line between two readings, which follows every kind of curve closely. Where the value steps or turns, the 32 samples that hold that moment are read one by one, so the change lands on its own sample: at a keyframe, at a jump of `steps`, at a wrap of `repeat` or `repeat_offset`, at a turn of `ping_pong`, and at every repetition of these.

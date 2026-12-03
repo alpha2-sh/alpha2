@@ -75,9 +75,48 @@ All notable changes to this project are documented in this file.
   inside `steps` segments: at a wrap of `repeat` or `repeat_offset`, a turn of `ping_pong`, a
   repeated keyframe and a jump of `steps`, for clip, track, bus, send and master faders
   (`alpha2_eval::next_knot`).
+- Time curves. A clip's `time_map` of `{ "type": "curve", "keyframes", "before", "after" }` keys the
+  source time over timeline time, so one clip holds speed ramps, holds and backward play. A keyframe
+  is `{ "time", "source_time", "interpolation" }`, with every interpolation kind a number takes (a
+  `value_bezier`'s `leave` and `arrive` in ticks of source time) and the extrapolation words of
+  animated numbers; 2 to `MAX_KEYFRAMES` keyframes, values inside the clip's `source_range`, and at
+  most `MAX_KEYFRAMES` segments played counting repetitions. The shown tick is exact: integer
+  arithmetic for `hold`, `linear` and `steps`, 64-bit floating point then a floor for the curved
+  kinds, the same natively, in the browser and in `clipSourceTime` of `@alpha2-sh/editor`. A
+  two-keyframe line over the clip is `forward` bit for bit, equal values are a `freeze`, and a line
+  with `after: "repeat"` is a repeating `loop`. A falling curve shows the instants it names and is
+  not `reverse`, which mirrors by frame.
+- Sound on a time curve. Resampled along the curve, with the filter following the speed, backward
+  where the curve falls and silent where it stands still, with 5 ms fades into and out of still
+  parts and at a `repeat` wrap. With `audio.preserve_pitch` each rising or falling stretch is
+  time-stretched on its own; `audio.pitch_cents` shifts either. The mix is the same bits in any
+  block size, after a seek, natively and as wasm, under a new pinned hash.
+- Data read through a clip, captions from a source's words, and `remove_ranges` and `split_at`
+  ranges on a source's clock follow a time curve: a word is shown in every stretch that passes it.
+  `split_at` and `remove_ranges` cut a clip on a curve exactly; each part keeps the keyframes that
+  decide it.
+- `alpha2/edit` on a clip with a time curve: `split` windows the keyframes as the engine does,
+  trims, rolls and slides change the timeline range only (such a clip can always be extended),
+  `slip` moves every `source_time` inside the source range, `retime` scales the keyframe times and
+  refuses a length that would put two keyframes on one tick (the new code `collapsed_time_map`),
+  and moves and ripples carry the keyframes.
+- Time curve services in `alpha2/curves` and `alpha2_eval`: `timeCurveFromSpeeds` (a curve from
+  speed points, within one tick of the integral of the speed), `sampleTimeCurve` (source time and
+  speed for any time map), `timeCurveSegments`, `clipStretches`, `insertTimeKey`,
+  `timeAutoTangents`, and `clipSourceTimes`, `clipTimelineRanges` and `clipTimelineTimes` (the
+  engine's map from timeline time to source time and back). Rust: `time_curve_from_speeds`,
+  `sample_time_curve`, `time_curve_segments`, `clip_stretches`, `insert_time_key`,
+  `time_auto_tangents`, `TimeCurve`, `ClipTimes::timeline_ranges` and `timeline_times`, and
+  `ValueBezier::value_between`, `end_slope_between`, `part_between` and `rebased_between` for a
+  curve between 64-bit ends. `alpha2/curves` adds `wideValueCurveAt` and `wideValueEndSlope`.
+- Compose: `media.speed_points` (`[{ "at", "speed" }]`, a speed that changes over a video's node,
+  whose natural length is the time the speeds take to play the trimmed range) and `media.reverse`.
+  The builders take a time map: `timeMap` in the TypeScript clip options, `time_map=` in Python's
+  `clip`, and `speed_points=` and `reverse=` on Python's `compose.Media`.
 - `docs/animation.md` states what every interpolation kind, extrapolation word and mode means, what
   a property clamps, how curves are evaluated to the same bits everywhere, how sound follows them,
-  the editing services and the conversions from other tools.
+  the editing services and the conversions from other tools, and time curves: the shown tick, the
+  sound, edits and the speed services.
 - Rust, for curves. `alpha2_model`: `ValueBezier` (`between`, `reversed`, `rebased`),
   `SegmentShape`, `Extrapolation`, `Steps`, `StepPosition`, `EasingPoint`, `MotionPath`, `Orient`,
   `time_handles_valid`, `Animated::keyed`, `AnimatedPoint::keyed`, `Animated::<f32>::is_valid`,
