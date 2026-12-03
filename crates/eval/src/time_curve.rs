@@ -721,6 +721,18 @@ fn whole(value: f64) -> Option<i128> {
     value.is_finite().then(|| libm::floor(value) as i128)
 }
 
+fn scaled(elapsed: i128, change: i128, length: i128) -> Option<i128> {
+    if let (Ok(elapsed), Ok(change), Ok(length)) = (
+        i64::try_from(elapsed),
+        i64::try_from(change),
+        i64::try_from(length),
+    ) && let Some(product) = elapsed.checked_mul(change)
+    {
+        return Some(i128::from(product.div_euclid(length)));
+    }
+    Some(elapsed.checked_mul(change)?.div_euclid(length))
+}
+
 fn segment_tick(left: &TimeKeyframe, right: &TimeKeyframe, elapsed: i128) -> Option<i128> {
     let from = i128::from(left.source_time.ticks());
     if elapsed == 0 {
@@ -729,20 +741,20 @@ fn segment_tick(left: &TimeKeyframe, right: &TimeKeyframe, elapsed: i128) -> Opt
     let change = i128::from(right.source_time.ticks()) - from;
     let length = i128::from(right.time.ticks()) - i128::from(left.time.ticks());
     let amount = |amount: f64| whole(wide(from) + wide(change) * amount);
-    let progress = wide(elapsed) / wide(length);
+    let progress = || wide(elapsed) / wide(length);
     match &left.interpolation {
         Interpolation::Hold => Some(from),
-        Interpolation::Linear => Some(from + elapsed.checked_mul(change)?.div_euclid(length)),
+        Interpolation::Linear => Some(from + scaled(elapsed, change, length)?),
         Interpolation::Steps(steps) => {
             let (rises, of) = steps.fraction(steps.index(elapsed, length));
             Some(from + rises.checked_mul(change)?.div_euclid(of))
         }
-        Interpolation::CubicBezier(curve) => amount(curve.apply(progress)),
+        Interpolation::CubicBezier(curve) => amount(curve.apply(progress())),
         Interpolation::Points { points } => {
-            amount(alpha2_model::easing_points_at(points, progress))
+            amount(alpha2_model::easing_points_at(points, progress()))
         }
         Interpolation::ValueBezier(curve) => {
-            whole(curve.value_between(wide(from), wide(from + change), progress))
+            whole(curve.value_between(wide(from), wide(from + change), progress()))
         }
     }
 }
