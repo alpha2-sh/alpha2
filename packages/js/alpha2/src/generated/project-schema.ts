@@ -583,6 +583,12 @@ export const FONT_STYLE_VALUES: readonly FontStyle[] = [
   "oblique",
 ];
 
+/** Every {@link FrameInterpolation}, in the model's order. */
+export const FRAME_INTERPOLATION_VALUES: readonly FrameInterpolation[] = [
+  "hold",
+  "mix",
+];
+
 /** Every {@link GridAutoFlow}, in the model's order. */
 export const GRID_AUTO_FLOW_VALUES: readonly GridAutoFlow[] = [
   "row",
@@ -1600,6 +1606,12 @@ export interface Clip {
    */
   readonly composition?: ClipComposition | null;
   /**
+   * What the clip shows at a source time between two frames of its source. Has no effect on a
+   * source without frames (a still, a generated, composition or adjustment source). Clips of a
+   * video track only.
+   */
+  readonly frame_interpolation?: FrameInterpolation;
+  /**
    * Stable clip identity.
    */
   readonly id: ClipId;
@@ -2506,6 +2518,11 @@ export interface FontSizeFit {
  * Which faces of a family text prefers, as CSS `font-style`.
  */
 export type FontStyle = "normal" | "italic" | "oblique";
+
+/**
+ * What is shown at a source time between two frames of a video source.
+ */
+export type FrameInterpolation = "hold" | "mix";
 
 /**
  * A positive rational frame rate in reduced form, at most one frame per tick (120 000 fps).
@@ -3480,6 +3497,10 @@ export type NodeOp =
       readonly type: "clip";
     }
   | {
+      /**
+       * What the node shows at a source time between two frames of a video source.
+       */
+      readonly frame_interpolation?: FrameInterpolation;
       /**
        * The source; a video, image, or generated source.
        */

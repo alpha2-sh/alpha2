@@ -696,6 +696,7 @@ export const PROJECT_SHAPE: unknown = {
           anyOf: [{ $ref: "#/$defs/ClipComposition" }, { type: "null" }],
           default: null,
         },
+        frame_interpolation: { $ref: "#/$defs/FrameInterpolation" },
         id: { $ref: "#/$defs/ClipId" },
         masks: {
           default: [],
@@ -1428,6 +1429,12 @@ export const PROJECT_SHAPE: unknown = {
         { const: "normal", type: "string" },
         { const: "italic", type: "string" },
         { const: "oblique", type: "string" },
+      ],
+    },
+    FrameInterpolation: {
+      oneOf: [
+        { const: "hold", type: "string" },
+        { const: "mix", type: "string" },
       ],
     },
     FrameRate: {
@@ -2460,6 +2467,7 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            frame_interpolation: { $ref: "#/$defs/FrameInterpolation" },
             source_id: { $ref: "#/$defs/SourceId" },
             start: { $ref: "#/$defs/MediaTime", default: 0 },
             type: { const: "media", type: "string" },

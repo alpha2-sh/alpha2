@@ -506,6 +506,9 @@ FLEX_WRAP_VALUES: tuple[FlexWrap, ...] = ("nowrap", "wrap")
 FONT_STYLE_VALUES: tuple[FontStyle, ...] = ("normal", "italic", "oblique")
 """Every `FontStyle`, in the model's order."""
 
+FRAME_INTERPOLATION_VALUES: tuple[FrameInterpolation, ...] = ("hold", "mix")
+"""Every `FrameInterpolation`, in the model's order."""
+
 GRID_AUTO_FLOW_VALUES: tuple[GridAutoFlow, ...] = ("row", "column", "row_dense", "column_dense")
 """Every `GridAutoFlow`, in the model's order."""
 
@@ -1233,6 +1236,11 @@ class Clip(TypedDict):
 
     Default: `null`.
     """
+    frame_interpolation: NotRequired[FrameInterpolation]
+    """What the clip shows at a source time between two frames of its source. Has no effect on a
+    source without frames (a still, a generated, composition or adjustment source). Clips of a
+    video track only.
+    """
     id: ClipId
     """Stable clip identity."""
     masks: NotRequired[list[ShapeMask]]
@@ -1908,6 +1916,10 @@ class FontSizeFit(TypedDict):
 
 FontStyle: TypeAlias = Literal["normal", "italic", "oblique"]
 """Which faces of a family text prefers, as CSS `font-style`."""
+
+
+FrameInterpolation: TypeAlias = Literal["hold", "mix"]
+"""What is shown at a source time between two frames of a video source."""
 
 
 class FrameRate(TypedDict):
@@ -2640,6 +2652,8 @@ class NodeOpMedia(TypedDict):
     mix.
     """
 
+    frame_interpolation: NotRequired[FrameInterpolation]
+    """What the node shows at a source time between two frames of a video source."""
     source_id: SourceId
     """The source; a video, image, or generated source."""
     start: NotRequired[MediaTime]

@@ -1584,6 +1584,10 @@
           "default": null,
           "description": "The composition graph that builds the clip's picture from its source, with the clip's\ntime mapping onto it. Without one the clip shows its source as is. Visual clips only."
         },
+        "frame_interpolation": {
+          "$ref": "#/$defs/FrameInterpolation",
+          "description": "What the clip shows at a source time between two frames of its source. Has no effect on a\nsource without frames (a still, a generated, composition or adjustment source). Clips of a\nvideo track only."
+        },
         "id": {
           "$ref": "#/$defs/ClipId",
           "description": "Stable clip identity."
@@ -3304,6 +3308,21 @@
         {
           "const": "oblique",
           "description": "Oblique faces, then italic, then upright ones sheared.",
+          "type": "string"
+        }
+      ]
+    },
+    "FrameInterpolation": {
+      "description": "What is shown at a source time between two frames of a video source.",
+      "oneOf": [
+        {
+          "const": "hold",
+          "description": "The frame presented at that time.",
+          "type": "string"
+        },
+        {
+          "const": "mix",
+          "description": "That frame and the one after it, added in the project's blend space at weights `1 - w` and\n`w`, where `w` is how far the time lies from the first frame's timestamp to the second's.\nThe source's last frame, and a runtime that cannot supply the frame after, show the frame\nalone.",
           "type": "string"
         }
       ]
@@ -5874,6 +5893,10 @@
           "additionalProperties": false,
           "description": "Another visual source, read at `start` plus the composition time. Adds no sound to the\nmix.",
           "properties": {
+            "frame_interpolation": {
+              "$ref": "#/$defs/FrameInterpolation",
+              "description": "What the node shows at a source time between two frames of a video source."
+            },
             "source_id": {
               "$ref": "#/$defs/SourceId",
               "description": "The source; a video, image, or generated source."
