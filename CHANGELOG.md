@@ -85,12 +85,14 @@ All notable changes to this project are documented in this file.
   kinds, the same natively, in the browser and in `clipSourceTime` of `@alpha2-sh/editor`. A
   two-keyframe line over the clip is `forward` bit for bit, equal values are a `freeze`, and a line
   with `after: "repeat"` is a repeating `loop`. A falling curve shows the instants it names and is
-  not `reverse`, which mirrors by frame.
+  not `reverse`, which mirrors by frame. A falling stretch costs what a reversed clip costs to
+  decode: a seek per frame on the mobile streams and the WebCodecs adapter.
 - Sound on a time curve. Resampled along the curve, with the filter following the speed, backward
   where the curve falls and silent where it stands still, with 5 ms fades into and out of still
   parts and at a `repeat` wrap. With `audio.preserve_pitch` each rising or falling stretch is
-  time-stretched on its own; `audio.pitch_cents` shifts either. The mix is the same bits in any
-  block size, after a seek, natively and as wasm, under a new pinned hash.
+  time-stretched on its own, and sounds granular near a turn or along a very slow ramp;
+  `audio.pitch_cents` shifts either. The mix is the same bits in any block size, after a seek,
+  natively and as wasm, under a new pinned hash.
 - Data read through a clip, captions from a source's words, and `remove_ranges` and `split_at`
   ranges on a source's clock follow a time curve: a word is shown in every stretch that passes it.
   `split_at` and `remove_ranges` cut a clip on a curve exactly; each part keeps the keyframes that

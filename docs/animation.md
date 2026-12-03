@@ -111,13 +111,15 @@ The speed is the curve's slope: 1 is the source's own speed, 0 a held frame, a f
 
 Three curves are the other time maps exactly: two `linear` keyframes from the timeline start at the source start to the timeline end at the source end are `forward`, in picture, sound and what the clip asks of its source; keyframes of one value are a `freeze` at it; and one `linear` pass over the source range with `after: "repeat"` is a repeating `loop`. A falling curve is not `reverse`: it shows the instants it names, while `reverse` mirrors the forward clip frame by frame. To show a source's frames last to first with a curve, key the frame starts, the first keyframe at the last frame's start.
 
+Decoding a falling stretch costs what a reversed clip costs: the native host and the mediabunny adapter decode backward a window at a time, while the mobile streams and the WebCodecs adapter seek for every frame played backward, and a curve that turns often seeks at each turn.
+
 The curve is a function of timeline time and does not read the clip's ranges. Trimming a clip changes its timeline range only, a split gives each part the keyframes that decide it, and a move shifts the keyframes, so the parts show and sound what the whole did. The clip's `source_range` is the window the curve may name and what the clip asks of its source.
 
 ### Sound on a time curve
 
 Without `audio.preserve_pitch` the clip's sound is resampled along the curve: its pitch rises and falls with the speed, and a falling curve plays it backwards. Where the curve stands still (a `hold`, a `steps` segment, a line between equal values) the clip is silent, and the sound fades over 5 ms into and out of each still part. A turn from rising to falling is continuous. Of the repetitions, a `repeat` wrap jumps and fades 5 ms on both sides, as a loop's wrap does; `repeat_offset` and `ping_pong` are continuous.
 
-With `preserve_pitch` each rising or falling stretch of the curve is time-stretched on its own at the source's pitch, played backwards where it falls, with a 5 ms fade where two stretches meet; still parts are silent. `pitch_cents` shifts the pitch in either case, from the source's pitch with `preserve_pitch` and from the pitch the speed gives without it. A clip on a time curve that keeps or shifts its pitch counts as one audio effect in a project's budget.
+With `preserve_pitch` each rising or falling stretch of the curve is time-stretched on its own at the source's pitch, played backwards where it falls, with a 5 ms fade where two stretches meet; still parts are silent. Near a turn and along a very slow ramp the stretch works at extreme ratios, where it sounds granular. `pitch_cents` shifts the pitch in either case, from the source's pitch with `preserve_pitch` and from the pitch the speed gives without it. A clip on a time curve that keeps or shifts its pitch counts as one audio effect in a project's budget.
 
 All of it depends only on the sample's position in the project, so the mix is the same bits in any block size, after a seek, natively and in the browser.
 
