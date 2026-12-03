@@ -149,6 +149,7 @@ fn one_clip_frame(source: &SourceId) -> FrameDesc<'static> {
             adjustment: false,
             data: alpha2_eval::SampleContext::NONE,
             correction: None,
+            motion: None,
             clip_id: leak(ClipId::new("clip").expect("valid ID")),
             source_id: leak(source.clone()),
             track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -163,10 +164,12 @@ fn one_clip_frame(source: &SourceId) -> FrameDesc<'static> {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         }],
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     }
 }
 
@@ -321,6 +324,7 @@ fn pending_source_presentation_joins_the_export_submission() {
             adjustment: false,
             data: alpha2_eval::SampleContext::NONE,
             correction: None,
+            motion: None,
             clip_id: leak(ClipId::new("clip").expect("valid ID")),
             source_id: leak(source.clone()),
             track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -335,10 +339,12 @@ fn pending_source_presentation_joins_the_export_submission() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         }],
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
     let (prepared, diagnostics) = renderer
         .prepare_yuv420p_presented(
@@ -439,6 +445,7 @@ fn export_submission_stages_external_source_synchronization() {
             adjustment: false,
             data: alpha2_eval::SampleContext::NONE,
             correction: None,
+            motion: None,
             clip_id: leak(ClipId::new("clip").expect("valid ID")),
             source_id: leak(source.clone()),
             track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -453,10 +460,12 @@ fn export_submission_stages_external_source_synchronization() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         }],
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
 
     // Export must stage native waits and layout transitions exactly like preview.
@@ -527,6 +536,7 @@ fn a_failed_source_synchronization_fails_the_frame_with_what_the_device_said() {
                 adjustment: false,
                 data: alpha2_eval::SampleContext::NONE,
                 correction: None,
+                motion: None,
                 clip_id: leak(ClipId::new("clip").expect("valid ID")),
                 source_id: leak(source),
                 track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -541,10 +551,12 @@ fn a_failed_source_synchronization_fails_the_frame_with_what_the_device_said() {
                 generator: None,
                 plan: None,
                 source_composition: None,
+                frame_interpolation: alpha2_model::FrameInterpolation::Hold,
             }],
             audio: Vec::new(),
             transitions: Vec::new(),
             captions: Vec::new(),
+            shutter: None,
         };
         let error = renderer
             .render_frame_yuv420p(size, &frame, &provider, centred(ColorMetadata::default()))
@@ -577,6 +589,7 @@ fn failed_frame_encoding_restores_pending_source_work() {
             adjustment: false,
             data: alpha2_eval::SampleContext::NONE,
             correction: None,
+            motion: None,
             clip_id: leak(ClipId::new("clip").expect("valid ID")),
             source_id: leak(source.clone()),
             track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -591,10 +604,12 @@ fn failed_frame_encoding_restores_pending_source_work() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         }],
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
     let (prepared, _) = renderer
         .prepare_yuv420p_presented(
@@ -645,6 +660,7 @@ fn pending_source_presentation_joins_the_preview_graph_submission() {
             adjustment: false,
             data: alpha2_eval::SampleContext::NONE,
             correction: None,
+            motion: None,
             clip_id: leak(ClipId::new("clip").expect("valid ID")),
             source_id: leak(source.clone()),
             track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -659,10 +675,12 @@ fn pending_source_presentation_joins_the_preview_graph_submission() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         }],
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
     let (prepared, _) = renderer
         .prepare_yuv420p_presented(

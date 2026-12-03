@@ -159,6 +159,30 @@ test("the temporary file and the artifact are named and typed for the export's c
     buffer: new ArrayBuffer(3),
   });
   assert.equal(blob.blob.type, "video/quicktime");
+
+  for (const [container, extension, type] of [
+    ["mp4", "m4a", "audio/mp4"],
+    ["wav", "wav", "audio/wav"],
+    ["webm", "webm", "audio/webm"],
+  ]) {
+    const sound = await openExportOutput({
+      ...LONG_EXPORT,
+      jobId: `sound-${container}`,
+      name: `Project.${extension}`,
+      container,
+      audioOnly: true,
+    });
+    assert.ok(
+      [...exports.files.keys()].some((name) =>
+        name.endsWith(`-sound-${container}.${extension}`),
+      ),
+      container,
+    );
+    const written = await finished(sound);
+    assert.equal(written.name, `Project.${extension}`);
+    assert.equal(written.file.type, type);
+    await written.release();
+  }
   const plain = await openExportOutput({
     ...LONG_EXPORT,
     target: { kind: "memory" },

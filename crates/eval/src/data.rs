@@ -4,18 +4,21 @@
 //! map, or a media node's start plus composition time), so a bound value follows the picture
 //! through any time map.
 
+use crate::time_curve::Motion;
 use alpha2_model::{
     Clip, ClipId, DataAnchor, DataBinding, DataInterpolation, DataKind, DataSamples, DataSet,
-    DataSetId, DataSpace, DataValues, DataVia, NodeId, Project, Vec2,
+    DataSetId, DataSpace, DataValues, DataVia, NodeId, Project, TimeMap, Vec2,
 };
 use alpha2_time::MediaTime;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// Data sets and clips by id, with each set's displayed picture size.
 #[derive(Clone, Debug, Default)]
 pub struct DataIndex {
     sets: HashMap<DataSetId, usize>,
     clips: HashMap<ClipId, (usize, usize)>,
+    curve_cuts: HashMap<ClipId, OnceLock<Vec<i64>>>,
     /// Per set, its source picture's displayed size from `made_from`, else the source fingerprint.
     picture_sizes: Vec<Option<(u32, u32)>>,
 }
@@ -59,6 +62,14 @@ impl DataIndex {
                         .map(move |(clip, value)| (value.id.clone(), (track, clip)))
                 })
                 .collect(),
+            curve_cuts: project
+                .timeline
+                .tracks
+                .iter()
+                .flat_map(|track| &track.clips)
+                .filter(|clip| matches!(clip.time_map, TimeMap::Curve { .. }))
+                .map(|clip| (clip.id.clone(), OnceLock::new()))
+                .collect(),
             picture_sizes: project
                 .data
                 .iter()
@@ -82,6 +93,21 @@ impl DataIndex {
     fn clip<'p>(&self, project: &'p Project, id: &ClipId) -> Option<&'p Clip> {
         let (track, clip) = *self.clips.get(id)?;
         project.timeline.tracks.get(track)?.clips.get(clip)
+    }
+
+    fn curve_cuts(&self, clip: &Clip) -> &[i64] {
+        let Some(cuts) = self.curve_cuts.get(&clip.id) else {
+            return &[];
+        };
+        cuts.get_or_init(|| {
+            let (start, end) = (
+                clip.timeline_range.start().ticks(),
+                clip.timeline_range.end().ticks(),
+            );
+            crate::TimeCurve::of(&clip.time_map)
+                .and_then(|curve| curve.cuts(start, end, crate::retime::MAX_STRETCHES))
+                .unwrap_or_default()
+        })
     }
 }
 
@@ -355,7 +381,7 @@ fn anchor_time(
             crate::picture_source_time(
                 clip.timeline_range,
                 clip.source_range,
-                clip.time_map,
+                &clip.time_map,
                 scope.project.settings.frame_rate,
                 time,
             )
@@ -462,7 +488,7 @@ pub fn correction_at(
 ) -> Option<Correction> {
     clip_correction(
         &clip.visual,
-        (clip.timeline_range, clip.source_range, clip.time_map),
+        (clip.timeline_range, clip.source_range, &clip.time_map),
         time,
         context,
     )
@@ -475,7 +501,7 @@ pub(crate) fn clip_correction(
     placement: (
         alpha2_time::TimeRange,
         alpha2_time::TimeRange,
-        alpha2_model::TimeMap,
+        &alpha2_model::TimeMap,
     ),
     time: MediaTime,
     context: &SampleContext<'_>,
@@ -506,10 +532,35 @@ pub(crate) fn clip_correction(
     })
 }
 
+pub(crate) fn next_data_knot(
+    binding: &DataBinding,
+    after: MediaTime,
+    context: &SampleContext<'_>,
+) -> Option<MediaTime> {
+    let change = next_data_change(binding, after, context);
+    let follows_a_bend = || {
+        let scope = context.scope?;
+        let (set, _) = scope.index.set(scope.project, &binding.data)?;
+        let linear = set.values.samples()?.interpolation == DataInterpolation::Linear;
+        let (DataAnchor::Source { .. }, Some(DataVia::Clip(clip))) = (&set.anchor, &binding.via)
+        else {
+            return None;
+        };
+        let clip = scope.index.clip(scope.project, clip)?;
+        let next = MediaTime(after.ticks().checked_add(1)?);
+        let inside = clip.timeline_range.contains(after) && clip.timeline_range.contains(next);
+        let bends = crate::TimeCurve::of(&clip.time_map)?.motion_at(after.ticks()) == Motion::Bend;
+        (linear && inside && bends).then_some(next)
+    };
+    follows_a_bend().or(change)
+}
+
 /// The first tick after `after` at which a timeline-time binding can read another sample: a
-/// sample time passing under the reader's time map, or a loop pass starting. Between two such
-/// ticks a `hold` binding is constant and a `linear` one changes linearly with timeline time.
-/// `None` when the value never changes again.
+/// sample time passing under the reader's time map, a loop pass starting or, for a `linear`
+/// binding read through a time curve, a keyframe of the curve, a turn of the shown time or a
+/// jump of a `steps` segment. Between two such ticks a `hold` binding is constant and a
+/// `linear` one changes linearly with timeline time, except inside a segment of a time curve
+/// that bends. `None` when the value never changes again.
 #[must_use]
 pub fn next_data_change(
     binding: &DataBinding,
@@ -541,37 +592,52 @@ pub fn next_data_change(
                 crate::picture_source_time(
                     clip.timeline_range,
                     clip.source_range,
-                    clip.time_map,
+                    &clip.time_map,
                     rate,
                     MediaTime(tick),
                 )
                 .map_or(i64::MIN, MediaTime::ticks)
             };
-            // The first tick past `after` whose sample index differs from the current one.
             let index_at = |tick: i64| times.partition_point(|time| time.ticks() <= shown(tick));
-            let current = index_at(after.ticks());
-            let (mut low, mut high) = (after.ticks() + 1, end);
-            // The sample index is monotone within a stretch; a loop pass boundary is a change too.
-            if let alpha2_model::TimeMap::Loop { .. } = clip.time_map {
-                let length = clip.source_range.duration()?.ticks();
-                let pass_end = start + ((after.ticks() - start) / length + 1) * length;
-                high = high.min(pass_end);
-                if index_at(high.min(end - 1)) == current && high < end {
+            let held = samples.interpolation == DataInterpolation::Hold;
+            let on_stairs = !held
+                && crate::TimeCurve::of(&clip.time_map)
+                    .is_some_and(|curve| curve.motion_at(after.ticks()) == Motion::Stairs);
+            let (current, now) = (index_at(after.ticks()), shown(after.ticks()));
+            let changed = |tick: i64| {
+                if on_stairs {
+                    shown(tick) != now
+                } else {
+                    index_at(tick) != current
+                }
+            };
+            let cuts = scope.index.curve_cuts(clip);
+            let run_end = |tick: i64| match &clip.time_map {
+                TimeMap::Loop { .. } => clip.source_range.duration().map_or(end, |length| {
+                    let passed = (tick - start) / length.ticks().max(1) + 1;
+                    start.saturating_add(passed.saturating_mul(length.ticks()))
+                }),
+                TimeMap::Curve { .. } => cuts
+                    .get(cuts.partition_point(|cut| *cut <= tick))
+                    .copied()
+                    .unwrap_or(end),
+                TimeMap::Forward | TimeMap::Reverse | TimeMap::Freeze { .. } => end,
+            };
+            let passes_run_ends = held && matches!(clip.time_map, TimeMap::Curve { .. });
+            let mut low = after.ticks() + 1;
+            loop {
+                let high = run_end(low - 1).min(end);
+                if changed(high - 1) {
+                    return Some(MediaTime(crate::retime::first_reached(low, high, changed)));
+                }
+                if high >= end {
+                    return None;
+                }
+                if !passes_run_ends || changed(high) {
                     return Some(MediaTime(high));
                 }
+                low = high + 1;
             }
-            if index_at(high - 1) == current {
-                return (high < end).then_some(MediaTime(high));
-            }
-            while low < high {
-                let middle = low + (high - low) / 2;
-                if index_at(middle) == current {
-                    low = middle + 1;
-                } else {
-                    high = middle;
-                }
-            }
-            Some(MediaTime(low))
         }
         (DataAnchor::Source { .. }, _) => None,
     }

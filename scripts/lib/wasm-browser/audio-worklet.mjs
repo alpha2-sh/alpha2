@@ -56,7 +56,7 @@ const render = async (sampleRate, kind, makeSource) => {
   node.channelCount = 1;
   node.channelCountMode = "explicit";
   await configureMasterAudio(node, {
-    effects: [{ type: "eq", bands: [{ kind, frequency_hz: 10, q: 0.707, gain_db: 0 }] }],
+    effects: [{ type: "eq", bands: [{ kind, frequency_hz: { mode: "constant", value: 10 }, q: { mode: "constant", value: 0.707 }, gain_db: { mode: "constant", value: 0 } }] }],
   });
   makeSource(context).connect(node).connect(context.destination);
   const tail = (await context.startRendering()).getChannelData(0).subarray(sampleRate);

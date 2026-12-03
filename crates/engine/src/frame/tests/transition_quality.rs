@@ -16,6 +16,7 @@ fn clip(id: &str, time: i64, visual: EvaluatedVisual, mode: ClipBlendMode) -> Ac
         adjustment: false,
         data: alpha2_eval::SampleContext::NONE,
         correction: None,
+        motion: None,
         clip_id: leak(ClipId::new(id).unwrap()),
         source_id: leak(SourceId::new("source").unwrap()),
         track_id: leak(TrackId::new("track").unwrap()),
@@ -30,6 +31,7 @@ fn clip(id: &str, time: i64, visual: EvaluatedVisual, mode: ClipBlendMode) -> Ac
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     }
 }
 
@@ -85,6 +87,7 @@ fn transition_endpoints_preserve_each_clips_visual_and_blend_mode() {
                 audio: vec![],
                 transitions: vec![],
                 captions: Vec::new(),
+                shutter: None,
             };
             let actual = FrameDesc {
                 background: Some(alpha2_model::Rgb::BLACK),
@@ -129,6 +132,7 @@ fn transition_opacity_is_applied_once_at_the_midpoint() {
         background: Some(alpha2_model::Rgb::BLACK),
         blend_space: alpha2_model::BlendSpace::LinearLight,
         canvas: None,
+        shutter: None,
         time: MediaTime::ZERO,
         visual: vec![
             clip(
@@ -231,6 +235,7 @@ fn chained_transitions_on_two_tracks_with_a_matted_endpoint_show_their_endpoints
         audio: vec![],
         transitions,
         captions: Vec::new(),
+        shutter: None,
     };
     // Whether each transition has reached its end: A to B, B to C, E to F.
     for (to_green, to_blue, to_orange) in [
@@ -334,6 +339,7 @@ fn three_overlapping_clips_draw_one_picture_in_any_list_order() {
             audio: vec![],
             transitions,
             captions: Vec::new(),
+            shutter: None,
         };
         pixels(&renderer, size, &frame, &frames)[..4].to_vec()
     };
@@ -419,6 +425,7 @@ fn a_cycle_of_transitions_is_refused() {
             fade_between(&c, &a, 0.5),
         ],
         captions: Vec::new(),
+        shutter: None,
     };
     assert!(matches!(
         renderer.render_frame(RenderSize::new(4, 4).unwrap(), &frame, &frames),

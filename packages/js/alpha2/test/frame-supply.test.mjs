@@ -2119,3 +2119,162 @@ test("a supply without degraded presentation, or an engine without it, refuses t
     RangeError,
   );
 });
+
+function mixingEngine(log) {
+  let generation = 0n;
+  const held = new Set();
+  return {
+    deviceLost: false,
+    supportsExternalVideoFrame: false,
+    time: "1000",
+    following: true,
+    frameNeeds() {
+      return JSON.stringify([
+        {
+          clipId: "clip",
+          sourceId: "video",
+          mediaTimeTicks: this.time,
+          ...(this.following ? { following: true } : {}),
+        },
+      ]);
+    },
+    uploadRgbaFrame(sourceId, ticks, _width, _height, pixels) {
+      log.push(["upload", ticks, pixels[0]]);
+      held.add(ticks);
+      generation += 1n;
+      return { generation, retainedBytes: 16 };
+    },
+    aliasVideoFrame(_sourceId, existing, requested) {
+      if (!held.has(existing)) return false;
+      held.add(requested);
+      return true;
+    },
+    followVideoFrame(_sourceId, ticks, following, presentedAt, at) {
+      log.push(["follow", ticks, following, presentedAt, at]);
+      return held.has(ticks) && held.has(following);
+    },
+    holdVideoFrame(_sourceId, ticks) {
+      log.push(["hold", ticks]);
+      return held.has(ticks);
+    },
+    releaseFrameGeneration() {},
+  };
+}
+
+function greyFrame(microseconds, grey, following) {
+  return {
+    kind: "rgba-frame",
+    pixels: new Uint8Array(16).fill(grey),
+    physicalTimeMicroseconds: microseconds,
+    durationMicroseconds: 100_000,
+    sourceWidth: 2,
+    sourceHeight: 2,
+    ...(following === undefined ? {} : { following }),
+  };
+}
+
+function mixingOptions(asked, pixelsFor) {
+  return {
+    width: 2,
+    height: 2,
+    liveSourceIds: new Set(["video"]),
+    getLayer: () => ({ id: "video", kind: "video" }),
+    pixelsFor: async (_layer, _seconds, options) => {
+      asked.push(options.following);
+      return pixelsFor();
+    },
+    isCurrent: () => true,
+  };
+}
+
+test("a need that follows uploads the frame after its own once and links the two", async () => {
+  const log = [];
+  const asked = [];
+  const engine = mixingEngine(log);
+  const supply = new FrameSupply(engine);
+  const options = mixingOptions(asked, () =>
+    greyFrame(0, 40, greyFrame(100_000, 200)),
+  );
+
+  const first = await supply.supply(0n, options);
+  engine.time = "5000";
+  const second = await supply.supply(0n, options);
+
+  assert.deepEqual(asked, [true, true]);
+  assert.deepEqual(log, [
+    ["upload", 12_000n, 200],
+    ["upload", 1_000n, 40],
+    ["follow", 1_000n, 12_000n, 0n, 12_000n],
+    ["follow", 5_000n, 12_000n, 0n, 12_000n],
+  ]);
+  assert.equal(first.uploaded.length, 2);
+  assert.deepEqual(second.uploaded, []);
+  assert.equal(first.needs.length, 1);
+});
+
+test("a frame after another is keyed at the first tick that shows it", async () => {
+  const log = [];
+  const engine = mixingEngine(log);
+  const supply = new FrameSupply(engine);
+  await supply.supply(
+    0n,
+    mixingOptions([], () => greyFrame(33_333, 40, greyFrame(66_667, 200))),
+  );
+  assert.deepEqual(log.at(-1), ["follow", 1_000n, 8_001n, 4_000n, 8_001n]);
+});
+
+test("the last frame of a source that mixes is held", async () => {
+  const log = [];
+  const supply = new FrameSupply(mixingEngine(log));
+  const supplied = await supply.supply(
+    0n,
+    mixingOptions([], () => greyFrame(0, 40, null)),
+  );
+  assert.deepEqual(log, [
+    ["upload", 1_000n, 40],
+    ["hold", 1_000n],
+  ]);
+  assert.equal(supplied.uploaded.length, 1);
+});
+
+test("a supply that ignores following leaves the frame missing", async () => {
+  const log = [];
+  const supply = new FrameSupply(mixingEngine(log));
+  await supply.supply(
+    0n,
+    mixingOptions([], () => greyFrame(0, 40)),
+  );
+  assert.deepEqual(log, [["upload", 1_000n, 40]]);
+});
+
+test("a need that does not follow asks for one frame and takes one", async () => {
+  const log = [];
+  const asked = [];
+  const engine = mixingEngine(log);
+  engine.following = false;
+  const supply = new FrameSupply(engine);
+  const options = mixingOptions(asked, () =>
+    greyFrame(0, 40, greyFrame(100_000, 200)),
+  );
+  let keys;
+  const pixelsFor = options.pixelsFor;
+  options.pixelsFor = (layer, seconds, decode) => {
+    keys = Object.keys(decode);
+    return pixelsFor(layer, seconds, decode);
+  };
+  await supply.supply(0n, options);
+  assert.deepEqual(asked, [undefined]);
+  assert.equal(keys.includes("following"), false);
+  assert.deepEqual(log, [["upload", 1_000n, 40]]);
+});
+
+test("a frame after another that is not later is refused", async () => {
+  const supply = new FrameSupply(mixingEngine([]));
+  await assert.rejects(
+    supply.supply(
+      0n,
+      mixingOptions([], () => greyFrame(0, 40, greyFrame(0, 200))),
+    ),
+    /not later/,
+  );
+});

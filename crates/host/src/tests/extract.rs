@@ -70,12 +70,18 @@ fn run_client(
 }
 
 fn answer_step(serving: &mut ServeChild, id: &str, message: &Value, attachments: &[u8]) {
-    let emits = if message["step"] == "video" {
-        let [hi, lo] = digest_values(fnv1a(attachments.iter().copied()));
-        json!([{ "output": "digest", "time": message["time"], "values": [hi, lo] }])
-    } else {
-        json!([])
+    let delivered = match message["step"].as_str() {
+        Some("video") => Some(&message["time"]),
+        Some("audio") => Some(&message["start"]),
+        _ => None,
     };
+    let emits = delivered.map_or_else(
+        || json!([]),
+        |time| {
+            let [hi, lo] = digest_values(fnv1a(attachments.iter().copied()));
+            json!([{ "output": "digest", "time": time, "values": [hi, lo] }])
+        },
+    );
     serving.write(&json!({ "protocolVersion": 2, "operation": "extract.ack", "requestId": id, "seq": message["seq"], "emits": emits }).to_string());
 }
 
@@ -339,5 +345,167 @@ fn a_client_that_takes_two_request_stall_limits_over_begin_is_not_stalled() {
     });
     assert_eq!(answer["ok"], true, "{answer}");
     assert_eq!(answer["hostState"], "ready", "{answer}");
+    assert_eq!(serving.finish(), Some(0));
+}
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn table_extract_line_project_and_assets(
+    id: &str,
+    name: &str,
+    root: &Path,
+) -> (String, Value, Value) {
+    let table: Value = serde_json::from_slice(
+        &std::fs::read(repository().join("tests/cases/surface-conformance.json")).expect("table"),
+    )
+    .expect("json");
+    let case = table["extract"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .find(|case| case["name"] == name)
+        .expect("case")
+        .clone();
+    let project = table["projects"][case["project"].as_str().expect("project")].clone();
+    let assets: serde_json::Map<String, Value> = case["assets"]
+        .as_object()
+        .expect("assets")
+        .iter()
+        .map(|(id, path)| (id.clone(), json!(root.join(path.as_str().expect("path")))))
+        .collect();
+    let line = json!({
+        "protocolVersion": 2, "requestId": id, "operation": "extract",
+        "project": project, "assets": assets,
+        "descriptor": case["extractor"]["client"], "request": case["request"]
+    });
+    (line.to_string(), project, Value::Object(assets))
+}
+
+#[derive(Default)]
+struct StereoMix {
+    left: Vec<f32>,
+    right: Vec<f32>,
+}
+
+impl alpha2_media::AudioBlockSink for StereoMix {
+    fn write_audio(
+        &mut self,
+        block: &alpha2_media::AudioBlock,
+        _cancel: &CancelToken,
+    ) -> Result<(), alpha2_media::EncodeError> {
+        self.left.extend_from_slice(&block.channels[0]);
+        self.right.extend_from_slice(&block.channels[1]);
+        Ok(())
+    }
+    fn finish_audio(&mut self, _cancel: &CancelToken) -> Result<(), alpha2_media::EncodeError> {
+        Ok(())
+    }
+    fn abort_audio(&mut self) -> Result<(), alpha2_media::EncodeError> {
+        Ok(())
+    }
+}
+
+fn export_mix_from_zero(project: &Value, assets: &Value, frames: usize) -> StereoMix {
+    let project = alpha2_model::Project::from_json(&project.to_string()).expect("project");
+    let paths = assets
+        .as_object()
+        .expect("assets")
+        .iter()
+        .map(|(id, path)| {
+            (
+                id.clone(),
+                PathBuf::from(path.as_str().expect("path")).into(),
+            )
+        })
+        .collect();
+    let mut sources = crate::audio::windowed_audio_sources(
+        &project,
+        &paths,
+        project.settings.sample_rate,
+        crate::memory::ByteBudget::exact(64 << 20),
+        std::sync::Arc::default(),
+    )
+    .expect("sources");
+    let snapshot = alpha2_engine::EngineProject::new(project).expect("snapshot");
+    let mut mix = StereoMix::default();
+    alpha2_host_core::render_project_audio(
+        &snapshot,
+        &alpha2_host_core::ProjectAudioRequest {
+            channels: 2,
+            start_sample: 0,
+            total_frames: frames,
+            block_sizes: &[4_096],
+            taps: &[],
+        },
+        &mut sources,
+        &mut mix,
+        &CancelToken::default(),
+    )
+    .expect("export mix");
+    mix
+}
+
+#[test]
+fn an_audio_extractor_over_the_timeline_runs() {
+    const RANGE_SAMPLES: usize = 192_000;
+    const BLOCK: usize = 1_024;
+    let _gpu = gpu_test_lock();
+    let mut serving = ServeChild::start(SERVE_CHILD, &[]);
+    let (line, project, assets) =
+        table_extract_line_project_and_assets("x", "digest-timeline-audio", &repository());
+    serving.write(&line);
+    let (answer, steps) = run_client(&mut serving, "x", |_, _| None);
+    assert_eq!(answer["ok"], true, "{answer}");
+    let sets: Vec<alpha2_model::DataSet> =
+        serde_json::from_value(answer["result"]["dataSets"].clone()).expect("data sets");
+    let alpha2_model::DataValues::Scalars(found) = &sets[0].values else {
+        panic!("scalars: {answer}")
+    };
+    assert_eq!(sets[0].anchor, alpha2_model::DataAnchor::Timeline);
+
+    let mix = export_mix_from_zero(&project, &assets, RANGE_SAMPLES);
+    assert!(mix.left.iter().any(|sample| *sample != 0.0));
+    let mut times = Vec::new();
+    let mut values = Vec::new();
+    for (index, (left, right)) in mix
+        .left
+        .chunks(BLOCK)
+        .zip(mix.right.chunks(BLOCK))
+        .enumerate()
+    {
+        let start = i64::try_from(index * BLOCK).expect("start");
+        times.push(MediaTime(alpha2_media::sample_ticks_floor(start, 48_000)));
+        let bytes = left
+            .iter()
+            .chain(right)
+            .flat_map(|sample| sample.to_le_bytes());
+        values.extend(digest_values(fnv1a(bytes)).map(Some));
+    }
+    assert_eq!(found.times, times);
+    assert_eq!(found.values, values);
+    let blocks = u64::try_from(RANGE_SAMPLES.div_ceil(BLOCK)).expect("blocks");
+    assert_eq!(steps, blocks + 3, "begin, pass, each block, end");
+    assert_eq!(serving.finish(), Some(0));
+}
+
+#[test]
+fn an_unknown_node_is_refused_before_anything_is_decoded() {
+    let _gpu = gpu_test_lock();
+    let mut serving = ServeChild::start(SERVE_CHILD, &[]);
+    let nowhere = scratch_directory("extract-unknown-node");
+    let (line, _, _) =
+        table_extract_line_project_and_assets("x", "timeline-audio-unknown-node", &nowhere);
+    serving.write(&line);
+    let (answer, steps) = run_client(&mut serving, "x", |_, _| None);
+    assert_eq!(answer["error"]["code"], "INVALID_REQUEST", "{answer}");
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("unknown bus drums")),
+        "{answer}"
+    );
+    assert_eq!(steps, 0);
     assert_eq!(serving.finish(), Some(0));
 }

@@ -4,6 +4,7 @@ import type {
   PresentedFrame,
   RenderBackend,
 } from "./player.js";
+import type { FollowingVideoFrame } from "./media.js";
 import type {
   EffectDefinition,
   EffectResourceData,
@@ -89,6 +90,7 @@ export type RenderWorkerRequest =
       readonly mirror?: boolean;
       readonly chromaSiting?: ChromaSiting;
       readonly decode?: "software";
+      readonly following?: FollowingVideoFrame | null;
     }
   | {
       readonly id: number;
@@ -253,7 +255,10 @@ export function installRenderWorker(
             break;
           case "upload-video-frame":
             // The frame was transferred here and has no host to take it.
-            if (host === undefined) request.frame.close();
+            if (host === undefined) {
+              request.frame.close();
+              request.following?.frame.close();
+            }
             await requiredHost(host).uploadVideoFrame({
               sourceId: request.sourceId,
               requestedTimeTicks: request.requestedTimeTicks,
@@ -268,6 +273,9 @@ export function installRenderWorker(
               ...(request.decode === undefined
                 ? {}
                 : { decode: request.decode }),
+              ...(request.following === undefined
+                ? {}
+                : { following: request.following }),
             });
             break;
           case "present":
@@ -529,6 +537,45 @@ class WasmRenderWorkerHost implements RenderWorkerHost {
   }
 
   async uploadVideoFrame(frame: DecodedVideoFrame): Promise<void> {
+    const following = frame.following;
+    if (following === undefined) return this.#uploadVideoFrame(frame);
+    if (following !== null) {
+      try {
+        await this.#uploadVideoFrame({
+          ...frame,
+          requestedTimeTicks: following.decodedTimeTicks,
+          decodedTimeTicks: following.decodedTimeTicks,
+          frame: following.frame,
+        });
+      } catch (error) {
+        frame.frame.close();
+        if (error instanceof SoftwareDecodeRequiredError)
+          throw new SoftwareDecodeRequiredError(
+            {
+              ...error.failure.diagnostics,
+              mediaTimeTicks: frame.requestedTimeTicks.toString(),
+            },
+            { cause: error.cause },
+          );
+        throw error;
+      }
+    }
+    await this.#uploadVideoFrame(frame);
+    const linked =
+      following === null
+        ? this.#wasm.holdVideoFrame(frame.sourceId, frame.requestedTimeTicks)
+        : this.#wasm.followVideoFrame(
+            frame.sourceId,
+            frame.requestedTimeTicks,
+            following.decodedTimeTicks,
+            frame.decodedTimeTicks,
+            following.decodedTimeTicks,
+          );
+    if (!linked)
+      throw new Error(`engine kept no frame to mix: ${frame.sourceId}`);
+  }
+
+  async #uploadVideoFrame(frame: DecodedVideoFrame): Promise<void> {
     const rotation = frame.rotationDegrees ?? 0;
     const mirror = frame.mirror ?? false;
     const identity = workerFrameIdentity(
@@ -814,6 +861,7 @@ function missingFrame(frame: WasmMissingFrame): MissingFrame {
     ...(frame.readerId ? { readerId: frame.readerId } : {}),
     sourceId: frame.sourceId,
     mediaTimeTicks: BigInt(frame.mediaTimeTicks),
+    ...(frame.following === true ? { following: true as const } : {}),
   };
 }
 
@@ -1015,9 +1063,15 @@ export class WorkerRenderBackend implements RenderBackend {
         mirror: frame.mirror,
         chromaSiting: frame.chromaSiting,
         ...(frame.decode === undefined ? {} : { decode: frame.decode }),
+        ...(frame.following === undefined
+          ? {}
+          : { following: frame.following }),
       },
-      [frame.frame],
-      () => frame.frame.close(),
+      frame.following ? [frame.frame, frame.following.frame] : [frame.frame],
+      () => {
+        frame.frame.close();
+        frame.following?.frame.close();
+      },
     );
   }
 

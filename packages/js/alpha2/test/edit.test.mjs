@@ -134,6 +134,7 @@ test("edits in deferValidation leave the check of their result to the caller", (
 test("slip and slide limits are the deltas the edits take", () => {
   for (const [name, limits, edit, clip] of [
     ["slip-past-the-recorded-source-end", slipLimits, slip, "B"],
+    ["slip-a-curve-clip-moves-its-key-values", slipLimits, slip, "A"],
     ["slide-past-a-neighbour-s-recorded-source-end", slideLimits, slide, "B"],
     [
       "slide-later-extends-the-clip-before-and-trims-the-clip-after",
@@ -150,6 +151,78 @@ test("slip and slide limits are the deltas the edits take", () => {
     for (const delta of [range.min - 1, range.max + 1])
       assert.equal(edit(project, clip, delta).ok, false, `${name} ${delta}`);
   }
+});
+
+const curveOf = (project, id) =>
+  project.timeline.tracks
+    .flatMap((track) => track.clips)
+    .find((clip) => clip.id === id).time_map;
+
+test("a retimed curve plays the same source in the new length", () => {
+  const { project } = corpus.find(
+    (entry) => entry.name === "slip-a-curve-clip-moves-its-key-values",
+  );
+  const before = curveOf(project, "A").keyframes;
+  for (const [duration, scale] of [
+    [240_000, 2],
+    [60_000, 0.5],
+    [120_000, 1],
+  ]) {
+    const result = retime(
+      { ...project, timeline: { tracks: [project.timeline.tracks[0]] } },
+      "A",
+      duration,
+      { ripple: true },
+    );
+    assert.equal(result.ok, true, JSON.stringify(result.error));
+    assert.deepEqual(
+      curveOf(result.project, "A").keyframes,
+      before.map((key) => ({ ...key, time: key.time * scale })),
+      `${duration}`,
+    );
+  }
+  const late = corpus.find(
+    (entry) => entry.name === "retime-a-repeating-curve-scales-its-period",
+  );
+  const stretched = curveOf(late.expected, "C");
+  assert.deepEqual(
+    stretched.keyframes.map((key) => key.time),
+    [300_000, 318_750, 337_500],
+  );
+  assert.equal(stretched.after, "repeat");
+  const uneven = retime(late.project, "C", 59_999);
+  assert.deepEqual(
+    curveOf(uneven.project, "C").keyframes.map((key) => key.time),
+    [300_000, 307_499, 314_999],
+    "key times are rounded down from the clip's start",
+  );
+});
+
+test("a split repeating curve keeps its period", () => {
+  const { project, expected } = corpus.find(
+    (entry) => entry.name === "split-a-repeating-curve-keeps-its-period",
+  );
+  assert.deepEqual(curveOf(expected, "A"), curveOf(project, "A"));
+  assert.deepEqual(curveOf(expected, "A2"), curveOf(project, "A"));
+});
+
+test("a split curve keeps the keyframes that decide each half, at least two", () => {
+  const { project } = corpus.find(
+    (entry) => entry.name === "slip-a-curve-clip-moves-its-key-values",
+  );
+  const times = (result, id) =>
+    curveOf(result.project, id).keyframes.map((key) => key.time);
+  const early = split(project, "A", 20_000, "A2");
+  assert.deepEqual(times(early, "A"), [0, 40_000]);
+  assert.deepEqual(times(early, "A2"), [0, 40_000, 120_000]);
+  const onKey = split(project, "A", 40_000, "A2");
+  assert.deepEqual(times(onKey, "A"), [0, 40_000]);
+  assert.deepEqual(times(onKey, "A2"), [40_000, 120_000]);
+  const held = structuredClone(project);
+  held.timeline.tracks[0].clips[0].time_map.keyframes[2].time = 60_000;
+  const past = split(held, "A", 90_000, "A2");
+  assert.deepEqual(times(past, "A"), [0, 40_000, 60_000]);
+  assert.deepEqual(times(past, "A2"), [40_000, 60_000]);
 });
 
 test("clips moved together are checked where they all land", () => {

@@ -4,6 +4,7 @@ mod animation;
 mod audio;
 mod captions;
 mod composition;
+pub mod curves;
 mod data;
 #[cfg(test)]
 mod data_tests;
@@ -13,16 +14,21 @@ mod evaluate;
 mod frame;
 mod index;
 mod interval_tree;
+mod keyed;
+mod knots;
 mod layout;
 mod retime;
 mod shapes;
+mod shutter;
 #[cfg(test)]
 mod tests;
 mod text_animation;
+mod time_curve;
 
 pub use animation::{
-    EffectParamValue, sample_effect_param, sample_hold, sample_insets, sample_length, sample_paint,
-    sample_path, sample_point, sample_rgba, sample_scalar, sample_vec2, sample_visual,
+    EffectParamValue, path_angle, sample_effect_param, sample_hold, sample_insets, sample_length,
+    sample_paint, sample_path, sample_point, sample_rgba, sample_scalar, sample_vec2,
+    sample_visual,
 };
 pub use audio::{
     ActiveAudioClip, AudioSpan, AudioSpanDesc, AudioSpanScratch, evaluate_audio, evaluate_audio_in,
@@ -43,20 +49,30 @@ pub(crate) use evaluate::ensure_index_matches;
 pub use evaluate::{evaluate, frame_needs};
 pub use frame::{
     ActiveCaption, ActiveClip, ActiveEffect, ActiveTransition, EvaluatedVisual, FrameDesc,
-    FrameNeed,
+    FrameNeed, FrameShutter,
 };
 pub use index::{ActiveIndex, SourceRead};
 pub(crate) use interval_tree::{
     IntervalNode, build_tree, collect_active, collect_overlapping, count_overlapping,
 };
+pub use knots::next_knot;
 pub use layout::{
     EvaluatedLayout, EvaluatedNode, EvaluatedText, GeneratorPlan, LayoutPlan, NodeContent,
     NodeLayout, NodePaint, NodeVisual, Sides,
 };
+pub use retime::{
+    ClipTimes, Direction, Stretch, picture_source_time, source_instant_to_timeline,
+    source_range_to_timeline,
+};
 pub(crate) use retime::{Mirror, map_source_time, picture_line_breaks};
-pub use retime::{picture_source_time, source_instant_to_timeline, source_range_to_timeline};
 pub use shapes::{ShapesPlan, evaluate_geometry, evaluate_item, evaluate_items};
+pub use shutter::sample_shutter;
 pub use text_animation::{
     SampledAnimator, SampledReveal, SampledSelector, advance_headroom, hash_sampled_animators,
     sample_text_animators,
+};
+pub use time_curve::{
+    PieceMotion, SpeedPoint, TimeControlSegment, TimeCurve, TimeCurveError, TimeCurveSample,
+    TimePiece, clip_stretches, insert_time_key, sample_time_curve, time_auto_tangents,
+    time_curve_from_speeds, time_curve_segments,
 };

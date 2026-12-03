@@ -1,15 +1,19 @@
 //! The `export` request and the format it resolves to.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use alpha2_media::{AudioCodec, Container, ContainerError, VideoCodec};
+use alpha2_engine::{AudioTap, MAX_AUDIO_TAPS, TapPoint};
+use alpha2_media::{
+    Container, ContainerError, ExportAudioCodec, ExportFormat, ExportFormatRequest, VideoCodec,
+};
+use alpha2_model::AudioNodeRef;
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::RequestError;
 use super::effect::EffectRequest;
-use super::media::{ExportMedia, ProjectJson, ProxyRequest};
+use super::media::{ExportMedia, ProjectJson, ProxyRequest, output_key};
 use super::settings::{
     AudioQualityRequest, ExportStrategy, LoudnessRequest, MemoryRequest, RateRequest,
     RenderCacheRequest, VideoInputPolicy, VideoQualityRequest,
@@ -19,6 +23,10 @@ use crate::codecs::{NativeAudioCodec, NativeVideoCodec};
 /// An `export` request.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a field of the protocol's request"
+)]
 pub struct ExportRequest {
     /// Always the protocol version.
     #[serde(rename = "protocolVersion")]
@@ -72,8 +80,15 @@ pub struct ExportRequest {
     pub frame_rate: RateRequest,
     /// Whether the export has sound; true by default, as in the CLI, `@alpha2-sh/node` and the
     /// browser exporter.
-    #[serde(rename = "includeAudio", default = "include_audio_by_default")]
+    #[serde(rename = "includeAudio", default = "included_by_default")]
     pub include_audio: bool,
+    /// Whether the export has pictures; `false` writes the mix alone, with no renderer, GPU device
+    /// or video encoder.
+    #[serde(rename = "includeVideo", default = "included_by_default")]
+    pub include_video: bool,
+    /// Tracks and buses each written as its own audio file beside the output.
+    #[serde(default)]
+    pub stems: Vec<StemRequest>,
     /// The container; the one `output`'s extension names when absent.
     #[serde(default)]
     pub container: Option<Container>,
@@ -101,7 +116,7 @@ pub struct ExportRequest {
     pub video_quality: VideoQualityRequest,
     /// The audio codec; the container's default when absent.
     #[serde(rename = "audioCodec", default)]
-    pub audio_codec: Option<AudioCodec>,
+    pub audio_codec: Option<ExportAudioCodec>,
     /// The audio rate.
     #[serde(rename = "audioQuality", default)]
     pub audio_quality: AudioQualityRequest,
@@ -122,13 +137,54 @@ pub struct ExportRequest {
     pub overwrite: bool,
 }
 
+/// One stem of an export: a track's or a bus's signal written as its own audio file over the
+/// export's range, read before the master (no master effects, gain, normalization or limiter).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct StemRequest {
+    /// The track or bus.
+    pub node: AudioNodeRef,
+    /// Where its signal is read; after the fader when absent.
+    #[serde(default)]
+    pub tap: TapPoint,
+    /// The file written; its extension names the container.
+    pub output: PathBuf,
+    /// The audio codec; the container's default when absent.
+    #[serde(rename = "audioCodec", default)]
+    pub audio_codec: Option<ExportAudioCodec>,
+    /// The audio rate; the export's `audioQuality` when absent.
+    #[serde(rename = "audioQuality", default)]
+    pub audio_quality: Option<AudioQualityRequest>,
+}
+
+impl StemRequest {
+    /// The tap this stem is written from.
+    #[must_use]
+    pub fn audio_tap(&self) -> AudioTap {
+        AudioTap {
+            node: self.node.clone(),
+            point: self.tap,
+        }
+    }
+
+    /// The container `output`'s extension names and the codec it is written in.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` naming what does not resolve.
+    pub fn format(&self) -> Result<AudioFileFormat, RequestError> {
+        AudioFileFormat::resolve(None, &self.output, self.audio_codec)
+    }
+}
+
 impl ExportRequest {
     /// Cross-field rules no single setting's parse can see, checked by the protocol and the CLI
     /// before a device or encoder opens.
     ///
     /// # Errors
-    /// `INVALID_REQUEST` for a URL in a path field; `INVALID_INPUT` naming the rule: loudness
-    /// needs `includeAudio`, and the container and codecs must resolve ([`Self::format`]).
+    /// `INVALID_REQUEST` for a URL in a path field; `INVALID_INPUT` naming the rule: loudness and
+    /// stems need `includeAudio`, an export without video needs it too and names nothing of a
+    /// video stream, the container and codecs must resolve ([`Self::format`],
+    /// [`Self::audio_format`]), and every stem must resolve and write a file of its own.
     pub fn check(&self) -> Result<(), RequestError> {
         super::refuse_urls(
             &self.proxies,
@@ -140,16 +196,77 @@ impl ExportRequest {
         if let Some(cache) = &self.render_cache {
             super::refuse_url("renderCache.directory", &cache.directory)?;
         }
+        for stem in &self.stems {
+            super::refuse_url("a stem's output", &stem.output)?;
+        }
         if self.loudness.is_some() && !self.include_audio {
             return Err(RequestError::invalid_input(
                 "loudness normalizes the export's audio and needs includeAudio: true",
             ));
         }
-        self.format().map(|_| ())
+        if !self.include_video && !self.include_audio {
+            return Err(RequestError::invalid_input(
+                "includeVideo: false writes the export's audio alone and needs includeAudio: true",
+            ));
+        }
+        if !self.stems.is_empty() && !self.include_audio {
+            return Err(RequestError::invalid_input(
+                "stems are written from the export's audio and need includeAudio: true",
+            ));
+        }
+        if self.include_video {
+            self.format()?;
+        } else {
+            self.refuse_video_settings()?;
+            self.audio_format()?;
+        }
+        self.check_stems()
     }
 
-    /// `container` must agree with `output`'s extension, and each named codec must be offered by
-    /// the container; unnamed ones take its default.
+    fn refuse_video_settings(&self) -> Result<(), RequestError> {
+        let named = [
+            ("alpha", self.alpha),
+            ("bitDepth", self.bit_depth.is_some()),
+            ("videoEncoder", self.video_encoder.is_some()),
+        ];
+        match named.into_iter().find(|(_, named)| *named) {
+            Some((field, _)) => Err(RequestError::invalid_input(format!(
+                "{field} describes the export's video, and includeVideo is false"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    fn check_stems(&self) -> Result<(), RequestError> {
+        if self.stems.len() > MAX_AUDIO_TAPS {
+            return Err(RequestError::invalid_input(format!(
+                "stems has {} entries; an export writes at most {MAX_AUDIO_TAPS}",
+                self.stems.len()
+            )));
+        }
+        let mut outputs = HashMap::from([(output_key(&self.output), &self.output)]);
+        for (index, stem) in self.stems.iter().enumerate() {
+            if stem.output.as_os_str().is_empty() {
+                return Err(RequestError::invalid_input(format!(
+                    "stems[{index}].output must not be empty"
+                )));
+            }
+            stem.format().map_err(|error| {
+                RequestError::invalid_input(format!("stems[{index}].{}", error.message))
+            })?;
+            if let Some(earlier) = outputs.insert(output_key(&stem.output), &stem.output) {
+                return Err(RequestError::invalid_input(format!(
+                    "stems[{index}].output: two outputs of the export write one file: {} and {}",
+                    earlier.display(),
+                    stem.output.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The format of an export with video: `container` must agree with `output`'s extension, and
+    /// each named codec must be offered by the container; unnamed ones take its default.
     ///
     /// # Errors
     /// `INVALID_INPUT` naming what does not resolve.
@@ -173,10 +290,62 @@ impl ExportRequest {
             alpha: self.alpha,
         })
     }
+
+    /// The format of an export without video (`includeVideo: false`): `output` may also end in
+    /// one of the container's audio-only extensions, and no video codec is named.
+    ///
+    /// # Errors
+    /// `INVALID_INPUT` naming what does not resolve.
+    pub fn audio_format(&self) -> Result<AudioFileFormat, RequestError> {
+        resolve(&ExportFormatRequest {
+            container: self.container,
+            output_extension: Some(extension_of(&self.output)?),
+            video: self.video_codec,
+            audio: self.audio_codec,
+            include_video: false,
+            include_audio: true,
+        })
+        .map(|format| AudioFileFormat {
+            container: format.container,
+            codec: format.audio,
+        })
+    }
 }
 
-/// The container, codecs and pixel layout an export writes, resolved once at the host's edge from
-/// the engine's policy ([`alpha2_media::resolve_export_format`]).
+/// The container and codec of a file that holds sound only: an export without video, or a stem.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct AudioFileFormat {
+    /// The output container.
+    pub container: Container,
+    /// The audio codec.
+    pub codec: ExportAudioCodec,
+}
+
+impl AudioFileFormat {
+    /// # Errors
+    /// `INVALID_INPUT` with the policy's reason, naming `output` or `audioCodec`.
+    pub fn resolve(
+        container: Option<Container>,
+        output: &Path,
+        codec: Option<ExportAudioCodec>,
+    ) -> Result<Self, RequestError> {
+        resolve(&ExportFormatRequest {
+            container,
+            output_extension: Some(extension_of(output)?),
+            video: None,
+            audio: codec,
+            include_video: false,
+            include_audio: true,
+        })
+        .map(|format| Self {
+            container: format.container,
+            codec: format.audio,
+        })
+    }
+}
+
+/// The container, codecs and pixel layout an export with video writes, resolved once at the
+/// host's edge from the engine's policy ([`alpha2_media::resolve_export_format`]).
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct ResolvedFormat {
     /// The output container.
@@ -194,24 +363,38 @@ impl ResolvedFormat {
     /// `INVALID_INPUT` with the policy's reason.
     pub fn resolve(
         container: Option<Container>,
-        output: &std::path::Path,
+        output: &Path,
         video: Option<VideoCodec>,
-        audio: Option<AudioCodec>,
+        audio: Option<ExportAudioCodec>,
     ) -> Result<Self, RequestError> {
-        let extension = output
-            .extension()
-            .map_or(Some(""), std::ffi::OsStr::to_str)
-            .ok_or_else(|| RequestError::invalid_input("output path is not UTF-8"))?;
-        let (container, video, audio) =
-            alpha2_media::resolve_export_format(container, Some(extension), video, audio)
-                .map_err(|error| RequestError::invalid_input(container_message(&error)))?;
-        Ok(Self {
+        let format = resolve(&ExportFormatRequest {
             container,
+            output_extension: Some(extension_of(output)?),
+            video,
+            audio,
+            include_video: true,
+            include_audio: true,
+        })?;
+        let Some(video) = format.video else {
+            return Err(RequestError::invalid_input(container_message(
+                &ContainerError::VideoNotOffered {
+                    container: format.container,
+                },
+            )));
+        };
+        let audio = format.audio.encoded().ok_or_else(|| {
+            RequestError::invalid_input(format!(
+                "audioCodec: {} is written to an output without video",
+                format.audio
+            ))
+        })?;
+        Ok(Self {
+            container: format.container,
             video: NativeVideoCodec::from_model(video),
             audio: NativeAudioCodec::from_model(audio),
             pixels: alpha2_media::resolve_pixels(
                 video,
-                container,
+                format.container,
                 alpha2_media::OutputPixels::default(),
             )
             .map_err(|error| RequestError::invalid_input(format!("videoCodec: {error}")))?,
@@ -237,14 +420,34 @@ impl ResolvedFormat {
     }
 }
 
+fn extension_of(output: &Path) -> Result<&str, RequestError> {
+    output
+        .extension()
+        .map_or(Some(""), std::ffi::OsStr::to_str)
+        .ok_or_else(|| RequestError::invalid_input("output path is not UTF-8"))
+}
+
+fn resolve(request: &ExportFormatRequest<'_>) -> Result<ExportFormat, RequestError> {
+    alpha2_media::resolve_export_format(request)
+        .map_err(|error| RequestError::invalid_input(container_message(&error)))
+}
+
 fn container_message(error: &ContainerError) -> String {
     match error {
         ContainerError::Unknown(_) => format!("container: {error}"),
-        ContainerError::UnknownExtension(_) | ContainerError::ExtensionMismatch { .. } => {
+        ContainerError::UnknownExtension { .. }
+        | ContainerError::ExtensionMismatch { .. }
+        | ContainerError::AudioOnlyExtension { .. } => {
             format!("output: {error}")
         }
-        ContainerError::VideoCodecNotOffered { .. } => format!("videoCodec: {error}"),
-        ContainerError::AudioCodecNotOffered { .. } => format!("audioCodec: {error}"),
+        ContainerError::NoStreams | ContainerError::VideoNotOffered { .. } => {
+            format!("includeVideo: {error}")
+        }
+        ContainerError::VideoCodecWithoutVideo { .. }
+        | ContainerError::VideoCodecNotOffered { .. } => format!("videoCodec: {error}"),
+        ContainerError::UnknownAudioCodec(_) | ContainerError::AudioCodecNotOffered { .. } => {
+            format!("audioCodec: {error}")
+        }
     }
 }
 
@@ -302,14 +505,14 @@ fn check_format_names(
     }
     for (field, names) in [
         ("videoCodec", "h264, hevc, vp9, av1, mpeg4-part2, prores"),
-        ("audioCodec", "aac, opus"),
+        ("audioCodec", "aac, opus, pcm-f32, pcm-s24, pcm-s16"),
     ] {
         if let Some(codec) = setting(field)?.filter(|value| !value.is_null()) {
             let known = codec.as_str().is_some_and(|name| {
                 if field == "videoCodec" {
                     name.parse::<VideoCodec>().is_ok()
                 } else {
-                    name.parse::<AudioCodec>().is_ok()
+                    name.parse::<ExportAudioCodec>().is_ok()
                 }
             });
             if !known {
@@ -322,7 +525,7 @@ fn check_format_names(
     Ok(())
 }
 
-const fn include_audio_by_default() -> bool {
+const fn included_by_default() -> bool {
     true
 }
 

@@ -191,6 +191,7 @@ fn the_synchronous_frame_supply_keys_a_frame_by_its_picture() {
             clip_id: ClipId::new("clip").expect("clip ID"),
             source_id: source.clone(),
             media_time: MediaTime::from_ticks(ticks),
+            following: false,
         };
         frames
             .supply(&renderer, std::slice::from_ref(&need))

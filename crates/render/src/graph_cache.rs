@@ -105,15 +105,24 @@ pub(crate) fn composite_cache_key(
     }
     for layer in layers {
         hash.u128(keys[layer.source.index()].value());
-        hash.f32(layer.visual.position[0]);
-        hash.f32(layer.visual.position[1]);
-        hash.f32(layer.visual.anchor[0]);
-        hash.f32(layer.visual.anchor[1]);
-        hash.f32(layer.visual.scale[0]);
-        hash.f32(layer.visual.scale[1]);
-        hash.f32(layer.visual.rotation_degrees);
-        hash.f32(layer.visual.opacity);
+        hash.visual(layer.visual);
         hash.f32(layer.blend_mode.shader_value());
+    }
+    RenderCacheKey(hash.finish())
+}
+
+pub(crate) fn sum_cache_key(
+    size: RenderSize,
+    source: RenderCacheKey,
+    placements: &[crate::LayerTransform],
+) -> RenderCacheKey {
+    let mut hash = StableHash::new();
+    hash.bytes(b"sum");
+    hash.size(size);
+    hash.u128(source.value());
+    hash.u64(placements.len() as u64);
+    for placement in placements {
+        hash.visual(*placement);
     }
     RenderCacheKey(hash.finish())
 }
@@ -222,6 +231,17 @@ impl StableHash {
     fn size(&mut self, size: RenderSize) {
         self.u32(size.width);
         self.u32(size.height);
+    }
+
+    fn visual(&mut self, visual: crate::LayerTransform) {
+        self.f32(visual.position[0]);
+        self.f32(visual.position[1]);
+        self.f32(visual.anchor[0]);
+        self.f32(visual.anchor[1]);
+        self.f32(visual.scale[0]);
+        self.f32(visual.scale[1]);
+        self.f32(visual.rotation_degrees);
+        self.f32(visual.opacity);
     }
 
     fn param(&mut self, value: &ParamValue) {

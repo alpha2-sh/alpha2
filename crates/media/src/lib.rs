@@ -9,6 +9,7 @@ mod container;
 mod failure;
 mod ids;
 mod io;
+mod pcm;
 mod pixels;
 mod rate_control;
 
@@ -16,7 +17,10 @@ pub use color::{
     ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, DynamicRange, TransferFunction,
     YcbcrLevels, YuvEncoding,
 };
-pub use container::{Container, ContainerError, resolve_export_format};
+pub use container::{
+    Container, ContainerError, ExportAudioCodec, ExportFormat, ExportFormatRequest,
+    resolve_export_format,
+};
 pub use failure::FailureClass;
 pub use ids::{IdError, SourceId};
 pub use io::{
@@ -29,6 +33,7 @@ pub use io::{
     SourceFailure, Speaker, SpeakerLayout, StreamInfo, StreamKind, TextAlign, TextTexture,
     YuvFormat, frame_size_supported, sample_ticks_floor,
 };
+pub use pcm::{PcmSampleFormat, pcm_integer};
 pub use pixels::{
     BitDepth, Chroma, OutputPixels, OutputPixelsError, PixelLayout, PlaneLayout, resolve_pixels,
 };

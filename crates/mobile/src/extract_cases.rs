@@ -60,7 +60,6 @@ pub(crate) fn request(table: &Value, case: &Value) -> ExtractRequest {
     }
 }
 
-/// The digest fixture as an app writes it: each frame's FNV-1a as two scalars.
 pub(crate) struct Digest {
     descriptor: String,
     /// Cancels this handle from the first frame on, once set.
@@ -104,8 +103,13 @@ impl Extractor for Digest {
         )
     }
 
-    fn audio(&self, _block: ExtractAudioBlock) -> Result<String, ExtractorFailure> {
-        Ok("[]".into())
+    fn audio(&self, block: ExtractAudioBlock) -> Result<String, ExtractorFailure> {
+        let bytes = block.samples.iter().flat_map(|sample| sample.to_le_bytes());
+        let [hi, lo] = digest_values(fnv1a(bytes));
+        Ok(
+            serde_json::json!([{ "output": "digest", "time": block.start, "values": [hi, lo] }])
+                .to_string(),
+        )
     }
 
     fn end(&self) -> Result<String, ExtractorFailure> {

@@ -423,8 +423,8 @@ impl Project {
             });
         }
 
-        let sources = self.validate_sources()?;
         let effect_resource_ids = self.validate_effect_resources()?;
+        let sources = self.validate_sources(&effect_resource_ids)?;
         let inlined = crate::composition::validate_compositions(
             &self.compositions,
             &self.sources,
@@ -432,14 +432,7 @@ impl Project {
             &effect_resource_ids,
             (self.settings.width, self.settings.height),
         )?;
-        let index = DocumentIndex {
-            sources,
-            compositions: self
-                .compositions
-                .iter()
-                .map(|composition| &composition.id)
-                .collect(),
-        };
+        let index = DocumentIndex::new(sources, &self.compositions);
 
         let mut track_ids = HashSet::new();
         let mut clip_ids = HashSet::new();
@@ -496,9 +489,9 @@ impl Project {
             }
             ensure_overlaps_have_transitions(track)?;
         }
-        self.ensure_audio_effects_fit()?;
+        self.validate_audio_graph()?;
         crate::data_places::validate_data(self, &index.sources)?;
-        ensure_ducking_is_acyclic(&self.timeline)?;
+
         ensure_mattes_are_usable(&self.timeline, &index.sources)?;
         ensure_frames_fit(&self.timeline, &index.sources, &inlined)?;
         crate::time_bound::ensure_times_are_writable(self)
@@ -507,6 +500,7 @@ impl Project {
     /// Checks each source, and returns them by ID.
     fn validate_sources(
         &self,
+        effect_resources: &HashSet<&EffectResourceId>,
     ) -> Result<HashMap<&alpha2_media::SourceId, &MediaSource>, ModelError> {
         let mut sources = HashMap::with_capacity(self.sources.len());
         for source in &self.sources {
@@ -518,13 +512,51 @@ impl Project {
                     });
                 }
             } else {
-                validate_source_content(source, (self.settings.width, self.settings.height))?;
+                validate_source_content(
+                    source,
+                    (self.settings.width, self.settings.height),
+                    effect_resources,
+                )?;
             }
             if sources.insert(&source.id, source).is_some() {
                 return Err(ModelError::DuplicateSourceId(source.id.clone()));
             }
         }
         Ok(sources)
+    }
+
+    fn validate_audio_graph(&self) -> Result<(), ModelError> {
+        let buses = &self.audio.buses;
+        if buses.len() > crate::MAX_AUDIO_BUSES {
+            return Err(ModelError::TooManyAudioBuses {
+                found: buses.len(),
+                maximum: crate::MAX_AUDIO_BUSES,
+            });
+        }
+        if let Some(bus) = buses.iter().find(|bus| !bus.validate()) {
+            return Err(ModelError::InvalidAudioBus {
+                bus: bus.id.clone(),
+            });
+        }
+        let track_sends = self.timeline.tracks.iter().map(|track| {
+            (
+                crate::AudioNodeRef::Track(track.id.clone()),
+                &track.audio.sends,
+            )
+        });
+        let bus_sends = buses
+            .iter()
+            .map(|bus| (crate::AudioNodeRef::Bus(bus.id.clone()), &bus.sends));
+        for (from, sends) in track_sends.chain(bus_sends) {
+            if let Some(send) = sends.iter().find(|send| !send.is_valid()) {
+                return Err(ModelError::InvalidAudioSend {
+                    from,
+                    to: send.to.clone(),
+                });
+            }
+        }
+        self.audio_routing()?;
+        self.ensure_audio_effects_fit()
     }
 
     /// Bounds the audio effect state held at once (see [`Project::audio_effect_load`]) to
@@ -646,6 +678,12 @@ fn validate_clip<'a>(
                 composition: composition.id.clone(),
             });
         }
+        crate::time_offset::ensure_clip_can_be_shifted(
+            clip,
+            source,
+            &composition.id,
+            &index.shifted_clip_reads,
+        )?;
     }
     if !clip.audio.validate() {
         return Err(ModelError::InvalidAudioProperties {
@@ -663,19 +701,17 @@ fn validate_clip<'a>(
         at: issue.at,
         problem: issue.problem,
     })?;
-    if (!visual || source.kind == MediaKind::Adjustment) && clip.matte.is_some() {
-        return Err(ModelError::InvalidMatte {
-            clip: clip.id.clone(),
-        });
-    }
-    if let crate::TimeMap::Freeze { source_time } = clip.time_map
-        && !clip.source_range.contains(source_time)
+    ensure_picture_settings_have_a_picture(clip, visual, source.kind)?;
+    if let Some(problem) = clip
+        .time_map
+        .problem(clip.timeline_range, clip.source_range)
     {
         return Err(ModelError::InvalidTimeMap {
             clip: clip.id.clone(),
+            problem,
         });
     }
-    if let crate::TimeMap::Loop { .. } = clip.time_map {
+    if let crate::TimeMap::Loop { .. } = &clip.time_map {
         let length = |range: alpha2_time::TimeRange| range.duration().map_or(0, MediaTime::ticks);
         let found = crate::loop_passes(length(clip.timeline_range), length(clip.source_range));
         if found > crate::MAX_LOOP_PASSES {
@@ -693,6 +729,23 @@ fn validate_clip<'a>(
 struct DocumentIndex<'a> {
     sources: HashMap<&'a alpha2_media::SourceId, &'a MediaSource>,
     compositions: HashSet<&'a crate::CompositionId>,
+    shifted_clip_reads: crate::time_offset::ShiftedClipReads<'a>,
+}
+
+impl<'a> DocumentIndex<'a> {
+    fn new(
+        sources: HashMap<&'a alpha2_media::SourceId, &'a MediaSource>,
+        compositions: &'a [crate::Composition],
+    ) -> Self {
+        Self {
+            sources,
+            compositions: compositions
+                .iter()
+                .map(|composition| &composition.id)
+                .collect(),
+            shifted_clip_reads: crate::time_offset::shifted_clip_reads(compositions),
+        }
+    }
 }
 
 /// Rejects transitions on audio tracks, transitions not fully covered by both clips, a second
@@ -796,86 +849,6 @@ fn ensure_transition_effects_match_builtins(track: &crate::Track) -> Result<(), 
     Ok(())
 }
 
-/// Rejects sidechain references to missing tracks, the referencing track itself, or any
-/// cycle between ducked tracks.
-///
-/// Either track kind may duck or be ducked. The track reported is the first in document
-/// order with an unusable sidechain. Each track ID is looked up once, so the check is linear
-/// in the tracks however long the chains.
-fn ensure_ducking_is_acyclic(timeline: &Timeline) -> Result<(), ModelError> {
-    fn sidechain_of(track: &crate::Track) -> Option<&crate::TrackId> {
-        track
-            .audio
-            .ducking
-            .as_ref()
-            .map(|ducking| &ducking.sidechain_track)
-    }
-    // Track IDs are unique by now, so each names one position.
-    let positions = timeline
-        .tracks
-        .iter()
-        .enumerate()
-        .map(|(position, track)| (&track.id, position))
-        .collect::<HashMap<_, _>>();
-    let next = timeline
-        .tracks
-        .iter()
-        .map(|track| sidechain_of(track).and_then(|sidechain| positions.get(sidechain).copied()))
-        .collect::<Vec<_>>();
-    let cyclic = tracks_on_cycles(&next);
-    for ((track, next), on_cycle) in timeline.tracks.iter().zip(next).zip(cyclic) {
-        let Some(sidechain) = sidechain_of(track) else {
-            continue;
-        };
-        // A missing sidechain, or one that leads back to this track (itself included).
-        if next.is_none() || on_cycle {
-            return Err(ModelError::InvalidDuckingSidechain {
-                track: track.id.clone(),
-                sidechain: sidechain.clone(),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Which tracks lie on a sidechain cycle, given for each track the position of the track named
-/// as its sidechain.
-///
-/// Each track names at most one sidechain, so a track is on a cycle exactly when its own walk
-/// returns to it. Each walk stops at the first track an earlier walk reached, so every track
-/// is visited once overall.
-fn tracks_on_cycles(next: &[Option<usize>]) -> Vec<bool> {
-    const UNVISITED: usize = usize::MAX;
-    let mut cyclic = vec![false; next.len()];
-    // The walk that first reached each track; a walk that meets its own mark has closed a cycle.
-    let mut walk_of = vec![UNVISITED; next.len()];
-    for start in 0..next.len() {
-        let mut cursor = Some(start);
-        while let Some(position) = cursor {
-            match walk_of[position] {
-                UNVISITED => {
-                    walk_of[position] = start;
-                    cursor = next[position];
-                }
-                walk if walk == start => {
-                    // Mark the cycle by going round it once from where the walk closed it.
-                    let mut member = position;
-                    loop {
-                        cyclic[member] = true;
-                        match next[member] {
-                            Some(following) if following != position => member = following,
-                            _ => break,
-                        }
-                    }
-                    break;
-                }
-                _ => break,
-            }
-        }
-    }
-    cyclic
-}
-
 /// Rejects a matte that names no visual clip, the clip itself, a clip with its own matte, an
 /// adjustment clip, or a clip in a transition.
 ///
@@ -976,6 +949,24 @@ fn ensure_frames_fit(
                 maximum: crate::MAX_FRAME_INLINED_NODES,
             });
         }
+    }
+    Ok(())
+}
+
+fn ensure_picture_settings_have_a_picture(
+    clip: &crate::Clip,
+    visual: bool,
+    source: MediaKind,
+) -> Result<(), ModelError> {
+    if (!visual || source == MediaKind::Adjustment) && clip.matte.is_some() {
+        return Err(ModelError::InvalidMatte {
+            clip: clip.id.clone(),
+        });
+    }
+    if !visual && !clip.frame_interpolation.is_hold() {
+        return Err(ModelError::InvalidFrameInterpolation {
+            clip: clip.id.clone(),
+        });
     }
     Ok(())
 }
@@ -1106,23 +1097,62 @@ fn validate_captions(track: &crate::Track) -> Result<(), ModelError> {
     }
 }
 
+#[derive(Copy, Clone)]
+pub(crate) enum GeneratorOwner<'a> {
+    Source(&'a alpha2_media::SourceId),
+    Node {
+        composition: &'a crate::CompositionId,
+        node: &'a crate::NodeId,
+    },
+}
+
+impl GeneratorOwner<'_> {
+    fn of_tree(self) -> crate::ShapeOwner {
+        match self {
+            Self::Source(source) => crate::ShapeOwner::Source(source.clone()),
+            Self::Node { composition, node } => crate::ShapeOwner::Node {
+                composition: composition.clone(),
+                node: node.clone(),
+            },
+        }
+    }
+
+    fn of_effect(self) -> crate::EffectOwner {
+        match self {
+            Self::Source(source) => crate::EffectOwner::Source(source.clone()),
+            Self::Node { composition, node } => crate::EffectOwner::Node {
+                composition: composition.clone(),
+                node: node.clone(),
+            },
+        }
+    }
+}
+
 pub(crate) fn generator_error(
-    owner: crate::ShapeOwner,
+    owner: GeneratorOwner<'_>,
     issue: crate::GeneratorIssue,
 ) -> Option<ModelError> {
     Some(match issue {
         crate::GeneratorIssue::Invalid => return None,
         crate::GeneratorIssue::Shape(issue) => ModelError::InvalidShape {
-            owner,
+            owner: owner.of_tree(),
             at: issue.at,
             problem: issue.problem,
         },
         crate::GeneratorIssue::Layout(issue) => ModelError::InvalidLayout {
-            owner,
+            owner: owner.of_tree(),
             at: issue.at,
             problem: issue.problem,
         },
-        crate::GeneratorIssue::TextRun { run } => ModelError::InvalidTextRunStyle { owner, run },
+        crate::GeneratorIssue::TextRun { run } => ModelError::InvalidTextRunStyle {
+            owner: owner.of_tree(),
+            run,
+        },
+        crate::GeneratorIssue::Effect { id, problem } => ModelError::InvalidEffect {
+            owner: Box::new(owner.of_effect()),
+            id,
+            problem,
+        },
     })
 }
 
@@ -1130,7 +1160,11 @@ pub(crate) fn generator_error(
 /// supply; any other source has a locator and no generator, and an image has no audio. A
 /// declared color is HDR exactly when its transfer is PQ or HLG. `canvas` is the project's,
 /// which a layout's pixel lengths refer to.
-fn validate_source_content(source: &MediaSource, canvas: (u32, u32)) -> Result<(), ModelError> {
+fn validate_source_content(
+    source: &MediaSource,
+    canvas: (u32, u32),
+    effect_resources: &HashSet<&EffectResourceId>,
+) -> Result<(), ModelError> {
     if let Some(fingerprint) = &source.fingerprint
         && (source.kind == MediaKind::Generated || !fingerprint.is_valid())
     {
@@ -1176,12 +1210,11 @@ fn validate_source_content(source: &MediaSource, canvas: (u32, u32)) -> Result<(
         });
     }
     if source.kind == MediaKind::Generated {
-        let owner = || crate::ShapeOwner::Source(source.id.clone());
         if let Some(Err(issue)) = source
             .generator
             .as_ref()
             .map(|generator| generator.validate_on(canvas.0, canvas.1))
-            && let Some(error) = generator_error(owner(), issue)
+            && let Some(error) = generator_error(GeneratorOwner::Source(&source.id), issue)
         {
             return Err(error);
         }
@@ -1189,13 +1222,23 @@ fn validate_source_content(source: &MediaSource, canvas: (u32, u32)) -> Result<(
             && source.locator.is_empty()
             && source.color_metadata.is_none()
             && !source.has_audio;
-        return if valid {
-            Ok(())
-        } else {
-            Err(ModelError::InvalidGenerator {
+        if !valid {
+            return Err(ModelError::InvalidGenerator {
                 source: source.id.clone(),
-            })
-        };
+            });
+        }
+        if let Some(Generator::Effect { effect }) = &source.generator
+            && let Some(resource) = effect
+                .resources
+                .values()
+                .find(|resource| !effect_resources.contains(resource))
+        {
+            return Err(ModelError::UnknownSourceResource {
+                source: source.id.clone(),
+                resource: resource.clone(),
+            });
+        }
+        return Ok(());
     }
     if source.generator.is_some() {
         return Err(ModelError::InvalidGenerator {
@@ -1266,6 +1309,10 @@ pub struct ProjectSettings {
     /// How sources' colors come into the working space.
     #[serde(default)]
     pub color: ColorPipeline,
+    /// The interval of each frame over which clips and transform nodes marked `motion_blur` are
+    /// averaged.
+    #[serde(default, skip_serializing_if = "crate::Shutter::is_default")]
+    pub shutter: crate::Shutter,
 }
 
 /// How sources' colors come into the working space.
@@ -1381,6 +1428,7 @@ impl ProjectSettings {
             background: Rgb::BLACK,
             blend_space: BlendSpace::LinearLight,
             color: ColorPipeline::default(),
+            shutter: crate::Shutter::default(),
         };
         settings.validate()?;
         Ok(settings)
@@ -1392,6 +1440,16 @@ impl ProjectSettings {
     /// Returns [`ModelError::InvalidBackground`] for a non-finite or out-of-range component.
     pub fn with_background(mut self, background: Rgb) -> Result<Self, ModelError> {
         self.background = background;
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// Replaces the shutter.
+    ///
+    /// # Errors
+    /// Returns [`ModelError::InvalidShutter`] for a field out of range.
+    pub fn with_shutter(mut self, shutter: crate::Shutter) -> Result<Self, ModelError> {
+        self.shutter = shutter;
         self.validate()?;
         Ok(self)
     }
@@ -1420,6 +1478,9 @@ impl ProjectSettings {
         if !self.background.is_valid() {
             return Err(ModelError::InvalidBackground);
         }
+        self.shutter
+            .validate()
+            .map_err(ModelError::InvalidShutter)?;
         if !SAMPLE_RATE_RANGE.contains(&self.sample_rate) {
             return Err(ModelError::UnsupportedSampleRate {
                 found: self.sample_rate,

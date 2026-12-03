@@ -15,17 +15,21 @@ import {
   editorApplyEdit,
   editorAudioLaneFailure,
   editorConformStaleData,
+  editorExportAudioOnly,
   editorExportUndecodableAudio,
   editorImportReference,
   editorImportUndecodable,
   pluginEditorExtract,
   pluginEditorSupplied,
   pluginEditorTimeline,
+  pluginEditorTimelineAudio,
 } from "./editor.mjs";
 import {
   aacLayoutRefusal,
   audioContinuity,
   audioMatroskaCodecDelay,
+  audioOnlyMp4AndWebmHoldOneAudioTrack,
+  audioOnlyWavIsTheMix,
   audioSeekState,
   audioSpeakerLayout,
   audioStoreCapacity,
@@ -34,6 +38,7 @@ import {
   silentChannelSelection,
   fixedAudioMix,
   loudnessUnderLimiter,
+  stemsAreWrittenFromTaps,
 } from "./audio.mjs";
 import {
   audioClockTracking,
@@ -44,9 +49,11 @@ import {
 import {
   bindingBrowserExceptions,
   bitmapUploads,
+  generatorEffects,
   layers,
   layout,
   layoutGrid,
+  motionBlur,
   namedInputs,
   shapes,
   smoke,
@@ -127,6 +134,8 @@ import {
   videoColorContract,
   yuvAnamorphic,
 } from "./video.mjs";
+import { shiftedClipRead } from "./time-offset.mjs";
+import { slowedMix } from "./frame-mix.mjs";
 import { heavyEffectSplit, splitFrameRejectedSubmission } from "./watchdog.mjs";
 import { pluginSilenceLongTasks } from "./plugin-perf.mjs";
 
@@ -146,11 +155,13 @@ export const cases = {
   "plugin-conformance": pluginConformance,
   "plugin-editor-extract": pluginEditorExtract,
   "plugin-editor-timeline": pluginEditorTimeline,
+  "plugin-editor-timeline-audio": pluginEditorTimelineAudio,
   "plugin-editor-supplied": pluginEditorSupplied,
   "editor-apply-edit": editorApplyEdit,
   "editor-conform-stale-data": editorConformStaleData,
   "editor-audio-lane-failure": editorAudioLaneFailure,
   "editor-export-undecodable-audio": editorExportUndecodableAudio,
+  "editor-export-audio-only": editorExportAudioOnly,
   "editor-import-undecodable": editorImportUndecodable,
   "editor-import-reference": editorImportReference,
   "webgpu-smoke": () => smoke(false),
@@ -172,6 +183,10 @@ export const cases = {
   "hdr-hevc-source-degraded": () => hdrHevcSource({ degraded: true }),
   "export-survives-frozen-page": exportSurvivesFrozenPage,
   "sdr-chroma-siting": sdrChromaSiting,
+  "time-offset-shifted-read": shiftedClipRead,
+  "frame-mix-slowed": () => slowedMix("webgpu"),
+  "webgl2-frame-mix-slowed": () => slowedMix("webgl2"),
+  "cpu-frame-mix-slowed": () => slowedMix("cpu"),
   "audio-clock-tracking": () => audioClockTracking(48_000),
   "audio-clock-tracking-other-rate": () => audioClockTracking(44_100),
   "audio-worklet-other-rate": audioWorkletOtherRate,
@@ -195,7 +210,12 @@ export const cases = {
   "audio-stream-selection": audioStreamSelection,
   "audio-silent-channel-selection": silentChannelSelection,
   "aac-layout-refusal": aacLayoutRefusal,
-  "fixed-audio-mix": fixedAudioMix,
+  "fixed-audio-mix": () => fixedAudioMix(),
+  "fixed-audio-bus-mix": () => fixedAudioMix(false, "audio_bus_mix"),
+  "audio-only-wav-is-the-mix": audioOnlyWavIsTheMix,
+  "audio-only-mp4-and-webm-hold-one-audio-track":
+    audioOnlyMp4AndWebmHoldOneAudioTrack,
+  "stems-are-written-from-taps": stemsAreWrittenFromTaps,
   "export-every-project-rate": exportEveryProjectRate,
   "export-every-container": exportEveryContainer,
   "export-pixels": exportPixels,
@@ -211,8 +231,12 @@ export const cases = {
   "webgl2-else-if-chain": webgl2ElseIfChain,
   "webgpu-named-inputs": () => namedInputs(false),
   "webgl2-named-inputs": () => namedInputs(true),
+  "webgpu-generator-effects": () => generatorEffects(false),
+  "webgl2-generator-effects": () => generatorEffects(true),
   "webgpu-shapes": () => shapes(false),
   "webgl2-shapes": () => shapes(true),
+  "webgpu-motion-blur": () => motionBlur(false),
+  "webgl2-motion-blur": () => motionBlur(true),
   "webgpu-layout": () => layout(false),
   "webgl2-layout": () => layout(true),
   "webgpu-layout-grid": () => layoutGrid(false),
@@ -254,6 +278,7 @@ export const cases = {
   "cpu-runtime-effect-refused-when-drawn": cpuRuntimeEffectRefusedWhenDrawn,
   "cpu-hdr-frame-refused": cpuHdrFrameRefused,
   "cpu-fixed-audio-mix": () => fixedAudioMix(true),
+  "cpu-fixed-audio-bus-mix": () => fixedAudioMix(true, "audio_bus_mix"),
   "webcodecs-decode-order": webcodecsDecodeOrder,
   "safari-sim-quality-silent": () =>
     underSimulation(
@@ -312,5 +337,7 @@ export const videoImportCases = new Set([
   "video-color-contract",
   "browser-video-conversion",
   "sdr-chroma-siting",
+  "time-offset-shifted-read",
+  "frame-mix-slowed",
   "presentation-cache-resize",
 ]);

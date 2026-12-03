@@ -26,6 +26,20 @@ use crate::convert::{
 use crate::decode::{effective_media_duration, normalize_audio_frame_layout};
 use alpha2_ffmpeg_bridge::DisplayRotation;
 
+pub(crate) fn float_wav_header(
+    sample_rate: u32,
+    channels: u16,
+    data_bytes: u32,
+) -> Result<Vec<u8>, EncodeError> {
+    crate::encode::WavFormat {
+        sample_rate,
+        channels,
+        samples: alpha2_media::PcmSampleFormat::F32,
+        channel_mask: None,
+    }
+    .header(data_bytes)
+}
+
 /// Held around every child process a lib test spawns, and by tests that release a file lock and
 /// expect it free again: on macOS a child between fork and exec keeps a just-released `flock`.
 pub(crate) static CHILD_PROCESS: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -59,6 +73,7 @@ pub(crate) fn encoder_capability(name: &str) -> Option<alpha2_test_support::Capa
 }
 
 mod alpha;
+mod audio_files;
 mod audio_io;
 mod conformance;
 mod containers;

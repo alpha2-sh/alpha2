@@ -10,7 +10,7 @@
 //! classified for the host to copy or encode.
 //!
 //! It uses the renderer's own predicates: [`alpha2_model::Timeline::matte_sources`],
-//! [`alpha2_model::TrackAudio::is_silenced`] and [`alpha2_model::AudioProperties::is_audible`].
+//! [`alpha2_model::AudioRouting::liveness`] and [`alpha2_model::AudioProperties::is_audible`].
 
 use alpha2_media::SourceId;
 use alpha2_model::{
@@ -149,7 +149,10 @@ fn mix_over(project: &Project, range: TimeRange, tiling: &[(&Track, &Clip)]) -> 
 /// Clips whose sound reaches the mix over `range`, including earlier clips on buses whose
 /// effects can ring past the clip's end.
 fn heard_clips(project: &Project, range: TimeRange) -> Vec<(&Track, &Clip)> {
-    let any_solo = project.timeline.any_solo();
+    let heard = project
+        .audio_routing()
+        .map(|routing| routing.liveness(project).tracks)
+        .unwrap_or_default();
     let audible_source = |clip: &Clip| {
         project
             .sources
@@ -160,14 +163,20 @@ fn heard_clips(project: &Project, range: TimeRange) -> Vec<(&Track, &Clip)> {
         .timeline
         .tracks
         .iter()
-        .filter(|track| !track.audio.is_silenced(any_solo))
-        .flat_map(|track| track.clips.iter().map(move |clip| (track, clip)))
+        .zip(heard)
+        .filter(|&(_, heard)| heard)
+        .flat_map(|(track, _)| track.clips.iter().map(move |clip| (track, clip)))
         .filter(|(track, clip)| {
+            let rings = !track.audio.effects.is_empty() || is_routed(track);
             let reaches = clip.timeline_range.start() < range.end()
-                && (range.start() < clip.timeline_range.end() || !track.audio.effects.is_empty());
+                && (range.start() < clip.timeline_range.end() || rings);
             reaches && clip.audio.is_audible() && audible_source(clip)
         })
         .collect()
+}
+
+fn is_routed(track: &Track) -> bool {
+    track.audio.output.is_some() || !track.audio.sends.is_empty()
 }
 
 /// The visual clips that tile `range`, in timeline order, with their tracks.
@@ -305,6 +314,12 @@ fn shows_source_untouched(clip: &Clip, source: &alpha2_model::MediaSource) -> Re
             clip.id
         ));
     }
+    if !clip.frame_interpolation.is_hold() {
+        return Err(format!(
+            "clip {} mixes frames, which a render draws and a copy does not",
+            clip.id
+        ));
+    }
     Ok(())
 }
 
@@ -320,18 +335,20 @@ fn heard_untouched(project: &Project, track: &Track, clip: &Clip) -> Result<(), 
     {
         return Err(format!("clip {}'s audio is processed", clip.id));
     }
-    if clip_audio.stream.is_some() || clip_audio.channels.is_some() {
+    if clip_audio.stream.is_some() || clip_audio.channel_map.is_some() {
         return Err(format!(
-            "clip {} plays a chosen audio stream or channels, not the file's default audio",
+            "clip {} plays a chosen audio stream or a channel map, not the file's default audio",
             clip.id
         ));
     }
     if constant(&track.audio.gain) != Some(1.0)
         || constant(&track.audio.pan) != Some(0.0)
         || !track.audio.effects.is_empty()
-        || track.audio.ducking.is_some()
     {
         return Err(format!("track {}'s audio bus processes the clip", track.id));
+    }
+    if is_routed(track) {
+        return Err(format!("track {} routes the clip through a bus", track.id));
     }
     let master = &project.audio;
     if constant(&master.gain) != Some(1.0) || !master.effects.is_empty() || master.limiter.is_some()
@@ -344,7 +361,7 @@ fn heard_untouched(project: &Project, track: &Track, clip: &Clip) -> Result<(), 
 fn constant<T: Copy>(animated: &Animated<T>) -> Option<T> {
     match animated {
         Animated::Constant { value } => Some(*value),
-        Animated::Keyframes { .. } | Animated::Data(_) => None,
+        Animated::Keyframes { .. } | Animated::Split { .. } | Animated::Data(_) => None,
     }
 }
 

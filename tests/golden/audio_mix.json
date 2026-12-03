@@ -22,16 +22,34 @@
       "effects": [
         {
           "damping": 0.5,
-          "mix": 0.10000000149011612,
+          "mix": {
+            "mode": "constant",
+            "value": 0.10000000149011612
+          },
           "room_size": 0.4000000059604645,
           "type": "reverb"
         },
         {
           "attack_ms": 10.0,
+          "detector": "peak",
+          "knee_db": {
+            "mode": "constant",
+            "value": 0.0
+          },
           "lookahead_ms": 0.0,
-          "ratio": 2.0,
+          "makeup_db": {
+            "mode": "constant",
+            "value": 0.0
+          },
+          "ratio": {
+            "mode": "constant",
+            "value": 2.0
+          },
           "release_ms": 120.0,
-          "threshold_db": -12.0,
+          "threshold_db": {
+            "mode": "constant",
+            "value": -12.0
+          },
           "type": "compressor"
         }
       ],
@@ -98,21 +116,45 @@
       "tracks": [
         {
           "audio": {
-            "ducking": {
-              "attack_ms": 10.0,
-              "depth_db": -12.0,
-              "release_ms": 200.0,
-              "sidechain_track": "voice",
-              "threshold": 0.10000000149011612
-            },
             "effects": [
               {
                 "attack_ms": 5.0,
+                "detector": "peak",
+                "knee_db": {
+                  "mode": "constant",
+                  "value": 0.0
+                },
                 "lookahead_ms": 5.0,
-                "ratio": 4.0,
+                "makeup_db": {
+                  "mode": "constant",
+                  "value": 0.0
+                },
+                "ratio": {
+                  "mode": "constant",
+                  "value": 4.0
+                },
                 "release_ms": 80.0,
-                "threshold_db": -20.0,
+                "threshold_db": {
+                  "mode": "constant",
+                  "value": -20.0
+                },
                 "type": "compressor"
+              },
+              {
+                "attack_ms": 10.0,
+                "depth_db": {
+                  "mode": "constant",
+                  "value": -12.0
+                },
+                "release_ms": 200.0,
+                "sidechain": {
+                  "track": "voice"
+                },
+                "threshold": {
+                  "mode": "constant",
+                  "value": 0.10000000149011612
+                },
+                "type": "ducker"
               }
             ],
             "gain": {
@@ -134,30 +176,58 @@
                   {
                     "bands": [
                       {
-                        "frequency_hz": 1000.0,
-                        "gain_db": 3.0,
+                        "frequency_hz": {
+                          "mode": "constant",
+                          "value": 1000.0
+                        },
+                        "gain_db": {
+                          "mode": "constant",
+                          "value": 3.0
+                        },
                         "kind": "peaking",
-                        "q": 0.699999988079071
+                        "q": {
+                          "mode": "constant",
+                          "value": 0.699999988079071
+                        }
                       },
                       {
-                        "frequency_hz": 8000.0,
-                        "gain_db": 0.0,
+                        "frequency_hz": {
+                          "mode": "constant",
+                          "value": 8000.0
+                        },
+                        "gain_db": {
+                          "mode": "constant",
+                          "value": 0.0
+                        },
                         "kind": "low_pass",
-                        "q": 0.699999988079071
+                        "q": {
+                          "mode": "constant",
+                          "value": 0.699999988079071
+                        }
                       },
                       {
-                        "frequency_hz": 60.0,
-                        "gain_db": 0.0,
+                        "frequency_hz": {
+                          "mode": "constant",
+                          "value": 60.0
+                        },
+                        "gain_db": {
+                          "mode": "constant",
+                          "value": 0.0
+                        },
                         "kind": "high_pass",
-                        "q": 0.699999988079071
+                        "q": {
+                          "mode": "constant",
+                          "value": 0.699999988079071
+                        }
                       }
                     ],
                     "type": "eq"
                   }
                 ],
                 "fade_in": 24000,
+                "fade_in_shape": "equal_power",
                 "fade_out": 36000,
-                "fade_shape": "equal_power",
+                "fade_out_shape": "equal_power",
                 "gain": {
                   "mode": "constant",
                   "value": 1.0
@@ -241,11 +311,13 @@
         },
         {
           "audio": {
-            "ducking": null,
             "effects": [
               {
                 "damping": 0.30000001192092896,
-                "mix": 0.30000001192092896,
+                "mix": {
+                  "mode": "constant",
+                  "value": 0.30000001192092896
+                },
                 "room_size": 0.699999988079071,
                 "type": "reverb"
               }
@@ -286,8 +358,9 @@
               "audio": {
                 "effects": [],
                 "fade_in": 12000,
+                "fade_in_shape": "linear",
                 "fade_out": 12000,
-                "fade_shape": "linear",
+                "fade_out_shape": "linear",
                 "gain": {
                   "mode": "constant",
                   "value": 1.0
@@ -352,7 +425,6 @@
         },
         {
           "audio": {
-            "ducking": null,
             "effects": [],
             "gain": {
               "mode": "constant",
@@ -371,8 +443,9 @@
               "audio": {
                 "effects": [],
                 "fade_in": 24000,
+                "fade_in_shape": "linear",
                 "fade_out": 0,
-                "fade_shape": "linear",
+                "fade_out_shape": "linear",
                 "gain": {
                   "mode": "constant",
                   "value": 1.0

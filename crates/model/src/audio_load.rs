@@ -5,15 +5,19 @@
 //! same way.
 
 use crate::audio::TICKS_PER_MS;
-use crate::{AUDIO_EFFECT_STATE_MARGIN_MS, AudioEffect, Project};
+use crate::{AUDIO_EFFECT_STATE_MARGIN_MS, AudioEffect, AudioNode, Project};
 
 /// The most audio effect state a project holds at once.
 ///
-/// The master's and every track's effects hold state throughout. A clip's effects hold state
-/// from [`crate::AUDIO_EFFECT_STATE_MARGIN_MS`] plus its track's and its own lookahead before
-/// its start (clamped at zero) to its end, both ends inclusive, so a clip ending where
-/// another starts overlaps it. A clip with pitch-preserving stretched audio
-/// ([`crate::Clip::stretches_audio`]) counts one effect more.
+/// The master's, every bus's and every track's effects hold state throughout, and so does each
+/// routing edge that waits for a longer path: an output, send or key read later than its
+/// source's longest path holds the difference in lookahead as delay
+/// ([`crate::AudioRouting::alignment`]). A clip's effects hold state from
+/// [`crate::AUDIO_EFFECT_STATE_MARGIN_MS`] plus its own, its track's and every later lookahead
+/// on its track's longest path short of the master's before its start (clamped at zero) to its
+/// end, both ends inclusive, so a clip ending where another starts overlaps it. A clip whose
+/// audio read time-stretches ([`crate::Clip::stretches_audio`]) counts one effect more.
+/// A project whose routing does not resolve counts no edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AudioEffectLoad {
     /// The most effects holding state at once.
@@ -65,12 +69,37 @@ impl Project {
         let margin = u64::from(AUDIO_EFFECT_STATE_MARGIN_MS) * u64::from(TICKS_PER_MS);
 
         let (mut effects, mut delay) = chain(&self.audio.effects);
+        for bus in &self.audio.buses {
+            let (count, held) = chain(&bus.effects);
+            effects += count;
+            delay += held;
+        }
+        let master_lookahead = lookahead(&self.audio.effects);
+        let routing = self.audio_routing().ok();
+        let alignment = routing.as_ref().map(|routing| {
+            routing.alignment(|node, from_effect| {
+                let effects = match node {
+                    None => &self.audio.effects,
+                    Some(AudioNode::Track(track)) => &self.timeline.tracks[track].audio.effects,
+                    Some(AudioNode::Bus(bus)) => &self.audio.buses[bus].effects,
+                };
+                lookahead(&effects[from_effect..])
+            })
+        });
+        if let (Some(routing), Some(alignment)) = (&routing, &alignment) {
+            for (edge, need) in routing.edges.iter().zip(&alignment.edge_needs) {
+                delay += alignment.lead(edge.from) - need;
+            }
+        }
         let mut edges = Vec::new();
-        for track in &self.timeline.tracks {
+        for (position, track) in self.timeline.tracks.iter().enumerate() {
             let (count, held) = chain(&track.audio.effects);
             effects += count;
             delay += held;
-            let track_lookahead = lookahead(&track.audio.effects);
+            let path_lookahead = alignment.as_ref().map_or(0, |alignment| {
+                alignment.track_leads[position] - master_lookahead
+            });
+            let track_lookahead = path_lookahead + lookahead(&track.audio.effects);
             for clip in &track.clips {
                 // A stretched read holds state like one effect, without delay.
                 let stretch = usize::from(clip.stretches_audio());

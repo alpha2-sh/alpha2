@@ -888,6 +888,142 @@
       ],
       "sources": [],
       "issues": []
+    },
+    {
+      "name": "a time offset draws its input again",
+      "use": "clip",
+      "composition": "look",
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            { "id": "clip", "op": { "type": "clip" } },
+            { "id": "earlier", "op": { "type": "time_offset", "input": "clip", "offset": -8000 } },
+            { "id": "both", "op": { "type": "merge", "layers": [{ "input": "earlier" }, { "input": "clip" }] } }
+          ],
+          "output": "both"
+        }
+      ],
+      "sources": [],
+      "issues": []
+    },
+    {
+      "name": "an unconnected time offset",
+      "use": "clip",
+      "composition": "look",
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [{ "id": "earlier", "op": { "type": "time_offset", "offset": -8000 } }],
+          "output": "earlier"
+        }
+      ],
+      "sources": [],
+      "issues": [{ "kind": "missing_input", "node": "earlier", "input": "input" }]
+    },
+    {
+      "name": "an unconnected input a time offset reads",
+      "use": "clip",
+      "composition": "look",
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            { "id": "moved", "op": { "type": "transform" } },
+            { "id": "earlier", "op": { "type": "time_offset", "input": "moved", "offset": -8000 } }
+          ],
+          "output": "earlier"
+        }
+      ],
+      "sources": [],
+      "issues": [{ "kind": "missing_input", "node": "earlier/moved", "input": "input" }]
+    },
+    {
+      "name": "a bypassed time offset reads its input in place",
+      "use": "clip",
+      "composition": "look",
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            { "id": "moved", "op": { "type": "transform" } },
+            { "id": "earlier", "bypass": true, "op": { "type": "time_offset", "input": "moved", "offset": -8000 } }
+          ],
+          "output": "earlier"
+        }
+      ],
+      "sources": [],
+      "issues": [{ "kind": "missing_input", "node": "moved", "input": "input" }]
+    },
+    {
+      "name": "a group input read through a time offset",
+      "use": "clip",
+      "composition": "look",
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            { "id": "clip", "op": { "type": "clip" } },
+            { "id": "trail", "op": { "type": "group", "composition": "trail", "inputs": ["clip"] } }
+          ],
+          "output": "trail"
+        },
+        {
+          "id": "trail",
+          "inputs": ["image"],
+          "nodes": [
+            { "id": "in", "op": { "type": "group_input", "index": 0 } },
+            { "id": "earlier", "op": { "type": "time_offset", "input": "in", "offset": -8000 } }
+          ],
+          "output": "earlier"
+        }
+      ],
+      "sources": [],
+      "issues": [{ "kind": "unbound_group_input", "node": "trail/earlier/in" }]
+    },
+    {
+      "name": "a clip node read through a time offset in a composition source",
+      "use": "source",
+      "composition": "look",
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            { "id": "clip", "op": { "type": "clip" } },
+            { "id": "earlier", "op": { "type": "time_offset", "input": "clip", "offset": -8000 } }
+          ],
+          "output": "earlier"
+        }
+      ],
+      "sources": [],
+      "issues": [{ "kind": "clip_without_clip", "node": "earlier/clip" }]
+    },
+    {
+      "name": "a group drawn through a time offset reads its inputs at the shifted time",
+      "use": "clip",
+      "composition": "look",
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            { "id": "clip", "op": { "type": "clip" } },
+            { "id": "framed", "op": { "type": "group", "composition": "frame", "inputs": ["clip"] } },
+            { "id": "earlier", "op": { "type": "time_offset", "input": "framed", "offset": -8000 } }
+          ],
+          "output": "earlier"
+        },
+        {
+          "id": "frame",
+          "inputs": ["image"],
+          "nodes": [
+            { "id": "in", "op": { "type": "group_input", "index": 0 } },
+            { "id": "moved", "op": { "type": "transform", "input": "in" } }
+          ],
+          "output": "moved"
+        }
+      ],
+      "sources": [],
+      "issues": []
     }
   ]
 }

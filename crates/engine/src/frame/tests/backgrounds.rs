@@ -7,6 +7,7 @@ fn white_clip(opacity: f32, scale: Vec2) -> ActiveClip<'static> {
         adjustment: false,
         data: alpha2_eval::SampleContext::NONE,
         correction: None,
+        motion: None,
         clip_id: leak(ClipId::new("clip").expect("valid ID")),
         source_id: leak(SourceId::new("source").expect("valid ID")),
         track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -21,6 +22,7 @@ fn white_clip(opacity: f32, scale: Vec2) -> ActiveClip<'static> {
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     }
 }
 
@@ -60,6 +62,7 @@ fn export_keeps_layer_opacity_over_the_background() {
             audio: Vec::new(),
             transitions: Vec::new(),
             captions: Vec::new(),
+            shutter: None,
         };
         let planes = renderer
             .render_frame_yuv420p(size, &frame, &frames, centred(ColorMetadata::default()))
@@ -102,6 +105,7 @@ fn a_non_black_background_is_the_same_frame_in_preview_and_export() {
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
     let preview = read_rgba8(
         &renderer,
@@ -195,6 +199,7 @@ fn an_odd_canvas_previews_even_though_it_cannot_be_exported() {
             adjustment: false,
             data: alpha2_eval::SampleContext::NONE,
             correction: None,
+            motion: None,
             clip_id: leak(ClipId::new("clip").expect("valid ID")),
             source_id: leak(source.clone()),
             track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -209,10 +214,12 @@ fn an_odd_canvas_previews_even_though_it_cannot_be_exported() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         }],
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
     let input = rgba_texture(&renderer, [0, 255, 0, 255]);
     let view = input.create_view(&wgpu::TextureViewDescriptor::default());

@@ -23,6 +23,44 @@ fn keyed(times: &[(i64, f64)], curve: &Value) -> Value {
     json!({ "mode": "keyframes", "keyframes": times.iter().map(|(time, value)| json!({ "time": time * FRAME, "value": value, "interpolation": curve })).collect::<Vec<_>>() })
 }
 
+fn time_keys(keys: &[(i64, i64, Value)]) -> Vec<Value> {
+    keys.iter()
+        .map(|(time, source_time, interpolation)| {
+            json!({ "time": time * FRAME, "source_time": source_time * FRAME, "interpolation": interpolation })
+        })
+        .collect()
+}
+
+fn curve_clips() -> [Value; 2] {
+    let linear = json!({ "type": "linear" });
+    let eased = json!({ "type": "cubic_bezier", "x1": 0.42, "y1": 0.0, "x2": 0.58, "y2": 1.0 });
+    let held_curve = clip(
+        "crv",
+        "v",
+        (0, 45),
+        (0, 90),
+        &json!({ "type": "curve", "keyframes": time_keys(&[
+            (3, 10, linear.clone()),
+            (12, 40, json!({ "type": "value_bezier", "leave": 90_000.0, "arrive": 90_000.0 })),
+            (24, 20, json!({ "type": "hold" })),
+            (30, 60, eased.clone()),
+            (41, 5, linear.clone()),
+        ]) }),
+    );
+    let repeating_curve = clip(
+        "crv2",
+        "v",
+        (45, 90),
+        (0, 90),
+        &json!({ "type": "curve", "before": "ping_pong", "after": "repeat_offset", "keyframes": time_keys(&[
+            (58, 20, json!({ "type": "steps", "count": 3, "position": "end" })),
+            (63, 44, json!({ "type": "points", "points": [{ "x": 0.3, "y": 0.9 }, { "x": 0.6, "y": 0.2 }] })),
+            (70, 30, linear.clone()),
+        ]) }),
+    );
+    [held_curve, repeating_curve]
+}
+
 /// One clip of each time map on its own track, with keyframes, a mask, a keyed transition,
 /// captions, an audio clip and a timeline-anchored binding.
 pub(super) fn corpus() -> Value {
@@ -72,6 +110,7 @@ pub(super) fn corpus() -> Value {
         (0, 40),
         &json!({ "type": "freeze", "source_time": 50_000 }),
     );
+    let [held_curve, repeating_curve] = curve_clips();
     let mut a = clip("ta", "v", (0, 40), (0, 40), &json!({ "type": "forward" }));
     a["visual"] = json!({ "opacity": { "mode": "data", "data": "beat", "channel": "level" } });
     let b = clip("tb", "w", (30, 80), (0, 50), &json!({ "type": "forward" }));
@@ -104,7 +143,8 @@ pub(super) fn corpus() -> Value {
                 { "timeline_range": { "start": 2 * FRAME, "end": 22 * FRAME }, "text": [
                     { "text": "one ", "time": { "start": 0, "end": 5 * FRAME } },
                     { "text": "two", "time": { "start": 12 * FRAME, "end": 20 * FRAME } } ] },
-                { "timeline_range": { "start": 40 * FRAME, "end": 44 * FRAME }, "text": "three" } ] } }
+                { "timeline_range": { "start": 40 * FRAME, "end": 44 * FRAME }, "text": "three" } ] } },
+            { "id": "t-crv", "name": "K", "kind": "video", "clips": [held_curve, repeating_curve] }
         ] },
         "data": [
             { "id": "beat", "anchor": { "type": "timeline" }, "kind": "scalars", "interpolation": "hold",
@@ -447,7 +487,7 @@ fn padding_and_minimum_duration_shape_the_ranges() {
 fn split_parts_continue_their_source_and_phase() {
     let project = load(&corpus());
     for track in [
-        "t-fwd", "t-speed", "t-rev", "t-rep", "t-pp", "t-frz", "t-audio",
+        "t-fwd", "t-speed", "t-rev", "t-rep", "t-pp", "t-frz", "t-audio", "t-crv",
     ] {
         let times = Times::List(TimeList {
             list: vec![
@@ -847,7 +887,7 @@ fn a_ripple_keeps_every_key_of_a_clip_it_only_moves() {
             .find(|clip| clip.id.as_str() == id)
             .expect("clip");
         match &clip.visual.opacity {
-            alpha2_model::Animated::Keyframes { keyframes } => keyframes
+            alpha2_model::Animated::Keyframes { keyframes, .. } => keyframes
                 .iter()
                 .map(|key| key.time.ticks() / FRAME)
                 .collect::<Vec<_>>(),
@@ -868,7 +908,7 @@ fn a_ripple_keeps_every_key_of_a_clip_it_only_moves() {
     }
 }
 
-fn gain_project(keys: &Value) -> Project {
+pub(super) fn gain_project(keys: &Value) -> Project {
     load(&json!({
         "schema_version": 1, "id": "p", "name": "P",
         "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48_000 },
@@ -881,7 +921,11 @@ fn gain_project(keys: &Value) -> Project {
 }
 
 /// The largest change of the track gain, track pan and master gain over kept ticks.
-fn worst_bus_change(original: &Project, edited: &Project, removed: &[(i64, i64)]) -> [f32; 3] {
+pub(super) fn worst_bus_change(
+    original: &Project,
+    edited: &Project,
+    removed: &[(i64, i64)],
+) -> [f32; 3] {
     let removed = removed
         .iter()
         .map(|(from, to)| (from * FRAME, to * FRAME))
@@ -1031,4 +1075,79 @@ fn a_timeline_sample_set_reads_as_before_at_every_kept_tick() {
             }
         }
     }
+}
+
+#[test]
+fn parts_of_a_time_curve_clip_show_what_the_clip_showed() {
+    let project = load(&corpus());
+    let curves = || {
+        Target::Clips(vec![
+            alpha2_model::ClipId::new("crv").expect("id"),
+            alpha2_model::ClipId::new("crv2").expect("id"),
+        ])
+    };
+    for ranges in [
+        vec![(1, 2), (13, 26), (50, 59)],
+        vec![(0, 31), (64, 89)],
+        vec![(25, 29), (46, 47), (71, 72)],
+    ] {
+        for ripple in [Ripple::None, Ripple::Track] {
+            let rippled = ripple != Ripple::None;
+            let (edited, report) = remove(&project, timeline_list(&ranges), curves(), ripple);
+            if !rippled {
+                kept_moments_hold(&project, &edited, &report, false);
+            }
+            let parts = &edited.timeline.tracks[9].clips;
+            assert!(parts.len() > 2, "{ranges:?}");
+            for part in parts {
+                let alpha2_model::TimeMap::Curve { keyframes, .. } = &part.time_map else {
+                    panic!("a part of a curve clip keeps a curve");
+                };
+                assert!(keyframes.len() >= 2, "{ranges:?}");
+            }
+            let shown = |project: &Project, track: &alpha2_model::Track, tick: i64| {
+                let clip = track
+                    .clips
+                    .iter()
+                    .find(|clip| clip.timeline_range.contains(MediaTime(tick)))?;
+                crate::picture_source_time(
+                    clip.timeline_range,
+                    clip.source_range,
+                    &clip.time_map,
+                    project.settings.frame_rate,
+                    MediaTime(tick),
+                )
+            };
+            let removed = report
+                .removed
+                .iter()
+                .map(|range| (range.start().ticks(), range.end().ticks()))
+                .collect::<Vec<_>>();
+            for tick in (0..90 * FRAME).step_by(331) {
+                let Some(moved) = new_time(tick, &removed) else {
+                    continue;
+                };
+                let at = if rippled { moved } else { tick };
+                assert_eq!(
+                    shown(&project, &project.timeline.tracks[9], tick),
+                    shown(&edited, &edited.timeline.tracks[9], at),
+                    "{ranges:?} {ripple:?}: {tick} now at {at}"
+                );
+            }
+        }
+    }
+    let trimmed = remove(&project, timeline_list(&[(0, 31)]), curves(), Ripple::None).0;
+    let alpha2_model::TimeMap::Curve { keyframes, .. } =
+        &trimmed.timeline.tracks[9].clips[0].time_map
+    else {
+        panic!("a curve");
+    };
+    assert_eq!(
+        keyframes
+            .iter()
+            .map(|key| key.time.ticks() / FRAME)
+            .collect::<Vec<_>>(),
+        [30, 41],
+        "a part keeps only the keys that decide it"
+    );
 }

@@ -849,6 +849,26 @@ mod schema {
         ("TrackAudio.gain", "timeline"),
         ("TrackAudio.pan", "timeline"),
         ("MasterAudio.gain", "timeline"),
+        ("AudioBus.gain", "timeline"),
+        ("AudioBus.pan", "timeline"),
+        ("AudioSend.gain", "timeline"),
+        ("EqBand.frequency_hz", "timeline"),
+        ("EqBand.q", "timeline"),
+        ("EqBand.gain_db", "timeline"),
+        ("AudioEffect[compressor].threshold_db", "timeline"),
+        ("AudioEffect[compressor].ratio", "timeline"),
+        ("AudioEffect[compressor].knee_db", "timeline"),
+        ("AudioEffect[compressor].makeup_db", "timeline"),
+        ("AudioEffect[expander].threshold_db", "timeline"),
+        ("AudioEffect[expander].ratio", "timeline"),
+        ("AudioEffect[expander].range_db", "timeline"),
+        ("AudioEffect[delay].feedback", "timeline"),
+        ("AudioEffect[delay].mix", "timeline"),
+        ("AudioEffect[matrix].left", "timeline"),
+        ("AudioEffect[matrix].right", "timeline"),
+        ("AudioEffect[ducker].threshold", "timeline"),
+        ("AudioEffect[ducker].depth_db", "timeline"),
+        ("AudioEffect[reverb].mix", "timeline"),
         (
             "VisualProperties.position",
             "holder: clip timeline, transform node composition",
@@ -867,7 +887,7 @@ mod schema {
         ),
         (
             "ClipEffect.params",
-            "holder: transition timeline, effect node composition",
+            "holder: transition timeline, effect node composition, generator picture",
         ),
         (
             "ShapeMask.feather",
@@ -1100,18 +1120,41 @@ mod schema {
         .expect("transition");
         project.timeline.tracks[0].clips = vec![clip];
         project.timeline.tracks[0].transitions = vec![transition];
+        project.audio.buses = serde_json::from_value(json!([
+            { "id": "a", "sends": [{ "to": "b" }] },
+            { "id": "b" }
+        ]))
+        .expect("buses");
+        project.timeline.tracks[0].audio.sends =
+            serde_json::from_value(json!([{ "to": "a" }])).expect("sends");
+        project.audio.effects = serde_json::from_value(json!([
+            { "type": "eq", "bands": [{ "kind": "peaking", "frequency_hz": number, "q": number }] },
+            { "type": "compressor", "threshold_db": number, "ratio": number, "attack_ms": 1.0,
+              "release_ms": 1.0 },
+            { "type": "ducker", "sidechain": { "bus": "a" }, "threshold": number,
+              "depth_db": number, "attack_ms": 1.0, "release_ms": 1.0 },
+            { "type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": number },
+            { "type": "expander", "threshold_db": number, "ratio": number, "attack_ms": 1.0,
+              "release_ms": 1.0 },
+            { "type": "delay", "time_ms": 10.0, "feedback": number, "mix": number },
+            { "type": "matrix", "left": [number, number], "right": [number, number] }
+        ]))
+        .expect("effects");
         project
     }
 
     #[test]
     fn the_timeline_walker_visits_every_timeline_clock_place() {
+        const KEYED_IN_TIMELINE_TIME_WITHOUT_DATA: [&str; 2] =
+            ["ShapeGeometry[path].path", "Clip.time_map"];
         let mut project = every_timeline_place();
         let mut visited = std::collections::BTreeSet::new();
         project.for_each_timeline_value_mut(&mut |_, at, _| {
             visited.insert(at);
         });
-        // Paths carry keyframes in timeline time but take no data, so the table omits them.
-        assert!(visited.remove("ShapeGeometry[path].path"));
+        for place in KEYED_IN_TIMELINE_TIME_WITHOUT_DATA {
+            assert!(visited.remove(place), "{place}");
+        }
         let timeline = CLASSIFIED
             .iter()
             .filter(|(_, clock)| clock.contains("timeline"))
@@ -1139,6 +1182,7 @@ mod schema {
         project.timeline.tracks[0].clips[0].visual.opacity = through();
         project.timeline.tracks[0].audio.pan = through();
         project.audio.gain = through();
+        project.audio.buses[0].sends[0].gain = through();
         let mut references = Vec::new();
         project.for_each_clip_reference_mut(&mut |owner, kind, clip| {
             let owner = match owner {
@@ -1146,6 +1190,7 @@ mod schema {
                 crate::TimelineOwner::Transition { .. } => "transition",
                 crate::TimelineOwner::Track { .. } => "track",
                 crate::TimelineOwner::Master => "master",
+                crate::TimelineOwner::Bus { .. } => "bus",
             };
             references.push((owner, kind));
             *clip = crate::ClipId::new("renamed").expect("id");
@@ -1159,12 +1204,53 @@ mod schema {
                 ("transition", TransitionTo),
                 ("track", Via),
                 ("master", Via),
+                ("bus", Via),
             ]
         );
-        assert_eq!(
-            project.audio.gain.via_clip().map(crate::ClipId::as_str),
-            Some("renamed")
-        );
+        let mut read_through = Vec::new();
+        project
+            .audio
+            .gain
+            .via_clips(&mut |clip| read_through.push(clip.as_str().to_owned()));
+        assert_eq!(read_through, ["renamed"]);
+    }
+
+    #[test]
+    fn the_reference_walker_reaches_bindings_in_split_channels() {
+        use crate::TimelineValue;
+        let mut project = every_timeline_place();
+        let through = |clip: &str| {
+            crate::Animated::<f32>::Data(Box::new(
+                serde_json::from_value(
+                    json!({ "data": "d", "channel": "c", "via": { "clip": clip } }),
+                )
+                .expect("binding"),
+            ))
+        };
+        let visual = &mut project.timeline.tracks[0].clips[0].visual;
+        visual.position = crate::AnimatedPoint::Split {
+            channels: vec![through("x"), through("y")],
+        };
+        visual.scale = crate::Animated::Split {
+            channels: vec![crate::Animated::Constant { value: 1.0 }, through("z")],
+        };
+        let mut found = Vec::new();
+        project.for_each_clip_reference_mut(&mut |_, kind, clip| {
+            if kind == crate::ClipReference::Via {
+                found.push(clip.as_str().to_owned());
+                *clip = crate::ClipId::new(format!("{}-part", clip.as_str())).expect("id");
+            }
+        });
+        assert_eq!(found, ["x", "y", "z"]);
+        let mut renamed = Vec::new();
+        let visual = &project.timeline.tracks[0].clips[0].visual;
+        visual
+            .position
+            .via_clips(&mut |clip| renamed.push(clip.as_str().to_owned()));
+        visual
+            .scale
+            .via_clips(&mut |clip| renamed.push(clip.as_str().to_owned()));
+        assert_eq!(renamed, ["x-part", "y-part", "z-part"]);
     }
 
     #[test]

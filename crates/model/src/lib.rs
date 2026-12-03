@@ -6,6 +6,7 @@
 mod animation;
 mod audio;
 mod audio_load;
+mod audio_routing;
 mod bounded;
 mod caption;
 mod caption_import;
@@ -17,6 +18,7 @@ mod data_places;
 mod data_tests;
 mod domain;
 mod easing;
+pub mod easing_presets;
 mod effect;
 mod effect_spec;
 mod error;
@@ -33,6 +35,7 @@ mod resource;
 #[cfg(feature = "schema")]
 mod schema;
 mod shapes;
+mod shutter;
 mod source;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -40,21 +43,29 @@ mod text;
 mod text_animation;
 mod time_bound;
 mod time_map;
+mod time_offset;
 mod timeline;
 mod timeline_values;
 
 pub use animation::{
-    Animated, AnimatedPoint, AnimatedValue, Interpolation, Keyframe, MAX_KEYFRAMES, PointKeyframe,
-    Vec2, VisualProperties,
+    Animated, AnimatedPoint, AnimatedValue, Extrapolation, Interpolation, Keyframe, MAX_KEYFRAMES,
+    MAX_MOTION_PATH_VERTICES, MotionPath, Orient, PointKeyframe, SegmentShape, Vec2,
+    VisualProperties,
 };
 pub use audio::{
-    AUDIO_EFFECT_STATE_MARGIN_MS, AudioEffect, AudioProperties, Ducking, EQ_FREQUENCY_RANGE_HZ,
-    EQ_Q_RANGE, EqBand, EqBandKind, FadeShape, Limiter, MAX_AUDIO_DELAY_MS, MAX_AUDIO_EFFECTS,
-    MAX_CHAIN_EFFECTS, MAX_COMPRESSOR_RATIO, MAX_ENVELOPE_MS, MAX_EQ_BANDS, MAX_EQ_GAIN_DB,
-    MAX_GAIN, MAX_LOOKAHEAD_MS, MAX_SELECTED_CHANNELS, MIN_LEVEL_DB, MasterAudio, REVERB_DELAY_MS,
-    TrackAudio,
+    AUDIO_EFFECT_STATE_MARGIN_MS, AudioBus, AudioEffect, AudioEffectParam, AudioNodeRef,
+    AudioProperties, AudioRead, AudioSend, ChannelMap, ChannelTerm, Detector, DetectorFilter,
+    EQ_FREQUENCY_RANGE_HZ, EQ_Q_RANGE, EqBand, EqBandKind, FadeShape, Limiter, MAX_AUDIO_BUSES,
+    MAX_AUDIO_DELAY_MS, MAX_AUDIO_EFFECTS, MAX_AUDIO_SENDS, MAX_CHAIN_EFFECTS, MAX_CHANNEL_GAIN,
+    MAX_COMPRESSOR_RATIO, MAX_DELAY_FEEDBACK, MAX_DELAY_MS, MAX_ENVELOPE_MS, MAX_EQ_BANDS,
+    MAX_EQ_GAIN_DB, MAX_EXPANDER_RANGE_DB, MAX_GAIN, MAX_HOLD_MS, MAX_KNEE_DB, MAX_LOOKAHEAD_MS,
+    MAX_MAKEUP_DB, MAX_MATRIX_GAIN, MAX_PITCH_CENTS, MIN_LEVEL_DB, MasterAudio, REVERB_DELAY_MS,
+    SendTap, TrackAudio,
 };
 pub use audio_load::AudioEffectLoad;
+pub use audio_routing::{
+    AudioAlignment, AudioEdge, AudioEdgeKind, AudioLiveness, AudioNode, AudioRouting, AudioSink,
+};
 pub use caption::{
     CaptionCue, Captions, MAX_CAPTION_FONT_SIZE, MAX_CAPTION_NAME_BYTES, MAX_CAPTION_STYLES,
     MAX_DERIVED_CUES, TextStylePatch, WORD_PAUSE_TICKS, clip_runs, end_cues_where_the_next_starts,
@@ -80,7 +91,11 @@ pub use data::{
     SuppliedFile, valid_interval, valid_word, value_in_bounds,
 };
 pub use domain::Domain;
-pub use easing::{CubicBezier, Easing};
+pub use easing::{
+    CubicBezier, Easing, EasingPoint, MAX_EASING_POINTS, MAX_EASING_STEPS, StepPosition, Steps,
+    ValueBezier, easing_points_at, easing_points_between, easing_points_range,
+    easing_points_reversed, easing_points_slope, easing_points_valid, time_handles_valid,
+};
 pub use effect::{ClipBlendMode, ClipEffect, EffectValue};
 pub use effect_spec::{
     BUILTIN_EFFECT_PREFIX, EffectKind, EffectParamSpec, EffectParamType, EffectParamUnit,
@@ -93,7 +108,9 @@ pub use error::{
 };
 pub use fingerprint::{AudioStreamShape, MediaFingerprint, StreamTopology, VideoStreamShape};
 pub use generator::{Generator, GradientStop, MAX_GRADIENT_STOPS, Paint, Rgba, Spread};
-pub use ids::{ClipId, CompositionId, DataSetId, EffectResourceId, NodeId, ProjectId, TrackId};
+pub use ids::{
+    BusId, ClipId, CompositionId, DataSetId, EffectResourceId, NodeId, ProjectId, TrackId,
+};
 pub use layout::{
     ASPECT_RATIO_RANGE, AlignContent, AlignItems, Display, FlexDirection, FlexWrap, GeneratorIssue,
     GridAutoFlow, JustifyContent, LAYOUT_TEXT_DEFAULTS, LayoutBorder, LayoutFontSizeFit,
@@ -121,13 +138,20 @@ pub use provider::{
 };
 pub use resource::{EffectResource, EffectResourceKind};
 #[cfg(feature = "schema")]
-pub use schema::{PROJECT_SCHEMA_ID, finish_json_schema, project_json_schema, project_limits_json};
+pub use schema::{
+    PROJECT_SCHEMA_ID, easing_presets_json, finish_json_schema, project_json_schema,
+    project_limits_json,
+};
 pub use shapes::{
     Dash, EllipseGeometry, FillRule, LineCap, LineJoin, MAX_DASH_ENTRIES, MAX_PATH_SUBPATHS,
     MAX_PATH_VERTICES, MAX_POLYSTAR_POINTS, MAX_SHAPE_DEPTH, MAX_SHAPE_ITEMS, MIN_POLYSTAR_POINTS,
     Path, PathGeometry, PathVertex, PolystarGeometry, PolystarKind, RectangleGeometry,
     ShapeGeometry, ShapeIssue, ShapeItem, ShapeProblem, ShapeTransform, StrokeItem, Subpath,
     TrimItem, TrimMode, validate_shape_items,
+};
+pub use shutter::{
+    MAX_SHUTTER_ANGLE_DEGREES, MAX_SHUTTER_PHASE_DEGREES, MAX_SHUTTER_SAMPLES, MIN_SHUTTER_SAMPLES,
+    Shutter, ShutterProblem,
 };
 pub use source::{MediaKind, MediaSource};
 pub use text::{
@@ -146,6 +170,12 @@ pub use text_animation::{
     RANGE_PERCENT, RangeShape, RangeUnits, RunState, RunTime, TextAnimator, TextAnimatorProperties,
     TextContent, TextReveal, TextRun, TextRunStyle, TextSelector, TextUnit, valid_class_name,
 };
-pub use time_map::{LOOP_FADE_SECONDS, LoopMode, MAX_LOOP_PASSES, TimeMap, loop_passes};
-pub use timeline::{CacheIntent, Clip, ClipTransition, Timeline, Track, TrackKind};
+pub use time_map::{
+    LOOP_FADE_SECONDS, LoopMode, MAX_LOOP_PASSES, TimeKeyframe, TimeMap, TimeMapProblem,
+    loop_passes,
+};
+pub use time_offset::TimeOffsetProblem;
+pub use timeline::{
+    CacheIntent, Clip, ClipTransition, FrameInterpolation, Timeline, Track, TrackKind,
+};
 pub use timeline_values::{ClipReference, TimelineOwner, TimelineValue, TimelineVisit};

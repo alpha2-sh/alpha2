@@ -17,6 +17,7 @@ export class Engine {
     this.catalog = null;
     this.lastDiagnostics = null;
     this.previewScale = 0.5;
+    this.previewShutterSamples = 8;
     this.passTiming = false;
     globalThis.stubEngine.engines.push(this);
   }
@@ -63,6 +64,9 @@ export class Engine {
   setPreviewScale(scale) {
     this.previewScale = scale;
     return this.previewSize;
+  }
+  setPreviewShutterSamples(samples) {
+    this.previewShutterSamples = samples;
   }
   get previewSize() {
     if (!this.project) return null;

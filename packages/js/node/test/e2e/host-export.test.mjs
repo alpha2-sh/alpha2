@@ -144,6 +144,7 @@ test("the client reports the host's encode capabilities", async () => {
     corpus.containers.map((entry) => ({
       id: entry.id,
       extensions: entry.extensions,
+      audioOnlyExtensions: entry.audioOnlyExtensions,
       video: entry.video,
       audio: entry.audio,
       defaultVideoCodec: entry.defaultVideoCodec,
@@ -180,6 +181,10 @@ test("the client reports the host's encode capabilities", async () => {
     );
   }
   assert.ok(capabilities.effectCatalog.effects.length > 0);
+  assert.deepEqual(
+    capabilities.effectCatalog.generators.map((entry) => entry.kind),
+    ["generator", "generator", "generator", "generator"],
+  );
   assert.ok(
     typeof capabilities.adapter === "string" && capabilities.adapter.length > 0,
   );
@@ -625,6 +630,69 @@ test("a still without an output comes back as the PNG it would have written", as
 });
 
 test(
+  "a generator definition sent with a request draws its source, and the host refuses the source without it",
+  { skip: skipWithoutGpuRenderer },
+  async () => {
+    const tinted = {
+      ...SOLID_PROJECT,
+      id: "generated",
+      sources: [
+        {
+          id: "red",
+          kind: "generated",
+          generator: {
+            type: "effect",
+            effect: {
+              id: "test.tinted",
+              version: 1,
+              params: {
+                tint: {
+                  mode: "constant",
+                  value: { type: "color", value: [0, 0, 1, 1] },
+                },
+              },
+            },
+          },
+        },
+      ],
+    };
+    const definition = {
+      id: "test.tinted",
+      version: 1,
+      kind: "generator",
+      params: [
+        { name: "tint", type: "color", default: [1, 1, 1, 1], unit: "color" },
+      ],
+      wgslBody:
+        "fn generate(uv: vec2f) -> vec4f { return vec4f(params.tint.rgb * params.tint.a, params.tint.a); }",
+    };
+    const result = await client.stills({
+      project: tinted,
+      assets: {},
+      effects: [definition],
+      stills: [{ time: 0 }],
+    });
+    const png = Buffer.from(result.stills[0].png);
+    const data = [];
+    for (let at = 8; at < png.length;) {
+      const length = png.readUInt32BE(at);
+      if (png.toString("ascii", at + 4, at + 8) === "IDAT")
+        data.push(png.subarray(at + 8, at + 8 + length));
+      at += 12 + length;
+    }
+    // No filter changes the first pixel of the first row.
+    assert.deepEqual(
+      [...inflateSync(Buffer.concat(data)).subarray(1, 5)],
+      [0, 0, 255, 255],
+    );
+    await assert.rejects(
+      client.stills({ project: tinted, assets: {}, stills: [{ time: 0 }] }),
+      /test\.tinted@1/,
+    );
+  },
+);
+
+test(
   "a failed readback reaches the client classified, at its frame, with the host's evidence",
   { skip: skipWithoutGpuRenderer },
   async () => {
@@ -942,6 +1010,141 @@ test("the host conforms media before it renders, and says what an export read", 
     });
   } finally {
     await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+test("an export without video writes the mix alone, and stems beside it", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "alpha2-node-audio-only-"));
+  const audioProject = JSON.parse(
+    await readFile(
+      join(root, "tests", "cases", "host-audio-export-project.json"),
+      "utf8",
+    ),
+  );
+  const assets = {
+    "image-source": assetPath,
+    "audio-source": join(root, "tests", "corpus", "audio-only-aac-priming.m4a"),
+  };
+  const range = {
+    startTicks: 0,
+    endTicks: 48_000,
+    frameRate: { num: 30, den: 1 },
+  };
+  try {
+    const output = join(directory, "mix.wav");
+    const stem = join(directory, "audio.wav");
+    const encodedStem = join(directory, "audio.m4a");
+    const progress = [];
+    let result;
+    await client.exportProject({
+      project: audioProject,
+      assets,
+      ...range,
+      includeVideo: false,
+      audioCodec: "pcm-s16",
+      output,
+      stems: [
+        { node: { track: "audio" }, output: stem },
+        { node: { track: "audio" }, tap: "pre_fader", output: encodedStem },
+      ],
+      onProgress: (report) => progress.push(report),
+      onResult: (value) => (result = value),
+    });
+    assert.equal(result.renderer, null);
+    assert.equal(result.adapter, null);
+    assert.equal(result.videoPipeline, null);
+    assert.equal(result.videoEncoder, null);
+    assert.equal(result.frames, 0);
+    assert.equal(result.container, "wav");
+    assert.equal(result.audioCodec, "pcm-s16");
+    assert.equal(result.audioEncoder, null);
+    assert.equal(result.audioRateControl, null);
+    assert.equal(result.audioFrames, 19_200);
+    assert.equal(result.output, await realpath(output));
+    assert.deepEqual(result.effectiveRange, {
+      startTicks: 0,
+      endTicks: 48_000,
+    });
+    assert.ok(result.performance.realTimeFactor > 0);
+    assert.deepEqual(
+      result.stems.map(
+        ({ node, tap, container, audioCodec, audioEncoder }) => ({
+          node,
+          tap,
+          container,
+          audioCodec,
+          audioEncoder,
+        }),
+      ),
+      [
+        {
+          node: { track: "audio" },
+          tap: "post_fader",
+          container: "wav",
+          audioCodec: "pcm-f32",
+          audioEncoder: null,
+        },
+        {
+          node: { track: "audio" },
+          tap: "pre_fader",
+          container: "mp4",
+          audioCodec: "aac",
+          audioEncoder: "aac",
+        },
+      ],
+    );
+    assert.equal(result.stems[0].output, await realpath(stem));
+    assert.equal(progress.at(-1).phase, "finalizing");
+    assert.equal(progress.at(-1).total, 19_200);
+    const mix = await readFile(output);
+    assert.equal(mix.toString("latin1", 0, 4), "RIFF");
+    assert.equal(mix.readUInt16LE(20), 1);
+    assert.equal(mix.readUInt16LE(34), 16);
+    assert.equal(mix.readUInt32LE(40), 19_200 * 2 * 2);
+    const stemBytes = await readFile(stem);
+    assert.equal(stemBytes.readUInt16LE(20), 3);
+    assert.equal(stemBytes.readUInt32LE(40), 19_200 * 2 * 4);
+    assert.equal(
+      (await readFile(encodedStem)).toString("latin1", 4, 12),
+      "ftypM4A ",
+    );
+
+    let withVideo;
+    const videoStem = join(directory, "video-audio.wav");
+    await client.exportProject({
+      project: audioProject,
+      assets,
+      ...range,
+      videoCodec: "mpeg4-part2",
+      output: join(directory, "video.mp4"),
+      stems: [{ node: { track: "audio" }, output: videoStem }],
+      onResult: (value) => (withVideo = value),
+    });
+    assert.equal(withVideo.audioFrames, 19_200);
+    assert.equal(withVideo.stems.length, 1);
+    assert.deepEqual(await readFile(videoStem), stemBytes);
+
+    const refused = await client
+      .exportProject({
+        project: audioProject,
+        assets,
+        ...range,
+        includeVideo: false,
+        output: join(directory, "refused.wav"),
+        stems: [{ node: { bus: "absent" }, output: join(directory, "x.wav") }],
+      })
+      .then(
+        () => assert.fail("a stem of a missing bus was written"),
+        (error) => error,
+      );
+    assert.equal(refused.code, "INVALID_INPUT");
+    assert.match(
+      refused.message,
+      /stems\[0\]\.node: the project has no bus absent/,
+    );
+    assert.equal(existsSync(join(directory, "refused.wav")), false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });
 

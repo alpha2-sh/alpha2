@@ -1,10 +1,10 @@
 import type { AudioSpeaker } from "./media.js";
 import type { ChromaSiting } from "./hdr-frames.js";
-import type { EffectResourceKind } from "./project.js";
+import type { AudioNodeRef, EffectResourceKind } from "./project.js";
 import type { EngineVideoCodec } from "./rate-control.js";
 
-/** An effect filters one input; a transition blends two. */
-export type EffectKind = "effect" | "transition";
+/** An effect filters one input; a transition blends two; a generator draws from none. */
+export type EffectKind = "effect" | "transition" | "generator";
 /**
  * GPU tier: `a` is a full `WebGPU` adapter, `b` a downlevel one. Effects with `tierMin: "a"` do not
  * compile on tier `b`.
@@ -51,6 +51,7 @@ export interface BuiltinEffectCatalogEntry {
 export interface BuiltinEffectCatalog {
   readonly effects: readonly BuiltinEffectCatalogEntry[];
   readonly transitions: readonly BuiltinEffectCatalogEntry[];
+  readonly generators: readonly BuiltinEffectCatalogEntry[];
 }
 
 interface ParameterBase {
@@ -118,6 +119,18 @@ export interface EffectDefinition {
   /** Registered and referenced from projects as `id@version`. */
   readonly id: string;
   readonly version: number;
+  /**
+   * Which function `wgslBody` defines and where a project names the definition:
+   * - `"effect"`: `effect(uv: vec2f, src: vec4f) -> vec4f`, in an effect node.
+   * - `"transition"`: `transition(uv: vec2f) -> vec4f` over `from_color(uv)` and `to_color(uv)` at
+   *   `progress()`, in a transition.
+   * - `"generator"`: `generate(uv: vec2f) -> vec4f`, the whole picture from no input, as a
+   *   generated source's or a generator node's `{ type: "effect" }` generator. `time()` and
+   *   `time_ticks()` give the picture's time: the source time its clip selects, or composition
+   *   time in a node.
+   *
+   * `uv` is `(0, 0)` at the top left, and every color is premultiplied and sRGB-encoded.
+   */
   readonly kind: EffectKind;
   /**
    * Up to 8 extra images, for `kind: "effect"` only. The shader reads each with
@@ -128,7 +141,11 @@ export interface EffectDefinition {
   readonly inputs?: readonly EffectInputSpec[];
   readonly params?: readonly EffectParameter[];
   readonly resources?: readonly EffectResourceSpec[];
-  /** WGSL inserted into the engine's effect shader; compile errors reject registration. */
+  /**
+   * WGSL inserted into the engine's effect shader; compile errors reject registration. A body that
+   * never names `time`, `time_ticks` or `runtime` cannot read the time, so its result is reused
+   * across frames while its inputs and parameters stay the same.
+   */
   readonly wgslBody: string;
   readonly tierMin?: CapabilityTier;
   readonly license?: string;
@@ -165,6 +182,36 @@ export interface WasmEffectRegistry {
 
 /** See `WasmCanvasRenderer.setAudioContinuity`. */
 export type AudioContinuity = "exact" | "continue-small-gaps";
+
+/**
+ * A track's or bus's signal read beside the mix: after its fader and pan (`post_fader`, the
+ * default) or after its effects and before them (`pre_fader`). `setAudioTaps` takes a JSON array
+ * of these.
+ */
+export interface AudioTap {
+  readonly node: AudioNodeRef;
+  readonly tap?: "post_fader" | "pre_fader";
+}
+
+/**
+ * The level of one track, one bus or the master output over one block. `peak` and `rms` are
+ * 32-bit values written with the fewest digits that give them back; `Math.fround` restores the
+ * engine's value.
+ */
+export interface NodeLevels {
+  /** The track or bus; `null` is the master output, after the limiter. */
+  readonly node: AudioNodeRef | null;
+  /**
+   * The timeline sample of the first sample measured. A track or bus is measured where it is
+   * mixed, which is ahead of the block by the latency of what follows it.
+   */
+  readonly startSample: number;
+  readonly frames: number;
+  /** The largest sample magnitude of the left and right channel, after the fader and pan. */
+  readonly peak: readonly [number, number];
+  /** The root mean square of the left and right channel, after the fader and pan. */
+  readonly rms: readonly [number, number];
+}
 
 /** Generated wasm renderer surface, shared by the GPU and CPU renderers. */
 export interface WasmCanvasRenderer extends WasmEffectRegistry {
@@ -263,6 +310,23 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
     existingMediaTimeTicks: bigint,
     requestedMediaTimeTicks: bigint,
   ): boolean;
+  /**
+   * Makes the frame uploaded at `followingMediaTimeTicks` the frame after the one at
+   * `mediaTimeTicks`, which a clip that mixes frames draws with it. The two are presented at
+   * `presentedAtTicks` and `atTicks` of source time. `false` when either time holds no frame.
+   */
+  followVideoFrame(
+    sourceId: string,
+    mediaTimeTicks: bigint,
+    followingMediaTimeTicks: bigint,
+    presentedAtTicks: bigint,
+    atTicks: bigint,
+  ): boolean;
+  /**
+   * Records that no frame follows the one at `mediaTimeTicks`, which a clip that mixes frames
+   * then shows alone. `false` when the time holds no frame.
+   */
+  holdVideoFrame(sourceId: string, mediaTimeTicks: bigint): boolean;
   releaseFrame(sourceId: string, mediaTimeTicks: bigint): boolean;
   releaseFrameGeneration(generation: bigint): boolean;
   /** Whether the still for `sourceId` is still upload `generation`; the engine may evict stills. */
@@ -335,6 +399,26 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
   clearFonts(): void;
   /** JSON source ids the last `renderAudio` call could not mix. */
   audioMissingSources(): string;
+  /**
+   * Chooses the tracks and buses to read beside the mix: JSON of {@link AudioTap}s. Taps do not
+   * change the mix; an unmuted tapped track or bus is mixed whatever is soloed, and a muted one
+   * taps silence. Setting taps resets the audio renderer. Throws `INVALID_INPUT` (not fatal) for
+   * a track or bus the project lacks and for more than 32 taps.
+   */
+  setAudioTaps(taps: string): void;
+  /**
+   * One channel of tap `index` from the last `renderAudio` call, sample for sample in line with
+   * the mix; empty for a tap or channel there is none of.
+   */
+  audioTapChannel(index: number, channel: number): Float32Array;
+  /** Turns the measuring of levels on or off. Levels do not change the mix. */
+  setAudioLevels(enabled: boolean): void;
+  /**
+   * JSON of the {@link NodeLevels} of the last `renderAudio` call: every track and bus that is
+   * mixed, tracks first, then the master. Empty while levels are off and for a block that missed
+   * a source.
+   */
+  audioLevels(): string;
   audioChannels(): number;
   audioSampleRate(): number;
   audioRetainedFrames(): number;
@@ -416,6 +500,8 @@ export interface WasmMissingFrame {
   readonly sourceId: string;
   /** Decimal string to preserve full i64 precision. */
   readonly mediaTimeTicks: string;
+  /** Set when the clip mixes frames, which needs the frame after this one with it. */
+  readonly following?: true;
 }
 
 /** One step of an engine-owned export. */

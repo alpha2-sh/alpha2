@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         LoudnessTarget,
         Node,
         SpeakerLook,
+        SpeedPoint,
         TextRole,
         VideoSpec,
     )
@@ -69,6 +70,7 @@ __all__ = [
     "Effect",
     "EndCard",
     "Fade",
+    "Generator",
     "Grid",
     "Group",
     "Item",
@@ -411,8 +413,11 @@ def Media(
     trim_start: float | None = None,
     trim_end: float | None = None,
     speed: float | None = None,
+    speed_points: abc.Sequence[SpeedPoint] | None = None,
     preserve_pitch: bool | None = None,
+    pitch_cents: float | None = None,
     loop: bool | None = None,
+    reverse: bool | None = None,
     volume: float | None = None,
     muted: bool | None = None,
     opacity: float | None = None,
@@ -428,6 +433,8 @@ def Media(
     inset: float | abc.Sequence[float] | None = None,
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
+    motion_blur: bool | None = None,
+    frame_interpolation: str | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
@@ -437,8 +444,17 @@ def Media(
     in a comparison grid. ``when_short`` (``freeze``, ``loop``, ``stretch``, ``blank``,
     ``error``) and ``when_long`` (``trim``, ``stretch``, ``error``) say what a video does when its
     node outlasts it or it outlasts its node. At a ``speed`` other than 1 its sound keeps its pitch
-    unless ``preserve_pitch`` is false; a video that loops (``loop``, ``when_short="loop"`` or a
-    ``longest_loop`` grid) takes only speed 1."""
+    unless ``preserve_pitch`` is false; ``pitch_cents`` (-2400 to 2400) shifts the pitch of its
+    sound without changing its length, which suits speech and intervals of a few semitones. A
+    video that loops (``loop``, ``when_short="loop"`` or a ``longest_loop`` grid) takes only speed
+    1 and no pitch shift. ``speed_points`` (``{"at": seconds, "speed": speed}``, from the node's
+    start) change a video's speed over time: linear between points, 0 holds the frame, and the
+    video lasts until they have played it. ``reverse`` plays a video backward, at its ``speed``
+    or stretched to fit. Neither goes with a loop or with the other, and ``speed_points`` go
+    with no ``speed`` other than 1 and no ``stretch``. ``motion_blur`` draws its movement
+    (``enter``, ``exit``, ``zoom``) averaged over the video's ``shutter``.
+    ``frame_interpolation`` says what a video shows at a time between two of its frames:
+    ``hold`` (default) keeps the earlier one, ``mix`` blends the two."""
     return _node(
         "media",
         **_rename_loop(
@@ -448,8 +464,11 @@ def Media(
                 "trim_start": trim_start,
                 "trim_end": trim_end,
                 "speed": speed,
+                "speed_points": speed_points,
                 "preserve_pitch": preserve_pitch,
+                "pitch_cents": pitch_cents,
                 "loop_": loop,
+                "reverse": reverse,
                 "volume": volume,
                 "muted": muted,
                 "opacity": opacity,
@@ -465,6 +484,8 @@ def Media(
                 "inset": inset,
                 "enter": enter,
                 "exit": exit,
+                "motion_blur": motion_blur,
+                "frame_interpolation": frame_interpolation,
                 "id": id,
                 "at": at,
                 "duration": duration,
@@ -493,6 +514,7 @@ def Text(
     reveal: Mapping[str, Any] | None = None,
     enter: Mapping[str, Any] | None = None,
     exit: Mapping[str, Any] | None = None,
+    motion_blur: bool | None = None,
     id: str | None = None,
     at: float | None = None,
     duration: float | None = None,
@@ -500,7 +522,8 @@ def Text(
     """Text in a theme style (``title``, ``subtitle``, ``body``, ``label``). It shrinks within
     ``fit`` (``{"min": px, "max": px}``) to fit its area and ``max_lines``, then lines past
     ``max_lines`` are cut and end with ``ellipsis``. ``reveal`` (:func:`Reveal`) shows it a word
-    or line at a time."""
+    or line at a time. ``motion_blur`` draws its movement (``enter``, ``exit``) averaged over
+    the video's ``shutter``."""
     return _node(
         "text",
         text=text,
@@ -521,6 +544,7 @@ def Text(
         reveal=reveal,
         enter=enter,
         exit=exit,
+        motion_blur=motion_blur,
         id=id,
         at=at,
         duration=duration,
@@ -541,6 +565,34 @@ def Color(
     return _node(
         "color",
         color=color,
+        inset=inset,
+        enter=enter,
+        exit=exit,
+        id=id,
+        at=at,
+        duration=duration,
+    )
+
+
+def Generator(
+    effect: str,
+    /,
+    *,
+    version: int | None = None,
+    inset: float | abc.Sequence[float] | None = None,
+    enter: Mapping[str, Any] | None = None,
+    exit: Mapping[str, Any] | None = None,
+    id: str | None = None,
+    at: float | None = None,
+    duration: float | None = None,
+    **params: Any,
+) -> Node:
+    """An area drawn by a generator: a built-in's short name (``"fractal-noise"``) or a full id,
+    with its parameters by name. A parameter is a constant, a :func:`Ramp` or :func:`Keys` over
+    the node's time."""
+    return _node(
+        "generator",
+        generator={"effect": effect, "version": version, **params},
         inset=inset,
         enter=enter,
         exit=exit,
@@ -1390,8 +1442,10 @@ class Video:
     ``canvas`` is a preset (``youtube-1080p``, the default; ``youtube-4k``, ``youtube-720p``,
     ``shorts``, ``square``, ``portrait``) or ``{"preset", "width", "height", "frame_rate",
     "background"}``; ``theme`` a built-in name (:data:`THEMES`) or a theme dict. ``loudness`` is
-    LUFS (under -1 dBTP) or ``{"target_lufs", "true_peak_ceiling_dbtp"}``. :attr:`spec` is the
-    plain spec.
+    LUFS (under -1 dBTP) or ``{"target_lufs", "true_peak_ceiling_dbtp"}``. ``shutter`` is the
+    part of each frame nodes marked ``motion_blur`` are averaged over, ``{"angle_degrees",
+    "phase_degrees", "samples"}`` (default 180 degrees centred on the frame time, 16 samples).
+    :attr:`spec` is the plain spec.
     """
 
     def __init__(
@@ -1404,6 +1458,7 @@ class Video:
         audio: Node | Iterable[Node] = (),
         duration: float | None = None,
         loudness: float | LoudnessTarget | None = None,
+        shutter: Mapping[str, Any] | None = None,
         name: str | None = None,
     ) -> None:
         audio_nodes = [audio] if isinstance(audio, Mapping) else list(audio)
@@ -1420,6 +1475,7 @@ class Video:
                     "audio": audio_nodes or None,
                     "duration": duration,
                     "loudness": loudness,
+                    "shutter": None if shutter is None else dict(shutter),
                 }
             ),
         )

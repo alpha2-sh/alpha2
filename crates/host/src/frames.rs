@@ -2,9 +2,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::decode::{DecodeCursorKey, DecodedFrameSet, DecodedSourceFrame, decode_cursor_key};
+use crate::decode::{
+    DecodeCursorKey, DecodedFollowing, DecodedFrameSet, DecodedSourceFrame, decode_cursor_key,
+};
 use crate::error_message;
-use alpha2_engine::FrameProvider;
+use alpha2_engine::{Following, FollowingFrame, FrameProvider};
 #[cfg(all(target_os = "windows", feature = "hwdecode"))]
 use alpha2_ffmpeg_bridge::D3D12FrameLease;
 #[cfg(all(target_os = "macos", feature = "hwdecode"))]
@@ -144,6 +146,10 @@ pub(crate) struct PhysicalFrameKey {
 }
 
 impl PhysicalFrameKey {
+    pub(crate) const fn pts(&self) -> MediaTime {
+        self.pts
+    }
+
     pub(crate) fn new(generation: u64, source: &SourceId, frame: &NativeVideoFrame) -> Self {
         Self {
             generation,
@@ -210,6 +216,10 @@ impl<T> RequestedFrames<T> {
 
     pub fn clear(&mut self) {
         self.sources.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sources.is_empty()
     }
 
     #[cfg(test)]
@@ -291,6 +301,7 @@ pub struct NativeGpuFrames {
     pub color: ColorPolicy,
     generation: Option<u64>,
     pub frames: RequestedFrames,
+    following: RequestedFrames<Option<InstalledFrame>>,
     physical_frames: HashMap<PhysicalFrameKey, Arc<UploadedTexture>>,
     /// Only the stills the last frame showed.
     pub images: HashMap<SourceId, UploadedTexture>,
@@ -323,6 +334,7 @@ impl NativeGpuFrames {
             color: alpha2_engine::color_policy(&alpha2_model::ColorPipeline::default()),
             generation: None,
             frames: RequestedFrames::default(),
+            following: RequestedFrames::default(),
             physical_frames: HashMap::new(),
             images: HashMap::new(),
             waiting_images: HashMap::new(),
@@ -519,6 +531,7 @@ impl NativeGpuFrames {
         if self.generation != Some(generation) {
             self.generation = Some(generation);
             self.frames.clear();
+            self.following.clear();
             self.physical_frames.clear();
         }
         let needed = decoded
@@ -527,13 +540,17 @@ impl NativeGpuFrames {
             .filter(|frame| frame.kind != MediaKind::Image)
             .map(|frame| (&frame.source, frame.requested))
             .collect::<HashSet<_>>();
-        let physical_needed = decoded
+        let mut physical_needed = decoded
             .frames
             .iter()
             .filter(|frame| frame.kind != MediaKind::Image)
             .map(|frame| PhysicalFrameKey::new(generation, &frame.source, &frame.frame))
             .collect::<HashSet<_>>();
+        physical_needed.extend(following_pictures(generation, &decoded.frames));
         self.frames.retain_needed(&needed);
+        if !self.following.is_empty() {
+            self.following.retain_needed(&needed);
+        }
         self.physical_frames
             .retain(|key, _| physical_needed.contains(key));
         self.keep_stills(&decoded.stills);
@@ -555,6 +572,15 @@ impl NativeGpuFrames {
                 self.images.insert(decoded.source, uploaded);
             } else {
                 self.install_video(renderer, generation, &decoded, &mut metrics)?;
+                if let Some(following) = &decoded.following {
+                    self.install_following(
+                        renderer,
+                        generation,
+                        &decoded,
+                        following,
+                        &mut metrics,
+                    )?;
+                }
             }
         }
         for (source, frame) in std::mem::take(&mut self.waiting_images) {
@@ -598,22 +624,91 @@ impl NativeGpuFrames {
             return Ok(());
         }
         let picture = PhysicalFrameKey::new(generation, &decoded.source, &decoded.frame);
-        let texture = if let Some(uploaded) = self.physical_frames.get(&picture) {
-            metrics.physical_reuses = metrics.physical_reuses.saturating_add(1);
-            Arc::clone(uploaded)
-        } else {
-            let (upload, imported) = self.upload_or_download(renderer, &decoded.frame, metrics)?;
-            let uploaded = Arc::new(metrics.record_upload(upload, &decoded.frame, imported));
-            self.physical_frames
-                .insert(picture.clone(), Arc::clone(&uploaded));
-            uploaded
-        };
+        let texture = self.picture_texture(renderer, &picture, &decoded.frame, metrics)?;
         self.frames.insert(
             &decoded.source,
             decoded.requested,
             InstalledFrame { picture, texture },
         );
         Ok(())
+    }
+
+    fn picture_texture(
+        &mut self,
+        renderer: &Renderer,
+        picture: &PhysicalFrameKey,
+        frame: &NativeVideoFrame,
+        metrics: &mut FrameInstallMetrics,
+    ) -> Result<Arc<UploadedTexture>, String> {
+        if let Some(uploaded) = self.physical_frames.get(picture) {
+            metrics.physical_reuses = metrics.physical_reuses.saturating_add(1);
+            return Ok(Arc::clone(uploaded));
+        }
+        let (upload, imported) = self.upload_or_download(renderer, frame, metrics)?;
+        let uploaded = Arc::new(metrics.record_upload(upload, frame, imported));
+        self.physical_frames
+            .insert(picture.clone(), Arc::clone(&uploaded));
+        Ok(uploaded)
+    }
+
+    fn install_following(
+        &mut self,
+        renderer: &Renderer,
+        generation: u64,
+        decoded: &DecodedSourceFrame,
+        following: &DecodedFollowing,
+        metrics: &mut FrameInstallMetrics,
+    ) -> Result<(), String> {
+        if self.following.contains(&decoded.source, decoded.requested) {
+            return Ok(());
+        }
+        let installed = match following {
+            DecodedFollowing::Last => None,
+            DecodedFollowing::Frame(frame) => {
+                let picture = PhysicalFrameKey::new(generation, &decoded.source, frame);
+                let texture = self.picture_texture(renderer, &picture, frame, metrics)?;
+                Some(InstalledFrame { picture, texture })
+            }
+        };
+        self.following
+            .insert(&decoded.source, decoded.requested, installed);
+        Ok(())
+    }
+}
+
+pub(crate) fn following_pictures(
+    generation: u64,
+    frames: &[DecodedSourceFrame],
+) -> impl Iterator<Item = PhysicalFrameKey> + '_ {
+    frames
+        .iter()
+        .filter_map(move |frame| match &frame.following {
+            Some(DecodedFollowing::Frame(following)) => {
+                Some(PhysicalFrameKey::new(generation, &frame.source, following))
+            }
+            _ => None,
+        })
+}
+
+fn installed_following<'a>(
+    cache_scope: u64,
+    source: &SourceId,
+    presented: Option<&InstalledFrame>,
+    following: Option<&'a Option<InstalledFrame>>,
+) -> Following<'a> {
+    let Some(presented) = presented else {
+        return Following::Last;
+    };
+    match following {
+        None => Following::Pending,
+        Some(None) => Following::Last,
+        Some(Some(frame)) => Following::Frame(FollowingFrame {
+            view: SourceView::from_wgpu(&frame.texture.view),
+            key: export_source_key(cache_scope, source, Some(&frame.picture), false),
+            pending: frame.texture.pending.as_ref(),
+            presented_at: presented.picture.pts,
+            at: frame.picture.pts,
+        }),
     }
 }
 
@@ -652,6 +747,15 @@ impl FrameProvider for NativeGpuFrames {
                     .and_then(|texture| texture.pending.as_ref())
             })
     }
+
+    fn following_for(&self, source: &SourceId, time: MediaTime) -> Following<'_> {
+        installed_following(
+            self.cache_scope,
+            source,
+            self.frames.get(source, time),
+            self.following.get(source, time),
+        )
+    }
 }
 
 #[derive(Default)]
@@ -677,6 +781,7 @@ pub struct NativeFrames {
     pub decoders: HashMap<DecodeCursorKey, NativeDecoder>,
     pub decoded: HashMap<DecodeCursorKey, DecodedPosition>,
     pub frames: RequestedFrames,
+    following: RequestedFrames<Option<InstalledFrame>>,
     physical_frames: HashMap<PhysicalFrameKey, Arc<UploadedTexture>>,
     pub images: HashMap<SourceId, UploadedTexture>,
     /// Index of the frame being supplied, which the provider sources' budget keeps open.
@@ -735,6 +840,7 @@ impl NativeFrames {
             decoders: HashMap::new(),
             decoded: HashMap::new(),
             frames: RequestedFrames::default(),
+            following: RequestedFrames::default(),
             physical_frames: HashMap::new(),
             images: HashMap::new(),
             supplied: 0,
@@ -757,6 +863,9 @@ impl NativeFrames {
             .map(|need| (&need.source_id, need.media_time))
             .collect::<HashSet<_>>();
         self.frames.retain_needed(&needed);
+        if !self.following.is_empty() {
+            self.following.retain_needed(&needed);
+        }
         let shown = needs
             .iter()
             .map(|need| &need.source_id)
@@ -768,24 +877,105 @@ impl NativeFrames {
         self.decoded
             .retain(|cursor, _| active_cursors.contains(cursor));
         for need in needs {
-            if self.texture_for(&need.source_id, need.media_time).is_some() {
-                continue;
+            if self.texture_for(&need.source_id, need.media_time).is_none() {
+                self.supply_need(
+                    renderer,
+                    decode_cursor_key(need),
+                    need.media_time,
+                    &mut metrics,
+                )?;
             }
-            self.supply_need(
-                renderer,
-                decode_cursor_key(need),
-                need.media_time,
-                &mut metrics,
-            )?;
+            if need.following && !self.following.contains(&need.source_id, need.media_time) {
+                self.supply_following(renderer, need, &mut metrics)?;
+            }
         }
-        let physical_needed = self
+        let mut physical_needed = self
             .decoded
             .iter()
             .map(|((source, _, _), position)| PhysicalFrameKey::new_cpu(0, source, &position.frame))
             .collect::<HashSet<_>>();
+        physical_needed.extend(
+            self.decoded
+                .iter()
+                .filter_map(|((source, _, _), position)| {
+                    let following = position.following.as_ref()?;
+                    Some(PhysicalFrameKey::new_cpu(0, source, following))
+                }),
+        );
         self.physical_frames
             .retain(|key, _| physical_needed.contains(key));
         Ok(metrics)
+    }
+
+    fn supply_following(
+        &mut self,
+        renderer: &Renderer,
+        need: &alpha2_eval::FrameNeed,
+        metrics: &mut SourceSupplyMetrics,
+    ) -> Result<(), String> {
+        let cursor = decode_cursor_key(need);
+        let frame = if self.providers.supplies(&need.source_id) {
+            let shown = self
+                .providers
+                .frame(&cursor, need.media_time, self.supplied)
+                .map_err(crate::providers::tagged)?;
+            self.providers
+                .following_watched(
+                    &cursor,
+                    &shown,
+                    self.supplied,
+                    None::<&alpha2_host_core::providers::Unwatched>,
+                )
+                .map_err(crate::providers::tagged)?
+                .map(Arc::new)
+        } else if let (Some(decoder), Some(position)) = (
+            self.decoders.get_mut(&cursor),
+            self.decoded
+                .get_mut(&cursor)
+                .filter(|position| position.requested == need.media_time),
+        ) {
+            if position.following.is_none()
+                && decoder
+                    .peek_video_pts(&CancelToken::default())
+                    .map_err(error_message)?
+                    .is_some()
+                && let DecodeEvent::Video(frame) = decoder
+                    .decode_next(&CancelToken::default())
+                    .map_err(error_message)?
+            {
+                metrics.software_decoded_frames = metrics.software_decoded_frames.saturating_add(1);
+                position.following = Some(Arc::new(frame));
+            }
+            position.following.clone()
+        } else {
+            None
+        };
+        let installed = match frame {
+            None => None,
+            Some(frame) => {
+                let picture = PhysicalFrameKey::new_cpu(0, &need.source_id, &frame);
+                let texture = if let Some(uploaded) = self.physical_frames.get(&picture) {
+                    metrics.physical_reuses = metrics.physical_reuses.saturating_add(1);
+                    Arc::clone(uploaded)
+                } else {
+                    let upload = upload_frame(renderer, self.size, self.color, &frame)?;
+                    metrics.direct_yuv_frames = metrics
+                        .direct_yuv_frames
+                        .saturating_add(u64::from(upload.direct_yuv));
+                    metrics.rgba_fallback_frames = metrics
+                        .rgba_fallback_frames
+                        .saturating_add(u64::from(!upload.direct_yuv));
+                    let uploaded = Arc::new(upload.texture);
+                    self.physical_frames
+                        .insert(picture.clone(), Arc::clone(&uploaded));
+                    uploaded
+                };
+                Some(InstalledFrame { picture, texture })
+            }
+        };
+        self.following
+            .insert(&need.source_id, need.media_time, installed);
+        Ok(())
     }
 
     pub fn supply_need(
@@ -959,14 +1149,19 @@ impl NativeFrames {
             DecodedPosition {
                 requested,
                 frame: Arc::new(frame),
+                following: None,
             }
         };
         // As the pipelined decode resolves it: the last frame at or before the deadline.
         let deadline = decoder.presentation_deadline(requested);
-        while decoder
-            .peek_video_pts(&CancelToken::default())
-            .map_err(error_message)?
-            .is_some_and(|pts| pts <= deadline)
+        if let Some(kept) = position.following.take_if(|kept| kept.pts <= deadline) {
+            position.frame = kept;
+        }
+        while position.following.is_none()
+            && decoder
+                .peek_video_pts(&CancelToken::default())
+                .map_err(error_message)?
+                .is_some_and(|pts| pts <= deadline)
         {
             match decoder
                 .decode_next(&CancelToken::default())
@@ -1025,6 +1220,8 @@ impl NativeFrames {
 pub struct DecodedPosition {
     pub requested: MediaTime,
     pub frame: Arc<DecodedVideoFrame>,
+    /// As [`crate::decode::ExportDecodedPosition::following`].
+    pub following: Option<Arc<DecodedVideoFrame>>,
 }
 
 #[cfg(all(
@@ -1639,6 +1836,15 @@ impl FrameProvider for NativeFrames {
                     .get(source)
                     .and_then(|texture| texture.pending.as_ref())
             })
+    }
+
+    fn following_for(&self, source: &SourceId, time: MediaTime) -> Following<'_> {
+        installed_following(
+            self.cache_scope,
+            source,
+            self.frames.get(source, time),
+            self.following.get(source, time),
+        )
     }
 }
 

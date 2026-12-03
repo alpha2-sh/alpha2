@@ -48,7 +48,7 @@ for (const entry of project.sources.filter((entry) => entry.kind === "video"))
 // Mirrors a player's refill: one decode per source and time.
 const refill = async (waiting) => {
   const asked = new Set();
-  for (const { clipId, readerId, sourceId, mediaTimeTicks } of waiting.missingFrames) {
+  for (const { clipId, readerId, sourceId, mediaTimeTicks, following } of waiting.missingFrames) {
     const key = sourceId + "\\u0000" + mediaTimeTicks;
     if (asked.has(key)) continue;
     asked.add(key);
@@ -56,6 +56,7 @@ const refill = async (waiting) => {
     if (decoder === undefined) throw new Error("no decoder for source " + sourceId);
     const decoded = await decoder.refill({
       sourceId, mediaTimeTicks, reason: "prefetch", generation: 0, consumerId: decoderConsumerId(clipId, readerId),
+      ...(following === true ? { following } : {}),
     });
     await backend.uploadVideoFrame(decoded);
   }

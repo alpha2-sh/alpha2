@@ -41,6 +41,7 @@
 mod adapter_choice;
 mod assets;
 mod audio;
+mod audio_export;
 mod capture;
 mod cli;
 mod compose_request;
@@ -632,6 +633,7 @@ fn create_cpu_host(policy: VideoDecodePolicy, reason: String) -> Result<Host, Ho
     let builtins = alpha2_render::builtin_effect_definitions()
         .into_iter()
         .chain(alpha2_render::builtin_transition_definitions())
+        .chain(alpha2_render::builtin_generator_definitions())
         .filter(|definition| {
             alpha2_render::EffectCatalog::project_effect_id(
                 &renderer,
@@ -1710,6 +1712,7 @@ fn dispatch<'scope>(
             continue;
         }
         let needs_host = match &envelope {
+            Ok(crate::protocol::Request::Export(export)) => export.include_video,
             Ok(request) => !matches!(
                 request,
                 crate::protocol::Request::Conform(_)
@@ -1857,6 +1860,11 @@ impl RequestWork {
             }
             Ok(crate::protocol::Request::Edit(request)) => {
                 crate::compose_request::answer_edit(&request)
+            }
+            Ok(crate::protocol::Request::Export(request)) if !request.include_video => {
+                crate::audio_export::handle(&request, policy, &mut |progress| {
+                    out.send(&progress_event(&request_id, &progress))
+                })
             }
             Ok(request @ crate::protocol::Request::Capabilities { .. }) => match host.as_mut() {
                 Some(host) => host

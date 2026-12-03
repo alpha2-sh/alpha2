@@ -257,35 +257,19 @@ impl Exporter {
         quality: QualityProfile,
         encoding: YuvEncoding,
     ) -> Result<Self, EngineError> {
-        if range.is_empty() {
-            return Err(EngineError::EmptyExportRange);
-        }
-        let next_frame = frame_rate
-            .frame_at_or_before(range.start())
-            .ok_or(EngineError::OutOfRange)?;
-        let end_frame = first_frame_at_or_after(frame_rate, range.end())?;
-        let count = end_frame
-            .checked_sub(next_frame)
-            .ok_or(EngineError::OutOfRange)?;
-        let total = u64::try_from(count).map_err(|_| EngineError::OutOfRange)?;
-        if total == 0 {
-            return Err(EngineError::EmptyExportRange);
-        }
-        if total > MAX_EXPORT_FRAMES {
+        let span = FrameSpan::of(range, frame_rate)?;
+        if span.total > MAX_EXPORT_FRAMES {
             return Err(EngineError::ExportTooLarge {
-                frames: total,
+                frames: span.total,
                 maximum: MAX_EXPORT_FRAMES,
             });
         }
-        let effective_range = TimeRange::new(
-            frame_rate
-                .frame_start(next_frame)
-                .ok_or(EngineError::OutOfRange)?,
-            frame_rate
-                .frame_start(end_frame)
-                .ok_or(EngineError::OutOfRange)?,
-        )
-        .map_err(|_| EngineError::OutOfRange)?;
+        let effective_range = span.effective_range(frame_rate)?;
+        let FrameSpan {
+            next_frame,
+            end_frame,
+            total,
+        } = span;
         Ok(Self {
             snapshot: snapshot.generation(),
             quality,
@@ -339,6 +323,7 @@ impl Exporter {
         if self.pixels.alpha || !self.background {
             frame.background = None;
         }
+        self.quality.cap_shutter(&mut frame);
         Ok(frame)
     }
 
@@ -913,6 +898,61 @@ pub fn export_audio_window(
     })
 }
 
+struct FrameSpan {
+    next_frame: i64,
+    end_frame: i64,
+    total: u64,
+}
+
+impl FrameSpan {
+    fn of(range: TimeRange, frame_rate: FrameRate) -> Result<Self, EngineError> {
+        if range.is_empty() {
+            return Err(EngineError::EmptyExportRange);
+        }
+        let next_frame = frame_rate
+            .frame_at_or_before(range.start())
+            .ok_or(EngineError::OutOfRange)?;
+        let end_frame = first_frame_at_or_after(frame_rate, range.end())?;
+        let count = end_frame
+            .checked_sub(next_frame)
+            .ok_or(EngineError::OutOfRange)?;
+        let total = u64::try_from(count).map_err(|_| EngineError::OutOfRange)?;
+        if total == 0 {
+            return Err(EngineError::EmptyExportRange);
+        }
+        Ok(Self {
+            next_frame,
+            end_frame,
+            total,
+        })
+    }
+
+    fn effective_range(&self, frame_rate: FrameRate) -> Result<TimeRange, EngineError> {
+        TimeRange::new(
+            frame_rate
+                .frame_start(self.next_frame)
+                .ok_or(EngineError::OutOfRange)?,
+            frame_rate
+                .frame_start(self.end_frame)
+                .ok_or(EngineError::OutOfRange)?,
+        )
+        .map_err(|_| EngineError::OutOfRange)
+    }
+}
+
+/// [`Exporter::effective_range`] of an export of `range` at `frame_rate`, for an export that
+/// draws no frame: the range its audio covers is the one it would cover with video.
+///
+/// # Errors
+/// Returns [`EngineError::EmptyExportRange`] for a range that holds no frame, and
+/// [`EngineError::OutOfRange`] on timeline overflow.
+pub fn export_effective_range(
+    range: TimeRange,
+    frame_rate: FrameRate,
+) -> Result<TimeRange, EngineError> {
+    FrameSpan::of(range, frame_rate)?.effective_range(frame_rate)
+}
+
 fn first_frame_at_or_after(rate: FrameRate, time: MediaTime) -> Result<i64, EngineError> {
     let floor = rate
         .frame_at_or_before(time)
@@ -1052,6 +1092,32 @@ mod tests {
             unaligned.effective_range(),
             TimeRange::new(MediaTime::ZERO, MediaTime(8_000)).expect("frame grid")
         );
+    }
+
+    #[test]
+    fn the_effective_range_without_an_exporter_is_the_exporters() {
+        let rate = FrameRate::new(30_000, 1_001).expect("valid rate");
+        let frame = |index| rate.frame_start(index).expect("representable").ticks();
+        for (start, end) in [
+            (0, 1),
+            (frame(3), frame(9)),
+            (frame(3) + 1, frame(9) - 1),
+            (frame(4) - 1, frame(8) + 1),
+        ] {
+            let range = TimeRange::new(MediaTime(start), MediaTime(end)).expect("range");
+            let exporter = Exporter::new(
+                &snapshot(16, 16),
+                range,
+                rate,
+                QualityProfile::export(),
+                VideoCodec::H264,
+            )
+            .expect("exporter");
+            assert_eq!(
+                export_effective_range(range, rate),
+                Ok(exporter.effective_range())
+            );
+        }
     }
 
     #[test]

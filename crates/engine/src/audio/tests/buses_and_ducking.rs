@@ -4,18 +4,15 @@ use super::*;
 
 fn bus_buffer_samples(renderer: &AudioRenderer) -> usize {
     renderer
-        .buses
+        .nodes
         .iter()
-        .flat_map(|bus| {
-            let ducked = bus.ducker.as_ref().map(|ducking| &ducking.output);
-            bus.output.iter().chain(ducked.into_iter().flatten())
-        })
+        .flat_map(|bus| bus.output.iter().chain(&bus.after_fader))
         .map(Vec::len)
         .sum()
 }
 
 #[test]
-fn only_a_bus_that_ducks_holds_a_second_block() {
+fn a_bus_that_ducks_holds_one_block_like_any_other() {
     let seconds = MediaTime::from_seconds(1).ticks();
     let mut project = project(
         (0..8)
@@ -32,8 +29,7 @@ fn only_a_bus_that_ducks_holds_a_second_block() {
     duck(&mut project, 0, "t1");
     let snapshot = EngineProject::new(project).expect("valid project");
     let renderer = AudioRenderer::new(&snapshot, 2, 4_096).expect("renderer");
-    // Eight stereo buses plus one ducker output.
-    assert_eq!(bus_buffer_samples(&renderer), (8 + 1) * 2 * 4_096);
+    assert_eq!(bus_buffer_samples(&renderer), 8 * 2 * 4_096);
 }
 
 #[test]
@@ -60,9 +56,9 @@ fn a_block_clears_and_sums_only_the_buses_it_reaches() {
         .push(AudioEffect::Eq {
             bands: vec![alpha2_model::EqBand {
                 kind: alpha2_model::EqBandKind::Peaking,
-                frequency_hz: 1_000.0,
-                q: 0.7,
-                gain_db: 3.0,
+                frequency_hz: 1_000.0.into(),
+                q: 0.7.into(),
+                gain_db: 3.0.into(),
             }],
         });
     let snapshot = EngineProject::new(project).expect("valid project");
@@ -111,7 +107,7 @@ fn idle_buses_mix_as_buses_of_silence() {
             .push(AudioEffect::Reverb {
                 room_size: 0.8,
                 damping: 0.3,
-                mix: 0.5,
+                mix: 0.5.into(),
             });
         if !filled {
             for index in 0..8 {
@@ -170,13 +166,7 @@ fn a_soloed_ducked_track_sounds_as_it_does_in_the_whole_mix() {
         ],
         vec!["tone", "voice"],
     );
-    base.timeline.tracks[0].audio.ducking = Some(Ducking {
-        sidechain_track: TrackId::new("voice".to_owned()).expect("id"),
-        threshold: 0.05,
-        depth_db: -24.0,
-        attack_ms: 1.0,
-        release_ms: 50.0,
-    });
+    duck(&mut base, 0, "voice");
     let loud = Fixture::new(vec![("tone", 0.5, 2), ("voice", 0.9, 2)]);
     let bits = |project: Project| {
         let (renderer, _) = render(project, 512, &loud);
@@ -197,7 +187,7 @@ fn a_soloed_ducked_track_sounds_as_it_does_in_the_whole_mix() {
         f32::from_bits(keyed_bits[511]),
     );
     let mut unducked = base.clone();
-    unducked.timeline.tracks[0].audio.ducking = None;
+    unducked.timeline.tracks[0].audio.effects.clear();
     unducked.timeline.tracks[1].audio.muted = true;
     let unducked = bits(unducked);
     assert_ne!(bits(soloed.clone()), unducked);
@@ -250,23 +240,17 @@ fn the_model_accepts_only_effect_values_the_dsp_renders_as_written() {
 #[test]
 fn a_ducking_chain_mixes_the_same_in_any_track_order() {
     let seconds = MediaTime::from_seconds(1).ticks();
-    let ducking = |sidechain: &str| Ducking {
-        sidechain_track: TrackId::new(sidechain.to_owned()).expect("id"),
-        threshold: 0.05,
-        depth_db: -24.0,
-        attack_ms: 1.0,
-        release_ms: 50.0,
-    };
+    let ducking = |sidechain: &str| vec![ducker(sidechain, -24.0, 1.0, 50.0)];
     let chain = |order: [&str; 3]| {
         let mut tracks: Vec<Track> = order
             .iter()
             .map(|id| track(id, vec![audio_clip(&format!("c-{id}"), id, 0, seconds)]))
             .collect();
         for track in &mut tracks {
-            track.audio.ducking = match track.id.as_str() {
-                "dialogue" => Some(ducking("narration")),
-                "music" => Some(ducking("dialogue")),
-                _ => None,
+            track.audio.effects = match track.id.as_str() {
+                "dialogue" => ducking("narration"),
+                "music" => ducking("dialogue"),
+                _ => Vec::new(),
             };
         }
         project(tracks, vec!["narration", "dialogue", "music"])

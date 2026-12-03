@@ -91,8 +91,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe. `linear` continues along the path's end\ntangent."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe. `linear` continues along the path's\nstart tangent."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/PointKeyframe"
               },
@@ -107,6 +115,88 @@
           "required": [
             "mode",
             "keyframes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One animated number per axis, each with its own keyframes, curves and extrapolation, or\nits own data binding. The value has no spatial path of its own: it is wherever the two\nnumbers put it.",
+          "properties": {
+            "channels": {
+              "description": "The `x` value, then the `y` value.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "mode": {
+              "const": "split",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "channels"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A point a fraction of the way along a path.",
+          "properties": {
+            "distance": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "The fraction of the path's length travelled, measured as it shows on screen. Clamped to\n`0..=1` on an open path; on a closed one it wraps, so 1.25 is a quarter of the way\nround again."
+            },
+            "mode": {
+              "const": "path",
+              "type": "string"
+            },
+            "path": {
+              "additionalProperties": false,
+              "description": "The path, in the position's own space: one subpath of 2 to\n[`MAX_MOTION_PATH_VERTICES`] vertices.",
+              "properties": {
+                "subpaths": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "closed": {
+                        "default": false,
+                        "description": "Whether a segment joins the last vertex back to the first.",
+                        "type": "boolean"
+                      },
+                      "vertices": {
+                        "description": "The vertices, in order.",
+                        "items": {
+                          "$ref": "#/$defs/PathVertex"
+                        },
+                        "maxItems": 256,
+                        "minItems": 2,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "vertices"
+                    ],
+                    "type": "object"
+                  },
+                  "maxItems": 1,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "subpaths"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "mode",
+            "path",
+            "distance"
           ],
           "type": "object"
         },
@@ -183,7 +273,7 @@
       ]
     },
     "Animated_EffectValue": {
-      "description": "A value that is constant, controlled by sorted keyframes, or following a data set.",
+      "description": "A value that is constant, controlled by sorted keyframes, split into one animated number per\ncomponent, or following a data set.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -208,8 +298,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_EffectValue"
               },
@@ -224,6 +322,30 @@
           "required": [
             "mode",
             "keyframes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One animated number per component, each with its own keyframes, curves and\nextrapolation, or its own data binding.",
+          "properties": {
+            "channels": {
+              "description": "The components in order: `x` then `y`, or an effect vector's components.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 4,
+              "minItems": 2,
+              "type": "array"
+            },
+            "mode": {
+              "const": "split",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "channels"
           ],
           "type": "object"
         },
@@ -300,7 +422,7 @@
       ]
     },
     "Animated_Vec2": {
-      "description": "A value that is constant, controlled by sorted keyframes, or following a data set.",
+      "description": "A value that is constant, controlled by sorted keyframes, split into one animated number per\ncomponent, or following a data set.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -325,8 +447,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_Vec2"
               },
@@ -341,6 +471,30 @@
           "required": [
             "mode",
             "keyframes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "One animated number per component, each with its own keyframes, curves and\nextrapolation, or its own data binding.",
+          "properties": {
+            "channels": {
+              "description": "The components in order: `x` then `y`, or an effect vector's components.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "mode": {
+              "const": "split",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "channels"
           ],
           "type": "object"
         },
@@ -417,7 +571,7 @@
       ]
     },
     "Animated_float": {
-      "description": "A value that is constant, controlled by sorted keyframes, or following a data set.",
+      "description": "A value that is constant, controlled by sorted keyframes, split into one animated number per\ncomponent, or following a data set.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -443,8 +597,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_float"
               },
@@ -559,8 +721,81 @@
         }
       ]
     },
+    "AudioBus": {
+      "additionalProperties": false,
+      "description": "A named bus: it sums what tracks and other buses route into it, runs its effects, and\noutputs through its fader to another bus or the master.",
+      "properties": {
+        "effects": {
+          "default": [],
+          "description": "Ordered effects applied to the summed input, at most [`MAX_CHAIN_EFFECTS`].",
+          "items": {
+            "$ref": "#/$defs/AudioEffect"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "gain": {
+          "$ref": "#/$defs/Animated_float",
+          "default": {
+            "mode": "constant",
+            "value": 1.0
+          },
+          "description": "Animated linear bus amplitude constrained to `0..=MAX_GAIN`."
+        },
+        "id": {
+          "$ref": "#/$defs/BusId",
+          "description": "Stable identity, unique among the project's buses."
+        },
+        "muted": {
+          "default": false,
+          "description": "Silences this bus on its output, its sends and as a key.",
+          "type": "boolean"
+        },
+        "name": {
+          "default": "",
+          "description": "Display name.",
+          "type": "string"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BusId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bus this one outputs to; absent is the master."
+        },
+        "pan": {
+          "$ref": "#/$defs/Animated_float",
+          "default": {
+            "mode": "constant",
+            "value": 0.0
+          },
+          "description": "Animated stereo position applied after the effects, from `-1` (left) to `1` (right)."
+        },
+        "sends": {
+          "description": "Copies of this bus's signal sent into other buses, at most [`MAX_AUDIO_SENDS`].",
+          "items": {
+            "$ref": "#/$defs/AudioSend"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
+        "solo": {
+          "default": false,
+          "description": "Restricts the mix to what flows through soloed tracks and buses when any sets this.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "AudioEffect": {
-      "description": "A serializable single-input audio effect applied to a clip or track bus.\n\nSidechain ducking takes a second input, so it is authored per track through [`Ducking`].",
+      "description": "A serializable audio effect applied to a clip, a track, a bus or the master.\n\nAn effect with a `sidechain` follows the level of that track or bus instead of its own\ninput: its signal after its effects and before its fader and pan. A clip's effects take\nnone.\n\nA parameter documented as animated is keyed in timeline time and evaluated at every 32nd\nsample of the effect's own input, counted from timeline zero; the effect moves in a straight\nline between two such points. A constant parameter keeps its exact value.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -587,12 +822,36 @@
         },
         {
           "additionalProperties": false,
-          "description": "Lookahead dynamic range compression.",
+          "description": "Lookahead dynamic range compression with linked channels.\n\nWith the level `x`, the threshold `T`, the ratio `R` and the knee `W` in decibels, the\ngain is 0 dB while `2 (x - T) < -W`, `(1/R - 1) (x - T + W/2)^2 / (2 W)` while\n`2 |x - T| <= W`, and `T + (x - T) / R - x` above; the makeup gain is added to it.",
           "properties": {
             "attack_ms": {
               "description": "Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
               "format": "float",
               "type": "number"
+            },
+            "detector": {
+              "$ref": "#/$defs/Detector",
+              "default": "peak",
+              "description": "How the level is measured."
+            },
+            "detector_filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DetectorFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A filter before the detector."
+            },
+            "knee_db": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "Animated width of the knee centred on the threshold, in decibels from 0 (a hard\nknee) to [`MAX_KNEE_DB`]."
             },
             "lookahead_ms": {
               "default": 0.0,
@@ -600,20 +859,37 @@
               "format": "float",
               "type": "number"
             },
+            "makeup_db": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "Animated gain applied after the reduction, in decibels, at most [`MAX_MAKEUP_DB`]\neither way."
+            },
             "ratio": {
-              "description": "Downward ratio, from one (unity) to [`MAX_COMPRESSOR_RATIO`].",
-              "format": "float",
-              "type": "number"
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated downward ratio, from one (unity) to [`MAX_COMPRESSOR_RATIO`]."
             },
             "release_ms": {
               "description": "Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
               "format": "float",
               "type": "number"
             },
+            "sidechain": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AudioNodeRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The track or bus whose level drives the reduction; absent, the effect's own input."
+            },
             "threshold_db": {
-              "description": "Level above which gain reduction begins, in decibels from [`MIN_LEVEL_DB`] to 0.",
-              "format": "float",
-              "type": "number"
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated level above which gain reduction begins, in decibels from [`MIN_LEVEL_DB`]\nto 0."
             },
             "type": {
               "const": "compressor",
@@ -631,6 +907,189 @@
         },
         {
           "additionalProperties": false,
+          "description": "Downward expansion with linked channels; with a high ratio, a gate.\n\nThe level is a peak follower with the attack and release times. Under the threshold\n`T` a level `x` in decibels asks for `min((T - x) (R - 1), range_db)` decibels of\nattenuation. The gain opens with the attack time; before it closes it holds for\n`hold_ms`, then closes with the release time.",
+          "properties": {
+            "attack_ms": {
+              "description": "Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "detector_filter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DetectorFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "A filter before the detector."
+            },
+            "hold_ms": {
+              "default": 0.0,
+              "description": "Hold time in milliseconds, at most [`MAX_HOLD_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "lookahead_ms": {
+              "default": 0.0,
+              "description": "Lookahead in milliseconds, at most [`MAX_LOOKAHEAD_MS`]. Reported as graph latency.",
+              "format": "float",
+              "type": "number"
+            },
+            "range_db": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 96.0
+              },
+              "description": "Animated limit of the attenuation, in decibels from 0 to\n[`MAX_EXPANDER_RANGE_DB`], which is the default."
+            },
+            "ratio": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated ratio, from one (unity) to [`MAX_COMPRESSOR_RATIO`]: under the threshold\nthe output falls this many decibels for each decibel the level falls."
+            },
+            "release_ms": {
+              "description": "Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "sidechain": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AudioNodeRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The track or bus whose level drives the gain; absent, the effect's own input."
+            },
+            "threshold_db": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated level below which attenuation begins, in decibels from [`MIN_LEVEL_DB`]\nto 0."
+            },
+            "type": {
+              "const": "expander",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "threshold_db",
+            "ratio",
+            "attack_ms",
+            "release_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A feedback delay line: each channel repeats after `time_ms`. With the sample `x` and\nthe line's oldest sample `d`, the line takes `x + feedback * d` and the output is\n`x * (1 - mix) + d * mix`. It adds no latency.",
+          "properties": {
+            "feedback": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated share of the delayed signal fed back into the line, from 0 to\n[`MAX_DELAY_FEEDBACK`]."
+            },
+            "mix": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated wet mix, in `0..=1`."
+            },
+            "time_ms": {
+              "description": "Delay time in milliseconds, from 1 to [`MAX_DELAY_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "type": {
+              "const": "delay",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "time_ms",
+            "feedback",
+            "mix"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A two-by-two gain matrix over the stereo pair: the left output is\n`left[0] * L + left[1] * R` and the right `right[0] * L + right[1] * R`. Width, swap,\nmono, polarity and balance are settings of it. A mono mix takes\n`((left[0] + left[1]) + (right[0] + right[1])) / 2` times the sample.",
+          "properties": {
+            "left": {
+              "description": "The animated gains the left output takes from left and right, each at most\n[`MAX_MATRIX_GAIN`] either way.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "right": {
+              "description": "The animated gains the right output takes from left and right, each at most\n[`MAX_MATRIX_GAIN`] either way.",
+              "items": {
+                "$ref": "#/$defs/Animated_float"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": {
+              "const": "matrix",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "left",
+            "right"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Lowers the signal while its key sounds.",
+          "properties": {
+            "attack_ms": {
+              "description": "Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "depth_db": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated maximum attenuation in decibels, from [`MIN_LEVEL_DB`] to 0."
+            },
+            "release_ms": {
+              "description": "Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
+              "format": "float",
+              "type": "number"
+            },
+            "sidechain": {
+              "$ref": "#/$defs/AudioNodeRef",
+              "description": "The track or bus whose level drives the attenuation."
+            },
+            "threshold": {
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated linear key level above which attenuation begins. Positive."
+            },
+            "type": {
+              "const": "ducker",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sidechain",
+            "threshold",
+            "depth_db",
+            "attack_ms",
+            "release_ms"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Schroeder reverberation.",
           "properties": {
             "damping": {
@@ -639,9 +1098,8 @@
               "type": "number"
             },
             "mix": {
-              "description": "Wet mix, in `0..=1`.",
-              "format": "float",
-              "type": "number"
+              "$ref": "#/$defs/Animated_float",
+              "description": "Animated wet mix, in `0..=1`."
             },
             "room_size": {
               "description": "Room size, in `0..=1`.",
@@ -663,27 +1121,55 @@
         }
       ]
     },
+    "AudioNodeRef": {
+      "description": "A track or a bus, named by its id.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A track.",
+          "properties": {
+            "track": {
+              "$ref": "#/$defs/TrackId"
+            }
+          },
+          "required": [
+            "track"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A bus.",
+          "properties": {
+            "bus": {
+              "$ref": "#/$defs/BusId"
+            }
+          },
+          "required": [
+            "bus"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "AudioProperties": {
       "additionalProperties": false,
       "description": "Per-clip audio presentation controls.",
       "properties": {
-        "channels": {
-          "description": "The stream's channels the clip plays, by index. One index plays that channel as a mono\nsource; two play a stereo pair, left then right. Absent plays every channel, folded by\nspeaker position. At most two distinct indices.",
-          "items": {
-            "format": "uint32",
-            "maximum": 4294967295,
-            "minimum": 0,
-            "type": "integer"
-          },
-          "maxItems": 2,
-          "type": [
-            "array",
-            "null"
-          ]
+        "channel_map": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ChannelMap"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What each project channel plays of the stream's channels. Absent plays every channel,\nfolded by speaker position."
         },
         "effects": {
           "default": [],
-          "description": "Ordered single-input effects applied before the track bus, at most [`MAX_CHAIN_EFFECTS`].",
+          "description": "Ordered effects applied before the track bus, at most [`MAX_CHAIN_EFFECTS`]. None takes\na `sidechain`.",
           "items": {
             "$ref": "#/$defs/AudioEffect"
           },
@@ -695,15 +1181,20 @@
           "default": 0,
           "description": "Fade-in duration measured from the clip's timeline start. Non-negative."
         },
+        "fade_in_shape": {
+          "$ref": "#/$defs/FadeShape",
+          "default": "linear",
+          "description": "Curve of the fade in."
+        },
         "fade_out": {
           "$ref": "#/$defs/MediaTime",
           "default": 0,
           "description": "Fade-out duration measured back from the clip's timeline end. Non-negative."
         },
-        "fade_shape": {
+        "fade_out_shape": {
           "$ref": "#/$defs/FadeShape",
           "default": "linear",
-          "description": "Curve used by both fades."
+          "description": "Curve of the fade out."
         },
         "gain": {
           "$ref": "#/$defs/Animated_float",
@@ -726,6 +1217,11 @@
           },
           "description": "Animated stereo position from `-1` (left) to `1` (right)."
         },
+        "pitch_cents": {
+          "description": "Shifts the clip's pitch by this many cents (100 to a semitone, 1,200 to an octave) without\nchanging its length, within [`MAX_PITCH_CENTS`] either way. With `preserve_pitch` the\nresult sits this far from the source's pitch; without it, this far from the pitch the\nclip's speed gives. The shift time-stretches and then resamples, so formants move with\nthe pitch: it suits speech and intervals of a few semitones, and sounds rougher on music\nand over wide intervals. No effect on loops or on freezes.",
+          "format": "float",
+          "type": "number"
+        },
         "preserve_pitch": {
           "description": "Keeps the clip's pitch when its speed is not 1 by time-stretching instead of resampling.\nNo effect at speed 1, on loops or on freezes.",
           "type": "boolean"
@@ -741,6 +1237,33 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "AudioSend": {
+      "additionalProperties": false,
+      "description": "A copy of a track's or bus's signal added into a bus.",
+      "properties": {
+        "gain": {
+          "$ref": "#/$defs/Animated_float",
+          "default": {
+            "mode": "constant",
+            "value": 1.0
+          },
+          "description": "Animated linear amplitude of the copy, constrained to `0..=MAX_GAIN`."
+        },
+        "tap": {
+          "$ref": "#/$defs/SendTap",
+          "default": "post_fader",
+          "description": "Where the copy is taken."
+        },
+        "to": {
+          "$ref": "#/$defs/BusId",
+          "description": "The bus that receives the copy."
+        }
+      },
+      "required": [
+        "to"
+      ],
       "type": "object"
     },
     "AudioStreamShape": {
@@ -810,6 +1333,11 @@
           "type": "object"
         }
       ]
+    },
+    "BusId": {
+      "description": "A stable audio-bus identifier.",
+      "minLength": 1,
+      "type": "string"
     },
     "CacheIntent": {
       "description": "Whether a runtime may keep and reuse a clip's rendered picture.",
@@ -961,6 +1489,56 @@
       ],
       "type": "object"
     },
+    "ChannelMap": {
+      "additionalProperties": false,
+      "description": "What the left and right channels play of a stream's channels: each a sum of weighted\nchannels, where terms naming one channel add. A mono project plays the average of the two\nrows. At least one row has a term.",
+      "properties": {
+        "left": {
+          "description": "What the left channel plays, at most [`alpha2_media::MAX_AUDIO_CHANNELS`] terms; empty is\nsilence.",
+          "items": {
+            "$ref": "#/$defs/ChannelTerm"
+          },
+          "maxItems": 24,
+          "type": "array"
+        },
+        "right": {
+          "description": "What the right channel plays, at most [`alpha2_media::MAX_AUDIO_CHANNELS`] terms; empty\nis silence.",
+          "items": {
+            "$ref": "#/$defs/ChannelTerm"
+          },
+          "maxItems": 24,
+          "type": "array"
+        }
+      },
+      "required": [
+        "left",
+        "right"
+      ],
+      "type": "object"
+    },
+    "ChannelTerm": {
+      "additionalProperties": false,
+      "description": "One channel of a stream and its weight in a row of a [`ChannelMap`].",
+      "properties": {
+        "channel": {
+          "description": "A channel of the stream, by index from 0, below [`alpha2_media::MAX_AUDIO_CHANNELS`].",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gain": {
+          "default": 1.0,
+          "description": "Its weight, at most [`MAX_CHANNEL_GAIN`] either way; negative inverts polarity.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "channel"
+      ],
+      "type": "object"
+    },
     "Clip": {
       "additionalProperties": false,
       "description": "A reference to a source over independent timeline and source ranges.",
@@ -970,8 +1548,9 @@
           "default": {
             "effects": [],
             "fade_in": 0,
+            "fade_in_shape": "linear",
             "fade_out": 0,
-            "fade_shape": "linear",
+            "fade_out_shape": "linear",
             "gain": {
               "mode": "constant",
               "value": 1.0
@@ -1005,6 +1584,10 @@
           "default": null,
           "description": "The composition graph that builds the clip's picture from its source, with the clip's\ntime mapping onto it. Without one the clip shows its source as is. Visual clips only."
         },
+        "frame_interpolation": {
+          "$ref": "#/$defs/FrameInterpolation",
+          "description": "What the clip shows at a source time between two frames of its source. Has no effect on a\nsource without frames (a still, a generated, composition or adjustment source). Clips of a\nvideo track only."
+        },
         "id": {
           "$ref": "#/$defs/ClipId",
           "description": "Stable clip identity."
@@ -1029,6 +1612,10 @@
           ],
           "default": null,
           "description": "Another visual clip whose picture sets where this clip is visible."
+        },
+        "motion_blur": {
+          "description": "Whether the motion of the clip's transform is averaged over the project's shutter. The\npicture placed is the one at the frame time. Has no effect on a clip without a picture.",
+          "type": "boolean"
         },
         "source_id": {
           "$ref": "#/$defs/SourceId",
@@ -1209,7 +1796,7 @@
     },
     "ClipEffect": {
       "additionalProperties": false,
-      "description": "One versioned effect invocation: a composition's effect or transition node, or a timeline\ntransition.",
+      "description": "One versioned effect invocation: a composition's effect or transition node, a timeline\ntransition, or an effect generator.",
       "properties": {
         "id": {
           "description": "Stable effect definition identifier. Ids under `alpha2.` name built-ins\n(`schema/effects.v1.json`): validation checks such an invocation's version, kind,\nparameters, inputs and resources against its definition.",
@@ -1220,7 +1807,7 @@
             "$ref": "#/$defs/Animated_EffectValue"
           },
           "default": {},
-          "description": "Named parameter values, constant or keyframed. Omitted entries use definition defaults.\n\nKeyframe times are composition times in a composition node and timeline times in a\ntimeline transition. A parameter's keyframes share one value type, and `enum` and `bool`\nkeyframes only hold. Interpolated overshoot is clamped to the parameter's range; an\nauthored value outside it is an error.",
+          "description": "Named parameter values, constant or keyframed. Omitted entries use definition defaults.\n\nKeyframe times are composition times in a composition node, timeline times in a\ntimeline transition and picture times in a generator, whose parameters take no data. A\nparameter's keyframes share one value type, and `enum` and `bool` keyframes only hold.\nInterpolated overshoot is clamped to the parameter's range; an authored value outside it\nis an error.",
           "type": "object"
         },
         "resources": {
@@ -2108,6 +2695,47 @@
       ],
       "type": "object"
     },
+    "Detector": {
+      "description": "How a compressor measures the level it compresses by.",
+      "oneOf": [
+        {
+          "const": "peak",
+          "description": "The largest sample magnitude, smoothed by the attack and release.",
+          "type": "string"
+        },
+        {
+          "const": "rms",
+          "description": "The square root of the mean square, smoothed by the attack and release: a sine reads\n3 dB under its peak.",
+          "type": "string"
+        }
+      ]
+    },
+    "DetectorFilter": {
+      "additionalProperties": false,
+      "description": "One static filter before a compressor's or expander's level detector, so that only a band\nof the detected signal drives the gain. A compressor with a high-pass here is a de-esser.",
+      "properties": {
+        "frequency_hz": {
+          "description": "Centre or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].",
+          "format": "float",
+          "type": "number"
+        },
+        "kind": {
+          "$ref": "#/$defs/EqBandKind",
+          "description": "Filter shape. A peaking or shelving shape has a gain of 0 dB."
+        },
+        "q": {
+          "description": "Resonance, within [`EQ_Q_RANGE`].",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "kind",
+        "frequency_hz",
+        "q"
+      ],
+      "type": "object"
+    },
     "Display": {
       "description": "How a box lays its children out.",
       "oneOf": [
@@ -2122,44 +2750,6 @@
           "type": "string"
         }
       ]
-    },
-    "Ducking": {
-      "additionalProperties": false,
-      "description": "Sidechain ducking authored on the track that is attenuated.",
-      "properties": {
-        "attack_ms": {
-          "description": "Attack time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
-          "format": "float",
-          "type": "number"
-        },
-        "depth_db": {
-          "description": "Maximum attenuation in decibels, from [`MIN_LEVEL_DB`] to 0.",
-          "format": "float",
-          "type": "number"
-        },
-        "release_ms": {
-          "description": "Release time in milliseconds, positive and at most [`MAX_ENVELOPE_MS`].",
-          "format": "float",
-          "type": "number"
-        },
-        "sidechain_track": {
-          "$ref": "#/$defs/TrackId",
-          "description": "Track whose mixed output drives the envelope follower."
-        },
-        "threshold": {
-          "description": "Linear level above which attenuation begins. Positive.",
-          "format": "float",
-          "type": "number"
-        }
-      },
-      "required": [
-        "sidechain_track",
-        "threshold",
-        "depth_db",
-        "attack_ms",
-        "release_ms"
-      ],
-      "type": "object"
     },
     "DynamicRange": {
       "description": "Standard or high dynamic range; must agree with the transfer.",
@@ -2202,12 +2792,12 @@
               "type": "string"
             },
             "x1": {
-              "description": "Horizontal coordinate of the first control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the first control point.",
               "format": "float",
               "type": "number"
             },
             "x2": {
-              "description": "Horizontal coordinate of the second control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the second control point.",
               "format": "float",
               "type": "number"
             },
@@ -2230,8 +2820,78 @@
             "y2"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Progress rises in equal steps, as CSS `steps()`.",
+          "properties": {
+            "count": {
+              "description": "How many steps: 1 to [`MAX_EASING_STEPS`], and at least 2 where `position` is `none`.",
+              "format": "uint32",
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "position": {
+              "$ref": "#/$defs/StepPosition",
+              "description": "Where the curve rises."
+            },
+            "type": {
+              "const": "steps",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Progress follows straight lines through a table of points, as CSS `linear()`: from\n`(0, 0)` through each point to `(1, 1)`.",
+          "properties": {
+            "points": {
+              "description": "The points between the two ends, rising strictly in `x`; at most\n`MAX_EASING_POINTS`.",
+              "items": {
+                "$ref": "#/$defs/EasingPoint"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            "type": {
+              "const": "points",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "points"
+          ],
+          "type": "object"
         }
       ]
+    },
+    "EasingPoint": {
+      "additionalProperties": false,
+      "description": "One point of a `points` curve.",
+      "properties": {
+        "x": {
+          "description": "Linear progress, strictly between 0 and 1.",
+          "format": "float",
+          "type": "number"
+        },
+        "y": {
+          "description": "The output there; it may leave `0..=1`.",
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "type": "object"
     },
     "EffectResource": {
       "additionalProperties": false,
@@ -2412,24 +3072,24 @@
       "description": "A single equalizer section stored independently from its DSP implementation.",
       "properties": {
         "frequency_hz": {
-          "description": "Center or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`].",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Animated_float",
+          "description": "Animated center or corner frequency in hertz, within [`EQ_FREQUENCY_RANGE_HZ`]."
         },
         "gain_db": {
-          "default": 0.0,
-          "description": "Peaking gain in decibels, at most [`MAX_EQ_GAIN_DB`] either way. Ignored by the pass\nfilters.",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Animated_float",
+          "default": {
+            "mode": "constant",
+            "value": 0.0
+          },
+          "description": "Animated gain of a peaking or shelving band in decibels, at most [`MAX_EQ_GAIN_DB`]\neither way. Ignored by the other shapes."
         },
         "kind": {
           "$ref": "#/$defs/EqBandKind",
           "description": "Filter shape."
         },
         "q": {
-          "description": "Resonance, within [`EQ_Q_RANGE`]. Larger values produce narrower bands.",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Animated_float",
+          "description": "Animated resonance, within [`EQ_Q_RANGE`]. Larger values produce narrower bands."
         }
       },
       "required": [
@@ -2440,7 +3100,7 @@
       "type": "object"
     },
     "EqBandKind": {
-      "description": "The filter shape of one equalizer band.",
+      "description": "The filter shape of one equalizer band, by the Audio EQ Cookbook's second-order forms.",
       "oneOf": [
         {
           "const": "peaking",
@@ -2455,6 +3115,86 @@
         {
           "const": "high_pass",
           "description": "Second-order high-pass.",
+          "type": "string"
+        },
+        {
+          "const": "low_shelf",
+          "description": "Raises or lowers everything below the corner by `gain_db`, half of it at the corner.",
+          "type": "string"
+        },
+        {
+          "const": "high_shelf",
+          "description": "Raises or lowers everything above the corner by `gain_db`, half of it at the corner.",
+          "type": "string"
+        },
+        {
+          "const": "notch",
+          "description": "Removes the centre frequency and passes the rest.",
+          "type": "string"
+        },
+        {
+          "const": "band_pass",
+          "description": "Passes the centre frequency at unity and falls away on both sides.",
+          "type": "string"
+        },
+        {
+          "const": "all_pass",
+          "description": "Passes every frequency at unity and turns the phase through 180 degrees at the centre.",
+          "type": "string"
+        }
+      ]
+    },
+    "Extrapolation": {
+      "description": "What a keyframed value does before its first keyframe or after its last.\n\nWith one keyframe every choice holds its value.",
+      "oneOf": [
+        {
+          "const": "hold",
+          "description": "Keeps the nearest keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "linear",
+          "description": "Continues at the slope the curve has at that end. Not for values that only hold.",
+          "type": "string"
+        },
+        {
+          "const": "repeat",
+          "description": "Repeats the keyed range. After the last keyframe the range is an exact period: the last\nkeyframe's own time already shows the first keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "repeat_offset",
+          "description": "Repeats the keyed range, each pass starting where the last ended. Numbers and vectors\nonly.",
+          "type": "string"
+        },
+        {
+          "const": "ping_pong",
+          "description": "Repeats the keyed range forward and backward in turn.",
+          "type": "string"
+        }
+      ]
+    },
+    "ExtrapolationWithoutOffset": {
+      "description": "What a keyframed value that has no difference to add does before its first keyframe or after its\nlast: every choice but `repeat_offset`.",
+      "oneOf": [
+        {
+          "const": "hold",
+          "description": "Keeps the nearest keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "linear",
+          "description": "Continues at the slope the curve has at that end. Not for values that only hold.",
+          "type": "string"
+        },
+        {
+          "const": "repeat",
+          "description": "Repeats the keyed range. After the last keyframe the range is an exact period: the last\nkeyframe's own time already shows the first keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "ping_pong",
+          "description": "Repeats the keyed range forward and backward in turn.",
           "type": "string"
         }
       ]
@@ -2572,6 +3312,21 @@
         }
       ]
     },
+    "FrameInterpolation": {
+      "description": "What is shown at a source time between two frames of a video source.",
+      "oneOf": [
+        {
+          "const": "hold",
+          "description": "The frame presented at that time.",
+          "type": "string"
+        },
+        {
+          "const": "mix",
+          "description": "That frame and the one after it, added in the project's blend space at weights `1 - w` and\n`w`, where `w` is how far the time lies from the first frame's timestamp to the second's.\nThe source's last frame, and a runtime that cannot supply the frame after, show the frame\nalone.",
+          "type": "string"
+        }
+      ]
+    },
     "FrameRate": {
       "additionalProperties": false,
       "description": "A positive rational frame rate in reduced form, at most one frame per tick (120 000 fps).",
@@ -2598,7 +3353,7 @@
       "type": "object"
     },
     "Generator": {
-      "description": "The picture of a generated source.\n\nA generated picture has the canvas's size and aspect. Positions are normalized, `(0, 0)`\ntop-left to `(1, 1)` bottom-right, and lengths are fractions of the shorter side, so the\npicture is the same at any render resolution. A fill never changes over time; text\nchanges only through its style's animators; shapes and layouts may change.",
+      "description": "The picture of a generated source.\n\nA generated picture has the canvas's size and aspect. Positions are normalized, `(0, 0)`\ntop-left to `(1, 1)` bottom-right, and lengths are fractions of the shorter side, so the\npicture is the same at any render resolution. A fill never changes over time; text\nchanges only through its style's animators; shapes, layouts and effects may change.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -2709,6 +3464,25 @@
             "root"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A generator effect drawn over the whole picture: a built-in generator of\n`schema/effects.v1.json` or one the host registers.",
+          "properties": {
+            "effect": {
+              "$ref": "#/$defs/ClipEffect",
+              "description": "The versioned generator and its parameters, which may be keyframed in picture time\nand take no data."
+            },
+            "type": {
+              "const": "effect",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "effect"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -2800,6 +3574,26 @@
         }
       ]
     },
+    "HoldExtrapolation": {
+      "description": "What a keyframed value that only holds does before its first keyframe or after its last: `hold`,\n`repeat` or `ping_pong`.",
+      "oneOf": [
+        {
+          "const": "hold",
+          "description": "Keeps the nearest keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "repeat",
+          "description": "Repeats the keyed range. After the last keyframe the range is an exact period: the last\nkeyframe's own time already shows the first keyframe's value.",
+          "type": "string"
+        },
+        {
+          "const": "ping_pong",
+          "description": "Repeats the keyed range forward and backward in turn.",
+          "type": "string"
+        }
+      ]
+    },
     "Insets": {
       "anyOf": [
         {
@@ -2871,12 +3665,12 @@
               "type": "string"
             },
             "x1": {
-              "description": "Horizontal coordinate of the first control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the first control point.",
               "format": "float",
               "type": "number"
             },
             "x2": {
-              "description": "Horizontal coordinate of the second control point, in `0..=1`.",
+              "description": "Horizontal coordinate of the second control point.",
               "format": "float",
               "type": "number"
             },
@@ -2897,6 +3691,97 @@
             "y1",
             "x2",
             "y2"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along a value curve, which can move between equal values. Numbers\nonly: an animated number, or an effect parameter between `float` keyframes.",
+          "properties": {
+            "arrive": {
+              "description": "The second control point's value minus the next keyframe's value.",
+              "format": "float",
+              "type": "number"
+            },
+            "leave": {
+              "description": "The first control point's value minus this keyframe's value.",
+              "format": "float",
+              "type": "number"
+            },
+            "type": {
+              "const": "value_bezier",
+              "type": "string"
+            },
+            "x1": {
+              "description": "Time of the first control point as a fraction of the segment. Given with `x2` or not at\nall; the pair is any for which the curve never runs backwards in time.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "x2": {
+              "description": "Time of the second control point as a fraction of the segment. Given with `x1` or not at\nall.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "leave",
+            "arrive"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick\nat or after its exact time.",
+          "properties": {
+            "count": {
+              "description": "How many steps: 1 to [`MAX_EASING_STEPS`], and at least 2 where `position` is `none`.",
+              "format": "uint32",
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "position": {
+              "$ref": "#/$defs/StepPosition",
+              "description": "Where the curve rises."
+            },
+            "type": {
+              "const": "steps",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along straight lines through a table of points, as CSS\n`linear()`: from `(0, 0)` through each point to `(1, 1)`.",
+          "properties": {
+            "points": {
+              "description": "The points between the two ends, rising strictly in `x`; at most\n`MAX_EASING_POINTS`.",
+              "items": {
+                "$ref": "#/$defs/EasingPoint"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            "type": {
+              "const": "points",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "points"
           ],
           "type": "object"
         }
@@ -2966,7 +3851,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -2990,7 +3875,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3014,7 +3899,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3038,7 +3923,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3062,7 +3947,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3086,7 +3971,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3110,7 +3995,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3134,7 +4019,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3158,7 +4043,7 @@
       "description": "One timestamped control value.",
       "properties": {
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor."
         },
         "time": {
@@ -3228,8 +4113,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_Insets"
               },
@@ -3275,8 +4168,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_LayoutLength"
               },
@@ -3322,8 +4223,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_LayoutOffset"
               },
@@ -3369,8 +4278,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_LayoutSize"
               },
@@ -3416,8 +4333,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_Paint"
               },
@@ -3463,8 +4388,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_Path"
               },
@@ -3510,8 +4443,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_Rgba"
               },
@@ -3557,8 +4498,16 @@
           "additionalProperties": false,
           "description": "Values evaluated from their keyframe sequence.",
           "properties": {
+            "after": {
+              "$ref": "#/$defs/HoldExtrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/HoldExtrapolation",
+              "description": "What the value does before the first keyframe."
+            },
             "keyframes": {
-              "description": "Strictly ascending keyframes. The evaluator clamps outside the sequence.",
+              "description": "Strictly ascending keyframes.",
               "items": {
                 "$ref": "#/$defs/Keyframe_TextContent"
               },
@@ -4589,9 +5538,17 @@
       "additionalProperties": false,
       "description": "Project-wide master bus settings.",
       "properties": {
+        "buses": {
+          "description": "Buses that tracks and other buses route into before the master, at most\n[`MAX_AUDIO_BUSES`].",
+          "items": {
+            "$ref": "#/$defs/AudioBus"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
         "effects": {
           "default": [],
-          "description": "Ordered single-input effects applied to the summed track buses, at most\n[`MAX_CHAIN_EFFECTS`].",
+          "description": "Ordered effects applied to what is routed to the master, at most [`MAX_CHAIN_EFFECTS`].",
           "items": {
             "$ref": "#/$defs/AudioEffect"
           },
@@ -4936,6 +5893,10 @@
           "additionalProperties": false,
           "description": "Another visual source, read at `start` plus the composition time. Adds no sound to the\nmix.",
           "properties": {
+            "frame_interpolation": {
+              "$ref": "#/$defs/FrameInterpolation",
+              "description": "What the node shows at a source time between two frames of a video source."
+            },
             "source_id": {
               "$ref": "#/$defs/SourceId",
               "description": "The source; a video, image, or generated source."
@@ -5084,6 +6045,10 @@
               ],
               "default": null,
               "description": "The image placed."
+            },
+            "motion_blur": {
+              "description": "Whether the transform's motion is averaged over the project's shutter, measured in\ncomposition time. The image placed is the one at the frame's composition time.",
+              "type": "boolean"
             },
             "transform": {
               "$ref": "#/$defs/VisualProperties",
@@ -5349,6 +6314,52 @@
             "index"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The input as it is `offset` later in composition time (earlier when negative): every\nnode it is drawn from is sampled at the shifted time, and a clip node shows the clip at\nthe matching timeline time, transparent outside the clip. Offsets nest and add. The\ninput may not reach a group input, nor the clip node of a composition that an\nadjustment clip or a clip of a composition source shows.",
+          "properties": {
+            "input": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeId"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The image read at the shifted time."
+            },
+            "offset": {
+              "$ref": "#/$defs/MediaTime",
+              "description": "The shift in ticks of composition time."
+            },
+            "type": {
+              "const": "time_offset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "offset"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Orient": {
+      "description": "How a transform turns with its position.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "It does not.",
+          "type": "string"
+        },
+        {
+          "const": "path",
+          "description": "The direction of the position's path where the position is, is added to the rotation:\nthat of its spatial curve between keyframes, or of the path of a `path` position. A\nposition with no path adds nothing.",
+          "type": "string"
         }
       ]
     },
@@ -5562,7 +6573,7 @@
           "description": "The curve's second control point from the previous keyframe, relative to this value."
         },
         "interpolation": {
-          "$ref": "#/$defs/Interpolation",
+          "$ref": "#/$defs/TimingInterpolation",
           "description": "Interpolation from this keyframe to its successor: how fast the value travels along the\nway."
         },
         "out_tangent": {
@@ -5663,6 +6674,10 @@
           "maximum": 4294967295,
           "minimum": 0,
           "type": "integer"
+        },
+        "shutter": {
+          "$ref": "#/$defs/Shutter",
+          "description": "The interval of each frame over which clips and transform nodes marked `motion_blur` are\naveraged."
         },
         "width": {
           "description": "Canvas width in output pixels, at most [`MAX_CANVAS_DIMENSION`].",
@@ -6041,6 +7056,21 @@
         "end"
       ],
       "type": "object"
+    },
+    "SendTap": {
+      "description": "Where a send takes its copy of the signal.",
+      "oneOf": [
+        {
+          "const": "post_fader",
+          "description": "After the fader and pan.",
+          "type": "string"
+        },
+        {
+          "const": "pre_fader",
+          "description": "After the effects, before the fader and pan.",
+          "type": "string"
+        }
+      ]
     },
     "ShapeGeometry": {
       "description": "A geometry alone, as a mask's outline is.",
@@ -6646,6 +7676,33 @@
       },
       "type": "object"
     },
+    "Shutter": {
+      "additionalProperties": false,
+      "description": "A rotary shutter: the part of each frame during which motion is recorded.\n\nA clip or transform node marked `motion_blur` is drawn as the average of its placements at the\nmidpoints of equal parts of the open interval; the picture placed is the one at the frame\ntime.",
+      "properties": {
+        "angle_degrees": {
+          "default": 180.0,
+          "description": "How long the shutter is open, 360 being one whole frame. Above 0, at most\n[`MAX_SHUTTER_ANGLE_DEGREES`].",
+          "format": "float",
+          "type": "number"
+        },
+        "phase_degrees": {
+          "default": -90.0,
+          "description": "Where the open interval starts relative to the frame time, 360 being one frame. Within\n[`MAX_SHUTTER_PHASE_DEGREES`] either way; -90 with an angle of 180 centres the interval on\nthe frame time.",
+          "format": "float",
+          "type": "number"
+        },
+        "samples": {
+          "default": 16,
+          "description": "Most samples averaged: a power of two from [`MIN_SHUTTER_SAMPLES`] to\n[`MAX_SHUTTER_SAMPLES`]. Slow motion uses fewer.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "SourceId": {
       "description": "A stable media-source identifier.",
       "minLength": 1,
@@ -6667,6 +7724,31 @@
         {
           "const": "reflect",
           "description": "The gradient runs back and forth.",
+          "type": "string"
+        }
+      ]
+    },
+    "StepPosition": {
+      "description": "Where a `steps` curve rises, as the CSS `steps()` positions.",
+      "oneOf": [
+        {
+          "const": "start",
+          "description": "The first rise is at the start, so the curve never shows 0 (`jump-start`).",
+          "type": "string"
+        },
+        {
+          "const": "end",
+          "description": "The last rise is at the end, so the curve never shows 1 before it (`jump-end`).",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No rise at either end: the first step shows 0 and the last shows 1 (`jump-none`).",
+          "type": "string"
+        },
+        {
+          "const": "both",
+          "description": "A rise at both ends: the curve shows neither 0 nor 1 (`jump-both`).",
           "type": "string"
         }
       ]
@@ -7873,8 +8955,32 @@
         }
       ]
     },
+    "TimeKeyframe": {
+      "additionalProperties": false,
+      "description": "One keyframe of a [`TimeMap::Curve`].",
+      "properties": {
+        "interpolation": {
+          "$ref": "#/$defs/Interpolation",
+          "description": "Interpolation from this keyframe to its successor. A `value_bezier`'s `leave` and\n`arrive` are in ticks of source time."
+        },
+        "source_time": {
+          "$ref": "#/$defs/MediaTime",
+          "description": "Source time shown at `time`; from the start of the clip's source range to its end."
+        },
+        "time": {
+          "$ref": "#/$defs/MediaTime",
+          "description": "Timeline time of this value."
+        }
+      },
+      "required": [
+        "time",
+        "source_time",
+        "interpolation"
+      ],
+      "type": "object"
+    },
     "TimeMap": {
-      "description": "How a clip plays its source range over its timeline range.\n\n`forward` and `reverse` stretch the source range over the timeline range, so their speed\nis the ratio of the two. A loop plays the source range at its own speed for as long as the\ntimeline range lasts.",
+      "description": "How a clip plays its source range over its timeline range.\n\n`forward` and `reverse` stretch the source range over the timeline range, so their speed\nis the ratio of the two. A loop plays the source range at its own speed for as long as the\ntimeline range lasts. A curve names the source time at each timeline time, at any speed and\nin either direction.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -7939,6 +9045,39 @@
           "required": [
             "type",
             "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Source time keyed over timeline time: speed ramps, reverse play and holds in one clip.\n\nThe picture shows the curve's value rounded down to a tick and held inside\n`source_range`; a falling stretch shows the instants it names, so it is not `reverse`'s\nmirror by frame. Sound follows the curve and is silent where it stands still.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "default": "hold",
+              "description": "What the curve does from the last keyframe on."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "default": "hold",
+              "description": "What the curve does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "2 to [`MAX_KEYFRAMES`] keyframes, strictly ascending in time. They may lie outside\nthe clip's timeline range.",
+              "items": {
+                "$ref": "#/$defs/TimeKeyframe"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "type": {
+              "const": "curve",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "keyframes"
           ],
           "type": "object"
         }
@@ -8006,6 +9145,126 @@
       ],
       "type": "object"
     },
+    "TimingInterpolation": {
+      "description": "Interpolation from one keyframe to the next for a value that is not a number: every kind but\nthe value curve.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Keep this keyframe's value until the next keyframe.",
+          "properties": {
+            "type": {
+              "const": "hold",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value at a constant rate.",
+          "properties": {
+            "type": {
+              "const": "linear",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along a CSS `cubic-bezier()` timing curve.",
+          "properties": {
+            "type": {
+              "const": "cubic_bezier",
+              "type": "string"
+            },
+            "x1": {
+              "description": "Horizontal coordinate of the first control point.",
+              "format": "float",
+              "type": "number"
+            },
+            "x2": {
+              "description": "Horizontal coordinate of the second control point.",
+              "format": "float",
+              "type": "number"
+            },
+            "y1": {
+              "description": "Vertical coordinate of the first control point.",
+              "format": "float",
+              "type": "number"
+            },
+            "y2": {
+              "description": "Vertical coordinate of the second control point.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "x1",
+            "y1",
+            "x2",
+            "y2"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick\nat or after its exact time.",
+          "properties": {
+            "count": {
+              "description": "How many steps: 1 to [`MAX_EASING_STEPS`], and at least 2 where `position` is `none`.",
+              "format": "uint32",
+              "maximum": 65536,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "position": {
+              "$ref": "#/$defs/StepPosition",
+              "description": "Where the curve rises."
+            },
+            "type": {
+              "const": "steps",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "count"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Move to the next value along straight lines through a table of points, as CSS\n`linear()`: from `(0, 0)` through each point to `(1, 1)`.",
+          "properties": {
+            "points": {
+              "description": "The points between the two ends, rising strictly in `x`; at most\n`MAX_EASING_POINTS`.",
+              "items": {
+                "$ref": "#/$defs/EasingPoint"
+              },
+              "maxItems": 256,
+              "type": "array"
+            },
+            "type": {
+              "const": "points",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "points"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Track": {
       "additionalProperties": false,
       "description": "A homogeneous visual or audio timeline lane.",
@@ -8013,7 +9272,6 @@
         "audio": {
           "$ref": "#/$defs/TrackAudio",
           "default": {
-            "ducking": null,
             "effects": [],
             "gain": {
               "mode": "constant",
@@ -8082,21 +9340,9 @@
       "additionalProperties": false,
       "description": "Per-track audio bus controls.",
       "properties": {
-        "ducking": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Ducking"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Optional sidechain attenuation driven by another track."
-        },
         "effects": {
           "default": [],
-          "description": "Ordered single-input effects applied to the summed clip signal, at most\n[`MAX_CHAIN_EFFECTS`].",
+          "description": "Ordered effects applied to the summed clip signal, at most [`MAX_CHAIN_EFFECTS`].",
           "items": {
             "$ref": "#/$defs/AudioEffect"
           },
@@ -8113,8 +9359,19 @@
         },
         "muted": {
           "default": false,
-          "description": "Silences this bus.",
+          "description": "Silences this bus on its output, its sends and as a key.",
           "type": "boolean"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BusId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bus this track outputs to; absent is the master."
         },
         "pan": {
           "$ref": "#/$defs/Animated_float",
@@ -8124,9 +9381,17 @@
           },
           "description": "Animated stereo position applied after the clip mix, from `-1` (left) to `1` (right)."
         },
+        "sends": {
+          "description": "Copies of this track's signal sent into buses, at most [`MAX_AUDIO_SENDS`].",
+          "items": {
+            "$ref": "#/$defs/AudioSend"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
         "solo": {
           "default": false,
-          "description": "Restricts the mix to soloed buses when any track sets this.",
+          "description": "Restricts the mix to what flows through soloed tracks and buses when any sets this.",
           "type": "boolean"
         }
       },
@@ -8288,6 +9553,10 @@
             "value": 1.0
           },
           "description": "Animated opacity constrained to `0..=1`."
+        },
+        "orient": {
+          "$ref": "#/$defs/Orient",
+          "description": "Whether the rotation follows the direction of the position's path."
         },
         "position": {
           "$ref": "#/$defs/AnimatedPoint",

@@ -110,7 +110,7 @@ fn baking_a_built_in_parameter_clamps_to_its_range() {
     let alpha2_model::NodeOp::Effect { effect, .. } = &edited.compositions[0].nodes[1].op else {
         panic!("effect node");
     };
-    let alpha2_model::Animated::Keyframes { keyframes } = &effect.params["exposure"] else {
+    let alpha2_model::Animated::Keyframes { keyframes, .. } = &effect.params["exposure"] else {
         panic!("keyframes");
     };
     let values = keyframes.iter().map(|key| key.value).collect::<Vec<_>>();
@@ -126,6 +126,107 @@ fn baking_a_built_in_parameter_clamps_to_its_range() {
             "frame {frame}"
         );
     }
+}
+
+fn split_center(project: &mut Project) -> &mut alpha2_model::Animated<alpha2_model::EffectValue> {
+    let alpha2_model::NodeOp::Effect { effect, .. } = &mut project.compositions[0].nodes[1].op
+    else {
+        panic!("effect node");
+    };
+    effect.params.get_mut("center").expect("the parameter")
+}
+
+fn with_split_center(bound: [bool; 2]) -> Project {
+    let mut project = effect_driven("alpha2.effect.radial-blur", "amount");
+    let binding = project.compositions[0].nodes[1].op.clone();
+    let alpha2_model::NodeOp::Effect { effect, .. } = binding else {
+        panic!("effect node");
+    };
+    let alpha2_model::Animated::Data(binding) = &effect.params["amount"] else {
+        panic!("a binding");
+    };
+    let channel = |bound: bool| {
+        if bound {
+            alpha2_model::Animated::Data(binding.clone())
+        } else {
+            alpha2_model::Animated::Constant { value: 0.25 }
+        }
+    };
+    let center = alpha2_model::Animated::Split {
+        channels: bound.map(channel).to_vec(),
+    };
+    let alpha2_model::NodeOp::Effect { effect, .. } = &mut project.compositions[0].nodes[1].op
+    else {
+        panic!("effect node");
+    };
+    effect.params.remove("amount");
+    effect.params.insert("center".to_owned(), center);
+    project
+        .validate()
+        .expect("a split parameter with bound channels");
+    project
+}
+
+#[test]
+fn baking_a_split_value_bakes_its_bound_channels() {
+    let keyed = |channel: &alpha2_model::Animated<f32>| {
+        let alpha2_model::Animated::Keyframes { keyframes, .. } = channel else {
+            return None;
+        };
+        Some(keyframes.iter().map(|key| key.value).collect::<Vec<_>>())
+    };
+    let channels = |project: &mut Project| {
+        let alpha2_model::Animated::Split { channels } = split_center(project) else {
+            panic!("a split value");
+        };
+        channels.clone()
+    };
+    let property = "effect.params.center";
+
+    let project = with_split_center([true, true]);
+    let one = json!([{ "composition": "look", "node": "fx", "property": format!("{property}.channels[1]") }]);
+    let (mut edited, _) = apply(&project, &bake_request(&one)).expect("bake a channel");
+    let baked = channels(&mut edited);
+    assert!(baked[0].data().is_some(), "the other channel stays bound");
+    assert_eq!(
+        keyed(&baked[1]),
+        Some(vec![0.5, 1.0, 0.5]),
+        "clamped to the parameter's range, 0..=1"
+    );
+
+    let whole = json!([{ "composition": "look", "node": "fx", "property": property }]);
+    let (mut edited, _) = apply(&project, &bake_request(&whole)).expect("bake every channel");
+    let baked = channels(&mut edited);
+    assert_eq!(keyed(&baked[0]), keyed(&baked[1]));
+    assert_eq!(keyed(&baked[0]), Some(vec![0.5, 1.0, 0.5]));
+    for frame in 0..30 {
+        assert_eq!(
+            state(&project, frame * FRAME),
+            state(&edited, frame * FRAME),
+            "frame {frame}"
+        );
+    }
+
+    let half = with_split_center([false, true]);
+    let (mut edited, _) = apply(&half, &bake_request(&whole)).expect("bake the bound channel");
+    let baked = channels(&mut edited);
+    assert_eq!(baked[0], alpha2_model::Animated::Constant { value: 0.25 });
+    assert!(keyed(&baked[1]).is_some());
+    let constant = json!([{ "composition": "look", "node": "fx", "property": format!("{property}.channels[0]") }]);
+    assert!(matches!(
+        apply(&half, &bake_request(&constant)),
+        Err(EditError::NothingToBake(_))
+    ));
+    let missing = json!([{ "composition": "look", "node": "fx", "property": format!("{property}.channels[2]") }]);
+    assert!(matches!(
+        apply(&half, &bake_request(&missing)),
+        Err(EditError::UnknownTarget(_))
+    ));
+    let unbound = with_split_center([false, false]);
+    assert!(matches!(
+        apply(&unbound, &bake_request(&whole)),
+        Err(EditError::NothingToBake(_))
+    ));
 }
 
 #[test]
@@ -199,4 +300,50 @@ fn baking_linear_source_data_keeps_moving_until_the_clip_ends() {
             );
         }
     }
+}
+
+#[test]
+fn baking_linear_data_read_through_a_time_curve_keys_each_frame_of_a_bend() {
+    let project = source_linear();
+    let clips = ["crv", "crv2"];
+    let targets = clips
+        .iter()
+        .map(|clip| json!({ "clip": clip, "property": "visual.opacity" }))
+        .collect::<Vec<_>>();
+    let (edited, _) = apply(&project, &bake_request(&json!(targets))).expect("bake");
+    let opacity = |project: &Project, tick: i64| {
+        let index = ActiveIndex::build(project).expect("index");
+        let frame = evaluate(project, &index, MediaTime(tick)).expect("frame");
+        frame
+            .visual
+            .iter()
+            .find(|clip| clips.contains(&clip.clip_id.as_str()))
+            .map(|clip| clip.visual.expect("visual").opacity)
+            .expect("a curve clip")
+    };
+    let bends = |tick: i64| {
+        project
+            .timeline
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .filter(|clip| clip.timeline_range.contains(MediaTime(tick)))
+            .filter_map(|clip| crate::TimeCurve::of(&clip.time_map))
+            .any(|curve| curve.motion_at(tick) == crate::time_curve::Motion::Bend)
+    };
+    let mut bent = 0;
+    for tick in (0..90 * FRAME)
+        .step_by(97)
+        .chain((0..90).map(|frame| frame * FRAME))
+    {
+        let (live, baked) = (opacity(&project, tick), opacity(&edited, tick));
+        let exact = tick % FRAME == 0 || !bends(tick);
+        bent += usize::from(!exact);
+        let allowed = if exact { 1e-5 } else { 4e-3 };
+        assert!(
+            (live - baked).abs() < allowed,
+            "at {tick}: live {live}, baked {baked}"
+        );
+    }
+    assert!(bent > 100, "{bent}");
 }

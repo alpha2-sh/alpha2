@@ -1,6 +1,6 @@
 use crate::{
-    AudioProperties, Captions, ClipBlendMode, ClipComposition, ClipEffect, ClipId, Easing, Matte,
-    MediaKind, ShapeMask, TimeMap, TrackAudio, TrackId, VisualProperties,
+    AudioProperties, AudioRead, Captions, ClipBlendMode, ClipComposition, ClipEffect, ClipId,
+    Easing, Matte, MediaKind, ShapeMask, TimeMap, TrackAudio, TrackId, VisualProperties,
 };
 use alpha2_media::SourceId;
 use alpha2_time::TimeRange;
@@ -35,13 +35,6 @@ impl Timeline {
             (start.min(range.start()), end.max(range.end()))
         });
         TimeRange::new(start, end).ok()
-    }
-
-    /// Whether any track solos its bus, which silences every bus that does not
-    /// ([`TrackAudio::is_silenced`]).
-    #[must_use]
-    pub fn any_solo(&self) -> bool {
-        self.tracks.iter().any(|track| track.audio.solo)
     }
 
     /// The clips that are another clip's matte. Such a clip is drawn only into the mattes that
@@ -178,6 +171,38 @@ pub struct Clip {
     /// renders.
     #[serde(default, skip_serializing_if = "CacheIntent::is_auto")]
     pub cache: CacheIntent,
+    /// Whether the motion of the clip's transform is averaged over the project's shutter. The
+    /// picture placed is the one at the frame time. Has no effect on a clip without a picture.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub motion_blur: bool,
+    /// What the clip shows at a source time between two frames of its source. Has no effect on a
+    /// source without frames (a still, a generated, composition or adjustment source). Clips of a
+    /// video track only.
+    #[serde(default, skip_serializing_if = "FrameInterpolation::is_hold")]
+    pub frame_interpolation: FrameInterpolation,
+}
+
+/// What is shown at a source time between two frames of a video source.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum FrameInterpolation {
+    /// The frame presented at that time.
+    #[default]
+    Hold,
+    /// That frame and the one after it, added in the project's blend space at weights `1 - w` and
+    /// `w`, where `w` is how far the time lies from the first frame's timestamp to the second's.
+    /// The source's last frame, and a runtime that cannot supply the frame after, show the frame
+    /// alone.
+    Mix,
+}
+
+impl FrameInterpolation {
+    /// Whether it is [`FrameInterpolation::Hold`].
+    #[must_use]
+    pub const fn is_hold(&self) -> bool {
+        matches!(self, Self::Hold)
+    }
 }
 
 /// Whether a runtime may keep and reuse a clip's rendered picture.
@@ -203,13 +228,17 @@ impl CacheIntent {
 }
 
 impl Clip {
-    /// Whether the clip's audio is time-stretched to keep its pitch: it asks to, plays forward
-    /// or reversed, and at a speed other than 1.
+    /// How the clip's sound is read from its source.
+    #[must_use]
+    pub fn audio_read(&self) -> AudioRead {
+        self.audio
+            .read(&self.time_map, self.timeline_range, self.source_range)
+    }
+
+    /// Whether [`Self::audio_read`] has a stretch stage ([`AudioRead::stretches`]).
     #[must_use]
     pub fn stretches_audio(&self) -> bool {
-        self.audio.preserve_pitch
-            && matches!(self.time_map, TimeMap::Forward | TimeMap::Reverse)
-            && self.timeline_range.duration() != self.source_range.duration()
+        self.audio_read().stretches()
     }
 
     /// Creates a clip with default visual, blend, and audio controls and no composition.
@@ -233,6 +262,8 @@ impl Clip {
             time_map: TimeMap::Forward,
             audio: AudioProperties::default(),
             cache: CacheIntent::Auto,
+            motion_blur: false,
+            frame_interpolation: FrameInterpolation::Hold,
         }
     }
 }

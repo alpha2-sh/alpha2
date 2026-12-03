@@ -497,19 +497,19 @@ fn constant_scale(x: f32) -> alpha2_model::Animated<alpha2_model::Vec2> {
 
 fn scale_keys(
     values: &[f32],
-    interpolation: alpha2_model::Interpolation,
+    interpolation: &alpha2_model::Interpolation,
 ) -> alpha2_model::Animated<alpha2_model::Vec2> {
-    alpha2_model::Animated::Keyframes {
-        keyframes: values
+    alpha2_model::Animated::keyed(
+        values
             .iter()
             .enumerate()
             .map(|(index, x)| alpha2_model::Keyframe {
                 time: MediaTime::from_ticks(i64::try_from(index).expect("small") * 1_000),
                 value: alpha2_model::Vec2::new(*x, *x),
-                interpolation,
+                interpolation: interpolation.clone(),
             })
             .collect(),
-    }
+    )
 }
 
 #[test]
@@ -528,7 +528,7 @@ fn headroom_is_the_product_of_each_pushing_animators_maximum() {
             },
             pushing_animator(
                 every(1.0),
-                scale_keys(&[1.0, 1.25, 1.1], alpha2_model::Interpolation::Linear),
+                scale_keys(&[1.0, 1.25, 1.1], &alpha2_model::Interpolation::Linear),
             ),
         ],
         &[],
@@ -549,7 +549,7 @@ fn an_overshooting_curve_reserves_its_overshoot() {
     let headroom = alpha2_eval::advance_headroom(
         &[pushing_animator(
             every(1.0),
-            scale_keys(&[1.0, 1.5], back_out),
+            scale_keys(&[1.0, 1.5], &back_out),
         )],
         &[],
     );
@@ -567,11 +567,45 @@ fn an_overshooting_curve_reserves_its_overshoot() {
     let held = alpha2_eval::advance_headroom(
         &[pushing_animator(
             every(1.0),
-            scale_keys(&[1.2, 2.0], alpha2_model::Interpolation::Hold),
+            scale_keys(&[1.2, 2.0], &alpha2_model::Interpolation::Hold),
         )],
         &[],
     );
     assert_eq!(held, 2.0, "every keyframe counts, reached by a hold or not");
+}
+
+#[test]
+fn text_reserves_room_for_a_value_curves_extreme() {
+    let amount = |interpolation: alpha2_model::Interpolation| {
+        alpha2_model::Animated::keyed(
+            [0, 1_000]
+                .into_iter()
+                .map(|time| alpha2_model::Keyframe {
+                    time: MediaTime::from_ticks(time),
+                    value: 0.25,
+                    interpolation: interpolation.clone(),
+                })
+                .collect(),
+        )
+    };
+    let headroom = |interpolation| {
+        let mut selector = every(1.0);
+        let TextSelector::Range { amount: slot, .. } = &mut selector else {
+            unreachable!("a range selector");
+        };
+        *slot = amount(interpolation);
+        alpha2_eval::advance_headroom(&[pushing_animator(selector, constant_scale(3.0))], &[])
+    };
+    assert_eq!(headroom(alpha2_model::Interpolation::Linear), 1.5);
+    let bulge = alpha2_model::ValueBezier::unweighted(0.5, 0.5);
+    let peak = bulge.range(0.25, 0.25)[1];
+    assert!((peak - 0.625).abs() < 1e-6, "{peak}");
+    #[expect(clippy::cast_possible_truncation, reason = "a scale near 2.25")]
+    let expected = (1.0 + peak * 2.0) as f32;
+    assert_eq!(
+        headroom(alpha2_model::Interpolation::ValueBezier(bulge)),
+        expected
+    );
 }
 
 #[test]

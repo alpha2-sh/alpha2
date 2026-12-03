@@ -25,7 +25,7 @@ pub struct ActiveAudioClip<'a> {
     /// Whole source interval consumed by the clip.
     pub source_range: TimeRange,
     /// How the clip's timeline time maps onto its source range.
-    pub time_map: TimeMap,
+    pub time_map: &'a TimeMap,
     /// Part of the evaluated span this clip covers.
     pub active_range: TimeRange,
     /// Authored presentation of the immutable project snapshot.
@@ -34,14 +34,15 @@ pub struct ActiveAudioClip<'a> {
 
 impl ActiveAudioClip<'_> {
     /// Source consumption rate: the source-to-timeline duration ratio, 1 for a loop, 0 for a
-    /// freeze.
+    /// freeze. A curve has no one rate and reports 1; [`crate::TimeCurve::position`] gives
+    /// its speed at a time.
     ///
     /// The mixer resamples, so a rate of 2 raises pitch an octave unless `preserve_pitch`
-    /// time-stretches instead.
+    /// time-stretches instead; `pitch_cents` moves the pitch from either by its own interval.
     #[must_use]
     pub fn speed(&self) -> f64 {
         match self.time_map {
-            TimeMap::Loop { .. } => return 1.0,
+            TimeMap::Loop { .. } | TimeMap::Curve { .. } => return 1.0,
             TimeMap::Freeze { .. } => return 0.0,
             TimeMap::Forward | TimeMap::Reverse => {}
         }
@@ -199,7 +200,7 @@ fn fill_span<'a, 's>(
             if crate::map_source_time(
                 entry.timeline_range,
                 entry.source_range,
-                entry.time_map,
+                &entry.time_map,
                 crate::Mirror::TICK,
                 active_range.start(),
             )
@@ -236,7 +237,7 @@ fn active_clip(entry: &IndexedClip, range: TimeRange) -> ActiveAudioClip<'_> {
         visual_track: entry.track_kind == alpha2_model::TrackKind::Video,
         timeline_range: entry.timeline_range,
         source_range: entry.source_range,
-        time_map: entry.time_map,
+        time_map: &entry.time_map,
         active_range: entry.timeline_range.intersection(range).unwrap_or(range),
         audio: &entry.audio,
     }

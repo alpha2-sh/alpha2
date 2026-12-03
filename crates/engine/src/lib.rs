@@ -34,8 +34,8 @@ pub use alpha2_layout::{
     PictureSizeError, TextBounds, measure_layout, measure_text, text_key,
 };
 pub use audio::{
-    AudioContinuity, AudioNeed, AudioRenderStatus, AudioRenderer, MAX_AUDIO_BLOCK,
-    MAX_SETTLING_SECONDS,
+    AudioContinuity, AudioNeed, AudioRenderStatus, AudioRenderer, AudioTap, MAX_AUDIO_BLOCK,
+    MAX_AUDIO_TAPS, MAX_SETTLING_SECONDS, NodeLevels, TapPoint,
 };
 pub use capabilities::{
     CAPABILITY_SCHEMA, CAPABILITY_VERSION, CapabilityReport, ColorReport, Feature, GpuMemoryReport,
@@ -46,10 +46,11 @@ pub use error_code::{ErrorCode, gpu_error_of, gpu_fault_of};
 pub use exporter::{
     ExportAudioWindow, ExportFrameNeeds, ExportPlaneStep, ExportProgress, ExportStep,
     ExportStepTimings, ExportTextureStep, Exporter, MAX_EXPORT_FRAMES, export_audio_window,
+    export_effective_range,
 };
 pub use frame::{
-    FrameGraph, FrameNv12Render, FrameProvider, FrameRender, FrameRenderer, FrameYuv420pRender,
-    GpuFrameRenderer, RenderReport, check_frame_effects,
+    Following, FollowingFrame, FrameGraph, FrameNv12Render, FrameProvider, FrameRender,
+    FrameRenderer, FrameYuv420pRender, GpuFrameRenderer, RenderReport, check_frame_effects,
 };
 pub use layout::PreparedLayout;
 pub use passthrough::{PassthroughAudio, PassthroughPlan, PassthroughSegment, passthrough_plan};

@@ -33,6 +33,7 @@ fn the_project_blend_space_decides_how_a_frame_blends() {
         adjustment: false,
         data: alpha2_eval::SampleContext::NONE,
         correction: None,
+        motion: None,
         clip_id: leak(ClipId::new(format!("clip-{index}")).expect("valid ID")),
         source_id: leak(ids[index].clone()),
         track_id: leak(TrackId::new(format!("track-{index}")).expect("valid ID")),
@@ -47,6 +48,7 @@ fn the_project_blend_space_decides_how_a_frame_blends() {
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     };
     let render_with = |blend_space, mode| {
         let frame = FrameDesc {
@@ -58,6 +60,7 @@ fn the_project_blend_space_decides_how_a_frame_blends() {
             audio: Vec::new(),
             transitions: Vec::new(),
             captions: Vec::new(),
+            shutter: None,
         };
         let output = renderer
             .render_frame(RenderSize::new(1, 1).expect("size"), &frame, &provider)
@@ -113,6 +116,7 @@ fn a_track_matte_keeps_its_clip_where_the_matte_says_and_is_never_drawn() {
             adjustment: false,
             data: alpha2_eval::SampleContext::NONE,
             correction: None,
+            motion: None,
             clip_id: id,
             source_id: leak(ids[source].clone()),
             track_id: leak(TrackId::new(format!("track-{source}")).expect("id")),
@@ -127,6 +131,7 @@ fn a_track_matte_keeps_its_clip_where_the_matte_says_and_is_never_drawn() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         };
         let target = clip(
             leak(ClipId::new("target").expect("id")),
@@ -151,6 +156,7 @@ fn a_track_matte_keeps_its_clip_where_the_matte_says_and_is_never_drawn() {
             audio: Vec::new(),
             transitions: Vec::new(),
             captions: Vec::new(),
+            shutter: None,
         };
         let output = renderer
             .render_frame(size, &frame, &provider)
@@ -217,6 +223,7 @@ fn clip_masks_are_applied_after_its_effects_in_source_space() {
             adjustment: false,
             data: alpha2_eval::SampleContext::NONE,
             correction: None,
+            motion: None,
             clip_id: leak(ClipId::new("clip").expect("id")),
             source_id: leak(source.clone()),
             track_id: leak(TrackId::new("track").expect("id")),
@@ -234,10 +241,12 @@ fn clip_masks_are_applied_after_its_effects_in_source_space() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         }],
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
     let output = renderer
         .render_frame(size, &frame, &provider)
@@ -305,6 +314,7 @@ fn stacked_clips_keep_their_own_source_across_repeated_frames() {
                 adjustment: false,
                 data: alpha2_eval::SampleContext::NONE,
                 correction: None,
+                motion: None,
                 clip_id: leak(ClipId::new(format!("clip-{index}")).expect("valid ID")),
                 source_id: leak(sources[index].clone()),
                 track_id: leak(TrackId::new(format!("track-{index}")).expect("valid ID")),
@@ -319,11 +329,13 @@ fn stacked_clips_keep_their_own_source_across_repeated_frames() {
                 generator: None,
                 plan: None,
                 source_composition: None,
+                frame_interpolation: alpha2_model::FrameInterpolation::Hold,
             })
             .collect(),
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
 
     // Repeat so pooled intermediates recycle; a texture reused while referenced swaps colours.
@@ -395,6 +407,7 @@ fn a_transformed_top_layer_never_samples_another_track_across_many_frames() {
         adjustment: false,
         data: alpha2_eval::SampleContext::NONE,
         correction: None,
+        motion: None,
         clip_id: leak(ClipId::new(format!("clip-{index}")).expect("valid ID")),
         source_id: leak(sources[index].clone()),
         track_id: leak(TrackId::new(format!("track-{index}")).expect("valid ID")),
@@ -409,6 +422,7 @@ fn a_transformed_top_layer_never_samples_another_track_across_many_frames() {
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     };
     let faint = |opacity: f32| EvaluatedVisual {
         position: Vec2::new(0.5, 0.5),
@@ -445,6 +459,7 @@ fn a_transformed_top_layer_never_samples_another_track_across_many_frames() {
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
 
     // A recycled or mis-bound texture shows up as another clip's colour.
@@ -512,6 +527,7 @@ fn two_effected_clips_do_not_share_an_intermediate_texture() {
         adjustment: false,
         data: alpha2_eval::SampleContext::NONE,
         correction: None,
+        motion: None,
         clip_id: leak(ClipId::new(format!("clip-{index}")).expect("valid ID")),
         source_id: leak(sources[index].clone()),
         track_id: leak(TrackId::new(format!("track-{index}")).expect("valid ID")),
@@ -526,6 +542,7 @@ fn two_effected_clips_do_not_share_an_intermediate_texture() {
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     };
     let faint = |opacity: f32| EvaluatedVisual {
         position: Vec2::new(0.5, 0.5),
@@ -557,6 +574,7 @@ fn two_effected_clips_do_not_share_an_intermediate_texture() {
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
 
     let expected = colors[4];
@@ -602,6 +620,7 @@ fn stacked_effect_frame(sources: &[SourceId]) -> FrameDesc<'static> {
         adjustment: false,
         data: alpha2_eval::SampleContext::NONE,
         correction: None,
+        motion: None,
         clip_id: leak(ClipId::new(format!("clip-{index}")).expect("valid ID")),
         source_id: leak(sources[index].clone()),
         track_id: leak(TrackId::new(format!("track-{index}")).expect("valid ID")),
@@ -616,6 +635,7 @@ fn stacked_effect_frame(sources: &[SourceId]) -> FrameDesc<'static> {
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     };
     FrameDesc {
         background: Some(alpha2_model::Rgb::BLACK),
@@ -642,6 +662,7 @@ fn stacked_effect_frame(sources: &[SourceId]) -> FrameDesc<'static> {
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     }
 }
 
@@ -767,6 +788,7 @@ fn a_matte_is_drawn_once_where_it_is_named_and_mask_and_matte_keep_their_cache_k
         adjustment: false,
         data: alpha2_eval::SampleContext::NONE,
         correction: None,
+        motion: None,
         clip_id: leak(ClipId::new(id).expect("id")),
         source_id: leak(ids[source].clone()),
         track_id: leak(TrackId::new(format!("track-{id}")).expect("id")),
@@ -786,6 +808,7 @@ fn a_matte_is_drawn_once_where_it_is_named_and_mask_and_matte_keep_their_cache_k
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     };
     let frame = |time: i64, visual: Vec<ActiveClip<'static>>| FrameDesc {
         time: MediaTime(time),
@@ -796,6 +819,7 @@ fn a_matte_is_drawn_once_where_it_is_named_and_mask_and_matte_keep_their_cache_k
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
     let render = |renderer: &Renderer, frame: &FrameDesc, provider: &dyn FrameProvider| {
         let nodes = renderer.diagnostics().graph_nodes;
@@ -899,6 +923,7 @@ fn a_clip_filling_a_uhd_canvas_keeps_its_columns() {
             adjustment: false,
             data: alpha2_eval::SampleContext::NONE,
             correction: None,
+            motion: None,
             clip_id: leak(ClipId::new("clip").unwrap()),
             source_id: leak(source.clone()),
             track_id: leak(TrackId::new("track").unwrap()),
@@ -913,6 +938,7 @@ fn a_clip_filling_a_uhd_canvas_keeps_its_columns() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         };
         let frame = FrameDesc {
             background: Some(alpha2_model::Rgb::BLACK),
@@ -923,6 +949,7 @@ fn a_clip_filling_a_uhd_canvas_keeps_its_columns() {
             audio: vec![],
             transitions: vec![],
             captions: Vec::new(),
+            shutter: None,
         };
         let output = renderer
             .render_frame(

@@ -179,9 +179,7 @@ fn a_partial_file_no_running_export_holds_is_taken_over() {
     )
     .expect("block");
     sink.finish_audio(&cancel).expect("finish");
-    let mut expected = crate::encode::wav_header(48_000, 1, 16)
-        .expect("header")
-        .to_vec();
+    let mut expected = float_wav_header(48_000, 1, 16).expect("header");
     for _ in 0..4 {
         expected.extend_from_slice(&0.5_f32.to_le_bytes());
     }

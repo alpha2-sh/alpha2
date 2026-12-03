@@ -7,6 +7,7 @@
 #![cfg_attr(not(test), warn(clippy::print_stderr))]
 
 mod alpha;
+mod audio_encode;
 mod audio_input;
 pub use audio_input::AudioStreamConfig;
 mod bitstream;
@@ -64,6 +65,9 @@ pub use alpha2_host_core::{
 #[cfg(feature = "timeline")]
 pub use alpha2_host_core::{ProjectAudioRequest, render_project_audio};
 pub use alpha2_media::{EncoderRefusal, OpenFailureKind};
+pub use audio_encode::{
+    AudioFileCodec, AudioFileConfig, NativeAudioEncodeSink, NativeAudioFileSink,
+};
 pub use capabilities::{
     AvEncodeConfig, EncoderInventory, NativeAudioCodec, NativeAudioEncoderCapability,
     NativeCodecCapabilities, NativeEncoderClass, NativeEncoderHardwareConfig, NativeEncoderLibrary,

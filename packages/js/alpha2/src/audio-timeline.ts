@@ -1,5 +1,6 @@
 import type { AudioEffect, MasterAudio } from "./project.js";
 import { TICKS_PER_SECOND } from "./project.js";
+import { MAX_EXPANDER_RANGE_DB } from "./generated/project-schema.js";
 
 /**
  * Browser plumbing for engine-mixed timeline audio.
@@ -583,12 +584,20 @@ function checkedOffset(seconds: number): number {
 const EFFECT_EQ_BAND = 0;
 const EFFECT_COMPRESSOR = 1;
 const EFFECT_REVERB = 2;
-const CONFIG_VERSION = 1;
+const EFFECT_EXPANDER = 3;
+const EFFECT_DELAY = 4;
+const EFFECT_MATRIX = 5;
+const CONFIG_VERSION = 2;
 
 const BAND_KINDS: Readonly<Record<string, number>> = {
   peaking: 0,
   low_pass: 1,
   high_pass: 2,
+  low_shelf: 3,
+  high_shelf: 4,
+  notch: 5,
+  band_pass: 6,
+  all_pass: 7,
 };
 
 /** Schema default limiter. */
@@ -598,11 +607,16 @@ const DEFAULT_LIMITER = { threshold: 1, release_ms: 50 } as const;
  * Encodes a master bus into the worklet's binary record, since the worklet has no JSON parser.
  *
  * Little-endian layout: version u32, gain f32, limiter flag u8, limiter threshold f32, limiter
- * release f32, node count u32, then the nodes. Missing fields take schema defaults (unity gain,
- * 0 dBFS 50 ms limiter); only `limiter: null` removes the limiter. Each EQ band becomes one node.
+ * release f32, node count u32, then the nodes, each a kind u8 and its fixed-width fields.
+ * Missing fields take schema defaults (unity gain, 0 dBFS 50 ms limiter); only `limiter: null`
+ * removes the limiter. Each EQ band becomes one node.
  *
  * @throws RangeError for a keyframed master gain. Use `configureEngineMixedAudio`, or pass the gain
  *   evaluated at the time being heard.
+ * @throws RangeError for a master effect with a `sidechain`: the worklet has no key input. Use
+ *   `configureEngineMixedAudio`.
+ * @throws RangeError for a master effect parameter that is not a constant: the record holds one
+ *   value for each. Use `configureEngineMixedAudio`.
  */
 export function encodeMasterAudio(master: MasterAudio | undefined): Uint8Array {
   const gain: NonNullable<MasterAudio["gain"]> = master?.gain ?? {
@@ -666,24 +680,91 @@ function encodeEffect(effect: AudioEffect): number[][] {
     new DataView(bytes.buffer).setFloat32(0, value, true);
     return [...bytes];
   };
+  const constant = (
+    value: NonNullable<MasterAudio["gain"]> | undefined,
+    absent = 0,
+  ): number[] => {
+    if (value === undefined) return float(absent);
+    if (value.mode !== "constant") {
+      throw new RangeError(
+        "the worklet master record holds one value for each effect parameter, so a master effect with an animated parameter cannot be encoded; preview it through configureEngineMixedAudio",
+      );
+    }
+    return float(value.value);
+  };
   if (effect.type === "eq") {
     return effect.bands.map((band) => [
       EFFECT_EQ_BAND,
       BAND_KINDS[band.kind] ?? 0,
-      ...float(band.frequency_hz),
-      ...float(band.q),
-      ...float(band.gain_db ?? 0),
+      ...constant(band.frequency_hz),
+      ...constant(band.q),
+      ...constant(band.gain_db),
     ]);
   }
+  if (
+    effect.type === "ducker" ||
+    ((effect.type === "compressor" || effect.type === "expander") &&
+      effect.sidechain != null)
+  ) {
+    throw new RangeError(
+      "the worklet master record holds no key input, so a master effect with a sidechain cannot be encoded; preview it through configureEngineMixedAudio",
+    );
+  }
+  const detectorFilter = (
+    filter:
+      { kind: string; frequency_hz: number; q: number } | null | undefined,
+  ): number[] => [
+    filter == null ? 0 : 1,
+    BAND_KINDS[filter?.kind ?? "peaking"] ?? 0,
+    ...float(filter?.frequency_hz ?? 0),
+    ...float(filter?.q ?? 0),
+  ];
   if (effect.type === "compressor") {
     return [
       [
         EFFECT_COMPRESSOR,
-        ...float(effect.threshold_db),
-        ...float(effect.ratio),
+        ...constant(effect.threshold_db),
+        ...constant(effect.ratio),
         ...float(effect.attack_ms),
         ...float(effect.release_ms),
         ...float(effect.lookahead_ms ?? 0),
+        ...constant(effect.knee_db),
+        ...constant(effect.makeup_db),
+        effect.detector === "rms" ? 1 : 0,
+        ...detectorFilter(effect.detector_filter),
+      ],
+    ];
+  }
+  if (effect.type === "expander") {
+    return [
+      [
+        EFFECT_EXPANDER,
+        ...constant(effect.threshold_db),
+        ...constant(effect.ratio),
+        ...constant(effect.range_db, MAX_EXPANDER_RANGE_DB),
+        ...float(effect.attack_ms),
+        ...float(effect.hold_ms ?? 0),
+        ...float(effect.release_ms),
+        ...float(effect.lookahead_ms ?? 0),
+        ...detectorFilter(effect.detector_filter),
+      ],
+    ];
+  }
+  if (effect.type === "delay") {
+    return [
+      [
+        EFFECT_DELAY,
+        ...float(effect.time_ms),
+        ...constant(effect.feedback),
+        ...constant(effect.mix),
+      ],
+    ];
+  }
+  if (effect.type === "matrix") {
+    return [
+      [
+        EFFECT_MATRIX,
+        ...[...effect.left, ...effect.right].flatMap((gain) => constant(gain)),
       ],
     ];
   }
@@ -692,7 +773,7 @@ function encodeEffect(effect: AudioEffect): number[][] {
       EFFECT_REVERB,
       ...float(effect.room_size),
       ...float(effect.damping),
-      ...float(effect.mix),
+      ...constant(effect.mix),
     ],
   ];
 }

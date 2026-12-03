@@ -42,6 +42,16 @@ fn an_untouched_clip_copies_the_source_interval_under_the_range() {
 }
 
 #[test]
+fn a_mixing_clip_is_not_copied() {
+    let whole = range(SECOND, 5 * SECOND);
+    let mixing = project(|value| clip(value)["frame_interpolation"] = json!("mix"));
+    let reason = passthrough_plan(&mixing, whole, false).expect_err("must refuse");
+    assert!(reason.contains("mixes frames"), "{reason:?}");
+    let holding = project(|value| clip(value)["frame_interpolation"] = json!("hold"));
+    assert!(passthrough_plan(&holding, whole, false).is_ok());
+}
+
+#[test]
 fn anything_rendering_would_change_refuses_and_says_what() {
     let refused = |edit: &dyn Fn(&mut serde_json::Value), within: TimeRange, needle: &str| {
         let reason = passthrough_plan(&project(edit), within, false).expect_err("must refuse");
@@ -310,7 +320,7 @@ fn every_change_rendering_makes_is_refused_and_named() {
         (
             "a clip effect",
             Box::new(
-                |value| clip(value)["audio"] = json!({"effects": [{"type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": 0.3}]}),
+                |value| clip(value)["audio"] = json!({"effects": [{"type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": { "mode": "constant", "value": 0.3 }}]}),
             ),
             "audio is processed",
         ),
@@ -333,7 +343,7 @@ fn every_change_rendering_makes_is_refused_and_named() {
         (
             "a track effect",
             Box::new(|value| {
-                value["timeline"]["tracks"][0]["audio"] = json!({"effects": [{"type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": 0.3}]});
+                value["timeline"]["tracks"][0]["audio"] = json!({"effects": [{"type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": { "mode": "constant", "value": 0.3 }}]});
             }),
             "bus processes",
         ),
@@ -348,7 +358,7 @@ fn every_change_rendering_makes_is_refused_and_named() {
         (
             "a master effect",
             Box::new(|value| {
-                value["audio"] = json!({"limiter": null, "effects": [{"type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": 0.3}]});
+                value["audio"] = json!({"limiter": null, "effects": [{"type": "reverb", "room_size": 0.5, "damping": 0.5, "mix": { "mode": "constant", "value": 0.3 }}]});
             }),
             "master bus",
         ),
@@ -625,10 +635,10 @@ fn the_audio_is_the_sources_own_exactly_where_the_render_mixes_it_alone() {
                     json!({"id": "a", "name": "A", "kind": "audio",
                            "clips": [music_clip(0, SECOND)]}),
                 );
-                value["timeline"]["tracks"][0]["audio"] = json!({"ducking": {
-                    "sidechain_track": "a", "threshold": 0.01, "depth_db": -24.0,
-                    "attack_ms": 5.0, "release_ms": 2000.0
-                }});
+                value["timeline"]["tracks"][0]["audio"] = json!({"effects": [{
+                    "type": "ducker", "sidechain": {"track": "a"}, "threshold": { "mode": "constant", "value": 0.01 },
+                    "depth_db": { "mode": "constant", "value": -24.0 }, "attack_ms": 5.0, "release_ms": 2000.0
+                }]});
             }),
         ),
         (
@@ -638,9 +648,30 @@ fn the_audio_is_the_sources_own_exactly_where_the_render_mixes_it_alone() {
                 add_track(
                     value,
                     json!({"id": "a", "name": "A", "kind": "audio",
-                           "audio": {"effects": [{"type": "reverb", "room_size": 0.9, "damping": 0.1, "mix": 1.0}]},
+                           "audio": {"effects": [{"type": "reverb", "room_size": 0.9, "damping": 0.1, "mix": { "mode": "constant", "value": 1.0 }}]},
                            "clips": [music_clip(0, SECOND)]}),
                 );
+            }),
+        ),
+        (
+            "the copied clip's track outputs to a bus at half gain",
+            project(|value| {
+                value["audio"] = json!({"limiter": null, "buses": [
+                    {"id": "group", "gain": {"mode": "constant", "value": 0.5}}]});
+                value["timeline"]["tracks"][0]["audio"] = json!({"output": "group"});
+            }),
+        ),
+        (
+            "the copied clip's track sends into a second bus",
+            project(|value| {
+                value["audio"] = json!({"limiter": null, "buses": [{"id": "return"}]});
+                value["timeline"]["tracks"][0]["audio"] = json!({"sends": [{"to": "return"}]});
+            }),
+        ),
+        (
+            "a bus the copied clip's track does not feed solos",
+            project(|value| {
+                value["audio"] = json!({"limiter": null, "buses": [{"id": "alone", "solo": true}]});
             }),
         ),
         (
@@ -813,4 +844,22 @@ fn an_adjustment_clip_in_the_range_makes_the_frame_a_composite() {
     );
     passthrough_plan(&adjusted(5 * SECOND), range(SECOND, 5 * SECOND), false)
         .expect("an adjustment outside the range");
+}
+
+#[test]
+fn a_time_curve_at_the_sources_own_speed_is_still_retimed() {
+    let one_to_one = |value: &mut serde_json::Value| {
+        let clip = clip(value);
+        let key = |end: &str| {
+            json!({
+                "time": clip["timeline_range"][end],
+                "source_time": clip["source_range"][end],
+                "interpolation": {"type": "linear"}
+            })
+        };
+        clip["time_map"] = json!({"type": "curve", "keyframes": [key("start"), key("end")]});
+    };
+    let reason = passthrough_plan(&project(one_to_one), range(SECOND, 5 * SECOND), false)
+        .expect_err("must refuse");
+    assert!(reason.contains("retimed"), "{reason:?}");
 }

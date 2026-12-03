@@ -4,9 +4,9 @@
 //! naga accepts can still fail in a browser.
 
 use alpha2_shaders::{
-    CANVAS_PRESENT_WGSL, COMPOSITE_WGSL, FULLSCREEN_TEXTURE_QUAD_WGSL, LAYOUT_PACK_WGSL,
-    READBACK_PACK_WGSL, RGB_TO_YUV420_WGSL, RGBA_PRESENT_WGSL, YUV_REPACK_WGSL, YUV_TO_LINEAR_WGSL,
-    YUV16_TO_LINEAR_WGSL,
+    CANVAS_PRESENT_WGSL, COMPOSITE_SUM_WGSL, COMPOSITE_WGSL, FULLSCREEN_TEXTURE_QUAD_WGSL,
+    LAYOUT_PACK_WGSL, READBACK_PACK_WGSL, RGB_TO_YUV420_WGSL, RGBA_PRESENT_WGSL, YUV_REPACK_WGSL,
+    YUV_TO_LINEAR_WGSL, YUV16_TO_LINEAR_WGSL,
 };
 
 use crate::EffectDef;
@@ -19,7 +19,7 @@ pub fn effect_wgsl(definition: &EffectDef) -> String {
 }
 
 /// Every labelled WGSL module the renderer can create: built-in pipelines plus each built-in
-/// effect's and transition's generated module.
+/// effect's, transition's and generator's generated module.
 #[must_use]
 pub fn builtin_wgsl_modules() -> Vec<(String, String)> {
     let mut modules = [
@@ -27,6 +27,7 @@ pub fn builtin_wgsl_modules() -> Vec<(String, String)> {
         ("canvas-present", CANVAS_PRESENT_WGSL),
         ("fullscreen-quad", FULLSCREEN_TEXTURE_QUAD_WGSL),
         ("composite", COMPOSITE_WGSL),
+        ("composite-sum", COMPOSITE_SUM_WGSL),
         ("layout-pack", LAYOUT_PACK_WGSL),
         ("readback-pack", READBACK_PACK_WGSL),
         ("rgba-present", RGBA_PRESENT_WGSL),
@@ -41,6 +42,7 @@ pub fn builtin_wgsl_modules() -> Vec<(String, String)> {
     let mut definitions = crate::builtins::internal_effect_definitions();
     definitions.extend(crate::builtin_effect_definitions());
     definitions.extend(crate::builtin_transition_definitions());
+    definitions.extend(crate::builtin_generator_definitions());
     modules.extend(
         definitions
             .iter()

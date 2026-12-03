@@ -35,7 +35,7 @@ pub const PINNED_GRAPH_HASH: u64 = 2_317_355_044_482_758_383;
 pub const PINNED_BLUR_AND_STROKE_HASH: u64 = 12_577_264_159_863_466_608;
 
 /// [`project_hash`] on linux-x64.
-pub const PINNED_PROJECT_HASH: u64 = 10_024_933_701_591_814_599;
+pub const PINNED_PROJECT_HASH: u64 = 7_679_221_216_381_935_669;
 
 /// [`text_fit_hash`] on linux-x64.
 pub const PINNED_TEXT_FIT_HASH: u64 = 13_886_038_456_557_030_929;
@@ -72,6 +72,9 @@ pub const RICH_TEXT_TIMES: [i64; 3] = [0, 30_000, 90_000];
 
 /// [`sources_hash`] on linux-x64.
 pub const PINNED_SOURCES_HASH: u64 = 13_512_731_293_498_072_585;
+
+/// [`generators_hash`] on linux-x64.
+pub const PINNED_GENERATORS_HASH: u64 = 17_400_736_031_180_947_340;
 
 /// Captions, text generators and a layout with fitted font sizes and clamped lines.
 pub const TEXT_FIT_PROJECT_JSON: &str = include_str!("../../cases/text-fit-project.json");
@@ -842,6 +845,90 @@ pub fn project_hash() -> u64 {
     hash
 }
 
+/// FNV-1a hash of every built-in generator's picture, each at its defaults and with every
+/// parameter set, as 8-bit RGBA.
+///
+/// # Panics
+/// Panics if the renderer refuses a generator.
+#[must_use]
+pub fn generators_hash() -> u64 {
+    let size = RenderSize::new(192, 108).expect("size");
+    let renderer = CpuRenderer::new(3);
+    let float = ParamValue::Float;
+    let pictures = [
+        ("fractal-noise", EffectParams::new()),
+        (
+            "fractal-noise",
+            EffectParams::new()
+                .with("kind", ParamValue::Enum(1))
+                .with("scale", float(5.0))
+                .with("stretch", ParamValue::Vec2([2.0, 0.5]))
+                .with("rotation", float(33.0))
+                .with("offset", ParamValue::Vec2([0.2, -0.1]))
+                .with("complexity", float(6.5))
+                .with("sub_influence", float(0.65))
+                .with("sub_scaling", float(0.43))
+                .with("evolution", float(487.5))
+                .with("contrast", float(1.4))
+                .with("brightness", float(-0.05))
+                .with("seed", float(11.0)),
+        ),
+        ("cellular-noise", EffectParams::new()),
+        (
+            "cellular-noise",
+            EffectParams::new()
+                .with("kind", ParamValue::Enum(1))
+                .with("scale", float(6.0))
+                .with("jitter", float(0.7))
+                .with("rotation", float(-25.0))
+                .with("offset", ParamValue::Vec2([0.1, 0.3]))
+                .with("evolution", float(215.0))
+                .with("seed", float(4.0)),
+        ),
+        (
+            "cellular-noise",
+            EffectParams::new()
+                .with("kind", ParamValue::Enum(2))
+                .with("evolution", float(-1000.0))
+                .with("invert", ParamValue::Bool(true)),
+        ),
+        ("checkerboard", EffectParams::new()),
+        (
+            "checkerboard",
+            EffectParams::new()
+                .with("size", float(0.17))
+                .with("color_a", ParamValue::Color([0.9, 0.3, 0.1, 0.8]))
+                .with("color_b", ParamValue::Color([0.1, 0.2, 0.7, 0.3]))
+                .with("offset", ParamValue::Vec2([0.1, 0.05]))
+                .with("rotation", float(30.0)),
+        ),
+        ("grid", EffectParams::new()),
+        (
+            "grid",
+            EffectParams::new()
+                .with("size", float(0.21))
+                .with("line_width", float(0.03))
+                .with("color", ParamValue::Color([0.2, 0.8, 1.0, 0.7]))
+                .with("background", ParamValue::Color([0.4, 0.1, 0.3, 0.6]))
+                .with("offset", ParamValue::Vec2([0.05, -0.1]))
+                .with("rotation", float(-15.0)),
+        ),
+    ];
+    let mut hash = FNV_OFFSET;
+    for (name, params) in pictures {
+        let mut graph = RenderGraph::new(size);
+        let output = graph.add_generator(
+            EffectId::new(format!("alpha2.generator.{name}"), 1),
+            params,
+            EffectRuntime::default(),
+        );
+        graph.set_output(output).expect("output");
+        let picture = renderer.execute_graph(&graph).expect("render");
+        hash = fnv(hash, &picture.read_rgba8());
+    }
+    hash
+}
+
 /// The wasm entry point for [`graph_hash`], a `BigInt` in JavaScript.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(js_name = cpuGraphHash)]
@@ -890,8 +977,21 @@ pub fn cpu_sources_hash() -> u64 {
     sources_hash()
 }
 
+/// The wasm entry point for [`generators_hash`], a `BigInt` in JavaScript.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = cpuGeneratorsHash)]
+#[must_use]
+pub fn cpu_generators_hash() -> u64 {
+    generators_hash()
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_built_in_generators_hash_to_their_pin() {
+        assert_eq!(super::generators_hash(), super::PINNED_GENERATORS_HASH);
+    }
+
     #[test]
     fn the_fixed_graph_draws_its_pinned_frame() {
         assert_eq!(super::graph_hash(), super::PINNED_GRAPH_HASH);

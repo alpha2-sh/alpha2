@@ -8,6 +8,9 @@ use crate::biquad::flush_denormal;
 use crate::{ProcessCtx, Processor, StateBlob, StateError};
 
 /// Allocation-free prepared Schroeder reverb with four combs and two allpasses.
+///
+/// Retuned ([`Processor::control`]), its wet mix moves in a straight line from one control
+/// point's value to the next's.
 #[derive(Clone, Debug)]
 pub struct SchroederReverb {
     room_size: f32,
@@ -19,6 +22,21 @@ pub struct SchroederReverb {
     combs: Vec<DelayLine>,
     allpasses: Vec<DelayLine>,
     bypass: bool,
+    ramp: Option<WetRamp>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WetRamp {
+    from: f32,
+    change: f32,
+    phase: usize,
+}
+
+impl WetRamp {
+    fn at(&self, frame: usize) -> f32 {
+        let progress = crate::control::progress(self.phase, frame);
+        self.from + self.change * progress
+    }
 }
 
 /// The loudest mono sample the lines take, low enough that no comb or allpass state overflows.
@@ -94,6 +112,7 @@ impl SchroederReverb {
             combs: Vec::new(),
             allpasses: Vec::new(),
             bypass: false,
+            ramp: None,
         }
     }
     /// Enables transparent bypass while the tail continues evolving.
@@ -131,46 +150,13 @@ impl SchroederReverb {
     }
 }
 
-impl Processor for SchroederReverb {
-    fn history_samples(&self) -> u32 {
-        let delay = self
-            .combs
-            .iter()
-            .map(|line| line.samples.len())
-            .max()
-            .unwrap_or(0);
-        let delay = u32::try_from(delay).unwrap_or(u32::MAX);
-        let comb = if self.damping_coefficient >= 1.0 {
-            // The zero-initialized feedback filter never changes in this case.
-            f64::from(delay)
-        } else {
-            let damping = f64::from(self.damping_coefficient);
-            let feedback = f64::from(self.feedback());
-            (f64::from(delay) + 1.0 / (1.0 - damping)) * 32.0 / (1.0 - feedback)
-        };
-        let comb = libm::ceil(comb) as u32;
-        self.allpasses.iter().fold(comb, |total, line| {
-            total.saturating_add(
-                u32::try_from(line.samples.len())
-                    .unwrap_or(u32::MAX)
-                    .saturating_mul(crate::processor::settling_samples(0.5)),
-            )
-        })
-    }
-
-    fn prepare(&mut self, sample_rate: u32, _max_block: usize) {
-        let safe_rate = line_rate(sample_rate);
-        self.combs = COMB_LENGTHS
-            .into_iter()
-            .map(|length| DelayLine::new(line_length(length, safe_rate)))
-            .collect();
-        self.allpasses = ALLPASS_LENGTHS
-            .into_iter()
-            .map(|length| DelayLine::new(line_length(length, safe_rate)))
-            .collect();
-        self.damping_coefficient = damping_at(self.damping, safe_rate);
-    }
-    fn process(&mut self, _ctx: &ProcessCtx, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
+impl SchroederReverb {
+    fn run(
+        &mut self,
+        inputs: &[&[f32]],
+        outputs: &mut [&mut [f32]],
+        wet_at_frame: impl Fn(usize) -> f32,
+    ) -> usize {
         let channels = inputs.len().min(outputs.len()).min(2);
         let frames = inputs
             .iter()
@@ -180,9 +166,10 @@ impl Processor for SchroederReverb {
             .min()
             .unwrap_or(0);
         if self.combs.is_empty() {
-            return;
+            return 0;
         }
         for frame in 0..frames {
+            let wet = wet_at_frame(frame);
             let mono = inputs[..channels]
                 .iter()
                 .map(|channel| channel[frame])
@@ -210,8 +197,87 @@ impl Processor for SchroederReverb {
                 outputs[channel][frame] = if self.bypass {
                     input
                 } else {
-                    input * (1.0 - self.wet) + reverberant * self.wet
+                    input * (1.0 - wet) + reverberant * wet
                 };
+            }
+        }
+        frames
+    }
+}
+
+impl Processor for SchroederReverb {
+    fn history_samples(&self) -> u32 {
+        let delay = self
+            .combs
+            .iter()
+            .map(|line| line.samples.len())
+            .max()
+            .unwrap_or(0);
+        let delay = u32::try_from(delay).unwrap_or(u32::MAX);
+        let comb = if self.damping_coefficient >= 1.0 {
+            // The zero-initialized feedback filter never changes in this case.
+            f64::from(delay)
+        } else {
+            let damping = f64::from(self.damping_coefficient);
+            let feedback = f64::from(self.feedback());
+            (f64::from(delay) + 1.0 / (1.0 - damping)) * 32.0 / (1.0 - feedback)
+        };
+        let comb = libm::ceil(comb) as u32;
+        self.allpasses.iter().fold(comb, |total, line| {
+            total.saturating_add(
+                u32::try_from(line.samples.len())
+                    .unwrap_or(u32::MAX)
+                    .saturating_mul(crate::processor::settling_samples(0.5)),
+            )
+        })
+    }
+
+    /// The wet mix.
+    fn control_params(&self) -> usize {
+        1
+    }
+
+    fn control(&mut self, span: &crate::ControlSpan<'_>) {
+        let (&[wet], &[next_wet]) = (span.from, span.to) else {
+            return;
+        };
+        let wet = unit(wet, 0.25);
+        if span.is_steady() {
+            self.wet = wet;
+            self.ramp = None;
+            return;
+        }
+        self.ramp = Some(WetRamp {
+            from: wet,
+            change: unit(next_wet, 0.25) - wet,
+            phase: span.phase,
+        });
+    }
+
+    fn prepare(&mut self, sample_rate: u32, _max_block: usize) {
+        let safe_rate = line_rate(sample_rate);
+        self.combs = COMB_LENGTHS
+            .into_iter()
+            .map(|length| DelayLine::new(line_length(length, safe_rate)))
+            .collect();
+        self.allpasses = ALLPASS_LENGTHS
+            .into_iter()
+            .map(|length| DelayLine::new(line_length(length, safe_rate)))
+            .collect();
+        self.damping_coefficient = damping_at(self.damping, safe_rate);
+    }
+    fn process(&mut self, _ctx: &ProcessCtx, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) {
+        match self.ramp {
+            None => {
+                let steady = self.wet;
+                self.run(inputs, outputs, |_| steady);
+            }
+            Some(ramp) => {
+                let frames = self.run(inputs, outputs, |frame| ramp.at(frame));
+                self.ramp = Some(WetRamp {
+                    phase: ramp.phase.saturating_add(frames),
+                    ..ramp
+                });
             }
         }
     }

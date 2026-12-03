@@ -1,7 +1,9 @@
+use crate::keyed::{self, NumberSegment, Segment};
 use crate::{EvaluatedVisual, SampleContext};
 use alpha2_model::{
-    Animated, AnimatedPoint, EffectValue, GradientStop, Insets, Keyframe, LayoutLength,
-    LayoutOffset, LayoutSize, Paint, Path, PointKeyframe, Vec2, VisualProperties,
+    Animated, AnimatedPoint, EffectValue, Extrapolation, GradientStop, Insets, Interpolation,
+    Keyframe, LayoutLength, LayoutOffset, LayoutSize, MotionPath, Orient, Paint, Path,
+    PointKeyframe, Vec2, VisualProperties,
 };
 use alpha2_time::MediaTime;
 
@@ -16,12 +18,135 @@ pub fn sample_visual(
     aspect: f64,
     context: &SampleContext<'_>,
 ) -> EvaluatedVisual {
+    let rotation = evaluate_scalar(&properties.rotation_degrees, time, context);
     EvaluatedVisual {
         position: sample_point(&properties.position, time, aspect, context),
         anchor: properties.anchor,
         scale: evaluate_vec2(&properties.scale, time, context),
-        rotation_degrees: evaluate_scalar(&properties.rotation_degrees, time, context),
+        rotation_degrees: match properties.orient {
+            Orient::None => rotation,
+            Orient::Path => finite_f32(
+                f64::from(rotation) + path_angle(&properties.position, time, aspect, context),
+            ),
+        },
         opacity: evaluate_scalar(&properties.opacity, time, context).clamp(0.0, 1.0),
+    }
+}
+
+pub(crate) fn screen_aspect(aspect: f64) -> f64 {
+    if aspect.is_finite() && aspect > 0.0 {
+        aspect
+    } else {
+        1.0
+    }
+}
+
+pub(crate) fn motion_segments(
+    motion: &MotionPath,
+    aspect: f64,
+) -> (Vec<alpha2_geometry::kurbo::PathSeg>, bool) {
+    use alpha2_geometry::kurbo::{CubicBez, PathSeg, Point, Vec2 as Vector};
+    let Some(subpath) = motion.path.subpaths.first() else {
+        return (Vec::new(), false);
+    };
+    let point = |value: Vec2| Point::new(f64::from(value.x) * aspect, f64::from(value.y));
+    let vector = |value: Vec2| Vector::new(f64::from(value.x) * aspect, f64::from(value.y));
+    let vertices = &subpath.vertices;
+    let joined = vertices
+        .iter()
+        .zip(vertices.iter().skip(1).chain(vertices.first()))
+        .take(if subpath.closed {
+            vertices.len()
+        } else {
+            vertices.len().saturating_sub(1)
+        });
+    let segments = joined
+        .map(|(from, to)| {
+            PathSeg::Cubic(CubicBez::new(
+                point(from.point),
+                point(from.point) + vector(from.out_tangent),
+                point(to.point) + vector(to.in_tangent),
+                point(to.point),
+            ))
+        })
+        .collect();
+    (segments, subpath.closed)
+}
+
+fn degrees(direction: alpha2_geometry::kurbo::Vec2) -> f64 {
+    if direction.x == 0.0 && direction.y == 0.0 {
+        0.0
+    } else {
+        libm::atan2(direction.y, direction.x).to_degrees()
+    }
+}
+
+/// The clockwise angle in degrees of a position's path where the position is at `time`,
+/// measured from the positive x axis in a space `aspect` wide per unit high: the direction of
+/// its spatial curve between keyframes, or of the path of a `path` position. 0 for a position
+/// with no path.
+///
+/// It is the path's direction, not the travel's: a value that backs up along its path, by an
+/// overshooting curve or a mirrored `ping_pong` pass, keeps pointing forwards. While a keyed
+/// position holds or stands still it keeps the direction the next move starts with, or after
+/// the last move the one that move ended with.
+#[must_use]
+pub fn path_angle(
+    animation: &AnimatedPoint,
+    time: MediaTime,
+    aspect: f64,
+    context: &SampleContext<'_>,
+) -> f64 {
+    let aspect = screen_aspect(aspect);
+    match animation {
+        AnimatedPoint::Constant { .. } | AnimatedPoint::Data(_) | AnimatedPoint::Split { .. } => {
+            0.0
+        }
+        AnimatedPoint::Path(motion) => {
+            let (segments, closed) = motion_segments(motion, aspect);
+            let distance = f64::from(evaluate_scalar(&motion.distance, time, context));
+            degrees(alpha2_geometry::spatial::along_path(&segments, closed, distance).1)
+        }
+        AnimatedPoint::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => {
+            let point = |value: Vec2| {
+                alpha2_geometry::kurbo::Point::new(f64::from(value.x) * aspect, f64::from(value.y))
+            };
+            let vector = |value: Vec2| {
+                alpha2_geometry::kurbo::Vec2::new(f64::from(value.x) * aspect, f64::from(value.y))
+            };
+            let direction = |index: usize, amount: f64| {
+                let (left, right) = (keyframes.get(index)?, keyframes.get(index + 1)?);
+                if matches!(left.interpolation, Interpolation::Hold) {
+                    return None;
+                }
+                alpha2_geometry::spatial::direction_along(
+                    point(left.value),
+                    vector(left.out_tangent),
+                    vector(right.in_tangent),
+                    point(right.value),
+                    amount,
+                )
+            };
+            let index_of =
+                |key: &PointKeyframe| keyframes.partition_point(|other| other.time < key.time);
+            let (segment, _) = keyed::read(keyframes, *before, *after, time);
+            let (at, own) = match segment.timed() {
+                Segment::Empty => return 0.0,
+                Segment::At(key) => (index_of(key), None),
+                Segment::Between(left, _, amount) => {
+                    let index = index_of(left);
+                    (index, direction(index, amount.clamp(0.0, 1.0)))
+                }
+            };
+            let found = own
+                .or_else(|| (at..keyframes.len()).find_map(|index| direction(index, 0.0)))
+                .or_else(|| (0..at).rev().find_map(|index| direction(index, 1.0)));
+            found.map_or(0.0, degrees)
+        }
     }
 }
 
@@ -31,14 +156,43 @@ fn evaluate_vec2(animation: &Animated<Vec2>, time: MediaTime, context: &SampleCo
         Animated::Data(binding) => {
             crate::data::bound_vec2(binding, time, context).unwrap_or_default()
         }
-        Animated::Keyframes { keyframes } => match segment(keyframes, time) {
-            Segment::Between(left, right, amount) => Vec2::new(
-                interpolate_f32(left.value.x, right.value.x, amount),
-                interpolate_f32(left.value.y, right.value.y, amount),
-            ),
-            Segment::At(keyframe) => keyframe.value,
-            Segment::Empty => Vec2::default(),
-        },
+        Animated::Split { channels } => {
+            let [x, y] = channel_values(channels, time, context);
+            Vec2::new(x, y)
+        }
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => keyed_vec2(keyframes, *before, *after, time),
+    }
+}
+
+#[inline(never)]
+fn keyed_vec2(
+    keyframes: &[Keyframe<Vec2>],
+    before: Extrapolation,
+    after: Extrapolation,
+    time: MediaTime,
+) -> Vec2 {
+    let (segment, passes) = keyed::read(keyframes, before, after, time);
+    let (Some(first), Some(last)) = (keyframes.first(), keyframes.last()) else {
+        return Vec2::default();
+    };
+    match segment.timed() {
+        Segment::At(keyframe) if passes == 0 => keyframe.value,
+        segment => {
+            let component = |read: fn(&Vec2) -> f32| {
+                let wide = timed_number(&segment, read);
+                finite_f32(offset_by_passes(
+                    wide,
+                    passes,
+                    read(&first.value),
+                    read(&last.value),
+                ))
+            };
+            Vec2::new(component(|value| value.x), component(|value| value.y))
+        }
     }
 }
 
@@ -55,10 +209,10 @@ pub fn sample_vec2(
 
 /// Samples one animated scalar with the project's keyframe semantics.
 ///
-/// Times outside the keyframes clamp to the first or last value, and a
-/// [`alpha2_model::Interpolation::Hold`] segment keeps its left value. Interpolation is numeric,
-/// so a rotation from 0 to 720 degrees turns twice. A data binding reads its channel through
-/// `context`, and is zero without a value.
+/// Times outside the keyframes follow the value's `before` and `after`, which hold the first or
+/// last value unless set, and a [`alpha2_model::Interpolation::Hold`] segment keeps its left
+/// value. Interpolation is numeric, so a rotation from 0 to 720 degrees turns twice. A data
+/// binding reads its channel through `context`, and is zero without a value.
 #[must_use]
 pub fn sample_scalar(
     animation: &Animated<f32>,
@@ -72,14 +226,88 @@ fn evaluate_scalar(animation: &Animated<f32>, time: MediaTime, context: &SampleC
     match animation {
         Animated::Constant { value } => *value,
         Animated::Data(binding) => crate::data::bound_scalar(binding, time, context).unwrap_or(0.0),
-        Animated::Keyframes { keyframes } => match segment(keyframes, time) {
-            Segment::Between(left, right, amount) => {
-                interpolate_f32(left.value, right.value, amount)
-            }
-            Segment::At(keyframe) => keyframe.value,
-            Segment::Empty => 0.0,
-        },
+        Animated::Split { .. } => 0.0,
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => keyed_scalar(keyframes, *before, *after, time),
     }
+}
+
+#[inline(never)]
+fn keyed_scalar(
+    keyframes: &[Keyframe<f32>],
+    before: Extrapolation,
+    after: Extrapolation,
+    time: MediaTime,
+) -> f32 {
+    let (segment, passes) = keyed::read(keyframes, before, after, time);
+    let (Some(first), Some(last)) = (keyframes.first(), keyframes.last()) else {
+        return 0.0;
+    };
+    match segment {
+        NumberSegment::Timed(Segment::At(keyframe)) if passes == 0 => keyframe.value,
+        segment => {
+            let wide = number(&segment, |value| *value);
+            finite_f32(offset_by_passes(wide, passes, first.value, last.value))
+        }
+    }
+}
+
+fn channel_values<const N: usize>(
+    channels: &[Animated<f32>],
+    time: MediaTime,
+    context: &SampleContext<'_>,
+) -> [f32; N] {
+    std::array::from_fn(|index| {
+        channels
+            .get(index)
+            .map_or(0.0, |channel| evaluate_scalar(channel, time, context))
+    })
+}
+
+fn timed_number<T>(segment: &Segment<'_, Keyframe<T>>, read: impl Fn(&T) -> f32) -> f64 {
+    match segment {
+        Segment::Empty => 0.0,
+        Segment::At(keyframe) => f64::from(read(&keyframe.value)),
+        Segment::Between(left, right, amount) => {
+            lerp(read(&left.value), read(&right.value), *amount)
+        }
+    }
+}
+
+fn number<T>(segment: &NumberSegment<'_, Keyframe<T>>, read: impl Fn(&T) -> f32) -> f64 {
+    match segment {
+        NumberSegment::Timed(segment) => timed_number(segment, read),
+        NumberSegment::Curve(left, right, curve, progress) => {
+            curve.value(read(&left.value), read(&right.value), *progress)
+        }
+        NumberSegment::Line {
+            left,
+            right,
+            curve,
+            at_end,
+            outside,
+        } => {
+            let (from, to) = (read(&left.value), read(&right.value));
+            f64::from(if *at_end { to } else { from })
+                + curve.end_slope(from, to, *at_end) * outside
+        }
+    }
+}
+
+fn lerp(start: f32, end: f32, amount: f64) -> f64 {
+    f64::from(start) + (f64::from(end) - f64::from(start)) * amount
+}
+
+fn offset_by_passes(value: f64, passes: i64, first: f32, last: f32) -> f64 {
+    if passes == 0 {
+        return value;
+    }
+    #[expect(clippy::cast_precision_loss, reason = "a count of passes")]
+    let passes = passes as f64;
+    value + passes * (f64::from(last) - f64::from(first))
 }
 
 /// Samples a position that may move along spatial curves.
@@ -97,74 +325,87 @@ pub fn sample_point(
 ) -> Vec2 {
     match animation {
         AnimatedPoint::Constant { value } => *value,
+        moving => moving_point(moving, time, aspect, context),
+    }
+}
+
+#[inline(never)]
+fn moving_point(
+    animation: &AnimatedPoint,
+    time: MediaTime,
+    aspect: f64,
+    context: &SampleContext<'_>,
+) -> Vec2 {
+    match animation {
+        AnimatedPoint::Constant { value } => *value,
         AnimatedPoint::Data(binding) => {
             crate::data::bound_vec2(binding, time, context).unwrap_or_default()
         }
-        AnimatedPoint::Keyframes { keyframes } => match point_segment(keyframes, time) {
-            PointSegment::At(value) => value,
-            PointSegment::Between(left, right, amount) => {
-                if left.out_tangent.is_zero() && right.in_tangent.is_zero() {
-                    return Vec2::new(
-                        interpolate_f32(left.value.x, right.value.x, amount),
-                        interpolate_f32(left.value.y, right.value.y, amount),
-                    );
-                }
-                let aspect = if aspect.is_finite() && aspect > 0.0 {
-                    aspect
-                } else {
-                    1.0
-                };
-                let point = |value: Vec2| {
-                    alpha2_geometry::kurbo::Point::new(
-                        f64::from(value.x) * aspect,
-                        f64::from(value.y),
-                    )
-                };
-                let vector = |value: Vec2| {
-                    alpha2_geometry::kurbo::Vec2::new(
-                        f64::from(value.x) * aspect,
-                        f64::from(value.y),
-                    )
-                };
-                let at = alpha2_geometry::spatial::point_along(
-                    point(left.value),
-                    vector(left.out_tangent),
-                    vector(right.in_tangent),
-                    point(right.value),
-                    amount,
-                );
-                Vec2::new(finite_f32(at.x / aspect), finite_f32(at.y))
-            }
-        },
+        AnimatedPoint::Split { channels } => {
+            let [x, y] = channel_values(channels, time, context);
+            Vec2::new(x, y)
+        }
+        AnimatedPoint::Path(motion) => {
+            let aspect = screen_aspect(aspect);
+            let (segments, closed) = motion_segments(motion, aspect);
+            let distance = f64::from(evaluate_scalar(&motion.distance, time, context));
+            let (at, _) = alpha2_geometry::spatial::along_path(&segments, closed, distance);
+            Vec2::new(finite_f32(at.x / aspect), finite_f32(at.y))
+        }
+        AnimatedPoint::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => keyed_point(keyframes, *before, *after, time, aspect),
     }
 }
 
-enum PointSegment<'a> {
-    At(Vec2),
-    Between(&'a PointKeyframe, &'a PointKeyframe, f64),
-}
-
-fn point_segment(keyframes: &[PointKeyframe], time: MediaTime) -> PointSegment<'_> {
-    let next = keyframes.partition_point(|keyframe| keyframe.time <= time);
-    if next == 0 {
-        return PointSegment::At(
-            keyframes
-                .first()
-                .map_or_else(Vec2::default, |key| key.value),
+fn keyed_point(
+    keyframes: &[PointKeyframe],
+    before: Extrapolation,
+    after: Extrapolation,
+    time: MediaTime,
+    aspect: f64,
+) -> Vec2 {
+    let (segment, passes) = keyed::read(keyframes, before, after, time);
+    let (Some(first), Some(last)) = (keyframes.first(), keyframes.last()) else {
+        return Vec2::default();
+    };
+    let moved = |x: f64, y: f64| {
+        Vec2::new(
+            finite_f32(offset_by_passes(x, passes, first.value.x, last.value.x)),
+            finite_f32(offset_by_passes(y, passes, first.value.y, last.value.y)),
+        )
+    };
+    let (left, right, amount) = match segment.timed() {
+        Segment::Empty => return Vec2::default(),
+        Segment::At(keyframe) if passes == 0 => return keyframe.value,
+        Segment::At(keyframe) => {
+            return moved(f64::from(keyframe.value.x), f64::from(keyframe.value.y));
+        }
+        Segment::Between(left, right, amount) => (left, right, amount),
+    };
+    if left.out_tangent.is_zero() && right.in_tangent.is_zero() {
+        return moved(
+            lerp(left.value.x, right.value.x, amount),
+            lerp(left.value.y, right.value.y, amount),
         );
     }
-    let left = &keyframes[next - 1];
-    let Some(right) = keyframes.get(next) else {
-        return PointSegment::At(left.value);
+    let aspect = screen_aspect(aspect);
+    let point = |value: Vec2| {
+        alpha2_geometry::kurbo::Point::new(f64::from(value.x) * aspect, f64::from(value.y))
     };
-    if time == left.time {
-        return PointSegment::At(left.value);
-    }
-    let progress = interpolation_amount(left.time, right.time, time);
-    match left.interpolation.amount(progress) {
-        Some(amount) => PointSegment::Between(left, right, amount),
-        None => PointSegment::At(left.value),
-    }
+    let vector = |value: Vec2| {
+        alpha2_geometry::kurbo::Vec2::new(f64::from(value.x) * aspect, f64::from(value.y))
+    };
+    let at = alpha2_geometry::spatial::point_along(
+        point(left.value),
+        vector(left.out_tangent),
+        vector(right.in_tangent),
+        point(right.value),
+        amount,
+    );
+    moved(at.x / aspect, at.y)
 }
 
 /// Nearest finite `f32`; NaN becomes zero.
@@ -185,8 +426,12 @@ pub fn sample_path(animation: &Animated<Path>, time: MediaTime) -> alpha2_geomet
     use alpha2_geometry::{EvaluatedPath, EvaluatedSubpath, EvaluatedVertex};
     match animation {
         Animated::Constant { value } => EvaluatedPath::from(value),
-        Animated::Data(_) => EvaluatedPath::default(),
-        Animated::Keyframes { keyframes } => match segment(keyframes, time) {
+        Animated::Data(_) | Animated::Split { .. } => EvaluatedPath::default(),
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => match segment(keyframes, *before, *after, time) {
             Segment::At(keyframe) => EvaluatedPath::from(&keyframe.value),
             Segment::Empty => EvaluatedPath::default(),
             Segment::Between(left, right, amount) => {
@@ -235,10 +480,14 @@ pub fn sample_path(animation: &Animated<Path>, time: MediaTime) -> alpha2_geomet
 pub fn sample_paint(animation: &Animated<Paint>, time: MediaTime) -> Paint {
     match animation {
         Animated::Constant { value } => value.clone(),
-        Animated::Data(_) => Paint::Solid {
+        Animated::Data(_) | Animated::Split { .. } => Paint::Solid {
             color: alpha2_model::Rgba::new(0.0, 0.0, 0.0, 0.0),
         },
-        Animated::Keyframes { keyframes } => match segment(keyframes, time) {
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => match segment(keyframes, *before, *after, time) {
             Segment::At(keyframe) => keyframe.value.clone(),
             Segment::Empty => Paint::Solid {
                 color: alpha2_model::Rgba::new(0.0, 0.0, 0.0, 0.0),
@@ -369,6 +618,13 @@ pub fn sample_effect_param(
         value,
         interpolated: false,
     };
+    let interpolated = |value: EffectValue| EffectParamValue {
+        value,
+        interpolated: true,
+    };
+    let between = |left: EffectValue, right: EffectValue, amount: f64| {
+        interpolate_value(left, right, amount).map_or_else(|| authored(left), interpolated)
+    };
     match animation {
         Animated::Data(binding) => {
             let value = match crate::data::bound_vec2(binding, time, context) {
@@ -385,19 +641,77 @@ pub fn sample_effect_param(
             }
         }
         Animated::Constant { value } => authored(*value),
-        Animated::Keyframes { keyframes } => match segment(keyframes, time) {
-            Segment::Between(left, right, amount) => {
-                interpolate_value(left.value, right.value, amount).map_or_else(
-                    || authored(left.value),
-                    |value| EffectParamValue {
-                        value,
-                        interpolated: true,
-                    },
-                )
+        Animated::Split { channels } => interpolated(if channels.len() == 4 {
+            EffectValue::Vec4(channel_values(channels, time, context))
+        } else {
+            EffectValue::Vec2(channel_values(channels, time, context))
+        }),
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => {
+            let (segment, passes) = keyed::read(keyframes, *before, *after, time);
+            if let Some(value) = repeat_offset_value(keyframes, &segment, passes) {
+                return interpolated(value);
             }
-            Segment::At(keyframe) => authored(keyframe.value),
-            Segment::Empty => authored(EffectValue::Float(0.0)),
-        },
+            match &segment {
+                NumberSegment::Curve(left, right, ..) | NumberSegment::Line { left, right, .. }
+                    if matches!(
+                        (left.value, right.value),
+                        (EffectValue::Float(_), EffectValue::Float(_))
+                    ) =>
+                {
+                    interpolated(EffectValue::Float(finite_f32(number(&segment, |value| {
+                        float(*value)
+                    }))))
+                }
+                _ => match segment.timed() {
+                    Segment::Between(left, right, amount) => {
+                        between(left.value, right.value, amount)
+                    }
+                    Segment::At(keyframe) => authored(keyframe.value),
+                    Segment::Empty => authored(EffectValue::Float(0.0)),
+                },
+            }
+        }
+    }
+}
+
+const fn float(value: EffectValue) -> f32 {
+    match value {
+        EffectValue::Float(value) => value,
+        _ => 0.0,
+    }
+}
+
+fn repeat_offset_value(
+    keyframes: &[Keyframe<EffectValue>],
+    segment: &NumberSegment<'_, Keyframe<EffectValue>>,
+    passes: i64,
+) -> Option<EffectValue> {
+    if passes == 0 {
+        return None;
+    }
+    let (first, last) = (keyframes.first()?.value, keyframes.last()?.value);
+    let component = |index: usize| {
+        let read = |value: &EffectValue| match value {
+            EffectValue::Float(value) => *value,
+            EffectValue::Vec2(values) => values.get(index).copied().unwrap_or_default(),
+            EffectValue::Vec4(values) => values.get(index).copied().unwrap_or_default(),
+            EffectValue::Color(_) | EffectValue::Enum(_) | EffectValue::Bool(_) => 0.0,
+        };
+        let wide = match first {
+            EffectValue::Float(_) => number(segment, read),
+            _ => timed_number(&segment.timed(), read),
+        };
+        finite_f32(offset_by_passes(wide, passes, read(&first), read(&last)))
+    };
+    match first {
+        EffectValue::Float(_) => Some(EffectValue::Float(component(0))),
+        EffectValue::Vec2(_) => Some(EffectValue::Vec2([component(0), component(1)])),
+        EffectValue::Vec4(_) => Some(EffectValue::Vec4(std::array::from_fn(component))),
+        EffectValue::Color(_) | EffectValue::Enum(_) | EffectValue::Bool(_) => None,
     }
 }
 
@@ -432,9 +746,13 @@ pub fn sample_rgba(
     time: MediaTime,
 ) -> alpha2_model::Rgba {
     match animation {
-        Animated::Data(_) => alpha2_model::Rgba::new(0.0, 0.0, 0.0, 0.0),
+        Animated::Data(_) | Animated::Split { .. } => alpha2_model::Rgba::new(0.0, 0.0, 0.0, 0.0),
         Animated::Constant { value } => *value,
-        Animated::Keyframes { keyframes } => match segment(keyframes, time) {
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => match segment(keyframes, *before, *after, time) {
             Segment::At(keyframe) => keyframe.value,
             Segment::Empty => alpha2_model::Rgba::new(0.0, 0.0, 0.0, 0.0),
             Segment::Between(left, right, amount) => {
@@ -472,39 +790,25 @@ fn interpolate_color(start: [f32; 4], end: [f32; 4], amount: f64) -> [f32; 4] {
     color
 }
 
-enum Segment<'a, T> {
-    /// Before the first, after the last, or inside a held segment.
-    At(&'a Keyframe<T>),
-    /// Inside an interpolated segment, this fraction of the way to the right.
-    Between(&'a Keyframe<T>, &'a Keyframe<T>, f64),
-    /// No keyframes; validation rejects this.
-    Empty,
-}
-
-fn segment<T>(keyframes: &[Keyframe<T>], time: MediaTime) -> Segment<'_, T> {
-    let next = keyframes.partition_point(|keyframe| keyframe.time <= time);
-    if next == 0 {
-        return keyframes.first().map_or(Segment::Empty, Segment::At);
-    }
-    let left = &keyframes[next - 1];
-    let Some(right) = keyframes.get(next) else {
-        return Segment::At(left);
-    };
-    // On a keyframe the value is the authored one, whatever the curve.
-    if time == left.time {
-        return Segment::At(left);
-    }
-    let progress = interpolation_amount(left.time, right.time, time);
-    match left.interpolation.amount(progress) {
-        Some(amount) => Segment::Between(left, right, amount),
-        None => Segment::At(left),
-    }
+fn segment<T>(
+    keyframes: &[Keyframe<T>],
+    before: Extrapolation,
+    after: Extrapolation,
+    time: MediaTime,
+) -> Segment<'_, Keyframe<T>> {
+    keyed::read(keyframes, before, after, time).0.timed()
 }
 
 #[allow(clippy::cast_precision_loss)]
 pub(crate) fn interpolation_amount(start: MediaTime, end: MediaTime, time: MediaTime) -> f64 {
-    (i128::from(time.ticks()) - i128::from(start.ticks())) as f64
-        / (i128::from(end.ticks()) - i128::from(start.ticks())) as f64
+    let (start, end, time) = (start.ticks(), end.ticks(), time.ticks());
+    match (time.checked_sub(start), end.checked_sub(start)) {
+        (Some(elapsed), Some(length)) => elapsed as f64 / length as f64,
+        _ => {
+            (i128::from(time) - i128::from(start)) as f64
+                / (i128::from(end) - i128::from(start)) as f64
+        }
+    }
 }
 
 /// Linear interpolation clamped to finite `f32`, since overshoot can exceed its range.
@@ -519,8 +823,12 @@ pub(crate) fn interpolate_f32(start: f32, end: f32, amount: f64) -> f32 {
 pub fn sample_insets(animation: &Animated<Insets>, time: MediaTime) -> [f32; 4] {
     match animation {
         Animated::Constant { value } => value.sides().map(LayoutSize::value),
-        Animated::Data(_) => [0.0; 4],
-        Animated::Keyframes { keyframes } => match segment(keyframes, time) {
+        Animated::Data(_) | Animated::Split { .. } => [0.0; 4],
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => match segment(keyframes, *before, *after, time) {
             Segment::Between(left, right, amount) => {
                 let (from, to) = (left.value.sides(), right.value.sides());
                 std::array::from_fn(|side| {
@@ -538,8 +846,12 @@ pub fn sample_insets(animation: &Animated<Insets>, time: MediaTime) -> [f32; 4] 
 pub fn sample_size(animation: &Animated<LayoutSize>, time: MediaTime) -> f32 {
     match animation {
         Animated::Constant { value } => value.value(),
-        Animated::Data(_) => 0.0,
-        Animated::Keyframes { keyframes } => match segment(keyframes, time) {
+        Animated::Data(_) | Animated::Split { .. } => 0.0,
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => match segment(keyframes, *before, *after, time) {
             Segment::Between(left, right, amount) => {
                 interpolate_f32(left.value.value(), right.value.value(), amount)
             }
@@ -555,8 +867,12 @@ pub fn sample_offset(animation: &Animated<LayoutOffset>, time: MediaTime) -> Vec
     let vector = |offset: &LayoutOffset| Vec2::new(offset.x.value(), offset.y.value());
     match animation {
         Animated::Constant { value } => vector(value),
-        Animated::Data(_) => Vec2::default(),
-        Animated::Keyframes { keyframes } => match segment(keyframes, time) {
+        Animated::Data(_) | Animated::Split { .. } => Vec2::default(),
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => match segment(keyframes, *before, *after, time) {
             Segment::Between(left, right, amount) => Vec2::new(
                 interpolate_f32(left.value.x.value(), right.value.x.value(), amount),
                 interpolate_f32(left.value.y.value(), right.value.y.value(), amount),
@@ -572,8 +888,12 @@ pub fn sample_offset(animation: &Animated<LayoutOffset>, time: MediaTime) -> Vec
 pub fn sample_length(animation: &Animated<LayoutLength>, time: MediaTime) -> LayoutLength {
     match animation {
         Animated::Constant { value } => *value,
-        Animated::Data(_) => LayoutLength::Fraction(0.0),
-        Animated::Keyframes { keyframes } => match segment(keyframes, time) {
+        Animated::Data(_) | Animated::Split { .. } => LayoutLength::Fraction(0.0),
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => match segment(keyframes, *before, *after, time) {
             Segment::Between(left, right, amount) => left.value.with_value(interpolate_f32(
                 left.value.value(),
                 right.value.value(),
@@ -586,17 +906,22 @@ pub fn sample_length(animation: &Animated<LayoutLength>, time: MediaTime) -> Lay
 }
 
 /// Samples a non-interpolating value: the last keyframe at or before `time`, else the first.
+/// Outside the keyframes `time` is first mapped by the value's `before` and `after`.
 #[must_use]
 pub fn sample_hold<T: Clone + Default>(animation: &Animated<T>, time: MediaTime) -> T {
     match animation {
         Animated::Constant { value } => value.clone(),
-        Animated::Data(_) => T::default(),
-        Animated::Keyframes { keyframes } => {
-            let next = keyframes.partition_point(|keyframe| keyframe.time <= time);
-            keyframes
-                .get(next.saturating_sub(1))
-                .map(|keyframe| keyframe.value.clone())
-                .unwrap_or_default()
-        }
+        Animated::Data(_) | Animated::Split { .. } => T::default(),
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => keyed::held(keyframes, *before, *after, time)
+            .map(|keyframe| keyframe.value.clone())
+            .unwrap_or_default(),
     }
 }
+
+#[cfg(test)]
+#[path = "animation_tests.rs"]
+mod tests;

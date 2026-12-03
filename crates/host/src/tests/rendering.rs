@@ -76,6 +76,75 @@ fn a_reversed_clip_exports_its_frames_in_reverse_order() {
     std::fs::remove_dir_all(&directory).ok();
 }
 
+#[test]
+fn a_clip_on_a_time_curve_exports_the_frames_its_curve_names() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("time-curve");
+    let end_ticks = alpha2_time::TICKS_PER_SECOND;
+    let assets = HashMap::from([("video-source".to_owned(), corpus("frame-index-90fps.mov"))]);
+    let mut project: Value = serde_json::from_str(include_str!(
+        "../../../../tests/cases/host-video-export-project.json"
+    ))
+    .expect("video export project");
+    let clip = &mut project["timeline"]["tracks"][0]["clips"][0];
+    clip["source_range"]["end"] = json!(40_000);
+    clip["time_map"] = json!({ "type": "curve", "keyframes": [
+        { "time": 0, "source_time": 0,
+          "interpolation": { "type": "value_bezier", "leave": 0, "arrive": 0 } },
+        { "time": 40_000, "source_time": 24_000, "interpolation": { "type": "hold" } },
+        { "time": 60_000, "source_time": 24_000, "interpolation": { "type": "linear" } },
+        { "time": 120_000, "source_time": 0, "interpolation": { "type": "linear" } },
+    ] });
+    let eased = [0_u64, 0, 1, 3, 6, 9, 11, 14, 16, 17];
+    let held = [18; 5];
+    let falling = [18, 16, 15, 14, 13, 12, 10, 9, 8, 7, 6, 4, 3, 2, 1];
+    let named = [&eased[..], &held[..], &falling[..]].concat();
+    for (name, renderer) in [
+        ("configured", None),
+        ("cpu", Some(crate::config::RendererPolicy::Cpu)),
+    ] {
+        let output = directory.join(format!("{name}.mp4"));
+        let mut host = match renderer {
+            None => create_host(VideoDecodePolicy::Software),
+            Some(renderer) => create_host_with(VideoDecodePolicy::Software, renderer),
+        }
+        .expect("host");
+        host.export(
+            &project.to_string(),
+            &crate::tests::locations(&assets),
+            &HashMap::new(),
+            Vec::new(),
+            0,
+            end_ticks,
+            RateRequest { num: 30, den: 1 },
+            false,
+            crate::protocol::ResolvedFormat {
+                container: alpha2_media::Container::Mp4,
+                video: NativeVideoCodec::Mpeg4Part2,
+                audio: NativeAudioCodec::Aac,
+                pixels: alpha2_media::PixelLayout::YUV420P,
+            },
+            None,
+            VideoQualityRequest::Level(QualityLevel::VeryHigh),
+            AudioQualityRequest::Level(QualityLevel::High),
+            None,
+            &output,
+            &mut |_| Ok(()),
+        )
+        .expect("export");
+        let shown = decoded_luma(&output)
+            .iter()
+            .map(|luma| {
+                let pixels = u64::try_from(luma.len()).expect("pixels");
+                let sum = luma.iter().map(|&value| u64::from(value)).sum::<u64>();
+                (sum + 3 * pixels).saturating_sub(16 * pixels) / (6 * pixels)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(shown, named, "{name}");
+    }
+    std::fs::remove_dir_all(&directory).ok();
+}
+
 fn decoded_left(path: &Path, sample_rate: u32) -> Vec<f32> {
     let mut audio = alpha2_native::NativeAudioDecoder::open(path, sample_rate).expect("open audio");
     let cancel = CancelToken::default();
@@ -703,6 +772,7 @@ fn a_declared_color_wins_on_the_native_frame_paths() {
         clip_id: ClipId::new("video-clip").expect("clip ID"),
         source_id: source.clone(),
         media_time: MediaTime::ZERO,
+        following: false,
     };
     let assets = HashMap::from([(source.as_str().to_owned(), corpus("hdr-pq-untagged.mp4"))]);
     let mut state =
@@ -970,6 +1040,119 @@ fn each_export_renders_the_runtime_effects_its_own_request_defines() {
     )
     .expect_err("two definitions of one id@version");
     assert_eq!(error.code, "INVALID_INPUT", "{}", error.message);
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+fn export_generated(
+    renderer: crate::config::RendererPolicy,
+    generator: &Value,
+    effects: &Value,
+    output: &Path,
+) -> Result<Value, HostError> {
+    let end = alpha2_time::TICKS_PER_SECOND / 5;
+    let request = json!({
+        "protocolVersion": 2, "operation": "export", "requestId": "generated",
+        "project": {
+            "schema_version": 1, "id": "generated", "name": "Generated",
+            "settings": {"width": 64, "height": 48, "frame_rate": {"num": 25, "den": 1}, "sample_rate": 48000},
+            "sources": [
+                {"id": "made", "kind": "generated", "generator": generator},
+                {"id": "spare", "kind": "generated", "generator": {"type": "effect",
+                    "effect": {"id": "test.halves", "version": 1}}}
+            ],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [{
+                "id": "clip", "source_id": "made",
+                "timeline_range": {"start": 0, "end": end},
+                "source_range": {"start": 0, "end": end}
+            }]}]}
+        },
+        "assets": {},
+        "effects": effects,
+        "startTicks": 0, "endTicks": end,
+        "frameRate": {"num": 25, "den": 1},
+        "includeAudio": false,
+        "videoCodec": "mpeg4-part2",
+        "videoQuality": "very-high",
+        "output": output
+    });
+    let mut host = crate::create_host_with(VideoDecodePolicy::Software, renderer)?;
+    host.handle(
+        parse_request(&request.to_string()).expect("request"),
+        &mut |_| Ok(()),
+    )
+}
+
+#[test]
+fn a_request_defines_a_generator_and_the_cpu_renderer_refuses_it_only_when_drawn() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("generators");
+    let halves = json!({"id": "test.halves", "version": 1, "kind": "generator",
+        "params": [{"name": "edge", "type": "float", "default": 0.5, "min": 0.0, "max": 1.0,
+                    "unit": "normalized"}],
+        "wgslBody": "fn generate(uv: vec2f) -> vec4f { let lit = step(uv.x, params.edge); \
+                     return vec4f(lit, lit, lit, 1.0); }"});
+    let drawn = json!({"type": "effect", "effect": {"id": "test.halves", "version": 1, "params": {
+        "edge": {"mode": "constant", "value": {"type": "float", "value": 0.25}}}}});
+    let builtin = json!({"type": "effect", "effect": {
+        "id": "alpha2.generator.checkerboard", "version": 1, "params": {
+            "size": {"mode": "constant", "value": {"type": "float", "value": 0.5}}}}});
+    let luma = |name: &str, x: usize, y: usize| {
+        let frames = decoded_planes(&directory.join(name));
+        assert!(!frames.is_empty(), "{name}");
+        frames[0][0][y * 64 + x]
+    };
+    let (gpu, cpu) = (
+        crate::config::RendererPolicy::Gpu,
+        crate::config::RendererPolicy::Cpu,
+    );
+
+    export_generated(gpu, &drawn, &json!([halves]), &directory.join("host.mp4"))
+        .expect("a generator the request defines");
+    assert!(luma("host.mp4", 8, 24) > 200, "left of the edge is lit");
+    assert!(luma("host.mp4", 40, 24) < 40, "right of the edge is dark");
+
+    for (name, renderer) in [("gpu.mp4", gpu), ("cpu.mp4", cpu)] {
+        export_generated(renderer, &builtin, &json!([halves]), &directory.join(name))
+            .expect("a built-in generator beside an unused host generator");
+        assert!(luma(name, 40, 30) > 200, "{name}: white below and right");
+        assert!(luma(name, 24, 30) < 40, "{name}: black below and left");
+    }
+
+    let refused = export_generated(
+        cpu,
+        &drawn,
+        &json!([halves]),
+        &directory.join("refused.mp4"),
+    )
+    .expect_err("a host generator drawn on the CPU");
+    assert_eq!(refused.code, "EFFECT_ERROR", "{}", refused.message);
+    assert!(
+        refused.message.contains("test.halves@1"),
+        "{}",
+        refused.message
+    );
+    assert!(!directory.join("refused.mp4").exists());
+
+    let undefined = export_generated(gpu, &drawn, &json!([]), &directory.join("undefined.mp4"))
+        .expect_err("a generator this request does not define");
+    assert!(
+        undefined
+            .message
+            .contains("unregistered effect test.halves@1"),
+        "{}",
+        undefined.message
+    );
+
+    let mut fed = halves.clone();
+    fed["inputs"] = json!([{"name": "map"}]);
+    let with_inputs = export_generated(gpu, &drawn, &json!([fed]), &directory.join("fed.mp4"))
+        .expect_err("a generator that declares an input");
+    assert_eq!(with_inputs.code, "EFFECT_ERROR", "{}", with_inputs.message);
+    assert!(
+        with_inputs.message.contains("registration failed"),
+        "{}",
+        with_inputs.message
+    );
     std::fs::remove_dir_all(&directory).ok();
 }
 

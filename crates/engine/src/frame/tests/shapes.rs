@@ -289,3 +289,95 @@ fn a_clip_moves_along_its_spatial_curve() {
     let top: Vec<u32> = (0..H).filter(|&y| red_at(&curved, 32, y) > 128).collect();
     assert!(!top.is_empty() && top[top.len() - 1] < 12, "{top:?}");
 }
+
+fn arrow_on_a_quarter_turn() -> EngineProject {
+    let arrow = format!(
+        r#", {{ "id": "arrow", "kind": "generated", "generator": {{ "type": "shapes", "items": [
+            {{ "type": "path", "path": {} }},
+            {{ "type": "fill", "paint": {} }} ] }} }}"#,
+        constant(
+            r#"{ "subpaths": [ { "closed": true, "vertices": [
+                { "point": { "x": 0.13, "y": 0.21 } },
+                { "point": { "x": 0.87, "y": 0.5 } },
+                { "point": { "x": 0.13, "y": 0.79 } } ] } ] }"#
+        ),
+        constant(WHITE),
+    );
+    let position = format!(
+        r#"{{ "mode": "path",
+            "path": {{ "subpaths": [ {{ "closed": false, "vertices": [
+                {{ "point": {{ "x": 0.23, "y": 0.27 }}, "out_tangent": {{ "x": 0.3, "y": 0 }} }},
+                {{ "point": {{ "x": 0.77, "y": 0.73 }}, "in_tangent": {{ "x": 0, "y": -0.26 }} }} ] }} ] }},
+            "distance": {} }}"#,
+        r#"{ "mode": "keyframes", "keyframes": [
+            { "time": 60000, "value": 0, "interpolation": { "type": "linear" } },
+            { "time": 180000, "value": 1, "interpolation": { "type": "hold" } } ] }"#,
+    );
+    project(
+        &arrow,
+        "",
+        &clip(
+            "arrow",
+            &format!(
+                r#", "visual": {{ "position": {position}, "anchor": {{ "x": 0.5, "y": 0.5 }},
+                    "scale": {}, "rotation_degrees": {}, "opacity": {}, "orient": "path" }}"#,
+                constant(r#"{ "x": 0.25, "y": 0.37 }"#),
+                constant("0"),
+                constant("1")
+            ),
+        ),
+    )
+}
+
+const TURN_TIMES: [i64; 5] = [60_000, 91_000, 120_000, 149_000, 179_000];
+
+fn side_by_side(frames: &[Vec<u8>]) -> Vec<u8> {
+    let row = (W * 4) as usize;
+    (0..H as usize)
+        .flat_map(|y| {
+            frames
+                .iter()
+                .flat_map(move |frame| frame[y * row..(y + 1) * row].iter().copied())
+        })
+        .collect()
+}
+
+#[test]
+fn an_arrow_follows_its_path_and_turns_with_it() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let project = arrow_on_a_quarter_turn();
+    let frames = TURN_TIMES.map(|time| pixels(&renderer, &project, time));
+    let lit_columns = |frame: &[u8]| {
+        (0..W)
+            .filter(|&x| (0..H).any(|y| red_at(frame, x, y) > 128))
+            .collect::<Vec<_>>()
+    };
+    let (first, last) = (lit_columns(&frames[0]), lit_columns(&frames[4]));
+    assert!(
+        first[first.len() - 1] < 32 && last[0] > 32,
+        "{first:?} {last:?}"
+    );
+    assert!(
+        first.len() > last.len(),
+        "it is longer than wide, and has turned"
+    );
+    assert_golden("motion_path_orient", (W * 5, H), &side_by_side(&frames), 2);
+}
+
+#[test]
+fn the_cpu_draws_the_arrow_on_its_path_the_same() {
+    let renderer = alpha2_render::CpuRenderer::new(2);
+    let project = arrow_on_a_quarter_turn();
+    let size = RenderSize::new(W, H).expect("size");
+    let frames = TURN_TIMES.map(|time| {
+        let frame = project.evaluate(MediaTime(time)).expect("evaluates");
+        renderer
+            .render_frame(size, &frame, &MissingFrames)
+            .expect("frame renders")
+            .texture
+            .expect("complete")
+            .read_rgba8()
+    });
+    assert_cpu_golden("motion_path_orient", (W * 5, H), &side_by_side(&frames), 2);
+}

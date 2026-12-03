@@ -20,6 +20,8 @@ mod audio_store;
 mod captions;
 #[cfg(any(target_arch = "wasm32", test))]
 mod completion;
+#[cfg(any(target_arch = "wasm32", test))]
+mod curves;
 #[cfg(target_arch = "wasm32")]
 mod edit;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -28,7 +30,6 @@ mod effect;
 mod error;
 #[cfg(target_arch = "wasm32")]
 mod extract;
-#[cfg(any(target_arch = "wasm32", test))]
 #[cfg(any(target_arch = "wasm32", test))]
 mod geometry;
 #[cfg(target_arch = "wasm32")]
@@ -53,6 +54,8 @@ mod readback_wait;
 mod resample;
 #[cfg(any(target_arch = "wasm32", test))]
 mod text;
+#[cfg(any(target_arch = "wasm32", test))]
+mod time_curves;
 #[cfg(target_arch = "wasm32")]
 mod waveform;
 #[cfg(target_arch = "wasm32")]

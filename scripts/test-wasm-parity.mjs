@@ -284,6 +284,298 @@ console.log(
   `verified ${Object.keys(geometryGolden).length} geometry queries answer the same in wasm and natively`,
 );
 
+const curveGolden = JSON.parse(
+  await readFile(join(root, "tests", "golden", "curve_services.json"), "utf8"),
+);
+assert.deepEqual(JSON.parse(wasm.curveParityAnswers()), curveGolden);
+const curves = await import("../packages/js/alpha2/dist/curves.js");
+/** @type {import("../packages/js/alpha2/dist/project.js").Animated<number>} */
+const ramp = {
+  mode: "keyframes",
+  after: "repeat",
+  keyframes: [
+    {
+      time: 0,
+      value: 0,
+      interpolation: { type: "cubic_bezier", x1: 0.42, y1: 0, x2: 0.58, y2: 1 },
+    },
+    { time: 100, value: 1, interpolation: { type: "linear" } },
+  ],
+};
+assert.deepEqual(
+  curves.curveSegments(wasm, ramp).map((segment) => segment.kind),
+  ["timing"],
+);
+const [inside, wrapped] = curves.sampleCurve(wasm, ramp, [50, 150]);
+assert.equal(inside.value, wrapped.value);
+assert.equal(inside.velocity, wrapped.velocity);
+assert.ok(inside.velocity > 1200);
+assert.deepEqual(curves.curveRange(wasm, ramp, { start: 0, end: 300 }), [
+  0,
+  curves.curveValueAt(ramp.keyframes[0], ramp.keyframes[1], 0.99),
+]);
+const withKey = curves.insertKey(wasm, ramp, 25);
+assert.ok(withKey.mode === "keyframes");
+assert.equal(withKey.keyframes.length, 3);
+assert.equal(
+  Math.fround(withKey.keyframes[1].value),
+  curves.curveValueAt(ramp.keyframes[0], ramp.keyframes[1], 0.25),
+);
+const valued = curves.toValueCurves(wasm, ramp);
+assert.ok(valued.mode === "keyframes");
+assert.equal(valued.keyframes[0].interpolation.type, "value_bezier");
+assert.deepEqual(curves.toTimingCurves(wasm, valued), ramp);
+const flat = curves.autoTangents(wasm, ramp, "flat", [0]);
+assert.ok(flat.mode === "keyframes");
+assert.deepEqual(flat.keyframes[0].interpolation, {
+  type: "value_bezier",
+  leave: 0,
+  arrive: 0,
+});
+const spelled = curves.materializeCurve(wasm, ramp, { start: 0, end: 250 });
+assert.ok(spelled.mode === "keyframes");
+assert.equal(spelled.after, undefined);
+assert.deepEqual(
+  spelled.keyframes.map((keyframe) => keyframe.time),
+  [0, 99, 100, 199, 200, 299],
+);
+assert.deepEqual(
+  curves.containCurve(
+    wasm,
+    curves.curveFromHandlePoints(
+      wasm,
+      { time: 0, value: 0 },
+      { time: 200, value: 4 },
+      { time: 50, value: 1 },
+      { time: 100, value: 1 },
+    ),
+  ),
+  { type: "value_bezier", x1: 1, leave: 2, x2: 0.5, arrive: 0 },
+);
+assert.deepEqual(curves.curveFromSlopes(wasm, 3, 1, 0), {
+  type: "value_bezier",
+  leave: 1,
+  arrive: 0,
+});
+assert.deepEqual(
+  curves.curveFromSpeedInfluence(
+    wasm,
+    2,
+    { speed: 0, influence: 25 },
+    { speed: 0, influence: 50 },
+  ),
+  { type: "value_bezier", x1: 0.25, leave: 0, x2: 0.5, arrive: 0 },
+);
+assert.throws(() => curves.insertKey(wasm, ramp, 100), {
+  code: "INVALID_INPUT",
+});
+const moved = curves.insertPointKey(
+  wasm,
+  {
+    mode: "keyframes",
+    keyframes: [
+      {
+        time: 0,
+        value: { x: 0.2, y: 0.5 },
+        interpolation: { type: "linear" },
+        out_tangent: { x: 0.1, y: -0.3 },
+      },
+      {
+        time: 1000,
+        value: { x: 0.8, y: 0.5 },
+        interpolation: { type: "hold" },
+        in_tangent: { x: -0.1, y: -0.3 },
+      },
+    ],
+  },
+  400,
+  { width: 320, height: 180 },
+);
+assert.ok(moved.mode === "keyframes");
+assert.equal(moved.keyframes.length, 3);
+const { EASING_PRESETS } =
+  await import("../packages/js/alpha2/dist/project.js");
+const presetNames = Object.keys(EASING_PRESETS);
+assert.equal(presetNames.length, 37);
+for (const key of presetNames) {
+  const name = key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+  assert.deepEqual(
+    curves.easingPreset(wasm, name),
+    EASING_PRESETS[key],
+    `${name} is the same table in wasm as the native build wrote`,
+  );
+}
+assert.throws(() => curves.easingPreset(wasm, "easeIn"), {
+  code: "INVALID_INPUT",
+});
+/** @type {import("../packages/js/alpha2/dist/project.js").AnimatedPoint} */
+const onAPath = {
+  mode: "path",
+  path: {
+    subpaths: [
+      {
+        closed: false,
+        vertices: [
+          { point: { x: 0.25, y: 0.25 }, out_tangent: { x: 0.15, y: 0 } },
+          { point: { x: 0.75, y: 0.75 }, in_tangent: { x: 0, y: -0.3 } },
+        ],
+      },
+    ],
+  },
+  distance: {
+    mode: "keyframes",
+    after: "ping_pong",
+    keyframes: [
+      {
+        time: 0,
+        value: 0,
+        interpolation: {
+          type: "cubic_bezier",
+          x1: 0.42,
+          y1: 0,
+          x2: 0.58,
+          y2: 1,
+        },
+      },
+      { time: 1000, value: 1, interpolation: { type: "linear" } },
+    ],
+  },
+};
+assert.deepEqual(
+  [0, 250, 500, 1000, 1400].map((time) =>
+    curves.pathAngle(wasm, onAPath, time, size),
+  ),
+  JSON.parse(geometryGolden.pathAngle),
+);
+const keyedPath = curves.pathToKeys(
+  wasm,
+  onAPath,
+  { start: 0, end: 1400 },
+  size,
+);
+assert.ok(keyedPath.mode === "keyframes");
+assert.deepEqual(
+  [keyedPath.before, keyedPath.after],
+  [undefined, undefined],
+  "both sides hold",
+);
+assert.deepEqual(keyedPath.keyframes[0].value, { x: 0.25, y: 0.25 });
+assert.ok((keyedPath.keyframes.at(-1)?.time ?? 0) >= 1399);
+assert.throws(
+  () =>
+    curves.pathToKeys(
+      wasm,
+      { mode: "constant", value: { x: 0, y: 0 } },
+      { start: 0, end: 10 },
+      size,
+    ),
+  { code: "INVALID_INPUT" },
+);
+const { motionPath } = await import("../packages/js/alpha2/dist/geometry.js");
+assert.deepEqual(
+  motionPath(wasm, onAPath, size),
+  JSON.parse(geometryGolden.motionPathOnAPath),
+);
+const sprung = curves.springEasing(wasm, { stiffness: 100, damping: 10 });
+assert.equal(sprung.easing.type, "points");
+assert.ok(sprung.settleSeconds > 0.5 && sprung.settleSeconds < 2);
+assert.throws(() => curves.springEasing(wasm, { stiffness: 0, damping: 10 }), {
+  code: "INVALID_INPUT",
+});
+console.log(
+  `verified ${Object.keys(curveGolden).length} curve services answer the same in wasm and natively`,
+);
+
+const timeCurveGolden = JSON.parse(
+  await readFile(
+    join(root, "tests", "golden", "time_curve_services.json"),
+    "utf8",
+  ),
+);
+assert.deepEqual(JSON.parse(wasm.timeCurveParityAnswers()), timeCurveGolden);
+/** @type {import("../packages/js/alpha2/dist/curves.js").TimeCurve} */
+const line = {
+  type: "curve",
+  keyframes: [
+    { time: 0, source_time: 1000, interpolation: { type: "linear" } },
+    { time: 100, source_time: 1300, interpolation: { type: "linear" } },
+  ],
+};
+const timed = {
+  timeline_range: { start: 0, end: 100 },
+  source_range: { start: 1000, end: 1300 },
+  time_map: line,
+};
+const fps = { num: 30, den: 1 };
+assert.deepEqual(curves.sampleTimeCurve(wasm, timed, fps, [0, 50, 100]), [
+  { sourceTime: 1000, speed: 0 },
+  { sourceTime: 1150, speed: 3 },
+  { sourceTime: 1300, speed: 3 },
+]);
+assert.deepEqual(
+  curves.clipSourceTimes(wasm, timed, fps, [-5, 50, 99, 400]),
+  [1000, 1150, 1297, 1299],
+);
+assert.deepEqual(curves.clipStretches(wasm, timed, fps), [
+  { direction: "rising", from: 0, high: 1297, low: 1000, to: 100 },
+]);
+assert.deepEqual(
+  curves.clipTimelineRanges(wasm, timed, fps, [
+    { start: 1150, end: 1180 },
+    { start: 2000, end: 3000 },
+  ]),
+  [[{ start: 50, end: 60 }], []],
+);
+assert.deepEqual(curves.clipTimelineTimes(wasm, timed, fps, [1150, 1299]), [
+  [50],
+  [],
+]);
+assert.deepEqual(
+  curves.timeCurveSegments(wasm, line).map((segment) => segment.kind),
+  ["linear"],
+);
+assert.deepEqual(curves.timeCurveSegments(wasm, { type: "reverse" }), []);
+assert.deepEqual(
+  curves
+    .insertTimeKey(wasm, line, 25)
+    .keyframes.map((key) => [key.time, key.source_time]),
+  [
+    [0, 1000],
+    [25, 1075],
+    [100, 1300],
+  ],
+);
+assert.deepEqual(curves.insertTimeKey(wasm, line, 100), line);
+assert.throws(() => curves.insertTimeKey(wasm, line, 101), {
+  code: "INVALID_INPUT",
+});
+assert.deepEqual(
+  curves.timeAutoTangents(wasm, line, "flat", [0]).keyframes[0].interpolation,
+  { type: "value_bezier", leave: 0, arrive: -100 },
+);
+assert.deepEqual(
+  curves.timeCurveFromSpeeds(wasm, 1000, [
+    { time: 0, speed: 3 },
+    { time: 100, speed: 3 },
+  ]),
+  {
+    timeMap: { ...line, before: "linear", after: "linear" },
+    reach: [1000, 1300],
+  },
+);
+assert.throws(
+  () =>
+    curves.clipStretches(
+      wasm,
+      { ...timed, source_range: { start: 1000, end: 1200 } },
+      fps,
+    ),
+  { code: "INVALID_INPUT" },
+);
+console.log(
+  `verified ${Object.keys(timeCurveGolden).length} time curve services answer the same in wasm and natively`,
+);
+
 const layoutGolden = JSON.parse(
   await readFile(join(root, "tests", "golden", "layout_measure.json"), "utf8"),
 );

@@ -97,13 +97,21 @@ pub(crate) fn failed(code: &str, reason: impl Into<String>) -> Alpha2Error {
 }
 
 /// The writer of `container` into `file`.
-fn writer(container: Container, file: std::fs::File) -> Box<dyn alpha2_container::ContainerWriter> {
-    match container {
+fn writer(
+    container: Container,
+    file: std::fs::File,
+) -> Result<Box<dyn alpha2_container::ContainerWriter>, Alpha2Error> {
+    Ok(match container {
         Container::Mp4 => Box::new(Mp4Writer::create(file, Mp4Flavor::Mp4)),
         Container::Mov => Box::new(Mp4Writer::create(file, Mp4Flavor::Mov)),
         Container::Mkv => Box::new(MatroskaWriter::create(file, MatroskaFlavor::Matroska)),
         Container::Webm => Box::new(MatroskaWriter::create(file, MatroskaFlavor::WebM)),
-    }
+        Container::Wav => {
+            return Err(Alpha2Error::invalid(
+                alpha2_media::ContainerError::VideoNotOffered { container }.to_string(),
+            ));
+        }
+    })
 }
 
 /// Registers the project's effect resources (3D LUTs) from their asset files with `drawing`.
@@ -236,25 +244,34 @@ fn attempt(
     let snapshot = EngineProject::new(project.clone())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let output = PathBuf::from(&request.output_path);
-    let (container, video_codec, audio_codec) = alpha2_media::resolve_export_format(
-        request
+    let format = alpha2_media::resolve_export_format(&alpha2_media::ExportFormatRequest {
+        container: request
             .container
             .as_deref()
             .map(parse_container)
             .transpose()?,
-        output.extension().and_then(std::ffi::OsStr::to_str),
-        request
+        output_extension: output.extension().and_then(std::ffi::OsStr::to_str),
+        video: request
             .video_codec
             .as_deref()
             .map(parse_video)
             .transpose()?,
-        request
+        audio: request
             .audio_codec
             .as_deref()
             .map(parse_audio)
-            .transpose()?,
-    )
+            .transpose()?
+            .map(Into::into),
+        ..alpha2_media::ExportFormatRequest::default()
+    })
     .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+    let container = format.container;
+    let (Some(video_codec), Some(audio_codec)) = (format.video, format.audio.encoded()) else {
+        return Err(Alpha2Error::invalid(
+            alpha2_media::ContainerError::VideoNotOffered { container }.to_string(),
+        )
+        .into());
+    };
     let pixels = alpha2_media::resolve_pixels(video_codec, container, OutputPixels::default())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let settings = &project.settings;
@@ -359,7 +376,7 @@ fn attempt(
     let audio_encoder_name = audio.as_ref().map(|(encoder, _)| encoder.name().to_owned());
     let audio_bitrate = audio.as_ref().map(|(encoder, _)| encoder.bitrate());
     let mut sink = EncodeSink::new(
-        writer(container, file),
+        writer(container, file)?,
         video_encoder,
         video_config,
         audio,
@@ -377,6 +394,7 @@ fn attempt(
                 start_sample: window.start_sample,
                 total_frames: window.frames,
                 block_sizes: &[AUDIO_BLOCK],
+                taps: &[],
             },
             sources,
             &mut Held {
@@ -746,8 +764,7 @@ pub(crate) fn probe_source(path: &Path, media: &MediaBackends) -> Result<(), Str
     })
 }
 
-/// Most bytes of decoded audio an export's mix holds at once, as the desktop host's default.
-const AUDIO_WINDOW_BYTES: u64 = 256 << 20;
+pub(crate) const AUDIO_WINDOW_BYTES: u64 = 256 << 20;
 
 /// Windows over the audio of every audible source the timeline uses, decoded at the project rate
 /// as the mix reaches it, within a quarter of the memory free now and at most `ceiling` bytes.
@@ -1179,6 +1196,53 @@ mod tests {
         );
         assert_eq!(opened(&encoders), (vec![], 0), "no encoder opened");
         assert!(!output.exists());
+    }
+
+    #[test]
+    fn an_export_draws_a_built_in_generator_and_refuses_one_that_is_not_registered() {
+        let second = alpha2_time::TICKS_PER_SECOND;
+        let project = |generator: &str| {
+            json!({
+                "schema_version": 1, "id": "generated", "name": "Generated",
+                "settings": {"width": 64, "height": 48, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+                "sources": [{"id": "made", "kind": "generated", "generator": {"type": "effect",
+                    "effect": {"id": generator, "version": 1}}}],
+                "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+                    {"id": "clip", "source_id": "made",
+                        "timeline_range": {"start": 0, "end": second},
+                        "source_range": {"start": 0, "end": second}}
+                ]}]}
+            })
+        };
+        let export = |name: &str, generator: &str| {
+            let output = std::env::temp_dir()
+                .join(format!("alpha2-mobile-{}-{name}.mp4", std::process::id()));
+            let _ = std::fs::remove_file(&output);
+            let encoders = Arc::new(Encoders::default());
+            let outcome = run(
+                &encoders,
+                crate::ExportRequest {
+                    project_json: project(generator).to_string(),
+                    output_path: output.to_string_lossy().into_owned(),
+                    video_codec: Some("h264".into()),
+                    include_audio: false,
+                    ..crate::ExportRequest::default()
+                },
+            );
+            let written = output.exists();
+            let _ = std::fs::remove_file(&output);
+            (outcome, written)
+        };
+        let (outcome, written) = export("host-generator", "studio.sparkle");
+        assert!(
+            matches!(&outcome, Err(Alpha2Error::Failed { reason, .. })
+                if reason.contains("studio.sparkle@1")),
+            "{outcome:?}"
+        );
+        assert!(!written, "a refused export leaves no output");
+        let (outcome, written) = export("builtin-generator", "alpha2.generator.grid");
+        outcome.expect("a built-in generator exports");
+        assert!(written);
     }
 
     #[test]

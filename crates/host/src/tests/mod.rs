@@ -43,6 +43,7 @@ fn parse_request(line: &str) -> Result<Request, HostError> {
 
 mod alpha_sources;
 mod audio;
+mod audio_export;
 mod conform;
 mod conformance;
 mod copy;
@@ -57,6 +58,7 @@ mod encoder_refusal;
 mod export_pipeline;
 mod extract;
 mod failures;
+mod frame_mix;
 mod gpu_encode;
 mod gpu_renderer;
 mod gpu_resident;
@@ -75,6 +77,7 @@ mod request_watch;
 mod requests;
 mod stalls;
 mod stills;
+mod time_offset;
 
 pub(crate) fn sources<K: Eq + std::hash::Hash>(
     files: impl IntoIterator<Item = (K, PathBuf)>,
@@ -191,6 +194,7 @@ fn run_job(clip: &str, times: &[i64]) -> DecodeJob {
             clip_id,
             source_id: source,
             media_time: MediaTime::from_ticks(times[0]),
+            following: false,
         }],
         reverse_runs: HashMap::from([(
             cursor_of(clip),
@@ -212,6 +216,7 @@ fn presented(state: &mut ExportDecodeState, clip: &str, ticks: i64) -> i64 {
                 clip_id: clip,
                 source_id: source,
                 media_time: MediaTime::from_ticks(ticks),
+                following: false,
             },
             &CancelToken::default(),
         )

@@ -111,7 +111,10 @@ def parse_host_message(header: str) -> dict[str, Any]:
             or not _safe_count(value.get("completed"))
             or not (_safe_count(total) or (extract and total is None))
             or (total is not None and value["completed"] > total)
-            or ("phase" in value and value["phase"] not in ("frames", "finalizing", "extract"))
+            or (
+                "phase" in value
+                and value["phase"] not in ("frames", "samples", "finalizing", "extract")
+            )
             or (
                 extract
                 and not (

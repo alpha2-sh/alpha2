@@ -98,8 +98,8 @@ impl EffectValue {
     }
 }
 
-/// One versioned effect invocation: a composition's effect or transition node, or a timeline
-/// transition.
+/// One versioned effect invocation: a composition's effect or transition node, a timeline
+/// transition, or an effect generator.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -112,10 +112,11 @@ pub struct ClipEffect {
     pub version: u32,
     /// Named parameter values, constant or keyframed. Omitted entries use definition defaults.
     ///
-    /// Keyframe times are composition times in a composition node and timeline times in a
-    /// timeline transition. A parameter's keyframes share one value type, and `enum` and `bool`
-    /// keyframes only hold. Interpolated overshoot is clamped to the parameter's range; an
-    /// authored value outside it is an error.
+    /// Keyframe times are composition times in a composition node, timeline times in a
+    /// timeline transition and picture times in a generator, whose parameters take no data. A
+    /// parameter's keyframes share one value type, and `enum` and `bool` keyframes only hold.
+    /// Interpolated overshoot is clamped to the parameter's range; an authored value outside it
+    /// is an error.
     #[serde(default)]
     pub params: BTreeMap<String, Animated<EffectValue>>,
     /// Named external resources matched against the effect definition.
@@ -151,12 +152,20 @@ pub(crate) fn valid_binding_name(name: &str) -> bool {
 pub(crate) fn valid_param(animation: &Animated<EffectValue>) -> bool {
     match animation {
         Animated::Data(_) => true,
+        Animated::Split { channels } => {
+            matches!(channels.len(), 2 | 4)
+                && crate::animation::valid_channels(channels, 2..=4, |_| true)
+        }
         Animated::Constant { value } => value.is_valid(),
-        Animated::Keyframes { keyframes } => {
+        Animated::Keyframes {
+            keyframes,
+            before,
+            after,
+        } => {
             let Some(first) = keyframes.first() else {
                 return false;
             };
-            crate::animation::valid_keyframes(keyframes)
+            crate::animation::valid_keyframes(keyframes, *before, *after)
                 && keyframes.iter().all(|keyframe| {
                     keyframe.value.is_valid()
                         && keyframe.value.same_type(&first.value)

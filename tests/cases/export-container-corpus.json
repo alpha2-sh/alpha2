@@ -6,7 +6,11 @@
         "mp4",
         "m4v"
       ],
+      "audioOnlyExtensions": [
+        "m4a"
+      ],
       "mime": "video/mp4",
+      "audioMime": "audio/mp4",
       "video": [
         "h264",
         "hevc",
@@ -26,7 +30,9 @@
       "extensions": [
         "mov"
       ],
+      "audioOnlyExtensions": [],
       "mime": "video/quicktime",
+      "audioMime": "video/quicktime",
       "video": [
         "h264",
         "hevc",
@@ -44,7 +50,9 @@
       "extensions": [
         "mkv"
       ],
+      "audioOnlyExtensions": [],
       "mime": "video/x-matroska",
+      "audioMime": "audio/x-matroska",
       "video": [
         "h264",
         "hevc",
@@ -64,7 +72,9 @@
       "extensions": [
         "webm"
       ],
+      "audioOnlyExtensions": [],
       "mime": "video/webm",
+      "audioMime": "audio/webm",
       "video": [
         "vp9",
         "av1"
@@ -74,6 +84,23 @@
       ],
       "defaultVideoCodec": "vp9",
       "defaultAudioCodec": "opus"
+    },
+    {
+      "id": "wav",
+      "extensions": [
+        "wav"
+      ],
+      "audioOnlyExtensions": [],
+      "mime": "audio/wav",
+      "audioMime": "audio/wav",
+      "video": [],
+      "audio": [
+        "pcm-f32",
+        "pcm-s24",
+        "pcm-s16"
+      ],
+      "defaultVideoCodec": null,
+      "defaultAudioCodec": "pcm-f32"
     }
   ],
   "resolve": [
@@ -186,6 +213,270 @@
       "extension": null,
       "video": null,
       "audio": null,
+      "ok": [
+        "mp4",
+        "h264",
+        "aac"
+      ]
+    },
+    {
+      "container": null,
+      "extension": "wav",
+      "video": null,
+      "audio": null,
+      "includeVideo": false,
+      "ok": [
+        "wav",
+        null,
+        "pcm-f32"
+      ]
+    },
+    {
+      "container": null,
+      "extension": "WAV",
+      "video": null,
+      "audio": "pcm-s16",
+      "includeVideo": false,
+      "ok": [
+        "wav",
+        null,
+        "pcm-s16"
+      ]
+    },
+    {
+      "container": "wav",
+      "extension": "wav",
+      "video": null,
+      "audio": "pcm-s24",
+      "includeVideo": false,
+      "ok": [
+        "wav",
+        null,
+        "pcm-s24"
+      ]
+    },
+    {
+      "container": "wav",
+      "extension": null,
+      "video": null,
+      "audio": null,
+      "includeVideo": false,
+      "ok": [
+        "wav",
+        null,
+        "pcm-f32"
+      ]
+    },
+    {
+      "container": null,
+      "extension": "wav",
+      "video": null,
+      "audio": null,
+      "error": "video-not-offered"
+    },
+    {
+      "container": "wav",
+      "extension": null,
+      "video": null,
+      "audio": null,
+      "error": "video-not-offered"
+    },
+    {
+      "container": "wav",
+      "extension": "wav",
+      "video": "h264",
+      "audio": null,
+      "error": "video-not-offered"
+    },
+    {
+      "container": null,
+      "extension": "wav",
+      "video": null,
+      "audio": "aac",
+      "includeVideo": false,
+      "error": "audio-codec-not-offered"
+    },
+    {
+      "container": null,
+      "extension": "m4a",
+      "video": null,
+      "audio": null,
+      "includeVideo": false,
+      "ok": [
+        "mp4",
+        null,
+        "aac"
+      ]
+    },
+    {
+      "container": null,
+      "extension": "M4A",
+      "video": null,
+      "audio": "opus",
+      "includeVideo": false,
+      "ok": [
+        "mp4",
+        null,
+        "opus"
+      ]
+    },
+    {
+      "container": "mp4",
+      "extension": "m4a",
+      "video": null,
+      "audio": null,
+      "includeVideo": false,
+      "ok": [
+        "mp4",
+        null,
+        "aac"
+      ]
+    },
+    {
+      "container": null,
+      "extension": "m4a",
+      "video": null,
+      "audio": null,
+      "error": "audio-only-extension"
+    },
+    {
+      "container": "mp4",
+      "extension": "m4a",
+      "video": null,
+      "audio": null,
+      "error": "audio-only-extension"
+    },
+    {
+      "container": "mov",
+      "extension": "m4a",
+      "video": null,
+      "audio": null,
+      "includeVideo": false,
+      "error": "extension-mismatch"
+    },
+    {
+      "container": "mov",
+      "extension": "m4a",
+      "video": null,
+      "audio": null,
+      "error": "extension-mismatch"
+    },
+    {
+      "container": null,
+      "extension": "mp4",
+      "video": null,
+      "audio": null,
+      "includeVideo": false,
+      "ok": [
+        "mp4",
+        null,
+        "aac"
+      ]
+    },
+    {
+      "container": null,
+      "extension": "mov",
+      "video": null,
+      "audio": null,
+      "includeVideo": false,
+      "ok": [
+        "mov",
+        null,
+        "aac"
+      ]
+    },
+    {
+      "container": null,
+      "extension": "mkv",
+      "video": null,
+      "audio": "opus",
+      "includeVideo": false,
+      "ok": [
+        "mkv",
+        null,
+        "opus"
+      ]
+    },
+    {
+      "container": null,
+      "extension": "webm",
+      "video": null,
+      "audio": null,
+      "includeVideo": false,
+      "ok": [
+        "webm",
+        null,
+        "opus"
+      ]
+    },
+    {
+      "container": null,
+      "extension": null,
+      "video": null,
+      "audio": null,
+      "includeVideo": false,
+      "ok": [
+        "mp4",
+        null,
+        "aac"
+      ]
+    },
+    {
+      "container": null,
+      "extension": "mkv",
+      "video": "h264",
+      "audio": null,
+      "includeVideo": false,
+      "error": "video-codec-without-video"
+    },
+    {
+      "container": null,
+      "extension": "mp4",
+      "video": null,
+      "audio": "pcm-s16",
+      "includeVideo": false,
+      "error": "audio-codec-not-offered"
+    },
+    {
+      "container": null,
+      "extension": "mp4",
+      "video": null,
+      "audio": null,
+      "includeVideo": false,
+      "includeAudio": false,
+      "error": "no-streams"
+    },
+    {
+      "container": null,
+      "extension": "wav",
+      "video": null,
+      "audio": null,
+      "includeVideo": false,
+      "includeAudio": false,
+      "error": "no-streams"
+    },
+    {
+      "container": null,
+      "extension": "",
+      "video": null,
+      "audio": null,
+      "includeVideo": false,
+      "error": "unknown-extension"
+    },
+    {
+      "container": null,
+      "extension": "flac",
+      "video": null,
+      "audio": null,
+      "includeVideo": false,
+      "error": "unknown-extension"
+    },
+    {
+      "container": null,
+      "extension": "mp4",
+      "video": null,
+      "audio": null,
+      "includeAudio": false,
       "ok": [
         "mp4",
         "h264",

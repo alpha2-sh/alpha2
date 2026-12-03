@@ -31,6 +31,7 @@ fn generated() -> Value {
     let mut value = schema.to_value();
     alpha2_model::finish_json_schema(&mut value);
     value["$defs"]["EffectUse"] = effect_use_schema();
+    value["$defs"]["GeneratorUse"] = generator_use_schema();
     if let Some(nodes) = value["$defs"]["Node"]["oneOf"].as_array_mut() {
         nodes.extend(crate::template::node_schemas());
     }
@@ -43,15 +44,34 @@ fn generated() -> Value {
 /// An effect use as one variant per built-in effect, its parameters typed and ranged as the
 /// catalog declares them, plus any effect by its full id.
 fn effect_use_schema() -> Value {
+    use_schema(
+        alpha2_model::EffectKind::Effect,
+        "alpha2.effect.",
+        "A host's effect by its full id, with its parameters by name.",
+        "One effect: a built-in by its short name, or any effect by its full id, with its parameters by name. A parameter is a constant, a ramp or keys; a named image input is a node.",
+    )
+}
+
+fn generator_use_schema() -> Value {
+    use_schema(
+        alpha2_model::EffectKind::Generator,
+        "alpha2.generator.",
+        "A host's generator by its full id, with its parameters by name.",
+        "One generator: a built-in by its short name, or any generator by its full id, with its parameters by name. A parameter is a constant, a ramp or keys.",
+    )
+}
+
+fn use_schema(
+    kind: alpha2_model::EffectKind,
+    prefix: &str,
+    host: &str,
+    description: &str,
+) -> Value {
     let mut variants = alpha2_model::builtin_effects()
         .iter()
-        .filter(|spec| spec.kind == alpha2_model::EffectKind::Effect)
+        .filter(|spec| spec.kind == kind)
         .map(|spec| {
-            let short = spec
-                .id
-                .strip_prefix("alpha2.effect.")
-                .unwrap_or(&spec.id)
-                .to_owned();
+            let short = spec.id.strip_prefix(prefix).unwrap_or(&spec.id).to_owned();
             let mut properties = Map::new();
             properties.insert("effect".to_owned(), json!({"const": short}));
             properties.insert(
@@ -83,7 +103,7 @@ fn effect_use_schema() -> Value {
         .collect::<Vec<_>>();
     variants.push(json!({
         "type": "object",
-        "description": "A host's effect by its full id, with its parameters by name.",
+        "description": host,
         "properties": {
             "effect": {"type": "string", "pattern": "^[^.]+\\..+$"},
             "version": {"type": "integer", "minimum": 1},
@@ -92,7 +112,7 @@ fn effect_use_schema() -> Value {
         "additionalProperties": true,
     }));
     json!({
-        "description": "One effect: a built-in by its short name, or any effect by its full id, with its parameters by name. A parameter is a constant, a ramp or keys; a named image input is a node.",
+        "description": description,
         "oneOf": variants,
     })
 }
@@ -199,6 +219,8 @@ fn animation_defs() -> Vec<(String, Value)> {
                                     "additionalProperties": false,
                                 },
                             },
+                            "before": {"$ref": "#/$defs/Extrapolation"},
+                            "after": {"$ref": "#/$defs/Extrapolation"},
                         },
                         "required": ["keys"],
                         "additionalProperties": false,

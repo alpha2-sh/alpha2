@@ -46,16 +46,56 @@ pub fn finish_json_schema(value: &mut Value) {
 
 /// Removes the `data` variant from an `Animated` schema whose value type takes no data.
 pub(crate) fn drop_data_mode(schema: &mut schemars::Schema) {
-    let is_data = |variant: &Value| {
+    drop_variant(schema, "mode", "data");
+}
+
+pub(crate) fn drop_variant(schema: &mut schemars::Schema, tag: &str, name: &str) {
+    let named = |variant: &Value| {
         variant
-            .pointer("/properties/mode/const")
+            .get("properties")
+            .and_then(|properties| properties.get(tag))
+            .and_then(|tag| tag.get("const"))
             .and_then(Value::as_str)
-            == Some("data")
+            == Some(name)
     };
     for union in ["oneOf", "anyOf"] {
         if let Some(variants) = schema.get_mut(union).and_then(Value::as_array_mut) {
-            variants.retain(|variant| !is_data(variant));
+            variants.retain(|variant| !named(variant));
         }
+    }
+}
+
+pub(crate) fn bound_split_channels(schema: &mut schemars::Schema, least: usize, most: usize) {
+    for union in ["oneOf", "anyOf"] {
+        let Some(variants) = schema.get_mut(union).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for variant in variants {
+            let split = variant
+                .pointer("/properties/mode/const")
+                .and_then(Value::as_str)
+                == Some("split");
+            if let Some(channels) = variant
+                .pointer_mut("/properties/channels")
+                .filter(|_| split)
+                .and_then(Value::as_object_mut)
+            {
+                channels.insert("minItems".to_owned(), least.into());
+                channels.insert("maxItems".to_owned(), most.into());
+            }
+        }
+    }
+}
+
+pub(crate) fn drop_word(schema: &mut schemars::Schema, word: &str) {
+    let named = |variant: &Value| variant.get("const").and_then(Value::as_str) == Some(word);
+    for union in ["oneOf", "anyOf"] {
+        if let Some(variants) = schema.get_mut(union).and_then(Value::as_array_mut) {
+            variants.retain(|variant| !named(variant));
+        }
+    }
+    if let Some(words) = schema.get_mut("enum").and_then(Value::as_array_mut) {
+        words.retain(|other| other.as_str() != Some(word));
     }
 }
 
@@ -126,6 +166,24 @@ fn bound_unsigned_integers(node: &mut Value) {
     }
 }
 
+/// Every named easing ([`crate::easing_presets::named`]) by its name, as the JSON object the
+/// TypeScript and Python constants are generated from.
+///
+/// # Panics
+/// Never; an easing is written as JSON and read back.
+#[must_use]
+pub fn easing_presets_json() -> Value {
+    let presets: serde_json::Map<String, Value> = crate::easing_presets::easing_names()
+        .into_iter()
+        .filter_map(|name| {
+            let easing = crate::easing_presets::named(&name)?;
+            let text = serde_json::to_string(&easing).expect("an easing is JSON");
+            Some((name, serde_json::from_str(&text).expect("JSON reads back")))
+        })
+        .collect();
+    Value::Object(presets)
+}
+
 /// The portable document limits, as the JSON object the TypeScript constants are generated
 /// from. 32-bit float limits are written as their shortest decimal.
 #[must_use]
@@ -149,12 +207,28 @@ pub fn project_limits_json() -> Value {
             json!(crate::HDR_PEAK_NITS_RANGE.start()),
         ),
         ("MAX_HDR_PEAK_NITS", json!(crate::HDR_PEAK_NITS_RANGE.end())),
+        ("MIN_SHUTTER_SAMPLES", json!(crate::MIN_SHUTTER_SAMPLES)),
+        ("MAX_SHUTTER_SAMPLES", json!(crate::MAX_SHUTTER_SAMPLES)),
+        (
+            "MAX_SHUTTER_ANGLE_DEGREES",
+            json!(crate::MAX_SHUTTER_ANGLE_DEGREES),
+        ),
+        (
+            "MAX_SHUTTER_PHASE_DEGREES",
+            json!(crate::MAX_SHUTTER_PHASE_DEGREES),
+        ),
         ("MAX_TRACKS", json!(crate::MAX_TRACKS)),
         ("MAX_CLIPS", json!(crate::MAX_CLIPS)),
         ("MAX_CLIPS_PER_TRACK", json!(crate::MAX_CLIPS_PER_TRACK)),
         ("MAX_COMPOSITIONS", json!(crate::MAX_COMPOSITIONS)),
         ("MAX_EFFECT_RESOURCES", json!(crate::MAX_EFFECT_RESOURCES)),
         ("MAX_KEYFRAMES", json!(crate::MAX_KEYFRAMES)),
+        (
+            "MAX_MOTION_PATH_VERTICES",
+            json!(crate::MAX_MOTION_PATH_VERTICES),
+        ),
+        ("MAX_EASING_STEPS", json!(crate::MAX_EASING_STEPS)),
+        ("MAX_EASING_POINTS", json!(crate::MAX_EASING_POINTS)),
         ("MAX_COMPOSITION_NODES", json!(crate::MAX_COMPOSITION_NODES)),
         ("MAX_GROUP_INPUTS", json!(crate::MAX_GROUP_INPUTS)),
         ("MAX_EFFECT_INPUTS", json!(crate::MAX_EFFECT_INPUTS)),
@@ -229,9 +303,18 @@ pub fn project_limits_json() -> Value {
         ),
         ("MAX_COMPRESSOR_RATIO", json!(crate::MAX_COMPRESSOR_RATIO)),
         ("MAX_CHAIN_EFFECTS", json!(crate::MAX_CHAIN_EFFECTS)),
+        ("MAX_AUDIO_BUSES", json!(crate::MAX_AUDIO_BUSES)),
+        ("MAX_AUDIO_SENDS", json!(crate::MAX_AUDIO_SENDS)),
         ("MAX_EQ_BANDS", json!(crate::MAX_EQ_BANDS)),
         ("MIN_LEVEL_DB", json!(crate::MIN_LEVEL_DB)),
         ("MAX_LOOKAHEAD_MS", json!(crate::MAX_LOOKAHEAD_MS)),
+        ("MAX_KNEE_DB", json!(crate::MAX_KNEE_DB)),
+        ("MAX_MAKEUP_DB", json!(crate::MAX_MAKEUP_DB)),
+        ("MAX_EXPANDER_RANGE_DB", json!(crate::MAX_EXPANDER_RANGE_DB)),
+        ("MAX_HOLD_MS", json!(crate::MAX_HOLD_MS)),
+        ("MAX_DELAY_MS", json!(crate::MAX_DELAY_MS)),
+        ("MAX_DELAY_FEEDBACK", json!(crate::MAX_DELAY_FEEDBACK)),
+        ("MAX_MATRIX_GAIN", json!(crate::MAX_MATRIX_GAIN)),
         ("MAX_ENVELOPE_MS", json!(crate::MAX_ENVELOPE_MS)),
         ("MAX_CAPTION_FONT_SIZE", json!(crate::MAX_CAPTION_FONT_SIZE)),
         (
@@ -292,7 +375,8 @@ pub fn project_limits_json() -> Value {
             json!(crate::MAX_HIGHLIGHT_TRANSITION.ticks()),
         ),
         ("MAX_SEQUENCE_FRAMES", json!(crate::MAX_SEQUENCE_FRAMES)),
-        ("MAX_SELECTED_CHANNELS", json!(crate::MAX_SELECTED_CHANNELS)),
+        ("MAX_CHANNEL_GAIN", json!(crate::MAX_CHANNEL_GAIN)),
+        ("MAX_PITCH_CENTS", json!(crate::MAX_PITCH_CENTS)),
         (
             "MAX_AUDIO_CHANNELS",
             json!(alpha2_media::MAX_AUDIO_CHANNELS),

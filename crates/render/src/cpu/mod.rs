@@ -22,6 +22,7 @@ mod pack;
 mod paint;
 mod renderer;
 mod source;
+mod sum;
 mod vector;
 mod workers;
 

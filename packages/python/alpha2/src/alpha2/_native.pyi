@@ -37,8 +37,11 @@ def resolve_export_format(
     extension: str | None = None,
     video_codec: str | None = None,
     audio_codec: str | None = None,
-) -> tuple[str, str, str]:
-    """An export's container, video codec and audio codec, as the host resolves them.
+    include_video: bool = True,
+    include_audio: bool = True,
+) -> tuple[str, str | None, str]:
+    """An export's container, video codec and audio codec, as the host resolves them. The video
+    codec is None for an export without video.
 
     Raises ValueError with the engine's message for a request it refuses.
     """

@@ -39,6 +39,14 @@ print(result["output"], result["videoPipeline"], result["frames"])
   after the export started over (the host moved a GPU-resident export to the readback path, or the
   client reran it with software decode after a hardware decoder stalled), the only report in which
   `completed` goes back to 0.
+- `alpha2.export_audio(project, "mix.wav", assets=...)` writes the mix alone, with no video: PCM in
+  a WAVE file (`pcm-f32` by default; `audio_codec="pcm-s24"` or `"pcm-s16"`), or one AAC or Opus
+  stream in `.m4a`, `.mp4`, `.mov`, `.mkv` or `.webm`, over the range `export` covers. The host
+  opens no renderer or GPU device for it, so it runs on a machine without a GPU, and it returns an
+  `alpha2.results.AudioExportResult`. `stems=[{"node": {"bus": "music"}, "output": "music.wav"}]`,
+  on `export` or `export_audio`, also writes that track's or bus's signal as a file of its own,
+  read before the master (`"tap": "pre_fader"` reads it before its fader and pan); at most 32.
+  `python -m alpha2 export --no-video` is the command-line form.
 - The package installs no command. Its command line is `python -m alpha2` with `install`,
   `export`, `still`, `mcp` and `capabilities`. The `alpha2` program in a
   [native archive](https://github.com/alpha2-sh/alpha2/blob/main/docs/native.md) is another
@@ -104,6 +112,27 @@ dot = project.generated(shapes(circle((0.5, 0.5), 0.2, picture=(1280, 720)), fil
 
 - `key(at, value)` takes `at` in seconds or `alpha2.Ticks`; `keyframes(*keys)` refuses keys out of
   order instead of sorting them. Every other field takes a plain value, which becomes a constant.
+- A key's third argument is how it moves on: `"hold"`, an easing (`alpha2.EASING_PRESETS`,
+  `cubic_bezier`, `steps`, `easing_points`), or a value curve, whose handles are in the value's own
+  unit so it can move between two equal keys. `before=` and `after=` say what the value does
+  outside its keys:
+
+  ```python
+  breathing = keyframes(
+      key(0, 1.0, alpha2.value_bezier(0.2, 0.2)),
+      key(1, 1.0),
+      after="repeat",  # swells to about 1.15 and back every second
+  )
+  sway = keyframes(
+      key(0, -5.0, easing=alpha2.EASING_PRESETS["ease_in_out_sine"]),
+      key(0.5, 5.0),
+      after="ping_pong",
+  )
+  look = visual(rotation=sway, scale=alpha2.split(breathing, breathing))
+  ```
+
+  [Keyframes and curves](https://github.com/alpha2-sh/alpha2/blob/main/docs/animation.md) says
+  what every kind and mode means.
 - An effect parameter is typed in the document. `fx.param` (which `effect` applies) lifts a
   `float`, a `bool`, an `(x, y)` pair and a hex color; an `int` or a 4-tuple is ambiguous and raises
   `TypeError` naming the constructors (`fx.scalar(1.0)` or `fx.enum(1)`, `fx.vec4` or `fx.color`).
@@ -132,7 +161,13 @@ the content box for a shape inside a layout box), so it has no default.
 | --- | --- | --- |
 | A clip's `visual`, its masks, a transition | Timeline time, from the project's start | They place the clip on the timeline. |
 | A composition's settings (a clip's `effects`) | Composition time, from the clip's start | The composition moves with the clip that shows it. |
-| Shapes and layout generators | Picture time: the source time a clip selects | A generated picture is a source, trimmed and placed by its clips as a video file is. |
+| Shapes, layout and effect generators | Picture time: the source time a clip selects | A generated picture is a source, trimmed and placed by its clips as a video file is. |
+
+A composition's `time_offset` node shows its input as it is `offset` ticks of composition time
+later (earlier when negative): what the input is drawn from is sampled at that time, and a `clip`
+node under it shows the clip at the matching timeline time, transparent outside the clip (where
+Nuke's TimeOffset holds a clip's first or last frame). An echo is offsets merged with falling
+opacity.
 
 A keyframe in the wrong base usually falls outside the time its owner is shown.
 `alpha2.lint_project(document)` reports each keyframe no frame reaches as `unreached_keyframe`,
@@ -296,7 +331,7 @@ edited = alpha2.edit.apply(
 ```
 
 Kept moments render as before for clip picture and sound, clip keyframes, captions,
-timeline-anchored data and track and master automation; a matte or a binding read through another clip follows the part beside it
+timeline-anchored data and track, bus and master automation; a matte or a binding read through another clip follows the part beside it
 or the edit is refused (`matte_source`, `read_through`). The host protocol lists what is not exact
 in this release. `project_json` is the same bytes on every surface.
 A refusal raises `alpha2.Alpha2EditError`, whose `refusal` names why (`unknown_data`,
@@ -345,7 +380,8 @@ compiled = video.compile(fonts=["DejaVuSans-Bold.ttf"])  # compiled.project is a
 alpha2.export(compiled, "summer.mp4")
 ```
 
-- Nodes: `Sequence`, `Stack`, `Grid`, `Media`, `Text`, `Color`, `Captions` (SubRip, WebVTT, cues
+- Nodes: `Sequence`, `Stack`, `Grid`, `Media`, `Text`, `Color`, `Generator` (noise and patterns:
+  `Generator("fractal-noise", scale=4)`), `Captions` (SubRip, WebVTT, cues
   or word timestamps), `Layout`, `Audio`, `Raw` (part of a project, as an overlay); components
   `Slideshow`, `CaptionedVideo`, `Title`, `TitleCard`, `LowerThird`, `EndCard`,
   `ComparisonGrid`, `Reframe`, `Logo`, `MusicBed`. Themes `clean-dark` and `clean-light`, or your
@@ -361,7 +397,9 @@ alpha2.export(compiled, "summer.mp4")
   `Scale`, timed from the node's own start and back from its own end; `Stack` and `Grid` take
   `stagger=` to move children one after another; `Text` takes `reveal=Reveal("word")` (or
   `"line"`); `Counter(0, 1200, thousands=",")` counts on the frame grid. Easings are CSS names
-  (`"ease-out"`) or easing objects. All of it compiles to ordinary keyframes.
+  (`"ease-out"`) or easing objects. All of it compiles to ordinary keyframes. `motion_blur=True`
+  on `Media`, `Text` or a `Group`'s transform draws that movement averaged over the video's
+  shutter (`Video(shutter={"angle_degrees": 180, "samples": 16})`).
 - Helpers for hand-built projects: `alpha2.frames(30).snap(1.234)` (frame-exact seconds),
   `alpha2.EASING_PRESETS`, `alpha2.linear_gradient` and `alpha2.radial_gradient`.
 - Compiling needs each file's size and length. `compile` asks the host's `conform` for them (no

@@ -14,13 +14,18 @@ from .types import (
     AnimatedPoint,
     AnimatorGrouping,
     AudioEffect,
+    AudioNodeRef,
     AudioProperties,
+    AudioSend,
     AudioStreamShape,
     BlockEllipsis,
+    BusId,
     CacheIntent,
     CaptionCue,
     Captions,
     CaptionsFromWords,
+    ChannelMap,
+    ChannelTerm,
     Clip,
     ClipBlendMode,
     ClipComposition,
@@ -41,26 +46,32 @@ from .types import (
     DataSetId,
     DataSpace,
     DataVia,
+    Detector,
+    DetectorFilter,
     Display,
-    Ducking,
     DynamicRange,
     Easing,
+    EasingPoint,
     EffectResourceId,
     EffectValue,
     EqBand,
     EqBandKind,
+    Extrapolation,
+    ExtrapolationWithoutOffset,
     FadeShape,
     FillRule,
     FlexDirection,
     FlexWrap,
     FontSizeFit,
     FontStyle,
+    FrameInterpolation,
     FrameRate,
     Generator,
     GradientStop,
     GridAutoFlow,
     GridPlacement,
     HighlightGap,
+    HoldExtrapolation,
     Insets,
     Interpolation,
     JustifyContent,
@@ -90,6 +101,7 @@ from .types import (
     MissingFrames,
     NodeId,
     NodeOp,
+    Orient,
     Overflow,
     Paint,
     Path,
@@ -103,12 +115,15 @@ from .types import (
     Rgba,
     RunState,
     RunTime,
+    SendTap,
     ShapeGeometry,
     ShapeItem,
     ShapeMask,
     ShapeTransform,
+    Shutter,
     SourceId,
     Spread,
+    StepPosition,
     StreamTopology,
     Subpath,
     TextAlign,
@@ -130,9 +145,11 @@ from .types import (
     TextStyle,
     TextStylePatch,
     TextUnit,
+    TimeKeyframe,
     TimeMap,
     TimeRange,
     TimeScale,
+    TimingInterpolation,
     Track,
     TrackAudio,
     TrackId,
@@ -181,6 +198,9 @@ REVEAL_KIND_VALUES: tuple[RevealKind, ...] = ("fade", "rise")
 REVEAL_UNIT_VALUES: tuple[RevealUnit, ...] = ("word", "line")
 """Every `RevealUnit`, in the model's order."""
 
+SPRING_KIND_VALUES: tuple[SpringKind, ...] = ("spring",)
+"""Every `SpringKind`, in the model's order."""
+
 TEXT_ROLE_VALUES: tuple[TextRole, ...] = ("title", "subtitle", "body", "label")
 """Every `TextRole`, in the model's order."""
 
@@ -206,6 +226,7 @@ VideoSpec = TypedDict(
         "loudness": "NotRequired[Loudness | None]",
         "name": "NotRequired[str | None]",
         "overlays": "NotRequired[list[Node]]",
+        "shutter": "NotRequired[Shutter | None]",
         "theme": "NotRequired[ThemeChoice]",
     },
 )
@@ -350,10 +371,8 @@ Direction: TypeAlias = Literal["up", "down", "left", "right"]
 """A direction of travel on the canvas."""
 
 
-EasingChoice: TypeAlias = "str | Easing"
-"""A timing curve: `linear`, a CSS name (`ease`, `ease-in`, `ease-out`, `ease-in-out`) or a
-project easing object.
-"""
+EasingChoice: TypeAlias = "str | SpringChoice | Easing"
+"""A timing curve: a name, a CSS easing function, a spring or a project easing object."""
 
 
 class EffectKeys_boolKeysItem(TypedDict):
@@ -365,6 +384,8 @@ class EffectKeys_boolKeysItem(TypedDict):
 class EffectKeys_bool(TypedDict):
     """Values at seconds from the node's start."""
 
+    after: NotRequired[Extrapolation]
+    before: NotRequired[Extrapolation]
     keys: list[EffectKeys_boolKeysItem]
 
 
@@ -377,6 +398,8 @@ class EffectKeys_choiceKeysItem(TypedDict):
 class EffectKeys_choice(TypedDict):
     """Values at seconds from the node's start."""
 
+    after: NotRequired[Extrapolation]
+    before: NotRequired[Extrapolation]
     keys: list[EffectKeys_choiceKeysItem]
 
 
@@ -389,6 +412,8 @@ class EffectKeys_colorKeysItem(TypedDict):
 class EffectKeys_color(TypedDict):
     """Values at seconds from the node's start."""
 
+    after: NotRequired[Extrapolation]
+    before: NotRequired[Extrapolation]
     keys: list[EffectKeys_colorKeysItem]
 
 
@@ -401,6 +426,8 @@ class EffectKeys_numberKeysItem(TypedDict):
 class EffectKeys_number(TypedDict):
     """Values at seconds from the node's start."""
 
+    after: NotRequired[Extrapolation]
+    before: NotRequired[Extrapolation]
     keys: list[EffectKeys_numberKeysItem]
 
 
@@ -413,6 +440,8 @@ class EffectKeys_vec2KeysItem(TypedDict):
 class EffectKeys_vec2(TypedDict):
     """Values at seconds from the node's start."""
 
+    after: NotRequired[Extrapolation]
+    before: NotRequired[Extrapolation]
     keys: list[EffectKeys_vec2KeysItem]
 
 
@@ -425,6 +454,8 @@ class EffectKeys_vec4KeysItem(TypedDict):
 class EffectKeys_vec4(TypedDict):
     """Values at seconds from the node's start."""
 
+    after: NotRequired[Extrapolation]
+    before: NotRequired[Extrapolation]
     keys: list[EffectKeys_vec4KeysItem]
 
 
@@ -1105,6 +1136,65 @@ FrameRateChoice: TypeAlias = "float | FrameRate"
 """A frame rate, as a number or exactly."""
 
 
+class GeneratorUseFractalNoise(TypedDict):
+    brightness: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    complexity: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    contrast: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    effect: Literal["fractal-noise"]
+    evolution: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    kind: NotRequired[Literal["smooth", "turbulent"] | EffectRamp_choice | EffectKeys_choice]
+    offset: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    rotation: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    scale: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    seed: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    stretch: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    sub_influence: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    sub_scaling: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
+class GeneratorUseCellularNoise(TypedDict):
+    effect: Literal["cellular-noise"]
+    evolution: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    invert: NotRequired[bool | EffectRamp_bool | EffectKeys_bool]
+    jitter: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    kind: NotRequired[Literal["distance", "edges", "cells"] | EffectRamp_choice | EffectKeys_choice]
+    offset: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    rotation: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    scale: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    seed: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
+class GeneratorUseCheckerboard(TypedDict):
+    color_a: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    color_b: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    effect: Literal["checkerboard"]
+    offset: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    rotation: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    size: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
+class GeneratorUseGrid(TypedDict):
+    background: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    effect: Literal["grid"]
+    line_width: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    offset: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    rotation: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    size: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
+GeneratorUse: TypeAlias = "GeneratorUseFractalNoise | GeneratorUseCellularNoise | GeneratorUseCheckerboard | GeneratorUseGrid | dict[str, Any]"
+"""One generator: a built-in by its short name, or any generator by its full id, with its parameters by name. A parameter is a constant, a ramp or keys."""
+
+
 class GeometryRect(TypedDict):
     """A rectangle, optionally with rounded corners."""
 
@@ -1203,6 +1293,8 @@ class GroupTransform(TypedDict):
     """The point it scales and turns about, `[0, 0]` the area's top left to `[1, 1]` its bottom
     right. Default `[0.5, 0.5]`.
     """
+    motion_blur: NotRequired[bool]
+    """Draws the movement with motion blur, averaged over the video's `shutter`."""
     position: NotRequired[Anim2 | None]
     """Offset in pixels, `[x, y]`. Default `[0, 0]`."""
     rotation: NotRequired[Anim | None]
@@ -1240,6 +1332,12 @@ class Key2(TypedDict):
 class Keys(TypedDict):
     """Values at times; the value holds before the first and after the last."""
 
+    after: NotRequired[Extrapolation | None]
+    """What the value does after the last key."""
+    before: NotRequired[Extrapolation | None]
+    """What the value does before the first key: `hold` (the default), `linear`, `repeat`,
+    `repeat_offset` or `ping_pong`.
+    """
     keys: list[Key]
     """The keys, in increasing time; at least one."""
 
@@ -1247,6 +1345,12 @@ class Keys(TypedDict):
 class Keys2(TypedDict):
     """Values at times; the value holds before the first and after the last."""
 
+    after: NotRequired[Extrapolation | None]
+    """What the value does after the last key."""
+    before: NotRequired[Extrapolation | None]
+    """What the value does before the first key: `hold` (the default), `linear`, `repeat`,
+    `repeat_offset` or `ping_pong`.
+    """
     keys: list[Key2]
     """The keys, in increasing time; at least one."""
 
@@ -1428,6 +1532,11 @@ class NodeMedia(TypedDict):
     """Seconds of fade out to transparent."""
     fit: NotRequired[Fit | None]
     """How a picture fills its area. Default `contain`."""
+    frame_interpolation: NotRequired[FrameInterpolation | None]
+    """What a video shows at a time between two of its frames: `hold` keeps the earlier frame,
+    `mix` blends the two by how far the time is between them, which smooths slow motion and a
+    frame rate that differs from the output's. Default `hold`. A still takes neither.
+    """
     id: NotRequired[str | None]
     """The node's name, for other nodes to refer to."""
     inset: NotRequired[Inset | None]
@@ -1438,19 +1547,41 @@ class NodeMedia(TypedDict):
     """A label a comparison grid shows on the cell."""
     loop: NotRequired[bool]
     """Plays a video again from its start while the node lasts. Its `speed` must be 1."""
+    motion_blur: NotRequired[bool]
+    """Draws its movement (entrance, exit, zoom) with motion blur, averaged over the video's
+    `shutter`. What moves inside a video's own picture is not blurred.
+    """
     muted: NotRequired[bool]
     """Silences a video's sound."""
     opacity: NotRequired[float | None]
     """Opacity, 0..=1. Default 1."""
     path: str
     """The file. It becomes the source's locator and the export's asset."""
+    pitch_cents: NotRequired[float | None]
+    """Shifts the pitch of a video's sound by this many cents (100 to a semitone), within
+    2,400 either way, without changing its length. It suits speech and intervals of a few
+    semitones; music and wide intervals sound rougher. Default 0. A video that loops takes
+    none.
+    """
     preserve_pitch: NotRequired[bool | None]
     """Keeps a video's sound at its pitch when `speed` is not 1 (time-stretched instead of
     resampled). Default true.
     """
+    reverse: NotRequired[bool]
+    """Plays a video's trimmed range backward, from `trim_end` to `trim_start`, at its `speed`
+    or stretched to fit; a node that outlasts it then holds the frame at `trim_start`. Not
+    with `speed_points` or a loop.
+    """
     speed: NotRequired[float | None]
     """Playback speed of a video: 2 plays it twice as fast. Default 1. A video that loops takes
     only speed 1.
+    """
+    speed_points: NotRequired[list[SpeedPoint]]
+    """Speeds of a video over the node's time, for a speed that changes: linear between
+    points, the first point's before it and the last point's after it. A speed of 0 holds
+    the frame. The video's own length is the time its speeds take to play the trimmed range,
+    or the last point's time when they end at 0 before that. Not with a `speed` other than
+    1, `reverse`, a loop, or `stretch` in `when_short` or `when_long`.
     """
     trim_end: NotRequired[float | None]
     """Where in the file a video ends, in seconds. Default: its end."""
@@ -1511,6 +1642,10 @@ class NodeText(TypedDict):
     """The most lines it may take. It first shrinks within `fit`; text still longer is cut after
     its last line, ended by `ellipsis`. Default: no limit.
     """
+    motion_blur: NotRequired[bool]
+    """Draws its movement (entrance, exit) with motion blur, averaged over the video's
+    `shutter`. A reveal is not blurred.
+    """
     opacity: NotRequired[float | None]
     """Opacity, 0..=1. Default 1."""
     reveal: NotRequired[Reveal | None]
@@ -1551,6 +1686,28 @@ class NodeColor(TypedDict):
     inset: NotRequired[Inset | None]
     """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
     type: Literal["color"]
+
+
+class NodeGenerator(TypedDict):
+    """An area drawn by a generator: noise, a pattern, or a generator the host registers."""
+
+    at: NotRequired[float | None]
+    """Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence."""
+    duration: NotRequired[float | None]
+    """Length in seconds. Default: what its parent gives it."""
+    enter: NotRequired[Motion | None]
+    """How it comes in at its start."""
+    exit: NotRequired[Motion | None]
+    """How it goes out, ending at its end."""
+    generator: GeneratorUse
+    """The generator: a built-in by its short name (`fractal-noise`) or any generator by its full
+    id, under `effect`, with its parameters by name.
+    """
+    id: NotRequired[str | None]
+    """The node's name, for other nodes to refer to."""
+    inset: NotRequired[Inset | None]
+    """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
+    type: Literal["generator"]
 
 
 class NodeCaptions(TypedDict):
@@ -2289,8 +2446,8 @@ NodeAlpha2ComparisonGrid = TypedDict(
 NodeAlpha2ComparisonGrid.__doc__ = "Clips side by side in a grid, each with an optional label; one of them may be heard."
 
 
-NodeVariant37 = TypedDict(
-    "NodeVariant37",
+NodeVariant38 = TypedDict(
+    "NodeVariant38",
     {
         "at": "NotRequired[float]",
         "duration": "NotRequired[float]",
@@ -2303,10 +2460,10 @@ NodeVariant37 = TypedDict(
         "with": "NotRequired[dict[str, Never]]",
     },
 )
-NodeVariant37.__doc__ = "A node template by its id, bound to `with`."
+NodeVariant38.__doc__ = "A node template by its id, bound to `with`."
 
 
-Node: TypeAlias = "NodeSequence | NodeStack | NodeGrid | NodeMedia | NodeText | NodeColor | NodeCaptions | NodeLayout | NodeAudio | NodeRaw | NodeSlideshow | NodeCaptionedVideo | NodeMusicBed | NodeCounter | NodeGroup | NodeAdjustment | NodeShape | NodeMatte | NodeMask | dict[str, Any] | NodeAlpha2CircleReveal | NodeAlpha2WipeReveal | NodeTitle | NodeAlpha2Title | NodeTitleCard | NodeAlpha2TitleCard | NodeLowerThird | NodeAlpha2LowerThird | NodeEndCard | NodeAlpha2EndCard | NodeLogo | NodeAlpha2Logo | NodeReframe | NodeAlpha2Reframe | NodeComparisonGrid | NodeAlpha2ComparisonGrid | NodeVariant37"
+Node: TypeAlias = "NodeSequence | NodeStack | NodeGrid | NodeMedia | NodeText | NodeColor | NodeGenerator | NodeCaptions | NodeLayout | NodeAudio | NodeRaw | NodeSlideshow | NodeCaptionedVideo | NodeMusicBed | NodeCounter | NodeGroup | NodeAdjustment | NodeShape | NodeMatte | NodeMask | dict[str, Any] | NodeAlpha2CircleReveal | NodeAlpha2WipeReveal | NodeTitle | NodeAlpha2Title | NodeTitleCard | NodeAlpha2TitleCard | NodeLowerThird | NodeAlpha2LowerThird | NodeEndCard | NodeAlpha2EndCard | NodeLogo | NodeAlpha2Logo | NodeReframe | NodeAlpha2Reframe | NodeComparisonGrid | NodeAlpha2ComparisonGrid | NodeVariant38"
 """One part of a video."""
 
 
@@ -2418,6 +2575,39 @@ class SpeakerLook(TypedDict):
     """Their text color."""
     position: NotRequired[Vec2 | None]
     """Where their text's middle lies, as fractions of the canvas, `(0, 0)` top-left."""
+
+
+class SpeedPoint(TypedDict):
+    """The speed of a video at one time of its node."""
+
+    at: float
+    """Seconds from the node's start. No point lies before the one it follows; two at one time
+    are a jump in speed.
+    """
+    speed: float
+    """Playback speed there: 2 plays twice as fast, 0 holds the frame. 0 or more."""
+
+
+class SpringChoice(TypedDict):
+    """A mass on a damped spring, released toward its target. The easing is the spring's motion
+    over the time it takes to stay within a thousandth of the target; an entrance or exit
+    without a `duration` lasts that long.
+    """
+
+    damping: float
+    """The damping coefficient, above 0."""
+    mass: NotRequired[float | None]
+    """The mass, above 0. Default 1."""
+    stiffness: float
+    """The spring constant, above 0."""
+    type: SpringKind
+    """`spring`."""
+    velocity: NotRequired[float | None]
+    """The velocity at the start, in distances to the target per second. Default 0."""
+
+
+SpringKind: TypeAlias = Literal["spring"]
+"""The tag of a `SpringChoice`."""
 
 
 Stop: TypeAlias = "OffsetStop | SolidColor"

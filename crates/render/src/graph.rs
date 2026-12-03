@@ -3,8 +3,8 @@ use std::fmt;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::graph_cache::{
-    composite_cache_key, effect_cache_key_with_resources, named_inputs_key, transient_source_key,
-    vector_cache_key,
+    composite_cache_key, effect_cache_key_with_resources, named_inputs_key, sum_cache_key,
+    transient_source_key, vector_cache_key,
 };
 use crate::{
     BlendMode, Color, EffectId, EffectParams, EffectResources, EffectRuntime, LayerTransform,
@@ -39,6 +39,8 @@ pub enum RenderNodeKind {
     Generator,
     /// Ordered layer composition.
     Composite,
+    /// One source added up over several placements.
+    Sum,
     /// A vector scene: fills drawn from tile coverage.
     Vector,
 }
@@ -153,6 +155,10 @@ pub(crate) enum RenderNode<'a> {
         layers: Vec<GraphLayer>,
         background: Option<Color>,
     },
+    Sum {
+        source: RenderNodeId,
+        placements: Vec<LayerTransform>,
+    },
     Vector {
         scene: std::sync::Arc<alpha2_geometry::VectorScene>,
     },
@@ -195,6 +201,8 @@ pub enum GraphError {
     SourceOutput,
     /// A registered shader kind does not match its graph node.
     EffectKindMismatch,
+    /// A sum has more than [`crate::MAX_SUM_PLACEMENTS`] placements.
+    TooManyPlacements,
     /// A rendering operation failed.
     Render(RenderError),
 }
@@ -211,6 +219,9 @@ impl fmt::Display for GraphError {
             }
             Self::EffectKindMismatch => {
                 formatter.write_str("registered effect kind does not match its graph node")
+            }
+            Self::TooManyPlacements => {
+                formatter.write_str("render graph sum has too many placements")
             }
             Self::Render(error) => write!(formatter, "render graph execution failed: {error}"),
         }
@@ -241,7 +252,8 @@ impl GraphError {
             Self::InvalidDependency
             | Self::MissingOutput
             | Self::SourceOutput
-            | Self::EffectKindMismatch => RenderError::InvalidGraph,
+            | Self::EffectKindMismatch
+            | Self::TooManyPlacements => RenderError::InvalidGraph,
         }
     }
 }
@@ -539,6 +551,29 @@ impl<'a> RenderGraph<'a> {
         Ok(self.push(RenderNode::Composite { layers, background }, key, stable))
     }
 
+    /// Adds `source` summed over `placements`, each at its opacity, over a transparent target.
+    ///
+    /// Premultiplied color and alpha are added in the graph's blend space and clamped to 1, as
+    /// [`BlendMode::PlusLighter`] adds them, and the total is stored once. Placements with zero
+    /// opacity or zero scale add nothing; without placements the result is transparent.
+    ///
+    /// # Errors
+    /// [`GraphError::InvalidDependency`] unless `source` is earlier, or
+    /// [`GraphError::TooManyPlacements`] for more than [`crate::MAX_SUM_PLACEMENTS`].
+    pub fn add_sum(
+        &mut self,
+        source: RenderNodeId,
+        placements: Vec<LayerTransform>,
+    ) -> Result<RenderNodeId, GraphError> {
+        self.validate_dependency(source)?;
+        if placements.len() > crate::MAX_SUM_PLACEMENTS {
+            return Err(GraphError::TooManyPlacements);
+        }
+        let key = sum_cache_key(self.size, self.cache_keys[source.index], &placements);
+        let stable = self.stable[source.index];
+        Ok(self.push(RenderNode::Sum { source, placements }, key, stable))
+    }
+
     /// Selects the graph result.
     ///
     /// # Errors
@@ -677,6 +712,7 @@ impl RenderNodeKind {
             Self::Transition => "transition",
             Self::Generator => "generator",
             Self::Composite => "composite",
+            Self::Sum => "sum",
             Self::Vector => "vector",
         }
     }
@@ -690,6 +726,7 @@ impl RenderNode<'_> {
             Self::Transition { .. } => RenderNodeKind::Transition,
             Self::Generator { .. } => RenderNodeKind::Generator,
             Self::Composite { .. } => RenderNodeKind::Composite,
+            Self::Sum { .. } => RenderNodeKind::Sum,
             Self::Vector { .. } => RenderNodeKind::Vector,
         }
     }
@@ -704,6 +741,7 @@ impl RenderNode<'_> {
                     ([Some(*source), None], inputs.values.as_slice(), &[])
                 }
                 Self::Transition { from, to, .. } => ([Some(*from), Some(*to)], &[], &[]),
+                Self::Sum { source, .. } => ([Some(*source), None], &[], &[]),
                 Self::Composite { layers, .. } => ([None, None], &[], layers.as_slice()),
             };
         leading
@@ -785,6 +823,7 @@ mod tests {
                 invalid
             );
             assert_eq!(graph.add_composite(vec![layer(own), layer(bad)]), invalid);
+            assert_eq!(graph.add_sum(bad, vec![layer(own).visual]), invalid);
             assert_eq!(
                 graph.add_composite_over(vec![layer(bad)], Color::BLACK),
                 invalid
@@ -924,6 +963,122 @@ mod tests {
                 .expect("earlier node")
         });
         assert_eq!(none, plain);
+    }
+
+    fn placement(shift: f32) -> crate::LayerTransform {
+        crate::LayerTransform {
+            position: [0.5 + shift, 0.5],
+            anchor: [0.5, 0.5],
+            scale: [1.0, 1.0],
+            rotation_degrees: 0.0,
+            opacity: 0.25,
+        }
+    }
+
+    #[test]
+    fn a_sum_depends_on_its_source_and_takes_at_most_the_placements_one_pass_holds() {
+        let size = RenderSize::new(16, 9).expect("non-zero size");
+        let mut graph = RenderGraph::new(size);
+        let source = generator(&mut graph, "test.source");
+        let unused = generator(&mut graph, "test.unused");
+        assert_eq!(
+            graph.add_sum(source, vec![placement(0.0); crate::MAX_SUM_PLACEMENTS + 1]),
+            Err(GraphError::TooManyPlacements)
+        );
+        assert_eq!(
+            GraphError::TooManyPlacements.into_render_error(),
+            RenderError::InvalidGraph
+        );
+        assert_eq!(graph.node_count(), 2);
+        let sum = graph
+            .add_sum(source, vec![placement(0.0); crate::MAX_SUM_PLACEMENTS])
+            .expect("as many as a pass holds");
+        assert_eq!(graph.node_kind(sum), Some(RenderNodeKind::Sum));
+        graph.set_output(sum).expect("known output");
+        let plan = graph.compile().expect("compiles");
+        assert_eq!(plan.execution_order(), [source, sum]);
+        assert_eq!(plan.last_use(source), Some(1));
+        assert_eq!(plan.last_use(unused), None);
+        assert_eq!(
+            graph.cache_eligibility(sum),
+            Ok(crate::CacheEligibility::Eligible)
+        );
+    }
+
+    #[test]
+    fn a_sum_is_keyed_apart_from_a_composite_and_by_every_placement() {
+        let size = RenderSize::new(16, 9).expect("non-zero size");
+        let key = |build: &dyn Fn(&mut RenderGraph<'static>, [RenderNodeId; 2]) -> RenderNodeId| {
+            let mut graph = RenderGraph::new(size);
+            let nodes = [
+                generator(&mut graph, "test.source"),
+                generator(&mut graph, "test.other-source"),
+            ];
+            let node = build(&mut graph, nodes);
+            graph.cache_keys[node.index]
+        };
+        let sum = |source: usize, placements: Vec<crate::LayerTransform>| {
+            key(&move |graph, nodes| {
+                graph
+                    .add_sum(nodes[source], placements.clone())
+                    .expect("earlier node")
+            })
+        };
+        let placements = vec![placement(0.0), placement(0.1), placement(0.2)];
+        let base = sum(0, placements.clone());
+        assert_eq!(base, sum(0, placements.clone()));
+        assert_ne!(base, sum(1, placements.clone()));
+        assert_ne!(base, sum(0, placements[..2].to_vec()));
+        let mut reordered = placements.clone();
+        reordered.swap(0, 2);
+        assert_ne!(base, sum(0, reordered));
+        let edits: [fn(&mut crate::LayerTransform); 8] = [
+            |placement| placement.position[0] += 0.01,
+            |placement| placement.position[1] += 0.01,
+            |placement| placement.anchor[0] += 0.01,
+            |placement| placement.anchor[1] += 0.01,
+            |placement| placement.scale[0] += 0.01,
+            |placement| placement.scale[1] += 0.01,
+            |placement| placement.rotation_degrees += 1.0,
+            |placement| placement.opacity += 0.01,
+        ];
+        for index in 0..placements.len() {
+            for (field, edit) in edits.iter().enumerate() {
+                let mut changed = placements.clone();
+                edit(&mut changed[index]);
+                assert_ne!(base, sum(0, changed), "placement {index}, field {field}");
+            }
+        }
+        let as_layers = |blend_mode: crate::BlendMode| {
+            let placements = placements.clone();
+            key(&move |graph, nodes| {
+                graph
+                    .add_composite(
+                        placements
+                            .iter()
+                            .map(|visual| GraphLayer {
+                                source: nodes[0],
+                                visual: *visual,
+                                blend_mode,
+                            })
+                            .collect(),
+                    )
+                    .expect("earlier node")
+            })
+        };
+        assert_ne!(base, as_layers(crate::BlendMode::PlusLighter));
+        assert_ne!(base, as_layers(crate::BlendMode::Normal));
+        let one = sum(0, placements[..1].to_vec());
+        let one_layer = key(&|graph, nodes| {
+            graph
+                .add_composite(vec![GraphLayer {
+                    source: nodes[0],
+                    visual: placement(0.0),
+                    blend_mode: crate::BlendMode::Normal,
+                }])
+                .expect("earlier node")
+        });
+        assert_ne!(one, one_layer);
     }
 
     #[test]

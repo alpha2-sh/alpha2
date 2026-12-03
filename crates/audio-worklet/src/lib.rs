@@ -19,7 +19,8 @@ mod source;
 use source::SourceStream;
 
 use alpha2_audio::{
-    Biquad, BiquadKind, ChannelLayout, Compressor, PeakLimiter, ProcessCtx, Processor,
+    Biquad, BiquadKind, ChannelLayout, Compressor, CompressorSettings, Delay, Detector,
+    DetectorFilter, Expander, ExpanderSettings, Matrix, PeakLimiter, ProcessCtx, Processor,
     ProcessorChain, SchroederReverb, TransportState,
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
@@ -39,10 +40,8 @@ const MAX_FRAMES: usize = 4_096;
 const CONFIG_CAPACITY: usize = 4_096;
 
 /// Version accepted by the master-chain configuration decoder.
-const CONFIG_VERSION: u32 = 1;
+const CONFIG_VERSION: u32 = 2;
 
-/// Nodes the largest valid master bus expands to: 16 effects (`MAX_CHAIN_EFFECTS`), each an EQ
-/// of 16 bands (`MAX_EQ_BANDS`). Such a record is 3605 bytes, inside [`CONFIG_CAPACITY`].
 const MAX_NODES: u32 = 256;
 
 /// One master-bus processor and the buffers the host reads and writes.
@@ -130,24 +129,19 @@ impl WorkletProcessor {
                         q,
                         gain_db,
                     } => chain.push(Biquad::new(kind, frequency_hz, q, gain_db)),
-                    ConfigEffect::Compressor {
-                        threshold_db,
-                        ratio,
-                        attack_ms,
-                        release_ms,
-                        lookahead_ms,
-                    } => chain.push(Compressor::new(
-                        threshold_db,
-                        ratio,
-                        attack_ms,
-                        release_ms,
-                        lookahead_ms,
-                    )),
+                    ConfigEffect::Compressor(settings) => chain.push(Compressor::new(settings)),
                     ConfigEffect::Reverb {
                         room_size,
                         damping,
                         mix,
                     } => chain.push(SchroederReverb::new(room_size, damping, mix)),
+                    ConfigEffect::Expander(settings) => chain.push(Expander::new(settings)),
+                    ConfigEffect::Delay {
+                        time_ms,
+                        feedback,
+                        mix,
+                    } => chain.push(Delay::new(time_ms, feedback, mix)),
+                    ConfigEffect::Matrix { left, right } => chain.push(Matrix::new(left, right)),
                 };
                 if pushed.is_err() {
                     return INVALID_CONFIG;
@@ -284,17 +278,21 @@ enum ConfigEffect {
         q: f32,
         gain_db: f32,
     },
-    Compressor {
-        threshold_db: f32,
-        ratio: f32,
-        attack_ms: f32,
-        release_ms: f32,
-        lookahead_ms: f32,
-    },
+    Compressor(CompressorSettings),
     Reverb {
         room_size: f32,
         damping: f32,
         mix: f32,
+    },
+    Expander(ExpanderSettings),
+    Delay {
+        time_ms: f32,
+        feedback: f32,
+        mix: f32,
+    },
+    Matrix {
+        left: [f32; 2],
+        right: [f32; 2],
     },
 }
 
@@ -338,7 +336,171 @@ impl<'a> ConfigCursor<'a> {
         let value = self.take::<4>().map(f32::from_le_bytes)?;
         value.is_finite().then_some(value)
     }
+
+    fn band_kind(&mut self) -> Option<BiquadKind> {
+        Some(match self.u8()? {
+            0 => BiquadKind::Peaking,
+            1 => BiquadKind::LowPass,
+            2 => BiquadKind::HighPass,
+            3 => BiquadKind::LowShelf,
+            4 => BiquadKind::HighShelf,
+            5 => BiquadKind::Notch,
+            6 => BiquadKind::BandPass,
+            7 => BiquadKind::AllPass,
+            _ => return None,
+        })
+    }
+
+    fn detector_filter(&mut self) -> Result<Option<DetectorFilter>, Unreadable> {
+        let mut fields = || Some((self.u8()?, self.band_kind()?, self.f32()?, self.f32()?));
+        match fields().ok_or(Unreadable)? {
+            (0, ..) => Ok(None),
+            (1, kind, frequency_hz, q) if frequency_hz > 0.0 && q > 0.0 => {
+                Ok(Some(DetectorFilter {
+                    kind,
+                    frequency_hz,
+                    q,
+                }))
+            }
+            _ => Err(Unreadable),
+        }
+    }
+
+    fn eq_band(&mut self) -> Option<ConfigEffect> {
+        let kind = self.band_kind()?;
+        let frequency_hz = self.f32()?;
+        let q = self.f32()?;
+        let gain_db = self.f32()?;
+        // Same gain bound the filter renders and the model accepts.
+        if frequency_hz <= 0.0
+            || q <= 0.0
+            || !gain_db.is_finite()
+            || gain_db.abs() > alpha2_audio::MAX_PEAKING_GAIN_DB
+        {
+            return None;
+        }
+        Some(ConfigEffect::EqBand {
+            kind,
+            frequency_hz,
+            q,
+            gain_db,
+        })
+    }
+
+    fn compressor(&mut self) -> Option<ConfigEffect> {
+        let threshold_db = self.f32()?;
+        let ratio = self.f32()?;
+        let attack_ms = self.f32()?;
+        let release_ms = self.f32()?;
+        let lookahead_ms = self.f32()?;
+        let knee_db = self.f32()?;
+        let makeup_db = self.f32()?;
+        let detector = match self.u8()? {
+            0 => Detector::Peak,
+            1 => Detector::Rms,
+            _ => return None,
+        };
+        let detector_filter = self.detector_filter().ok()?;
+        if ratio < 1.0
+            || attack_ms <= 0.0
+            || release_ms <= 0.0
+            || lookahead_ms < 0.0
+            || !(0.0..=alpha2_audio::MAX_KNEE_DB).contains(&knee_db)
+            || makeup_db.abs() > alpha2_audio::MAX_MAKEUP_DB
+        {
+            return None;
+        }
+        Some(ConfigEffect::Compressor(CompressorSettings {
+            threshold_db,
+            ratio,
+            knee_db,
+            makeup_db,
+            attack_ms,
+            release_ms,
+            lookahead_ms,
+            detector,
+            detector_filter,
+        }))
+    }
+
+    fn reverb(&mut self) -> Option<ConfigEffect> {
+        let room_size = self.f32()?;
+        let damping = self.f32()?;
+        let mix = self.f32()?;
+        let unit = |value: f32| (0.0..=1.0).contains(&value);
+        if !unit(room_size) || !unit(damping) || !unit(mix) {
+            return None;
+        }
+        Some(ConfigEffect::Reverb {
+            room_size,
+            damping,
+            mix,
+        })
+    }
+
+    fn expander(&mut self) -> Option<ConfigEffect> {
+        let threshold_db = self.f32()?;
+        let ratio = self.f32()?;
+        let range_db = self.f32()?;
+        let attack_ms = self.f32()?;
+        let hold_ms = self.f32()?;
+        let release_ms = self.f32()?;
+        let lookahead_ms = self.f32()?;
+        let detector_filter = self.detector_filter().ok()?;
+        if ratio < 1.0
+            || !(0.0..=alpha2_audio::MAX_EXPANDER_RANGE_DB).contains(&range_db)
+            || attack_ms <= 0.0
+            || !(0.0..=alpha2_audio::MAX_HOLD_MS).contains(&hold_ms)
+            || release_ms <= 0.0
+            || lookahead_ms < 0.0
+        {
+            return None;
+        }
+        Some(ConfigEffect::Expander(ExpanderSettings {
+            threshold_db,
+            ratio,
+            range_db,
+            attack_ms,
+            hold_ms,
+            release_ms,
+            lookahead_ms,
+            detector_filter,
+        }))
+    }
+
+    fn delay(&mut self) -> Option<ConfigEffect> {
+        let time_ms = self.f32()?;
+        let feedback = self.f32()?;
+        let mix = self.f32()?;
+        if !(1.0..=alpha2_audio::MAX_DELAY_MS).contains(&time_ms)
+            || !(0.0..=alpha2_audio::MAX_DELAY_FEEDBACK).contains(&feedback)
+            || !(0.0..=1.0).contains(&mix)
+        {
+            return None;
+        }
+        Some(ConfigEffect::Delay {
+            time_ms,
+            feedback,
+            mix,
+        })
+    }
+
+    fn matrix(&mut self) -> Option<ConfigEffect> {
+        let gains = [self.f32()?, self.f32()?, self.f32()?, self.f32()?];
+        if gains
+            .iter()
+            .any(|gain| gain.abs() > alpha2_audio::MAX_MATRIX_GAIN)
+        {
+            return None;
+        }
+        Some(ConfigEffect::Matrix {
+            left: [gains[0], gains[1]],
+            right: [gains[2], gains[3]],
+        })
+    }
 }
+
+struct Unreadable;
 
 impl MasterConfig {
     fn decode(bytes: &[u8]) -> Option<Self> {
@@ -374,62 +536,12 @@ impl MasterConfig {
         let mut effects = Vec::with_capacity(count as usize);
         for _ in 0..count {
             effects.push(match cursor.u8()? {
-                0 => {
-                    let kind = match cursor.u8()? {
-                        0 => BiquadKind::Peaking,
-                        1 => BiquadKind::LowPass,
-                        2 => BiquadKind::HighPass,
-                        _ => return None,
-                    };
-                    let frequency_hz = cursor.f32()?;
-                    let q = cursor.f32()?;
-                    let gain_db = cursor.f32()?;
-                    // Same gain bound the filter renders and the model accepts.
-                    if frequency_hz <= 0.0
-                        || q <= 0.0
-                        || !gain_db.is_finite()
-                        || gain_db.abs() > alpha2_audio::MAX_PEAKING_GAIN_DB
-                    {
-                        return None;
-                    }
-                    ConfigEffect::EqBand {
-                        kind,
-                        frequency_hz,
-                        q,
-                        gain_db,
-                    }
-                }
-                1 => {
-                    let threshold_db = cursor.f32()?;
-                    let ratio = cursor.f32()?;
-                    let attack_ms = cursor.f32()?;
-                    let release_ms = cursor.f32()?;
-                    let lookahead_ms = cursor.f32()?;
-                    if ratio < 1.0 || attack_ms <= 0.0 || release_ms <= 0.0 || lookahead_ms < 0.0 {
-                        return None;
-                    }
-                    ConfigEffect::Compressor {
-                        threshold_db,
-                        ratio,
-                        attack_ms,
-                        release_ms,
-                        lookahead_ms,
-                    }
-                }
-                2 => {
-                    let room_size = cursor.f32()?;
-                    let damping = cursor.f32()?;
-                    let mix = cursor.f32()?;
-                    let unit = |value: f32| (0.0..=1.0).contains(&value);
-                    if !unit(room_size) || !unit(damping) || !unit(mix) {
-                        return None;
-                    }
-                    ConfigEffect::Reverb {
-                        room_size,
-                        damping,
-                        mix,
-                    }
-                }
+                0 => cursor.eq_band()?,
+                1 => cursor.compressor()?,
+                2 => cursor.reverb()?,
+                3 => cursor.expander()?,
+                4 => cursor.delay()?,
+                5 => cursor.matrix()?,
                 _ => return None,
             });
         }

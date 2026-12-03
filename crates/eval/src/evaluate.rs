@@ -102,6 +102,10 @@ pub fn evaluate<'a>(
         audio,
         transitions,
         captions,
+        shutter: Some(crate::FrameShutter::new(
+            project.settings.shutter,
+            project.settings.frame_rate,
+        )),
     })
 }
 
@@ -115,7 +119,7 @@ fn active_clip<'a>(
     let source_time = map_source_time(
         entry.timeline_range,
         entry.source_range,
-        entry.time_map,
+        &entry.time_map,
         frame_mirror,
         time,
     )
@@ -129,9 +133,13 @@ fn active_clip<'a>(
         source_time,
         visual: (entry.track_kind == TrackKind::Video)
             .then(|| sample_visual(&entry.visual, time, aspect, context)),
-        composition: active_composition(entry, time)?.map(|plan| plan.with_data(*context)),
+        motion: (entry.track_kind == TrackKind::Video && entry.motion_blur)
+            .then_some(&entry.visual),
+        composition: active_composition(entry, frame_mirror, time)?
+            .map(|plan| plan.with_data(*context)),
         blend_mode: entry.blend_mode,
         cache: entry.cache,
+        frame_interpolation: entry.frame_interpolation,
         masks: &entry.masks,
         matte: entry.matte.as_ref(),
         is_matte: entry.is_matte,
@@ -145,7 +153,7 @@ fn active_clip<'a>(
             .then(|| {
                 crate::data::clip_correction(
                     &entry.visual,
-                    (entry.timeline_range, entry.source_range, entry.time_map),
+                    (entry.timeline_range, entry.source_range, &entry.time_map),
                     time,
                     context,
                 )
@@ -177,6 +185,7 @@ fn active_source_composition(
 
 fn active_composition(
     entry: &crate::IndexedClip,
+    frame_mirror: crate::Mirror,
     time: MediaTime,
 ) -> Result<Option<ActiveComposition<'_>>, EvalError> {
     let Some(indexed) = entry
@@ -202,7 +211,15 @@ fn active_composition(
         .ok_or_else(|| EvalError::UnmappableClip {
             clip: entry.clip_id.clone(),
         })?;
-    Ok(Some(ActiveComposition::new(plan, local)))
+    let shown_by = crate::composition::ShowingClip {
+        timeline_range: entry.timeline_range,
+        source_range: entry.source_range,
+        time_map: &entry.time_map,
+        mirror: frame_mirror,
+        scale: indexed.reference.scale,
+        timeline_time: time,
+    };
+    Ok(Some(ActiveComposition::new(plan, local).shown_by(shown_by)))
 }
 
 /// A transition's linear progress, `clamp((t - start + F/2) / D, 0, 1)`.
@@ -226,7 +243,9 @@ fn centred_progress(range: TimeRange, frame_rate: FrameRate, time: MediaTime) ->
 ///
 /// The list is in evaluation order with no duplicate `(source, timestamp)` pairs. Generated
 /// sources and audio clips need no frames. A visual clip needs its own source only when it draws
-/// it ([`ActiveClip::needs_source`]) plus every source its composition reads. A matte clip needs
+/// it ([`ActiveClip::needs_source`]) plus every source its composition reads, and its own source
+/// once more per step that draws the clip at another time inside the clip
+/// ([`ActiveComposition::shifted_clips`]), each with the step as its reader. A matte clip needs
 /// frames only while an active clip names it ([`FrameDesc::draws`]).
 ///
 /// # Errors
@@ -240,8 +259,15 @@ pub fn frame_needs(
     let frame = evaluate(project, index, time)?;
     let mut needs = Needs::default();
     for item in frame.visual.iter().filter(|item| frame.draws(item)) {
+        let mixes = !item.frame_interpolation.is_hold();
         if item.needs_source() {
-            needs.ask(item.clip_id, item.source_id, item.source_time, || None);
+            needs.ask(
+                item.clip_id,
+                item.source_id,
+                item.source_time,
+                mixes,
+                || None,
+            );
         }
         let plans = item
             .composition
@@ -254,16 +280,31 @@ pub fn frame_needs(
             );
         for (composition, of_source) in plans {
             let steps = &composition.plan().steps;
-            for (step, source_id, time) in composition.media() {
+            for (step, source_id, time, interpolation) in composition.media() {
                 let node = &steps[step].node;
                 // Prefix source-composition steps with `/`, which no own-composition path starts with.
-                needs.ask(item.clip_id, source_id, time, || {
-                    if of_source {
-                        alpha2_model::NodeId::new(format!("/{node}")).ok()
-                    } else {
-                        Some(node.clone())
-                    }
-                });
+                needs.ask(
+                    item.clip_id,
+                    source_id,
+                    time,
+                    !interpolation.is_hold(),
+                    || {
+                        if of_source {
+                            alpha2_model::NodeId::new(format!("/{node}")).ok()
+                        } else {
+                            Some(node.clone())
+                        }
+                    },
+                );
+            }
+        }
+        for composition in item.composition.iter().filter(|_| item.has_host_picture()) {
+            for (step, time) in composition.shifted_clips() {
+                if let Some(time) = time {
+                    needs.ask(item.clip_id, item.source_id, time, mixes, || {
+                        Some(composition.plan().steps[step].node.clone())
+                    });
+                }
             }
         }
     }
@@ -295,6 +336,7 @@ impl<'a> Needs<'a> {
         clip_id: &alpha2_model::ClipId,
         source_id: &'a alpha2_media::SourceId,
         media_time: MediaTime,
+        following: bool,
         reader: impl FnOnce() -> Option<alpha2_model::NodeId>,
     ) {
         let scanned = &self.list[..self.list.len().min(SCANNED_NEEDS)];
@@ -305,6 +347,9 @@ impl<'a> Needs<'a> {
             .any(|need| need.media_time == media_time && need.source_id == *source_id)
             || (self.list.len() > SCANNED_NEEDS && self.hashed.contains(&(source_id, media_time)));
         if repeat {
+            if following {
+                self.follow(source_id, media_time);
+            }
             return;
         }
         if self.list.len() >= SCANNED_NEEDS {
@@ -315,7 +360,18 @@ impl<'a> Needs<'a> {
             reader: reader(),
             source_id: source_id.clone(),
             media_time,
+            following,
         });
+    }
+
+    fn follow(&mut self, source_id: &alpha2_media::SourceId, media_time: MediaTime) {
+        if let Some(need) = self
+            .list
+            .iter_mut()
+            .find(|need| need.media_time == media_time && need.source_id == *source_id)
+        {
+            need.following = true;
+        }
     }
 }
 

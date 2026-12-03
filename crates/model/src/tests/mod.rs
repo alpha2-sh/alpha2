@@ -13,14 +13,19 @@ mod bounds;
 mod captions;
 mod curves;
 mod documents;
+mod generators;
 mod layouts;
+mod motion_path;
 mod provider_sources;
 mod scaling;
 mod shapes;
 mod shared_corpora;
+mod shutter;
+mod split;
 mod text_boxes;
 mod text_fit;
 mod text_runs;
+mod time_curves;
 mod visuals;
 
 fn id<T>(make: impl FnOnce(String) -> Result<T, alpha2_media::IdError>, value: &str) -> T {
@@ -42,6 +47,8 @@ pub(crate) fn project() -> Project {
         time_map: crate::TimeMap::Forward,
         audio: crate::AudioProperties::default(),
         cache: crate::CacheIntent::Auto,
+        motion_blur: false,
+        frame_interpolation: crate::FrameInterpolation::Hold,
     };
     Project {
         data: Vec::new(),
@@ -56,6 +63,7 @@ pub(crate) fn project() -> Project {
             background: crate::Rgb::BLACK,
             blend_space: crate::BlendSpace::LinearLight,
             color: crate::ColorPipeline::default(),
+            shutter: crate::Shutter::default(),
         },
         sources: vec![MediaSource {
             id: source_id,
@@ -120,11 +128,13 @@ fn audio_project() -> Project {
                 effects: vec![crate::AudioEffect::Reverb {
                     room_size: 0.6,
                     damping: 0.4,
-                    mix: 0.2,
+                    mix: 0.2.into(),
                 }],
                 ..crate::AudioProperties::default()
             },
             cache: crate::CacheIntent::Auto,
+            motion_blur: false,
+            frame_interpolation: crate::FrameInterpolation::Hold,
         }],
         transitions: Vec::new(),
         audio: crate::TrackAudio::default(),

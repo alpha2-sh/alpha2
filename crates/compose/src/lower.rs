@@ -55,7 +55,7 @@ pub(crate) struct NodeMotion {
 }
 
 /// One entrance or exit.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Preset {
     pub duration: i64,
     pub easing: Easing,
@@ -179,6 +179,7 @@ pub(crate) struct TransformPrim {
     pub scale: Option<AnimPrim<f32>>,
     pub rotation: Option<AnimPrim<f32>>,
     pub anchor: [f32; 2],
+    pub motion_blur: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -192,10 +193,16 @@ pub(crate) struct GridLayout {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum AnimPrim<T> {
     Value(T),
-    Keys(Vec<KeyPrim<T>>),
+    Keys(Vec<KeyPrim<T>>, Sides),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Sides {
+    pub before: alpha2_model::Extrapolation,
+    pub after: alpha2_model::Extrapolation,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct KeyPrim<T> {
     pub at: KeyTime,
     pub value: T,
@@ -220,6 +227,7 @@ pub(crate) struct Visual {
     pub fade_in: i64,
     pub fade_out: i64,
     pub zoom: Option<AnimPrim<f32>>,
+    pub motion_blur: bool,
     pub content: Content,
 }
 
@@ -233,9 +241,17 @@ pub(crate) enum Content {
     },
     Text(TextContent),
     Color(Rgba),
+    Generator(Box<GeneratorContent>),
     Shape(Box<ShapeContent>),
     Layout(Box<LayoutNode>),
     Counter(Box<CounterContent>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GeneratorContent {
+    pub id: String,
+    pub version: u32,
+    pub params: BTreeMap<String, AnimPrim<EffectValue>>,
 }
 
 /// Outlines in their area's unit square, with what fills, strokes and trims them.
@@ -383,8 +399,12 @@ pub(crate) struct VideoContent {
     pub trim_end: i64,
     /// Source ticks per timeline tick.
     pub speed: f64,
+    pub speed_points: Vec<(i64, f64)>,
+    pub reverse: bool,
     pub preserve_pitch: bool,
+    pub pitch_cents: f32,
     pub looped: bool,
+    pub frame_interpolation: alpha2_model::FrameInterpolation,
     pub volume: f32,
     pub muted: bool,
     pub has_audio: bool,
@@ -398,8 +418,48 @@ pub(crate) struct VideoContent {
 
 impl VideoContent {
     /// Its timeline length played once.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "ticks of a media time as a length"
+    )]
     pub(crate) fn natural(&self) -> i64 {
-        ticks_scaled(self.trim_end - self.trim_start, 1.0 / self.speed)
+        let Some(&(_, first)) = self.speed_points.first() else {
+            return ticks_scaled(self.trim_end - self.trim_start, 1.0 / self.speed);
+        };
+        let mut left = (self.trim_end - self.trim_start) as f64;
+        let (mut time, mut speed) = (0_i64, first);
+        for &(at, next) in &self.speed_points {
+            let length = (at - time) as f64;
+            let area = (speed + next) * length / 2.0;
+            if length > 0.0 && area >= left {
+                let bend = (next - speed) / (2.0 * length);
+                let root = libm::sqrt((speed * speed + 4.0 * bend * left).max(0.0));
+                return time
+                    .saturating_add((2.0 * left / (speed + root)) as i64)
+                    .max(1);
+            }
+            left -= area;
+            (time, speed) = (at, next);
+        }
+        if speed > 0.0 {
+            time.saturating_add((left / speed) as i64).max(1)
+        } else {
+            time
+        }
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "ticks of a media time")]
+    pub(crate) fn arriving_speed(&self, time: i64) -> f64 {
+        let after = self.speed_points.partition_point(|(at, _)| *at < time);
+        match (after.checked_sub(1), self.speed_points.get(after)) {
+            (_, None) => self.speed_points.last().map_or(self.speed, |point| point.1),
+            (None, Some(&(_, speed))) => speed,
+            (Some(before), Some(&(at, speed))) => {
+                let (from, leaving) = self.speed_points[before];
+                leaving + (speed - leaving) * ((time - from) as f64 / (at - from) as f64)
+            }
+        }
     }
 }
 
@@ -499,6 +559,9 @@ pub(crate) fn ticks_scaled(ticks: i64, factor: f64) -> i64 {
     (ticks as f64 * factor).round() as i64
 }
 
+const CLIP_END_KEYFRAMES: usize = 2;
+const MAX_SPEED_POINTS: usize = alpha2_model::MAX_KEYFRAMES - CLIP_END_KEYFRAMES;
+
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 pub(crate) fn seconds_to_ticks(seconds: f64) -> i64 {
     (seconds * alpha2_time::TICKS_PER_SECOND as f64).round() as i64
@@ -535,6 +598,7 @@ fn motion_fields(node: &Node) -> (Option<&Motion>, Option<&Motion>, Option<f64>)
         Node::Media(node) => (node.enter.as_ref(), node.exit.as_ref(), None),
         Node::Text(node) => (node.enter.as_ref(), node.exit.as_ref(), None),
         Node::Color(node) => (node.enter.as_ref(), node.exit.as_ref(), None),
+        Node::Generator(node) => (node.enter.as_ref(), node.exit.as_ref(), None),
         Node::Layout(node) => (node.enter.as_ref(), node.exit.as_ref(), None),
         Node::Counter(node) => (node.enter.as_ref(), node.exit.as_ref(), None),
         Node::Group(node) => (node.enter.as_ref(), node.exit.as_ref(), None),
@@ -624,6 +688,56 @@ impl Context<'_> {
             ));
         }
         Ok(ticks)
+    }
+
+    fn speed_points(path: &str, media: &Media) -> Result<Vec<(i64, f64)>, ComposeError> {
+        let field = format!("{path}.speed_points");
+        if media.speed_points.is_empty() {
+            return Ok(Vec::new());
+        }
+        #[expect(clippy::float_cmp, reason = "1 is the speed a node without one has")]
+        let sped = media.speed.is_some_and(|speed| speed != 1.0);
+        if sped {
+            return Err(Self::error(
+                &field,
+                "a video takes speed or speed_points, not both",
+            ));
+        }
+        if media.when_short == Some(crate::spec::WhenShort::Stretch)
+            || media.when_long == Some(crate::spec::WhenLong::Stretch)
+        {
+            return Err(Self::error(
+                &field,
+                "a video with speed_points does not stretch (when_short or when_long stretch)",
+            ));
+        }
+        if media.speed_points.len() > MAX_SPEED_POINTS {
+            return Err(Self::error(
+                &field,
+                format!(
+                    "{} speed points are more than the {MAX_SPEED_POINTS} a video takes",
+                    media.speed_points.len()
+                ),
+            ));
+        }
+        let mut points: Vec<(i64, f64)> = Vec::with_capacity(media.speed_points.len());
+        for (index, point) in media.speed_points.iter().enumerate() {
+            let at = Self::time(&format!("{field}[{index}]"), "at", point.at)?;
+            if points.last().is_some_and(|(before, _)| at < *before) {
+                return Err(Self::error(
+                    &format!("{field}[{index}].at"),
+                    format!("{} s is before the point it follows", point.at),
+                ));
+            }
+            if !(point.speed.is_finite() && point.speed >= 0.0) {
+                return Err(Self::error(
+                    &format!("{field}[{index}].speed"),
+                    format!("{} is not a speed here: it is 0 or more", point.speed),
+                ));
+            }
+            points.push((at, point.speed));
+        }
+        Ok(points)
     }
 
     fn optional_time(
@@ -795,18 +909,21 @@ impl Context<'_> {
                     Some(duration) => KeyTime::Ticks(add_ticks(at, duration, path)?),
                     None => KeyTime::End,
                 };
-                Ok(AnimPrim::Keys(vec![
-                    KeyPrim {
-                        at: KeyTime::Ticks(at),
-                        value: ramp.from.clone(),
-                        easing: ease(path, ramp.ease.as_ref())?,
-                    },
-                    KeyPrim {
-                        at: end,
-                        value: ramp.to.clone(),
-                        easing: Easing::Linear,
-                    },
-                ]))
+                Ok(AnimPrim::Keys(
+                    vec![
+                        KeyPrim {
+                            at: KeyTime::Ticks(at),
+                            value: ramp.from.clone(),
+                            easing: ease(path, ramp.ease.as_ref())?,
+                        },
+                        KeyPrim {
+                            at: end,
+                            value: ramp.to.clone(),
+                            easing: Easing::Linear,
+                        },
+                    ],
+                    Sides::default(),
+                ))
             }
             Anim::Keys(keys) => {
                 if keys.keys.is_empty() {
@@ -834,7 +951,13 @@ impl Context<'_> {
                         easing: ease(&at, key.ease.as_ref())?,
                     });
                 }
-                Ok(AnimPrim::Keys(lowered))
+                Ok(AnimPrim::Keys(
+                    lowered,
+                    Sides {
+                        before: keys.before.unwrap_or_default(),
+                        after: keys.after.unwrap_or_default(),
+                    },
+                ))
             }
         }
     }
@@ -844,28 +967,59 @@ impl Context<'_> {
         path: &str,
         choice: Option<&EasingChoice>,
     ) -> Result<Easing, ComposeError> {
+        Self::timed_easing(path, choice).map(|(easing, _)| easing)
+    }
+
+    fn timed_easing(
+        path: &str,
+        choice: Option<&EasingChoice>,
+    ) -> Result<(Easing, Option<f64>), ComposeError> {
+        let refuse = |message: String| Self::error(&format!("{path}.easing"), message);
         match choice {
-            None => Ok(Easing::Linear),
-            Some(EasingChoice::Named(name)) => match name.as_str() {
-                "linear" => Ok(Easing::Linear),
-                "ease" => Ok(Easing::CubicBezier(CubicBezier::new(0.25, 0.1, 0.25, 1.0))),
-                "ease-in" => Ok(Easing::CubicBezier(CubicBezier::new(0.42, 0.0, 1.0, 1.0))),
-                "ease-out" => Ok(Easing::CubicBezier(CubicBezier::new(0.0, 0.0, 0.58, 1.0))),
-                "ease-in-out" => Ok(Easing::CubicBezier(CubicBezier::new(0.42, 0.0, 0.58, 1.0))),
-                other => Err(Self::error(
-                    &format!("{path}.easing"),
-                    format!(
-                        "unknown easing \"{other}\"; the names are linear, ease, ease-in, ease-out and ease-in-out"
-                    ),
-                )),
-            },
+            None => Ok((Easing::Linear, None)),
+            Some(EasingChoice::Named(name)) => {
+                if let Some(easing) = alpha2_model::easing_presets::named(name) {
+                    return Ok((easing, None));
+                }
+                match css_easing(name) {
+                    Some(Ok(easing)) => Ok((easing, None)),
+                    Some(Err(message)) => Err(refuse(message)),
+                    None => Err(refuse(format!(
+                        "unknown easing \"{name}\"; give a CSS easing name or function, or a family name such as ease-out-cubic"
+                    ))),
+                }
+            }
+            Some(EasingChoice::Spring(spring)) => {
+                let made = alpha2_model::easing_presets::spring(
+                    alpha2_model::easing_presets::Spring {
+                        mass: spring.mass.unwrap_or(1.0),
+                        stiffness: spring.stiffness,
+                        damping: spring.damping,
+                        velocity: spring.velocity.unwrap_or(0.0),
+                    },
+                    alpha2_model::easing_presets::PRESET_TOLERANCE,
+                    alpha2_model::easing_presets::PRESET_POINTS,
+                )
+                .ok_or_else(|| {
+                    refuse(format!(
+                        "a spring has a mass, a stiffness and a damping above 0, and settles within {} seconds",
+                        alpha2_model::easing_presets::MAX_SPRING_SECONDS
+                    ))
+                })?;
+                Ok((made.easing, Some(made.settle_seconds)))
+            }
             Some(EasingChoice::Curve(Easing::CubicBezier(curve))) if !curve.is_valid() => {
-                Err(Self::error(
-                    &format!("{path}.easing"),
-                    "a cubic_bezier has finite points with x1 and x2 in 0..=1",
+                Err(refuse(
+                    "a cubic_bezier has finite points, and x1 and x2 that never run time backwards"
+                        .to_owned(),
                 ))
             }
-            Some(EasingChoice::Curve(easing)) => Ok(*easing),
+            Some(EasingChoice::Curve(easing)) if !easing.is_valid() => Err(refuse(format!(
+                "steps has 1 to {} steps, 2 or more for none, and points has at most {} that rise in x between 0 and 1",
+                alpha2_model::MAX_EASING_STEPS,
+                alpha2_model::MAX_EASING_POINTS
+            ))),
+            Some(EasingChoice::Curve(easing)) => Ok((easing.clone(), None)),
         }
     }
 
@@ -877,9 +1031,11 @@ impl Context<'_> {
                 format!("{name} is for {what} only"),
             )
         };
-        let duration = match motion.duration {
-            Some(seconds) => Self::time(&path, "duration", seconds)?,
-            None => seconds_to_ticks(self.theme.fade_seconds),
+        let (easing, settles) = Self::timed_easing(&path, motion.easing.as_ref())?;
+        let duration = match (motion.duration, settles) {
+            (Some(seconds), _) => Self::time(&path, "duration", seconds)?,
+            (None, Some(seconds)) => Self::time(&path, "easing", seconds)?,
+            (None, None) => seconds_to_ticks(self.theme.fade_seconds),
         };
         if duration == 0 {
             return Err(Self::error(
@@ -928,7 +1084,7 @@ impl Context<'_> {
         };
         Ok(Preset {
             duration,
-            easing: Self::easing(&path, motion.easing.as_ref())?,
+            easing,
             fade: motion.kind == MotionKind::Fade || motion.fade.unwrap_or(true),
             travel,
             scale,
@@ -1060,12 +1216,28 @@ impl Context<'_> {
                 fade_in: 0,
                 fade_out: 0,
                 zoom: None,
+                motion_blur: false,
                 content: Content::Color(
                     color
                         .color
                         .as_ref()
                         .map_or(self.theme.surface, |color| self.solid(color)),
                 ),
+            }))),
+            Node::Generator(node) => Ok(Prim::Visual(Box::new(Visual {
+                head: Self::head(path, node.id.as_ref(), node.at, node.duration)?,
+                inset: inset_sides(node.inset),
+                fit: Fit::Fill,
+                align: Align::Center,
+                opacity: 1.0,
+                fade_in: 0,
+                fade_out: 0,
+                zoom: None,
+                motion_blur: false,
+                content: Content::Generator(Box::new(Self::lower_generator(
+                    &node.generator,
+                    &format!("{path}.generator"),
+                )?)),
             }))),
             Node::Captions(captions) => self.lower_captions(captions, path),
             Node::Layout(layout) => {
@@ -1085,6 +1257,7 @@ impl Context<'_> {
                     fade_in: 0,
                     fade_out: 0,
                     zoom: None,
+                    motion_blur: false,
                     content: Content::Layout(layout.root.clone()),
                 })))
             }
@@ -1160,6 +1333,7 @@ impl Context<'_> {
                 Some(_) => return Err(Self::error(&format!("{at}.anchor"), "an anchor is finite")),
                 None => [0.5, 0.5],
             },
+            motion_blur: transform.motion_blur,
         };
         let effects = group
             .effects
@@ -1254,6 +1428,7 @@ impl Context<'_> {
             fade_in: 0,
             fade_out: 0,
             zoom: None,
+            motion_blur: false,
             content: Content::Shape(Box::new(ShapeContent {
                 geometry,
                 fill,
@@ -1571,10 +1746,17 @@ impl Context<'_> {
                 ),
             ));
         }
-        if spec.is_some_and(|spec| spec.kind != alpha2_model::EffectKind::Effect) {
+        if let Some(spec) = spec
+            && spec.kind != alpha2_model::EffectKind::Effect
+        {
+            let kind = if spec.kind == alpha2_model::EffectKind::Generator {
+                "generator"
+            } else {
+                "transition"
+            };
             return Err(Self::error(
                 &format!("{path}.effect"),
-                format!("\"{}\" is a transition, not an effect", effect.effect),
+                format!("\"{}\" is a {kind}, not an effect", effect.effect),
             ));
         }
         let mut params = BTreeMap::new();
@@ -1588,37 +1770,10 @@ impl Context<'_> {
                 inputs.insert(name.clone(), self.lower(&node, &at)?);
                 continue;
             }
-            let param = match spec {
-                Some(spec) => Some(spec.param(name).ok_or_else(|| {
-                    let names = spec
-                        .params
-                        .iter()
-                        .map(|param| param.name.as_str())
-                        .chain(spec.inputs.iter().map(String::as_str))
-                        .collect::<Vec<_>>();
-                    Self::error(
-                        &at,
-                        format!(
-                            "{} has no parameter {name}; it takes {}",
-                            effect.effect,
-                            if names.is_empty() {
-                                "none".to_owned()
-                            } else {
-                                names.join(", ")
-                            }
-                        ),
-                    )
-                })?),
-                None => None,
-            };
-            let anim: Anim<serde_json::Value> = crate::de::from_value(value.clone())
-                .map_err(|error| Self::error(&at, error.message))?;
-            let typed = map_anim(&anim, |value| effect_value(param, value))
-                .ok_or_else(|| Self::error(&at, "a value of the parameter's type"))?;
-            let lowered = Self::anim(&at, &typed, |value| {
-                param.is_none_or(|param| param.accepts(value))
-            })?;
-            params.insert(name.clone(), lowered);
+            params.insert(
+                name.clone(),
+                Self::lower_param(spec, &effect.effect, name, value, &at)?,
+            );
         }
         if let Some(spec) = spec
             && let Some(missing) = spec.inputs.iter().find(|name| !inputs.contains_key(*name))
@@ -1640,6 +1795,86 @@ impl Context<'_> {
             id,
             params,
             inputs,
+        })
+    }
+
+    fn lower_param(
+        spec: Option<&alpha2_model::EffectSpec>,
+        shown: &str,
+        name: &str,
+        value: &serde_json::Value,
+        at: &str,
+    ) -> Result<AnimPrim<EffectValue>, ComposeError> {
+        let param = match spec {
+            Some(spec) => Some(spec.param(name).ok_or_else(|| {
+                let names = spec
+                    .params
+                    .iter()
+                    .map(|param| param.name.as_str())
+                    .chain(spec.inputs.iter().map(String::as_str))
+                    .collect::<Vec<_>>();
+                Self::error(
+                    at,
+                    format!(
+                        "{shown} has no parameter {name}; it takes {}",
+                        if names.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            names.join(", ")
+                        }
+                    ),
+                )
+            })?),
+            None => None,
+        };
+        let anim: Anim<serde_json::Value> =
+            crate::de::from_value(value.clone()).map_err(|error| Self::error(at, error.message))?;
+        let typed = map_anim(&anim, |value| effect_value(param, value))
+            .ok_or_else(|| Self::error(at, "a value of the parameter's type"))?;
+        Self::anim(at, &typed, |value| {
+            param.is_none_or(|param| param.accepts(value))
+        })
+    }
+
+    fn lower_generator(
+        generator: &EffectUse,
+        path: &str,
+    ) -> Result<GeneratorContent, ComposeError> {
+        let id = generator_id(&generator.effect);
+        let spec = alpha2_model::builtin_effect(&id);
+        if spec.is_none() && id.starts_with(alpha2_model::BUILTIN_EFFECT_PREFIX) {
+            return Err(Self::error(
+                &format!("{path}.effect"),
+                format!(
+                    "\"{}\" is not a built-in generator; schema/effects.v1.json lists them",
+                    generator.effect
+                ),
+            ));
+        }
+        if spec.is_some_and(|spec| spec.kind != alpha2_model::EffectKind::Generator) {
+            return Err(Self::error(
+                &format!("{path}.effect"),
+                format!("\"{}\" is not a generator", generator.effect),
+            ));
+        }
+        let params = generator
+            .params
+            .iter()
+            .map(|(name, value)| {
+                let at = format!("{path}.{name}");
+                Ok((
+                    name.clone(),
+                    Self::lower_param(spec, &generator.effect, name, value, &at)?,
+                ))
+            })
+            .collect::<Result<_, ComposeError>>()?;
+        Ok(GeneratorContent {
+            version: generator
+                .version
+                .or_else(|| spec.map(|spec| spec.version))
+                .unwrap_or(1),
+            id,
+            params,
         })
     }
 
@@ -1754,19 +1989,40 @@ impl Context<'_> {
                         format!("{speed} is not a speed: it is positive"),
                     ));
                 }
+                let speed_points = Self::speed_points(path, media)?;
+                if media.reverse && !speed_points.is_empty() {
+                    return Err(Self::error(
+                        &format!("{path}.reverse"),
+                        "a video with speed_points plays forward",
+                    ));
+                }
+                let pitch_cents = media.pitch_cents.unwrap_or(0.0);
+                if !pitch_cents.is_finite() || pitch_cents.abs() > alpha2_model::MAX_PITCH_CENTS {
+                    return Err(Self::error(
+                        &format!("{path}.pitch_cents"),
+                        format!(
+                            "{pitch_cents} is outside -{0}..={0} (cents)",
+                            alpha2_model::MAX_PITCH_CENTS
+                        ),
+                    ));
+                }
                 let rate = facts.frame_rate.unwrap_or(self.rate);
                 let frame_ticks = rate
                     .frame_start(1)
                     .map_or(1, alpha2_time::MediaTime::ticks)
                     .max(1);
-                Content::Video(VideoContent {
+                let video = VideoContent {
                     file: media.path.clone(),
                     size: size.ok_or_else(|| missing("picture size"))?,
                     trim_start,
                     trim_end,
                     speed,
+                    speed_points,
+                    reverse: media.reverse,
                     preserve_pitch: media.preserve_pitch.unwrap_or(true),
+                    pitch_cents,
                     looped: media.r#loop,
+                    frame_interpolation: media.frame_interpolation.unwrap_or_default(),
                     when_short: media.when_short,
                     when_long: media.when_long.unwrap_or(crate::spec::WhenLong::Trim),
                     volume: media
@@ -1780,7 +2036,14 @@ impl Context<'_> {
                     },
                     blur,
                     frame_ticks,
-                })
+                };
+                if !video.speed_points.is_empty() && video.natural() < 1 {
+                    return Err(Self::error(
+                        &format!("{path}.speed_points"),
+                        "the video never plays: its speed is 0 from the start",
+                    ));
+                }
+                Content::Video(video)
             }
         };
         let zoom = media
@@ -1801,6 +2064,7 @@ impl Context<'_> {
             fade_in: Self::optional_time(path, "fade_in", media.fade_in)?.unwrap_or(0),
             fade_out: Self::optional_time(path, "fade_out", media.fade_out)?.unwrap_or(0),
             zoom,
+            motion_blur: media.motion_blur,
             content,
         })))
     }
@@ -1858,6 +2122,7 @@ impl Context<'_> {
             fade_in: 0,
             fade_out: 0,
             zoom: None,
+            motion_blur: false,
             content: Content::Counter(Box::new(CounterContent {
                 start: counter.start,
                 end: counter.end,
@@ -1998,6 +2263,7 @@ impl Context<'_> {
             fade_in: fade,
             fade_out: fade,
             zoom: None,
+            motion_blur: text.motion_blur,
             content: Content::Text(TextContent {
                 text: text.text.clone(),
                 font_px,
@@ -2450,6 +2716,14 @@ pub(crate) fn effect_id(name: &str) -> String {
     }
 }
 
+pub(crate) fn generator_id(name: &str) -> String {
+    if name.contains('.') {
+        name.to_owned()
+    } else {
+        format!("{}generator.{name}", alpha2_model::BUILTIN_EFFECT_PREFIX)
+    }
+}
+
 /// `anim` with each value mapped by `map`, if every value maps.
 fn map_anim<T, U>(anim: &Anim<T>, map: impl Fn(&T) -> Option<U>) -> Option<Anim<U>> {
     Some(match anim {
@@ -2473,6 +2747,8 @@ fn map_anim<T, U>(anim: &Anim<T>, map: impl Fn(&T) -> Option<U>) -> Option<Anim<
                     })
                 })
                 .collect::<Option<Vec<_>>>()?,
+            before: keys.before,
+            after: keys.after,
         }),
     })
 }
@@ -2525,4 +2801,113 @@ fn effect_value(
         }),
         Type::Bool => EffectValue::Bool(value.as_bool()?),
     })
+}
+
+fn css_easing(text: &str) -> Option<Result<Easing, String>> {
+    let (name, rest) = text.trim().split_once('(')?;
+    let arguments: Vec<&str> = rest.strip_suffix(')')?.split(',').map(str::trim).collect();
+    let number = |text: &str| text.parse::<f32>().ok().filter(|value| value.is_finite());
+    Some(match name.trim() {
+        "cubic-bezier" => match arguments.iter().map(|text| number(text)).collect::<Option<Vec<_>>>() {
+            Some(values) if values.len() == 4 => {
+                let curve = CubicBezier::new(values[0], values[1], values[2], values[3]);
+                if curve.is_valid() {
+                    Ok(Easing::CubicBezier(curve))
+                } else {
+                    Err("cubic-bezier() has x1 and x2 that never run time backwards".to_owned())
+                }
+            }
+            _ => Err("cubic-bezier() takes four numbers".to_owned()),
+        },
+        "steps" => {
+            let position = match arguments.get(1).copied() {
+                None | Some("end" | "jump-end") => Some(alpha2_model::StepPosition::End),
+                Some("start" | "jump-start") => Some(alpha2_model::StepPosition::Start),
+                Some("jump-none") => Some(alpha2_model::StepPosition::None),
+                Some("jump-both") => Some(alpha2_model::StepPosition::Both),
+                Some(_) => None,
+            };
+            let steps = arguments
+                .first()
+                .and_then(|count| count.parse::<u32>().ok())
+                .zip(position)
+                .map(|(count, position)| alpha2_model::Steps { count, position })
+                .filter(|steps| arguments.len() <= 2 && steps.is_valid());
+            steps.map(Easing::Steps).ok_or_else(|| {
+                format!(
+                    "steps() takes 1 to {} steps (2 or more for jump-none) and a position: jump-start, jump-end, jump-none, jump-both, start or end",
+                    alpha2_model::MAX_EASING_STEPS
+                )
+            })
+        }
+        "linear" => css_linear(&arguments).ok_or_else(|| {
+            format!(
+                "linear() starts at 0, ends at 1 and rises in input, through at most {} points between; use keys for any other shape",
+                alpha2_model::MAX_EASING_POINTS
+            )
+        }),
+        _ => return None,
+    })
+}
+
+fn css_linear(stops: &[&str]) -> Option<Easing> {
+    let mut points: Vec<(f64, Option<f64>)> = Vec::new();
+    for stop in stops {
+        let mut parts = stop.split_whitespace();
+        let output = parts
+            .next()?
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())?;
+        let inputs = parts
+            .map(|part| {
+                part.strip_suffix('%')?
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|value| value.is_finite())
+                    .map(|percent| percent / 100.0)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        match inputs.as_slice() {
+            [] => points.push((output, None)),
+            [input] => points.push((output, Some(*input))),
+            [first, second] => {
+                points.push((output, Some(*first)));
+                points.push((output, Some(*second)));
+            }
+            _ => return None,
+        }
+    }
+    // CSS Easing Functions Level 2: a stop without an input takes 0 when first, 1 when last,
+    // and else a place evenly between its neighbours that have one.
+    let last = points.len().checked_sub(1).filter(|last| *last >= 1)?;
+    points[0].1.get_or_insert(0.0);
+    points[last].1.get_or_insert(1.0);
+    let mut index = 0;
+    while index < last {
+        let next = (index + 1..=last).find(|next| points[*next].1.is_some())?;
+        let (from, to) = (points[index].1?, points[next].1?);
+        #[expect(clippy::cast_precision_loss, reason = "a count of stops")]
+        for (offset, point) in points[index + 1..next].iter_mut().enumerate() {
+            let share = (offset + 1) as f64 / (next - index) as f64;
+            point.1 = Some(from + (to - from) * share);
+        }
+        index = next;
+    }
+    let at = |index: usize| points[index].1.zip(Some(points[index].0));
+    let ends = at(0)? == (0.0, 0.0) && at(last)? == (1.0, 1.0);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "easing points are stored as `f32`"
+    )]
+    let table: Vec<alpha2_model::EasingPoint> = (1..last)
+        .map(|index| {
+            at(index).map(|(x, y)| alpha2_model::EasingPoint {
+                x: x as f32,
+                y: y as f32,
+            })
+        })
+        .collect::<Option<_>>()?;
+    let easing = Easing::Points { points: table };
+    (ends && easing.is_valid()).then_some(easing)
 }

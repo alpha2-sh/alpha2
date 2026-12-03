@@ -24,6 +24,7 @@ import type {
   Project,
   ProjectSettings,
   Rgb,
+  Shutter,
   Track,
 } from "./generated/project-schema.js";
 import {
@@ -92,6 +93,11 @@ export interface ProjectBuilderOptions {
   readonly sampleRate?: number;
   /** Canvas color behind every track. */
   readonly background?: Rgb;
+  /**
+   * The part of each frame over which clips and transform nodes marked `motion_blur` are
+   * averaged (default: 180 degrees centred on the frame time, 16 samples).
+   */
+  readonly shutter?: Shutter;
   /** Default {@link sequentialIds}. Ids already taken are skipped, so explicit ids mix freely. */
   readonly ids?: IdGenerator;
 }
@@ -107,6 +113,18 @@ export interface ClipOptions {
   readonly sourceDuration?: Time;
   /** Time-stretches instead of resampling at non-unit speed (sets `audio.preserve_pitch`). */
   readonly preservePitch?: boolean;
+  /**
+   * Shifts the pitch in cents without changing the length, from -2400 to 2400 (sets
+   * `audio.pitch_cents`): from the source's pitch with `preservePitch`, else from the pitch the
+   * speed gives. Suits speech and intervals of a few semitones; music and wide intervals sound
+   * rougher.
+   */
+  readonly pitchCents?: number;
+  /**
+   * How the clip plays its source range (sets `time_map`): `forward` when left out. A `curve`
+   * keys source time over timeline time, both in ticks.
+   */
+  readonly timeMap?: NonNullable<Clip["time_map"]>;
   readonly id?: string;
   /**
    * Effects applied in order, added as a composition chain for this clip. Cannot be combined with
@@ -154,6 +172,7 @@ export class ProjectBuilder {
       ...(options.background === undefined
         ? {}
         : { background: options.background }),
+      ...(options.shutter === undefined ? {} : { shutter: options.shutter }),
     };
     this.#id = options.id ?? "project";
     this.#name = options.name;
@@ -377,17 +396,24 @@ export class TrackBuilder {
     const id = this.#clipId(options.id);
     this.#clips.push({
       ...options.with,
-      ...(options.preservePitch === undefined
+      ...(options.preservePitch === undefined &&
+      options.pitchCents === undefined
         ? {}
         : {
             audio: {
               ...options.with?.audio,
-              preserve_pitch: options.preservePitch,
+              ...(options.preservePitch === undefined
+                ? {}
+                : { preserve_pitch: options.preservePitch }),
+              ...(options.pitchCents === undefined
+                ? {}
+                : { pitch_cents: options.pitchCents }),
             },
           }),
       ...(effects.length === 0
         ? {}
         : { composition: { id: this.#chain(effects) } }),
+      ...(options.timeMap === undefined ? {} : { time_map: options.timeMap }),
       id,
       source_id: options.source,
       timeline_range: { start, end: start + duration },

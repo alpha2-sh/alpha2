@@ -126,7 +126,7 @@ export class AudioWindowSupplier {
   /**
    * Uploads what the engine needs for `frames` samples from `startSample`. `forceSources` are
    * uploaded again even where the engine holds a window; `silentSources` are uploaded as silence
-   * that covers any channel selection.
+   * that covers any channel map.
    */
   async supply(
     startSample,
@@ -279,7 +279,6 @@ export class AudioWindowSupplier {
     }
     if (asset.audioDecodable === false && !asset.audioBuffer) {
       // Undecodable here (`RuntimeAsset.audioDecodable`): silent, though the document keeps it.
-      // As many planes as the stream has, so a clip's channel selection still finds its planes.
       uploadSilence(streamPlanes(asset, stream));
       return;
     }
@@ -340,7 +339,6 @@ export class AudioWindowSupplier {
       (code !== "DECODE_UNAVAILABLE" && code !== "AUDIO_STREAM_MISSING")
     )
       return null;
-    // A stream the file lacks covers any channel selection; playing another stream would guess.
     const planes =
       code === "AUDIO_STREAM_MISSING"
         ? MAX_PLANES
@@ -489,6 +487,9 @@ export class EngineAudioMixer {
   #onUnderrun = null;
   #onError = null;
   #priming = false;
+  #onLevels = null;
+  #levelQueue = [];
+  #levelTimer = 0;
   volume = 1;
 
   get supported() {
@@ -517,6 +518,7 @@ export class EngineAudioMixer {
     this.#onUnderrun = onUnderrun ?? null;
     this.#onError = onError ?? null;
     this.#sampleRate = sampleRate;
+    if (this.#onLevels) engine.setAudioLevels(true);
     if (this.#node) await configureEngineMixedAudio(this.#node);
     return true;
   }
@@ -565,6 +567,77 @@ export class EngineAudioMixer {
 
   setMasterVolume(value) {
     this.volume = value;
+  }
+
+  /**
+   * Measures levels while `listener` is set and calls it with each block's levels as the block is
+   * heard (`AudioLevels`); `null` stops measuring. Levels are the project's, before the monitor
+   * volume.
+   */
+  setLevelsListener(listener) {
+    this.#onLevels = listener ?? null;
+    this.#engine?.setAudioLevels(this.#onLevels !== null);
+    if (this.#onLevels === null) this.#clearLevels();
+  }
+
+  #queueLevels(json) {
+    const blocks = new Map();
+    for (const { node, startSample, frames, peak, rms } of JSON.parse(json)) {
+      const block = blocks.get(startSample) ?? {
+        timelineSample: startSample,
+        frames,
+        nodes: [],
+      };
+      block.nodes.push({ node: node ?? "master", peak, rms });
+      blocks.set(startSample, block);
+    }
+    for (const block of blocks.values()) {
+      const at = this.#levelQueue.findIndex(
+        (queued) => queued.timelineSample > block.timelineSample,
+      );
+      this.#levelQueue.splice(at < 0 ? this.#levelQueue.length : at, 0, block);
+    }
+    this.#scheduleLevels();
+  }
+
+  #scheduleLevels() {
+    const next = this.#levelQueue[0];
+    if (this.#levelTimer || !this.#clock || !next) return;
+    const wait =
+      ((next.timelineSample - this.#clock.sample) / this.#sampleRate) * 1000;
+    this.#levelTimer = setTimeout(
+      () => {
+        this.#levelTimer = 0;
+        this.#deliverLevels();
+      },
+      Math.max(0, wait),
+    );
+  }
+
+  #deliverLevels() {
+    const listener = this.#onLevels;
+    if (!this.#clock || !listener) return;
+    const heard = this.#clock.sample;
+    while (
+      this.#levelQueue.length > 0 &&
+      this.#levelQueue[0].timelineSample <= heard
+    ) {
+      const levels = this.#levelQueue.shift();
+      try {
+        listener(levels);
+      } catch (error) {
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
+    }
+    this.#scheduleLevels();
+  }
+
+  #clearLevels() {
+    if (this.#levelTimer) clearTimeout(this.#levelTimer);
+    this.#levelTimer = 0;
+    this.#levelQueue = [];
   }
 
   async resume() {
@@ -634,6 +707,7 @@ export class EngineAudioMixer {
         latencyOffsetSeconds: this.#offsetMs / 1000,
       },
     );
+    this.#scheduleLevels();
     this.#timer = setInterval(() => {
       void this.#pump?.fill().catch((error) => {
         if (error?.name === "AbortError") return;
@@ -654,6 +728,7 @@ export class EngineAudioMixer {
     this.#pump = null;
     this.#priming = false;
     this.#ring?.clear();
+    this.#clearLevels();
   }
 
   async close() {
@@ -723,6 +798,8 @@ export class EngineAudioMixer {
           waitingFor = "";
           waits = 0;
         }
+        if (this.#onLevels && !signal.aborted)
+          this.#queueLevels(engine.audioLevels());
         // Preview volume is a monitor control, not part of the project.
         const level = volume();
         if (level !== 1) {

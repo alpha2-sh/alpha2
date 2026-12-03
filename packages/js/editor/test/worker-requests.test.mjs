@@ -125,6 +125,10 @@ test("a seek reply carries a new renderer diagnostics sample only, and no bitmap
   const scaled = await preview.setPreviewScale(1);
   assert.deepEqual(scaled.renderSize, [16, 16]);
   assert.deepEqual([engine.canvas.width, engine.canvas.height], [16, 16]);
+  await preview.setPreviewShutterSamples(2);
+  assert.equal(engine.previewShutterSamples, 2);
+  await preview.setPreviewShutterSamples(null);
+  assert.equal(engine.previewShutterSamples, null);
   await preview.setTracing({ passTiming: true, traceUploads: true });
   assert.equal(engine.passTiming, true);
   assert.equal(engine.traceUploads, true);

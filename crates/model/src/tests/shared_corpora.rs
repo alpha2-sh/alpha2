@@ -279,3 +279,78 @@ fn every_valid_document_round_trips_and_writes_canonical_forms() {
         assert!(found.is_empty(), "{name}: {found:?}");
     }
 }
+
+fn routing_answer(project: &Project) -> serde_json::Value {
+    use crate::{AudioEdgeKind, AudioNode, AudioSink};
+    use serde_json::json;
+    let node = |node: AudioNode| match node {
+        AudioNode::Track(track) => json!({ "track": track }),
+        AudioNode::Bus(bus) => json!({ "bus": bus }),
+    };
+    let routing = project.audio_routing().expect("a routing");
+    let liveness = routing.liveness(project);
+    let states = |heard: &[bool], mixed: &[bool]| {
+        heard
+            .iter()
+            .zip(mixed)
+            .map(|(heard, mixed)| json!({ "heard": heard, "mixed": mixed }))
+            .collect::<Vec<_>>()
+    };
+    json!({
+        "ok": true,
+        "order": routing.order.iter().map(|&each| node(each)).collect::<Vec<_>>(),
+        "edges": routing.edges.iter().zip(&liveness.edges).map(|(edge, live)| json!({
+            "from": node(edge.from),
+            "to": match edge.to {
+                AudioSink::Master => json!("master"),
+                AudioSink::Bus(bus) => json!({ "bus": bus }),
+                AudioSink::Key { node: owner, effect } => {
+                    json!({ "key": { "node": owner.map(node), "effect": effect } })
+                }
+            },
+            "kind": match edge.kind {
+                AudioEdgeKind::Output => json!("output"),
+                AudioEdgeKind::Send(send) => json!({ "send": send }),
+                AudioEdgeKind::Key => json!("key"),
+            },
+            "live": live,
+        })).collect::<Vec<_>>(),
+        "tracks": states(&liveness.tracks, &liveness.processed_tracks),
+        "buses": states(&liveness.buses, &liveness.processed_buses),
+    })
+}
+
+#[test]
+fn shared_rust_and_typescript_audio_routing_corpus_agrees() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/cases/audio-routing-corpus.json");
+    let mut cases: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("routing corpus"))
+            .expect("corpus JSON");
+    for case in cases.as_array_mut().expect("case array") {
+        let name = case["name"].as_str().expect("case name").to_owned();
+        let answer = match Project::from_json(&case["project"].to_string()) {
+            Ok(project) => routing_answer(&project),
+            Err(crate::ProjectLoadError::InvalidProject(
+                crate::ModelError::DuplicateAudioBus { .. }
+                | crate::ModelError::UnknownAudioBus { .. }
+                | crate::ModelError::UnknownAudioSidechain { .. }
+                | crate::ModelError::AudioRoutingCycle { .. },
+            )) => serde_json::json!({ "ok": false }),
+            Err(error) => panic!("{name}: refused for a reason routing does not give: {error}"),
+        };
+        case["expected"] = answer;
+    }
+    if std::env::var_os("ALPHA2_UPDATE_GOLDENS").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        let text = serde_json::to_string_pretty(&cases).expect("JSON") + "\n";
+        std::fs::write(&path, text).expect("write the corpus");
+        return;
+    }
+    let pinned: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("routing corpus"))
+            .expect("corpus JSON");
+    assert_eq!(
+        cases, pinned,
+        "rerun with ALPHA2_UPDATE_GOLDENS=1 after an intended change"
+    );
+}

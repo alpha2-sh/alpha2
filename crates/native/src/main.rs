@@ -839,7 +839,7 @@ fn transcode_codec(
                 )
             })?,
         None => offered()
-            .find(|capability| capability.codec.model() == container.default_video_codec())
+            .find(|capability| Some(capability.codec.model()) == container.default_video_codec())
             .or_else(|| offered().next())
             .ok_or_else(|| format!("no native video encoder writes {container} here"))?,
     };

@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 
 use alpha2_layout::FontFileError;
 use alpha2_layout::json::{MeasureError, measure_layout_json, measure_text_json};
-use alpha2_media::{AudioCodec, Container, VideoCodec};
+use alpha2_media::{Container, ExportAudioCodec, ExportFormatRequest, VideoCodec};
 use alpha2_model::{CURRENT_SCHEMA_VERSION, MAX_PROJECT_JSON_BYTES, Project};
 use alpha2_text::TextRasterizer;
 use alpha2_time::MediaTime;
@@ -91,16 +91,26 @@ fn lint_project_json(py: Python<'_>, json: &str) -> PyResult<String> {
 
 /// Resolves an export's `(container, video codec, audio codec)` as the host does. `extension` has
 /// no dot (empty for none, `None` for no output path); unnamed codecs take the container's
-/// default. Raises `ValueError` for a refused request.
+/// default, and the video codec is `None` for an export without video. Raises `ValueError` for a
+/// refused request.
 #[pyfunction]
-#[pyo3(signature = (container=None, extension=None, video_codec=None, audio_codec=None))]
+#[pyo3(signature = (
+    container=None,
+    extension=None,
+    video_codec=None,
+    audio_codec=None,
+    include_video=true,
+    include_audio=true
+))]
 fn resolve_export_format(
     py: Python<'_>,
     container: Option<&str>,
     extension: Option<&str>,
     video_codec: Option<&str>,
     audio_codec: Option<&str>,
-) -> PyResult<(&'static str, &'static str, &'static str)> {
+    include_video: bool,
+    include_audio: bool,
+) -> PyResult<(&'static str, Option<&'static str>, &'static str)> {
     guarded(py, || {
         let invalid = |error: &dyn std::fmt::Display| PyValueError::new_err(error.to_string());
         let container = container
@@ -112,13 +122,23 @@ fn resolve_export_format(
             .transpose()
             .map_err(|error| invalid(&error))?;
         let audio = audio_codec
-            .map(AudioCodec::from_str)
+            .map(ExportAudioCodec::from_str)
             .transpose()
             .map_err(|error| invalid(&error))?;
-        let (container, video, audio) =
-            alpha2_media::resolve_export_format(container, extension, video, audio)
-                .map_err(|error| invalid(&error))?;
-        Ok((container.as_str(), video.as_str(), audio.as_str()))
+        let format = alpha2_media::resolve_export_format(&ExportFormatRequest {
+            container,
+            output_extension: extension,
+            video,
+            audio,
+            include_video,
+            include_audio,
+        })
+        .map_err(|error| invalid(&error))?;
+        Ok((
+            format.container.as_str(),
+            format.video.map(VideoCodec::as_str),
+            format.audio.as_str(),
+        ))
     })
 }
 

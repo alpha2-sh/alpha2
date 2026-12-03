@@ -66,6 +66,25 @@ const steps = [
         ),
       ),
   ],
+  [
+    "browser audio bus fixture",
+    () =>
+      writeFileSync(
+        join(root, "tests", "golden", "audio_bus_mix.json"),
+        execFileSync(
+          "cargo",
+          [
+            "run",
+            "--quiet",
+            "-p",
+            "alpha2-audio-determinism",
+            "--",
+            "bus-fixture",
+          ],
+          { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
+        ),
+      ),
+  ],
 ];
 
 for (const [name, step] of steps) {

@@ -11,6 +11,7 @@ fn availability_pass_deduplicates_missing_sources() {
         adjustment: false,
         data: alpha2_eval::SampleContext::NONE,
         correction: None,
+        motion: None,
         clip_id: leak(ClipId::new("one").expect("valid ID")),
         source_id: leak(source.clone()),
         track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -25,6 +26,7 @@ fn availability_pass_deduplicates_missing_sources() {
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     };
     let frame = FrameDesc {
         background: Some(alpha2_model::Rgb::BLACK),
@@ -35,6 +37,7 @@ fn availability_pass_deduplicates_missing_sources() {
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
     let report = Renderer::new(gpu).inspect_frame(&frame, &MissingFrames);
     assert_eq!(report.missing_sources, vec![source]);
@@ -54,6 +57,7 @@ fn evaluated_frame_render_is_atomic_on_missing_inputs() {
             adjustment: false,
             data: alpha2_eval::SampleContext::NONE,
             correction: None,
+            motion: None,
             clip_id: leak(ClipId::new("clip").expect("valid ID")),
             source_id: leak(source.clone()),
             track_id: leak(TrackId::new("track").expect("valid ID")),
@@ -68,10 +72,12 @@ fn evaluated_frame_render_is_atomic_on_missing_inputs() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         }],
         audio: Vec::new(),
         transitions: Vec::new(),
         captions: Vec::new(),
+        shutter: None,
     };
     let size = RenderSize::new(1, 1).expect("non-zero size");
     let missing = renderer

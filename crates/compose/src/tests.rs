@@ -302,8 +302,11 @@ fn a_music_bed_ducks_under_the_body() {
     }));
     let tracks = tracks(&compiled);
     assert_eq!(
-        tracks[1]["audio"]["ducking"]["sidechain_track"],
-        tracks[0]["id"]
+        tracks[1]["audio"]["effects"],
+        json!([{
+            "type": "ducker", "sidechain": {"track": tracks[0]["id"]}, "threshold": { "mode": "constant", "value": 0.05 },
+            "depth_db": { "mode": "constant", "value": -12.0 }, "attack_ms": 20.0, "release_ms": 300.0
+        }])
     );
     assert_eq!(tracks[1]["clips"][0]["timeline_range"]["end"], 10 * SECOND);
 }
@@ -611,6 +614,65 @@ fn a_faster_video_keeps_its_pitch_unless_told_not_to() {
     );
 }
 
+#[test]
+fn a_video_shifts_its_pitch_where_it_plays() {
+    let cents = |media: Value| {
+        let project = compile(&json!({ "body": media }));
+        tracks(&project)
+            .iter()
+            .flat_map(|track| track["clips"].as_array().into_iter().flatten())
+            .map(|clip| {
+                (
+                    clip["time_map"]["type"]
+                        .as_str()
+                        .unwrap_or("forward")
+                        .to_owned(),
+                    clip["audio"]["pitch_cents"].as_f64(),
+                    clip["audio"]["preserve_pitch"].as_bool().unwrap_or(false),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let path = "talk.mp4";
+    assert_eq!(
+        cents(json!({"type": "media", "path": path, "pitch_cents": -300})),
+        [("forward".to_owned(), Some(-300.0), false)]
+    );
+    assert_eq!(
+        cents(json!({"type": "media", "path": path, "speed": 2, "pitch_cents": 700})),
+        [("forward".to_owned(), Some(700.0), true)]
+    );
+    assert_eq!(
+        cents(json!({"type": "media", "path": path, "duration": 80, "pitch_cents": 700})),
+        [
+            ("forward".to_owned(), Some(700.0), false),
+            ("freeze".to_owned(), None, false)
+        ]
+    );
+    assert_eq!(
+        cents(json!({"type": "media", "path": path, "pitch_cents": 0})),
+        [("forward".to_owned(), None, false)]
+    );
+    for (media, expected) in [
+        (
+            json!({"type": "media", "path": path, "pitch_cents": 2400.5}),
+            "spec.body.pitch_cents: 2400.5 is outside -2400..=2400 (cents)",
+        ),
+        (
+            json!({"type": "media", "path": path, "pitch_cents": -2401}),
+            "spec.body.pitch_cents: -2401 is outside -2400..=2400 (cents)",
+        ),
+        (
+            json!({"type": "media", "path": path, "loop": true, "duration": 80, "pitch_cents": 100}),
+            "spec.body.pitch_cents: a video that loops (loop, when_short loop or a longest_loop \
+             grid) keeps its pitch",
+        ),
+    ] {
+        let error = compile_error(&json!({ "body": media }));
+        assert!(error.starts_with(expected), "{error}");
+    }
+}
+
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/old-specs.golden.json");
 
 /// The pinned specs, `{facts, cases: [{spec, compiled}]}`.
@@ -899,6 +961,165 @@ fn an_animated_value_is_a_constant_a_ramp_or_keys_over_the_node() {
     assert_eq!(keys[1]["interpolation"]["type"], "cubic_bezier");
 }
 
+fn written(interpolation: &alpha2_model::Interpolation) -> Value {
+    serde_json::from_str(&serde_json::to_string(interpolation).expect("json")).expect("json")
+}
+
+fn zoom_easing(ease: &Value) -> Value {
+    media_scale(&json!({"from": 1, "to": 2, "ease": ease}))["keyframes"][0]["interpolation"].clone()
+}
+
+#[test]
+fn easing_names_and_css_functions_compile_to_their_curves() {
+    for name in alpha2_model::easing_presets::easing_names() {
+        let named = alpha2_model::easing_presets::named(&name).expect("a preset");
+        assert_eq!(
+            zoom_easing(&json!(name)),
+            written(&alpha2_model::Interpolation::from(named)),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        zoom_easing(&json!("ease-out-cubic")),
+        json!({"type": "cubic_bezier", "x1": 0.333_333_34, "y1": 1.0, "x2": 0.666_666_7, "y2": 1.0})
+    );
+    assert_eq!(zoom_easing(&json!("ease-out-bounce"))["type"], "points");
+    assert_eq!(
+        zoom_easing(&json!("step-start")),
+        json!({"type": "steps", "count": 1, "position": "start"})
+    );
+    assert_eq!(
+        zoom_easing(&json!("cubic-bezier(0.2, -0.5, 0.8, 1.5)")),
+        json!({"type": "cubic_bezier", "x1": 0.2, "y1": -0.5, "x2": 0.8, "y2": 1.5})
+    );
+    assert_eq!(
+        zoom_easing(&json!("steps(4)")),
+        json!({"type": "steps", "count": 4})
+    );
+    for (position, word) in [
+        ("jump-start", Some("start")),
+        ("start", Some("start")),
+        ("jump-end", None),
+        ("end", None),
+        ("jump-none", Some("none")),
+        ("jump-both", Some("both")),
+    ] {
+        let stepped = zoom_easing(&json!(format!("steps(3, {position})")));
+        assert_eq!(stepped["count"], 3, "{position}");
+        assert_eq!(
+            stepped.get("position").and_then(Value::as_str),
+            word,
+            "{position}"
+        );
+    }
+    assert_eq!(
+        zoom_easing(&json!("linear(0, 0.25 25%, 0.9 50% 60%, 1)")),
+        json!({"type": "points", "points": [
+            {"x": 0.25, "y": 0.25}, {"x": 0.5, "y": 0.9}, {"x": 0.6, "y": 0.9}]})
+    );
+    assert_eq!(
+        zoom_easing(&json!("linear(0, 0.8, 0.5, 1.2, 1)")),
+        json!({"type": "points", "points": [
+            {"x": 0.25, "y": 0.8}, {"x": 0.5, "y": 0.5}, {"x": 0.75, "y": 1.2}]})
+    );
+    assert_eq!(
+        zoom_easing(&json!({"type": "steps", "count": 5, "position": "both"})),
+        json!({"type": "steps", "count": 5, "position": "both"})
+    );
+    let refused = |ease: Value| {
+        compile_error(
+            &json!({"body": {"type": "media", "path": "logo.png", "duration": 1,
+            "zoom": {"from": 1, "to": 2, "ease": ease}}}),
+        )
+    };
+    assert!(refused(json!("bouncy")).contains("a CSS easing name or function"));
+    assert!(refused(json!("cubic-bezier(0.2, 0, 0.8)")).contains("four numbers"));
+    assert!(refused(json!("cubic-bezier(1.4, 0, 0, 1)")).contains("never run time backwards"));
+    assert!(refused(json!("steps(0)")).contains("steps() takes"));
+    assert!(refused(json!("steps(1, jump-none)")).contains("steps() takes"));
+    assert!(refused(json!("steps(2, sideways)")).contains("steps() takes"));
+    assert!(refused(json!("linear(0, 1 80%, 0.5 20%, 1)")).contains("use keys"));
+    assert!(refused(json!("linear(0.5, 1)")).contains("use keys"));
+    assert!(refused(json!("linear(0)")).contains("use keys"));
+    assert!(refused(json!({"type": "steps", "count": 1, "position": "none"})).contains("steps"));
+    assert!(
+        refused(json!({"type": "points", "points": [{"x": 0.6, "y": 0}, {"x": 0.4, "y": 1}]}))
+            .contains("rise in x")
+    );
+}
+
+#[test]
+fn a_spring_motion_lasts_its_settle_time() {
+    let spring = json!({"type": "spring", "stiffness": 100, "damping": 10});
+    let made = alpha2_model::easing_presets::spring(
+        alpha2_model::easing_presets::Spring {
+            mass: 1.0,
+            stiffness: 100.0,
+            damping: 10.0,
+            velocity: 0.0,
+        },
+        alpha2_model::easing_presets::PRESET_TOLERANCE,
+        alpha2_model::easing_presets::PRESET_POINTS,
+    )
+    .expect("a spring that settles");
+    let enter = |motion: Value| {
+        let compiled = compile(&json!({
+            "body": {"type": "stack", "children": [{"type": "color", "duration": 4, "enter": motion}]},
+        }));
+        tracks(&compiled)[0]["clips"][0]["visual"]["opacity"].clone()
+    };
+    let opacity = enter(json!({"type": "fade", "easing": spring}));
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "a settle time of about a second"
+    )]
+    let settle = (made.settle_seconds * SECOND as f64).round() as i64;
+    assert_eq!(keyframe_times(&opacity)[..2], [0, settle]);
+    assert!(settle > SECOND / 2 && settle < 2 * SECOND, "{settle}");
+    assert_eq!(
+        opacity["keyframes"][0]["interpolation"],
+        written(&alpha2_model::Interpolation::from(made.easing))
+    );
+    let timed = enter(json!({"type": "fade", "duration": 0.5, "easing": spring}));
+    assert_eq!(keyframe_times(&timed)[..2], [0, SECOND / 2]);
+    assert_eq!(timed["keyframes"][0]["interpolation"]["type"], "points");
+    let heavy = enter(json!({"type": "fade",
+        "easing": {"type": "spring", "mass": 4, "stiffness": 100, "damping": 10, "velocity": 2}}));
+    assert!(keyframe_times(&heavy)[1] > settle);
+    let refused = |easing: Value| {
+        compile_error(
+            &json!({"body": {"type": "color", "enter": {"type": "fade", "easing": easing}}}),
+        )
+    };
+    assert!(
+        refused(json!({"type": "spring", "stiffness": 0, "damping": 10})).contains("a spring has")
+    );
+    assert!(refused(json!({"type": "spring", "stiffness": 100})).contains("damping"));
+    assert!(
+        refused(json!({"type": "spring", "stiffness": 100, "damping": 10, "bounce": 1}))
+            .contains("bounce")
+    );
+}
+
+#[test]
+fn keys_may_repeat() {
+    let keys =
+        json!([{"t": 0, "v": 1}, {"t": 1, "v": 1.2, "ease": "ease-in-out-sine"}, {"t": 2, "v": 1}]);
+    let plain = media_scale(&json!({"keys": keys}));
+    assert_eq!(plain.get("before"), None);
+    assert_eq!(plain.get("after"), None);
+    let repeating = media_scale(&json!({"keys": keys, "before": "ping_pong", "after": "repeat"}));
+    assert_eq!(repeating["before"], "ping_pong");
+    assert_eq!(repeating["after"], "repeat");
+    assert_eq!(repeating["keyframes"], plain["keyframes"]);
+    let error = compile_error(
+        &json!({"body": {"type": "media", "path": "logo.png", "duration": 4,
+        "zoom": {"keys": keys, "after": "forever"}}}),
+    );
+    assert!(error.contains("zoom"), "{error}");
+}
+
 #[test]
 fn animated_values_are_checked() {
     let error = |zoom: Value| {
@@ -989,6 +1210,106 @@ fn a_group_composites_its_children_into_one_layer_with_effects_and_a_transform()
 }
 
 #[test]
+fn a_group_marked_for_motion_blur_lowers_to_a_marked_transform() {
+    let spec = |marked: bool| {
+        json!({
+            "canvas": "youtube-1080p",
+            "duration": 4,
+            "shutter": {"angle_degrees": 360, "samples": 32},
+            "body": {
+                "type": "group",
+                "transform": {"rotation": {"from": 0, "to": 90}, "motion_blur": marked},
+                "children": [{"type": "media", "path": "logo.png", "fit": "cover"}],
+            },
+            "overlays": [
+                {"type": "media", "path": "logo.png", "duration": 2, "motion_blur": marked,
+                 "enter": {"type": "slide", "duration": 0.5}},
+                {"type": "text", "text": "Hello", "duration": 2, "motion_blur": marked,
+                 "enter": {"type": "rise", "duration": 0.5}},
+            ],
+        })
+    };
+    let compiled = compile(&spec(true));
+    assert_eq!(
+        compiled["project"]["settings"]["shutter"],
+        json!({"angle_degrees": 360.0, "phase_degrees": -90.0, "samples": 32})
+    );
+    let group = composition(&compiled, &tracks(&compiled)[0]["clips"][0]);
+    let output = group["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["id"] == group["output"])
+        .expect("the output node");
+    assert_eq!(output["op"]["type"], "transform");
+    assert_eq!(output["op"]["motion_blur"], true);
+    let marked_clips = |compiled: &Value| {
+        tracks(compiled)
+            .iter()
+            .flat_map(|track| track["clips"].as_array().expect("clips").clone())
+            .filter(|clip| clip["motion_blur"] == true)
+            .map(|clip| clip["visual"]["position"]["mode"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(marked_clips(&compiled), ["keyframes", "keyframes"]);
+
+    let plain = compile(&spec(false));
+    assert!(!plain.to_string().contains("motion_blur"));
+    assert!(
+        compile_error(&json!({
+            "shutter": {"samples": 3},
+            "body": {"type": "media", "path": "logo.png"},
+        }))
+        .contains("spec.shutter")
+    );
+}
+
+#[test]
+fn a_generator_in_a_group_marked_for_motion_blur_is_read_under_the_marked_transform() {
+    let compiled = compile(&json!({
+        "canvas": "youtube-1080p",
+        "duration": 4,
+        "body": {
+            "type": "group",
+            "transform": {"rotation": {"from": 0, "to": 90}, "motion_blur": true},
+            "children": [{"type": "generator", "generator": {
+                "effect": "checkerboard", "offset": {"from": [0, 0], "to": [1, 0]},
+            }}],
+        },
+    }));
+    let project = &compiled["project"];
+    alpha2_model::Project::from_json(&project.to_string()).expect("a valid project");
+    let group = composition(&compiled, &tracks(&compiled)[0]["clips"][0]);
+    let nodes = group["nodes"].as_array().expect("nodes");
+    let output = nodes
+        .iter()
+        .find(|node| node["id"] == group["output"])
+        .expect("the output node");
+    assert_eq!(
+        (&output["op"]["type"], &output["op"]["motion_blur"]),
+        (&json!("transform"), &json!(true))
+    );
+    let read = nodes
+        .iter()
+        .find(|node| node["op"]["type"] == "media")
+        .expect("the generator's picture is read by a media node");
+    let board = project["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .find(|source| source["id"] == read["op"]["source_id"])
+        .expect("the source read");
+    assert_eq!(
+        board["generator"]["effect"]["id"],
+        "alpha2.generator.checkerboard"
+    );
+    assert_eq!(
+        board["generator"]["effect"]["params"]["offset"]["mode"],
+        "keyframes"
+    );
+}
+
+#[test]
 fn a_video_in_a_group_keeps_its_sound_outside_the_picture() {
     let compiled = compile(&json!({
         "duration": 3,
@@ -1003,6 +1324,46 @@ fn a_video_in_a_group_keeps_its_sound_outside_the_picture() {
     let audio_source = sources.iter().find(|s| &s["id"] == source).unwrap();
     assert_eq!(audio_source["kind"], "audio");
     assert_eq!(audio_source["locator"], "talk.mp4");
+}
+
+#[test]
+fn a_mixing_video_says_so_on_its_clip_or_on_its_media_node() {
+    let mixing = json!({"type": "media", "path": "talk.mp4", "frame_interpolation": "mix"});
+    let alone = compile(&json!({ "duration": 30, "body": mixing }));
+    let clips = tracks(&alone)
+        .iter()
+        .flat_map(|track| track["clips"].as_array().into_iter().flatten())
+        .map(|clip| {
+            (
+                clip["time_map"]["type"].as_str().unwrap_or("forward"),
+                clip["frame_interpolation"].as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(clips.contains(&("forward", Some("mix"))), "{clips:?}");
+    assert!(
+        clips
+            .iter()
+            .all(|(map, mix)| mix.is_none() || *map == "forward"),
+        "{clips:?}"
+    );
+
+    let grouped = compile(&json!({
+        "duration": 3,
+        "body": {"type": "group", "children": [mixing]},
+    }));
+    let nodes = grouped["project"]["compositions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|composition| composition["nodes"].as_array().into_iter().flatten())
+        .filter(|node| node["op"]["type"] == "media")
+        .map(|node| node["op"]["frame_interpolation"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(nodes, [Some("mix")]);
+
+    let held = compile(&json!({ "body": {"type": "media", "path": "talk.mp4"} }));
+    assert!(!held.to_string().contains("frame_interpolation"));
 }
 
 #[test]
@@ -1053,6 +1414,120 @@ fn a_group_refuses_what_one_picture_over_one_time_cannot_hold() {
     assert!(
         transition_effect.contains("transition"),
         "{transition_effect}"
+    );
+}
+
+#[test]
+fn a_generator_node_is_a_generated_clip() {
+    let compiled = compile(&json!({
+        "canvas": "youtube-1080p",
+        "duration": 4,
+        "body": {"type": "stack", "children": [
+            {"type": "generator", "generator": {
+                "effect": "fractal-noise", "scale": 4, "kind": "turbulent",
+                "evolution": {"from": 0, "to": 360},
+            }},
+            {"type": "generator", "inset": 100, "generator": {
+                "effect": "studio.sparkle", "version": 3, "density": 2,
+            }},
+        ]},
+    }));
+    let project = &compiled["project"];
+    alpha2_model::Project::from_json(&project.to_string()).expect("a valid project");
+    let clips = tracks(&compiled)
+        .iter()
+        .flat_map(|track| track["clips"].as_array().expect("clips"))
+        .collect::<Vec<_>>();
+    let effect_of = |clip: &Value| {
+        let source = project["sources"]
+            .as_array()
+            .expect("sources")
+            .iter()
+            .find(|source| source["id"] == clip["source_id"])
+            .expect("the clip's source");
+        assert_eq!(source["kind"], "generated");
+        assert_eq!(source["generator"]["type"], "effect");
+        source["generator"]["effect"].clone()
+    };
+    assert_eq!(clips.len(), 2);
+    let noise = effect_of(clips[0]);
+    assert_eq!(
+        (&noise["id"], &noise["version"]),
+        (&json!("alpha2.generator.fractal-noise"), &json!(1))
+    );
+    assert_eq!(
+        noise["params"]["scale"]["value"],
+        json!({"type": "float", "value": 4.0})
+    );
+    assert_eq!(
+        noise["params"]["kind"]["value"],
+        json!({"type": "enum", "value": 1})
+    );
+    let evolution = noise["params"]["evolution"]["keyframes"]
+        .as_array()
+        .expect("a ramp over the node's time");
+    assert_eq!(
+        evolution
+            .iter()
+            .map(|key| (key["time"].as_i64(), key["value"]["value"].as_f64()))
+            .collect::<Vec<_>>(),
+        [(Some(0), Some(0.0)), (Some(4 * SECOND), Some(360.0))]
+    );
+    assert_eq!(
+        clips[0]["source_range"],
+        json!({"start": 0, "end": 4 * SECOND})
+    );
+    assert_eq!(
+        clips[0]["visual"]["scale"]["value"],
+        json!({"x": 1.0, "y": 1.0})
+    );
+
+    let sparkle = effect_of(clips[1]);
+    assert_eq!(
+        (&sparkle["id"], &sparkle["version"]),
+        (&json!("studio.sparkle"), &json!(3))
+    );
+    assert_eq!(
+        sparkle["params"]["density"]["value"],
+        json!({"type": "float", "value": 2.0})
+    );
+    let scale = &clips[1]["visual"]["scale"]["value"];
+    let near =
+        |value: &Value, expected: f64| (value.as_f64().expect("a number") - expected).abs() < 1e-6;
+    assert!(
+        near(&scale["x"], 1720.0 / 1920.0) && near(&scale["y"], 880.0 / 1080.0),
+        "{scale}"
+    );
+}
+
+#[test]
+fn a_generator_node_takes_a_generator_with_the_parameters_it_declares() {
+    let refused = |generator: Value| {
+        compile_error(&json!({
+            "duration": 1,
+            "body": {"type": "generator", "generator": generator},
+        }))
+    };
+    let unknown = refused(json!({"effect": "gaussian-blur"}));
+    assert!(unknown.contains("not a built-in generator"), "{unknown}");
+    let effect = refused(json!({"effect": "alpha2.effect.invert"}));
+    assert!(effect.contains("is not a generator"), "{effect}");
+    let param = refused(json!({"effect": "grid", "speed": 1}));
+    assert!(
+        param.contains("grid has no parameter speed") && param.contains("line_width"),
+        "{param}"
+    );
+    let range = refused(json!({"effect": "fractal-noise", "complexity": 20}));
+    assert!(range.contains("complexity"), "{range}");
+    let as_effect = compile_error(&json!({
+        "duration": 1,
+        "body": {"type": "group", "effects": [{"effect": "alpha2.generator.grid"}], "children": [
+            {"type": "color", "color": "#ff0000"},
+        ]},
+    }));
+    assert!(
+        as_effect.contains("is a generator, not an effect"),
+        "{as_effect}"
     );
 }
 
@@ -1555,6 +2030,316 @@ fn a_looping_video_refuses_a_speed_other_than_one() {
     );
 }
 
+fn curve_from(source_start: i64, points: &[(i64, f64)]) -> (Value, i64) {
+    let points: Vec<alpha2_eval::SpeedPoint> = points
+        .iter()
+        .map(|&(time, speed)| alpha2_eval::SpeedPoint {
+            time: alpha2_time::MediaTime::from_ticks(time),
+            speed,
+        })
+        .collect();
+    let (map, [_, reached]) = alpha2_eval::time_curve_from_speeds(
+        alpha2_time::MediaTime::from_ticks(source_start),
+        &points,
+    )
+    .expect("a curve");
+    (serde_json::to_value(&map).expect("JSON"), reached.ticks())
+}
+
+fn keys(clip: &Value) -> Vec<(i64, i64)> {
+    clip["time_map"]["keyframes"]
+        .as_array()
+        .expect("keyframes")
+        .iter()
+        .map(|key| {
+            (
+                key["time"].as_i64().unwrap(),
+                key["source_time"].as_i64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn ticks(start: i64, end: i64) -> Value {
+    json!({"start": start, "end": end})
+}
+
+#[test]
+fn speed_points_play_a_video_along_the_curve_made_from_them() {
+    let ramp = json!([{"at": 0, "speed": 1}, {"at": 4, "speed": 3}]);
+    let clips = video_clips(&json!({"path": "wide.mp4", "speed_points": ramp})).expect("compiles");
+    assert_eq!(clips.len(), 1);
+    let (curve, reached) = curve_from(0, &[(0, 1.0), (4 * SECOND, 3.0), (560_000, 3.0)]);
+    assert_eq!(reached, 10 * SECOND);
+    assert_eq!(clips[0]["time_map"], curve);
+    assert_eq!(clips[0]["timeline_range"], ticks(0, 560_000));
+    assert_eq!(clips[0]["source_range"], ticks(0, 10 * SECOND));
+    assert_eq!(clips[0]["audio"]["preserve_pitch"], true);
+    let resampled =
+        video_clips(&json!({"path": "wide.mp4", "speed_points": ramp, "preserve_pitch": false}))
+            .expect("compiles");
+    assert!(resampled[0]["audio"]["preserve_pitch"].is_null());
+
+    let cut = video_clips(&json!({"path": "wide.mp4", "duration": 2, "speed_points": ramp}))
+        .expect("compiles");
+    assert_eq!(cut.len(), 1);
+    let (curve, reached) = curve_from(0, &[(0, 1.0), (2 * SECOND, 2.0)]);
+    assert_eq!(reached, 3 * SECOND);
+    assert_eq!(cut[0]["time_map"], curve);
+    assert_eq!(cut[0]["timeline_range"], ticks(0, 2 * SECOND));
+    assert_eq!(cut[0]["source_range"], ticks(0, 3 * SECOND));
+
+    let later = visual_clips(&compile(&json!({"body": {"type": "sequence", "children": [
+        {"type": "color", "color": "#ff0000", "duration": 1},
+        {"type": "media", "path": "wide.mp4", "trim_start": 2, "speed_points": [
+            {"at": 0, "speed": 2},
+        ]},
+    ]}})));
+    let later = later
+        .iter()
+        .find(|clip| clip["time_map"]["type"] == "curve")
+        .expect("a curve clip");
+    assert_eq!(later["timeline_range"], ticks(SECOND, 5 * SECOND));
+    assert_eq!(later["source_range"], ticks(2 * SECOND, 10 * SECOND));
+    assert_eq!(
+        keys(later),
+        [(SECOND, 2 * SECOND), (5 * SECOND, 10 * SECOND)]
+    );
+}
+
+#[test]
+fn two_speed_points_at_one_time_are_a_jump() {
+    let jump = video_clips(&json!({"path": "wide.mp4", "speed_points": [
+        {"at": 0, "speed": 1}, {"at": 2, "speed": 1}, {"at": 2, "speed": 3},
+    ]}))
+    .expect("compiles");
+    assert_eq!(
+        keys(&jump[0]),
+        [(0, 0), (2 * SECOND, 2 * SECOND), (560_000, 10 * SECOND)]
+    );
+    let from_the_start = video_clips(&json!({"path": "wide.mp4", "speed_points": [
+        {"at": 0, "speed": 5}, {"at": 0, "speed": 1},
+    ]}))
+    .expect("compiles");
+    assert_eq!(
+        keys(&from_the_start[0]),
+        [(0, 0), (10 * SECOND, 10 * SECOND)]
+    );
+}
+
+#[test]
+fn a_video_with_speed_points_lasts_until_they_have_played_it() {
+    let length = |fields: Value| {
+        let clips = video_clips(&fields).expect("compiles");
+        assert_eq!(clips.len(), 1);
+        clips[0]["timeline_range"]["end"].as_i64().unwrap()
+    };
+    assert_eq!(
+        length(json!({"path": "wide.mp4", "speed_points": [{"at": 0, "speed": 2}]})),
+        5 * SECOND
+    );
+    assert_eq!(
+        length(json!({"path": "wide.mp4", "speed_points": [{"at": 3, "speed": 0.5}]})),
+        20 * SECOND
+    );
+    assert_eq!(
+        length(json!({"path": "wide.mp4", "speed_points": [
+            {"at": 0, "speed": 0}, {"at": 2, "speed": 0}, {"at": 2, "speed": 1},
+        ]})),
+        12 * SECOND
+    );
+
+    let ramp = video_clips(&json!({"speed_points": [
+        {"at": 0, "speed": 1}, {"at": 20, "speed": 3},
+    ]}))
+    .expect("compiles");
+    let end = ramp[0]["timeline_range"]["end"].as_i64().unwrap();
+    #[expect(clippy::cast_precision_loss, reason = "ticks of a media time")]
+    let played = |time: i64| time as f64 * (1.0 + time as f64 / (20 * SECOND) as f64);
+    #[expect(clippy::cast_precision_loss, reason = "ticks of a media time")]
+    let whole = (31 * SECOND) as f64;
+    assert!(played(end) <= whole && whole < played(end + 1), "{end}");
+    let last = *keys(&ramp[0]).last().unwrap();
+    #[expect(clippy::cast_possible_truncation, reason = "a time inside the file")]
+    let reached = played(end) as i64;
+    assert_eq!(last, (end, reached));
+    assert_eq!(ramp[0]["source_range"], ticks(0, reached));
+
+    let held = video_clips(&json!({"duration": 40, "speed_points": [
+        {"at": 0, "speed": 1}, {"at": 20, "speed": 3},
+    ]}))
+    .expect("compiles");
+    assert_eq!(held.len(), 2);
+    assert_eq!(
+        held[1]["time_map"],
+        json!({"type": "freeze", "source_time": 31 * SECOND - 4000})
+    );
+}
+
+#[test]
+fn speed_points_that_end_at_rest_end_the_video_there() {
+    let stop = json!([{"at": 0, "speed": 1}, {"at": 2, "speed": 0}]);
+    let alone = video_clips(&json!({"path": "wide.mp4", "speed_points": stop})).expect("compiles");
+    assert_eq!(alone.len(), 1);
+    assert_eq!(alone[0]["timeline_range"], ticks(0, 2 * SECOND));
+    assert_eq!(alone[0]["source_range"], ticks(0, SECOND));
+
+    let held = video_clips(&json!({"path": "wide.mp4", "duration": 5, "speed_points": stop}))
+        .expect("compiles");
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[1]["timeline_range"], ticks(2 * SECOND, 5 * SECOND));
+    assert_eq!(
+        held[1]["time_map"],
+        json!({"type": "freeze", "source_time": SECOND})
+    );
+
+    let never = video_clips(&json!({"path": "wide.mp4", "speed_points": [{"at": 0, "speed": 0}]}))
+        .expect_err("refused");
+    assert!(
+        never.starts_with("spec.body.speed_points: ") && never.contains("never plays"),
+        "{never}"
+    );
+}
+
+#[test]
+fn speed_points_refuse_what_a_changing_speed_cannot_be() {
+    let one = json!([{"at": 0, "speed": 2}]);
+    let refused = |mut fields: Value, at: &str, says: &str| {
+        let object = fields.as_object_mut().expect("object");
+        object.entry("speed_points").or_insert_with(|| one.clone());
+        let error = video_clips(&fields).expect_err("refused");
+        assert!(
+            error.starts_with(&format!("spec.body.{at}: ")) && error.contains(says),
+            "{error}"
+        );
+    };
+    refused(json!({"speed": 2}), "speed_points", "not both");
+    refused(
+        json!({"loop": true, "duration": 62}),
+        "speed_points",
+        "loops",
+    );
+    refused(
+        json!({"when_short": "loop", "duration": 62}),
+        "speed_points",
+        "loops",
+    );
+    refused(json!({"when_short": "stretch"}), "speed_points", "stretch");
+    refused(json!({"when_long": "stretch"}), "speed_points", "stretch");
+    refused(json!({"reverse": true}), "reverse", "forward");
+    refused(
+        json!({"speed_points": [{"at": 0, "speed": -1}]}),
+        "speed_points[0].speed",
+        "0 or more",
+    );
+    refused(
+        json!({"speed_points": [{"at": -1, "speed": 1}]}),
+        "speed_points[0].at",
+        "not a time",
+    );
+    refused(
+        json!({"speed_points": [{"at": 2, "speed": 1}, {"at": 1, "speed": 1}]}),
+        "speed_points[1].at",
+        "before the point it follows",
+    );
+    let many = (0..alpha2_model::MAX_KEYFRAMES - 1)
+        .map(|index| json!({"at": index, "speed": 1}))
+        .collect::<Vec<_>>();
+    refused(json!({"speed_points": many}), "speed_points", "more than");
+    refused(
+        json!({"speed_points": [{"at": 0, "speed": 1e9}]}),
+        "speed_points",
+        "less than one tick",
+    );
+
+    assert!(video_clips(&json!({"speed": 1, "speed_points": one})).is_ok());
+    assert!(
+        video_clips(&json!({"when_short": "loop", "duration": 10, "speed_points": one})).is_ok()
+    );
+
+    let grid = compile_error(
+        &json!({"body": {"type": "grid", "length": "longest_loop", "children": [
+            {"type": "media", "path": "grid1.mp4", "speed_points": one},
+            {"type": "media", "path": "grid4.mp4"},
+        ]}}),
+    );
+    assert!(
+        grid.starts_with("spec.body.children[0].speed_points: "),
+        "{grid}"
+    );
+    for field in ["speed_points", "reverse"] {
+        let mut child = json!({"type": "media", "path": "talk.mp4"});
+        child[field] = if field == "reverse" {
+            json!(true)
+        } else {
+            one.clone()
+        };
+        let group = compile_error(&json!({
+            "duration": 3,
+            "body": {"type": "group", "children": [child]},
+        }));
+        assert!(group.contains("speed_points, reverse"), "{group}");
+    }
+}
+
+#[test]
+fn a_reversed_video_plays_from_its_end_to_its_start() {
+    let whole = video_clips(&json!({"path": "wide.mp4", "reverse": true})).expect("compiles");
+    assert_eq!(whole.len(), 1);
+    assert_eq!(whole[0]["time_map"], json!({"type": "reverse"}));
+    assert_eq!(whole[0]["timeline_range"], ticks(0, 10 * SECOND));
+    assert_eq!(whole[0]["source_range"], ticks(0, 10 * SECOND));
+    assert!(whole[0]["audio"]["preserve_pitch"].is_null());
+
+    let faster =
+        video_clips(&json!({"path": "wide.mp4", "reverse": true, "speed": 2})).expect("compiles");
+    assert_eq!(faster[0]["time_map"], json!({"type": "reverse"}));
+    assert_eq!(faster[0]["timeline_range"], ticks(0, 5 * SECOND));
+    assert_eq!(faster[0]["source_range"], ticks(0, 10 * SECOND));
+    assert_eq!(faster[0]["audio"]["preserve_pitch"], true);
+
+    let cut = video_clips(&json!({"path": "wide.mp4", "reverse": true, "duration": 4}))
+        .expect("compiles");
+    assert_eq!(cut.len(), 1);
+    assert_eq!(cut[0]["time_map"], json!({"type": "reverse"}));
+    assert_eq!(cut[0]["source_range"], ticks(6 * SECOND, 10 * SECOND));
+
+    let held = video_clips(&json!({
+        "path": "wide.mp4", "reverse": true, "trim_start": 2, "trim_end": 6, "duration": 9,
+    }))
+    .expect("compiles");
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[0]["time_map"], json!({"type": "reverse"}));
+    assert_eq!(held[0]["timeline_range"], ticks(0, 4 * SECOND));
+    assert_eq!(held[0]["source_range"], ticks(2 * SECOND, 6 * SECOND));
+    assert_eq!(held[1]["timeline_range"], ticks(4 * SECOND, 9 * SECOND));
+    assert_eq!(
+        held[1]["time_map"],
+        json!({"type": "freeze", "source_time": 2 * SECOND})
+    );
+    assert_eq!(
+        held[1]["source_range"],
+        ticks(2 * SECOND, 2 * SECOND + 4000)
+    );
+
+    let slowed = video_clips(&json!({
+        "path": "wide.mp4", "reverse": true, "duration": 15, "when_short": "stretch",
+    }))
+    .expect("compiles");
+    assert_eq!(slowed.len(), 1);
+    assert_eq!(slowed[0]["time_map"], json!({"type": "reverse"}));
+    assert_eq!(slowed[0]["timeline_range"], ticks(0, 15 * SECOND));
+    assert_eq!(slowed[0]["source_range"], ticks(0, 10 * SECOND));
+
+    for fields in [
+        json!({"reverse": true, "loop": true, "duration": 62}),
+        json!({"reverse": true, "when_short": "loop", "duration": 62}),
+    ] {
+        let error = video_clips(&fields).expect_err("refused");
+        assert!(error.starts_with("spec.body.reverse: "), "{error}");
+    }
+}
+
 #[test]
 fn times_past_what_a_project_holds_are_refused_with_a_path() {
     let cases = [
@@ -1833,8 +2618,7 @@ fn a_zoom_runs_over_its_node_across_a_held_last_frame() {
     }
 }
 
-/// Each sounding clip's `(fade_in, fade_out, fade_shape)`, track by track.
-fn sound_fades(compiled: &Value) -> Vec<(i64, i64, String)> {
+fn sound_fades(compiled: &Value) -> Vec<(i64, i64, [String; 2])> {
     tracks(compiled)
         .iter()
         .flat_map(|track| track["clips"].as_array().into_iter().flatten())
@@ -1844,7 +2628,8 @@ fn sound_fades(compiled: &Value) -> Vec<(i64, i64, String)> {
             (
                 audio["fade_in"].as_i64().expect("ticks"),
                 audio["fade_out"].as_i64().expect("ticks"),
-                audio["fade_shape"].as_str().expect("shape").to_owned(),
+                ["fade_in_shape", "fade_out_shape"]
+                    .map(|end| audio[end].as_str().expect("shape").to_owned()),
             )
         })
         .collect()
@@ -1859,7 +2644,8 @@ fn the_sound_of_two_joined_clips_crosses_over_their_transition() {
         )
     };
     let talk = json!({"type": "media", "path": "talk.mp4", "duration": 6});
-    let equal = "equal_power".to_owned();
+    let equal = ["equal_power", "equal_power"].map(str::to_owned);
+    let linear = ["linear", "linear"].map(str::to_owned);
     for transition in [
         json!({"type": "crossfade", "duration": 1}),
         json!({"type": "wipe-left", "duration": 1}),
@@ -1870,10 +2656,7 @@ fn the_sound_of_two_joined_clips_crosses_over_their_transition() {
         );
     }
     let cut = sound_fades(&joined(json!("cut"), talk));
-    assert_eq!(
-        cut,
-        [(0, 0, "linear".to_owned()), (0, 0, "linear".to_owned())]
-    );
+    assert_eq!(cut, [(0, 0, linear.clone()), (0, 0, linear.clone())]);
     let muted = joined(
         json!({"type": "crossfade", "duration": 1}),
         json!({"type": "media", "path": "talk.mp4", "duration": 6, "muted": true}),
@@ -1891,7 +2674,7 @@ fn the_sound_of_two_joined_clips_crosses_over_their_transition() {
     ]}}));
     assert_eq!(
         sound_fades(&sounds),
-        [(0, 2 * SECOND, "linear".to_owned()), (SECOND, 0, equal)]
+        [(0, 2 * SECOND, linear), (SECOND, 0, equal)]
     );
 }
 
@@ -1942,6 +2725,31 @@ fn a_model_refusal_names_the_node_that_made_the_refused_object() {
     assert!(
         error.starts_with("spec.overlays[1]: the compiled project is not valid"),
         "{error}"
+    );
+}
+
+#[test]
+fn a_raw_fragment_carries_a_time_offset_node_into_the_project() {
+    let project = compile(&json!({"duration": 1, "body": {"type": "color"},
+        "overlays": [{"type": "raw",
+            "sources": [{"id": "src-dot", "kind": "generated", "generator": {"type": "fill",
+                "paint": {"type": "solid", "color": {"red": 1, "green": 0, "blue": 0, "alpha": 1}}}}],
+            "compositions": [{"id": "echo", "output": "both", "nodes": [
+                {"id": "clip", "op": {"type": "clip"}},
+                {"id": "earlier", "op": {"type": "time_offset", "input": "clip", "offset": -8000}},
+                {"id": "both", "op": {"type": "merge", "layers": [{"input": "earlier"}, {"input": "clip"}]}}]}],
+            "tracks": [{"id": "raw-track", "name": "raw", "kind": "video", "clips": [{"id": "raw-clip",
+                "source_id": "src-dot", "timeline_range": {"start": 0, "end": SECOND},
+                "source_range": {"start": 0, "end": SECOND}, "composition": {"id": "echo"}}]}]}]}));
+    let echo = project["project"]["compositions"]
+        .as_array()
+        .expect("compositions")
+        .iter()
+        .find(|composition| composition["id"] == "echo")
+        .expect("the fragment's composition");
+    assert_eq!(
+        echo["nodes"][1]["op"],
+        json!({"type": "time_offset", "input": "clip", "offset": -8000})
     );
 }
 

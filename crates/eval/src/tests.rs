@@ -128,6 +128,7 @@ fn an_adjustment_clip_needs_no_source_frame_and_reports_its_media_steps() {
                 NodeOp::Media {
                     source_id: grain.clone(),
                     start: MediaTime(500),
+                    frame_interpolation: alpha2_model::FrameInterpolation::Hold,
                 },
             ),
             CompositionNode::new(
@@ -205,8 +206,8 @@ fn frame_needs_preserve_consumers_of_distinct_source_times() {
 }
 
 fn keyframes<T>(points: [(i64, T, Interpolation); 2]) -> Animated<T> {
-    Animated::Keyframes {
-        keyframes: points
+    Animated::keyed(
+        points
             .into_iter()
             .map(|(time, value, interpolation)| Keyframe {
                 time: MediaTime(time),
@@ -214,7 +215,7 @@ fn keyframes<T>(points: [(i64, T, Interpolation); 2]) -> Animated<T> {
                 interpolation,
             })
             .collect(),
-    }
+    )
 }
 
 fn visual_at(project: &Project, time: i64) -> EvaluatedVisual {
@@ -277,7 +278,7 @@ fn an_overshooting_curve_keeps_opacity_in_its_domain_only() {
     let back = Interpolation::CubicBezier(alpha2_model::CubicBezier::new(0.34, 1.56, 0.64, 1.0));
     let mut project = project();
     let visual = &mut project.timeline.tracks[0].clips[0].visual;
-    visual.opacity = keyframes([(100, 0.0, back), (200, 1.0, Interpolation::Hold)]);
+    visual.opacity = keyframes([(100, 0.0, back.clone()), (200, 1.0, Interpolation::Hold)]);
     visual.position = AnimatedPoint::from(keyframes([
         (100, Vec2::new(0.0, 0.0), back),
         (200, Vec2::new(1.0, 1.0), Interpolation::Hold),
@@ -364,8 +365,8 @@ fn evaluation_preserves_effect_order_parameters_and_blend_mode() {
 fn colors_interpolate_premultiplied() {
     use alpha2_model::EffectValue;
 
-    let ramp = |start: [f32; 4], end: [f32; 4]| Animated::Keyframes {
-        keyframes: vec![
+    let ramp = |start: [f32; 4], end: [f32; 4]| {
+        Animated::keyed(vec![
             Keyframe {
                 time: MediaTime(0),
                 value: EffectValue::Color(start),
@@ -376,7 +377,7 @@ fn colors_interpolate_premultiplied() {
                 value: EffectValue::Color(end),
                 interpolation: Interpolation::Hold,
             },
-        ],
+        ])
     };
     // Premultiplied: red keeps its value while alpha rises, instead of [0.5, 0, 0, 0.5].
     let fade = ramp([0.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 1.0]);
@@ -400,20 +401,18 @@ fn vec4_parameters_interpolate_component_by_component() {
     use alpha2_model::EffectValue;
 
     // A fourth component of 0 here is a threshold, not alpha, so the others must not jump.
-    let steps = Animated::Keyframes {
-        keyframes: vec![
-            Keyframe {
-                time: MediaTime(0),
-                value: EffectValue::Vec4([0.0, 0.2, 0.4, 0.0]),
-                interpolation: Interpolation::Linear,
-            },
-            Keyframe {
-                time: MediaTime(100),
-                value: EffectValue::Vec4([0.6, 0.8, 1.0, 1.0]),
-                interpolation: Interpolation::Hold,
-            },
-        ],
-    };
+    let steps = Animated::keyed(vec![
+        Keyframe {
+            time: MediaTime(0),
+            value: EffectValue::Vec4([0.0, 0.2, 0.4, 0.0]),
+            interpolation: Interpolation::Linear,
+        },
+        Keyframe {
+            time: MediaTime(100),
+            value: EffectValue::Vec4([0.6, 0.8, 1.0, 1.0]),
+            interpolation: Interpolation::Hold,
+        },
+    ]);
     for (time, expected) in [
         (1, [0.006, 0.206, 0.406, 0.01]),
         (25, [0.15, 0.35, 0.55, 0.25]),
@@ -435,21 +434,20 @@ fn effect_parameters_are_sampled_at_the_composition_time() {
     use alpha2_model::{CubicBezier, EffectValue};
 
     // The clip starts at 100, so composition time is the timeline time less 100.
-    let animated =
-        |start: EffectValue, end: EffectValue, curve: Interpolation| Animated::Keyframes {
-            keyframes: vec![
-                Keyframe {
-                    time: MediaTime(0),
-                    value: start,
-                    interpolation: curve,
-                },
-                Keyframe {
-                    time: MediaTime(100),
-                    value: end,
-                    interpolation: Interpolation::Hold,
-                },
-            ],
-        };
+    let animated = |start: EffectValue, end: EffectValue, curve: Interpolation| {
+        Animated::keyed(vec![
+            Keyframe {
+                time: MediaTime(0),
+                value: start,
+                interpolation: curve,
+            },
+            Keyframe {
+                time: MediaTime(100),
+                value: end,
+                interpolation: Interpolation::Hold,
+            },
+        ])
+    };
     let back = Interpolation::CubicBezier(CubicBezier::new(0.34, 1.56, 0.64, 1.0));
     let mut project = project();
     with_effect(
@@ -472,7 +470,7 @@ fn effect_parameters_are_sampled_at_the_composition_time() {
                     animated(
                         EffectValue::Color([0.0, 0.0, 0.0, 1.0]),
                         EffectValue::Color([1.0, 1.0, 1.0, 1.0]),
-                        back,
+                        back.clone(),
                     ),
                 ),
                 (
@@ -514,7 +512,7 @@ fn effect_parameters_are_sampled_at_the_composition_time() {
     let EffectValue::Color(tint) = param(170, "tint").value else {
         panic!("a color");
     };
-    assert!(back.amount(0.7).expect("a curve") > 1.0);
+    assert!(matches!(back.shape(0.7), alpha2_model::SegmentShape::Amount(amount) if amount > 1.0));
     assert_eq!(tint.map(f32::to_bits), [1.0_f32.to_bits(); 4]);
     // Enum keyframes hold. The clip ends at 200, so the last keyframe is sampled directly.
     assert_eq!(param(199, "mode").value, EffectValue::Enum(0));
@@ -636,7 +634,7 @@ fn progress_is_continuous_between_frames_and_eased_after_centring() {
     ] {
         let easing =
             alpha2_model::Easing::CubicBezier(alpha2_model::CubicBezier::new(x1, y1, x2, y2));
-        project.timeline.tracks[0].transitions[0].easing = easing;
+        project.timeline.tracks[0].transitions[0].easing = easing.clone();
         #[allow(clippy::cast_possible_truncation)]
         let expected = easing.apply(0.375) as f32;
         assert_eq!(
@@ -657,25 +655,73 @@ fn progress_is_continuous_between_frames_and_eased_after_centring() {
 }
 
 #[test]
+fn a_transition_takes_steps_and_a_table() {
+    use alpha2_model::{Easing, EasingPoint, StepPosition, Steps};
+    let rate = FrameRate::new(30, 1).expect("rate");
+    let frames = 8;
+    let (mut project, _) = transition_project(rate, frames);
+    let table = Easing::Points {
+        points: vec![
+            EasingPoint { x: 0.25, y: 0.75 },
+            EasingPoint { x: 0.5, y: 0.5 },
+        ],
+    };
+    for easing in [
+        Easing::Steps(Steps {
+            count: 4,
+            position: StepPosition::Start,
+        }),
+        Easing::Steps(Steps {
+            count: 3,
+            position: StepPosition::None,
+        }),
+        table,
+    ] {
+        project.timeline.tracks[0].transitions[0].easing = easing.clone();
+        project.validate().expect("a valid transition");
+        for offset in 0..frames {
+            #[expect(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                reason = "a count of frames, and progress stored as `f32`"
+            )]
+            let expected = easing.apply((offset as f64 + 0.5) / frames as f64) as f32;
+            let shown = progress_at(
+                &project,
+                rate.frame_start(3 + offset).expect("frame").ticks(),
+            );
+            assert_eq!(
+                shown.to_bits(),
+                expected.to_bits(),
+                "{easing:?} frame {offset}"
+            );
+        }
+    }
+    project.timeline.tracks[0].transitions[0].easing = Easing::Steps(Steps {
+        count: 0,
+        position: StepPosition::End,
+    });
+    assert!(project.validate().is_err());
+}
+
+#[test]
 fn extreme_keyframe_times_and_values_remain_finite() {
     let mut project = project();
     let clip = &mut project.timeline.tracks[0].clips[0];
     clip.timeline_range = range(0, 1);
     clip.source_range = range(0, 1);
-    clip.visual.rotation_degrees = Animated::Keyframes {
-        keyframes: vec![
-            Keyframe {
-                time: MediaTime(-alpha2_time::MAX_SERIALIZED_TICKS),
-                value: -3.0e38,
-                interpolation: Interpolation::Linear,
-            },
-            Keyframe {
-                time: MediaTime(alpha2_time::MAX_SERIALIZED_TICKS),
-                value: 3.0e38,
-                interpolation: Interpolation::Hold,
-            },
-        ],
-    };
+    clip.visual.rotation_degrees = Animated::keyed(vec![
+        Keyframe {
+            time: MediaTime(-alpha2_time::MAX_SERIALIZED_TICKS),
+            value: -3.0e38,
+            interpolation: Interpolation::Linear,
+        },
+        Keyframe {
+            time: MediaTime(alpha2_time::MAX_SERIALIZED_TICKS),
+            value: 3.0e38,
+            interpolation: Interpolation::Hold,
+        },
+    ]);
     let index = ActiveIndex::build(&project).expect("finite keyframes are valid");
     let rotation = evaluate(&project, &index, MediaTime::ZERO)
         .expect("extreme timeline interpolation")
@@ -845,9 +891,7 @@ fn a_reused_span_scratch_reports_what_evaluate_audio_reports() {
 
 #[test]
 fn direct_empty_keyframe_mutation_cannot_panic_the_scalar_sampler() {
-    let animation = Animated::Keyframes {
-        keyframes: Vec::<Keyframe<f32>>::new(),
-    };
+    let animation = Animated::keyed(Vec::<Keyframe<f32>>::new());
     assert!(
         sample_scalar(&animation, MediaTime::ZERO, &crate::SampleContext::NONE).abs()
             <= f32::EPSILON
@@ -1100,7 +1144,7 @@ fn frame_instants(
     rate: FrameRate,
     timeline: TimeRange,
     source: TimeRange,
-    time_map: alpha2_model::TimeMap,
+    time_map: &alpha2_model::TimeMap,
 ) -> Vec<(i64, i64)> {
     let last = rate
         .frame_at_or_before(MediaTime(timeline.end().ticks() - 1))
@@ -1141,8 +1185,8 @@ fn a_reversed_clip_shows_the_forward_clips_frame_instants_in_the_opposite_order(
                 let timeline = range(start, end);
                 let source = range(7_000, 7_000 + (end - start) * speed);
                 let label = format!("{num}/{den} +{start_shift} +{end_shift} x{speed}");
-                let forward = frame_instants(rate, timeline, source, TimeMap::Forward);
-                let reverse = frame_instants(rate, timeline, source, TimeMap::Reverse);
+                let forward = frame_instants(rate, timeline, source, &TimeMap::Forward);
+                let reverse = frame_instants(rate, timeline, source, &TimeMap::Reverse);
                 let mirrored = forward
                     .iter()
                     .rev()
@@ -1162,7 +1206,7 @@ fn a_reversed_clip_shows_the_forward_clips_frame_instants_in_the_opposite_order(
                 rate,
                 pass,
                 source,
-                TimeMap::Loop {
+                &TimeMap::Loop {
                     mode: LoopMode::PingPong,
                 },
             )
@@ -1171,7 +1215,7 @@ fn a_reversed_clip_shows_the_forward_clips_frame_instants_in_the_opposite_order(
                 picture_source_time(
                     timeline,
                     source,
-                    TimeMap::Loop {
+                    &TimeMap::Loop {
                         mode: LoopMode::PingPong,
                     },
                     rate,
@@ -1181,7 +1225,7 @@ fn a_reversed_clip_shows_the_forward_clips_frame_instants_in_the_opposite_order(
                 .ticks()
             })
             .collect::<Vec<_>>();
-            let played = frame_instants(rate, pass, source, TimeMap::Forward)
+            let played = frame_instants(rate, pass, source, &TimeMap::Forward)
                 .into_iter()
                 .rev()
                 .map(|(tick, _)| 7_000 + tick - pass.start().ticks())
@@ -1221,6 +1265,7 @@ fn the_planner_finds_each_composition_and_source_in_time_linear_in_the_plans() {
                     NodeOp::Media {
                         source_id: source.clone(),
                         start: MediaTime::ZERO,
+                        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
                     },
                 ),
                 node(
@@ -1449,4 +1494,327 @@ fn audio_clips_need_no_frames() {
     let needs = frame_needs(&project, &index, MediaTime(175)).expect("matching index");
     assert!(needs.iter().all(|need| need.clip_id.as_str() != "clip-a"));
     assert_eq!(needs.len(), 1);
+}
+
+fn sparkle() -> alpha2_model::ClipEffect {
+    alpha2_model::ClipEffect {
+        id: "studio.sparkle".into(),
+        version: 2,
+        params: BTreeMap::new(),
+        resources: BTreeMap::new(),
+    }
+}
+
+fn with_generator_effect_source() -> Project {
+    let mut project = project();
+    let source = id(SourceId::new, "sparkle");
+    project.sources.push(MediaSource::generated(
+        source.clone(),
+        alpha2_model::Generator::Effect { effect: sparkle() },
+    ));
+    project.timeline.tracks[0].clips[0].source_id = source;
+    project
+}
+
+#[test]
+fn a_generator_effect_source_needs_no_frame() {
+    let project = with_generator_effect_source();
+    project.validate().expect("a generator effect source");
+    let index = ActiveIndex::build(&project).expect("valid project");
+    let frame = evaluate(&project, &index, MediaTime(175)).expect("matching index");
+    let clip = &frame.visual[0];
+    assert!(!clip.needs_source());
+    assert_eq!(
+        clip.generator,
+        Some(&alpha2_model::Generator::Effect { effect: sparkle() })
+    );
+    assert_eq!((clip.plan, clip.source_time), (None, MediaTime(1_150)));
+    let needs = frame_needs(&project, &index, MediaTime(175)).expect("matching index");
+    assert_eq!(needs, []);
+}
+
+#[test]
+fn a_generator_effect_is_listed_with_the_projects_effects_where_it_is_drawn() {
+    use alpha2_model::{
+        ClipComposition, Composition, CompositionId, CompositionNode, Generator, NodeId, NodeOp,
+    };
+    let listed = |project: &Project| {
+        project.validate().expect("a valid project");
+        ActiveIndex::build(project)
+            .expect("valid project")
+            .effects()
+            .map(|effect| (effect.id.clone(), effect.version))
+            .collect::<Vec<_>>()
+    };
+    let as_source = with_generator_effect_source();
+    assert_eq!(listed(&as_source), [("studio.sparkle".to_owned(), 2)]);
+
+    let composition = |output: NodeOp| Composition {
+        id: id(CompositionId::new, "look"),
+        nodes: vec![CompositionNode::new(id(NodeId::new, "made"), output)],
+        output: Some(id(NodeId::new, "made")),
+        inputs: Vec::new(),
+        controls: Vec::new(),
+    };
+    let shown = ClipComposition::new(id(CompositionId::new, "look"));
+    let mut hidden = as_source.clone();
+    hidden.compositions.push(composition(NodeOp::Generator {
+        generator: Generator::Fill {
+            paint: alpha2_model::Paint::Solid {
+                color: alpha2_model::Rgba::new(1.0, 1.0, 1.0, 1.0),
+            },
+        },
+    }));
+    hidden.timeline.tracks[0].clips[0].composition = Some(shown.clone());
+    assert_eq!(listed(&hidden), []);
+
+    let mut as_node = project();
+    as_node.compositions.push(composition(NodeOp::Generator {
+        generator: Generator::Effect { effect: sparkle() },
+    }));
+    as_node.timeline.tracks[0].clips[0].composition = Some(shown);
+    assert_eq!(listed(&as_node), [("studio.sparkle".to_owned(), 2)]);
+    let index = ActiveIndex::build(&as_node).expect("valid project");
+    let frame = evaluate(&as_node, &index, MediaTime(175)).expect("matching index");
+    assert!(!frame.visual[0].needs_source());
+}
+
+const CORPUS_PROJECTS: [(&str, u64, u64); 17] = [
+    ("builder-tutorial-project.json", 30, 0xc59d_4bc4_82b2_1e35),
+    ("host-audio-export-project.json", 12, 0xb9ba_5307_2686_0a31),
+    ("host-decoder-session-grid.json", 270, 0x63ab_15cb_10a6_0e34),
+    (
+        "host-first-frame-small-layer-project.json",
+        30,
+        0x71b6_4735_2181_69d1,
+    ),
+    (
+        "host-parity-complex-project.json",
+        68,
+        0x0546_7626_ce96_7292,
+    ),
+    (
+        "host-parity-effects-project.json",
+        989,
+        0x42a9_e3af_becf_712c,
+    ),
+    (
+        "host-parity-extensions-project.json",
+        60,
+        0xb2a3_bc7f_f755_eca8,
+    ),
+    ("host-parity-hdr-project.json", 12, 0x69c1_95dc_a134_d161),
+    ("host-parity-layout-project.json", 0, 0xcbf2_9ce4_8422_2325),
+    (
+        "host-parity-orientation-project.json",
+        16,
+        0x9466_6050_6ac5_b103,
+    ),
+    ("host-parity-project.json", 1, 0xfe44_b05c_d48e_cc70),
+    ("host-parity-shapes-project.json", 36, 0xe42e_cb4f_dabc_21dd),
+    (
+        "host-shared-source-export-project.json",
+        30,
+        0x7bbe_4890_b9cb_9065,
+    ),
+    (
+        "host-time-offset-export-project.json",
+        58,
+        0x666e_7d2e_196f_aa73,
+    ),
+    ("host-video-export-project.json", 30, 0x17f2_29ec_9e1b_0af1),
+    ("rich-text-project.json", 0, 0xcbf2_9ce4_8422_2325),
+    ("text-fit-project.json", 0, 0xcbf2_9ce4_8422_2325),
+];
+
+fn corpus_needs(file: &str) -> (u64, u64) {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/cases")
+        .join(file);
+    let text = std::fs::read_to_string(path).expect("corpus project");
+    let project: Project = serde_json::from_str(&text).expect("a project");
+    let index = ActiveIndex::build(&project).expect("indexes");
+    let end = project
+        .timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .map(|clip| clip.timeline_range.end().ticks())
+        .max()
+        .unwrap_or(0);
+    let rate = project.settings.frame_rate;
+    let mut hash = FNV_OFFSET;
+    let mut count = 0;
+    let mut frame = 0_i64;
+    loop {
+        let time = MediaTime(
+            frame * alpha2_time::TICKS_PER_SECOND * i64::from(rate.denominator())
+                / i64::from(rate.numerator()),
+        );
+        if time.ticks() >= end {
+            break;
+        }
+        for need in frame_needs(&project, &index, time).expect("needs") {
+            assert!(!need.following, "{file} at {}", time.ticks());
+            let line = format!(
+                "{}|{}|{}|{}|{}\n",
+                time.ticks(),
+                need.clip_id.as_str(),
+                need.reader
+                    .as_ref()
+                    .map_or("", alpha2_model::NodeId::as_str),
+                need.source_id.as_str(),
+                need.media_time.ticks(),
+            );
+            for byte in line.bytes() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(FNV_PRIME);
+            }
+            count += 1;
+        }
+        frame += 1;
+    }
+    (count, hash)
+}
+
+#[test]
+fn a_clip_that_does_not_mix_asks_as_before() {
+    for (file, needs, hash) in CORPUS_PROJECTS {
+        let found = corpus_needs(file);
+        assert_eq!(found, (needs, hash), "{file}");
+    }
+}
+
+fn mixing_document(tracks: &str, compositions: &str) -> Project {
+    let json = format!(
+        r#"{{
+          "schema_version": 1, "id": "p", "name": "P",
+          "settings": {{ "width": 64, "height": 36, "frame_rate": {{ "num": 30, "den": 1 }}, "sample_rate": 48000 }},
+          "sources": [
+            {{ "id": "video", "kind": "video", "locator": "asset://video" }},
+            {{ "id": "other", "kind": "video", "locator": "asset://other" }},
+            {{ "id": "still", "kind": "image", "locator": "asset://still" }}
+          ],
+          "compositions": [ {compositions} ],
+          "timeline": {{ "tracks": [ {tracks} ] }}
+        }}"#
+    );
+    Project::from_json(&json).expect("a valid project")
+}
+
+fn mixing_track(id: &str, source: &str, rest: &str) -> String {
+    format!(
+        r#"{{ "id": "{id}", "name": "{id}", "kind": "video", "clips": [
+          {{ "id": "{id}-clip", "source_id": "{source}",
+            "timeline_range": {{ "start": 0, "end": 120000 }},
+            "source_range": {{ "start": 0, "end": 120000 }} {rest} }} ] }}"#
+    )
+}
+
+fn needs_at(project: &Project, ticks: i64) -> Vec<(String, Option<String>, String, i64, bool)> {
+    let index = ActiveIndex::build(project).expect("indexes");
+    frame_needs(project, &index, MediaTime(ticks))
+        .expect("needs")
+        .into_iter()
+        .map(|need| {
+            (
+                need.clip_id.as_str().to_owned(),
+                need.reader.map(|reader| reader.as_str().to_owned()),
+                need.source_id.as_str().to_owned(),
+                need.media_time.ticks(),
+                need.following,
+            )
+        })
+        .collect()
+}
+
+const MIXES: &str = r#", "frame_interpolation": "mix""#;
+
+#[test]
+fn a_mixing_clip_asks_for_the_following_frame() {
+    let echo = r#"{ "id": "look", "nodes": [
+        { "id": "clip", "op": { "type": "clip" } },
+        { "id": "earlier", "op": { "type": "time_offset", "input": "clip", "offset": -8000 } },
+        { "id": "both", "op": { "type": "merge", "layers": [ { "input": "earlier" }, { "input": "clip" } ] } }
+      ], "output": "both" }"#;
+    let shown = r#", "composition": { "id": "look" }"#;
+    for (rest, following) in [(format!("{MIXES}{shown}"), true), (shown.to_owned(), false)] {
+        let project = mixing_document(&mixing_track("v", "video", &rest), echo);
+        let mut needs = needs_at(&project, 30_000);
+        needs.sort();
+        assert_eq!(
+            needs,
+            [
+                (
+                    "v-clip".to_owned(),
+                    None,
+                    "video".to_owned(),
+                    30_000,
+                    following
+                ),
+                (
+                    "v-clip".to_owned(),
+                    Some("earlier/clip".to_owned()),
+                    "video".to_owned(),
+                    22_000,
+                    following
+                ),
+            ]
+        );
+    }
+
+    for (below, above, following) in [("", MIXES, true), (MIXES, "", true), ("", "", false)] {
+        let tracks = [
+            mixing_track("below", "video", below),
+            mixing_track("above", "video", above),
+        ]
+        .join(",");
+        assert_eq!(
+            needs_at(&mixing_document(&tracks, ""), 30_000),
+            [(
+                "below-clip".to_owned(),
+                None,
+                "video".to_owned(),
+                30_000,
+                following
+            )]
+        );
+    }
+
+    let still = mixing_document(&mixing_track("v", "still", MIXES), "");
+    assert_eq!(
+        needs_at(&still, 30_000),
+        [("v-clip".to_owned(), None, "still".to_owned(), 30_000, false)]
+    );
+}
+
+#[test]
+fn a_media_node_that_mixes_asks_with_its_step_as_reader() {
+    let look = |source: &str, rest: &str| {
+        format!(
+            r#"{{ "id": "look", "nodes": [
+              {{ "id": "b-roll", "op": {{ "type": "media", "source_id": "{source}", "start": 4000 {rest} }} }}
+            ], "output": "b-roll" }}"#
+        )
+    };
+    let shown = r#", "composition": { "id": "look" }"#;
+    for (source, rest, following) in [
+        ("other", MIXES, true),
+        ("other", "", false),
+        ("still", MIXES, false),
+    ] {
+        let project = mixing_document(&mixing_track("v", "video", shown), &look(source, rest));
+        assert_eq!(
+            needs_at(&project, 30_000),
+            [(
+                "v-clip".to_owned(),
+                Some("b-roll".to_owned()),
+                source.to_owned(),
+                34_000,
+                following
+            )],
+            "{source} {rest}"
+        );
+    }
 }

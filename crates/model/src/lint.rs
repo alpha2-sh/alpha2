@@ -3,10 +3,10 @@
 //! [`Project::lint`] never refuses a project. Checks are conservative: every reported issue
 //! is certain, and a missed one is not an error.
 
-use crate::animation::Keyed;
+use crate::animation::{Keyed, Placed, visit_keyed, visit_keyed_point};
 use crate::{
-    Animated, AnimatedPoint, ClipId, CompositionId, Generator, MediaKind, NodeId, Paint, Project,
-    ShapeGeometry, ShapeItem, TrackId, TrackKind,
+    Animated, AnimatedPoint, ClipId, CompositionId, Extrapolation, Generator, MediaKind, NodeId,
+    Paint, Project, ShapeGeometry, ShapeItem, TrackId, TrackKind,
 };
 use alpha2_media::SourceId;
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
@@ -100,6 +100,16 @@ pub enum LintIssue {
         /// Its source.
         source: SourceId,
     },
+    /// A clip whose composition reads one host-supplied video at more than four other times
+    /// through time offset nodes. Each such read keeps a decoder of its own.
+    ManyShiftedReads {
+        /// The clip.
+        clip: ClipId,
+        /// The video read.
+        source: SourceId,
+        /// The reads at other times.
+        count: u64,
+    },
     /// A text animator that sets no property, which changes nothing.
     EmptyTextAnimator {
         /// What holds the text.
@@ -107,6 +117,13 @@ pub enum LintIssue {
         /// The animator, like `style.animators[0]` or, in a layout,
         /// `root.children[1].text_animators[0]`.
         at: String,
+    },
+    /// A clip or a composition `transform` node marked `motion_blur` whose position, scale,
+    /// rotation and opacity are all constants, so nothing is averaged and the flag changes
+    /// nothing.
+    MotionBlurWithoutMotion {
+        /// The clip or the node.
+        owner: LintOwner,
     },
     /// A highlight over a text with no timed run, which draws nothing.
     HighlightWithoutTimedRuns {
@@ -116,6 +133,13 @@ pub enum LintIssue {
         /// The highlight, like `style.highlight` or `styles.loud.highlight`.
         at: String,
     },
+}
+
+fn never_moves(visual: &crate::VisualProperties) -> bool {
+    matches!(visual.position, AnimatedPoint::Constant { .. })
+        && matches!(visual.scale, Animated::Constant { .. })
+        && matches!(visual.rotation_degrees, Animated::Constant { .. })
+        && matches!(visual.opacity, Animated::Constant { .. })
 }
 
 /// The shapes or layout generator a shape [`LintIssue`] is about.
@@ -225,7 +249,8 @@ impl Project {
 
     /// Diagnostics that do not stop the project rendering, in a fixed order: unused sources,
     /// shapes generators (sources', then composition nodes'), HDR sources, each track's clips,
-    /// transitions and cues, composition nodes, then generated sources' trees.
+    /// transitions and cues, transform nodes marked for motion blur, composition nodes, then
+    /// generated sources' trees.
     #[must_use]
     pub fn lint(&self) -> Vec<LintIssue> {
         let mut issues = Vec::new();
@@ -257,8 +282,10 @@ impl Project {
             .collect::<HashSet<_>>();
         let grid = FrameGrid::new(self);
         let covers = self.covering_clips(&mattes);
+        let shifted_reads = crate::time_offset::shifted_reads(self);
         for (order, track) in self.timeline.tracks.iter().enumerate() {
             for clip in &track.clips {
+                self.lint_shifted_reads(clip, &shifted_reads, &mut issues);
                 let owner = LintOwner::Clip {
                     clip: clip.id.clone(),
                 };
@@ -277,6 +304,9 @@ impl Project {
                         clip: clip.id.clone(),
                         by: by.clone(),
                     });
+                }
+                if clip.motion_blur && never_moves(&clip.visual) {
+                    issues.push(LintIssue::MotionBlurWithoutMotion { owner });
                 }
             }
             for transition in &track.transitions {
@@ -307,10 +337,32 @@ impl Project {
                 lint_caption_animators(&track.id, captions, &mut issues);
             }
         }
+        self.lint_marked_nodes_without_motion(&mut issues);
         self.lint_keyframes_in_other_times(&mut issues);
         self.lint_text_animators(&mut issues);
         self.lint_data_past_its_source(&mut issues);
         issues
+    }
+
+    fn lint_marked_nodes_without_motion(&self, issues: &mut Vec<LintIssue>) {
+        for composition in &self.compositions {
+            for node in &composition.nodes {
+                if let crate::NodeOp::Transform {
+                    transform,
+                    motion_blur: true,
+                    ..
+                } = &node.op
+                    && never_moves(transform)
+                {
+                    issues.push(LintIssue::MotionBlurWithoutMotion {
+                        owner: LintOwner::CompositionNode {
+                            composition: composition.id.clone(),
+                            node: node.id.clone(),
+                        },
+                    });
+                }
+            }
+        }
     }
 
     /// Every source-anchored data set with a time past its source's recorded duration.
@@ -337,36 +389,37 @@ impl Project {
 
     /// Every text animator that sets nothing, in text generators and layout text nodes.
     fn lint_text_animators(&self, issues: &mut Vec<LintIssue>) {
-        let lint =
-            |owner: &LintOwner, generator: &Generator, at: &str, issues: &mut Vec<LintIssue>| {
-                match generator {
-                    Generator::Text { text, style } => {
-                        empty_animators(
-                            owner,
-                            &style.animators,
-                            &format!("{at}style.animators"),
-                            issues,
-                        );
-                        if style.highlight.is_some()
-                            && text.runs().iter().all(|run| run.time.is_none())
-                        {
-                            issues.push(LintIssue::HighlightWithoutTimedRuns {
-                                owner: owner.clone(),
-                                at: format!("{at}style.highlight"),
-                            });
-                        }
+        let lint = |owner: &LintOwner,
+                    generator: &Generator,
+                    at: &str,
+                    issues: &mut Vec<LintIssue>| {
+            match generator {
+                Generator::Text { text, style } => {
+                    empty_animators(
+                        owner,
+                        &style.animators,
+                        &format!("{at}style.animators"),
+                        issues,
+                    );
+                    if style.highlight.is_some() && text.runs().iter().all(|run| run.time.is_none())
+                    {
+                        issues.push(LintIssue::HighlightWithoutTimedRuns {
+                            owner: owner.clone(),
+                            at: format!("{at}style.highlight"),
+                        });
                     }
-                    Generator::Layout { root } => root.walk(|path, node| {
-                        empty_animators(
-                            owner,
-                            &node.text_animators,
-                            &format!("{at}{path}.text_animators"),
-                            issues,
-                        );
-                    }),
-                    Generator::Fill { .. } | Generator::Shapes { .. } => {}
                 }
-            };
+                Generator::Layout { root } => root.walk(|path, node| {
+                    empty_animators(
+                        owner,
+                        &node.text_animators,
+                        &format!("{at}{path}.text_animators"),
+                        issues,
+                    );
+                }),
+                Generator::Fill { .. } | Generator::Shapes { .. } | Generator::Effect { .. } => {}
+            }
+        };
         for source in &self.sources {
             if let Some(generator) = &source.generator {
                 let owner = LintOwner::Source {
@@ -388,6 +441,46 @@ impl Project {
         }
     }
 
+    fn lint_shifted_reads(
+        &self,
+        clip: &crate::Clip,
+        shifted_reads: &crate::time_offset::ShiftedReads<'_>,
+        issues: &mut Vec<LintIssue>,
+    ) {
+        use crate::time_offset::Read;
+        let Some(reads) = clip
+            .composition
+            .as_ref()
+            .and_then(|reference| shifted_reads.get(&reference.id))
+        else {
+            return;
+        };
+        let through_the_clip = reads.get(&Read::Clip).copied().unwrap_or(0);
+        for source in self
+            .sources
+            .iter()
+            .filter(|source| source.kind == MediaKind::Video)
+        {
+            let own = if source.id == clip.source_id {
+                through_the_clip
+            } else {
+                0
+            };
+            let count = reads
+                .get(&Read::Source(&source.id))
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(own);
+            if count > UNREPORTED_SHIFTED_READS {
+                issues.push(LintIssue::ManyShiftedReads {
+                    clip: clip.id.clone(),
+                    source: source.id.clone(),
+                    count,
+                });
+            }
+        }
+    }
+
     /// Unreached keyframes in the other two time bases: composition nodes' settings in
     /// composition time and generated sources' trees in picture time. Compositions or sources
     /// that no clip shows, or whose shown times cannot be bounded, are skipped.
@@ -397,19 +490,23 @@ impl Project {
             let Some(spans) = shown.compositions.get(&composition.id) else {
                 continue;
             };
-            for node in &composition.nodes {
+            let shifts = crate::time_offset::shift_spans(composition);
+            for (position, node) in composition.nodes.iter().enumerate() {
                 let owner = LintOwner::CompositionNode {
                     composition: composition.id.clone(),
                     node: node.id.clone(),
                 };
+                let shifted = shifts
+                    .as_ref()
+                    .map(|shifts| widened(spans, shifts[position]));
                 let mut keyframes = Keyframes {
                     owner: &owner,
-                    shown: spans,
+                    shown: shifted.as_deref().unwrap_or(spans),
                     issues,
                 };
                 node_keyed(&node.op, &mut |property, keyed| {
-                    if let Keyed::Times(times) = keyed {
-                        keyframes.check_times(property, times);
+                    if let Keyed::Times(times, before, after) = keyed {
+                        keyframes.check_times(property, times, before, after);
                     }
                 });
             }
@@ -427,8 +524,8 @@ impl Project {
                 issues,
             };
             let mut check = |property: &str, keyed: Keyed<'_>| {
-                if let Keyed::Times(times) = keyed {
-                    keyframes.check_times(property, times);
+                if let Keyed::Times(times, before, after) = keyed {
+                    keyframes.check_times(property, times, before, after);
                 }
             };
             match &source.generator {
@@ -443,7 +540,10 @@ impl Project {
                         &mut check,
                     );
                 }
-                _ => {}
+                Some(Generator::Effect { effect }) => {
+                    effect_keyed(effect, "effect.params", &mut check);
+                }
+                Some(Generator::Fill { .. }) | None => {}
             }
         }
     }
@@ -461,7 +561,7 @@ impl Project {
                         lint_shape_items(owner, &shape.items, &format!("{at}.shape.items"), issues);
                     }
                 }),
-                Generator::Fill { .. } | Generator::Text { .. } => {}
+                Generator::Fill { .. } | Generator::Text { .. } | Generator::Effect { .. } => {}
             }
         };
         for source in &self.sources {
@@ -646,6 +746,15 @@ fn span(range: TimeRange) -> (i64, i64) {
     (range.start().ticks(), range.end().ticks() - 1)
 }
 
+const UNREPORTED_SHIFTED_READS: u64 = 4;
+
+fn widened(spans: &[(i64, i64)], (earliest, latest): (i64, i64)) -> Vec<(i64, i64)> {
+    spans
+        .iter()
+        .map(|&(first, last)| (first.saturating_add(earliest), last.saturating_add(latest)))
+        .collect()
+}
+
 impl Keyframes<'_> {
     fn check_clip(&mut self, clip: &crate::Clip) {
         let visual = &clip.visual;
@@ -657,35 +766,90 @@ impl Keyframes<'_> {
             self.check_geometry(&format!("masks[{index}].shape"), &mask.shape);
             self.check(&format!("masks[{index}].feather"), &mask.feather);
         }
+        if let crate::TimeMap::Curve {
+            keyframes,
+            before,
+            after,
+        } = &clip.time_map
+        {
+            let times = keyframes.iter().map(|key| key.time).collect::<Vec<_>>();
+            self.check_times("time_map", &times, *before, *after);
+        }
         self.check("audio.gain", &clip.audio.gain);
         self.check("audio.pan", &clip.audio.pan);
+        for (index, effect) in clip.audio.effects.iter().enumerate() {
+            effect.for_each_param(&mut |param| {
+                self.check(
+                    &format!("audio.effects[{index}].{}", param.path()),
+                    param.value,
+                );
+            });
+        }
     }
 
     fn check_geometry(&mut self, at: &str, geometry: &ShapeGeometry) {
         geometry.for_each_keyed(at, &mut |property, keyed| {
-            if let Keyed::Times(times) = keyed {
-                self.check_times(property, times);
+            if let Keyed::Times(times, before, after) = keyed {
+                self.check_times(property, times, before, after);
             }
         });
     }
 
     fn check_point(&mut self, property: &str, animated: &AnimatedPoint) {
-        if let AnimatedPoint::Keyframes { keyframes } = animated {
-            let times: Vec<MediaTime> = keyframes.iter().map(|keyframe| keyframe.time).collect();
-            self.check_times(property, &times);
-        }
+        visit_keyed_point(property, animated, &mut |property, keyed| {
+            if let Keyed::Times(times, before, after) = keyed {
+                self.check_times(property, times, before, after);
+            }
+        });
     }
 
-    fn check<T>(&mut self, property: &str, animated: &Animated<T>) {
-        if let Animated::Keyframes { keyframes } = animated {
-            let times: Vec<MediaTime> = keyframes.iter().map(|keyframe| keyframe.time).collect();
-            self.check_times(property, &times);
+    fn check<T: Placed>(&mut self, property: &str, animated: &Animated<T>) {
+        visit_keyed(property, animated, &mut |property, keyed| {
+            if let Keyed::Times(times, before, after) = keyed {
+                self.check_times(property, times, before, after);
+            }
+        });
+    }
+
+    fn check_times(
+        &mut self,
+        property: &str,
+        times: &[MediaTime],
+        before: Extrapolation,
+        after: Extrapolation,
+    ) {
+        let [start, .., end] = times else {
+            return self.check_held(property, times, &[]);
+        };
+        let shown_before = self.shown.iter().any(|&(first, _)| first < start.ticks());
+        let shown_after = self.shown.iter().any(|&(_, last)| last > end.ticks());
+        let shown_at_the_end = self.shown.iter().any(|&(_, last)| last >= end.ticks());
+        let repeats = |extrapolation| {
+            matches!(
+                extrapolation,
+                Extrapolation::Repeat | Extrapolation::RepeatOffset | Extrapolation::PingPong
+            )
+        };
+        let wraps_at_the_end = matches!(after, Extrapolation::Repeat | Extrapolation::RepeatOffset);
+        if (shown_before && repeats(before))
+            || (shown_after && repeats(after))
+            || (shown_at_the_end && wraps_at_the_end)
+        {
+            return;
         }
+        let mut continued = Vec::new();
+        if shown_before && before == Extrapolation::Linear {
+            continued.push(1);
+        }
+        if shown_after && after == Extrapolation::Linear {
+            continued.push(times.len() - 2);
+        }
+        self.check_held(property, times, &continued);
     }
 
     /// Keyframe `i` affects values only strictly between its neighbours' times (open-ended for
     /// the first and last), so outside every shown tick it has no effect.
-    fn check_times(&mut self, property: &str, times: &[MediaTime]) {
+    fn check_held(&mut self, property: &str, times: &[MediaTime], reached_anyway: &[usize]) {
         for (index, time) in times.iter().enumerate() {
             let after = index.checked_sub(1).map_or(i64::MIN, |previous| {
                 times[previous].ticks().saturating_add(1)
@@ -693,10 +857,11 @@ impl Keyframes<'_> {
             let before = times
                 .get(index + 1)
                 .map_or(i64::MAX, |next| next.ticks().saturating_sub(1));
-            let reached = self
-                .shown
-                .iter()
-                .any(|&(first, last)| after.max(first) <= before.min(last));
+            let reached = reached_anyway.contains(&index)
+                || self
+                    .shown
+                    .iter()
+                    .any(|&(first, last)| after.max(first) <= before.min(last));
             if !reached {
                 self.issues.push(LintIssue::UnreachedKeyframe {
                     owner: self.owner.clone(),
@@ -741,13 +906,14 @@ impl<'a> Shown<'a> {
             .iter()
             .flat_map(|track| &track.clips)
         {
-            let picture = match clip.time_map {
+            let picture = match &clip.time_map {
                 crate::TimeMap::Freeze { source_time } => {
                     (source_time.ticks(), source_time.ticks())
                 }
-                crate::TimeMap::Forward | crate::TimeMap::Reverse | crate::TimeMap::Loop { .. } => {
-                    span(clip.source_range)
-                }
+                crate::TimeMap::Forward
+                | crate::TimeMap::Reverse
+                | crate::TimeMap::Loop { .. }
+                | crate::TimeMap::Curve { .. } => span(clip.source_range),
             };
             base.sources
                 .entry(&clip.source_id)
@@ -781,6 +947,16 @@ impl<'a> Shown<'a> {
             sources: self.sources.clone(),
         };
         shown.normalize();
+        let shifts: HashMap<&CompositionId, Vec<(i64, i64)>> = project
+            .compositions
+            .iter()
+            .filter_map(|composition| {
+                Some((
+                    &composition.id,
+                    crate::time_offset::shift_spans(composition)?,
+                ))
+            })
+            .collect();
         for _ in 0..=project.compositions.len() + project.sources.len() {
             let mut next = Self {
                 compositions: self.compositions.clone(),
@@ -800,7 +976,10 @@ impl<'a> Shown<'a> {
                 let Some(spans) = shown.compositions.get(&composition.id) else {
                     continue;
                 };
-                for node in &composition.nodes {
+                let shifts = shifts.get(&composition.id);
+                for (position, node) in composition.nodes.iter().enumerate() {
+                    let shifted = shifts.map(|shifts| widened(spans, shifts[position]));
+                    let spans = shifted.as_ref().unwrap_or(spans);
                     match &node.op {
                         crate::NodeOp::Group { composition, .. } => {
                             next.compositions
@@ -808,7 +987,9 @@ impl<'a> Shown<'a> {
                                 .or_default()
                                 .extend(spans);
                         }
-                        crate::NodeOp::Media { source_id, start } => {
+                        crate::NodeOp::Media {
+                            source_id, start, ..
+                        } => {
                             next.sources
                                 .entry(source_id)
                                 .or_default()
@@ -890,20 +1071,12 @@ pub(crate) fn node_keyed(
     visit: &mut impl FnMut(&str, crate::animation::Keyed<'_>),
 ) {
     use crate::animation::{visit_keyed, visit_keyed_point};
-    let params = |effect: &crate::ClipEffect,
-                  visit: &mut dyn FnMut(&str, crate::animation::Keyed<'_>)| {
-        for (name, value) in &effect.params {
-            visit_keyed(&format!("effect.params.{name}"), value, &mut |at, keyed| {
-                visit(at, keyed);
-            });
-        }
-    };
     match op {
-        crate::NodeOp::Effect { effect, .. } => params(effect, visit),
+        crate::NodeOp::Effect { effect, .. } => effect_keyed(effect, "effect.params", visit),
         crate::NodeOp::Transition {
             effect, progress, ..
         } => {
-            params(effect, visit);
+            effect_keyed(effect, "effect.params", visit);
             visit_keyed("progress", progress, visit);
         }
         crate::NodeOp::Transform { transform, .. } => {
@@ -944,12 +1117,26 @@ pub(crate) fn node_keyed(
                 "generator.style.animators",
                 visit,
             ),
+            Generator::Effect { effect } => {
+                effect_keyed(effect, "generator.effect.params", visit);
+            }
             Generator::Fill { .. } => {}
         },
         crate::NodeOp::Clip {}
         | crate::NodeOp::Media { .. }
         | crate::NodeOp::Matte { .. }
-        | crate::NodeOp::GroupInput { .. } => {}
+        | crate::NodeOp::GroupInput { .. }
+        | crate::NodeOp::TimeOffset { .. } => {}
+    }
+}
+
+pub(crate) fn effect_keyed(
+    effect: &crate::ClipEffect,
+    at: &str,
+    visit: &mut impl FnMut(&str, crate::animation::Keyed<'_>),
+) {
+    for (name, value) in &effect.params {
+        crate::animation::visit_keyed(&format!("{at}.{name}"), value, visit);
     }
 }
 
@@ -975,10 +1162,10 @@ fn lint_shape_items(
                 geometry = true;
                 let paths: Vec<&crate::Path> = match &path.path {
                     Animated::Constant { value } => vec![value],
-                    Animated::Keyframes { keyframes } => {
+                    Animated::Keyframes { keyframes, .. } => {
                         keyframes.iter().map(|keyframe| &keyframe.value).collect()
                     }
-                    Animated::Data(_) => Vec::new(),
+                    Animated::Data(_) | Animated::Split { .. } => Vec::new(),
                 };
                 // Keyframes share their structure, so the first tells.
                 if let Some(first) = paths.first() {
@@ -1084,8 +1271,8 @@ fn lint_caption_animators(
         &captions.style.animators,
         "style.animators",
         &mut |property, keyed| {
-            if let Keyed::Times(times) = keyed {
-                keyframes.check_times(property, times);
+            if let Keyed::Times(times, before, after) = keyed {
+                keyframes.check_times(property, times, before, after);
             }
         },
     );

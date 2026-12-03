@@ -100,6 +100,7 @@ fn node(mut value: Value) -> Result<Node, Located> {
         "media" => from_value(value).map(Node::Media),
         "text" => from_value(value).map(Node::Text),
         "color" => from_value(value).map(Node::Color),
+        "generator" => from_value(value).map(Node::Generator),
         "captions" => from_value(value).map(Node::Captions),
         "layout" => from_value(value).map(Node::Layout),
         "audio" => from_value(value).map(Node::Audio),
@@ -125,13 +126,14 @@ fn node(mut value: Value) -> Result<Node, Located> {
 }
 
 /// Every node type, as specs write them.
-pub(crate) const NODE_TYPES: [&str; 27] = [
+pub(crate) const NODE_TYPES: [&str; 28] = [
     "sequence",
     "stack",
     "grid",
     "media",
     "text",
     "color",
+    "generator",
     "captions",
     "layout",
     "audio",
@@ -220,7 +222,11 @@ impl<'de> Deserialize<'de> for TransitionChoice {
 impl<'de> Deserialize<'de> for EasingChoice {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         by_type(Value::deserialize(deserializer)?, Self::Named, |value| {
-            object(value, "an easing name or an easing object").map(Self::Curve)
+            if value.get("type").and_then(Value::as_str) == Some("spring") {
+                from_value(value).map(Self::Spring)
+            } else {
+                object(value, "an easing name or an easing object").map(Self::Curve)
+            }
         })
     }
 }

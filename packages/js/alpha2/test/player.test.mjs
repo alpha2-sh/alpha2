@@ -257,6 +257,55 @@ function refillingPlayer(backend, offline = new Set()) {
   return { player, asked };
 }
 
+test("a missing frame of a clip that mixes is asked for with the frame after it", async () => {
+  const backend = new ExactFrameBackend(["cam", "mix"]);
+  const present = backend.present.bind(backend);
+  backend.present = async (timeTicks) => {
+    const result = await present(timeTicks);
+    return {
+      ...result,
+      missingFrames: result.missingFrames.flatMap((missing) =>
+        missing.sourceId === "mix"
+          ? [missing, { ...missing, clipId: "other", following: true }]
+          : [missing],
+      ),
+    };
+  };
+  const asked = [];
+  const stale = { closed: 0, close: () => void (stale.closed += 1) };
+  const player = new Alpha2Player(backend, {
+    onRefill: async (requests) => {
+      asked.push(
+        requests.map((request) => [
+          request.sourceId,
+          Object.hasOwn(request, "following") ? request.following : "absent",
+        ]),
+      );
+      for (const request of requests)
+        await player.uploadVideoFrame({
+          ...frame(request.sourceId, request.generation),
+          requestedTimeTicks: request.mediaTimeTicks,
+          decodedTimeTicks: request.mediaTimeTicks,
+        });
+    },
+  });
+  await player.initialize({});
+  await player.present(0n);
+  assert.deepEqual(asked, [
+    [
+      ["cam", "absent"],
+      ["mix", true],
+    ],
+  ]);
+  await player.uploadVideoFrame({
+    ...frame("mix", -1),
+    requestedTimeTicks: 0n,
+    decodedTimeTicks: 0n,
+    following: { frame: stale, decodedTimeTicks: 4_000n },
+  });
+  assert.equal(stale.closed, 1, "a stale answer closes both of its frames");
+});
+
 test("a presentation shows its own time once the frames it asked for arrive", async () => {
   const backend = new ExactFrameBackend(["cam"]);
   const { player } = refillingPlayer(backend);

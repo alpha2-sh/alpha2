@@ -419,6 +419,80 @@ test("wasm worker host aliases repeated physical frames before GPU upload", asyn
   host.dispose();
 });
 
+test("the wasm worker host uploads the frame after a mixing clip's frame once and links the two", async () => {
+  const log = [];
+  const held = new Set();
+  let nextGeneration = 0n;
+  const wasm = {
+    supportsExternalVideoFrame: true,
+    deviceLost: false,
+    loadProject() {},
+    hdrSource: () => false,
+    sourceColorMetadata: () => undefined,
+    uploadPresentedVideoFrame(_sourceId, ticks) {
+      log.push(["upload", ticks]);
+      held.add(ticks);
+      nextGeneration += 1n;
+      return { generation: nextGeneration, retainedBytes: 16 };
+    },
+    aliasVideoFrame(_sourceId, existing, requested) {
+      if (!held.has(existing)) return false;
+      held.add(requested);
+      return true;
+    },
+    followVideoFrame(_sourceId, ticks, following, presentedAt, at) {
+      log.push(["follow", ticks, following, presentedAt, at]);
+      return held.has(ticks) && held.has(following);
+    },
+    holdVideoFrame(_sourceId, ticks) {
+      log.push(["hold", ticks]);
+      return held.has(ticks);
+    },
+    releaseFrameGeneration: () => true,
+    resetPlayer() {},
+    free() {},
+  };
+  const host = await createWasmRenderWorkerHost(
+    { createForCanvas: async () => wasm },
+    JSON.stringify({ settings: { width: 2, height: 2 } }),
+  )({});
+  const picture = (timestamp) => ({
+    timestamp,
+    duration: 33_333,
+    displayWidth: 2,
+    displayHeight: 2,
+    close() {},
+  });
+  const decoded = (requestedTimeTicks, decodedTimeTicks, following) => ({
+    sourceId: "source",
+    requestedTimeTicks,
+    decodedTimeTicks,
+    generation: 2,
+    frame: picture(Number(decodedTimeTicks)),
+    ...(following === undefined ? {} : { following }),
+  });
+  const after = (ticks) => ({
+    frame: picture(Number(ticks)),
+    decodedTimeTicks: ticks,
+  });
+
+  await host.uploadVideoFrame(decoded(1_000n, 0n, after(4_000n)));
+  await host.uploadVideoFrame(decoded(2_000n, 0n, after(4_000n)));
+  await host.uploadVideoFrame(decoded(9_000n, 8_000n, null));
+  await host.uploadVideoFrame(decoded(13_000n, 12_000n));
+
+  assert.deepEqual(log, [
+    ["upload", 4_000n],
+    ["upload", 1_000n],
+    ["follow", 1_000n, 4_000n, 0n, 4_000n],
+    ["follow", 2_000n, 4_000n, 0n, 4_000n],
+    ["upload", 9_000n],
+    ["hold", 9_000n],
+    ["upload", 13_000n],
+  ]);
+  host.dispose();
+});
+
 test("the wasm worker host converts a frame whose color the project declares from its planes, with that color", async () => {
   const declared = {
     dynamic_range: "sdr",

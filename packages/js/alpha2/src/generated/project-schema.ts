@@ -17,6 +17,9 @@ export const MAX_ANIMATOR_SCALE = 10;
 /** Mirrors `alpha2_model::MAX_ASPECT_RATIO`. */
 export const MAX_ASPECT_RATIO = 10000;
 
+/** Mirrors `alpha2_model::MAX_AUDIO_BUSES`. */
+export const MAX_AUDIO_BUSES = 64;
+
 /** Mirrors `alpha2_model::MAX_AUDIO_CHANNELS`. */
 export const MAX_AUDIO_CHANNELS = 24;
 
@@ -25,6 +28,9 @@ export const MAX_AUDIO_DELAY_MS = 120000;
 
 /** Mirrors `alpha2_model::MAX_AUDIO_EFFECTS`. */
 export const MAX_AUDIO_EFFECTS = 8192;
+
+/** Mirrors `alpha2_model::MAX_AUDIO_SENDS`. */
+export const MAX_AUDIO_SENDS = 8;
 
 /** Mirrors `alpha2_model::MAX_CANVAS_DIMENSION`. */
 export const MAX_CANVAS_DIMENSION = 16384;
@@ -49,6 +55,9 @@ export const MAX_CAPTION_STYLES = 32;
 
 /** Mirrors `alpha2_model::MAX_CHAIN_EFFECTS`. */
 export const MAX_CHAIN_EFFECTS = 16;
+
+/** Mirrors `alpha2_model::MAX_CHANNEL_GAIN`. */
+export const MAX_CHANNEL_GAIN = 16;
 
 /** Mirrors `alpha2_model::MAX_CLASS_NAME_BYTES`. */
 export const MAX_CLASS_NAME_BYTES = 64;
@@ -113,8 +122,20 @@ export const MAX_DATA_VALUES = 4000000;
 /** Mirrors `alpha2_model::MAX_DATA_WORDS`. */
 export const MAX_DATA_WORDS = 200000;
 
+/** Mirrors `alpha2_model::MAX_DELAY_FEEDBACK`. */
+export const MAX_DELAY_FEEDBACK = 0.95;
+
+/** Mirrors `alpha2_model::MAX_DELAY_MS`. */
+export const MAX_DELAY_MS = 2000;
+
 /** Mirrors `alpha2_model::MAX_DERIVED_CUES`. */
 export const MAX_DERIVED_CUES = 65536;
+
+/** Mirrors `alpha2_model::MAX_EASING_POINTS`. */
+export const MAX_EASING_POINTS = 256;
+
+/** Mirrors `alpha2_model::MAX_EASING_STEPS`. */
+export const MAX_EASING_STEPS = 65536;
 
 /** Mirrors `alpha2_model::MAX_EFFECT_INPUTS`. */
 export const MAX_EFFECT_INPUTS = 8;
@@ -136,6 +157,9 @@ export const MAX_EQ_GAIN_DB = 36;
 
 /** Mirrors `alpha2_model::MAX_EQ_Q`. */
 export const MAX_EQ_Q = 50;
+
+/** Mirrors `alpha2_model::MAX_EXPANDER_RANGE_DB`. */
+export const MAX_EXPANDER_RANGE_DB = 96;
 
 /** Mirrors `alpha2_model::MAX_FLEX_FACTOR`. */
 export const MAX_FLEX_FACTOR = 1000000;
@@ -173,11 +197,17 @@ export const MAX_HDR_PEAK_NITS = 10000;
 /** Mirrors `alpha2_model::MAX_HIGHLIGHT_TRANSITION`. */
 export const MAX_HIGHLIGHT_TRANSITION = 1200000;
 
+/** Mirrors `alpha2_model::MAX_HOLD_MS`. */
+export const MAX_HOLD_MS = 10000;
+
 /** Mirrors `alpha2_model::MAX_INLINED_NODES`. */
 export const MAX_INLINED_NODES = 65536;
 
 /** Mirrors `alpha2_model::MAX_KEYFRAMES`. */
 export const MAX_KEYFRAMES = 100000;
+
+/** Mirrors `alpha2_model::MAX_KNEE_DB`. */
+export const MAX_KNEE_DB = 24;
 
 /** Mirrors `alpha2_model::MAX_LATEX_BYTES`. */
 export const MAX_LATEX_BYTES = 4096;
@@ -224,8 +254,17 @@ export const MAX_LOOP_PASSES = 65536;
 /** Mirrors `alpha2_model::MAX_LOTTIE_DOCUMENT_BYTES`. */
 export const MAX_LOTTIE_DOCUMENT_BYTES = 16777216;
 
+/** Mirrors `alpha2_model::MAX_MAKEUP_DB`. */
+export const MAX_MAKEUP_DB = 24;
+
+/** Mirrors `alpha2_model::MAX_MATRIX_GAIN`. */
+export const MAX_MATRIX_GAIN = 4;
+
 /** Mirrors `alpha2_model::MAX_MERGE_LAYERS`. */
 export const MAX_MERGE_LAYERS = 32;
+
+/** Mirrors `alpha2_model::MAX_MOTION_PATH_VERTICES`. */
+export const MAX_MOTION_PATH_VERTICES = 256;
 
 /** Mirrors `alpha2_model::MAX_PATH_SUBPATHS`. */
 export const MAX_PATH_SUBPATHS = 256;
@@ -238,6 +277,9 @@ export const MAX_PDF_DOCUMENT_BYTES = 268435456;
 
 /** Mirrors `alpha2_model::MAX_PDF_PAGES`. */
 export const MAX_PDF_PAGES = 10000;
+
+/** Mirrors `alpha2_model::MAX_PITCH_CENTS`. */
+export const MAX_PITCH_CENTS = 2400;
 
 /** Mirrors `alpha2_model::MAX_POLYSTAR_POINTS`. */
 export const MAX_POLYSTAR_POINTS = 100;
@@ -263,9 +305,6 @@ export const MAX_RUN_CLASSES = 8;
 /** Mirrors `alpha2_model::MAX_SAMPLE_RATE`. */
 export const MAX_SAMPLE_RATE = 96000;
 
-/** Mirrors `alpha2_model::MAX_SELECTED_CHANNELS`. */
-export const MAX_SELECTED_CHANNELS = 2;
-
 /** Mirrors `alpha2_model::MAX_SEQUENCE_FRAMES`. */
 export const MAX_SEQUENCE_FRAMES = 100000;
 
@@ -274,6 +313,15 @@ export const MAX_SHAPE_DEPTH = 32;
 
 /** Mirrors `alpha2_model::MAX_SHAPE_ITEMS`. */
 export const MAX_SHAPE_ITEMS = 1024;
+
+/** Mirrors `alpha2_model::MAX_SHUTTER_ANGLE_DEGREES`. */
+export const MAX_SHUTTER_ANGLE_DEGREES = 720;
+
+/** Mirrors `alpha2_model::MAX_SHUTTER_PHASE_DEGREES`. */
+export const MAX_SHUTTER_PHASE_DEGREES = 360;
+
+/** Mirrors `alpha2_model::MAX_SHUTTER_SAMPLES`. */
+export const MAX_SHUTTER_SAMPLES = 64;
 
 /** Mirrors `alpha2_model::MAX_SUPPLIED_FILES`. */
 export const MAX_SUPPLIED_FILES = 1024;
@@ -371,6 +419,9 @@ export const MIN_RANGE_PERCENT = -100;
 /** Mirrors `alpha2_model::MIN_SAMPLE_RATE`. */
 export const MIN_SAMPLE_RATE = 8000;
 
+/** Mirrors `alpha2_model::MIN_SHUTTER_SAMPLES`. */
+export const MIN_SHUTTER_SAMPLES = 2;
+
 /** Mirrors `alpha2_model::REVERB_DELAY_MS`. */
 export const REVERB_DELAY_MS = 160;
 
@@ -466,6 +517,9 @@ export const DATA_INTERPOLATION_VALUES: readonly DataInterpolation[] = [
 /** Every {@link DataSpace}, in the model's order. */
 export const DATA_SPACE_VALUES: readonly DataSpace[] = ["picture", "canvas"];
 
+/** Every {@link Detector}, in the model's order. */
+export const DETECTOR_VALUES: readonly Detector[] = ["peak", "rms"];
+
 /** Every {@link Display}, in the model's order. */
 export const DISPLAY_VALUES: readonly Display[] = ["flex", "grid"];
 
@@ -482,7 +536,25 @@ export const EQ_BAND_KIND_VALUES: readonly EqBandKind[] = [
   "peaking",
   "low_pass",
   "high_pass",
+  "low_shelf",
+  "high_shelf",
+  "notch",
+  "band_pass",
+  "all_pass",
 ];
+
+/** Every {@link Extrapolation}, in the model's order. */
+export const EXTRAPOLATION_VALUES: readonly Extrapolation[] = [
+  "hold",
+  "linear",
+  "repeat",
+  "repeat_offset",
+  "ping_pong",
+];
+
+/** Every {@link ExtrapolationWithoutOffset}, in the model's order. */
+export const EXTRAPOLATION_WITHOUT_OFFSET_VALUES: readonly ExtrapolationWithoutOffset[] =
+  ["hold", "linear", "repeat", "ping_pong"];
 
 /** Every {@link FadeShape}, in the model's order. */
 export const FADE_SHAPE_VALUES: readonly FadeShape[] = [
@@ -511,6 +583,12 @@ export const FONT_STYLE_VALUES: readonly FontStyle[] = [
   "oblique",
 ];
 
+/** Every {@link FrameInterpolation}, in the model's order. */
+export const FRAME_INTERPOLATION_VALUES: readonly FrameInterpolation[] = [
+  "hold",
+  "mix",
+];
+
 /** Every {@link GridAutoFlow}, in the model's order. */
 export const GRID_AUTO_FLOW_VALUES: readonly GridAutoFlow[] = [
   "row",
@@ -524,6 +602,13 @@ export const HDR_SOURCES_VALUES: readonly HdrSources[] = ["tone_map", "reject"];
 
 /** Every {@link HighlightGap}, in the model's order. */
 export const HIGHLIGHT_GAP_VALUES: readonly HighlightGap[] = ["hold", "hide"];
+
+/** Every {@link HoldExtrapolation}, in the model's order. */
+export const HOLD_EXTRAPOLATION_VALUES: readonly HoldExtrapolation[] = [
+  "hold",
+  "repeat",
+  "ping_pong",
+];
 
 /** Every {@link JustifyContent}, in the model's order. */
 export const JUSTIFY_CONTENT_VALUES: readonly JustifyContent[] = [
@@ -589,6 +674,9 @@ export const MISSING_FRAMES_VALUES: readonly MissingFrames[] = [
   "blank",
 ];
 
+/** Every {@link Orient}, in the model's order. */
+export const ORIENT_VALUES: readonly Orient[] = ["none", "path"];
+
 /** Every {@link Overflow}, in the model's order. */
 export const OVERFLOW_VALUES: readonly Overflow[] = ["visible", "hidden"];
 
@@ -621,8 +709,19 @@ export const RUN_STATE_VALUES: readonly RunState[] = [
   "spoken",
 ];
 
+/** Every {@link SendTap}, in the model's order. */
+export const SEND_TAP_VALUES: readonly SendTap[] = ["post_fader", "pre_fader"];
+
 /** Every {@link Spread}, in the model's order. */
 export const SPREAD_VALUES: readonly Spread[] = ["pad", "repeat", "reflect"];
+
+/** Every {@link StepPosition}, in the model's order. */
+export const STEP_POSITION_VALUES: readonly StepPosition[] = [
+  "start",
+  "end",
+  "none",
+  "both",
+];
 
 /** Every {@link TextAlign}, in the model's order. */
 export const TEXT_ALIGN_VALUES: readonly TextAlign[] = [
@@ -747,7 +846,8 @@ export type AlignContent =
 export type AlignItems = "start" | "center" | "end" | "stretch";
 
 /**
- * A value that is constant, controlled by sorted keyframes, or following a data set.
+ * A value that is constant, controlled by sorted keyframes, split into one animated number per
+ * component, or following a data set.
  */
 export type Animated<T> =
   | {
@@ -762,13 +862,32 @@ export type Animated<T> =
     }
   | {
       /**
-       * Strictly ascending keyframes. The evaluator clamps outside the sequence.
+       * What the value does after the last keyframe.
+       */
+      readonly after?: Extrapolation;
+      /**
+       * What the value does before the first keyframe.
+       */
+      readonly before?: Extrapolation;
+      /**
+       * Strictly ascending keyframes.
        */
       readonly keyframes: readonly Keyframe<T>[];
       /**
        * Values evaluated from their keyframe sequence.
        */
       readonly mode: "keyframes";
+    }
+  | {
+      /**
+       * The components in order: `x` then `y`, or an effect vector's components.
+       */
+      readonly channels: readonly Animated<number>[];
+      /**
+       * One animated number per component, each with its own keyframes, curves and
+       * extrapolation, or its own data binding.
+       */
+      readonly mode: "split";
     }
   | {
       /**
@@ -823,13 +942,67 @@ export type AnimatedPoint =
     }
   | {
       /**
-       * Strictly ascending keyframes. The evaluator clamps outside the sequence.
+       * What the value does after the last keyframe. `linear` continues along the path's end
+       * tangent.
+       */
+      readonly after?: Extrapolation;
+      /**
+       * What the value does before the first keyframe. `linear` continues along the path's
+       * start tangent.
+       */
+      readonly before?: Extrapolation;
+      /**
+       * Strictly ascending keyframes.
        */
       readonly keyframes: readonly PointKeyframe[];
       /**
        * Values evaluated from their keyframe sequence.
        */
       readonly mode: "keyframes";
+    }
+  | {
+      /**
+       * The `x` value, then the `y` value.
+       */
+      readonly channels: readonly [Animated<number>, Animated<number>];
+      /**
+       * One animated number per axis, each with its own keyframes, curves and extrapolation, or
+       * its own data binding. The value has no spatial path of its own: it is wherever the two
+       * numbers put it.
+       */
+      readonly mode: "split";
+    }
+  | {
+      /**
+       * The fraction of the path's length travelled, measured as it shows on screen. Clamped to
+       * `0..=1` on an open path; on a closed one it wraps, so 1.25 is a quarter of the way
+       * round again.
+       */
+      readonly distance: Animated<number>;
+      /**
+       * A point a fraction of the way along a path.
+       */
+      readonly mode: "path";
+      /**
+       * The path, in the position's own space: one subpath of 2 to
+       * `MAX_MOTION_PATH_VERTICES` vertices.
+       */
+      readonly path: {
+        readonly subpaths: readonly [
+          {
+            /**
+             * Whether a segment joins the last vertex back to the first.
+             *
+             * @defaultValue `false`
+             */
+            readonly closed?: boolean;
+            /**
+             * The vertices, in order.
+             */
+            readonly vertices: readonly PathVertex[];
+          },
+        ];
+      };
     }
   | {
       /**
@@ -870,9 +1043,70 @@ export type AnimatedPoint =
 export type AnimatorGrouping = "character" | "word" | "line" | "all";
 
 /**
- * A serializable single-input audio effect applied to a clip or track bus.
+ * A named bus: it sums what tracks and other buses route into it, runs its effects, and
+ * outputs through its fader to another bus or the master.
+ */
+export interface AudioBus {
+  /**
+   * Ordered effects applied to the summed input, at most `MAX_CHAIN_EFFECTS`.
+   *
+   * @defaultValue `[]`
+   */
+  readonly effects?: readonly AudioEffect[];
+  /**
+   * Animated linear bus amplitude constrained to `0..=MAX_GAIN`.
+   *
+   * @defaultValue `{"mode":"constant","value":1}`
+   */
+  readonly gain?: Animated<number>;
+  /**
+   * Stable identity, unique among the project's buses.
+   */
+  readonly id: BusId;
+  /**
+   * Silences this bus on its output, its sends and as a key.
+   *
+   * @defaultValue `false`
+   */
+  readonly muted?: boolean;
+  /**
+   * Display name.
+   *
+   * @defaultValue `""`
+   */
+  readonly name?: string;
+  /**
+   * The bus this one outputs to; absent is the master.
+   */
+  readonly output?: BusId | null;
+  /**
+   * Animated stereo position applied after the effects, from `-1` (left) to `1` (right).
+   *
+   * @defaultValue `{"mode":"constant","value":0}`
+   */
+  readonly pan?: Animated<number>;
+  /**
+   * Copies of this bus's signal sent into other buses, at most `MAX_AUDIO_SENDS`.
+   */
+  readonly sends?: readonly AudioSend[];
+  /**
+   * Restricts the mix to what flows through soloed tracks and buses when any sets this.
+   *
+   * @defaultValue `false`
+   */
+  readonly solo?: boolean;
+}
+
+/**
+ * A serializable audio effect applied to a clip, a track, a bus or the master.
  *
- * Sidechain ducking takes a second input, so it is authored per track through `Ducking`.
+ * An effect with a `sidechain` follows the level of that track or bus instead of its own
+ * input: its signal after its effects and before its fader and pan. A clip's effects take
+ * none.
+ *
+ * A parameter documented as animated is keyed in timeline time and evaluated at every 32nd
+ * sample of the effect's own input, counted from timeline zero; the effect moves in a straight
+ * line between two such points. A constant parameter keeps its exact value.
  */
 export type AudioEffect =
   | {
@@ -891,27 +1125,182 @@ export type AudioEffect =
        */
       readonly attack_ms: number;
       /**
+       * How the level is measured.
+       *
+       * @defaultValue `"peak"`
+       */
+      readonly detector?: Detector;
+      /**
+       * A filter before the detector.
+       */
+      readonly detector_filter?: DetectorFilter | null;
+      /**
+       * Animated width of the knee centred on the threshold, in decibels from 0 (a hard
+       * knee) to `MAX_KNEE_DB`.
+       *
+       * @defaultValue `{"mode":"constant","value":0}`
+       */
+      readonly knee_db?: Animated<number>;
+      /**
        * Lookahead in milliseconds, at most `MAX_LOOKAHEAD_MS`. Reported as graph latency.
        *
        * @defaultValue `0`
        */
       readonly lookahead_ms?: number;
       /**
-       * Downward ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`.
+       * Animated gain applied after the reduction, in decibels, at most `MAX_MAKEUP_DB`
+       * either way.
+       *
+       * @defaultValue `{"mode":"constant","value":0}`
        */
-      readonly ratio: number;
+      readonly makeup_db?: Animated<number>;
+      /**
+       * Animated downward ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`.
+       */
+      readonly ratio: Animated<number>;
       /**
        * Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
        */
       readonly release_ms: number;
       /**
-       * Level above which gain reduction begins, in decibels from `MIN_LEVEL_DB` to 0.
+       * The track or bus whose level drives the reduction; absent, the effect's own input.
        */
-      readonly threshold_db: number;
+      readonly sidechain?: AudioNodeRef | null;
       /**
-       * Lookahead dynamic range compression.
+       * Animated level above which gain reduction begins, in decibels from `MIN_LEVEL_DB`
+       * to 0.
+       */
+      readonly threshold_db: Animated<number>;
+      /**
+       * Lookahead dynamic range compression with linked channels.
+       *
+       * With the level `x`, the threshold `T`, the ratio `R` and the knee `W` in decibels, the
+       * gain is 0 dB while `2 (x - T) < -W`, `(1/R - 1) (x - T + W/2)^2 / (2 W)` while
+       * `2 |x - T| <= W`, and `T + (x - T) / R - x` above; the makeup gain is added to it.
        */
       readonly type: "compressor";
+    }
+  | {
+      /**
+       * Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
+       */
+      readonly attack_ms: number;
+      /**
+       * A filter before the detector.
+       */
+      readonly detector_filter?: DetectorFilter | null;
+      /**
+       * Hold time in milliseconds, at most `MAX_HOLD_MS`.
+       *
+       * @defaultValue `0`
+       */
+      readonly hold_ms?: number;
+      /**
+       * Lookahead in milliseconds, at most `MAX_LOOKAHEAD_MS`. Reported as graph latency.
+       *
+       * @defaultValue `0`
+       */
+      readonly lookahead_ms?: number;
+      /**
+       * Animated limit of the attenuation, in decibels from 0 to
+       * `MAX_EXPANDER_RANGE_DB`, which is the default.
+       *
+       * @defaultValue `{"mode":"constant","value":96}`
+       */
+      readonly range_db?: Animated<number>;
+      /**
+       * Animated ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`: under the threshold
+       * the output falls this many decibels for each decibel the level falls.
+       */
+      readonly ratio: Animated<number>;
+      /**
+       * Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
+       */
+      readonly release_ms: number;
+      /**
+       * The track or bus whose level drives the gain; absent, the effect's own input.
+       */
+      readonly sidechain?: AudioNodeRef | null;
+      /**
+       * Animated level below which attenuation begins, in decibels from `MIN_LEVEL_DB`
+       * to 0.
+       */
+      readonly threshold_db: Animated<number>;
+      /**
+       * Downward expansion with linked channels; with a high ratio, a gate.
+       *
+       * The level is a peak follower with the attack and release times. Under the threshold
+       * `T` a level `x` in decibels asks for `min((T - x) (R - 1), range_db)` decibels of
+       * attenuation. The gain opens with the attack time; before it closes it holds for
+       * `hold_ms`, then closes with the release time.
+       */
+      readonly type: "expander";
+    }
+  | {
+      /**
+       * Animated share of the delayed signal fed back into the line, from 0 to
+       * `MAX_DELAY_FEEDBACK`.
+       */
+      readonly feedback: Animated<number>;
+      /**
+       * Animated wet mix, in `0..=1`.
+       */
+      readonly mix: Animated<number>;
+      /**
+       * Delay time in milliseconds, from 1 to `MAX_DELAY_MS`.
+       */
+      readonly time_ms: number;
+      /**
+       * A feedback delay line: each channel repeats after `time_ms`. With the sample `x` and
+       * the line's oldest sample `d`, the line takes `x + feedback * d` and the output is
+       * `x * (1 - mix) + d * mix`. It adds no latency.
+       */
+      readonly type: "delay";
+    }
+  | {
+      /**
+       * The animated gains the left output takes from left and right, each at most
+       * `MAX_MATRIX_GAIN` either way.
+       */
+      readonly left: readonly [Animated<number>, Animated<number>];
+      /**
+       * The animated gains the right output takes from left and right, each at most
+       * `MAX_MATRIX_GAIN` either way.
+       */
+      readonly right: readonly [Animated<number>, Animated<number>];
+      /**
+       * A two-by-two gain matrix over the stereo pair: the left output is
+       * `left[0] * L + left[1] * R` and the right `right[0] * L + right[1] * R`. Width, swap,
+       * mono, polarity and balance are settings of it. A mono mix takes
+       * `((left[0] + left[1]) + (right[0] + right[1])) / 2` times the sample.
+       */
+      readonly type: "matrix";
+    }
+  | {
+      /**
+       * Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
+       */
+      readonly attack_ms: number;
+      /**
+       * Animated maximum attenuation in decibels, from `MIN_LEVEL_DB` to 0.
+       */
+      readonly depth_db: Animated<number>;
+      /**
+       * Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
+       */
+      readonly release_ms: number;
+      /**
+       * The track or bus whose level drives the attenuation.
+       */
+      readonly sidechain: AudioNodeRef;
+      /**
+       * Animated linear key level above which attenuation begins. Positive.
+       */
+      readonly threshold: Animated<number>;
+      /**
+       * Lowers the signal while its key sounds.
+       */
+      readonly type: "ducker";
     }
   | {
       /**
@@ -919,9 +1308,9 @@ export type AudioEffect =
        */
       readonly damping: number;
       /**
-       * Wet mix, in `0..=1`.
+       * Animated wet mix, in `0..=1`.
        */
-      readonly mix: number;
+      readonly mix: Animated<number>;
       /**
        * Room size, in `0..=1`.
        */
@@ -933,17 +1322,28 @@ export type AudioEffect =
     };
 
 /**
+ * A track or a bus, named by its id.
+ */
+export type AudioNodeRef =
+  | {
+      readonly track: TrackId;
+    }
+  | {
+      readonly bus: BusId;
+    };
+
+/**
  * Per-clip audio presentation controls.
  */
 export interface AudioProperties {
   /**
-   * The stream's channels the clip plays, by index. One index plays that channel as a mono
-   * source; two play a stereo pair, left then right. Absent plays every channel, folded by
-   * speaker position. At most two distinct indices.
+   * What each project channel plays of the stream's channels. Absent plays every channel,
+   * folded by speaker position.
    */
-  readonly channels?: readonly number[] | null;
+  readonly channel_map?: ChannelMap | null;
   /**
-   * Ordered single-input effects applied before the track bus, at most `MAX_CHAIN_EFFECTS`.
+   * Ordered effects applied before the track bus, at most `MAX_CHAIN_EFFECTS`. None takes
+   * a `sidechain`.
    *
    * @defaultValue `[]`
    */
@@ -955,17 +1355,23 @@ export interface AudioProperties {
    */
   readonly fade_in?: MediaTime;
   /**
+   * Curve of the fade in.
+   *
+   * @defaultValue `"linear"`
+   */
+  readonly fade_in_shape?: FadeShape;
+  /**
    * Fade-out duration measured back from the clip's timeline end. Non-negative.
    *
    * @defaultValue `0`
    */
   readonly fade_out?: MediaTime;
   /**
-   * Curve used by both fades.
+   * Curve of the fade out.
    *
    * @defaultValue `"linear"`
    */
-  readonly fade_shape?: FadeShape;
+  readonly fade_out_shape?: FadeShape;
   /**
    * Animated linear amplitude constrained to `0..=MAX_GAIN`.
    *
@@ -985,6 +1391,15 @@ export interface AudioProperties {
    */
   readonly pan?: Animated<number>;
   /**
+   * Shifts the clip's pitch by this many cents (100 to a semitone, 1,200 to an octave) without
+   * changing its length, within `MAX_PITCH_CENTS` either way. With `preserve_pitch` the
+   * result sits this far from the source's pitch; without it, this far from the pitch the
+   * clip's speed gives. The shift time-stretches and then resamples, so formants move with
+   * the pitch: it suits speech and intervals of a few semitones, and sounds rougher on music
+   * and over wide intervals. No effect on loops or on freezes.
+   */
+  readonly pitch_cents?: number;
+  /**
    * Keeps the clip's pitch when its speed is not 1 by time-stretching instead of resampling.
    * No effect at speed 1, on loops or on freezes.
    */
@@ -994,6 +1409,28 @@ export interface AudioProperties {
    * container order. Absent plays the stream the host picks by default.
    */
   readonly stream?: number | null;
+}
+
+/**
+ * A copy of a track's or bus's signal added into a bus.
+ */
+export interface AudioSend {
+  /**
+   * Animated linear amplitude of the copy, constrained to `0..=MAX_GAIN`.
+   *
+   * @defaultValue `{"mode":"constant","value":1}`
+   */
+  readonly gain?: Animated<number>;
+  /**
+   * Where the copy is taken.
+   *
+   * @defaultValue `"post_fader"`
+   */
+  readonly tap?: SendTap;
+  /**
+   * The bus that receives the copy.
+   */
+  readonly to: BusId;
 }
 
 /**
@@ -1028,6 +1465,11 @@ export type BlockEllipsis =
   | {
       readonly string: string;
     };
+
+/**
+ * A stable audio-bus identifier.
+ */
+export type BusId = string;
 
 /**
  * Whether a runtime may keep and reuse a clip's rendered picture.
@@ -1104,6 +1546,40 @@ export interface CaptionsFromWords {
 }
 
 /**
+ * What the left and right channels play of a stream's channels: each a sum of weighted
+ * channels, where terms naming one channel add. A mono project plays the average of the two
+ * rows. At least one row has a term.
+ */
+export interface ChannelMap {
+  /**
+   * What the left channel plays, at most `alpha2_media::MAX_AUDIO_CHANNELS` terms; empty is
+   * silence.
+   */
+  readonly left: readonly ChannelTerm[];
+  /**
+   * What the right channel plays, at most `alpha2_media::MAX_AUDIO_CHANNELS` terms; empty
+   * is silence.
+   */
+  readonly right: readonly ChannelTerm[];
+}
+
+/**
+ * One channel of a stream and its weight in a row of a `ChannelMap`.
+ */
+export interface ChannelTerm {
+  /**
+   * A channel of the stream, by index from 0, below `alpha2_media::MAX_AUDIO_CHANNELS`.
+   */
+  readonly channel: number;
+  /**
+   * Its weight, at most `MAX_CHANNEL_GAIN` either way; negative inverts polarity.
+   *
+   * @defaultValue `1`
+   */
+  readonly gain?: number;
+}
+
+/**
  * A reference to a source over independent timeline and source ranges.
  */
 export interface Clip {
@@ -1130,6 +1606,12 @@ export interface Clip {
    */
   readonly composition?: ClipComposition | null;
   /**
+   * What the clip shows at a source time between two frames of its source. Has no effect on a
+   * source without frames (a still, a generated, composition or adjustment source). Clips of a
+   * video track only.
+   */
+  readonly frame_interpolation?: FrameInterpolation;
+  /**
    * Stable clip identity.
    */
   readonly id: ClipId;
@@ -1146,6 +1628,11 @@ export interface Clip {
    * @defaultValue `null`
    */
   readonly matte?: Matte | null;
+  /**
+   * Whether the motion of the clip's transform is averaged over the project's shutter. The
+   * picture placed is the one at the frame time. Has no effect on a clip without a picture.
+   */
+  readonly motion_blur?: boolean;
   /**
    * Source consumed by this clip.
    */
@@ -1221,8 +1708,8 @@ export interface ClipComposition {
 }
 
 /**
- * One versioned effect invocation: a composition's effect or transition node, or a timeline
- * transition.
+ * One versioned effect invocation: a composition's effect or transition node, a timeline
+ * transition, or an effect generator.
  */
 export interface ClipEffect {
   /**
@@ -1234,10 +1721,11 @@ export interface ClipEffect {
   /**
    * Named parameter values, constant or keyframed. Omitted entries use definition defaults.
    *
-   * Keyframe times are composition times in a composition node and timeline times in a
-   * timeline transition. A parameter's keyframes share one value type, and `enum` and `bool`
-   * keyframes only hold. Interpolated overshoot is clamped to the parameter's range; an
-   * authored value outside it is an error.
+   * Keyframe times are composition times in a composition node, timeline times in a
+   * timeline transition and picture times in a generator, whose parameters take no data. A
+   * parameter's keyframes share one value type, and `enum` and `bool` keyframes only hold.
+   * Interpolated overshoot is clamped to the parameter's range; an authored value outside it
+   * is an error.
    *
    * @defaultValue `{}`
    */
@@ -1749,35 +2237,33 @@ export interface DataWord {
 }
 
 /**
+ * How a compressor measures the level it compresses by.
+ */
+export type Detector = "peak" | "rms";
+
+/**
+ * One static filter before a compressor's or expander's level detector, so that only a band
+ * of the detected signal drives the gain. A compressor with a high-pass here is a de-esser.
+ */
+export interface DetectorFilter {
+  /**
+   * Centre or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`.
+   */
+  readonly frequency_hz: number;
+  /**
+   * Filter shape. A peaking or shelving shape has a gain of 0 dB.
+   */
+  readonly kind: EqBandKind;
+  /**
+   * Resonance, within `EQ_Q_RANGE`.
+   */
+  readonly q: number;
+}
+
+/**
  * How a box lays its children out.
  */
 export type Display = "flex" | "grid";
-
-/**
- * Sidechain ducking authored on the track that is attenuated.
- */
-export interface Ducking {
-  /**
-   * Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
-   */
-  readonly attack_ms: number;
-  /**
-   * Maximum attenuation in decibels, from `MIN_LEVEL_DB` to 0.
-   */
-  readonly depth_db: number;
-  /**
-   * Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`.
-   */
-  readonly release_ms: number;
-  /**
-   * Track whose mixed output drives the envelope follower.
-   */
-  readonly sidechain_track: TrackId;
-  /**
-   * Linear level above which attenuation begins. Positive.
-   */
-  readonly threshold: number;
-}
 
 /**
  * Standard or high dynamic range; must agree with the transfer.
@@ -1802,11 +2288,11 @@ export type Easing =
        */
       readonly type: "cubic_bezier";
       /**
-       * Horizontal coordinate of the first control point, in `0..=1`.
+       * Horizontal coordinate of the first control point.
        */
       readonly x1: number;
       /**
-       * Horizontal coordinate of the second control point, in `0..=1`.
+       * Horizontal coordinate of the second control point.
        */
       readonly x2: number;
       /**
@@ -1817,7 +2303,47 @@ export type Easing =
        * Vertical coordinate of the second control point.
        */
       readonly y2: number;
+    }
+  | {
+      /**
+       * How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`.
+       */
+      readonly count: number;
+      /**
+       * Where the curve rises.
+       */
+      readonly position?: StepPosition;
+      /**
+       * Progress rises in equal steps, as CSS `steps()`.
+       */
+      readonly type: "steps";
+    }
+  | {
+      /**
+       * The points between the two ends, rising strictly in `x`; at most
+       * `MAX_EASING_POINTS`.
+       */
+      readonly points: readonly EasingPoint[];
+      /**
+       * Progress follows straight lines through a table of points, as CSS `linear()`: from
+       * `(0, 0)` through each point to `(1, 1)`.
+       */
+      readonly type: "points";
     };
+
+/**
+ * One point of a `points` curve.
+ */
+export interface EasingPoint {
+  /**
+   * Linear progress, strictly between 0 and 1.
+   */
+  readonly x: number;
+  /**
+   * The output there; it may leave `0..=1`.
+   */
+  readonly y: number;
+}
 
 /**
  * Host-resolved, non-media data consumed by one or more visual effects.
@@ -1900,30 +2426,53 @@ export type EffectValue =
  */
 export interface EqBand {
   /**
-   * Center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`.
+   * Animated center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`.
    */
-  readonly frequency_hz: number;
+  readonly frequency_hz: Animated<number>;
   /**
-   * Peaking gain in decibels, at most `MAX_EQ_GAIN_DB` either way. Ignored by the pass
-   * filters.
+   * Animated gain of a peaking or shelving band in decibels, at most `MAX_EQ_GAIN_DB`
+   * either way. Ignored by the other shapes.
    *
-   * @defaultValue `0`
+   * @defaultValue `{"mode":"constant","value":0}`
    */
-  readonly gain_db?: number;
+  readonly gain_db?: Animated<number>;
   /**
    * Filter shape.
    */
   readonly kind: EqBandKind;
   /**
-   * Resonance, within `EQ_Q_RANGE`. Larger values produce narrower bands.
+   * Animated resonance, within `EQ_Q_RANGE`. Larger values produce narrower bands.
    */
-  readonly q: number;
+  readonly q: Animated<number>;
 }
 
 /**
- * The filter shape of one equalizer band.
+ * The filter shape of one equalizer band, by the Audio EQ Cookbook's second-order forms.
  */
-export type EqBandKind = "peaking" | "low_pass" | "high_pass";
+export type EqBandKind =
+  | "peaking"
+  | "low_pass"
+  | "high_pass"
+  | "low_shelf"
+  | "high_shelf"
+  | "notch"
+  | "band_pass"
+  | "all_pass";
+
+/**
+ * What a keyframed value does before its first keyframe or after its last.
+ *
+ * With one keyframe every choice holds its value.
+ */
+export type Extrapolation =
+  "hold" | "linear" | "repeat" | "repeat_offset" | "ping_pong";
+
+/**
+ * What a keyframed value that has no difference to add does before its first keyframe or after its
+ * last: every choice but `repeat_offset`.
+ */
+export type ExtrapolationWithoutOffset =
+  "hold" | "linear" | "repeat" | "ping_pong";
 
 /**
  * Curve applied by a clip's fade in and fade out.
@@ -1971,6 +2520,11 @@ export interface FontSizeFit {
 export type FontStyle = "normal" | "italic" | "oblique";
 
 /**
+ * What is shown at a source time between two frames of a video source.
+ */
+export type FrameInterpolation = "hold" | "mix";
+
+/**
  * A positive rational frame rate in reduced form, at most one frame per tick (120 000 fps).
  */
 export interface FrameRate {
@@ -1990,7 +2544,7 @@ export interface FrameRate {
  * A generated picture has the canvas's size and aspect. Positions are normalized, `(0, 0)`
  * top-left to `(1, 1)` bottom-right, and lengths are fractions of the shorter side, so the
  * picture is the same at any render resolution. A fill never changes over time; text
- * changes only through its style's animators; shapes and layouts may change.
+ * changes only through its style's animators; shapes, layouts and effects may change.
  */
 export type Generator =
   | {
@@ -2041,6 +2595,18 @@ export type Generator =
        * value in the tree may be keyframed in picture time. See `LayoutNode`.
        */
       readonly type: "layout";
+    }
+  | {
+      /**
+       * The versioned generator and its parameters, which may be keyframed in picture time
+       * and take no data.
+       */
+      readonly effect: ClipEffect;
+      /**
+       * A generator effect drawn over the whole picture: a built-in generator of
+       * `schema/effects.v1.json` or one the host registers.
+       */
+      readonly type: "effect";
     };
 
 /**
@@ -2076,6 +2642,12 @@ export type HdrSources = "tone_map" | "reject";
  * What a highlight does after its run ends, before the next starts.
  */
 export type HighlightGap = "hold" | "hide";
+
+/**
+ * What a keyframed value that only holds does before its first keyframe or after its last: `hold`,
+ * `repeat` or `ping_pong`.
+ */
+export type HoldExtrapolation = "hold" | "repeat" | "ping_pong";
 
 /**
  * A length on each side of a box: one length for every side, the CSS shorthand of one to four lengths ("8px 16px": top first, clockwise), or the sides object, missing sides 0.
@@ -2115,11 +2687,11 @@ export type Interpolation =
        */
       readonly type: "cubic_bezier";
       /**
-       * Horizontal coordinate of the first control point, in `0..=1`.
+       * Horizontal coordinate of the first control point.
        */
       readonly x1: number;
       /**
-       * Horizontal coordinate of the second control point, in `0..=1`.
+       * Horizontal coordinate of the second control point.
        */
       readonly x2: number;
       /**
@@ -2130,6 +2702,58 @@ export type Interpolation =
        * Vertical coordinate of the second control point.
        */
       readonly y2: number;
+    }
+  | {
+      /**
+       * The second control point's value minus the next keyframe's value.
+       */
+      readonly arrive: number;
+      /**
+       * The first control point's value minus this keyframe's value.
+       */
+      readonly leave: number;
+      /**
+       * Move to the next value along a value curve, which can move between equal values. Numbers
+       * only: an animated number, or an effect parameter between `float` keyframes.
+       */
+      readonly type: "value_bezier";
+      /**
+       * Time of the first control point as a fraction of the segment. Given with `x2` or not at
+       * all; the pair is any for which the curve never runs backwards in time.
+       */
+      readonly x1?: number | null;
+      /**
+       * Time of the second control point as a fraction of the segment. Given with `x1` or not at
+       * all.
+       */
+      readonly x2?: number | null;
+    }
+  | {
+      /**
+       * How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`.
+       */
+      readonly count: number;
+      /**
+       * Where the curve rises.
+       */
+      readonly position?: StepPosition;
+      /**
+       * Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick
+       * at or after its exact time.
+       */
+      readonly type: "steps";
+    }
+  | {
+      /**
+       * The points between the two ends, rising strictly in `x`; at most
+       * `MAX_EASING_POINTS`.
+       */
+      readonly points: readonly EasingPoint[];
+      /**
+       * Move to the next value along straight lines through a table of points, as CSS
+       * `linear()`: from `(0, 0)` through each point to `(1, 1)`.
+       */
+      readonly type: "points";
     };
 
 /**
@@ -2178,7 +2802,15 @@ export type Keyframed<T> =
     }
   | {
       /**
-       * Strictly ascending keyframes. The evaluator clamps outside the sequence.
+       * What the value does after the last keyframe.
+       */
+      readonly after?: Extrapolation;
+      /**
+       * What the value does before the first keyframe.
+       */
+      readonly before?: Extrapolation;
+      /**
+       * Strictly ascending keyframes.
        */
       readonly keyframes: readonly Keyframe<T>[];
       /**
@@ -2663,8 +3295,12 @@ export type MaskMode = "add" | "subtract" | "intersect";
  */
 export interface MasterAudio {
   /**
-   * Ordered single-input effects applied to the summed track buses, at most
-   * `MAX_CHAIN_EFFECTS`.
+   * Buses that tracks and other buses route into before the master, at most
+   * `MAX_AUDIO_BUSES`.
+   */
+  readonly buses?: readonly AudioBus[];
+  /**
+   * Ordered effects applied to what is routed to the master, at most `MAX_CHAIN_EFFECTS`.
    *
    * @defaultValue `[]`
    */
@@ -2862,6 +3498,10 @@ export type NodeOp =
     }
   | {
       /**
+       * What the node shows at a source time between two frames of a video source.
+       */
+      readonly frame_interpolation?: FrameInterpolation;
+      /**
        * The source; a video, image, or generated source.
        */
       readonly source_id: SourceId;
@@ -2943,6 +3583,11 @@ export type NodeOp =
        * @defaultValue `null`
        */
       readonly input?: NodeId | null;
+      /**
+       * Whether the transform's motion is averaged over the project's shutter, measured in
+       * composition time. The image placed is the one at the frame's composition time.
+       */
+      readonly motion_blur?: boolean;
       /**
        * Position, anchor, scale, rotation, and opacity.
        */
@@ -3067,7 +3712,32 @@ export type NodeOp =
        * In a composition used as a group, the image the group node gives its input `index`.
        */
       readonly type: "group_input";
+    }
+  | {
+      /**
+       * The image read at the shifted time.
+       *
+       * @defaultValue `null`
+       */
+      readonly input?: NodeId | null;
+      /**
+       * The shift in ticks of composition time.
+       */
+      readonly offset: MediaTime;
+      /**
+       * The input as it is `offset` later in composition time (earlier when negative): every
+       * node it is drawn from is sampled at the shifted time, and a clip node shows the clip at
+       * the matching timeline time, transparent outside the clip. Offsets nest and add. The
+       * input may not reach a group input, nor the clip node of a composition that an
+       * adjustment clip or a clip of a composition source shows.
+       */
+      readonly type: "time_offset";
     };
+
+/**
+ * How a transform turns with its position.
+ */
+export type Orient = "none" | "path";
 
 /**
  * Whether content past a box's padding box is drawn.
@@ -3210,7 +3880,7 @@ export interface PointKeyframe {
    * Interpolation from this keyframe to its successor: how fast the value travels along the
    * way.
    */
-  readonly interpolation: Interpolation;
+  readonly interpolation: TimingInterpolation;
   /**
    * The curve's first control point toward the next keyframe, relative to this value.
    */
@@ -3276,6 +3946,11 @@ export interface ProjectSettings {
    * Internal audio sample rate, within `SAMPLE_RATE_RANGE`.
    */
   readonly sample_rate: number;
+  /**
+   * The interval of each frame over which clips and transform nodes marked `motion_blur` are
+   * averaged.
+   */
+  readonly shutter?: Shutter;
   /**
    * Canvas width in output pixels, at most `MAX_CANVAS_DIMENSION`.
    */
@@ -3480,6 +4155,11 @@ export interface RunTime {
    */
   readonly start: MediaTime;
 }
+
+/**
+ * Where a send takes its copy of the signal.
+ */
+export type SendTap = "post_fader" | "pre_fader";
 
 /**
  * A geometry alone, as a mask's outline is.
@@ -3897,6 +4577,38 @@ export interface ShapeTransform {
 }
 
 /**
+ * A rotary shutter: the part of each frame during which motion is recorded.
+ *
+ * A clip or transform node marked `motion_blur` is drawn as the average of its placements at the
+ * midpoints of equal parts of the open interval; the picture placed is the one at the frame
+ * time.
+ */
+export interface Shutter {
+  /**
+   * How long the shutter is open, 360 being one whole frame. Above 0, at most
+   * `MAX_SHUTTER_ANGLE_DEGREES`.
+   *
+   * @defaultValue `180`
+   */
+  readonly angle_degrees?: number;
+  /**
+   * Where the open interval starts relative to the frame time, 360 being one frame. Within
+   * `MAX_SHUTTER_PHASE_DEGREES` either way; -90 with an angle of 180 centres the interval on
+   * the frame time.
+   *
+   * @defaultValue `-90`
+   */
+  readonly phase_degrees?: number;
+  /**
+   * Most samples averaged: a power of two from `MIN_SHUTTER_SAMPLES` to
+   * `MAX_SHUTTER_SAMPLES`. Slow motion uses fewer.
+   *
+   * @defaultValue `16`
+   */
+  readonly samples?: number;
+}
+
+/**
  * A stable media-source identifier.
  */
 export type SourceId = string;
@@ -3905,6 +4617,11 @@ export type SourceId = string;
  * What a linear or radial gradient shows outside its first and last stops.
  */
 export type Spread = "pad" | "repeat" | "reflect";
+
+/**
+ * Where a `steps` curve rises, as the CSS `steps()` positions.
+ */
+export type StepPosition = "start" | "end" | "none" | "both";
 
 /**
  * The streams a media file carries.
@@ -4648,11 +5365,31 @@ export type TextUnit =
   "characters" | "characters_excluding_spaces" | "words" | "lines";
 
 /**
+ * One keyframe of a `TimeMap::Curve`.
+ */
+export interface TimeKeyframe {
+  /**
+   * Interpolation from this keyframe to its successor. A `value_bezier`'s `leave` and
+   * `arrive` are in ticks of source time.
+   */
+  readonly interpolation: Interpolation;
+  /**
+   * Source time shown at `time`; from the start of the clip's source range to its end.
+   */
+  readonly source_time: MediaTime;
+  /**
+   * Timeline time of this value.
+   */
+  readonly time: MediaTime;
+}
+
+/**
  * How a clip plays its source range over its timeline range.
  *
  * `forward` and `reverse` stretch the source range over the timeline range, so their speed
  * is the ratio of the two. A loop plays the source range at its own speed for as long as the
- * timeline range lasts.
+ * timeline range lasts. A curve names the source time at each timeline time, at any speed and
+ * in either direction.
  */
 export type TimeMap =
   | {
@@ -4687,6 +5424,33 @@ export type TimeMap =
        * The source range again and again, at its own speed.
        */
       readonly type: "loop";
+    }
+  | {
+      /**
+       * What the curve does from the last keyframe on.
+       *
+       * @defaultValue `"hold"`
+       */
+      readonly after?: Extrapolation;
+      /**
+       * What the curve does before the first keyframe.
+       *
+       * @defaultValue `"hold"`
+       */
+      readonly before?: Extrapolation;
+      /**
+       * 2 to `MAX_KEYFRAMES` keyframes, strictly ascending in time. They may lie outside
+       * the clip's timeline range.
+       */
+      readonly keyframes: readonly TimeKeyframe[];
+      /**
+       * Source time keyed over timeline time: speed ramps, reverse play and holds in one clip.
+       *
+       * The picture shows the curve's value rounded down to a tick and held inside
+       * `source_range`; a falling stretch shows the instants it names, so it is not `reverse`'s
+       * mirror by frame. Sound follows the curve and is silent where it stands still.
+       */
+      readonly type: "curve";
     };
 
 /**
@@ -4726,6 +5490,73 @@ export interface Timeline {
    */
   readonly tracks: readonly Track[];
 }
+
+/**
+ * Interpolation from one keyframe to the next for a value that is not a number: every kind but
+ * the value curve.
+ */
+export type TimingInterpolation =
+  | {
+      /**
+       * Keep this keyframe's value until the next keyframe.
+       */
+      readonly type: "hold";
+    }
+  | {
+      /**
+       * Move to the next value at a constant rate.
+       */
+      readonly type: "linear";
+    }
+  | {
+      /**
+       * Move to the next value along a CSS `cubic-bezier()` timing curve.
+       */
+      readonly type: "cubic_bezier";
+      /**
+       * Horizontal coordinate of the first control point.
+       */
+      readonly x1: number;
+      /**
+       * Horizontal coordinate of the second control point.
+       */
+      readonly x2: number;
+      /**
+       * Vertical coordinate of the first control point.
+       */
+      readonly y1: number;
+      /**
+       * Vertical coordinate of the second control point.
+       */
+      readonly y2: number;
+    }
+  | {
+      /**
+       * How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`.
+       */
+      readonly count: number;
+      /**
+       * Where the curve rises.
+       */
+      readonly position?: StepPosition;
+      /**
+       * Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick
+       * at or after its exact time.
+       */
+      readonly type: "steps";
+    }
+  | {
+      /**
+       * The points between the two ends, rising strictly in `x`; at most
+       * `MAX_EASING_POINTS`.
+       */
+      readonly points: readonly EasingPoint[];
+      /**
+       * Move to the next value along straight lines through a table of points, as CSS
+       * `linear()`: from `(0, 0)` through each point to `(1, 1)`.
+       */
+      readonly type: "points";
+    };
 
 /**
  * A homogeneous visual or audio timeline lane.
@@ -4773,14 +5604,7 @@ export interface Track {
  */
 export interface TrackAudio {
   /**
-   * Optional sidechain attenuation driven by another track.
-   *
-   * @defaultValue `null`
-   */
-  readonly ducking?: Ducking | null;
-  /**
-   * Ordered single-input effects applied to the summed clip signal, at most
-   * `MAX_CHAIN_EFFECTS`.
+   * Ordered effects applied to the summed clip signal, at most `MAX_CHAIN_EFFECTS`.
    *
    * @defaultValue `[]`
    */
@@ -4792,11 +5616,15 @@ export interface TrackAudio {
    */
   readonly gain?: Animated<number>;
   /**
-   * Silences this bus.
+   * Silences this bus on its output, its sends and as a key.
    *
    * @defaultValue `false`
    */
   readonly muted?: boolean;
+  /**
+   * The bus this track outputs to; absent is the master.
+   */
+  readonly output?: BusId | null;
   /**
    * Animated stereo position applied after the clip mix, from `-1` (left) to `1` (right).
    *
@@ -4804,7 +5632,11 @@ export interface TrackAudio {
    */
   readonly pan?: Animated<number>;
   /**
-   * Restricts the mix to soloed buses when any track sets this.
+   * Copies of this track's signal sent into buses, at most `MAX_AUDIO_SENDS`.
+   */
+  readonly sends?: readonly AudioSend[];
+  /**
+   * Restricts the mix to what flows through soloed tracks and buses when any sets this.
    *
    * @defaultValue `false`
    */
@@ -4893,6 +5725,10 @@ export interface VisualProperties {
    * @defaultValue `{"mode":"constant","value":1}`
    */
   readonly opacity?: Animated<number>;
+  /**
+   * Whether the rotation follows the direction of the position's path.
+   */
+  readonly orient?: Orient;
   /**
    * Animated normalized canvas translation, along spatial curves where keyframes have
    * tangents.

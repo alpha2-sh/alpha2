@@ -9,11 +9,11 @@ fn a_reversed_clip_plays_the_forward_samples_backwards_bit_for_bit() {
     for source_end in [second, second * 3 / 4] {
         let forward = rate_project(
             RATE,
-            vec![mapped_clip(TimeMap::Forward, second, source_end)],
+            vec![mapped_clip(&TimeMap::Forward, second, source_end)],
         );
         let reverse = rate_project(
             RATE,
-            vec![mapped_clip(TimeMap::Reverse, second, source_end)],
+            vec![mapped_clip(&TimeMap::Reverse, second, source_end)],
         );
         let total = RATE as usize;
         let forward = render_all(&forward, &plane, total, 512);
@@ -36,7 +36,7 @@ fn a_frozen_clip_is_silent_and_needs_no_media() {
     let frozen = rate_project(
         RATE,
         vec![mapped_clip(
-            TimeMap::Freeze {
+            &TimeMap::Freeze {
                 source_time: MediaTime(second / 2),
             },
             second,
@@ -73,7 +73,7 @@ fn a_repeating_loop_fades_through_each_wrap_and_ping_pong_turns_back() {
     let total = RATE as usize * 35 / 100;
     let once = rate_project(
         RATE,
-        vec![mapped_clip(TimeMap::Forward, source_end, source_end)],
+        vec![mapped_clip(&TimeMap::Forward, source_end, source_end)],
     );
     let once = render_all(&once, &plane, period, 512);
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -82,7 +82,7 @@ fn a_repeating_loop_fades_through_each_wrap_and_ping_pong_turns_back() {
         let project = rate_project(
             RATE,
             vec![mapped_clip(
-                TimeMap::Loop { mode },
+                &TimeMap::Loop { mode },
                 timeline_end,
                 source_end,
             )],

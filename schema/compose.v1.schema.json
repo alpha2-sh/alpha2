@@ -505,20 +505,30 @@
     "EasingChoice": {
       "anyOf": [
         {
-          "description": "`linear`, `ease`, `ease-in`, `ease-out` or `ease-in-out`, with the CSS curves.",
+          "description": "A name or a CSS easing function. The names are `linear`, `ease`, `ease-in`, `ease-out`,\n`ease-in-out`, `step-start`, `step-end`, and `ease-in-`, `ease-out-` or `ease-in-out-`\nbefore `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`, `elastic` or\n`bounce`. The functions are `cubic-bezier(x1, y1, x2, y2)`, `steps(count)`,\n`steps(count, position)` with a CSS position word, and `linear(...)` whose points start\nat 0, end at 1 and rise in input.",
           "type": "string"
+        },
+        {
+          "$ref": "#/$defs/SpringChoice",
+          "description": "A spring."
         },
         {
           "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Easing",
           "description": "A project easing."
         }
       ],
-      "description": "A timing curve: `linear`, a CSS name (`ease`, `ease-in`, `ease-out`, `ease-in-out`) or a\nproject easing object."
+      "description": "A timing curve: a name, a CSS easing function, a spring or a project easing object."
     },
     "EffectKeys_bool": {
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -553,6 +563,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -587,6 +603,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -621,6 +643,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -655,6 +683,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -694,6 +728,12 @@
       "additionalProperties": false,
       "description": "Values at seconds from the node's start.",
       "properties": {
+        "after": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
+        "before": {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+        },
         "keys": {
           "items": {
             "additionalProperties": false,
@@ -5443,6 +5483,603 @@
       ],
       "description": "A frame rate, as a number or exactly."
     },
+    "GeneratorUse": {
+      "description": "One generator: a built-in by its short name, or any generator by its full id, with its parameters by name. A parameter is a constant, a ramp or keys.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "brightness": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": -1.0,
+                  "title": "Brightness",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "complexity": {
+              "anyOf": [
+                {
+                  "maximum": 8.0,
+                  "minimum": 1.0,
+                  "title": "Complexity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "contrast": {
+              "anyOf": [
+                {
+                  "maximum": 10.0,
+                  "minimum": 0.0,
+                  "title": "Contrast",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "effect": {
+              "const": "fractal-noise"
+            },
+            "evolution": {
+              "anyOf": [
+                {
+                  "maximum": 360000.0,
+                  "minimum": -360000.0,
+                  "title": "Evolution",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "smooth",
+                    "turbulent"
+                  ],
+                  "title": "Kind"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_choice"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
+            },
+            "offset": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Offset",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "rotation": {
+              "anyOf": [
+                {
+                  "maximum": 3600.0,
+                  "minimum": -3600.0,
+                  "title": "Rotation",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "scale": {
+              "anyOf": [
+                {
+                  "maximum": 256.0,
+                  "minimum": 0.5,
+                  "title": "Scale",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "seed": {
+              "anyOf": [
+                {
+                  "maximum": 65535.0,
+                  "minimum": 0.0,
+                  "title": "Seed",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "stretch": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maximum": 20.0,
+                    "minimum": 0.05000000074505806,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Stretch",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "sub_influence": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Sub Influence",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "sub_scaling": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.25,
+                  "title": "Sub Scaling",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Fractal Noise",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "effect": {
+              "const": "cellular-noise"
+            },
+            "evolution": {
+              "anyOf": [
+                {
+                  "maximum": 360000.0,
+                  "minimum": -360000.0,
+                  "title": "Evolution",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "invert": {
+              "anyOf": [
+                {
+                  "title": "Invert",
+                  "type": "boolean"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_bool"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_bool"
+                }
+              ]
+            },
+            "jitter": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Jitter",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "kind": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "distance",
+                    "edges",
+                    "cells"
+                  ],
+                  "title": "Kind"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_choice"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
+            },
+            "offset": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Offset",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "rotation": {
+              "anyOf": [
+                {
+                  "maximum": 3600.0,
+                  "minimum": -3600.0,
+                  "title": "Rotation",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "scale": {
+              "anyOf": [
+                {
+                  "maximum": 256.0,
+                  "minimum": 0.5,
+                  "title": "Scale",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "seed": {
+              "anyOf": [
+                {
+                  "maximum": 65535.0,
+                  "minimum": 0.0,
+                  "title": "Seed",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Cellular Noise",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "color_a": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Color A"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "color_b": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Color B"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "effect": {
+              "const": "checkerboard"
+            },
+            "offset": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Offset",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "rotation": {
+              "anyOf": [
+                {
+                  "maximum": 3600.0,
+                  "minimum": -3600.0,
+                  "title": "Rotation",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "size": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0010000000474974513,
+                  "title": "Size",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Checkerboard",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "background": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Background"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "effect": {
+              "const": "grid"
+            },
+            "line_width": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Line Width",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "offset": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Offset",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "rotation": {
+              "anyOf": [
+                {
+                  "maximum": 3600.0,
+                  "minimum": -3600.0,
+                  "title": "Rotation",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "size": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0010000000474974513,
+                  "title": "Size",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Grid",
+          "type": "object"
+        },
+        {
+          "additionalProperties": true,
+          "description": "A host's generator by its full id, with its parameters by name.",
+          "properties": {
+            "effect": {
+              "pattern": "^[^.]+\\..+$",
+              "type": "string"
+            },
+            "version": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Geometry": {
       "description": "One outline, in its area's unit square. Masks take the same outlines.",
       "oneOf": [
@@ -5787,6 +6424,10 @@
             "null"
           ]
         },
+        "motion_blur": {
+          "description": "Draws the movement with motion blur, averaged over the video's `shutter`.",
+          "type": "boolean"
+        },
         "position": {
           "anyOf": [
             {
@@ -5916,6 +6557,28 @@
       "additionalProperties": false,
       "description": "Values at times; the value holds before the first and after the last.",
       "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the value does after the last key."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the value does before the first key: `hold` (the default), `linear`, `repeat`,\n`repeat_offset` or `ping_pong`."
+        },
         "keys": {
           "description": "The keys, in increasing time; at least one.",
           "items": {
@@ -5933,6 +6596,28 @@
       "additionalProperties": false,
       "description": "Values at times; the value holds before the first and after the last.",
       "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the value does after the last key."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the value does before the first key: `hold` (the default), `linear`, `repeat`,\n`repeat_offset` or `ping_pong`."
+        },
         "keys": {
           "description": "The keys, in increasing time; at least one.",
           "items": {
@@ -6811,6 +7496,17 @@
               ],
               "description": "How a picture fills its area. Default `contain`."
             },
+            "frame_interpolation": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/FrameInterpolation"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What a video shows at a time between two of its frames: `hold` keeps the earlier frame,\n`mix` blends the two by how far the time is between them, which smooths slow motion and a\nframe rate that differs from the output's. Default `hold`. A still takes neither."
+            },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
               "type": [
@@ -6851,6 +7547,10 @@
               "description": "Plays a video again from its start while the node lasts. Its `speed` must be 1.",
               "type": "boolean"
             },
+            "motion_blur": {
+              "description": "Draws its movement (entrance, exit, zoom) with motion blur, averaged over the video's\n`shutter`. What moves inside a video's own picture is not blurred.",
+              "type": "boolean"
+            },
             "muted": {
               "description": "Silences a video's sound.",
               "type": "boolean"
@@ -6867,12 +7567,24 @@
               "description": "The file. It becomes the source's locator and the export's asset.",
               "type": "string"
             },
+            "pitch_cents": {
+              "description": "Shifts the pitch of a video's sound by this many cents (100 to a semitone), within\n2,400 either way, without changing its length. It suits speech and intervals of a few\nsemitones; music and wide intervals sound rougher. Default 0. A video that loops takes\nnone.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
             "preserve_pitch": {
               "description": "Keeps a video's sound at its pitch when `speed` is not 1 (time-stretched instead of\nresampled). Default true.",
               "type": [
                 "boolean",
                 "null"
               ]
+            },
+            "reverse": {
+              "description": "Plays a video's trimmed range backward, from `trim_end` to `trim_start`, at its `speed`\nor stretched to fit; a node that outlasts it then holds the frame at `trim_start`. Not\nwith `speed_points` or a loop.",
+              "type": "boolean"
             },
             "speed": {
               "description": "Playback speed of a video: 2 plays it twice as fast. Default 1. A video that loops takes\nonly speed 1.",
@@ -6881,6 +7593,13 @@
                 "number",
                 "null"
               ]
+            },
+            "speed_points": {
+              "description": "Speeds of a video over the node's time, for a speed that changes: linear between\npoints, the first point's before it and the last point's after it. A speed of 0 holds\nthe frame. The video's own length is the time its speeds take to play the trimmed range,\nor the last point's time when they end at 0 before that. Not with a `speed` other than\n1, `reverse`, a loop, or `stretch` in `when_short` or `when_long`.",
+              "items": {
+                "$ref": "#/$defs/SpeedPoint"
+              },
+              "type": "array"
             },
             "trim_end": {
               "description": "Where in the file a video ends, in seconds. Default: its end.",
@@ -7101,6 +7820,10 @@
                 "null"
               ]
             },
+            "motion_blur": {
+              "description": "Draws its movement (entrance, exit) with motion blur, averaged over the video's\n`shutter`. A reveal is not blurred.",
+              "type": "boolean"
+            },
             "opacity": {
               "description": "Opacity, 0..=1. Default 1.",
               "format": "float",
@@ -7232,6 +7955,81 @@
           },
           "required": [
             "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "An area drawn by a generator: noise, a pattern, or a generator the host registers.",
+          "properties": {
+            "at": {
+              "description": "Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "duration": {
+              "description": "Length in seconds. Default: what its parent gives it.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "enter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Motion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How it comes in at its start."
+            },
+            "exit": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Motion"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "How it goes out, ending at its end."
+            },
+            "generator": {
+              "$ref": "#/$defs/GeneratorUse",
+              "description": "The generator: a built-in by its short name (`fractal-noise`) or any generator by its full\nid, under `effect`, with its parameters by name."
+            },
+            "id": {
+              "description": "The node's name, for other nodes to refer to.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "inset": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Inset"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
+            },
+            "type": {
+              "const": "generator",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "generator"
           ],
           "type": "object"
         },
@@ -10043,6 +10841,79 @@
       },
       "type": "object"
     },
+    "SpeedPoint": {
+      "additionalProperties": false,
+      "description": "The speed of a video at one time of its node.",
+      "properties": {
+        "at": {
+          "description": "Seconds from the node's start. No point lies before the one it follows; two at one time\nare a jump in speed.",
+          "format": "double",
+          "type": "number"
+        },
+        "speed": {
+          "description": "Playback speed there: 2 plays twice as fast, 0 holds the frame. 0 or more.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "at",
+        "speed"
+      ],
+      "type": "object"
+    },
+    "SpringChoice": {
+      "additionalProperties": false,
+      "description": "A mass on a damped spring, released toward its target. The easing is the spring's motion\nover the time it takes to stay within a thousandth of the target; an entrance or exit\nwithout a `duration` lasts that long.",
+      "properties": {
+        "damping": {
+          "description": "The damping coefficient, above 0.",
+          "format": "double",
+          "type": "number"
+        },
+        "mass": {
+          "description": "The mass, above 0. Default 1.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "stiffness": {
+          "description": "The spring constant, above 0.",
+          "format": "double",
+          "type": "number"
+        },
+        "type": {
+          "$ref": "#/$defs/SpringKind",
+          "description": "`spring`."
+        },
+        "velocity": {
+          "description": "The velocity at the start, in distances to the target per second. Default 0.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "type",
+        "stiffness",
+        "damping"
+      ],
+      "type": "object"
+    },
+    "SpringKind": {
+      "description": "The tag of a [`SpringChoice`].",
+      "oneOf": [
+        {
+          "const": "spring",
+          "description": "A spring.",
+          "type": "string"
+        }
+      ]
+    },
     "Stop": {
       "anyOf": [
         {
@@ -10626,6 +11497,17 @@
         "$ref": "#/$defs/Node"
       },
       "type": "array"
+    },
+    "shutter": {
+      "anyOf": [
+        {
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Shutter"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The part of each frame over which nodes marked `motion_blur` are averaged: the project's\n`settings.shutter`. Default: 180 degrees centred on the frame time, 16 samples."
     },
     "theme": {
       "$ref": "#/$defs/ThemeChoice",

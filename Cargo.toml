@@ -51,7 +51,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "0.8.1"
+version = "0.9.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
@@ -69,33 +69,33 @@ wasm-bindgen = "=0.2.128"
 js-sys = "=0.3.105"
 wasm-bindgen-futures = "=0.4.78"
 # Test crates have no version, so `cargo publish` drops them from dev-dependencies.
-alpha2 = { version = "=0.8.1", path = "crates/alpha2" }
-alpha2-assets = { version = "=0.8.1", path = "crates/assets" }
-alpha2-audio = { version = "=0.8.1", path = "crates/audio" }
-alpha2-compose = { version = "=0.8.1", path = "crates/compose" }
-alpha2-container = { version = "=0.8.1", path = "crates/container" }
-alpha2-engine = { version = "=0.8.1", path = "crates/engine" }
-alpha2-eval = { version = "=0.8.1", path = "crates/eval" }
-alpha2-geometry = { version = "=0.8.1", path = "crates/geometry" }
-alpha2-layout = { version = "=0.8.1", path = "crates/layout" }
-alpha2-gpu = { version = "=0.8.1", path = "crates/gpu" }
-alpha2-media = { version = "=0.8.1", path = "crates/media" }
-alpha2-model = { version = "=0.8.1", path = "crates/model" }
-alpha2-plugin-abi = { version = "=0.8.1", path = "crates/plugin-abi" }
-alpha2-render = { version = "=0.8.1", path = "crates/render" }
-alpha2-shaders = { version = "=0.8.1", path = "crates/shaders" }
-alpha2-time = { version = "=0.8.1", path = "crates/time" }
-alpha2-extensions = { version = "=0.8.1", path = "crates/extensions", default-features = false }
-alpha2-build-support = { version = "=0.8.1", path = "crates/build-support" }
-alpha2-ffmpeg-bridge = { version = "=0.8.1", path = "crates/ffmpeg-bridge" }
-alpha2-native = { version = "=0.8.1", path = "crates/native" }
-alpha2-host-core = { version = "=0.8.1", path = "crates/host-core", default-features = false }
-alpha2-mobile = { version = "=0.8.1", path = "crates/mobile" }
-alpha2-android-media = { version = "=0.8.1", path = "crates/android-media" }
-alpha2-apple-media = { version = "=0.8.1", path = "crates/apple-media" }
-alpha2-native-gpu = { version = "=0.8.1", path = "crates/native-gpu" }
-alpha2-os = { version = "=0.8.1", path = "crates/os" }
-alpha2-text = { version = "=0.8.1", path = "crates/text" }
+alpha2 = { version = "=0.9.0", path = "crates/alpha2" }
+alpha2-assets = { version = "=0.9.0", path = "crates/assets" }
+alpha2-audio = { version = "=0.9.0", path = "crates/audio" }
+alpha2-compose = { version = "=0.9.0", path = "crates/compose" }
+alpha2-container = { version = "=0.9.0", path = "crates/container" }
+alpha2-engine = { version = "=0.9.0", path = "crates/engine" }
+alpha2-eval = { version = "=0.9.0", path = "crates/eval" }
+alpha2-geometry = { version = "=0.9.0", path = "crates/geometry" }
+alpha2-layout = { version = "=0.9.0", path = "crates/layout" }
+alpha2-gpu = { version = "=0.9.0", path = "crates/gpu" }
+alpha2-media = { version = "=0.9.0", path = "crates/media" }
+alpha2-model = { version = "=0.9.0", path = "crates/model" }
+alpha2-plugin-abi = { version = "=0.9.0", path = "crates/plugin-abi" }
+alpha2-render = { version = "=0.9.0", path = "crates/render" }
+alpha2-shaders = { version = "=0.9.0", path = "crates/shaders" }
+alpha2-time = { version = "=0.9.0", path = "crates/time" }
+alpha2-extensions = { version = "=0.9.0", path = "crates/extensions", default-features = false }
+alpha2-build-support = { version = "=0.9.0", path = "crates/build-support" }
+alpha2-ffmpeg-bridge = { version = "=0.9.0", path = "crates/ffmpeg-bridge" }
+alpha2-native = { version = "=0.9.0", path = "crates/native" }
+alpha2-host-core = { version = "=0.9.0", path = "crates/host-core", default-features = false }
+alpha2-mobile = { version = "=0.9.0", path = "crates/mobile" }
+alpha2-android-media = { version = "=0.9.0", path = "crates/android-media" }
+alpha2-apple-media = { version = "=0.9.0", path = "crates/apple-media" }
+alpha2-native-gpu = { version = "=0.9.0", path = "crates/native-gpu" }
+alpha2-os = { version = "=0.9.0", path = "crates/os" }
+alpha2-text = { version = "=0.9.0", path = "crates/text" }
 alpha2-backend-conformance = { path = "tests/backend_conformance" }
 alpha2-reader-conformance = { path = "tests/reader_conformance" }
 alpha2-golden-support = { path = "tests/golden_support" }

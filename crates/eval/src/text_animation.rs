@@ -2,8 +2,8 @@
 
 use alpha2_geometry::StableHash;
 use alpha2_model::{
-    Animated, Interpolation, Keyframe, RangeShape, RangeUnits, RunState, TextAnimator, TextRun,
-    TextSelector, TextUnit,
+    Animated, Extrapolation, Interpolation, Keyframe, RangeShape, RangeUnits, RunState,
+    TextAnimator, TextRun, TextSelector, TextUnit,
 };
 use alpha2_time::MediaTime;
 
@@ -241,7 +241,14 @@ pub fn advance_headroom(animators: &[TextAnimator], runs: &[TextRun]) -> f32 {
         else {
             continue;
         };
-        let largest_scale = largest(scale, |value| value.x, *ANIMATOR_SCALE.end()).max(0.0);
+        let widest = *ANIMATOR_SCALE.end();
+        let largest_scale = match scale {
+            Animated::Split { channels } => channels
+                .first()
+                .map_or(f64::from(widest), |x| largest(x, |value| *value, widest)),
+            scale => largest(scale, |value| value.x, widest),
+        }
+        .max(0.0);
         let selection = match &animator.selector {
             TextSelector::Range { amount, .. } => {
                 largest(amount, |value| *value, 1.0).clamp(0.0, 1.0)
@@ -277,12 +284,22 @@ const ANIMATOR_SCALE: std::ops::RangeInclusive<f32> = alpha2_model::ANIMATOR_SCA
 fn largest<T>(animated: &Animated<T>, component: impl Fn(&T) -> f32, bound: f32) -> f64 {
     match animated {
         Animated::Constant { value } => f64::from(component(value)),
-        Animated::Keyframes { keyframes } => keyframes
+        Animated::Keyframes { before, after, .. }
+            if [*before, *after].iter().any(|extrapolation| {
+                matches!(
+                    extrapolation,
+                    Extrapolation::Linear | Extrapolation::RepeatOffset
+                )
+            }) =>
+        {
+            f64::from(bound)
+        }
+        Animated::Keyframes { keyframes, .. } => keyframes
             .iter()
             .zip(keyframes.iter().skip(1).map(Some).chain([None]))
             .map(|(left, right)| segment_largest(left, right, &component))
             .fold(f64::NEG_INFINITY, f64::max),
-        Animated::Data(_) => f64::from(bound),
+        Animated::Data(_) | Animated::Split { .. } => f64::from(bound),
     }
 }
 
@@ -299,10 +316,14 @@ fn segment_largest<T>(
     let to = f64::from(component(&right.value));
     let [low, high] = match left.interpolation {
         Interpolation::Hold => return from,
-        Interpolation::Linear => [0.0, 1.0],
+        Interpolation::ValueBezier(curve) => {
+            return curve.range(component(&left.value), component(&right.value))[1];
+        }
+        Interpolation::Linear | Interpolation::Steps(_) => [0.0, 1.0],
         Interpolation::CubicBezier(curve) => {
             bezier_output_range(f64::from(curve.y1), f64::from(curve.y2))
         }
+        Interpolation::Points { ref points } => alpha2_model::easing_points_range(points),
     };
     (from + (to - from) * low).max(from + (to - from) * high)
 }

@@ -366,6 +366,7 @@ fn decoded_gop_alpha(state: &mut ExportDecodeState, ticks: i64) -> (i64, bool, u
                 clip_id: clip,
                 source_id: source,
                 media_time: MediaTime::from_ticks(ticks),
+                following: false,
             },
             &CancelToken::default(),
         )

@@ -34,6 +34,8 @@ import {
   canEncodeAudio,
   canEncodeVideo,
   StreamTarget,
+  EncodedAudioPacketSource,
+  EncodedPacket,
   EncodedPacketSink,
   Input,
   type InputAudioTrack,
@@ -48,6 +50,7 @@ import {
   VideoSample,
   VideoSampleSink,
   VideoSampleSource,
+  WavOutputFormat,
   WebMOutputFormat,
   type Source,
 } from "mediabunny";
@@ -93,7 +96,14 @@ import type { AudioStreamFacts } from "./assets.js";
 import type { BrowserAudioBlockSink } from "./audio.js";
 import type { BrowserEncodeSink, ExportedFrame } from "./exporter.js";
 import type { VideoRateControl } from "./rate-control.js";
-import { type ExportContainer, resolveExportFormat } from "./containers.js";
+import {
+  type ExportAudioCodec,
+  type ExportContainer,
+  type PcmAudioCodec,
+  isPcmAudioCodec,
+  resolveExportFormat,
+} from "./containers.js";
+import { interleavePcm } from "./pcm.js";
 import type { PositionedWrite } from "./export-destination.js";
 import { ExportFailureError } from "./export-failure.js";
 import { nextSampleOrStall } from "./decoder-stall.js";
@@ -359,6 +369,80 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     request: DecoderRefillRequest,
     signal?: AbortSignal,
   ): Promise<BrowserDecodedFrame> {
+    const shown = await this.#refillShown(request, signal);
+    if (request.following !== true) return shown;
+    try {
+      const frame = await this.#frameAfter(
+        shown.decodedTimeTicks,
+        request.generation,
+        signal,
+      );
+      return {
+        ...shown,
+        following:
+          frame === null
+            ? null
+            : { frame, decodedTimeTicks: ticksFromVideoFrame(frame) },
+      };
+    } catch (error) {
+      shown.frame.close();
+      throw error;
+    }
+  }
+
+  async #frameAfter(
+    shown: bigint,
+    generation: number,
+    signal?: AbortSignal,
+  ): Promise<VideoFrame | null> {
+    const reversed = this.#reverse.after(shown);
+    if (reversed !== undefined) return reversed;
+    for (;;) {
+      const kept = this.#cache.after(shown);
+      if (kept !== undefined) return kept;
+      if (this.#cache.endsAt(shown)) return null;
+      if (this.#iterator === undefined) {
+        this.#cache.clear();
+        const start = await this.#keyframeStart(shown + this.#slack);
+        this.#iterator = this.#sink
+          .samples(start.seconds)
+          [Symbol.asyncIterator]();
+        this.#generation = generation;
+        this.#cursorTicks = shown;
+      }
+      let next: IteratorResult<VideoSample>;
+      try {
+        next = await this.#nextSample(this.#iterator, signal);
+      } catch (error) {
+        this.#iterator = undefined;
+        this.#generation = undefined;
+        this.#lastTargetTicks = undefined;
+        this.#cursorTicks = undefined;
+        this.#cache.clear();
+        throw error;
+      }
+      if (next.done) {
+        this.#iterator = undefined;
+        this.#cache.markEnd();
+        return this.#cache.after(shown) ?? null;
+      }
+      const sample = next.value;
+      try {
+        throwIfAborted(signal);
+        const frame = sample.toVideoFrame();
+        this.#cache.add(frame);
+        frame.close();
+        this.#headSinceSeek = false;
+      } finally {
+        sample.close();
+      }
+    }
+  }
+
+  async #refillShown(
+    request: DecoderRefillRequest,
+    signal?: AbortSignal,
+  ): Promise<BrowserDecodedFrame> {
     if (this.#closed) throw new Error("mediabunny decoder is closed");
     if (request.sourceId !== this.#sourceId) {
       throw new Error(`decoder source mismatch: ${request.sourceId}`);
@@ -406,7 +490,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       request.reason === "seek" || request.reason === "device-recovery";
     // One step back is a seek (a loop's wrap); two in a row is a backward run.
     if (!seek && this.#backwardSteps >= 2) {
-      await this.#fillReverseWindow(target, signal);
+      await this.#fillReverseWindow(target, signal, request.following === true);
       this.#generation = request.generation;
       this.#lastTargetTicks = target;
       const reversed = this.#reverse.presentedAt(target);
@@ -504,7 +588,8 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   /** Drops the previous window and the forward cursor, then decodes and copies a new window. */
   async #fillReverseWindow(
     target: bigint,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    following: boolean,
   ): Promise<void> {
     await this.#resetIterator();
     this.#cache.clear();
@@ -526,6 +611,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
           const ticks = microsecondsToTicks(sample.microsecondTimestamp);
           if (ticks > target + this.#slack) {
             this.#reverse.end(ticks);
+            if (following) await this.#reverse.add(sample, ticks);
             break;
           }
           floor ??= target - this.#reverse.span(sample);
@@ -651,6 +737,14 @@ class MediabunnyFrameWindow {
     this.#endTicks = this.#entries.at(-1)?.ticks;
   }
 
+  after(ticks: bigint): VideoFrame | undefined {
+    return this.#entries.find((entry) => entry.ticks > ticks)?.frame.clone();
+  }
+
+  endsAt(ticks: bigint): boolean {
+    return this.#endTicks === ticks;
+  }
+
   /** A clone of the presented frame, or `undefined` when no later frame proves it yet. */
   presentedAt(target: bigint, final = false): PresentedFrame | undefined {
     const deadline = target + this.#slack;
@@ -742,6 +836,14 @@ class ReverseFrameWindow {
   seal(): void {
     const newest = this.#entries.at(-1);
     if (newest !== undefined && newest.end === undefined) newest.end = null;
+  }
+
+  after(start: bigint): VideoFrame | null | undefined {
+    const index = this.#entries.findIndex((entry) => entry.start === start);
+    const entry = this.#entries[index];
+    if (entry === undefined) return undefined;
+    if (entry.end === null) return null;
+    return this.#entries[index + 1]?.frame.clone();
   }
 
   presentedAt(target: bigint): PresentedFrame | undefined {
@@ -1744,7 +1846,10 @@ export class MediabunnyAudioDecoder implements BrowserAudioDecoder {
   }
 }
 
-/** At least one of `videoCodec` and `audioCodec` is required. */
+/**
+ * At least one of `videoCodec` and `audioCodec` is required. Without `videoCodec` the file holds
+ * sound only, which is the one kind a `wav` container takes.
+ */
 export interface MediabunnySinkOptions {
   /** The codecs must be ones the container offers (see `alpha2/containers`). */
   readonly container: ExportContainer;
@@ -1754,8 +1859,13 @@ export interface MediabunnySinkOptions {
    * Exact project frame rate; without it the muxer derives durations from float deltas and judders.
    */
   readonly frameRate?: { readonly num: number; readonly den: number };
-  /** Adds an audio track in this codec; requires `audioBitrate`. */
-  readonly audioCodec?: "aac" | "opus";
+  /**
+   * Adds an audio track in this codec. `aac` and `opus` require `audioBitrate`. The PCM codecs go
+   * in `wav` only: blocks must then be contiguous from sample 0 at one rate, `pcm-f32` stores
+   * their samples as they are, and `pcm-s24` and `pcm-s16` store them as the engine's integer
+   * conversion does (nearest integer, a tie to the even one, clipped, no dither).
+   */
+  readonly audioCodec?: ExportAudioCodec;
   /**
    * Required with `videoCodec`. With a `quantizer`, constant-quantizer encoding is tried first,
    * falling back to `bitrate`; `appliedVideoRateControl` says which ran.
@@ -1773,9 +1883,12 @@ export interface MediabunnySinkOptions {
   readonly videoHardwareAcceleration?: "no-preference" | "prefer-software";
   /** Writes reject with `ENCODE_STALLED` after this long without output (default 10 s). */
   readonly stallTimeoutMs?: number;
-  /** Bits per second. Required with `audioCodec`. */
+  /** Bits per second. Required with an `audioCodec` of `aac` or `opus`. */
   readonly audioBitrate?: number;
-  /** Normally {@link audioEncoderSampleRate}'s answer; defaults to the blocks' own rate. */
+  /**
+   * Normally {@link audioEncoderSampleRate}'s answer; defaults to the blocks' own rate. PCM is
+   * written at the blocks' rate and takes none.
+   */
   readonly audioSampleRate?: number;
   /** Required when `audioSampleRate` differs from the blocks' rate. */
   readonly audioResampler?: AudioResamplerBinding;
@@ -2703,6 +2816,8 @@ function outputFormat(container: ExportContainer): OutputFormat {
       return new MkvOutputFormat({ appendOnly: false });
     case "webm":
       return new WebMOutputFormat({ appendOnly: false });
+    case "wav":
+      return new WavOutputFormat();
   }
 }
 
@@ -2747,8 +2862,10 @@ export class MediabunnySink
   /** Active time since the last packet or write while `finish` runs. */
   #finishing?: ActiveStopwatch;
   #aborted: Error | undefined;
-  readonly #audio?: AudioSampleSource;
-  readonly #audioCodec?: "aac" | "opus";
+  readonly #audio?: AudioSampleSource | EncodedAudioPacketSource;
+  readonly #audioCodec?: ExportAudioCodec;
+  #pcmFrames = 0;
+  #pcmRate?: number;
   readonly #audioBitrate?: number;
   #audioDelay?: Promise<number>;
   #audioLeadWritten = false;
@@ -2775,6 +2892,8 @@ export class MediabunnySink
       ...(options.audioCodec === undefined
         ? {}
         : { audioCodec: options.audioCodec }),
+      includeVideo: options.videoCodec !== undefined,
+      includeAudio: options.audioCodec !== undefined,
     });
     const destination = options.destination;
     if (destination.kind === "memory") {
@@ -2840,7 +2959,17 @@ export class MediabunnySink
     this.#stallTimeoutMs =
       options.stallTimeoutMs ?? DEFAULT_ENCODER_STALL_TIMEOUT_MS;
     validateStallTimeout(this.#stallTimeoutMs);
-    if (options.audioCodec !== undefined) {
+    if (
+      options.audioCodec !== undefined &&
+      isPcmAudioCodec(options.audioCodec)
+    ) {
+      if (options.audioSampleRate !== undefined)
+        throw new RangeError(
+          "PCM is written at the blocks' own rate and takes no audioSampleRate",
+        );
+      this.#audioCodec = options.audioCodec;
+      this.#audio = new EncodedAudioPacketSource(options.audioCodec);
+    } else if (options.audioCodec !== undefined) {
       if (options.audioBitrate === undefined)
         throw new RangeError("audioBitrate is required with audioCodec");
       const rate = options.audioSampleRate;
@@ -3083,8 +3212,9 @@ export class MediabunnySink
 
   /**
    * Encodes one block at `block.startSample`, from the output's zero. Blocks that need rate
-   * conversion must be contiguous. Rejects with `RESOURCE_LIMIT`, when no audio track is
-   * configured, for ragged channels, or with `RangeError` for a gap or a missing `audioResampler`.
+   * conversion, and PCM blocks, must be contiguous. Rejects with `RESOURCE_LIMIT`, when no audio
+   * track is configured, for ragged channels, or with `RangeError` for a gap, a missing
+   * `audioResampler`, or a PCM block whose rate or channel count changed.
    */
   async writeAudio(block: BrowserAudioBlock): Promise<void> {
     await this.#ready;
@@ -3094,6 +3224,10 @@ export class MediabunnySink
     const frames = block.channels[0]?.length ?? 0;
     if (block.channels.some((channel) => channel.length !== frames))
       throw new RangeError("audio channels have unequal lengths");
+    if (this.#audio instanceof EncodedAudioPacketSource) {
+      await this.#writePcm(this.#audio, block, frames);
+      return;
+    }
     const rate = this.#audioRate;
     if (
       this.#audioConverter === undefined &&
@@ -3123,6 +3257,41 @@ export class MediabunnySink
       );
   }
 
+  async #writePcm(
+    source: EncodedAudioPacketSource,
+    block: BrowserAudioBlock,
+    frames: number,
+  ): Promise<void> {
+    const codec = this.#audioCodec as PcmAudioCodec;
+    if (Number(block.startSample) !== this.#pcmFrames)
+      throw new RangeError(
+        `PCM block starts at sample ${block.startSample}, not at ${this.#pcmFrames} where the last one ended`,
+      );
+    const first = this.#pcmRate === undefined;
+    this.#pcmRate ??= block.sampleRate;
+    if (block.sampleRate !== this.#pcmRate)
+      throw new RangeError("PCM blocks changed their sample rate");
+    const packet = new EncodedPacket(
+      interleavePcm(codec, block.channels, frames),
+      "key",
+      this.#pcmFrames / block.sampleRate,
+      frames / block.sampleRate,
+    );
+    this.#pcmFrames += frames;
+    await source.add(
+      packet,
+      first
+        ? {
+            decoderConfig: {
+              codec,
+              numberOfChannels: block.channels.length,
+              sampleRate: block.sampleRate,
+            },
+          }
+        : undefined,
+    );
+  }
+
   async #flushAudio(): Promise<void> {
     const converter = this.#audioConverter;
     if (converter === undefined || this.#audioFlushed) return;
@@ -3145,7 +3314,7 @@ export class MediabunnySink
     startSample: number,
     sampleRate: number,
   ): Promise<void> {
-    if (this.#audio === undefined)
+    if (!(this.#audio instanceof AudioSampleSource))
       throw new Error("audio track is not configured");
     // The muxer trims AAC priming placed before zero (edit list, negative Matroska block times);
     // Opus states its own in its header.
@@ -3177,7 +3346,7 @@ export class MediabunnySink
     startSample: number,
     sampleRate: number,
   ): Promise<void> {
-    if (this.#audio === undefined)
+    if (!(this.#audio instanceof AudioSampleSource))
       throw new Error("audio track is not configured");
     const frames = channels[0]?.length ?? 0;
     const planar = new Float32Array(frames * channels.length);
@@ -3310,6 +3479,62 @@ export class MediabunnySink
   }
   get bytesWritten(): number {
     return this.#written;
+  }
+}
+
+/** Options of a {@link MediabunnyAudioSink}. */
+export interface MediabunnyAudioSinkOptions {
+  /** `wav` for PCM, or a container that offers `codec`. */
+  readonly container: ExportContainer;
+  /**
+   * The codec; the container's default when absent (`pcm-f32` for `wav`, `aac` for `mp4`, `mov`
+   * and `mkv`, `opus` for `webm`).
+   */
+  readonly codec?: ExportAudioCodec;
+  /** Bits per second. Required for `aac` and `opus`. */
+  readonly bitrate?: number;
+  /**
+   * The rate `aac` or `opus` is encoded at, normally {@link audioEncoderSampleRate}'s answer;
+   * defaults to the blocks' own rate. PCM takes none.
+   */
+  readonly sampleRate?: number;
+  /** Required when `sampleRate` differs from the blocks' rate. */
+  readonly audioResampler?: AudioResamplerBinding;
+  /** Writes reject with `ENCODE_STALLED` after this long without output (default 10 s). */
+  readonly stallTimeoutMs?: number;
+  /** As {@link MediabunnySinkOptions.destination}. */
+  readonly destination: ExportDestination;
+}
+
+/**
+ * A file that holds sound only, for `renderOfflineAudio`: the mix, or a tap of a track or
+ * bus for a stem. WAVE with PCM, or one AAC or Opus track alone in MP4, MOV, Matroska or WebM.
+ * The constructor throws `RangeError` for invalid options, an `ExportFormatError` among them.
+ */
+export class MediabunnyAudioSink extends MediabunnySink {
+  constructor(options: MediabunnyAudioSinkOptions) {
+    const { audioCodec } = resolveExportFormat({
+      container: options.container,
+      ...(options.codec === undefined ? {} : { audioCodec: options.codec }),
+      includeVideo: false,
+    });
+    super({
+      container: options.container,
+      audioCodec,
+      ...(options.bitrate === undefined
+        ? {}
+        : { audioBitrate: options.bitrate }),
+      ...(options.sampleRate === undefined
+        ? {}
+        : { audioSampleRate: options.sampleRate }),
+      ...(options.audioResampler === undefined
+        ? {}
+        : { audioResampler: options.audioResampler }),
+      ...(options.stallTimeoutMs === undefined
+        ? {}
+        : { stallTimeoutMs: options.stallTimeoutMs }),
+      destination: options.destination,
+    });
   }
 }
 

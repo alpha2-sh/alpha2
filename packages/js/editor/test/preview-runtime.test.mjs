@@ -79,7 +79,12 @@ function addColor(editor) {
   return trackId;
 }
 
-async function session({ workerFactory, document, previewScale } = {}) {
+async function session({
+  workerFactory,
+  document,
+  previewScale,
+  previewShutterSamples,
+} = {}) {
   resetPageGpuLosses();
   const reported = [];
   const editor = createEditor({
@@ -92,6 +97,7 @@ async function session({ workerFactory, document, previewScale } = {}) {
     runtimeAssets: workerFactory ? { workerFactory } : {},
     onError: (error) => reported.push(error),
     ...(previewScale === undefined ? {} : { previewScale }),
+    ...(previewShutterSamples === undefined ? {} : { previewShutterSamples }),
   });
   return { editor, bridge, reported };
 }
@@ -706,6 +712,7 @@ test(
     assert.equal(host.renders, 1);
     assert.equal(host.backend, "worker");
     assert.equal(host.previewScale, 0.5);
+    assert.equal(host.previewShutterSamples, 8);
     assert.equal(host.bitmapTransfers, canvas.transferred);
     assert.ok(host.bitmapTransfers >= 2);
     bridge.setPassTiming(true);
@@ -811,6 +818,73 @@ test(
     assert.throws(() => createBrowserBridge({ editor, previewScale: 9 }), {
       code: "invalid_preview_scale",
     });
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "the preview shutter sample cap reaches the renderer and redraws the frame",
+  { skip },
+  async () => {
+    for (const [previewShutterSamples, applied] of [
+      [undefined, 8],
+      [null, null],
+      [0, 0],
+    ]) {
+      const { editor, bridge } = await session({ previewShutterSamples });
+      addColor(editor);
+      await bridge.bindPreview(new FakeCanvas(1, 1));
+      assert.equal(bridge.previewShutterSamples, applied);
+      assert.equal(latestEngine().previewShutterSamples, applied);
+      await bridge.dispose();
+      editor.dispose();
+    }
+    const { editor, bridge } = await session();
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(1, 1));
+    await bridge.seek(4000);
+    const engine = latestEngine();
+    const drawn = engine.renders.length;
+    await bridge.setPreviewShutterSamples(32);
+    assert.equal(bridge.previewShutterSamples, 32);
+    assert.equal(engine.previewShutterSamples, 32);
+    assert.equal(engine.renders.length, drawn + 1, "the frame is drawn again");
+    assert.equal(Math.round(engine.renders.at(-1).seconds * 120000), 4000);
+    await bridge.setPreviewShutterSamples(null);
+    assert.equal(engine.previewShutterSamples, null);
+    for (const bad of [-1, 65, 2.5, Number.NaN, undefined, "8"])
+      await assert.rejects(bridge.setPreviewShutterSamples(bad), {
+        code: "invalid_preview_shutter_samples",
+      });
+    assert.throws(
+      () => createBrowserBridge({ editor, previewShutterSamples: 128 }),
+      { code: "invalid_preview_shutter_samples" },
+    );
+    await bridge.dispose();
+    editor.dispose();
+  },
+);
+
+test(
+  "in worker mode the preview shutter sample cap is sent to the worker",
+  { skip },
+  async () => {
+    let worker;
+    const { editor, bridge } = await session({
+      workerFactory: () => (worker = workingWorker()),
+      previewShutterSamples: 4,
+    });
+    addColor(editor);
+    await bridge.bindPreview(new FakeCanvas(1, 1));
+    const sent = () =>
+      worker.requests
+        .filter((r) => r.type === "set-preview-shutter-samples")
+        .map((r) => r.samples);
+    assert.deepEqual(sent(), [4]);
+    await bridge.setPreviewShutterSamples(0);
+    assert.deepEqual(sent(), [4, 0]);
+    assert.equal(worker.requests.at(-1).type, "seek", "and draws again");
     await bridge.dispose();
     editor.dispose();
   },

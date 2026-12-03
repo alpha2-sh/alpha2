@@ -569,6 +569,65 @@ test("a clip's cache intent is set by clip.update and auto stays implicit", () =
   assert.equal(clip().cache, "pin");
 });
 
+test("clip.update marks a clip motion_blur and false stays implicit", () => {
+  const editor = createEditor({ document: simple() });
+  const clip = () => editor.document.project.timeline.tracks[0].clips[0];
+  const { settings } = editor.document.project;
+  const shutter = { angle_degrees: 270, phase_degrees: -135, samples: 32 };
+  assert.equal(
+    editor.dispatch({
+      type: "transaction",
+      commands: [
+        {
+          type: "project.update",
+          patch: { settings: { ...settings, shutter } },
+        },
+        { type: "clip.update", id: "c", patch: { motion_blur: true } },
+      ],
+    }).ok,
+    true,
+  );
+  assert.equal(clip().motion_blur, true);
+  assert.deepEqual(editor.document.project.settings.shutter, shutter);
+  assert.deepEqual(validateProject(editor.document.project), []);
+  editor.dispatch({
+    type: "clip.update",
+    id: "c",
+    patch: { motion_blur: false },
+  });
+  assert.equal(
+    "motion_blur" in clip(),
+    false,
+    "false is the default the engine omits",
+  );
+  assert.equal(editor.undo(), true);
+  assert.equal(clip().motion_blur, true);
+});
+
+test("clip.update makes a clip mix frames and hold stays implicit", () => {
+  const editor = createEditor({ document: simple() });
+  const clip = () => editor.document.project.timeline.tracks[0].clips[0];
+  editor.dispatch({
+    type: "clip.update",
+    id: "c",
+    patch: { frame_interpolation: "mix" },
+  });
+  assert.equal(clip().frame_interpolation, "mix");
+  assert.deepEqual(validateProject(editor.document.project), []);
+  editor.dispatch({
+    type: "clip.update",
+    id: "c",
+    patch: { frame_interpolation: "hold" },
+  });
+  assert.equal(
+    "frame_interpolation" in clip(),
+    false,
+    "hold is the default the engine omits",
+  );
+  assert.equal(editor.undo(), true);
+  assert.equal(clip().frame_interpolation, "mix");
+});
+
 test("a document that validates saves to a file that opens again", () => {
   // Indented, many small deep objects would take several times their compact size.
   const cues = Array.from({ length: 1_400_000 }, (_, i) => ({ t: i }));
@@ -633,7 +692,8 @@ test("composition clocks take any finite time, a fraction as the tick it falls i
 });
 
 test("composition clocks map time as the engine does, by the shared corpus", async () => {
-  const { compositionTime, timelineTime } = await import("../dist/index.js");
+  const { compositionTime, shiftedTimelineTime, timelineTime } =
+    await import("../dist/index.js");
   const corpus = JSON.parse(
     await readFile(
       new URL(
@@ -643,7 +703,15 @@ test("composition clocks map time as the engine does, by the shared corpus", asy
       "utf8",
     ),
   );
-  for (const { name, offset, scale, start, time, first } of corpus.cases) {
+  for (const {
+    name,
+    offset,
+    scale,
+    start,
+    time,
+    first,
+    shifted,
+  } of corpus.cases) {
     const clip = {
       id: "c",
       source_id: "s",
@@ -655,6 +723,12 @@ test("composition clocks map time as the engine does, by the shared corpus", asy
       assert.equal(compositionTime(clip, tick), expected, `${name}: ${tick}`);
     for (const [at, expected] of first)
       assert.equal(timelineTime(clip, at), expected, `${name}: ${at}`);
+    for (const [tick, shift, expected] of shifted)
+      assert.equal(
+        shiftedTimelineTime(clip, tick, shift),
+        expected,
+        `${name}: ${tick} shifted by ${shift}`,
+      );
   }
 });
 
@@ -1118,13 +1192,28 @@ test("hiding a track another reads from keeps what it reads, and a file with one
     source_range: { start: 0, end: 120000 },
     ...extra,
   });
-  const ducking = {
-    sidechain_track: "vo",
-    threshold: 0.1,
-    depth_db: -12,
+  const ducker = {
+    type: "ducker",
+    sidechain: { track: "vo" },
+    threshold: { mode: "constant", value: 0.1 },
+    depth_db: { mode: "constant", value: -12 },
     attack_ms: 10,
     release_ms: 200,
   };
+  const reverb = {
+    type: "reverb",
+    room_size: 0.5,
+    damping: 0.5,
+    mix: { mode: "constant", value: 0.2 },
+  };
+  const keyed = (track) => ({
+    type: "compressor",
+    sidechain: { track },
+    threshold_db: { mode: "constant", value: -18 },
+    ratio: { mode: "constant", value: 3 },
+    attack_ms: 5,
+    release_ms: 80,
+  });
   const document = createDocument({
     schema_version: 1,
     id: "p",
@@ -1167,9 +1256,13 @@ test("hiding a track another reads from keeps what it reads, and a file with one
           name: "Music",
           kind: "audio",
           clips: [clip("m", { source_id: "voice" })],
-          audio: { ducking },
+          audio: { effects: [reverb, ducker], output: "group" },
         },
       ],
+    },
+    audio: {
+      effects: [keyed("vo"), keyed("mus")],
+      buses: [{ id: "group", effects: [keyed("vo"), reverb] }],
     },
   });
   const e = createEditor({ document });
@@ -1192,7 +1285,9 @@ test("hiding a track another reads from keeps what it reads, and a file with one
   );
   assert.equal(tracks.mt.audio.muted, true);
   assert.equal(tracks.vo, undefined);
-  assert.equal(tracks.mus.audio.ducking, null);
+  assert.deepEqual(tracks.mus.audio.effects, [reverb]);
+  assert.deepEqual(project.audio.effects, [keyed("mus")]);
+  assert.deepEqual(project.audio.buses[0].effects, [reverb]);
   const opened = createEditor({
     document: parseDocument(serializeDocument(e.document)),
   });
@@ -1201,6 +1296,68 @@ test("hiding a track another reads from keeps what it reads, and a file with one
     patch: { name: "Renamed" },
   });
   assert.equal(renamed.ok, true, renamed.error?.message);
+});
+
+test("an expander keyed by a hidden track is left out, as a compressor or a ducker is", () => {
+  const clip = (id) => ({
+    id,
+    source_id: "voice",
+    timeline_range: { start: 0, end: 120000 },
+    source_range: { start: 0, end: 120000 },
+  });
+  const expander = (sidechain) => ({
+    type: "expander",
+    ...(sidechain ? { sidechain } : {}),
+    threshold_db: { mode: "constant", value: -40 },
+    ratio: { mode: "constant", value: 4 },
+    attack_ms: 5,
+    release_ms: 80,
+  });
+  const document = createDocument({
+    schema_version: 1,
+    id: "p",
+    name: "Gated",
+    settings: {
+      width: 64,
+      height: 48,
+      frame_rate: { num: 30, den: 1 },
+      sample_rate: 48000,
+    },
+    sources: [{ id: "voice", kind: "audio", locator: "test://voice" }],
+    timeline: {
+      tracks: [
+        { id: "vo", name: "Voice", kind: "audio", clips: [clip("v")] },
+        {
+          id: "mus",
+          name: "Music",
+          kind: "audio",
+          clips: [clip("m")],
+          audio: {
+            effects: [expander({ track: "vo" }), expander()],
+            output: "group",
+          },
+        },
+      ],
+    },
+    audio: {
+      effects: [expander({ track: "vo" }), expander({ track: "mus" })],
+      buses: [{ id: "group", effects: [expander({ track: "vo" })] }],
+    },
+  });
+  const e = createEditor({ document });
+  const hidden = e.dispatch({
+    type: "track.metadata",
+    id: "vo",
+    patch: { enabled: false },
+  });
+  assert.equal(hidden.ok, true, hidden.error?.message);
+  const { project, diagnostics } = compileEditorDocument(e.document);
+  assert.deepEqual(diagnostics, []);
+  const [music] = project.timeline.tracks;
+  assert.equal(music.id, "mus");
+  assert.deepEqual(music.audio.effects, [expander()]);
+  assert.deepEqual(project.audio.effects, [expander({ track: "mus" })]);
+  assert.deepEqual(project.audio.buses[0].effects, []);
 });
 
 test("a clip only hidden clips use as their matte is still not drawn, and still plays", () => {
@@ -1319,6 +1476,7 @@ test("a clip only hidden clips use as their matte is still not drawn, and still 
     scale: { mode: "constant", value: { x: 1, y: 1 } },
     rotation_degrees: { mode: "constant", value: 0 },
     opacity: { mode: "constant", value: 0 },
+    orient: "none",
   });
   assert.equal(tracks.hm, undefined);
   assert.equal(tracks.fg, undefined);

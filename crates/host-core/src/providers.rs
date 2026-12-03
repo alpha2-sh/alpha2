@@ -421,6 +421,25 @@ impl ProviderMedia {
         })
     }
 
+    /// The frame after `shown`, which `cursor` produced: the one that starts where `shown` ends.
+    /// `None` after the source's last frame.
+    ///
+    /// # Errors
+    /// Why the frame cannot be produced.
+    pub fn following_watched<W: ProviderWatch>(
+        &self,
+        cursor: &DecodeCursorKey,
+        shown: &DecodedVideoFrame,
+        frame: u64,
+        heartbeat: Option<&W>,
+    ) -> Result<Option<DecodedVideoFrame>, ProviderError> {
+        let Some(duration) = shown.duration else {
+            return Ok(None);
+        };
+        let end = MediaTime::from_ticks(shown.pts.ticks().saturating_add(duration.ticks()));
+        self.frame_watched(cursor, end, frame, heartbeat).map(Some)
+    }
+
     fn open_key(&self, cursor: &DecodeCursorKey) -> Result<OpenKey, String> {
         let (source, clip, node) = cursor;
         let spec = self.specs.get(source).ok_or_else(|| {

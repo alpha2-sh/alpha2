@@ -106,7 +106,9 @@ export class Engine {
     this.catalog = effectCatalog;
     return {
       registeredEffects:
-        effectCatalog.effects.length + effectCatalog.transitions.length,
+        effectCatalog.effects.length +
+        effectCatalog.transitions.length +
+        effectCatalog.generators.length,
       failures: [],
       effectCatalog,
     };
@@ -140,6 +142,12 @@ export class Engine {
     this.#registry.setPreviewScale(scale);
     this.#revision += 1;
     return this.previewSize;
+  }
+
+  setPreviewShutterSamples(samples) {
+    if (!this.#registry) throw new Error("the renderer is not initialized");
+    this.#registry.setPreviewShutterSamples(samples ?? undefined);
+    this.#revision += 1;
   }
 
   get previewSize() {

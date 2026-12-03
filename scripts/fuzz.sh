@@ -292,7 +292,16 @@ seed() {
           fs.writeFileSync(`${dir}/request-${index}.json`, JSON.stringify(test.request)));
       ' tests/cases/host-protocol-corpus.json "$dir"
       ;;
-    evaluate | audio_render | vector_raster) ;;
+    audio_render)
+      start_sample_i64='\0\0\0\0\0\0\0\0' frames_u16='\0\2' paused='\0'
+      plain=$(mktemp -d)
+      projects "$plain"
+      find "$plain" -name '*.json' -size -8k -print0 | while IFS= read -r -d '' file; do
+        { printf %b "$start_sample_i64$frames_u16$paused"; cat "$file"; } >"$dir/$(basename "$file")"
+      done
+      rm -r "$plain"
+      ;;
+    evaluate | vector_raster) ;;
     *) echo "unknown target $target" >&2; exit 2 ;;
   esac
   if [ -d "tests/corpus/hostile/$target" ]; then

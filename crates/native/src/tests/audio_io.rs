@@ -43,9 +43,7 @@ fn wav_sink_writes_interleaved_little_endian_samples_after_its_header() {
     }
     sink.finish_audio(&cancel).expect("wav finish");
 
-    let mut expected = crate::encode::wav_header(48_000, 2, 24)
-        .expect("header")
-        .to_vec();
+    let mut expected = float_wav_header(48_000, 2, 24).expect("header");
     for (left, right) in left.iter().zip(&right) {
         expected.extend_from_slice(&left.to_le_bytes());
         expected.extend_from_slice(&right.to_le_bytes());
@@ -908,8 +906,8 @@ fn a_wav_refuses_the_block_that_would_pass_the_riff_limit() {
     );
     drop(sink);
     assert!(!path.exists() && !partial_beside(&path).exists());
-    assert!(crate::encode::wav_header(48_000, 2, u32::MAX - 35).is_err());
-    assert!(crate::encode::wav_header(48_000, 2, u32::MAX - 36).is_ok());
+    assert!(float_wav_header(48_000, 2, u32::MAX - 35).is_err());
+    assert!(float_wav_header(48_000, 2, u32::MAX - 36).is_ok());
 }
 
 #[test]

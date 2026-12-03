@@ -54,6 +54,11 @@ export interface FrameNeed {
   readonly sourceId: string;
   /** Decimal tick string, never a rounded number. */
   readonly mediaTimeTicks: string;
+  /**
+   * Set when the clip mixes frames: the frame after this one is needed with it, to draw the
+   * weighted sum of the two.
+   */
+  readonly following?: true;
 }
 
 /** A timeline source as the host knows it. */
@@ -74,6 +79,12 @@ export interface FrameSupplyVideoFrame {
   readonly mirror?: boolean;
   /** WebCodecs does not report it; see `chromaSitingForStream`. */
   readonly chromaSiting?: ChromaSiting;
+  /**
+   * The frame after this one, answered when the request asked for it
+   * ({@link FrameSupplyDecodeOptions.following}); `null` when this is the source's last frame. The
+   * supply takes ownership of it too. Left out, the frame of a clip that mixes stays missing.
+   */
+  readonly following?: FrameSupplyFrame | null;
 }
 
 /**
@@ -92,6 +103,12 @@ export interface FrameSupplyRgbaFrame {
   readonly sourceWidth: number;
   readonly sourceHeight: number;
   readonly rotation?: 0 | 90 | 180 | 270;
+  /**
+   * The frame after this one, answered when the request asked for it
+   * ({@link FrameSupplyDecodeOptions.following}); `null` when this is the source's last frame. The
+   * supply takes ownership of it too. Left out, the frame of a clip that mixes stays missing.
+   */
+  readonly following?: FrameSupplyFrame | null;
 }
 
 /**
@@ -105,6 +122,12 @@ export type FrameSupplyRasterFrame = {
   /** First source time it shows at, in microseconds; serves as its identity. */
   readonly physicalTimeMicroseconds: number;
   readonly durationMicroseconds?: number;
+  /**
+   * The frame after this one, answered when the request asked for it
+   * ({@link FrameSupplyDecodeOptions.following}); `null` when this is the source's last frame. The
+   * supply takes ownership of it too. Left out, the frame of a clip that mixes stays missing.
+   */
+  readonly following?: FrameSupplyFrame | null;
 } & (
   | {
       readonly precision?: "rgba8";
@@ -123,14 +146,14 @@ export type FrameSupplyRasterFrame = {
     }
 );
 
+/** A frame of a video, which knows the source time it is presented at. */
+export type FrameSupplyFrame =
+  FrameSupplyVideoFrame | FrameSupplyRgbaFrame | FrameSupplyRasterFrame;
+
 /**
  * What `pixelsFor` resolves with. Bare RGBA8 pixels at the output size are only for still images.
  */
-export type FrameSupplySource =
-  | Uint8Array
-  | FrameSupplyVideoFrame
-  | FrameSupplyRgbaFrame
-  | FrameSupplyRasterFrame;
+export type FrameSupplySource = Uint8Array | FrameSupplyFrame;
 
 /** Decode hints for one `pixelsFor` call. */
 export interface FrameSupplyDecodeOptions {
@@ -150,6 +173,10 @@ export interface FrameSupplyDecodeOptions {
    * unavailable.
    */
   readonly decode?: "software";
+  /**
+   * Set when the clip mixes frames: answer the frame with the one after it in its `following`.
+   */
+  readonly following?: true;
 }
 
 /** Host callbacks and frame geometry for one `supply` call. */
@@ -235,6 +262,10 @@ interface DecodedNeed {
   };
   /** Presented through the browser's conversion (degraded source). */
   readonly degraded?: true;
+  readonly follow?: {
+    readonly presentedAt: bigint;
+    readonly at: bigint | null;
+  };
 }
 
 /**
@@ -419,6 +450,20 @@ export interface FrameSupplyEngine {
     existingMediaTimeTicks: bigint,
     requestedMediaTimeTicks: bigint,
   ): boolean;
+  /**
+   * Makes the frame uploaded at `followingMediaTimeTicks` the frame after the one at
+   * `mediaTimeTicks`, the two presented at `presentedAtTicks` and `atTicks` of source time. `false`
+   * when either time holds no frame.
+   */
+  followVideoFrame?(
+    sourceId: string,
+    mediaTimeTicks: bigint,
+    followingMediaTimeTicks: bigint,
+    presentedAtTicks: bigint,
+    atTicks: bigint,
+  ): boolean;
+  /** Records that no frame follows the one at `mediaTimeTicks`. `false` when it holds no frame. */
+  holdVideoFrame?(sourceId: string, mediaTimeTicks: bigint): boolean;
   /** Whether the still for `sourceId` is still upload `generation`; the engine may evict stills. */
   holdsImage(sourceId: string, generation: bigint): boolean;
   releaseFrameGeneration(generation: bigint): void;
@@ -641,6 +686,10 @@ export class FrameSupply {
     }
     const uploaded: FrameUploadReceipt[] = [];
     const stills = new Map<string, Still>();
+    let follows: DecodedNeed[] | undefined;
+    for (const entry of decoded) {
+      if (entry.follow !== undefined) (follows ??= []).push(entry);
+    }
     let decodedIndex = 0;
     try {
       for (; decodedIndex < decoded.length; decodedIndex += 1) {
@@ -832,6 +881,7 @@ export class FrameSupply {
           this.#physicalFrames.record(identity, exact);
         }
       }
+      if (follows !== undefined) this.#linkFollowing(follows);
       this.#keepStillsHeld(stills, width, height);
     } catch (error) {
       closeDecodedNeeds(decoded.slice(decodedIndex));
@@ -840,6 +890,28 @@ export class FrameSupply {
     }
     this.#evictImages(stills);
     return { needs, uploaded };
+  }
+
+  #linkFollowing(follows: readonly DecodedNeed[]): void {
+    const engine = this.#engine;
+    for (const { need, follow } of follows) {
+      if (follow === undefined) continue;
+      const ticks = BigInt(need.mediaTimeTicks);
+      const linked =
+        follow.at === null
+          ? engine.holdVideoFrame?.(need.sourceId, ticks)
+          : engine.followVideoFrame?.(
+              need.sourceId,
+              ticks,
+              follow.at,
+              follow.presentedAt,
+              follow.at,
+            );
+      if (linked === undefined)
+        throw new Error("engine cannot take the frame after another");
+      if (!linked)
+        throw new Error(`engine kept no frame to mix: ${need.sourceId}`);
+    }
   }
 
   async #decodeNeeds(
@@ -853,6 +925,7 @@ export class FrameSupply {
       Array<{ index: number; need: FrameNeed; layer: FrameSupplyLayer }>
     >();
     const results = new Array<DecodedNeed | undefined>(needs.length);
+    let after: Map<number, DecodedNeed> | undefined;
     for (const [index, need] of needs.entries()) {
       const layer = getLayer(need.sourceId);
       if (!layer)
@@ -908,22 +981,57 @@ export class FrameSupply {
                   consumerId: consumerOf(need),
                   sourceId: need.sourceId,
                   ...(software ? { decode: "software" as const } : {}),
+                  ...(need.following === true
+                    ? { following: true as const }
+                    : {}),
                 }),
             );
-            results[index] =
+            const route = (
+              routed: FrameNeed,
+              source: FrameSupplySource | null,
+            ): DecodedNeed =>
               degraded &&
-              decoded !== null &&
-              "kind" in decoded &&
-              decoded.kind === "video-frame"
-                ? { need, layer, source: decoded, degraded: true }
+              source !== null &&
+              "kind" in source &&
+              source.kind === "video-frame"
+                ? { need: routed, layer, source, degraded: true }
                 : this.#planarRoute(
-                    need,
+                    routed,
                     layer,
-                    decoded,
+                    source,
                     enginesColor,
                     declared,
                     planar,
                   );
+            const following =
+              need.following === true &&
+              layer.kind === "video" &&
+              decoded !== null &&
+              "kind" in decoded
+                ? decoded.following
+                : undefined;
+            if (following === undefined || decoded === null) {
+              results[index] = route(need, decoded);
+              continue;
+            }
+            const shown = decoded as FrameSupplyFrame;
+            const at =
+              following === null ? null : ticksAtOrAfter(timeOf(following));
+            results[index] = {
+              ...route(need, shown),
+              follow: { presentedAt: ticksAtOrAfter(timeOf(shown)), at },
+            };
+            if (following === null || at === null) continue;
+            if (at <= sourceTicks) {
+              if (following.kind === "video-frame") following.frame.close();
+              throw new Error(
+                `the frame after a frame of ${need.sourceId} is not later than it`,
+              );
+            }
+            (after ??= new Map()).set(
+              index,
+              route({ ...need, mediaTimeTicks: String(at) }, following),
+            );
           } catch (error) {
             failure = error;
             failed = true;
@@ -938,9 +1046,15 @@ export class FrameSupply {
         worker,
       ),
     );
-    const decoded = results.filter(
-      (entry): entry is DecodedNeed => entry !== undefined,
-    );
+    const following = after;
+    const decoded =
+      following === undefined
+        ? results.filter((entry): entry is DecodedNeed => entry !== undefined)
+        : results.flatMap((entry, index) => {
+            const kept = following.get(index);
+            if (entry === undefined) return [];
+            return kept === undefined ? [entry] : [kept, entry];
+          });
     if (failed) {
       closeDecodedNeeds(decoded);
       throw failure;
@@ -1567,6 +1681,20 @@ function rasterFormat(raster: FrameSupplyRasterFrame): string {
   return raster.precision === "linear_f16"
     ? "linear_f16"
     : `rgba8/${raster.alpha ?? "premultiplied"}`;
+}
+
+function timeOf(frame: FrameSupplyFrame): number {
+  return frame.kind === "video-frame"
+    ? (frame.physicalTimeMicroseconds ?? frame.frame.timestamp)
+    : frame.physicalTimeMicroseconds;
+}
+
+function ticksAtOrAfter(microseconds: number): bigint {
+  const scaled =
+    BigInt(validateFrameTime(microseconds, "frame timestamp")) *
+    BigInt(TICKS_PER_SECOND);
+  const ticks = scaled / 1_000_000n;
+  return scaled > 0n && scaled % 1_000_000n !== 0n ? ticks + 1n : ticks;
 }
 
 function validateFrameTime(value: number, name: string): number {

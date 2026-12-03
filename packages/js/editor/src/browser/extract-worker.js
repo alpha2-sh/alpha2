@@ -30,19 +30,27 @@ function pageError(wired) {
 
 /**
  * Answers one `{ type: "run" }` posted to `scope` (a dedicated worker's global): runs the plugin
- * with `runExtractor`, posting `{ type: "progress" }` as it goes and `{ type: "frame", id, time,
+ * with `runExtractor`, posting `{ type: "progress" }` as it goes, `{ type: "frame", id, time,
  * width, height }` for each timeline frame, which the page answers with `{ type: "frame", id,
- * rgba }` or `{ id, error }`; then `{ type: "done", result }` or `{ type: "failed", error }`.
+ * rgba }` or `{ id, error }`, and `{ type: "audio", id, startSample, frames, tap }` for each block
+ * of the timeline's mix, answered with `{ type: "audio", id, left, right }` or `{ id, error }`;
+ * then `{ type: "done", result }` or `{ type: "failed", error }`.
  * @param {{ onmessage: ((event: MessageEvent) => void) | null, postMessage(message: unknown, transfer?: Transferable[]): void }} scope
  */
 export function installExtractWorker(scope) {
-  const frames = new Map();
-  let nextFrame = 0;
+  const asked = new Map();
+  let nextAsked = 0;
+  const askPage = (message) =>
+    new Promise((resolve, reject) => {
+      const id = nextAsked++;
+      asked.set(id, { resolve, reject });
+      scope.postMessage({ ...message, id });
+    });
   scope.onmessage = async ({ data }) => {
-    if (data?.type === "frame") {
-      const pending = frames.get(data.id);
-      frames.delete(data.id);
-      if (data.error === undefined) pending?.resolve(data.rgba);
+    if (data?.type === "frame" || data?.type === "audio") {
+      const pending = asked.get(data.id);
+      asked.delete(data.id);
+      if (data.error === undefined) pending?.resolve(data);
       else pending?.reject(pageError(data.error));
       return;
     }
@@ -52,11 +60,13 @@ export function installExtractWorker(scope) {
       const plugin = restorePlugin(data.plugin);
       const timelineFrame = data.timeline
         ? (time, width, height) =>
-            new Promise((resolve, reject) => {
-              const id = nextFrame++;
-              frames.set(id, { resolve, reject });
-              scope.postMessage({ type: "frame", id, time, width, height });
-            }).then((rgba) => ({ width, height, rgba }))
+            askPage({ type: "frame", time, width, height }).then(
+              ({ rgba }) => ({ width, height, rgba }),
+            )
+        : undefined;
+      const timelineAudio = data.timelineAudio
+        ? (startSample, frames, tap) =>
+            askPage({ type: "audio", startSample, frames, tap })
         : undefined;
       const result = await runExtractor(
         {
@@ -75,6 +85,7 @@ export function installExtractWorker(scope) {
               }
             : {}),
           ...(timelineFrame ? { timelineFrame } : {}),
+          ...(timelineAudio ? { timelineAudio } : {}),
           ...(data.madeFrom ? { madeFrom: data.madeFrom } : {}),
           onProgress: (progress) =>
             scope.postMessage({ type: "progress", progress }),
@@ -90,10 +101,10 @@ export function installExtractWorker(scope) {
 
 /**
  * Runs `plugin` (`loadPlugin`'s) in a worker from `factory` (running {@link installExtractWorker})
- * over `run`, as `runExtractor` would on the page. `timelineFrame` draws the frames a timeline
- * input asks for, on the page. Aborting `signal` terminates the worker at once, a plugin call in
- * flight included, and rejects with its reason. Resolves with `null` when the worker does not
- * start, so the caller can run on the page instead.
+ * over `run`, as `runExtractor` would on the page. `timelineFrame` draws the frames and
+ * `timelineAudio` mixes the sound a timeline input asks for, on the page. Aborting `signal`
+ * terminates the worker at once, a plugin call in flight included, and rejects with its reason.
+ * Resolves with `null` when the worker does not start, so the caller can run on the page instead.
  * @param {() => Worker} factory
  * @param {{
  *   wasmUrl?: string,
@@ -102,6 +113,7 @@ export function installExtractWorker(scope) {
  *   request: import("alpha2/extractor").ExtractRun,
  *   media?: Readonly<Record<string, Blob | import("./types.js").RangeFile>>,
  *   timelineFrame?: (time: bigint, width: number, height: number) => Promise<{ rgba: Uint8Array }>,
+ *   timelineAudio?: import("alpha2/extract").TimelineAudio,
  *   madeFrom?: unknown,
  *   onProgress?: (progress: import("alpha2/extractor").ExtractProgress) => void,
  *   signal: AbortSignal,
@@ -149,6 +161,26 @@ export async function extractInWorker(factory, options) {
             error: wireError(error),
           });
         }
+      } else if (data?.type === "audio") {
+        try {
+          const block = await options.timelineAudio(
+            data.startSample,
+            data.frames,
+            data.tap,
+          );
+          const left = block.left.slice();
+          const right = block.right.slice();
+          worker.postMessage({ type: "audio", id: data.id, left, right }, [
+            left.buffer,
+            right.buffer,
+          ]);
+        } catch (error) {
+          worker.postMessage({
+            type: "audio",
+            id: data.id,
+            error: wireError(error),
+          });
+        }
       } else if (data?.type === "done") {
         end();
         resolve(data.result);
@@ -171,6 +203,7 @@ export async function extractInWorker(factory, options) {
       project: options.project,
       request: options.request,
       timeline: options.timelineFrame !== undefined,
+      timelineAudio: options.timelineAudio !== undefined,
       ...(options.media ? { media: options.media } : {}),
       ...(options.madeFrom ? { madeFrom: options.madeFrom } : {}),
     });

@@ -69,7 +69,7 @@ pub(super) fn pieces(clip: &Clip, window: (i64, i64)) -> Vec<Clip> {
     );
     let (length, span) = (t1 - t0, s1 - s0);
     let (a, b) = window;
-    match clip.time_map {
+    match &clip.time_map {
         TimeMap::Forward => {
             let from = s0 + scale(a - t0, span, length);
             let to = s0 + scale(b - t0, span, length);
@@ -85,9 +85,11 @@ pub(super) fn pieces(clip: &Clip, window: (i64, i64)) -> Vec<Clip> {
                 .into_iter()
                 .collect()
         }
-        TimeMap::Freeze { .. } => piece(clip, window, (s0, s1), clip.time_map)
-            .into_iter()
-            .collect(),
+        TimeMap::Freeze { .. } | TimeMap::Curve { .. } => {
+            piece(clip, window, (s0, s1), clip.time_map.clone())
+                .into_iter()
+                .collect()
+        }
         TimeMap::Loop { mode } => {
             let mut out = Vec::new();
             let mut cursor = a;
@@ -95,10 +97,10 @@ pub(super) fn pieces(clip: &Clip, window: (i64, i64)) -> Vec<Clip> {
                 let pass = (cursor - t0).div_euclid(span);
                 let pass_start = t0 + pass * span;
                 let pass_end = (pass_start + span).min(b);
-                let backward = mode == LoopMode::PingPong && pass % 2 == 1;
+                let backward = *mode == LoopMode::PingPong && pass % 2 == 1;
                 if cursor == pass_start && !backward && b - cursor > span {
                     // Whole passes from a forward pass: one loop over the rest.
-                    out.extend(piece(clip, (cursor, b), (s0, s1), clip.time_map));
+                    out.extend(piece(clip, (cursor, b), (s0, s1), clip.time_map.clone()));
                     break;
                 }
                 let phase = (cursor - pass_start, pass_end - pass_start);
@@ -160,9 +162,11 @@ pub(super) fn parts(
             let new_id = part.id.clone();
             part.for_each_timeline_value_mut(&mut |_, value| {
                 value.keep_window(window);
-                if let Some(via) = value.via_clip_mut().filter(|via| **via == clip.id) {
-                    via.clone_from(&new_id);
-                }
+                value.via_clips_mut(&mut |via| {
+                    if *via == clip.id {
+                        via.clone_from(&new_id);
+                    }
+                });
             });
             out.push(part);
         }

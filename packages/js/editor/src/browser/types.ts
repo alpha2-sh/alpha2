@@ -1,4 +1,9 @@
-import type { Generator, MediaFingerprint, Project } from "alpha2/project";
+import type {
+  AudioNodeRef,
+  Generator,
+  MediaFingerprint,
+  Project,
+} from "alpha2/project";
 import type { LayoutBounds } from "alpha2/layout";
 import type {
   AssetBinding,
@@ -247,6 +252,13 @@ export interface BrowserBridgeOptions {
    */
   readonly previewScale?: number;
   /**
+   * The most shutter samples the preview averages a clip or transform node marked `motion_blur`
+   * from: an integer from 0 to 64, rounded down to a power of two, default 8. Below 2 those layers
+   * are drawn unblurred; `null` takes as many as the project's `settings.shutter` allows. Export
+   * always uses the project's shutter. See `BrowserBridge.setPreviewShutterSamples`.
+   */
+  readonly previewShutterSamples?: number | null;
+  /**
    * Who converts decoded SDR video frames to the engine's pixels, in preview and export (an export
    * may override it with `BrowserExportOptions.videoConversion`). `engine` (the default) copies the
    * planes out and converts them with the engine's shader, as a native export does. `browser`
@@ -277,14 +289,49 @@ export interface BrowserBridgeOptions {
    */
   readonly hdrWithoutPlanes?: "refuse" | "preview-degraded";
 }
+/** One stem of a browser export; see {@link BrowserExportOptions.stems}. */
+export interface BrowserExportStem {
+  /** The track or bus whose signal is written. */
+  readonly node: { readonly track: string } | { readonly bus: string };
+  /** Read after the node's fader and pan (`post_fader`, the default) or before them. */
+  readonly tap?: "post_fader" | "pre_fader";
+  /** Default `mp4`, written as `.m4a`; `wav` takes the PCM codecs. */
+  readonly container?: "mp4" | "mov" | "mkv" | "webm" | "wav";
+  /** Defaults as {@link BrowserExportOptions.audioCodec}; `pcm-f32` for `wav`. */
+  readonly audioCodec?: "aac" | "opus" | "pcm-f32" | "pcm-s24" | "pcm-s16";
+  /** Defaults to the export's `audioQuality`. Does not apply to PCM. */
+  readonly audioQuality?: string;
+  /**
+   * Where the stem is written; as {@link BrowserExportOptions.output}. Its file is named
+   * `<project>.<track or bus id>`, with `.pre` for a pre-fader stem, and the container's audio
+   * extension.
+   */
+  readonly output?: ExportOutputTarget;
+}
 /** Options of `BrowserBridge.startExport`. */
 export interface BrowserExportOptions {
   /**
-   * File format, default `mp4`. It limits the codecs (see `alpha2/containers`): `mov` takes no
-   * VP9, AV1 or Opus, and `webm` takes only VP9, AV1 and Opus. Other codecs are refused before the
-   * export renders, as `INVALID_INPUT`.
+   * Default `true`. `false` writes the mix alone, as the only stream of the file, over the range
+   * an export with video covers: no frame is rendered and the engine draws on the CPU, so no GPU
+   * device is opened. `videoCodec`, `videoQuality`, `videoDecode`, `videoConversion` and `memory`
+   * then do not apply. Another value is refused when the export starts, with an `EditorError`
+   * `invalid_export_video`.
    */
-  readonly container?: "mp4" | "mov" | "mkv" | "webm";
+  readonly video?: boolean;
+  /**
+   * At most 32 audio files written beside the export, each the signal of one track or bus over
+   * the export's range, read before the master: it carries no master effects, master gain or
+   * limiter. The artifact's `stems` holds them in the order asked. They need the export's audio;
+   * a stem naming a node the project lacks, or a codec this browser cannot encode, is refused
+   * before the export renders, as `INVALID_INPUT`.
+   */
+  readonly stems?: readonly BrowserExportStem[];
+  /**
+   * File format, default `mp4`. It limits the codecs (see `alpha2/containers`): `mov` takes no
+   * VP9, AV1 or Opus, and `webm` takes only VP9, AV1 and Opus. `wav` holds sound only (`video:
+   * false`), as PCM. Other codecs are refused before the export renders, as `INVALID_INPUT`.
+   */
+  readonly container?: "mp4" | "mov" | "mkv" | "webm" | "wav";
   /**
    * Defaults to the container's (`avc`, or `vp9` for `webm`). A codec this browser does not encode
    * ({@link BrowserBridge.videoEncoders}) is refused before the export renders, as `INVALID_INPUT`.
@@ -293,9 +340,11 @@ export interface BrowserExportOptions {
   /**
    * Defaults to the first of the container's audio codecs this browser encodes (AAC then Opus for
    * `mp4` and `mkv`, AAC for `mov`, Opus for `webm`). A codec this browser cannot encode is refused
-   * before the export renders, as `INVALID_INPUT`.
+   * before the export renders, as `INVALID_INPUT`. `wav` takes `pcm-f32` (its default, the mix's
+   * own samples), `pcm-s24` or `pcm-s16` (rounded to the nearest integer, a tie to the even one,
+   * and clipped, without dither), which need no encoder.
    */
-  readonly audioCodec?: "aac" | "opus";
+  readonly audioCodec?: "aac" | "opus" | "pcm-f32" | "pcm-s24" | "pcm-s16";
   /**
    * Engine quality level (`very-low`, `low`, `medium`, `high`, `very-high`), default `high`. The
    * engine resolves it to a bitrate for the codec, size and frame rate, as for a native export.
@@ -436,6 +485,26 @@ export interface PreviewRenderer {
  * ticks (120000 per second). Methods that change the document dispatch through the session, so
  * they are undoable.
  */
+/** The levels of one block of preview audio (see `BrowserBridge.subscribeAudioLevels`). */
+export interface AudioLevels {
+  /** The project-rate timeline sample the block starts at. */
+  readonly timelineSample: number;
+  readonly frames: number;
+  /**
+   * Every track and bus the mix runs (one that a solo or mute leaves out is absent), then the
+   * master. Measured after the fader and pan; the master after its limiter.
+   */
+  readonly nodes: readonly AudioNodeLevels[];
+}
+
+export interface AudioNodeLevels {
+  readonly node: AudioNodeRef | "master";
+  /** The largest sample magnitude of the left and right channel. */
+  readonly peak: readonly [number, number];
+  /** The root mean square of the left and right channel. */
+  readonly rms: readonly [number, number];
+}
+
 export interface BrowserBridge {
   /** Where the preview renders: nowhere until `bindPreview`, then a worker or the main thread. */
   readonly previewBackend: "unbound" | "worker" | "main-thread";
@@ -494,6 +563,16 @@ export interface BrowserBridge {
    * scale is above 0 and at most 8.
    */
   setPreviewScale(scale: number): Promise<void>;
+  /** The preview's shutter sample cap (see `BrowserBridgeOptions.previewShutterSamples`). */
+  readonly previewShutterSamples: number | null;
+  /**
+   * Caps the preview's shutter samples at `samples` (see
+   * `BrowserBridgeOptions.previewShutterSamples`) and redraws the current frame; resolves once
+   * drawn. On the CPU renderer each sample costs about one more drawing of the layer, so a preview
+   * there may want 0 or 2. Rejects with `invalid_preview_shutter_samples` unless `samples` is
+   * `null` or an integer from 0 to 64.
+   */
+  setPreviewShutterSamples(samples: number | null): Promise<void>;
   /**
    * The latest diagnostics sample of the preview renderer (taken at most every 250 ms), or `null`.
    * Its `host` block adds to the renderer's timing:
@@ -502,7 +581,7 @@ export interface BrowserBridge {
    * - `skippedRequests`: playback refreshes that needed no new frame;
    * - `bitmapTransfers`: frames copied to the bound canvas from another surface;
    * - `renderSize`: `[width, height]` frames render at;
-   * - `previewScale`, and `backend` (`worker` or `main-thread`);
+   * - `previewScale`, `previewShutterSamples`, and `backend` (`worker` or `main-thread`);
    * - `audioLatencySource`: `output-latency`, `output-timestamp`, `base-only`, or `null` if silent.
    * Counters are cumulative (`renders` and `unchanged` per renderer, the others since
    * `bindPreview`): subtract two samples for a rate.
@@ -535,6 +614,16 @@ export interface BrowserBridge {
   getAsset(id: string): RuntimeAsset | null;
   /** Notifies when derived runtime data (such as waveform peaks) arrives for an imported asset. */
   subscribeAssets(listener: () => void): () => void;
+  /**
+   * Calls `listener` with the levels of each block of preview audio as it is heard, whether the
+   * preview renders in a worker or on the main thread. The engine measures levels while at least
+   * one listener is subscribed; calling the returned function unsubscribes. Kept across bindings.
+   *
+   * A block is delivered once the playhead's audio, output latency and the audio offset included,
+   * reaches its `timelineSample`; blocks of one mix whose tracks and buses lead by different
+   * latencies arrive as separate events. Nothing arrives while paused, nor without audio preview.
+   */
+  subscribeAudioLevels(listener: (levels: AudioLevels) => void): () => void;
   /**
    * Why the viewer holds its last frame, or `null` when it is current (a composition at the
    * playhead cannot draw its output yet). Also set while an HDR source shows through the browser's
@@ -709,16 +798,18 @@ export interface BrowserBridge {
    * the run started; commit them with `EditorSession.applyExtraction(result, { read })`.
    *
    * Timeline frames are drawn as the CPU renderer draws them at export quality, as every surface
-   * reads them; timeline audio is not supplied (`INVALID_INPUT`).
+   * reads them. The timeline's sound is what an export mixes, on an engine of its own: the master
+   * output after the limiter, or the track or bus `run.input.node` names, read at
+   * `run.input.tap`, without an export's loudness normalization.
    *
    * Rejects without exactly one of `plugin` and `extractor` (`invalid_command`), without the
-   * source's original in this session or, for a timeline input, a file the timeline shows
-   * (`missing_asset`), for a timeline that draws runtime effects or HDR video this browser cannot
-   * read (`unsupported_media`),
-   * with the plugin loader's and the extractor's errors (`PLUGIN_*`, `INVALID_INPUT`,
-   * `INVALID_EMIT`, `EXTRACTOR_FAILED`, `DECODE_UNAVAILABLE`, `PLANAR_DECODE_UNAVAILABLE`,
-   * `FRAME_UNREADABLE`), with `cancelled` when `signal` aborts or the bridge is disposed, and
-   * after disposal (`disposed`). A decode refusal (`DECODE_UNAVAILABLE`,
+   * source's original in this session or, for a timeline input, a file the timeline shows or
+   * plays (`missing_asset`), for a timeline that draws runtime effects or HDR video this browser
+   * cannot read, or plays sound it cannot decode when the extractor reads sound
+   * (`unsupported_media`), with the plugin loader's and the extractor's errors (`PLUGIN_*`,
+   * `INVALID_INPUT`, `INVALID_EMIT`, `EXTRACTOR_FAILED`, `DECODE_UNAVAILABLE`,
+   * `PLANAR_DECODE_UNAVAILABLE`, `FRAME_UNREADABLE`), with `cancelled` when `signal` aborts or the
+   * bridge is disposed, and after disposal (`disposed`). A decode refusal (`DECODE_UNAVAILABLE`,
    * `PLANAR_DECODE_UNAVAILABLE`) carries `facts` (`TrackDecodeFacts` of `alpha2`), on the page and
    * from the worker alike.
    */
@@ -956,6 +1047,8 @@ export interface WorkerPreview {
   setPreviewScale(scale: number): Promise<{
     renderSize: readonly [number, number] | null;
   }>;
+  /** Caps the worker's preview shutter samples (see `BrowserBridgeOptions.previewShutterSamples`). */
+  setPreviewShutterSamples(samples: number | null): Promise<void>;
   /** Turns per-pass timing and upload logging of the worker's renderer on or off. */
   setTracing(options: {
     passTiming?: boolean;

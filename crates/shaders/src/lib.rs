@@ -5,9 +5,11 @@
 //!   prepends a preamble generated from each effect's parameter schema at runtime.
 
 mod effects;
+mod generators;
 mod transitions;
 
 pub use effects::*;
+pub use generators::*;
 pub use transitions::*;
 
 /// Embeds a WESL module compiled by `build.rs` into `OUT_DIR`.
@@ -23,6 +25,8 @@ pub const CANVAS_PRESENT_WGSL: &str = built_module!("canvas-present");
 pub const FULLSCREEN_TEXTURE_QUAD_WGSL: &str = built_module!("fullscreen-quad");
 /// Transform and blend one premultiplied RGBA layer over a backdrop.
 pub const COMPOSITE_WGSL: &str = built_module!("composite");
+/// [`COMPOSITE_WGSL`]'s layer placement adding one source over many placements in one pass.
+pub const COMPOSITE_SUM_WGSL: &str = built_module!("composite-sum");
 /// GPU pack of premultiplied RGB intermediates into an output layout's integer YUV planes.
 pub const LAYOUT_PACK_WGSL: &str = built_module!("layout-pack");
 /// GPU quantization from float intermediates into an RGBA8 readback texture.

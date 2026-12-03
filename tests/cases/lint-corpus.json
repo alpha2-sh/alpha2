@@ -122,6 +122,407 @@
     ]
   },
   {
+    "name": "keyframes-past-a-clip-are-unreached-but-the-first",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "visual": {
+                  "position": {
+                    "mode": "constant",
+                    "value": { "x": 0.5, "y": 0.5 }
+                  },
+                  "anchor": { "x": 0.5, "y": 0.5 },
+                  "scale": { "mode": "constant", "value": { "x": 1, "y": 1 } },
+                  "rotation_degrees": { "mode": "constant", "value": 0 },
+                  "opacity": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 150000,
+                        "value": 0,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 200000,
+                        "value": 1,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 300000,
+                        "value": 0.5,
+                        "interpolation": { "type": "linear" }
+                      }
+                    ]
+                  }
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": [
+      {
+        "kind": "unreached_keyframe",
+        "owner": { "type": "clip", "clip": "c1" },
+        "property": "visual.opacity",
+        "time": 200000
+      },
+      {
+        "kind": "unreached_keyframe",
+        "owner": { "type": "clip", "clip": "c1" },
+        "property": "visual.opacity",
+        "time": 300000
+      }
+    ]
+  },
+  {
+    "name": "a-value-repeating-before-its-keyframes-reaches-them-all",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "visual": {
+                  "position": {
+                    "mode": "constant",
+                    "value": { "x": 0.5, "y": 0.5 }
+                  },
+                  "anchor": { "x": 0.5, "y": 0.5 },
+                  "scale": { "mode": "constant", "value": { "x": 1, "y": 1 } },
+                  "rotation_degrees": { "mode": "constant", "value": 0 },
+                  "opacity": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 150000,
+                        "value": 0,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 200000,
+                        "value": 1,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 300000,
+                        "value": 0.5,
+                        "interpolation": { "type": "linear" }
+                      }
+                    ],
+                    "before": "repeat"
+                  }
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": []
+  },
+  {
+    "name": "a-value-continuing-before-its-keyframes-reaches-its-first-segment",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "visual": {
+                  "position": {
+                    "mode": "constant",
+                    "value": { "x": 0.5, "y": 0.5 }
+                  },
+                  "anchor": { "x": 0.5, "y": 0.5 },
+                  "scale": { "mode": "constant", "value": { "x": 1, "y": 1 } },
+                  "rotation_degrees": { "mode": "constant", "value": 0 },
+                  "opacity": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 150000,
+                        "value": 0,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 200000,
+                        "value": 1,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 300000,
+                        "value": 0.5,
+                        "interpolation": { "type": "linear" }
+                      }
+                    ],
+                    "before": "linear"
+                  }
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": [
+      {
+        "kind": "unreached_keyframe",
+        "owner": { "type": "clip", "clip": "c1" },
+        "property": "visual.opacity",
+        "time": 300000
+      }
+    ]
+  },
+  {
+    "name": "a-value-repeating-after-keyframes-no-frame-shows-reaches-no-more",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "visual": {
+                  "position": {
+                    "mode": "constant",
+                    "value": { "x": 0.5, "y": 0.5 }
+                  },
+                  "anchor": { "x": 0.5, "y": 0.5 },
+                  "scale": { "mode": "constant", "value": { "x": 1, "y": 1 } },
+                  "rotation_degrees": { "mode": "constant", "value": 0 },
+                  "opacity": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 150000,
+                        "value": 0,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 200000,
+                        "value": 1,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 300000,
+                        "value": 0.5,
+                        "interpolation": { "type": "linear" }
+                      }
+                    ],
+                    "after": "ping_pong"
+                  }
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": [
+      {
+        "kind": "unreached_keyframe",
+        "owner": { "type": "clip", "clip": "c1" },
+        "property": "visual.opacity",
+        "time": 200000
+      },
+      {
+        "kind": "unreached_keyframe",
+        "owner": { "type": "clip", "clip": "c1" },
+        "property": "visual.opacity",
+        "time": 300000
+      }
+    ]
+  },
+  {
+    "name": "an-unreached-keyframe-names-its-split-channel",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "visual": {
+                  "position": {
+                    "mode": "split",
+                    "channels": [
+                      {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": 0.5,
+                            "interpolation": { "type": "linear" }
+                          },
+                          {
+                            "time": 60000,
+                            "value": 0.5,
+                            "interpolation": { "type": "linear" }
+                          }
+                        ]
+                      },
+                      {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": 0.5,
+                            "interpolation": { "type": "linear" }
+                          },
+                          {
+                            "time": 200000,
+                            "value": 0.5,
+                            "interpolation": { "type": "linear" }
+                          },
+                          {
+                            "time": 300000,
+                            "value": 0.5,
+                            "interpolation": { "type": "linear" }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "anchor": { "x": 0.5, "y": 0.5 },
+                  "scale": {
+                    "mode": "split",
+                    "channels": [
+                      { "mode": "constant", "value": 1 },
+                      {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 150000,
+                            "value": 0.5,
+                            "interpolation": { "type": "linear" }
+                          },
+                          {
+                            "time": 160000,
+                            "value": 0.5,
+                            "interpolation": { "type": "linear" }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  "rotation_degrees": { "mode": "constant", "value": 0 },
+                  "opacity": { "mode": "constant", "value": 1 }
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": [
+      {
+        "kind": "unreached_keyframe",
+        "owner": { "type": "clip", "clip": "c1" },
+        "property": "visual.position.channels[1]",
+        "time": 300000
+      },
+      {
+        "kind": "unreached_keyframe",
+        "owner": { "type": "clip", "clip": "c1" },
+        "property": "visual.scale.channels[1]",
+        "time": 160000
+      }
+    ]
+  },
+  {
     "name": "clips-under-an-opaque-fill",
     "project": {
       "schema_version": 1,
@@ -1787,6 +2188,7 @@
   },
   {"name": "text-animators-that-do-nothing-or-key-past-every-cue", "project": {"schema_version": 1, "id": "lint", "name": "Lint", "settings": {"width": 64, "height": 36, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000}, "sources": [{"id": "v1", "kind": "video", "locator": "a.mp4"}, {"id": "title", "kind": "generated", "generator": {"type": "text", "text": "T", "style": {"animators": [{"selector": {"type": "range"}}]}}}], "timeline": {"tracks": [{"id": "t1", "name": "Video", "kind": "video", "clips": [{"id": "c1", "source_id": "v1", "timeline_range": {"start": 0, "end": 120000}, "source_range": {"start": 0, "end": 120000}}, {"id": "c2", "source_id": "title", "timeline_range": {"start": 120000, "end": 240000}, "source_range": {"start": 0, "end": 120000}}], "transitions": []}, {"id": "subs", "name": "Subs", "kind": "caption", "captions": {"style": {"animators": [{"selector": {"type": "class", "class": "key"}}, {"selector": {"type": "range", "offset": {"mode": "keyframes", "keyframes": [{"time": 0, "value": -100, "interpolation": {"type": "linear"}}, {"time": 40000, "value": 0, "interpolation": {"type": "hold"}}, {"time": 90000, "value": 100, "interpolation": {"type": "hold"}}]}}, "properties": {"opacity": {"mode": "constant", "value": 0}}}]}, "cues": [{"timeline_range": {"start": 0, "end": 32000}, "text": "short"}, {"timeline_range": {"start": 32000, "end": 64000}, "text": "cues"}]}}]}}, "issues": [{"kind": "unreached_keyframe", "owner": {"type": "caption_track", "track": "subs"}, "property": "style.animators[1].selector.offset", "time": 90000}, {"kind": "empty_text_animator", "owner": {"type": "caption_track", "track": "subs"}, "at": "style.animators[0]"}, {"kind": "empty_text_animator", "owner": {"type": "source", "source": "title"}, "at": "style.animators[0]"}]},
   {"name": "caption-styles-no-cue-takes-and-runs-between-frames", "project": {"schema_version": 1, "id": "lint", "name": "Lint", "settings": {"width": 64, "height": 36, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000}, "sources": [{"id": "v1", "kind": "video", "locator": "a.mp4"}, {"id": "v2", "kind": "video", "locator": "b.mp4"}], "timeline": {"tracks": [{"id": "t1", "name": "Video", "kind": "video", "clips": [{"id": "c1", "source_id": "v1", "timeline_range": {"start": 0, "end": 120000}, "source_range": {"start": 0, "end": 120000}}, {"id": "c2", "source_id": "v2", "timeline_range": {"start": 120000, "end": 240000}, "source_range": {"start": 0, "end": 120000}}], "transitions": []}, {"id": "subs", "name": "Subs", "kind": "caption", "captions": {"styles": {"Ann": {"fill": "#ff0000"}, "spare": {"fill": "#00ff00"}}, "cues": [{"timeline_range": {"start": 0, "end": 32000}, "speaker": "Ann", "text": [{"text": "a ", "time": {"start": 0, "end": 10000}}, {"text": "b", "time": {"start": 10000, "end": 32000}}]}]}}]}}, "issues": [{"kind": "off_frame_boundary", "owner": {"type": "cue_run", "track": "subs", "cue": 0, "run": 0}, "edge": "end", "time": 10000}, {"kind": "off_frame_boundary", "owner": {"type": "cue_run", "track": "subs", "cue": 0, "run": 1}, "edge": "start", "time": 10000}, {"kind": "unused_caption_style", "track": "subs", "style": "spare"}]},
+  {"name": "motion-blur-on-a-transform-that-never-changes", "project": {"schema_version": 1, "id": "lint", "name": "Lint", "settings": {"width": 64, "height": 36, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000}, "sources": [{"id": "v1", "kind": "video", "locator": "a.mp4"}, {"id": "a1", "kind": "audio", "locator": "a.m4a"}], "compositions": [{"id": "graph", "output": "moving", "nodes": [{"id": "clip", "op": {"type": "clip"}}, {"id": "still", "op": {"type": "transform", "input": "clip", "motion_blur": true, "transform": {"scale": {"mode": "constant", "value": {"x": 0.5, "y": 0.5}}}}}, {"id": "moving", "op": {"type": "transform", "input": "still", "motion_blur": true, "transform": {"rotation_degrees": {"mode": "keyframes", "keyframes": [{"time": 0, "value": 0, "interpolation": {"type": "linear"}}, {"time": 120000, "value": 90, "interpolation": {"type": "hold"}}]}}}}, {"id": "unmarked", "op": {"type": "transform", "input": "clip"}}]}], "timeline": {"tracks": [{"id": "t1", "name": "Video", "kind": "video", "clips": [{"id": "still", "source_id": "v1", "timeline_range": {"start": 0, "end": 120000}, "source_range": {"start": 0, "end": 120000}, "motion_blur": true, "composition": {"id": "graph"}}], "transitions": []}, {"id": "t2", "name": "Video", "kind": "video", "clips": [{"id": "fading", "source_id": "v1", "timeline_range": {"start": 0, "end": 120000}, "source_range": {"start": 0, "end": 120000}, "motion_blur": true, "visual": {"opacity": {"mode": "keyframes", "keyframes": [{"time": 0, "value": 0, "interpolation": {"type": "linear"}}, {"time": 120000, "value": 1, "interpolation": {"type": "hold"}}]}}}], "transitions": []}, {"id": "t3", "name": "Audio", "kind": "audio", "clips": [{"id": "sound", "source_id": "a1", "timeline_range": {"start": 0, "end": 120000}, "source_range": {"start": 0, "end": 120000}, "motion_blur": true}], "transitions": []}]}}, "issues": [{"kind": "motion_blur_without_motion", "owner": {"type": "clip", "clip": "still"}}, {"kind": "motion_blur_without_motion", "owner": {"type": "clip", "clip": "sound"}}, {"kind": "motion_blur_without_motion", "owner": {"type": "composition_node", "composition": "graph", "node": "still"}}]},
   {"name": "data-past-its-source-duration-is-stale", "project": {"schema_version": 1, "id": "lint", "name": "Lint", "settings": {"width": 64, "height": 36, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000}, "sources": [{"id": "a1", "kind": "audio", "locator": "c.m4a", "fingerprint": {"duration_ticks": 1000}}], "timeline": {"tracks": [{"id": "t1", "name": "T1", "kind": "audio", "clips": [{"id": "c1", "source_id": "a1", "timeline_range": {"start": 0, "end": 120000}, "source_range": {"start": 0, "end": 120000}}]}]}, "data": [{"id": "s", "anchor": {"type": "source", "source_id": "a1"}, "kind": "scalars", "interpolation": "linear", "channels": ["rms"], "times": [0, 4000], "values": [0.1, 0.2]}]}, "issues": [{"kind": "stale_data", "data": "s", "source": "a1"}]},
   {
     "name": "a-text-reveal-keyed-past-every-cue",
@@ -1972,6 +2374,615 @@
           "source": "title"
         },
         "at": "style.highlight"
+      }
+    ]
+  },
+  {
+    "name": "many-shifted-reads-of-one-video",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "still",
+          "kind": "image",
+          "locator": "c.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 600000,
+                  "end": 840000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "clip-1",
+              "op": {
+                "type": "time_offset",
+                "input": "clip",
+                "offset": -4000
+              }
+            },
+            {
+              "id": "clip-2",
+              "op": {
+                "type": "time_offset",
+                "input": "clip",
+                "offset": -8000
+              }
+            },
+            {
+              "id": "clip-3",
+              "op": {
+                "type": "time_offset",
+                "input": "clip",
+                "offset": -12000
+              }
+            },
+            {
+              "id": "clip-4",
+              "op": {
+                "type": "time_offset",
+                "input": "clip",
+                "offset": -16000
+              }
+            },
+            {
+              "id": "clip-5",
+              "op": {
+                "type": "time_offset",
+                "input": "clip",
+                "offset": -20000
+              }
+            },
+            {
+              "id": "other",
+              "op": {
+                "type": "media",
+                "source_id": "v2"
+              }
+            },
+            {
+              "id": "other-1",
+              "op": {
+                "type": "time_offset",
+                "input": "other",
+                "offset": -4000
+              }
+            },
+            {
+              "id": "other-2",
+              "op": {
+                "type": "time_offset",
+                "input": "other",
+                "offset": -8000
+              }
+            },
+            {
+              "id": "other-3",
+              "op": {
+                "type": "time_offset",
+                "input": "other",
+                "offset": -12000
+              }
+            },
+            {
+              "id": "other-4",
+              "op": {
+                "type": "time_offset",
+                "input": "other",
+                "offset": -16000
+              }
+            },
+            {
+              "id": "image",
+              "op": {
+                "type": "media",
+                "source_id": "still"
+              }
+            },
+            {
+              "id": "image-1",
+              "op": {
+                "type": "time_offset",
+                "input": "image",
+                "offset": -4000
+              }
+            },
+            {
+              "id": "image-2",
+              "op": {
+                "type": "time_offset",
+                "input": "image",
+                "offset": -8000
+              }
+            },
+            {
+              "id": "image-3",
+              "op": {
+                "type": "time_offset",
+                "input": "image",
+                "offset": -12000
+              }
+            },
+            {
+              "id": "image-4",
+              "op": {
+                "type": "time_offset",
+                "input": "image",
+                "offset": -16000
+              }
+            },
+            {
+              "id": "image-5",
+              "op": {
+                "type": "time_offset",
+                "input": "image",
+                "offset": -20000
+              }
+            },
+            {
+              "id": "image-6",
+              "op": {
+                "type": "time_offset",
+                "input": "image",
+                "offset": -24000
+              }
+            },
+            {
+              "id": "all",
+              "op": {
+                "type": "merge",
+                "layers": [
+                  {
+                    "input": "clip"
+                  },
+                  {
+                    "input": "clip-1"
+                  },
+                  {
+                    "input": "clip-2"
+                  },
+                  {
+                    "input": "clip-3"
+                  },
+                  {
+                    "input": "clip-4"
+                  },
+                  {
+                    "input": "clip-5"
+                  },
+                  {
+                    "input": "other"
+                  },
+                  {
+                    "input": "other-1"
+                  },
+                  {
+                    "input": "other-2"
+                  },
+                  {
+                    "input": "other-3"
+                  },
+                  {
+                    "input": "other-4"
+                  },
+                  {
+                    "input": "image-1"
+                  },
+                  {
+                    "input": "image-2"
+                  },
+                  {
+                    "input": "image-3"
+                  },
+                  {
+                    "input": "image-4"
+                  },
+                  {
+                    "input": "image-5"
+                  },
+                  {
+                    "input": "image-6"
+                  }
+                ]
+              }
+            }
+          ],
+          "output": "all"
+        }
+      ]
+    },
+    "issues": [
+      {
+        "kind": "many_shifted_reads",
+        "clip": "c1",
+        "source": "v1",
+        "count": 5
+      }
+    ]
+  },
+  {
+    "name": "shifted-reads-through-groups-multiply",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "still",
+          "kind": "image",
+          "locator": "c.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 600000,
+                  "end": 840000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "first",
+              "op": {
+                "type": "group",
+                "composition": "pair"
+              }
+            },
+            {
+              "id": "second",
+              "op": {
+                "type": "group",
+                "composition": "pair"
+              }
+            },
+            {
+              "id": "second-earlier",
+              "op": {
+                "type": "time_offset",
+                "input": "second",
+                "offset": -8000
+              }
+            },
+            {
+              "id": "third",
+              "op": {
+                "type": "group",
+                "composition": "pair"
+              }
+            },
+            {
+              "id": "third-earlier",
+              "op": {
+                "type": "time_offset",
+                "input": "third",
+                "offset": -16000
+              }
+            },
+            {
+              "id": "all",
+              "op": {
+                "type": "merge",
+                "layers": [
+                  {
+                    "input": "first"
+                  },
+                  {
+                    "input": "second-earlier"
+                  },
+                  {
+                    "input": "third-earlier"
+                  }
+                ]
+              }
+            }
+          ],
+          "output": "all"
+        },
+        {
+          "id": "pair",
+          "nodes": [
+            {
+              "id": "other",
+              "op": {
+                "type": "media",
+                "source_id": "v2"
+              }
+            },
+            {
+              "id": "earlier",
+              "op": {
+                "type": "time_offset",
+                "input": "other",
+                "offset": -4000
+              }
+            },
+            {
+              "id": "unread",
+              "op": {
+                "type": "time_offset",
+                "input": "other",
+                "offset": -12000
+              }
+            },
+            {
+              "id": "both",
+              "op": {
+                "type": "merge",
+                "layers": [
+                  {
+                    "input": "other"
+                  },
+                  {
+                    "input": "earlier"
+                  }
+                ]
+              }
+            }
+          ],
+          "output": "both"
+        }
+      ]
+    },
+    "issues": [
+      {
+        "kind": "unused_source",
+        "source": "still"
+      },
+      {
+        "kind": "many_shifted_reads",
+        "clip": "c1",
+        "source": "v2",
+        "count": 5
+      }
+    ]
+  },
+  {
+    "name": "a-keyframe-only-a-time-offset-reaches",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 600000,
+                  "end": 840000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 240000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "moved",
+              "op": {
+                "type": "transform",
+                "input": "clip",
+                "transform": {
+                  "opacity": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": -48000,
+                        "value": 0.0,
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 0,
+                        "value": 1.0,
+                        "interpolation": {
+                          "type": "hold"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "id": "earlier",
+              "op": {
+                "type": "time_offset",
+                "input": "moved",
+                "offset": -60000
+              }
+            },
+            {
+              "id": "plain",
+              "op": {
+                "type": "transform",
+                "input": "clip",
+                "transform": {
+                  "opacity": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": -48000,
+                        "value": 0.0,
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 0,
+                        "value": 1.0,
+                        "interpolation": {
+                          "type": "hold"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            },
+            {
+              "id": "all",
+              "op": {
+                "type": "merge",
+                "layers": [
+                  {
+                    "input": "earlier"
+                  },
+                  {
+                    "input": "plain"
+                  }
+                ]
+              }
+            }
+          ],
+          "output": "all"
+        }
+      ]
+    },
+    "issues": [
+      {
+        "kind": "unreached_keyframe",
+        "owner": {
+          "type": "composition_node",
+          "composition": "look",
+          "node": "plain"
+        },
+        "property": "transform.opacity",
+        "time": -48000
       }
     ]
   }

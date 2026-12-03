@@ -61,6 +61,11 @@ const PRIMITIVE_ARGUMENTS = new Map([
 ]);
 
 const GENERICS = new Set(["Animated", "Keyframed", "Keyframe"]);
+const WIDENED_IN_GENERICS = new Map([
+  ["TimingInterpolation", "Interpolation"],
+  ["ExtrapolationWithoutOffset", "Extrapolation"],
+  ["HoldExtrapolation", "Extrapolation"],
+]);
 
 function pascal(text) {
   return text
@@ -230,6 +235,8 @@ function pythonTypes(
           state.usesT = true;
           return "T";
         }
+        if (generic !== undefined && WIDENED_IN_GENERICS.has(name))
+          return WIDENED_IN_GENERICS.get(name);
         const instance = genericInstance(name);
         if (instance !== undefined) {
           const [base, argument] = instance;
@@ -305,9 +312,14 @@ function pythonTypes(
         throw new Error(
           `inline type ${name} collides with schema type ${name}`,
         );
-      // The `data` value mode reads a data set, so its fields do not depend on the value's type.
-      const dataMode = variant.properties.mode?.const === "data";
-      return declareClass(name, variant, dataMode ? null : generic);
+      const fieldsIgnoreValueType = ["data", "split"].includes(
+        variant.properties.mode?.const,
+      );
+      return declareClass(
+        name,
+        variant,
+        fieldsIgnoreValueType ? null : generic,
+      );
     }
 
     function object(node, owner) {

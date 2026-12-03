@@ -29,6 +29,7 @@
 
 import type {
   Clip,
+  Extrapolation,
   ClipComposition,
   ClipTransition,
   Composition,
@@ -36,10 +37,15 @@ import type {
   TimeRange,
   Track,
 } from "./generated/project-schema.js";
-import { validateProject } from "./project.js";
+import { MAX_GAIN, MAX_KEYFRAMES, validateProject } from "./project.js";
 import { dataReferences } from "./project-data.js";
 import { renameVia, rippleTimelineData } from "./edit-data.js";
-import { closeKeys, openKeys } from "./edit-keys.js";
+import {
+  closeKeys,
+  openKeys,
+  TOO_MANY_KEYS,
+  type MovedKeys,
+} from "./edit-keys.js";
 
 /** Why an edit was refused. */
 export type EditErrorCode =
@@ -62,6 +68,8 @@ export type EditErrorCode =
   | "read_through"
   /** A loop cannot start part way through a pass. */
   | "unsupported_time_map"
+  /** A shorter clip would give two keyframes of its time curve the same tick. */
+  | "collapsed_time_map"
   /** The clip's source kind does not belong on that track. */
   | "incompatible_track"
   /** Two clips do not meet at one cut, so there is nothing to roll. */
@@ -72,6 +80,11 @@ export type EditErrorCode =
   | "needs_id"
   /** The edit would read the source before its start or past its recorded end. */
   | "outside_source"
+  /**
+   * A bus value that repeats would be written out as more keyframes than a value holds
+   * (`MAX_KEYFRAMES`).
+   */
+  | "result_too_large"
   /** The edited document breaks a model rule; `problems` says which. */
   | "invalid_result";
 
@@ -173,6 +186,7 @@ export function split(
     ...clip,
     timeline_range: { start: range.start, end: at },
     source_range: sources.left,
+    ...timeCurveWithin(clip, range.start, at),
     ...(audio?.fade_out === undefined
       ? {}
       : { audio: { ...audio, fade_out: 0 } }),
@@ -192,6 +206,7 @@ export function split(
       ...clip,
       timeline_range: { start: at, end: range.end },
       source_range: sources.right,
+      ...timeCurveWithin(clip, at, range.end),
       ...(audio?.fade_in === undefined
         ? {}
         : { audio: { ...audio, fade_in: 0 } }),
@@ -293,6 +308,7 @@ export function rippleTrim(
           },
         }
       : { opened: { at: pivot, length: delta } },
+    extentEnd(project),
   );
 }
 
@@ -345,6 +361,7 @@ export function rippleDelete(
     track.id,
     options.syncTracks,
     { removed: gap },
+    extentEnd(project),
   );
 }
 
@@ -428,11 +445,22 @@ export type EditLimits =
   | { readonly ok: true; readonly min: number; readonly max: number }
   | { readonly ok: false; readonly error: EditError };
 
-/** Source-tick range {@link slip} allows, bounded by the source's start and recorded end. */
+/**
+ * Source-tick range {@link slip} allows, bounded by the source's start and recorded end; for a
+ * clip on a time curve, by its source range around the values of its keyframes.
+ */
 export function slipLimits(project: Project, clipId: string): EditLimits {
   const found = locate(project, clipId);
   if (!found.ok) return found;
   const { clip } = found;
+  if (clip.time_map?.type === "curve") {
+    const values = clip.time_map.keyframes.map((key) => key.source_time);
+    return {
+      ok: true,
+      min: clip.source_range.start - Math.min(...values),
+      max: clip.source_range.end - Math.max(...values),
+    };
+  }
   const length = sourceLength(project, clip.source_id);
   return {
     ok: true,
@@ -446,7 +474,8 @@ export function slipLimits(project: Project, clipId: string): EditLimits {
 
 /**
  * Moves a clip's source window (or a frozen clip's instant) by `delta` source ticks, leaving its
- * timeline placement unchanged. Refused past the source's start or recorded end.
+ * timeline placement unchanged. Refused past the source's start or recorded end. A time curve's
+ * keyframes move inside the clip's source range, which stays; refused where one would leave it.
  */
 export function slip(
   project: Project,
@@ -459,10 +488,31 @@ export function slip(
   if (!found.ok) return found;
   const { track, clip } = found;
   if (delta === 0) return finish(project);
+  const map = clip.time_map ?? { type: "forward" };
+  if (map.type === "curve") {
+    const limits = slipLimits(project, clipId);
+    if (!limits.ok) return limits;
+    if (delta < limits.min || delta > limits.max)
+      return failure(
+        "outside_source",
+        `the time curve of clip ${clipId} would leave its source range`,
+      );
+    return finish(
+      replaceClip(project, track, {
+        ...clip,
+        time_map: {
+          ...map,
+          keyframes: map.keyframes.map((key) => ({
+            ...key,
+            source_time: key.source_time + delta,
+          })),
+        },
+      }),
+    );
+  }
   const source = offset(clip.source_range, delta);
   const outside = outsideSource(project, clip.source_id, source);
   if (outside) return outside;
-  const map = clip.time_map ?? { type: "forward" };
   return finish(
     replaceClip(project, track, {
       ...clip,
@@ -580,7 +630,9 @@ export interface RetimeOptions extends RippleOptions {
 
 /**
  * Sets a clip's timeline length to `duration`. Forward and reversed clips change speed to fit the
- * same source window; frozen clips hold longer or shorter; loops play more or fewer passes.
+ * same source window; frozen clips hold longer or shorter; loops play more or fewer passes. A
+ * time curve's keyframes are scaled from the clip's start whatever `keyframes` says, so the clip
+ * plays the same source in its new length (`collapsed_time_map` when two would share a tick).
  * Refused when the clip's end is in a transition.
  */
 export function retime(
@@ -607,6 +659,18 @@ export function retime(
         `a ${map.type} clip cannot play in reverse`,
       );
     timeMap = { type: options.reverse ? "reverse" : "forward" };
+  }
+  if (map.type === "curve" && duration !== length) {
+    const keyframes = map.keyframes.map((key) => ({
+      ...key,
+      time: range.start + stretched(key.time - range.start, duration, length),
+    }));
+    if (keyframes.some((key, index) => key.time <= keyframes[index - 1]?.time))
+      return failure(
+        "collapsed_time_map",
+        `${duration} ticks would give two keyframes of clip ${clipId}'s time curve one tick`,
+      );
+    timeMap = { ...map, keyframes };
   }
   const end = range.start + duration;
   const delta = end - range.end;
@@ -676,6 +740,7 @@ export function retime(
     delta < 0
       ? { removed: { start: range.end + delta, end: range.end } }
       : { opened: { at: range.end, length: delta } },
+    extentEnd(project),
   );
 }
 
@@ -726,6 +791,7 @@ export function insert(
     trackId,
     options.syncTracks,
     { opened: { at, length } },
+    extentEnd(project),
   );
 }
 
@@ -1232,7 +1298,7 @@ function extensionRoom(
   edge: ClipEdge,
 ): number | undefined {
   const map = clip.time_map ?? { type: "forward" };
-  if (map.type === "freeze" || map.type === "loop") return undefined;
+  if (map.type !== "forward" && map.type !== "reverse") return undefined;
   const source = clip.source_range;
   const timeline = clip.timeline_range;
   // A reversed clip's end reads its source start.
@@ -1373,6 +1439,22 @@ export function withClipId(clip: Clip, id: string): Clip {
   return { ...renameVia(clip, clip.id, id), id };
 }
 
+/** Mirrors `Project::extent`. */
+function extentEnd(project: Project): number {
+  let end = 0;
+  for (const track of project.timeline.tracks) {
+    for (const clip of track.clips ?? [])
+      end = Math.max(end, clip.timeline_range.end);
+    for (const cue of track.captions?.cues ?? [])
+      end = Math.max(end, cue.timeline_range.end);
+    const from = track.captions?.from_words;
+    const set = from && project.data?.find((data) => data.id === from.data);
+    if (set?.kind === "words" && set.anchor.type === "timeline")
+      for (const word of set.words) end = Math.max(end, word.end);
+  }
+  return end;
+}
+
 /** A closing or opening of timeline time. */
 type TimeShift =
   | { readonly removed: TimeRange }
@@ -1388,6 +1470,7 @@ function rippled(
   trackId: string,
   syncTracks: readonly string[] | undefined,
   change: TimeShift,
+  end: number,
 ): EditResult {
   const removed = "removed" in change ? change.removed : undefined;
   const opened = "opened" in change ? change.opened : undefined;
@@ -1403,10 +1486,21 @@ function rippled(
   const everyTrack = project.timeline.tracks.every((track) =>
     reached.has(track.id),
   );
-  const keys = <T>(value: T): T =>
-    (removed
-      ? closeKeys(value as never, [[removed.start, removed.end]])
-      : openKeys(value as never, opened!.at, opened!.length)) as T;
+  let tooMany: string | undefined;
+  const gain = [0, MAX_GAIN] as const;
+  const pan = [-1, 1] as const;
+  const keys = <T>(
+    value: T,
+    range: readonly [number, number],
+    of: string,
+  ): T => {
+    const moved: MovedKeys = removed
+      ? closeKeys(value as never, [[removed.start, removed.end]], end, range)
+      : openKeys(value as never, opened!.at, opened!.length, end, range);
+    if (moved !== TOO_MANY_KEYS) return moved as T;
+    tooMany ??= of;
+    return value;
+  };
   let result: Project = {
     ...synced.project,
     timeline: {
@@ -1417,8 +1511,24 @@ function rippled(
               ...track,
               audio: {
                 ...track.audio,
-                ...(track.audio.gain ? { gain: keys(track.audio.gain) } : {}),
-                ...(track.audio.pan ? { pan: keys(track.audio.pan) } : {}),
+                ...(track.audio.gain
+                  ? {
+                      gain: keys(
+                        track.audio.gain,
+                        gain,
+                        `gain of track ${track.id}`,
+                      ),
+                    }
+                  : {}),
+                ...(track.audio.pan
+                  ? {
+                      pan: keys(
+                        track.audio.pan,
+                        pan,
+                        `pan of track ${track.id}`,
+                      ),
+                    }
+                  : {}),
               },
             }
           : track,
@@ -1429,10 +1539,18 @@ function rippled(
     if (result.audio?.gain)
       result = {
         ...result,
-        audio: { ...result.audio, gain: keys(result.audio.gain) },
+        audio: {
+          ...result.audio,
+          gain: keys(result.audio.gain, gain, "gain of the master bus"),
+        },
       };
     result = rippleTimelineData(result, pivot, delta);
   }
+  if (tooMany !== undefined)
+    return failure(
+      "result_too_large",
+      `the edit writes the repetition of the ${tooMany} out as more than ${MAX_KEYFRAMES} keyframes`,
+    );
   const finished = finish(result);
   return finished.ok
     ? {
@@ -1469,9 +1587,21 @@ function offset(range: TimeRange, delta: number): TimeRange {
 
 /** Moves a clip and its keyframes by `delta`; the composition keeps its own time. */
 function shift(clip: Clip, delta: number): Clip {
+  const map = clip.time_map;
   return {
     ...shiftKeyframes(clip, delta),
     timeline_range: offset(clip.timeline_range, delta),
+    ...(map?.type === "curve"
+      ? {
+          time_map: {
+            ...map,
+            keyframes: map.keyframes.map((key) => ({
+              ...key,
+              time: key.time + delta,
+            })),
+          },
+        }
+      : {}),
   };
 }
 
@@ -1539,6 +1669,34 @@ function stretched(elapsed: number, source: number, timeline: number): number {
   return Number(numerator % denominator < 0n ? quotient - 1n : quotient);
 }
 
+function timeCurveWithin(
+  clip: Clip,
+  start: number,
+  end: number,
+): Pick<Clip, "time_map"> {
+  const map = clip.time_map;
+  if (map?.type !== "curve") return {};
+  const keys = map.keyframes;
+  const holds = (side: Extrapolation | null | undefined) =>
+    (side ?? "hold") === "hold";
+  if (
+    keys.length === 0 ||
+    (!holds(map.before) && start < keys[0].time) ||
+    (!holds(map.after) && end > keys[keys.length - 1].time)
+  )
+    return {};
+  const before = keys.filter((key) => key.time <= start).length;
+  const through = keys.filter((key) => key.time < end).length;
+  const first = Math.max(0, before - 1);
+  const last = Math.min(keys.length, Math.max(through + 1, first + 2));
+  return {
+    time_map: {
+      ...map,
+      keyframes: keys.slice(Math.min(first, Math.max(0, last - 2)), last),
+    },
+  };
+}
+
 /** Source ranges of a clip's two halves at `at`, or `undefined` for a loop. */
 function splitSource(
   clip: Clip,
@@ -1568,6 +1726,7 @@ function splitSource(
       };
     }
     case "freeze":
+    case "curve":
       return { left: source, right: source };
     case "loop":
       return undefined;
@@ -1744,6 +1903,7 @@ function trimmedSource(
       // Reversed: the timeline end plays the source start.
       return { start: at(timeline.end - end), end: at(timeline.end - start) };
     case "freeze":
+    case "curve":
       return source;
     case "loop":
       return start === timeline.start ? source : undefined;

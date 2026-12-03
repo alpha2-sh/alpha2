@@ -63,6 +63,55 @@ export { samples, fallbacks, reserved, why, renderer, fellBack, threads, cpuMs, 
   );
 });
 
+test("an export without video is typed by its request, and its result names no renderer", () => {
+  assert.deepEqual(
+    typeErrors(`
+import {
+  exportProject,
+  type AudioExportProjectRequest,
+  type ExportProjectRequest,
+  type NativeAudioExportResult,
+  type NativeExportResult,
+} from "../dist/index.js";
+
+declare const base: Pick<ExportProjectRequest, "project" | "assets" | "startTicks" | "endTicks" | "frameRate">;
+const audioOnly: AudioExportProjectRequest = {
+  ...base,
+  includeVideo: false,
+  audioCodec: "pcm-s24",
+  output: "mix.wav",
+  stems: [{ node: { bus: "music" }, tap: "pre_fader", output: "music.m4a", audioCodec: "aac" }],
+  onResult: (result: NativeAudioExportResult) => {
+    const none: null = result.renderer ?? result.videoPipeline ?? result.videoEncoder;
+    const samples: number = result.audioFrames + result.performance.realTimeFactor;
+    const stem: string = result.stems[0]?.output ?? "";
+    void [none, samples, stem];
+  },
+};
+const withVideo: ExportProjectRequest = {
+  ...base,
+  output: "out.mp4",
+  stems: [{ node: { track: "dialogue" }, output: "dialogue.wav" }],
+  onResult: (result: NativeExportResult) => {
+    const samples: number | null = result.audioFrames;
+    const codec: string = result.stems[0]?.audioCodec ?? "";
+    void [samples, codec];
+  },
+};
+export const exports: Promise<string>[] = [exportProject(audioOnly), exportProject(withVideo)];
+`),
+    [],
+  );
+  const errors = typeErrors(`
+import type { AudioExportProjectRequest, ExportProjectRequest } from "../dist/index.js";
+
+declare const base: Pick<ExportProjectRequest, "project" | "assets" | "startTicks" | "endTicks" | "frameRate">;
+export const refused: AudioExportProjectRequest = { ...base, includeVideo: false, output: "mix.wav", videoCodec: "h264" };
+`);
+  assert.equal(errors.length, 1, errors.join("\n"));
+  assert.match(errors[0], /'videoCodec' does not exist/);
+});
+
 test("a declared shape mismatch is reported", () => {
   const errors = typeErrors(`
 import type { NativeExportResult } from "../dist/index.js";

@@ -1,13 +1,8 @@
 // Deterministic export: the engine renders offscreen at export quality on its exact rational frame
 // schedule, so no swapchain race can duplicate a frame and a missing source retries in place.
 
+import { ExportFormatError, resolveExportFormat } from "alpha2/containers";
 import {
-  ExportFormatError,
-  offeredAudioCodecs,
-  resolveExportFormat,
-} from "alpha2/containers";
-import {
-  audioEncoderSampleRate,
   canEncodeInSoftware,
   canEncodeVideoTrack,
   MediabunnySink,
@@ -30,6 +25,12 @@ import {
   withSecondaryFailure,
 } from "alpha2/export-failure";
 import { audibleSources } from "./audio.js";
+import {
+  abortStems,
+  chooseAudioCodec,
+  finishStems,
+  openStems,
+} from "./audio-files.js";
 import { exportAudioWriter } from "./export-audio.js";
 import { storageSupport } from "./output.js";
 import { estimatedStagingBytes, minimumExportWorkingSet } from "./staging.js";
@@ -77,6 +78,8 @@ export function resolvedVideoRate({
 /** Maps the browser codec names onto the engine's. */
 export { engineVideoCodec };
 
+export { chooseAudioCodec };
+
 /**
  * Which video codecs this browser encodes for an export at `width`x`height`, `frameRate` and
  * `videoQuality` (default `high`), probed with the configurations the export would open (for H.264:
@@ -112,9 +115,10 @@ export async function probeEncoders(
  * Resolves to the sink's output, the opened output (not yet finished) and the export report. Any
  * failure discards the output and is rethrown as an `ExportFailureError` with its phase; a
  * cancellation rethrows the abort reason. `createSink(options)` makes the muxer (a `MediabunnySink`
- * unless a test supplies another). `videoEncoder: "software"` asks for a software video encoder
- * where available, and `onSoftwareEncoder(available)` reports before rendering whether there is
- * one.
+ * unless a test supplies another). Each stem of `options.stems` is written from the same mix to the
+ * output `openStemOutput` opens, by the sink `createStemSink` makes, and resolves as `stems`.
+ * `videoEncoder: "software"` asks for a software video encoder where available, and
+ * `onSoftwareEncoder(available)` reports before rendering whether there is one.
  */
 export async function exportTimeline({
   supplyFrame,
@@ -128,9 +132,11 @@ export async function exportTimeline({
   range,
   options,
   openOutput,
+  openStemOutput,
   onProgress,
   signal,
   createSink = (sinkOptions) => new MediabunnySink(sinkOptions),
+  createStemSink,
   videoEncoder = "default",
   onSoftwareEncoder,
 }) {
@@ -224,6 +230,7 @@ export async function exportTimeline({
 
   // Audio is written a window ahead of video so the file comes out interleaved.
   let writeAudioThrough = async () => {};
+  let stems = [];
 
   // Staged readbacks and queued encoder frames share one byte budget that must fit one of each.
   const budget = options.memory?.inFlightBytes ?? DEFAULT_IN_FLIGHT_BYTES;
@@ -257,6 +264,26 @@ export async function exportTimeline({
 
   try {
     const videoShare = FRAMES_SHARE;
+    if (!wantsAudio && (options.stems?.length ?? 0) > 0)
+      throw new ExportFailureError({
+        code: "INVALID_INPUT",
+        message:
+          "Stems are written from the export's audio, and this export has none.",
+        origin: "browser",
+        operation: "export",
+        backend: "unknown",
+        phase: "prepare",
+        resource: "unknown",
+      });
+    stems = await openStems({
+      engine,
+      stems: options.stems,
+      sampleRate: settings.sampleRate,
+      audioQuality,
+      durationSeconds: end - start,
+      openStemOutput,
+      ...(createStemSink === undefined ? {} : { createSink: createStemSink }),
+    });
     engine.beginExport(
       BigInt(secondsToTicks(start)),
       BigInt(secondsToTicks(end)),
@@ -271,6 +298,7 @@ export async function exportTimeline({
         engine,
         audioSupplier,
         sink,
+        stems: stems.map((stem) => stem.sink),
         sampleRate: settings.sampleRate,
         signal,
         metrics,
@@ -493,6 +521,7 @@ export async function exportTimeline({
     onProgress?.({ phase: "finalizing", ratio: FRAMES_SHARE });
     const finishStarted = performance.now();
     await sink.finish();
+    const stemArtifacts = await finishStems(stems);
     metrics.finishMs = performance.now() - finishStarted;
     const written = sink.output;
     if (written === null || sink.bytesWritten === 0)
@@ -526,6 +555,12 @@ export async function exportTimeline({
       renderMs,
       frames: produced,
       audio: wantsAudio,
+      stems: stemArtifacts.map(({ node, tap, container, audioCodec }) => ({
+        node,
+        tap,
+        container,
+        audioCodec,
+      })),
       container,
       videoCodec,
       // Named like the native host's result for comparison.
@@ -575,8 +610,9 @@ export async function exportTimeline({
     // One JSON string so DevTools users can copy it without expanding a live object.
     console.log(JSON.stringify(result));
     throwIfAborted(signal);
-    return { written, output, result };
+    return { written, output, stems: stemArtifacts, result };
   } catch (error) {
+    await abortStems(stems, error);
     // Discard first so a muxer that closes its stream on cancel cannot commit a partial file.
     const discarded = output.abort(error).then(
       () => null,
@@ -886,8 +922,6 @@ async function i420VideoFrame(step, timestamp, duration) {
   });
 }
 
-const AUDIO_CODECS = { aac: "AAC", opus: "Opus" };
-
 /**
  * The export's container and video codec, defaulting to `mp4` and its `avc`. A container that does
  * not offer a requested codec (`webm` with `avc`, `mov` with `opus`) is refused before rendering,
@@ -917,42 +951,6 @@ export function exportFormat(options) {
       resource: "unknown",
     });
   }
-}
-
-/**
- * The audio codec and encoder sample rate for the export: `codec` when given, else the first of the
- * container's codecs this browser encodes (AAC then Opus in MP4 and MKV, AAC in MOV, Opus in WebM).
- * Each runs at the project rate where the encoder accepts it, else at the rate a native host would
- * convert to (`audioEncoderSampleRate`), so every project rate exports. A browser that encodes none
- * of them (Safari before 26 has no AudioEncoder; Firefox on Linux has no AAC encoder for MOV) is
- * refused before rendering as `INVALID_INPUT`, since a retry would meet the same browser.
- *
- * @returns {Promise<{ codec: "aac" | "opus", sampleRate: number }>}
- */
-export async function chooseAudioCodec(
-  sampleRate,
-  audioQuality,
-  { container = "mp4", codec: requested } = {},
-) {
-  const candidates =
-    requested === undefined ? offeredAudioCodecs(container) : [requested];
-  for (const codec of candidates) {
-    const encoderRate = await audioEncoderSampleRate(codec, {
-      sampleRate,
-      numberOfChannels: 2,
-      bitrate: resolveAudioBitrate(engineBinding, codec, audioQuality),
-    });
-    if (encoderRate !== null) return { codec, sampleRate: encoderRate };
-  }
-  throw new ExportFailureError({
-    code: "INVALID_INPUT",
-    message: `This browser cannot encode audio for ${container} (${candidates.map((codec) => AUDIO_CODECS[codec]).join(" or ")}, stereo) at ${sampleRate} Hz or at any rate it could be converted to. ${requested === undefined ? "Export without audio, choose another container" : "Choose another audio codec, export without audio"}, or use the native exporter.`,
-    origin: "browser",
-    operation: "export",
-    backend: "unknown",
-    phase: "prepare",
-    resource: "unknown",
-  });
 }
 
 /**

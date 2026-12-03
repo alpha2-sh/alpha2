@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { frameReader, encodeFrame } from "../host-frames.mjs";
 import {
   assetPath,
+  audioAssetPath,
+  audioProjectPath,
   executable,
   extensionsArguments,
   extensionsProjectPath,
@@ -83,6 +85,106 @@ async function overlappingProviderChecks(scratch) {
   }
   console.log(
     `verified overlapping provider sources on ${shards.join("/")} decode shards`,
+  );
+}
+
+function servedExport(request) {
+  const child = spawn(executable, ["serve"], {
+    cwd: root,
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const response = new Promise((resolveResponse, reject) => {
+    const reader = frameReader((message) => {
+      if (message.type === "progress") return;
+      if (message.requestId !== "parity-serve") return;
+      if (message.ok) resolveResponse(message.result);
+      else reject(new Error(`${message.error.code}: ${message.error.message}`));
+    });
+    child.stdout.on("data", (chunk) => reader.push(chunk));
+    child.once("error", reject);
+    child.once("exit", (code) => {
+      if (code !== 0) reject(new Error(`alpha2-host serve exited ${code}`));
+    });
+  });
+  child.stdin.end(
+    encodeFrame({
+      operation: "export",
+      requestId: "parity-serve",
+      ...request,
+    }),
+  );
+  return response;
+}
+
+async function audioOnlyChecks(scratch) {
+  const audioProject = JSON.parse(await readFile(audioProjectPath, "utf8"));
+  const assets = {
+    "image-source": assetPath,
+    "audio-source": audioAssetPath,
+  };
+  const outputs = (name) => ({
+    mix: join(scratch, `${name}-mix.wav`),
+    stem: join(scratch, `${name}-stem.wav`),
+    encoded: join(scratch, `${name}-stem.m4a`),
+  });
+  const cli = outputs("cli");
+  const cliResult = await runJson(
+    executable,
+    [
+      "export",
+      "--project",
+      audioProjectPath,
+      ...Object.entries(assets).flatMap(([id, path]) => [
+        "--asset",
+        `${id}=${path}`,
+      ]),
+      "--no-video",
+      "--audio-codec",
+      "pcm-s24",
+      "--out",
+      cli.mix,
+      "--stem",
+      `track:audio=${cli.stem}`,
+      "--stem",
+      `track:audio:pre=${cli.encoded}`,
+    ],
+    { ALPHA2_RENDERER: "gpu", ALPHA2_GPU_ADAPTER: "no-such-adapter" },
+  );
+  assert.equal(cliResult.result.renderer, null);
+  assert.equal(cliResult.result.videoPipeline, null);
+  assert.equal(cliResult.result.frames, 0);
+  assert.equal(cliResult.result.audioCodec, "pcm-s24");
+  assert.equal(cliResult.result.audioFrames, 19_200);
+  const served = outputs("serve");
+  const servedResult = await servedExport({
+    project: audioProject,
+    assets,
+    startTicks: 0,
+    endTicks: 48_000,
+    frameRate: { num: 30, den: 1 },
+    includeVideo: false,
+    audioCodec: "pcm-s24",
+    output: served.mix,
+    stems: [
+      { node: { track: "audio" }, output: served.stem },
+      { node: { track: "audio" }, tap: "pre_fader", output: served.encoded },
+    ],
+  });
+  assert.deepEqual(
+    servedResult.stems.map((stem) => [stem.tap, stem.audioCodec]),
+    [
+      ["post_fader", "pcm-f32"],
+      ["pre_fader", "aac"],
+    ],
+  );
+  for (const name of ["mix", "stem", "encoded"])
+    assert.deepEqual(
+      await readFile(served[name]),
+      await readFile(cli[name]),
+      `serve and the one-shot CLI must write a byte-identical audio-only ${name}`,
+    );
+  console.log(
+    "verified byte-identical --no-video/--stem and includeVideo: false/stems output, with no GPU adapter",
   );
 }
 
@@ -179,47 +281,27 @@ export async function nativeOutputChecks(scratch, project) {
   console.log("verified independent decoder cursors at concurrency 1/2/4");
   await overlappingProviderChecks(scratch);
 
-  const child = spawn(executable, ["serve"], {
-    cwd: root,
-    stdio: ["pipe", "pipe", "inherit"],
+  await servedExport({
+    project,
+    assets: { "image-source": assetPath },
+    effects: [],
+    startTicks: 0,
+    endTicks: 5_000,
+    frameRate: { num: 24, den: 1 },
+    includeAudio: false,
+    videoCodec: "mpeg4-part2",
+    videoQuality: PINNED_RATE,
+    audioCodec: "aac",
+    output: serveOutput,
   });
-  const response = new Promise((resolveResponse, reject) => {
-    const reader = frameReader((message) => {
-      if (message.type === "progress") return;
-      if (message.requestId !== "parity-serve") return;
-      if (message.ok) resolveResponse(message.result);
-      else reject(new Error(`${message.error.code}: ${message.error.message}`));
-    });
-    child.stdout.on("data", (chunk) => reader.push(chunk));
-    child.once("error", reject);
-    child.once("exit", (code) => {
-      if (code !== 0) reject(new Error(`alpha2-host serve exited ${code}`));
-    });
-  });
-  child.stdin.end(
-    encodeFrame({
-      operation: "export",
-      requestId: "parity-serve",
-      project,
-      assets: { "image-source": assetPath },
-      effects: [],
-      startTicks: 0,
-      endTicks: 5_000,
-      frameRate: { num: 24, den: 1 },
-      includeAudio: false,
-      videoCodec: "mpeg4-part2",
-      videoQuality: PINNED_RATE,
-      audioCodec: "aac",
-      output: serveOutput,
-    }),
-  );
-  await response;
   assert.deepEqual(
     await readFile(serveOutput),
     await readFile(cliOutput),
     "serve and one-shot CLI must produce byte-identical output",
   );
   console.log("verified byte-identical alpha2-host serve/export output");
+
+  await audioOnlyChecks(scratch);
 
   // Naming the resolved rate back must reproduce the file byte for byte.
   const levelArguments = [

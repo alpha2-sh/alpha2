@@ -1,7 +1,7 @@
 //! Where data can be bound. A value's type decides the kinds it can follow, and the clock its
 //! keyframes are on decides the anchors.
 
-use crate::animation::{Keyed, PlaceType, visit_keyed};
+use crate::animation::{Keyed, PlaceType, bindings_of, point_bindings_of, visit_keyed};
 use crate::{
     BindingProblem, Clip, ClipId, Composition, CompositionId, DataAnchor, DataBinding, DataKind,
     DataOwner, DataSet, DataSetId, DataSpace, DataVia, EffectParamType, Generator, MediaKind,
@@ -124,12 +124,8 @@ fn visual_bindings<'v>(
     visual: &'v VisualProperties,
     visit: &mut dyn FnMut(&str, &'v DataBinding, PlaceType),
 ) {
-    if let Some(binding) = visual.position.data() {
-        visit(&format!("{prefix}.position"), binding, PlaceType::Point);
-    }
-    if let Some(binding) = visual.scale.data() {
-        visit(&format!("{prefix}.scale"), binding, PlaceType::Vec2);
-    }
+    point_bindings_of(&format!("{prefix}.position"), &visual.position, visit);
+    bindings_of(&format!("{prefix}.scale"), &visual.scale, visit);
     if let Some(binding) = visual.rotation_degrees.data() {
         visit(
             &format!("{prefix}.rotation_degrees"),
@@ -207,6 +203,7 @@ impl<'a> Places<'a> {
                         Some(&clip.id),
                     )?;
                 }
+                self.check_effects(&owner, "audio.effects", &clip.audio.effects)?;
                 if let Some(correction) = &clip.visual.correction {
                     self.check_correction(&owner, clip, &correction.data)?;
                 }
@@ -218,9 +215,17 @@ impl<'a> Places<'a> {
                     to: transition.to_clip.clone(),
                 };
                 for (name, value) in &transition.effect.params {
-                    if let Some(binding) = value.data() {
-                        let slot = Slot::Param(param_type(&transition.effect, name));
-                        let at = format!("effect.params.{name}");
+                    let mut found = Vec::new();
+                    bindings_of(
+                        &format!("effect.params.{name}"),
+                        value,
+                        &mut |at, binding, place| found.push((at.to_owned(), binding, place)),
+                    );
+                    for (at, binding, place) in found {
+                        let slot = match place {
+                            PlaceType::Effect => Slot::Param(param_type(&transition.effect, name)),
+                            other => slot_of(other),
+                        };
                         self.check(&owner, &at, Clock::Timeline, slot, binding, None)?;
                     }
                 }
@@ -234,6 +239,8 @@ impl<'a> Places<'a> {
                     self.check(&owner, at, Clock::Timeline, Slot::Scalar, binding, None)?;
                 }
             }
+            self.check_sends(&owner, "audio.sends", &track.audio.sends)?;
+            self.check_effects(&owner, "audio.effects", &track.audio.effects)?;
             if let Some(captions) = &track.captions {
                 let mut found = collect(|visit| {
                     crate::text_animation::for_each_keyed_animator(
@@ -268,6 +275,53 @@ impl<'a> Places<'a> {
                 binding,
                 None,
             )?;
+        }
+        self.check_effects(&DataOwner::Master, "audio.effects", &project.audio.effects)?;
+        for bus in &project.audio.buses {
+            let owner = DataOwner::Bus(bus.id.clone());
+            for (at, value) in [("gain", &bus.gain), ("pan", &bus.pan)] {
+                if let Some(binding) = value.data() {
+                    self.check(&owner, at, Clock::Timeline, Slot::Scalar, binding, None)?;
+                }
+            }
+            self.check_sends(&owner, "sends", &bus.sends)?;
+            self.check_effects(&owner, "effects", &bus.effects)?;
+        }
+        Ok(())
+    }
+
+    fn check_effects(
+        &mut self,
+        owner: &DataOwner,
+        at: &str,
+        effects: &'a [crate::AudioEffect],
+    ) -> Result<(), ModelError> {
+        for (index, effect) in effects.iter().enumerate() {
+            let mut bound = Vec::new();
+            effect.for_each_param(&mut |param| {
+                if let Some(binding) = param.value.data() {
+                    bound.push((param.path(), binding));
+                }
+            });
+            for (path, binding) in bound {
+                let at = format!("{at}[{index}].{path}");
+                self.check(owner, &at, Clock::Timeline, Slot::Scalar, binding, None)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_sends(
+        &mut self,
+        owner: &DataOwner,
+        at: &str,
+        sends: &'a [crate::AudioSend],
+    ) -> Result<(), ModelError> {
+        for (index, send) in sends.iter().enumerate() {
+            if let Some(binding) = send.gain.data() {
+                let at = format!("{at}[{index}].gain");
+                self.check(owner, &at, Clock::Timeline, Slot::Scalar, binding, None)?;
+            }
         }
         Ok(())
     }
@@ -328,10 +382,22 @@ impl<'a> Places<'a> {
                     "style.animators",
                     &mut |at, keyed| visit(at, keyed),
                 ),
+                Generator::Effect { effect } => {
+                    crate::lint::effect_keyed(effect, "effect.params", &mut |at, keyed| {
+                        visit(at, keyed);
+                    });
+                }
                 Generator::Fill { .. } => {}
             });
             for (at, binding, place) in found {
-                self.check(&owner, &at, Clock::Picture, slot_of(place), &binding, None)?;
+                let slot = match (place, generator) {
+                    (PlaceType::Effect, Generator::Effect { effect }) => Slot::Param(
+                        at.strip_prefix("effect.params.")
+                            .and_then(|name| param_type(effect, name)),
+                    ),
+                    _ => slot_of(place),
+                };
+                self.check(&owner, &at, Clock::Picture, slot, &binding, None)?;
             }
         }
         Ok(())
@@ -343,6 +409,9 @@ impl<'a> Places<'a> {
             NodeOp::Effect { effect, .. } | NodeOp::Transition { effect, .. } => {
                 param_type(effect, at.strip_prefix("effect.params.")?)
             }
+            NodeOp::Generator {
+                generator: Generator::Effect { effect },
+            } => param_type(effect, at.strip_prefix("generator.effect.params.")?),
             NodeOp::Group { composition, .. } => {
                 let name = at.strip_prefix("controls.")?;
                 let group = self.compositions.get(composition)?;

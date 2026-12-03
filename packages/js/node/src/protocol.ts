@@ -42,10 +42,10 @@ export interface ProtocolError {
 }
 
 /**
- * `frames` while encoding; `finalizing` while the output is flushed and closed; `extract` while an
- * extraction runs.
+ * `frames` while encoding; `samples` instead for an export without video; `finalizing` while the
+ * output is flushed and closed; `extract` while an extraction runs.
  */
-export type ProgressPhase = "frames" | "finalizing" | "extract";
+export type ProgressPhase = "frames" | "samples" | "finalizing" | "extract";
 
 /** Progress of the request `requestId`; `completed` never exceeds `total`. */
 export interface ProgressMessage {
@@ -182,6 +182,7 @@ export function parseHostMessage(header: string): HostMessage {
       (typeof value.total === "number" && value.completed > value.total) ||
       (value.phase !== undefined &&
         value.phase !== "frames" &&
+        value.phase !== "samples" &&
         value.phase !== "finalizing" &&
         !extract) ||
       (extract &&

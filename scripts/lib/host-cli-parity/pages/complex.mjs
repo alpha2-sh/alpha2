@@ -31,10 +31,11 @@ try {
   engine.uploadRgbaImage("still", still.width, still.height, new Uint8Array(still.data.buffer));
   const catalog = JSON.parse(engine.builtinCatalog());
   const used = new Set([
-    ...(project.compositions ?? []).flatMap((composition) => composition.nodes.map((node) => node.op.effect?.id)),
+    ...(project.compositions ?? []).flatMap((composition) => composition.nodes.map((node) => (node.op.effect ?? node.op.generator?.effect)?.id)),
     ...project.timeline.tracks.flatMap((track) => (track.transitions ?? []).map((transition) => transition.effect.id)),
+    ...project.sources.map((source) => source.generator?.effect?.id),
   ]);
-  const unused = [...catalog.effects, ...catalog.transitions].map((entry) => entry.id).filter((id) => !used.has(id));
+  const unused = [...catalog.effects, ...catalog.transitions, ...catalog.generators].map((entry) => entry.id).filter((id) => !used.has(id));
   /** @type {Record<string, [number, number, number]>} */
   const totals = { y: [0, 0, 0], u: [0, 0, 0], v: [0, 0, 0] };
   const histogram = [0, 0, 0, 0];

@@ -9,8 +9,8 @@
 use std::collections::BTreeMap;
 
 use alpha2_model::{
-    Animated, Composition, Easing, EffectValue, LayoutNode, MediaSource, Rgba, TextShadow,
-    TextStroke, Track,
+    Animated, Composition, Easing, EffectValue, Extrapolation, LayoutNode, MediaSource, Rgba,
+    TextShadow, TextStroke, Track,
 };
 use serde::{Deserialize, Serialize};
 
@@ -56,6 +56,10 @@ pub struct VideoSpec {
     /// in the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loudness: Option<Loudness>,
+    /// The part of each frame over which nodes marked `motion_blur` are averaged: the project's
+    /// `settings.shutter`. Default: 180 degrees centred on the frame time, 16 samples.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shutter: Option<alpha2_model::Shutter>,
 }
 
 const fn compose_version() -> u32 {
@@ -349,6 +353,8 @@ pub enum Node {
     Text(Text),
     /// An area painted one color.
     Color(ColorFill),
+    /// An area drawn by a generator: noise, a pattern, or a generator the host registers.
+    Generator(GeneratorNode),
     /// Timed text from cues, a SubRip or WebVTT file, or word timestamps.
     Captions(Captions),
     /// A layout generator: boxes, text and shapes laid out by CSS flexbox and grid.
@@ -488,6 +494,9 @@ pub struct GroupTransform {
     /// right. Default `[0.5, 0.5]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchor: Option<[f32; 2]>,
+    /// Draws the movement with motion blur, averaged over the video's `shutter`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub motion_blur: bool,
 }
 
 /// Children one after another.
@@ -608,10 +617,26 @@ pub enum GridLength {
     LongestLoop,
 }
 
+/// The speed of a video at one time of its node.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SpeedPoint {
+    /// Seconds from the node's start. No point lies before the one it follows; two at one time
+    /// are a jump in speed.
+    pub at: f64,
+    /// Playback speed there: 2 plays twice as fast, 0 holds the frame. 0 or more.
+    pub speed: f64,
+}
+
 /// A video or still file.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a field of the spec's JSON"
+)]
 pub struct Media {
     /// The node's name, for other nodes to refer to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -631,13 +656,36 @@ pub struct Media {
     /// only speed 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
+    /// Speeds of a video over the node's time, for a speed that changes: linear between
+    /// points, the first point's before it and the last point's after it. A speed of 0 holds
+    /// the frame. The video's own length is the time its speeds take to play the trimmed range,
+    /// or the last point's time when they end at 0 before that. Not with a `speed` other than
+    /// 1, `reverse`, a loop, or `stretch` in `when_short` or `when_long`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speed_points: Vec<SpeedPoint>,
     /// Keeps a video's sound at its pitch when `speed` is not 1 (time-stretched instead of
     /// resampled). Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preserve_pitch: Option<bool>,
+    /// Shifts the pitch of a video's sound by this many cents (100 to a semitone), within
+    /// 2,400 either way, without changing its length. It suits speech and intervals of a few
+    /// semitones; music and wide intervals sound rougher. Default 0. A video that loops takes
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_cents: Option<f32>,
     /// Plays a video again from its start while the node lasts. Its `speed` must be 1.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub r#loop: bool,
+    /// Plays a video's trimmed range backward, from `trim_end` to `trim_start`, at its `speed`
+    /// or stretched to fit; a node that outlasts it then holds the frame at `trim_start`. Not
+    /// with `speed_points` or a loop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse: bool,
+    /// What a video shows at a time between two of its frames: `hold` keeps the earlier frame,
+    /// `mix` blends the two by how far the time is between them, which smooths slow motion and a
+    /// frame rate that differs from the output's. Default `hold`. A still takes neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_interpolation: Option<alpha2_model::FrameInterpolation>,
     /// What a video does when the node outlasts it. Default: what its parent asks (a grid's
     /// length rule), else `freeze`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -691,6 +739,10 @@ pub struct Media {
     /// How it goes out, ending at its end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<Motion>,
+    /// Draws its movement (entrance, exit, zoom) with motion blur, averaged over the video's
+    /// `shutter`. What moves inside a video's own picture is not blurred.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub motion_blur: bool,
 }
 
 impl Media {
@@ -704,8 +756,12 @@ impl Media {
             trim_start: None,
             trim_end: None,
             speed: None,
+            speed_points: Vec::new(),
             preserve_pitch: None,
+            pitch_cents: None,
             r#loop: false,
+            reverse: false,
+            frame_interpolation: None,
             volume: None,
             muted: false,
             opacity: None,
@@ -723,6 +779,7 @@ impl Media {
             align: None,
             enter: None,
             exit: None,
+            motion_blur: false,
         }
     }
 }
@@ -811,6 +868,10 @@ pub struct Text {
     /// Reveals the text a word or a line at a time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reveal: Option<Reveal>,
+    /// Draws its movement (entrance, exit) with motion blur, averaged over the video's
+    /// `shutter`. A reveal is not blurred.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub motion_blur: bool,
 }
 
 /// The font sizes a text is fitted between, in pixels.
@@ -1416,6 +1477,41 @@ pub struct ColorFill {
     pub exit: Option<Motion>,
 }
 
+/// An area drawn by a generator. The generator draws the whole picture, which is scaled to the
+/// node's area, and its ramps and keys run over the node's time.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct GeneratorNode {
+    /// The node's name, for other nodes to refer to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The generator: a built-in by its short name (`fractal-noise`) or any generator by its full
+    /// id, under `effect`, with its parameters by name.
+    #[cfg_attr(feature = "schema", schemars(schema_with = "generator_use_reference"))]
+    pub generator: EffectUse,
+    /// Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<f64>,
+    /// Length in seconds. Default: what its parent gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<f64>,
+    /// Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset: Option<Inset>,
+    /// How it comes in at its start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enter: Option<Motion>,
+    /// How it goes out, ending at its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<Motion>,
+}
+
+#[cfg(feature = "schema")]
+fn generator_use_reference(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({ "$ref": "#/$defs/GeneratorUse" })
+}
+
 /// Timed text.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -1710,16 +1806,53 @@ const fn yes() -> bool {
     true
 }
 
-/// A timing curve: `linear`, a CSS name (`ease`, `ease-in`, `ease-out`, `ease-in-out`) or a
-/// project easing object.
+/// A timing curve: a name, a CSS easing function, a spring or a project easing object.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub enum EasingChoice {
-    /// `linear`, `ease`, `ease-in`, `ease-out` or `ease-in-out`, with the CSS curves.
+    /// A name or a CSS easing function. The names are `linear`, `ease`, `ease-in`, `ease-out`,
+    /// `ease-in-out`, `step-start`, `step-end`, and `ease-in-`, `ease-out-` or `ease-in-out-`
+    /// before `sine`, `quad`, `cubic`, `quart`, `quint`, `expo`, `circ`, `back`, `elastic` or
+    /// `bounce`. The functions are `cubic-bezier(x1, y1, x2, y2)`, `steps(count)`,
+    /// `steps(count, position)` with a CSS position word, and `linear(...)` whose points start
+    /// at 0, end at 1 and rise in input.
     Named(String),
+    /// A spring.
+    Spring(SpringChoice),
     /// A project easing.
     Curve(Easing),
+}
+
+/// A mass on a damped spring, released toward its target. The easing is the spring's motion
+/// over the time it takes to stay within a thousandth of the target; an entrance or exit
+/// without a `duration` lasts that long.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SpringChoice {
+    /// `spring`.
+    #[serde(rename = "type")]
+    pub kind: SpringKind,
+    /// The mass, above 0. Default 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mass: Option<f64>,
+    /// The spring constant, above 0.
+    pub stiffness: f64,
+    /// The damping coefficient, above 0.
+    pub damping: f64,
+    /// The velocity at the start, in distances to the target per second. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub velocity: Option<f64>,
+}
+
+/// The tag of a [`SpringChoice`].
+#[derive(Copy, Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SpringKind {
+    /// A spring.
+    Spring,
 }
 
 /// A value over a node's time: a constant, a ramp from one value to another, or keys. Times are
@@ -1791,6 +1924,13 @@ pub struct Ramp<T> {
 pub struct Keys<T> {
     /// The keys, in increasing time; at least one.
     pub keys: Vec<Key<T>>,
+    /// What the value does before the first key: `hold` (the default), `linear`, `repeat`,
+    /// `repeat_offset` or `ping_pong`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Extrapolation>,
+    /// What the value does after the last key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Extrapolation>,
 }
 
 /// One keyed value.

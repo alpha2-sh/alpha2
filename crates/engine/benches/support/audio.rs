@@ -2,9 +2,10 @@
 
 use alpha2_media::{AudioBlock, AudioBlockProvider, AudioSpan, SourceId};
 use alpha2_model::{
-    Animated, AudioEffect, Clip, ClipId, EqBand, EqBandKind, Interpolation, Keyframe, MasterAudio,
-    MediaKind, MediaSource, Project, ProjectId, ProjectSettings, Timeline, Track, TrackId,
-    TrackKind,
+    Animated, AudioBus, AudioEffect, AudioNodeRef, AudioSend, BusId, Clip, ClipId, EqBand,
+    EqBandKind, Extrapolation, Interpolation, Keyframe, LoopMode, MasterAudio, MediaKind,
+    MediaSource, Project, ProjectId, ProjectSettings, SendTap, TimeKeyframe, TimeMap, Timeline,
+    Track, TrackId, TrackKind, ValueBezier,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 
@@ -73,26 +74,147 @@ pub fn retimed(mut project: Project, extra_ticks: i64) -> Project {
     project
 }
 
-/// Sweeps every clip's gain and pan with `interpolation`.
-pub fn automated(mut project: Project, interpolation: Interpolation) -> Project {
+#[derive(Clone, Copy, Debug)]
+pub enum Remap {
+    Bent,
+    Weighted,
+    BentKept,
+    ForwardKept,
+    Looped,
+    RepeatingLine,
+}
+
+pub fn remapped(mut project: Project, remap: Remap) -> Project {
+    let length = SECONDS * TICKS_PER_SECOND;
+    let tenth = TICKS_PER_SECOND / 10;
+    let range =
+        |ticks: i64| TimeRange::new(MediaTime::ZERO, MediaTime::from_ticks(ticks)).expect("range");
+    let key = |time: i64, source_time: i64, interpolation: Interpolation| TimeKeyframe {
+        time: MediaTime::from_ticks(time),
+        source_time: MediaTime::from_ticks(source_time),
+        interpolation,
+    };
+    let curve = |first: Interpolation, (time, source_time): (i64, i64), after: Extrapolation| {
+        TimeMap::Curve {
+            keyframes: vec![
+                key(0, 0, first),
+                key(time, source_time, Interpolation::Linear),
+            ],
+            before: Extrapolation::Hold,
+            after,
+        }
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let (leave, arrive) = (length as f32 * 0.25, length as f32 * -1.75 / 3.0);
+    let ramp = (length, length * 5 / 4);
+    let (time_map, source, preserve_pitch) = match remap {
+        Remap::Bent | Remap::BentKept => (
+            curve(
+                Interpolation::ValueBezier(ValueBezier::unweighted(leave, arrive)),
+                ramp,
+                Extrapolation::Hold,
+            ),
+            range(ramp.1 + tenth),
+            matches!(remap, Remap::BentKept),
+        ),
+        Remap::Weighted => (
+            curve(
+                Interpolation::ValueBezier(ValueBezier::weighted(0.3, leave, 0.6, arrive)),
+                ramp,
+                Extrapolation::Hold,
+            ),
+            range(ramp.1 + tenth),
+            false,
+        ),
+        Remap::ForwardKept => (TimeMap::Forward, range(ramp.1), true),
+        Remap::Looped => (
+            TimeMap::Loop {
+                mode: LoopMode::Repeat,
+            },
+            range(tenth),
+            false,
+        ),
+        Remap::RepeatingLine => (
+            curve(Interpolation::Linear, (tenth, tenth), Extrapolation::Repeat),
+            range(tenth),
+            false,
+        ),
+    };
+    for track in &mut project.timeline.tracks {
+        for clip in &mut track.clips {
+            clip.source_range = source;
+            clip.time_map = time_map.clone();
+            clip.audio.preserve_pitch = preserve_pitch;
+        }
+    }
+    project
+}
+
+/// Sweeps every clip's gain and pan with `interpolation`: once over the clip, or again every
+/// `period` ticks.
+pub fn automated(
+    mut project: Project,
+    interpolation: &Interpolation,
+    period: Option<i64>,
+) -> Project {
     let sweep = |from: f32, to: f32| Animated::Keyframes {
         keyframes: vec![
             Keyframe {
                 time: MediaTime::ZERO,
                 value: from,
-                interpolation,
+                interpolation: interpolation.clone(),
+            },
+            Keyframe {
+                time: MediaTime::from_ticks(period.unwrap_or(SECONDS * TICKS_PER_SECOND)),
+                value: to,
+                interpolation: Interpolation::Hold,
+            },
+        ],
+        before: Extrapolation::Hold,
+        after: if period.is_some() {
+            Extrapolation::Repeat
+        } else {
+            Extrapolation::Hold
+        },
+    };
+    for track in &mut project.timeline.tracks {
+        for clip in &mut track.clips {
+            clip.audio.gain = sweep(0.25, 1.0);
+            clip.audio.pan = sweep(-0.5, 0.5);
+        }
+    }
+    project
+}
+
+/// Gives every clip one peaking band, constant or swept in frequency and gain over the project.
+pub fn banded(mut project: Project, swept: bool) -> Project {
+    let over_the_project = |from: f32, to: f32| {
+        if !swept {
+            return Animated::Constant { value: from };
+        }
+        Animated::keyed(vec![
+            Keyframe {
+                time: MediaTime::ZERO,
+                value: from,
+                interpolation: Interpolation::Linear,
             },
             Keyframe {
                 time: MediaTime::from_ticks(SECONDS * TICKS_PER_SECOND),
                 value: to,
                 interpolation: Interpolation::Hold,
             },
-        ],
+        ])
     };
     for track in &mut project.timeline.tracks {
         for clip in &mut track.clips {
-            clip.audio.gain = sweep(0.25, 1.0);
-            clip.audio.pan = sweep(-0.5, 0.5);
+            clip.audio.effects = vec![AudioEffect::Eq {
+                bands: vec![EqBand {
+                    kind: EqBandKind::Peaking,
+                    frequency_hz: over_the_project(300.0, 3_000.0),
+                    q: 2.0.into(),
+                    gain_db: over_the_project(6.0, -6.0),
+                }],
+            }];
         }
     }
     project
@@ -134,6 +256,87 @@ pub fn lengthened(mut project: Project, seconds: i64) -> Project {
     project
 }
 
+/// Tracks every routed benchmark mixes.
+pub const ROUTED_TRACKS: usize = 32;
+
+/// [`ROUTED_TRACKS`] unity tracks with a reverb, a keyed lookahead compressor and a ducker: on
+/// buses the tracks output and send to and keyed by buses, or without `buses` on the master and
+/// two tracks keyed by tracks, nothing routed.
+pub fn routed(rate: u32, buses: bool) -> Project {
+    let reverb = AudioEffect::Reverb {
+        room_size: 0.6,
+        damping: 0.4,
+        mix: (if buses { 1.0 } else { 0.2 }).into(),
+    };
+    let compressor = |key: AudioNodeRef| AudioEffect::Compressor {
+        threshold_db: (-30.0).into(),
+        ratio: 4.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
+        attack_ms: 5.0,
+        release_ms: 80.0,
+        lookahead_ms: 5.0,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
+        sidechain: Some(key),
+    };
+    let ducker = |key: AudioNodeRef| AudioEffect::Ducker {
+        sidechain: key,
+        threshold: 0.05.into(),
+        depth_db: (-12.0).into(),
+        attack_ms: 10.0,
+        release_ms: 200.0,
+    };
+    let mut project = project(ROUTED_TRACKS, rate, false);
+    if !buses {
+        let track = |index: usize| AudioNodeRef::Track(project.timeline.tracks[index].id.clone());
+        let on_tracks = [compressor(track(2)), ducker(track(3))];
+        project.audio.effects.push(reverb);
+        for (track, effect) in project.timeline.tracks.iter_mut().zip(on_tracks) {
+            track.audio.effects.push(effect);
+        }
+        return project;
+    }
+    let id = |name: &str| BusId::new(name).expect("ID");
+    let send = |to: &str, gain: f32, tap: SendTap| AudioSend {
+        to: id(to),
+        gain: Animated::Constant { value: gain },
+        tap,
+    };
+    for (index, track) in project.timeline.tracks.iter_mut().enumerate() {
+        track.audio.output = Some(id(&format!("group-{}", index % 4)));
+        track.audio.sends = vec![
+            send("room", 0.25, SendTap::PostFader),
+            send("parallel", 0.5, SendTap::PreFader),
+        ];
+    }
+    let mut buses: Vec<AudioBus> = (0..4)
+        .map(|index| {
+            let mut group = AudioBus::new(id(&format!("group-{index}")));
+            group.output = (index < 2).then(|| id("submix"));
+            group
+        })
+        .collect();
+    buses[0]
+        .effects
+        .push(ducker(AudioNodeRef::Bus(id("group-1"))));
+    let mut room = AudioBus::new(id("room"));
+    room.effects.push(reverb);
+    room.sends = vec![send("wide", 0.5, SendTap::PostFader)];
+    let mut parallel = AudioBus::new(id("parallel"));
+    parallel
+        .effects
+        .push(compressor(AudioNodeRef::Bus(id("group-2"))));
+    buses.extend([
+        AudioBus::new(id("wide")),
+        room,
+        parallel,
+        AudioBus::new(id("submix")),
+    ]);
+    project.audio.buses = buses;
+    project
+}
+
 /// `clips` unity clips, one per track; `effects` adds a clip EQ, a track compressor and a master
 /// reverb.
 pub fn project(clips: usize, rate: u32, effects: bool) -> Project {
@@ -160,18 +363,23 @@ pub fn project(clips: usize, rate: u32, effects: bool) -> Project {
                 clip.audio.effects.push(AudioEffect::Eq {
                     bands: vec![EqBand {
                         kind: EqBandKind::Peaking,
-                        frequency_hz: 1_000.0,
-                        q: 0.7,
-                        gain_db: 3.0,
+                        frequency_hz: 1_000.0.into(),
+                        q: 0.7.into(),
+                        gain_db: 3.0.into(),
                     }],
                 });
                 // Below the -20 dBFS sine, so the compressor works on every sample.
                 track.audio.effects.push(AudioEffect::Compressor {
-                    threshold_db: -30.0,
-                    ratio: 4.0,
+                    threshold_db: (-30.0).into(),
+                    ratio: 4.0.into(),
+                    knee_db: 0.0.into(),
+                    makeup_db: 0.0.into(),
                     attack_ms: 5.0,
                     release_ms: 80.0,
                     lookahead_ms: 0.0,
+                    detector: alpha2_model::Detector::Peak,
+                    detector_filter: None,
+                    sidechain: None,
                 });
             }
             track.clips.push(clip);
@@ -183,7 +391,7 @@ pub fn project(clips: usize, rate: u32, effects: bool) -> Project {
         audio.effects.push(AudioEffect::Reverb {
             room_size: 0.6,
             damping: 0.4,
-            mix: 0.2,
+            mix: 0.2.into(),
         });
     }
     Project {

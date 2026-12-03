@@ -25,6 +25,9 @@ MAX_ANIMATOR_SCALE = 10
 MAX_ASPECT_RATIO = 10000
 """Mirrors `alpha2_model::MAX_ASPECT_RATIO`."""
 
+MAX_AUDIO_BUSES = 64
+"""Mirrors `alpha2_model::MAX_AUDIO_BUSES`."""
+
 MAX_AUDIO_CHANNELS = 24
 """Mirrors `alpha2_model::MAX_AUDIO_CHANNELS`."""
 
@@ -33,6 +36,9 @@ MAX_AUDIO_DELAY_MS = 120000
 
 MAX_AUDIO_EFFECTS = 8192
 """Mirrors `alpha2_model::MAX_AUDIO_EFFECTS`."""
+
+MAX_AUDIO_SENDS = 8
+"""Mirrors `alpha2_model::MAX_AUDIO_SENDS`."""
 
 MAX_CANVAS_DIMENSION = 16384
 """Mirrors `alpha2_model::MAX_CANVAS_DIMENSION`."""
@@ -57,6 +63,9 @@ MAX_CAPTION_STYLES = 32
 
 MAX_CHAIN_EFFECTS = 16
 """Mirrors `alpha2_model::MAX_CHAIN_EFFECTS`."""
+
+MAX_CHANNEL_GAIN = 16
+"""Mirrors `alpha2_model::MAX_CHANNEL_GAIN`."""
 
 MAX_CLASS_NAME_BYTES = 64
 """Mirrors `alpha2_model::MAX_CLASS_NAME_BYTES`."""
@@ -121,8 +130,20 @@ MAX_DATA_VALUES = 4000000
 MAX_DATA_WORDS = 200000
 """Mirrors `alpha2_model::MAX_DATA_WORDS`."""
 
+MAX_DELAY_FEEDBACK = 0.95
+"""Mirrors `alpha2_model::MAX_DELAY_FEEDBACK`."""
+
+MAX_DELAY_MS = 2000
+"""Mirrors `alpha2_model::MAX_DELAY_MS`."""
+
 MAX_DERIVED_CUES = 65536
 """Mirrors `alpha2_model::MAX_DERIVED_CUES`."""
+
+MAX_EASING_POINTS = 256
+"""Mirrors `alpha2_model::MAX_EASING_POINTS`."""
+
+MAX_EASING_STEPS = 65536
+"""Mirrors `alpha2_model::MAX_EASING_STEPS`."""
 
 MAX_EFFECT_INPUTS = 8
 """Mirrors `alpha2_model::MAX_EFFECT_INPUTS`."""
@@ -144,6 +165,9 @@ MAX_EQ_GAIN_DB = 36
 
 MAX_EQ_Q = 50
 """Mirrors `alpha2_model::MAX_EQ_Q`."""
+
+MAX_EXPANDER_RANGE_DB = 96
+"""Mirrors `alpha2_model::MAX_EXPANDER_RANGE_DB`."""
 
 MAX_FLEX_FACTOR = 1000000
 """Mirrors `alpha2_model::MAX_FLEX_FACTOR`."""
@@ -181,11 +205,17 @@ MAX_HDR_PEAK_NITS = 10000
 MAX_HIGHLIGHT_TRANSITION = 1200000
 """Mirrors `alpha2_model::MAX_HIGHLIGHT_TRANSITION`."""
 
+MAX_HOLD_MS = 10000
+"""Mirrors `alpha2_model::MAX_HOLD_MS`."""
+
 MAX_INLINED_NODES = 65536
 """Mirrors `alpha2_model::MAX_INLINED_NODES`."""
 
 MAX_KEYFRAMES = 100000
 """Mirrors `alpha2_model::MAX_KEYFRAMES`."""
+
+MAX_KNEE_DB = 24
+"""Mirrors `alpha2_model::MAX_KNEE_DB`."""
 
 MAX_LATEX_BYTES = 4096
 """Mirrors `alpha2_model::MAX_LATEX_BYTES`."""
@@ -232,8 +262,17 @@ MAX_LOOP_PASSES = 65536
 MAX_LOTTIE_DOCUMENT_BYTES = 16777216
 """Mirrors `alpha2_model::MAX_LOTTIE_DOCUMENT_BYTES`."""
 
+MAX_MAKEUP_DB = 24
+"""Mirrors `alpha2_model::MAX_MAKEUP_DB`."""
+
+MAX_MATRIX_GAIN = 4
+"""Mirrors `alpha2_model::MAX_MATRIX_GAIN`."""
+
 MAX_MERGE_LAYERS = 32
 """Mirrors `alpha2_model::MAX_MERGE_LAYERS`."""
+
+MAX_MOTION_PATH_VERTICES = 256
+"""Mirrors `alpha2_model::MAX_MOTION_PATH_VERTICES`."""
 
 MAX_PATH_SUBPATHS = 256
 """Mirrors `alpha2_model::MAX_PATH_SUBPATHS`."""
@@ -246,6 +285,9 @@ MAX_PDF_DOCUMENT_BYTES = 268435456
 
 MAX_PDF_PAGES = 10000
 """Mirrors `alpha2_model::MAX_PDF_PAGES`."""
+
+MAX_PITCH_CENTS = 2400
+"""Mirrors `alpha2_model::MAX_PITCH_CENTS`."""
 
 MAX_POLYSTAR_POINTS = 100
 """Mirrors `alpha2_model::MAX_POLYSTAR_POINTS`."""
@@ -271,9 +313,6 @@ MAX_RUN_CLASSES = 8
 MAX_SAMPLE_RATE = 96000
 """Mirrors `alpha2_model::MAX_SAMPLE_RATE`."""
 
-MAX_SELECTED_CHANNELS = 2
-"""Mirrors `alpha2_model::MAX_SELECTED_CHANNELS`."""
-
 MAX_SEQUENCE_FRAMES = 100000
 """Mirrors `alpha2_model::MAX_SEQUENCE_FRAMES`."""
 
@@ -282,6 +321,15 @@ MAX_SHAPE_DEPTH = 32
 
 MAX_SHAPE_ITEMS = 1024
 """Mirrors `alpha2_model::MAX_SHAPE_ITEMS`."""
+
+MAX_SHUTTER_ANGLE_DEGREES = 720
+"""Mirrors `alpha2_model::MAX_SHUTTER_ANGLE_DEGREES`."""
+
+MAX_SHUTTER_PHASE_DEGREES = 360
+"""Mirrors `alpha2_model::MAX_SHUTTER_PHASE_DEGREES`."""
+
+MAX_SHUTTER_SAMPLES = 64
+"""Mirrors `alpha2_model::MAX_SHUTTER_SAMPLES`."""
 
 MAX_SUPPLIED_FILES = 1024
 """Mirrors `alpha2_model::MAX_SUPPLIED_FILES`."""
@@ -379,6 +427,9 @@ MIN_RANGE_PERCENT = -100
 MIN_SAMPLE_RATE = 8000
 """Mirrors `alpha2_model::MIN_SAMPLE_RATE`."""
 
+MIN_SHUTTER_SAMPLES = 2
+"""Mirrors `alpha2_model::MIN_SHUTTER_SAMPLES`."""
+
 REVERB_DELAY_MS = 160
 """Mirrors `alpha2_model::REVERB_DELAY_MS`."""
 
@@ -419,6 +470,9 @@ DATA_INTERPOLATION_VALUES: tuple[DataInterpolation, ...] = ("hold", "linear")
 DATA_SPACE_VALUES: tuple[DataSpace, ...] = ("picture", "canvas")
 """Every `DataSpace`, in the model's order."""
 
+DETECTOR_VALUES: tuple[Detector, ...] = ("peak", "rms")
+"""Every `Detector`, in the model's order."""
+
 DISPLAY_VALUES: tuple[Display, ...] = ("flex", "grid")
 """Every `Display`, in the model's order."""
 
@@ -428,8 +482,14 @@ DYNAMIC_RANGE_VALUES: tuple[DynamicRange, ...] = ("sdr", "hdr")
 EFFECT_RESOURCE_KIND_VALUES: tuple[EffectResourceKind, ...] = ("lut3d",)
 """Every `EffectResourceKind`, in the model's order."""
 
-EQ_BAND_KIND_VALUES: tuple[EqBandKind, ...] = ("peaking", "low_pass", "high_pass")
+EQ_BAND_KIND_VALUES: tuple[EqBandKind, ...] = ("peaking", "low_pass", "high_pass", "low_shelf", "high_shelf", "notch", "band_pass", "all_pass")
 """Every `EqBandKind`, in the model's order."""
+
+EXTRAPOLATION_VALUES: tuple[Extrapolation, ...] = ("hold", "linear", "repeat", "repeat_offset", "ping_pong")
+"""Every `Extrapolation`, in the model's order."""
+
+EXTRAPOLATION_WITHOUT_OFFSET_VALUES: tuple[ExtrapolationWithoutOffset, ...] = ("hold", "linear", "repeat", "ping_pong")
+"""Every `ExtrapolationWithoutOffset`, in the model's order."""
 
 FADE_SHAPE_VALUES: tuple[FadeShape, ...] = ("linear", "equal_power")
 """Every `FadeShape`, in the model's order."""
@@ -446,6 +506,9 @@ FLEX_WRAP_VALUES: tuple[FlexWrap, ...] = ("nowrap", "wrap")
 FONT_STYLE_VALUES: tuple[FontStyle, ...] = ("normal", "italic", "oblique")
 """Every `FontStyle`, in the model's order."""
 
+FRAME_INTERPOLATION_VALUES: tuple[FrameInterpolation, ...] = ("hold", "mix")
+"""Every `FrameInterpolation`, in the model's order."""
+
 GRID_AUTO_FLOW_VALUES: tuple[GridAutoFlow, ...] = ("row", "column", "row_dense", "column_dense")
 """Every `GridAutoFlow`, in the model's order."""
 
@@ -454,6 +517,9 @@ HDR_SOURCES_VALUES: tuple[HdrSources, ...] = ("tone_map", "reject")
 
 HIGHLIGHT_GAP_VALUES: tuple[HighlightGap, ...] = ("hold", "hide")
 """Every `HighlightGap`, in the model's order."""
+
+HOLD_EXTRAPOLATION_VALUES: tuple[HoldExtrapolation, ...] = ("hold", "repeat", "ping_pong")
+"""Every `HoldExtrapolation`, in the model's order."""
 
 JUSTIFY_CONTENT_VALUES: tuple[JustifyContent, ...] = ("start", "center", "end", "space_between", "space_around", "space_evenly")
 """Every `JustifyContent`, in the model's order."""
@@ -482,6 +548,9 @@ MEDIA_KIND_VALUES: tuple[MediaKind, ...] = ("video", "audio", "image", "generate
 MISSING_FRAMES_VALUES: tuple[MissingFrames, ...] = ("reject", "hold", "blank")
 """Every `MissingFrames`, in the model's order."""
 
+ORIENT_VALUES: tuple[Orient, ...] = ("none", "path")
+"""Every `Orient`, in the model's order."""
+
 OVERFLOW_VALUES: tuple[Overflow, ...] = ("visible", "hidden")
 """Every `Overflow`, in the model's order."""
 
@@ -500,8 +569,14 @@ RANGE_UNITS_VALUES: tuple[RangeUnits, ...] = ("percent", "index")
 RUN_STATE_VALUES: tuple[RunState, ...] = ("upcoming", "active", "spoken")
 """Every `RunState`, in the model's order."""
 
+SEND_TAP_VALUES: tuple[SendTap, ...] = ("post_fader", "pre_fader")
+"""Every `SendTap`, in the model's order."""
+
 SPREAD_VALUES: tuple[Spread, ...] = ("pad", "repeat", "reflect")
 """Every `Spread`, in the model's order."""
+
+STEP_POSITION_VALUES: tuple[StepPosition, ...] = ("start", "end", "none", "both")
+"""Every `StepPosition`, in the model's order."""
 
 TEXT_ALIGN_VALUES: tuple[TextAlign, ...] = ("start", "center", "end")
 """Every `TextAlign`, in the model's order."""
@@ -560,9 +635,23 @@ class AnimatedConstant(TypedDict, Generic[T]):
 class AnimatedKeyframes(TypedDict, Generic[T]):
     """Values evaluated from their keyframe sequence."""
 
+    after: NotRequired[Extrapolation]
+    """What the value does after the last keyframe."""
+    before: NotRequired[Extrapolation]
+    """What the value does before the first keyframe."""
     keyframes: list[Keyframe[T]]
-    """Strictly ascending keyframes. The evaluator clamps outside the sequence."""
+    """Strictly ascending keyframes."""
     mode: Literal["keyframes"]
+
+
+class AnimatedSplit(TypedDict):
+    """One animated number per component, each with its own keyframes, curves and
+    extrapolation, or its own data binding.
+    """
+
+    channels: list[Animated[float]]
+    """The components in order: `x` then `y`, or an effect vector's components."""
+    mode: Literal["split"]
 
 
 class AnimatedData(TypedDict):
@@ -585,8 +674,10 @@ class AnimatedData(TypedDict):
     """
 
 
-Animated: TypeAlias = "AnimatedConstant[T] | AnimatedKeyframes[T] | AnimatedData"
-"""A value that is constant, controlled by sorted keyframes, or following a data set."""
+Animated: TypeAlias = "AnimatedConstant[T] | AnimatedKeyframes[T] | AnimatedSplit | AnimatedData"
+"""A value that is constant, controlled by sorted keyframes, split into one animated number per
+component, or following a data set.
+"""
 
 
 class AnimatedPointConstant(TypedDict):
@@ -600,9 +691,61 @@ class AnimatedPointConstant(TypedDict):
 class AnimatedPointKeyframes(TypedDict):
     """Values evaluated from their keyframe sequence."""
 
+    after: NotRequired[Extrapolation]
+    """What the value does after the last keyframe. `linear` continues along the path's end
+    tangent.
+    """
+    before: NotRequired[Extrapolation]
+    """What the value does before the first keyframe. `linear` continues along the path's
+    start tangent.
+    """
     keyframes: list[PointKeyframe]
-    """Strictly ascending keyframes. The evaluator clamps outside the sequence."""
+    """Strictly ascending keyframes."""
     mode: Literal["keyframes"]
+
+
+class AnimatedPointSplit(TypedDict):
+    """One animated number per axis, each with its own keyframes, curves and extrapolation, or
+    its own data binding. The value has no spatial path of its own: it is wherever the two
+    numbers put it.
+    """
+
+    channels: list[Animated[float]]
+    """The `x` value, then the `y` value."""
+    mode: Literal["split"]
+
+
+class AnimatedPointPathPathSubpathsItem(TypedDict):
+    closed: NotRequired[bool]
+    """Whether a segment joins the last vertex back to the first.
+
+    Default: `false`.
+    """
+    vertices: list[PathVertex]
+    """The vertices, in order."""
+
+
+class AnimatedPointPathPath(TypedDict):
+    """The path, in the position's own space: one subpath of 2 to
+    `MAX_MOTION_PATH_VERTICES` vertices.
+    """
+
+    subpaths: list[AnimatedPointPathPathSubpathsItem]
+
+
+class AnimatedPointPath(TypedDict):
+    """A point a fraction of the way along a path."""
+
+    distance: Animated[float]
+    """The fraction of the path's length travelled, measured as it shows on screen. Clamped to
+    `0..=1` on an open path; on a closed one it wraps, so 1.25 is a quarter of the way
+    round again.
+    """
+    mode: Literal["path"]
+    path: AnimatedPointPathPath
+    """The path, in the position's own space: one subpath of 2 to
+    `MAX_MOTION_PATH_VERTICES` vertices.
+    """
 
 
 class AnimatedPointData(TypedDict):
@@ -625,7 +768,7 @@ class AnimatedPointData(TypedDict):
     """
 
 
-AnimatedPoint: TypeAlias = "AnimatedPointConstant | AnimatedPointKeyframes | AnimatedPointData"
+AnimatedPoint: TypeAlias = "AnimatedPointConstant | AnimatedPointKeyframes | AnimatedPointSplit | AnimatedPointPath | AnimatedPointData"
 """A position that can move along curves between its keyframes.
 
 Its JSON is an `Animated<Vec2>` plus optional spatial tangents per keyframe. With them,
@@ -641,6 +784,49 @@ Grouping.
 """
 
 
+class AudioBus(TypedDict):
+    """A named bus: it sums what tracks and other buses route into it, runs its effects, and
+    outputs through its fader to another bus or the master.
+    """
+
+    effects: NotRequired[list[AudioEffect]]
+    """Ordered effects applied to the summed input, at most `MAX_CHAIN_EFFECTS`.
+
+    Default: `[]`.
+    """
+    gain: NotRequired[Animated[float]]
+    """Animated linear bus amplitude constrained to `0..=MAX_GAIN`.
+
+    Default: `{"mode":"constant","value":1}`.
+    """
+    id: BusId
+    """Stable identity, unique among the project's buses."""
+    muted: NotRequired[bool]
+    """Silences this bus on its output, its sends and as a key.
+
+    Default: `false`.
+    """
+    name: NotRequired[str]
+    """Display name.
+
+    Default: `""`.
+    """
+    output: NotRequired[BusId | None]
+    """The bus this one outputs to; absent is the master."""
+    pan: NotRequired[Animated[float]]
+    """Animated stereo position applied after the effects, from `-1` (left) to `1` (right).
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    sends: NotRequired[list[AudioSend]]
+    """Copies of this bus's signal sent into other buses, at most `MAX_AUDIO_SENDS`."""
+    solo: NotRequired[bool]
+    """Restricts the mix to what flows through soloed tracks and buses when any sets this.
+
+    Default: `false`.
+    """
+
+
 class AudioEffectEq(TypedDict):
     """Cascaded biquad sections."""
 
@@ -650,22 +836,145 @@ class AudioEffectEq(TypedDict):
 
 
 class AudioEffectCompressor(TypedDict):
-    """Lookahead dynamic range compression."""
+    """Lookahead dynamic range compression with linked channels.
+
+    With the level `x`, the threshold `T`, the ratio `R` and the knee `W` in decibels, the
+    gain is 0 dB while `2 (x - T) < -W`, `(1/R - 1) (x - T + W/2)^2 / (2 W)` while
+    `2 |x - T| <= W`, and `T + (x - T) / R - x` above; the makeup gain is added to it.
+    """
 
     attack_ms: float
     """Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
+    detector: NotRequired[Detector]
+    """How the level is measured.
+
+    Default: `"peak"`.
+    """
+    detector_filter: NotRequired[DetectorFilter | None]
+    """A filter before the detector."""
+    knee_db: NotRequired[Animated[float]]
+    """Animated width of the knee centred on the threshold, in decibels from 0 (a hard
+    knee) to `MAX_KNEE_DB`.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
     lookahead_ms: NotRequired[float]
     """Lookahead in milliseconds, at most `MAX_LOOKAHEAD_MS`. Reported as graph latency.
 
     Default: `0`.
     """
-    ratio: float
-    """Downward ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`."""
+    makeup_db: NotRequired[Animated[float]]
+    """Animated gain applied after the reduction, in decibels, at most `MAX_MAKEUP_DB`
+    either way.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    ratio: Animated[float]
+    """Animated downward ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`."""
     release_ms: float
     """Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
-    threshold_db: float
-    """Level above which gain reduction begins, in decibels from `MIN_LEVEL_DB` to 0."""
+    sidechain: NotRequired[AudioNodeRef | None]
+    """The track or bus whose level drives the reduction; absent, the effect's own input."""
+    threshold_db: Animated[float]
+    """Animated level above which gain reduction begins, in decibels from `MIN_LEVEL_DB`
+    to 0.
+    """
     type: Literal["compressor"]
+
+
+class AudioEffectExpander(TypedDict):
+    """Downward expansion with linked channels; with a high ratio, a gate.
+
+    The level is a peak follower with the attack and release times. Under the threshold
+    `T` a level `x` in decibels asks for `min((T - x) (R - 1), range_db)` decibels of
+    attenuation. The gain opens with the attack time; before it closes it holds for
+    `hold_ms`, then closes with the release time.
+    """
+
+    attack_ms: float
+    """Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
+    detector_filter: NotRequired[DetectorFilter | None]
+    """A filter before the detector."""
+    hold_ms: NotRequired[float]
+    """Hold time in milliseconds, at most `MAX_HOLD_MS`.
+
+    Default: `0`.
+    """
+    lookahead_ms: NotRequired[float]
+    """Lookahead in milliseconds, at most `MAX_LOOKAHEAD_MS`. Reported as graph latency.
+
+    Default: `0`.
+    """
+    range_db: NotRequired[Animated[float]]
+    """Animated limit of the attenuation, in decibels from 0 to
+    `MAX_EXPANDER_RANGE_DB`, which is the default.
+
+    Default: `{"mode":"constant","value":96}`.
+    """
+    ratio: Animated[float]
+    """Animated ratio, from one (unity) to `MAX_COMPRESSOR_RATIO`: under the threshold
+    the output falls this many decibels for each decibel the level falls.
+    """
+    release_ms: float
+    """Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
+    sidechain: NotRequired[AudioNodeRef | None]
+    """The track or bus whose level drives the gain; absent, the effect's own input."""
+    threshold_db: Animated[float]
+    """Animated level below which attenuation begins, in decibels from `MIN_LEVEL_DB`
+    to 0.
+    """
+    type: Literal["expander"]
+
+
+class AudioEffectDelay(TypedDict):
+    """A feedback delay line: each channel repeats after `time_ms`. With the sample `x` and
+    the line's oldest sample `d`, the line takes `x + feedback * d` and the output is
+    `x * (1 - mix) + d * mix`. It adds no latency.
+    """
+
+    feedback: Animated[float]
+    """Animated share of the delayed signal fed back into the line, from 0 to
+    `MAX_DELAY_FEEDBACK`.
+    """
+    mix: Animated[float]
+    """Animated wet mix, in `0..=1`."""
+    time_ms: float
+    """Delay time in milliseconds, from 1 to `MAX_DELAY_MS`."""
+    type: Literal["delay"]
+
+
+class AudioEffectMatrix(TypedDict):
+    """A two-by-two gain matrix over the stereo pair: the left output is
+    `left[0] * L + left[1] * R` and the right `right[0] * L + right[1] * R`. Width, swap,
+    mono, polarity and balance are settings of it. A mono mix takes
+    `((left[0] + left[1]) + (right[0] + right[1])) / 2` times the sample.
+    """
+
+    left: list[Animated[float]]
+    """The animated gains the left output takes from left and right, each at most
+    `MAX_MATRIX_GAIN` either way.
+    """
+    right: list[Animated[float]]
+    """The animated gains the right output takes from left and right, each at most
+    `MAX_MATRIX_GAIN` either way.
+    """
+    type: Literal["matrix"]
+
+
+class AudioEffectDucker(TypedDict):
+    """Lowers the signal while its key sounds."""
+
+    attack_ms: float
+    """Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
+    depth_db: Animated[float]
+    """Animated maximum attenuation in decibels, from `MIN_LEVEL_DB` to 0."""
+    release_ms: float
+    """Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
+    sidechain: AudioNodeRef
+    """The track or bus whose level drives the attenuation."""
+    threshold: Animated[float]
+    """Animated linear key level above which attenuation begins. Positive."""
+    type: Literal["ducker"]
 
 
 class AudioEffectReverb(TypedDict):
@@ -673,30 +982,52 @@ class AudioEffectReverb(TypedDict):
 
     damping: float
     """High-frequency damping, in `0..=1`."""
-    mix: float
-    """Wet mix, in `0..=1`."""
+    mix: Animated[float]
+    """Animated wet mix, in `0..=1`."""
     room_size: float
     """Room size, in `0..=1`."""
     type: Literal["reverb"]
 
 
-AudioEffect: TypeAlias = "AudioEffectEq | AudioEffectCompressor | AudioEffectReverb"
-"""A serializable single-input audio effect applied to a clip or track bus.
+AudioEffect: TypeAlias = "AudioEffectEq | AudioEffectCompressor | AudioEffectExpander | AudioEffectDelay | AudioEffectMatrix | AudioEffectDucker | AudioEffectReverb"
+"""A serializable audio effect applied to a clip, a track, a bus or the master.
 
-Sidechain ducking takes a second input, so it is authored per track through `Ducking`.
+An effect with a `sidechain` follows the level of that track or bus instead of its own
+input: its signal after its effects and before its fader and pan. A clip's effects take
+none.
+
+A parameter documented as animated is keyed in timeline time and evaluated at every 32nd
+sample of the effect's own input, counted from timeline zero; the effect moves in a straight
+line between two such points. A constant parameter keeps its exact value.
 """
+
+
+class AudioNodeRefVariant1(TypedDict):
+    """A track."""
+
+    track: TrackId
+
+
+class AudioNodeRefVariant2(TypedDict):
+    """A bus."""
+
+    bus: BusId
+
+
+AudioNodeRef: TypeAlias = "AudioNodeRefVariant1 | AudioNodeRefVariant2"
+"""A track or a bus, named by its id."""
 
 
 class AudioProperties(TypedDict):
     """Per-clip audio presentation controls."""
 
-    channels: NotRequired[list[int] | None]
-    """The stream's channels the clip plays, by index. One index plays that channel as a mono
-    source; two play a stereo pair, left then right. Absent plays every channel, folded by
-    speaker position. At most two distinct indices.
+    channel_map: NotRequired[ChannelMap | None]
+    """What each project channel plays of the stream's channels. Absent plays every channel,
+    folded by speaker position.
     """
     effects: NotRequired[list[AudioEffect]]
-    """Ordered single-input effects applied before the track bus, at most `MAX_CHAIN_EFFECTS`.
+    """Ordered effects applied before the track bus, at most `MAX_CHAIN_EFFECTS`. None takes
+    a `sidechain`.
 
     Default: `[]`.
     """
@@ -705,13 +1036,18 @@ class AudioProperties(TypedDict):
 
     Default: `0`.
     """
+    fade_in_shape: NotRequired[FadeShape]
+    """Curve of the fade in.
+
+    Default: `"linear"`.
+    """
     fade_out: NotRequired[MediaTime]
     """Fade-out duration measured back from the clip's timeline end. Non-negative.
 
     Default: `0`.
     """
-    fade_shape: NotRequired[FadeShape]
-    """Curve used by both fades.
+    fade_out_shape: NotRequired[FadeShape]
+    """Curve of the fade out.
 
     Default: `"linear"`.
     """
@@ -730,6 +1066,14 @@ class AudioProperties(TypedDict):
 
     Default: `{"mode":"constant","value":0}`.
     """
+    pitch_cents: NotRequired[float]
+    """Shifts the clip's pitch by this many cents (100 to a semitone, 1,200 to an octave) without
+    changing its length, within `MAX_PITCH_CENTS` either way. With `preserve_pitch` the
+    result sits this far from the source's pitch; without it, this far from the pitch the
+    clip's speed gives. The shift time-stretches and then resamples, so formants move with
+    the pitch: it suits speech and intervals of a few semitones, and sounds rougher on music
+    and over wide intervals. No effect on loops or on freezes.
+    """
     preserve_pitch: NotRequired[bool]
     """Keeps the clip's pitch when its speed is not 1 by time-stretching instead of resampling.
     No effect at speed 1, on loops or on freezes.
@@ -738,6 +1082,23 @@ class AudioProperties(TypedDict):
     """The source's audio stream the clip plays, counted from 0 over the file's audio streams in
     container order. Absent plays the stream the host picks by default.
     """
+
+
+class AudioSend(TypedDict):
+    """A copy of a track's or bus's signal added into a bus."""
+
+    gain: NotRequired[Animated[float]]
+    """Animated linear amplitude of the copy, constrained to `0..=MAX_GAIN`.
+
+    Default: `{"mode":"constant","value":1}`.
+    """
+    tap: NotRequired[SendTap]
+    """Where the copy is taken.
+
+    Default: `"post_fader"`.
+    """
+    to: BusId
+    """The bus that receives the copy."""
 
 
 class AudioStreamShape(TypedDict):
@@ -768,6 +1129,10 @@ class BlockEllipsisVariant3(TypedDict):
 
 BlockEllipsis: TypeAlias = "Literal[\"no_ellipsis\", \"ellipsis\"] | BlockEllipsisVariant3"
 """What ends a line that a clamp cuts, as CSS `block-ellipsis`."""
+
+
+BusId: TypeAlias = str
+"""A stable audio-bus identifier."""
 
 
 CacheIntent: TypeAlias = Literal["auto", "pin", "bypass"]
@@ -823,6 +1188,34 @@ class CaptionsFromWords(TypedDict):
     """
 
 
+class ChannelMap(TypedDict):
+    """What the left and right channels play of a stream's channels: each a sum of weighted
+    channels, where terms naming one channel add. A mono project plays the average of the two
+    rows. At least one row has a term.
+    """
+
+    left: list[ChannelTerm]
+    """What the left channel plays, at most `alpha2_media::MAX_AUDIO_CHANNELS` terms; empty is
+    silence.
+    """
+    right: list[ChannelTerm]
+    """What the right channel plays, at most `alpha2_media::MAX_AUDIO_CHANNELS` terms; empty
+    is silence.
+    """
+
+
+class ChannelTerm(TypedDict):
+    """One channel of a stream and its weight in a row of a `ChannelMap`."""
+
+    channel: int
+    """A channel of the stream, by index from 0, below `alpha2_media::MAX_AUDIO_CHANNELS`."""
+    gain: NotRequired[float]
+    """Its weight, at most `MAX_CHANNEL_GAIN` either way; negative inverts polarity.
+
+    Default: `1`.
+    """
+
+
 class Clip(TypedDict):
     """A reference to a source over independent timeline and source ranges."""
 
@@ -843,6 +1236,11 @@ class Clip(TypedDict):
 
     Default: `null`.
     """
+    frame_interpolation: NotRequired[FrameInterpolation]
+    """What the clip shows at a source time between two frames of its source. Has no effect on a
+    source without frames (a still, a generated, composition or adjustment source). Clips of a
+    video track only.
+    """
     id: ClipId
     """Stable clip identity."""
     masks: NotRequired[list[ShapeMask]]
@@ -855,6 +1253,10 @@ class Clip(TypedDict):
     """Another visual clip whose picture sets where this clip is visible.
 
     Default: `null`.
+    """
+    motion_blur: NotRequired[bool]
+    """Whether the motion of the clip's transform is averaged over the project's shutter. The
+    picture placed is the one at the frame time. Has no effect on a clip without a picture.
     """
     source_id: SourceId
     """Source consumed by this clip."""
@@ -901,8 +1303,8 @@ class ClipComposition(TypedDict):
 
 
 class ClipEffect(TypedDict):
-    """One versioned effect invocation: a composition's effect or transition node, or a timeline
-    transition.
+    """One versioned effect invocation: a composition's effect or transition node, a timeline
+    transition, or an effect generator.
     """
 
     id: str
@@ -913,10 +1315,11 @@ class ClipEffect(TypedDict):
     params: NotRequired[dict[str, Animated[EffectValue]]]
     """Named parameter values, constant or keyframed. Omitted entries use definition defaults.
 
-    Keyframe times are composition times in a composition node and timeline times in a
-    timeline transition. A parameter's keyframes share one value type, and `enum` and `bool`
-    keyframes only hold. Interpolated overshoot is clamped to the parameter's range; an
-    authored value outside it is an error.
+    Keyframe times are composition times in a composition node, timeline times in a
+    timeline transition and picture times in a generator, whose parameters take no data. A
+    parameter's keyframes share one value type, and `enum` and `bool` keyframes only hold.
+    Interpolated overshoot is clamped to the parameter's range; an authored value outside it
+    is an error.
 
     Default: `{}`.
     """
@@ -1294,23 +1697,25 @@ class DataWord(TypedDict):
     """The word, non-empty, at most `MAX_DATA_LABEL_BYTES` bytes."""
 
 
+Detector: TypeAlias = Literal["peak", "rms"]
+"""How a compressor measures the level it compresses by."""
+
+
+class DetectorFilter(TypedDict):
+    """One static filter before a compressor's or expander's level detector, so that only a band
+    of the detected signal drives the gain. A compressor with a high-pass here is a de-esser.
+    """
+
+    frequency_hz: float
+    """Centre or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`."""
+    kind: EqBandKind
+    """Filter shape. A peaking or shelving shape has a gain of 0 dB."""
+    q: float
+    """Resonance, within `EQ_Q_RANGE`."""
+
+
 Display: TypeAlias = Literal["flex", "grid"]
 """How a box lays its children out."""
-
-
-class Ducking(TypedDict):
-    """Sidechain ducking authored on the track that is attenuated."""
-
-    attack_ms: float
-    """Attack time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
-    depth_db: float
-    """Maximum attenuation in decibels, from `MIN_LEVEL_DB` to 0."""
-    release_ms: float
-    """Release time in milliseconds, positive and at most `MAX_ENVELOPE_MS`."""
-    sidechain_track: TrackId
-    """Track whose mixed output drives the envelope follower."""
-    threshold: float
-    """Linear level above which attenuation begins. Positive."""
 
 
 DynamicRange: TypeAlias = Literal["sdr", "hdr"]
@@ -1328,20 +1733,51 @@ class EasingCubicBezier(TypedDict):
 
     type: Literal["cubic_bezier"]
     x1: float
-    """Horizontal coordinate of the first control point, in `0..=1`."""
+    """Horizontal coordinate of the first control point."""
     x2: float
-    """Horizontal coordinate of the second control point, in `0..=1`."""
+    """Horizontal coordinate of the second control point."""
     y1: float
     """Vertical coordinate of the first control point."""
     y2: float
     """Vertical coordinate of the second control point."""
 
 
-Easing: TypeAlias = "EasingLinear | EasingCubicBezier"
+class EasingSteps(TypedDict):
+    """Progress rises in equal steps, as CSS `steps()`."""
+
+    count: int
+    """How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`."""
+    position: NotRequired[StepPosition]
+    """Where the curve rises."""
+    type: Literal["steps"]
+
+
+class EasingPoints(TypedDict):
+    """Progress follows straight lines through a table of points, as CSS `linear()`: from
+    `(0, 0)` through each point to `(1, 1)`.
+    """
+
+    points: list[EasingPoint]
+    """The points between the two ends, rising strictly in `x`; at most
+    `MAX_EASING_POINTS`.
+    """
+    type: Literal["points"]
+
+
+Easing: TypeAlias = "EasingLinear | EasingCubicBezier | EasingSteps | EasingPoints"
 """A timing curve from linear progress to eased progress, without a hold.
 
 Transitions use it directly; keyframe `Interpolation` adds `hold`.
 """
+
+
+class EasingPoint(TypedDict):
+    """One point of a `points` curve."""
+
+    x: float
+    """Linear progress, strictly between 0 and 1."""
+    y: float
+    """The output there; it may leave `0..=1`."""
 
 
 class EffectResource(TypedDict):
@@ -1414,22 +1850,35 @@ EffectValue: TypeAlias = "EffectValueFloat | EffectValueVec2 | EffectValueVec4 |
 class EqBand(TypedDict):
     """A single equalizer section stored independently from its DSP implementation."""
 
-    frequency_hz: float
-    """Center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`."""
-    gain_db: NotRequired[float]
-    """Peaking gain in decibels, at most `MAX_EQ_GAIN_DB` either way. Ignored by the pass
-    filters.
+    frequency_hz: Animated[float]
+    """Animated center or corner frequency in hertz, within `EQ_FREQUENCY_RANGE_HZ`."""
+    gain_db: NotRequired[Animated[float]]
+    """Animated gain of a peaking or shelving band in decibels, at most `MAX_EQ_GAIN_DB`
+    either way. Ignored by the other shapes.
 
-    Default: `0`.
+    Default: `{"mode":"constant","value":0}`.
     """
     kind: EqBandKind
     """Filter shape."""
-    q: float
-    """Resonance, within `EQ_Q_RANGE`. Larger values produce narrower bands."""
+    q: Animated[float]
+    """Animated resonance, within `EQ_Q_RANGE`. Larger values produce narrower bands."""
 
 
-EqBandKind: TypeAlias = Literal["peaking", "low_pass", "high_pass"]
-"""The filter shape of one equalizer band."""
+EqBandKind: TypeAlias = Literal["peaking", "low_pass", "high_pass", "low_shelf", "high_shelf", "notch", "band_pass", "all_pass"]
+"""The filter shape of one equalizer band, by the Audio EQ Cookbook's second-order forms."""
+
+
+Extrapolation: TypeAlias = Literal["hold", "linear", "repeat", "repeat_offset", "ping_pong"]
+"""What a keyframed value does before its first keyframe or after its last.
+
+With one keyframe every choice holds its value.
+"""
+
+
+ExtrapolationWithoutOffset: TypeAlias = Literal["hold", "linear", "repeat", "ping_pong"]
+"""What a keyframed value that has no difference to add does before its first keyframe or after its
+last: every choice but `repeat_offset`.
+"""
 
 
 FadeShape: TypeAlias = Literal["linear", "equal_power"]
@@ -1467,6 +1916,10 @@ class FontSizeFit(TypedDict):
 
 FontStyle: TypeAlias = Literal["normal", "italic", "oblique"]
 """Which faces of a family text prefers, as CSS `font-style`."""
+
+
+FrameInterpolation: TypeAlias = Literal["hold", "mix"]
+"""What is shown at a source time between two frames of a video source."""
 
 
 class FrameRate(TypedDict):
@@ -1522,13 +1975,25 @@ class GeneratorLayout(TypedDict):
     type: Literal["layout"]
 
 
-Generator: TypeAlias = "GeneratorFill | GeneratorShapes | GeneratorText | GeneratorLayout"
+class GeneratorEffect(TypedDict):
+    """A generator effect drawn over the whole picture: a built-in generator of
+    `schema/effects.v1.json` or one the host registers.
+    """
+
+    effect: ClipEffect
+    """The versioned generator and its parameters, which may be keyframed in picture time
+    and take no data.
+    """
+    type: Literal["effect"]
+
+
+Generator: TypeAlias = "GeneratorFill | GeneratorShapes | GeneratorText | GeneratorLayout | GeneratorEffect"
 """The picture of a generated source.
 
 A generated picture has the canvas's size and aspect. Positions are normalized, `(0, 0)`
 top-left to `(1, 1)` bottom-right, and lengths are fractions of the shorter side, so the
 picture is the same at any render resolution. A fill never changes over time; text
-changes only through its style's animators; shapes and layouts may change.
+changes only through its style's animators; shapes, layouts and effects may change.
 """
 
 
@@ -1555,6 +2020,12 @@ HdrSources: TypeAlias = Literal["tone_map", "reject"]
 
 HighlightGap: TypeAlias = Literal["hold", "hide"]
 """What a highlight does after its run ends, before the next starts."""
+
+
+HoldExtrapolation: TypeAlias = Literal["hold", "repeat", "ping_pong"]
+"""What a keyframed value that only holds does before its first keyframe or after its last: `hold`,
+`repeat` or `ping_pong`.
+"""
 
 
 class InsetsVariant3(TypedDict):
@@ -1585,16 +2056,60 @@ class InterpolationCubicBezier(TypedDict):
 
     type: Literal["cubic_bezier"]
     x1: float
-    """Horizontal coordinate of the first control point, in `0..=1`."""
+    """Horizontal coordinate of the first control point."""
     x2: float
-    """Horizontal coordinate of the second control point, in `0..=1`."""
+    """Horizontal coordinate of the second control point."""
     y1: float
     """Vertical coordinate of the first control point."""
     y2: float
     """Vertical coordinate of the second control point."""
 
 
-Interpolation: TypeAlias = "InterpolationHold | InterpolationLinear | InterpolationCubicBezier"
+class InterpolationValueBezier(TypedDict):
+    """Move to the next value along a value curve, which can move between equal values. Numbers
+    only: an animated number, or an effect parameter between `float` keyframes.
+    """
+
+    arrive: float
+    """The second control point's value minus the next keyframe's value."""
+    leave: float
+    """The first control point's value minus this keyframe's value."""
+    type: Literal["value_bezier"]
+    x1: NotRequired[float | None]
+    """Time of the first control point as a fraction of the segment. Given with `x2` or not at
+    all; the pair is any for which the curve never runs backwards in time.
+    """
+    x2: NotRequired[float | None]
+    """Time of the second control point as a fraction of the segment. Given with `x1` or not at
+    all.
+    """
+
+
+class InterpolationSteps(TypedDict):
+    """Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick
+    at or after its exact time.
+    """
+
+    count: int
+    """How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`."""
+    position: NotRequired[StepPosition]
+    """Where the curve rises."""
+    type: Literal["steps"]
+
+
+class InterpolationPoints(TypedDict):
+    """Move to the next value along straight lines through a table of points, as CSS
+    `linear()`: from `(0, 0)` through each point to `(1, 1)`.
+    """
+
+    points: list[EasingPoint]
+    """The points between the two ends, rising strictly in `x`; at most
+    `MAX_EASING_POINTS`.
+    """
+    type: Literal["points"]
+
+
+Interpolation: TypeAlias = "InterpolationHold | InterpolationLinear | InterpolationCubicBezier | InterpolationValueBezier | InterpolationSteps | InterpolationPoints"
 """Interpolation from one keyframe to the next.
 
 Values interpolate numerically: a rotation from 0 to 720 degrees turns twice. A host that
@@ -1630,8 +2145,12 @@ class KeyframedConstant(TypedDict, Generic[T]):
 class KeyframedKeyframes(TypedDict, Generic[T]):
     """Values evaluated from their keyframe sequence."""
 
+    after: NotRequired[Extrapolation]
+    """What the value does after the last keyframe."""
+    before: NotRequired[Extrapolation]
+    """What the value does before the first keyframe."""
     keyframes: list[Keyframe[T]]
-    """Strictly ascending keyframes. The evaluator clamps outside the sequence."""
+    """Strictly ascending keyframes."""
     mode: Literal["keyframes"]
 
 
@@ -1973,9 +2492,12 @@ mask subtracts is visible outside the shape.
 class MasterAudio(TypedDict):
     """Project-wide master bus settings."""
 
+    buses: NotRequired[list[AudioBus]]
+    """Buses that tracks and other buses route into before the master, at most
+    `MAX_AUDIO_BUSES`.
+    """
     effects: NotRequired[list[AudioEffect]]
-    """Ordered single-input effects applied to the summed track buses, at most
-    `MAX_CHAIN_EFFECTS`.
+    """Ordered effects applied to what is routed to the master, at most `MAX_CHAIN_EFFECTS`.
 
     Default: `[]`.
     """
@@ -2130,6 +2652,8 @@ class NodeOpMedia(TypedDict):
     mix.
     """
 
+    frame_interpolation: NotRequired[FrameInterpolation]
+    """What the node shows at a source time between two frames of a video source."""
     source_id: SourceId
     """The source; a video, image, or generated source."""
     start: NotRequired[MediaTime]
@@ -2187,6 +2711,10 @@ class NodeOpTransform(TypedDict):
     """The image placed.
 
     Default: `null`.
+    """
+    motion_blur: NotRequired[bool]
+    """Whether the transform's motion is averaged over the project's shutter, measured in
+    composition time. The image placed is the one at the frame's composition time.
     """
     transform: NotRequired[VisualProperties]
     """Position, anchor, scale, rotation, and opacity."""
@@ -2294,11 +2822,33 @@ class NodeOpGroupInput(TypedDict):
     type: Literal["group_input"]
 
 
-NodeOp: TypeAlias = "NodeOpClip | NodeOpMedia | NodeOpGenerator | NodeOpEffect | NodeOpTransition | NodeOpTransform | NodeOpMerge | NodeOpMatte | NodeOpKeyMix | NodeOpShapeMask | NodeOpGroup | NodeOpGroupInput"
+class NodeOpTimeOffset(TypedDict):
+    """The input as it is `offset` later in composition time (earlier when negative): every
+    node it is drawn from is sampled at the shifted time, and a clip node shows the clip at
+    the matching timeline time, transparent outside the clip. Offsets nest and add. The
+    input may not reach a group input, nor the clip node of a composition that an
+    adjustment clip or a clip of a composition source shows.
+    """
+
+    input: NotRequired[NodeId | None]
+    """The image read at the shifted time.
+
+    Default: `null`.
+    """
+    offset: MediaTime
+    """The shift in ticks of composition time."""
+    type: Literal["time_offset"]
+
+
+NodeOp: TypeAlias = "NodeOpClip | NodeOpMedia | NodeOpGenerator | NodeOpEffect | NodeOpTransition | NodeOpTransform | NodeOpMerge | NodeOpMatte | NodeOpKeyMix | NodeOpShapeMask | NodeOpGroup | NodeOpGroupInput | NodeOpTimeOffset"
 """The operation of a `CompositionNode`.
 
 Animated settings are keyed in composition time (see `ClipComposition`).
 """
+
+
+Orient: TypeAlias = Literal["none", "path"]
+"""How a transform turns with its position."""
 
 
 Overflow: TypeAlias = Literal["visible", "hidden"]
@@ -2407,7 +2957,7 @@ class PointKeyframe(TypedDict):
 
     in_tangent: NotRequired[Vec2]
     """The curve's second control point from the previous keyframe, relative to this value."""
-    interpolation: Interpolation
+    interpolation: TimingInterpolation
     """Interpolation from this keyframe to its successor: how fast the value travels along the
     way.
     """
@@ -2458,6 +3008,10 @@ class ProjectSettings(TypedDict):
     """
     sample_rate: int
     """Internal audio sample rate, within `SAMPLE_RATE_RANGE`."""
+    shutter: NotRequired[Shutter]
+    """The interval of each frame over which clips and transform nodes marked `motion_blur` are
+    averaged.
+    """
     width: int
     """Canvas width in output pixels, at most `MAX_CANVAS_DIMENSION`."""
 
@@ -2623,6 +3177,10 @@ class RunTime(TypedDict):
     """When it ends; after `start`."""
     start: MediaTime
     """When it starts."""
+
+
+SendTap: TypeAlias = Literal["post_fader", "pre_fader"]
+"""Where a send takes its copy of the signal."""
 
 
 class ShapeGeometryRectangle(TypedDict):
@@ -2963,12 +3521,45 @@ class ShapeTransform(TypedDict):
     """
 
 
+class Shutter(TypedDict):
+    """A rotary shutter: the part of each frame during which motion is recorded.
+
+    A clip or transform node marked `motion_blur` is drawn as the average of its placements at the
+    midpoints of equal parts of the open interval; the picture placed is the one at the frame
+    time.
+    """
+
+    angle_degrees: NotRequired[float]
+    """How long the shutter is open, 360 being one whole frame. Above 0, at most
+    `MAX_SHUTTER_ANGLE_DEGREES`.
+
+    Default: `180`.
+    """
+    phase_degrees: NotRequired[float]
+    """Where the open interval starts relative to the frame time, 360 being one frame. Within
+    `MAX_SHUTTER_PHASE_DEGREES` either way; -90 with an angle of 180 centres the interval on
+    the frame time.
+
+    Default: `-90`.
+    """
+    samples: NotRequired[int]
+    """Most samples averaged: a power of two from `MIN_SHUTTER_SAMPLES` to
+    `MAX_SHUTTER_SAMPLES`. Slow motion uses fewer.
+
+    Default: `16`.
+    """
+
+
 SourceId: TypeAlias = str
 """A stable media-source identifier."""
 
 
 Spread: TypeAlias = Literal["pad", "repeat", "reflect"]
 """What a linear or radial gradient shows outside its first and last stops."""
+
+
+StepPosition: TypeAlias = Literal["start", "end", "none", "both"]
+"""Where a `steps` curve rises, as the CSS `steps()` positions."""
 
 
 class StreamTopology(TypedDict):
@@ -3517,6 +4108,19 @@ TextUnit: TypeAlias = Literal["characters", "characters_excluding_spaces", "word
 """The units a Range selector counts."""
 
 
+class TimeKeyframe(TypedDict):
+    """One keyframe of a `TimeMap::Curve`."""
+
+    interpolation: Interpolation
+    """Interpolation from this keyframe to its successor. A `value_bezier`'s `leave` and
+    `arrive` are in ticks of source time.
+    """
+    source_time: MediaTime
+    """Source time shown at `time`; from the start of the clip's source range to its end."""
+    time: MediaTime
+    """Timeline time of this value."""
+
+
 class TimeMapForward(TypedDict):
     """From the start of the source range to its end."""
 
@@ -3547,12 +4151,38 @@ class TimeMapLoop(TypedDict):
     type: Literal["loop"]
 
 
-TimeMap: TypeAlias = "TimeMapForward | TimeMapReverse | TimeMapFreeze | TimeMapLoop"
+class TimeMapCurve(TypedDict):
+    """Source time keyed over timeline time: speed ramps, reverse play and holds in one clip.
+
+    The picture shows the curve's value rounded down to a tick and held inside
+    `source_range`; a falling stretch shows the instants it names, so it is not `reverse`'s
+    mirror by frame. Sound follows the curve and is silent where it stands still.
+    """
+
+    after: NotRequired[Extrapolation]
+    """What the curve does from the last keyframe on.
+
+    Default: `"hold"`.
+    """
+    before: NotRequired[Extrapolation]
+    """What the curve does before the first keyframe.
+
+    Default: `"hold"`.
+    """
+    keyframes: list[TimeKeyframe]
+    """2 to `MAX_KEYFRAMES` keyframes, strictly ascending in time. They may lie outside
+    the clip's timeline range.
+    """
+    type: Literal["curve"]
+
+
+TimeMap: TypeAlias = "TimeMapForward | TimeMapReverse | TimeMapFreeze | TimeMapLoop | TimeMapCurve"
 """How a clip plays its source range over its timeline range.
 
 `forward` and `reverse` stretch the source range over the timeline range, so their speed
 is the ratio of the two. A loop plays the source range at its own speed for as long as the
-timeline range lasts.
+timeline range lasts. A curve names the source time at each timeline time, at any speed and
+in either direction.
 """
 
 
@@ -3579,6 +4209,62 @@ class Timeline(TypedDict):
 
     tracks: list[Track]
     """Tracks in composition order."""
+
+
+class TimingInterpolationHold(TypedDict):
+    """Keep this keyframe's value until the next keyframe."""
+
+    type: Literal["hold"]
+
+
+class TimingInterpolationLinear(TypedDict):
+    """Move to the next value at a constant rate."""
+
+    type: Literal["linear"]
+
+
+class TimingInterpolationCubicBezier(TypedDict):
+    """Move to the next value along a CSS `cubic-bezier()` timing curve."""
+
+    type: Literal["cubic_bezier"]
+    x1: float
+    """Horizontal coordinate of the first control point."""
+    x2: float
+    """Horizontal coordinate of the second control point."""
+    y1: float
+    """Vertical coordinate of the first control point."""
+    y2: float
+    """Vertical coordinate of the second control point."""
+
+
+class TimingInterpolationSteps(TypedDict):
+    """Move to the next value in equal steps, as CSS `steps()`. A step starts on the first tick
+    at or after its exact time.
+    """
+
+    count: int
+    """How many steps: 1 to `MAX_EASING_STEPS`, and at least 2 where `position` is `none`."""
+    position: NotRequired[StepPosition]
+    """Where the curve rises."""
+    type: Literal["steps"]
+
+
+class TimingInterpolationPoints(TypedDict):
+    """Move to the next value along straight lines through a table of points, as CSS
+    `linear()`: from `(0, 0)` through each point to `(1, 1)`.
+    """
+
+    points: list[EasingPoint]
+    """The points between the two ends, rising strictly in `x`; at most
+    `MAX_EASING_POINTS`.
+    """
+    type: Literal["points"]
+
+
+TimingInterpolation: TypeAlias = "TimingInterpolationHold | TimingInterpolationLinear | TimingInterpolationCubicBezier | TimingInterpolationSteps | TimingInterpolationPoints"
+"""Interpolation from one keyframe to the next for a value that is not a number: every kind but
+the value curve.
+"""
 
 
 class Track(TypedDict):
@@ -3613,14 +4299,8 @@ class Track(TypedDict):
 class TrackAudio(TypedDict):
     """Per-track audio bus controls."""
 
-    ducking: NotRequired[Ducking | None]
-    """Optional sidechain attenuation driven by another track.
-
-    Default: `null`.
-    """
     effects: NotRequired[list[AudioEffect]]
-    """Ordered single-input effects applied to the summed clip signal, at most
-    `MAX_CHAIN_EFFECTS`.
+    """Ordered effects applied to the summed clip signal, at most `MAX_CHAIN_EFFECTS`.
 
     Default: `[]`.
     """
@@ -3630,17 +4310,21 @@ class TrackAudio(TypedDict):
     Default: `{"mode":"constant","value":1}`.
     """
     muted: NotRequired[bool]
-    """Silences this bus.
+    """Silences this bus on its output, its sends and as a key.
 
     Default: `false`.
     """
+    output: NotRequired[BusId | None]
+    """The bus this track outputs to; absent is the master."""
     pan: NotRequired[Animated[float]]
     """Animated stereo position applied after the clip mix, from `-1` (left) to `1` (right).
 
     Default: `{"mode":"constant","value":0}`.
     """
+    sends: NotRequired[list[AudioSend]]
+    """Copies of this track's signal sent into buses, at most `MAX_AUDIO_SENDS`."""
     solo: NotRequired[bool]
-    """Restricts the mix to soloed buses when any track sets this.
+    """Restricts the mix to what flows through soloed tracks and buses when any sets this.
 
     Default: `false`.
     """
@@ -3709,6 +4393,8 @@ class VisualProperties(TypedDict):
 
     Default: `{"mode":"constant","value":1}`.
     """
+    orient: NotRequired[Orient]
+    """Whether the rotation follows the direction of the position's path."""
     position: NotRequired[AnimatedPoint]
     """Animated normalized canvas translation, along spatial curves where keyframes have
     tangents.

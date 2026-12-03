@@ -1,6 +1,6 @@
 //! Fill sources as parameters of the renderer's generator pass.
 
-use alpha2_model::{Generator, GradientStop, Paint, Rgba, Spread, Vec2};
+use alpha2_model::{GradientStop, Paint, Rgba, Spread, Vec2};
 use alpha2_render::{
     EffectParams, FILL_PAINT_PARAMS, MAX_GENERATOR_STOPS, PaintParams, ParamValue,
 };
@@ -12,17 +12,12 @@ const _: () = assert!(alpha2_model::MAX_GRADIENT_STOPS <= MAX_GENERATOR_STOPS);
 /// vectors plus a color per stop.
 const MAX_GENERATOR_PARAMS: usize = 5 + alpha2_render::OFFSET_VECTORS + MAX_GENERATOR_STOPS;
 
-/// The generator pass's parameters for `generator`. Every name is static, so
-/// the list holding them is all this allocates.
-pub(crate) fn generator_params(generator: &Generator) -> EffectParams<'static> {
-    let params = EffectParams::with_capacity(MAX_GENERATOR_PARAMS);
-    match generator {
-        Generator::Fill { paint } => with_paint(params, &FILL_PAINT_PARAMS, paint),
-        // Shapes are drawn by the vector pass (`frame::shapes_node`), text from its prepared
-        // texture (`frame::PlacedText`), and layouts from both (`layout::draw`), never by this
-        // one.
-        Generator::Shapes { .. } | Generator::Text { .. } | Generator::Layout { .. } => params,
-    }
+pub(crate) fn fill_params(paint: &Paint) -> EffectParams<'static> {
+    with_paint(
+        EffectParams::with_capacity(MAX_GENERATOR_PARAMS),
+        &FILL_PAINT_PARAMS,
+        paint,
+    )
 }
 
 const fn vec2(value: Vec2) -> ParamValue {

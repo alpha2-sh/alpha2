@@ -2,8 +2,8 @@ use super::*;
 
 use alpha2_media::{AudioSpan, SourceId, sample_ticks_floor};
 use alpha2_model::{
-    Animated, Clip, Ducking, Interpolation, Keyframe, Limiter, MediaKind, MediaSource, Project,
-    ProjectId, ProjectSettings, Timeline, Track, TrackId,
+    Animated, AudioNodeRef, Clip, Interpolation, Keyframe, Limiter, MediaKind, MediaSource,
+    Project, ProjectId, ProjectSettings, Timeline, Track, TrackId,
 };
 use alpha2_time::FrameRate;
 
@@ -13,15 +13,23 @@ mod channels;
 mod continuity;
 mod edge_cases;
 mod effect_budget;
+mod effects;
 mod exactness;
 mod held_renders;
 mod lookahead_and_settling;
 mod mixing;
 mod needs;
 mod normalization;
+mod parameters;
+mod pitched;
+mod recorded;
 mod retiming;
+mod routing;
 mod source_blocks;
 mod stretched;
+mod taps_and_levels;
+mod time_curve_pitch;
+mod time_curves;
 
 fn sample_floor(ticks: i64, sample_rate: u32) -> i64 {
     let rate = i128::from(sample_rate.max(1));
@@ -179,14 +187,21 @@ fn render(
     (renderer, status)
 }
 
+fn ducker(key: &str, depth_db: f32, attack_ms: f32, release_ms: f32) -> AudioEffect {
+    AudioEffect::Ducker {
+        sidechain: AudioNodeRef::Track(TrackId::new(key.to_owned()).expect("id")),
+        threshold: 0.05.into(),
+        depth_db: depth_db.into(),
+        attack_ms,
+        release_ms,
+    }
+}
+
 fn duck(project: &mut Project, track: usize, key: &str) {
-    project.timeline.tracks[track].audio.ducking = Some(Ducking {
-        sidechain_track: TrackId::new(key.to_owned()).expect("id"),
-        threshold: 0.05,
-        depth_db: -24.0,
-        attack_ms: 1.0,
-        release_ms: 50.0,
-    });
+    project.timeline.tracks[track]
+        .audio
+        .effects
+        .push(ducker(key, -24.0, 1.0, 50.0));
 }
 
 /// A 1 kHz stereo sine at `amplitude` for `seconds`.
@@ -305,11 +320,16 @@ fn render_all(
 /// A 10 ms lookahead compressor that never compresses, adding only latency.
 fn lookahead() -> alpha2_model::AudioEffect {
     alpha2_model::AudioEffect::Compressor {
-        threshold_db: 0.0,
-        ratio: 1.0,
+        threshold_db: 0.0.into(),
+        ratio: 1.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 5.0,
         release_ms: 50.0,
         lookahead_ms: 10.0,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
+        sidechain: None,
     }
 }
 
@@ -351,41 +371,45 @@ fn settling_project() -> EngineProject {
     verb.audio.effects = vec![alpha2_model::AudioEffect::Reverb {
         room_size: 0.9,
         damping: 0.1,
-        mix: 0.5,
+        mix: 0.5.into(),
     }];
     let mut comp = track("comp", vec![audio_clip("c2", "steady", 0, seconds)]);
     comp.audio.effects = vec![alpha2_model::AudioEffect::Compressor {
-        threshold_db: -20.0,
-        ratio: 4.0,
+        threshold_db: (-20.0).into(),
+        ratio: 4.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 10.0,
         release_ms: 300.0,
         lookahead_ms: 0.0,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
+        sidechain: None,
     }];
     comp.clips[0].audio.effects = vec![alpha2_model::AudioEffect::Eq {
         bands: vec![alpha2_model::EqBand {
             kind: alpha2_model::EqBandKind::Peaking,
-            frequency_hz: 700.0,
-            q: 1.0,
-            gain_db: 6.0,
+            frequency_hz: 700.0.into(),
+            q: 1.0.into(),
+            gain_db: 6.0.into(),
         }],
     }];
     let mut duck = track("duck", vec![audio_clip("c3", "bursts", 0, seconds)]);
-    duck.audio.ducking = Some(Ducking {
-        sidechain_track: TrackId::new("comp").expect("id"),
-        threshold: 0.05,
-        depth_db: -12.0,
-        attack_ms: 10.0,
-        release_ms: 400.0,
-    });
+    duck.audio.effects = vec![ducker("comp", -12.0, 10.0, 400.0)];
     let mut project = project(vec![verb, comp, duck], vec!["bursts", "steady"]);
     project.settings = ProjectSettings::new(16, 16, FrameRate::new(30, 1).expect("rate"), RATE_LOW)
         .expect("settings");
     project.audio.effects = vec![alpha2_model::AudioEffect::Compressor {
-        threshold_db: -12.0,
-        ratio: 2.0,
+        threshold_db: (-12.0).into(),
+        ratio: 2.0.into(),
+        knee_db: 0.0.into(),
+        makeup_db: 0.0.into(),
         attack_ms: 5.0,
         release_ms: 100.0,
         lookahead_ms: 5.0,
+        detector: alpha2_model::Detector::Peak,
+        detector_filter: None,
+        sidechain: None,
     }];
     project.audio.limiter = Some(Limiter {
         threshold: 0.5,
@@ -461,18 +485,18 @@ fn render_steps(
         .collect()
 }
 
-fn keyframed(ticks: &[i64], values: &[f32], interpolation: Interpolation) -> Animated<f32> {
-    Animated::Keyframes {
-        keyframes: ticks
+fn keyframed(ticks: &[i64], values: &[f32], interpolation: &Interpolation) -> Animated<f32> {
+    Animated::keyed(
+        ticks
             .iter()
             .zip(values.iter().cycle())
             .map(|(&time, &value)| Keyframe {
                 time: MediaTime(time),
                 value,
-                interpolation,
+                interpolation: interpolation.clone(),
             })
             .collect(),
-    }
+    )
 }
 
 /// A mono source of distinct values, two seconds long at [`RATE`].
@@ -493,9 +517,9 @@ fn distinct_plane() -> Plane {
     })
 }
 
-fn mapped_clip(time_map: TimeMap, timeline_end: i64, source_end: i64) -> Clip {
+fn mapped_clip(time_map: &TimeMap, timeline_end: i64, source_end: i64) -> Clip {
     let mut clip = audio_clip("c1", "tone", 0, timeline_end);
     clip.source_range = TimeRange::new(MediaTime(0), MediaTime(source_end)).expect("range");
-    clip.time_map = time_map;
+    clip.time_map = time_map.clone();
     clip
 }

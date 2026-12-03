@@ -704,7 +704,9 @@ fn conform_lists_each_audio_stream_and_names_a_missing_one() {
     };
     let media = [("mics", corpus("audio-two-streams.mov"))];
     let ready = resolve(
-        &with(json!({"stream": 1, "channels": [3]})),
+        &with(
+            json!({"stream": 1, "channel_map": {"left": [{"channel": 3}], "right": [{"channel": 3}]}}),
+        ),
         &media,
         &[],
         MediaPurpose::ExportOriginal,

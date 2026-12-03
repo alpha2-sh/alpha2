@@ -122,6 +122,14 @@ test("each extract case hashes as pinned", async () => {
             video(frame, out) {
               out.sample("digest", frame.time, digestValues(frame.data));
             },
+            audio(block, out) {
+              const bytes = new Uint8Array(
+                block.samples.buffer,
+                block.samples.byteOffset,
+                block.samples.byteLength,
+              );
+              out.sample("digest", block.start, digestValues(bytes));
+            },
           })
         : await client.extract({
             ...request,

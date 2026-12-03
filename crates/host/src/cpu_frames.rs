@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
-use alpha2_engine::FrameProvider;
+use alpha2_engine::{Following, FollowingFrame, FrameProvider};
 use alpha2_media::{DecodedVideoFrame, PixelFormat, SourceId};
 use alpha2_model::MediaKind;
 use alpha2_native::NativeVideoFrame;
@@ -14,11 +14,11 @@ use alpha2_render::{
 };
 use alpha2_time::MediaTime;
 
-use crate::decode::{DecodedFrameSet, DecodedSourceFrame};
+use crate::decode::{DecodedFollowing, DecodedFrameSet, DecodedSourceFrame};
 use crate::error_message;
 use crate::frames::{
-    FrameInstallMetrics, PhysicalFrameKey, RequestedFrames, export_source_key, refuse_hdr,
-    yuv_source,
+    FrameInstallMetrics, PhysicalFrameKey, RequestedFrames, export_source_key, following_pictures,
+    refuse_hdr, yuv_source,
 };
 
 #[derive(Debug)]
@@ -167,6 +167,7 @@ pub struct NativeCpuFrames {
     pub color: ColorPolicy,
     generation: Option<u64>,
     frames: RequestedFrames<CpuInstalledFrame>,
+    following: RequestedFrames<Option<CpuInstalledFrame>>,
     physical_frames: HashMap<PhysicalFrameKey, Arc<CpuSource>>,
     /// Only the stills the last frame showed.
     images: HashMap<SourceId, CpuSource>,
@@ -183,6 +184,7 @@ impl NativeCpuFrames {
             color: alpha2_engine::color_policy(&alpha2_model::ColorPipeline::default()),
             generation: None,
             frames: RequestedFrames::default(),
+            following: RequestedFrames::default(),
             physical_frames: HashMap::new(),
             images: HashMap::new(),
             waiting_images: HashMap::new(),
@@ -216,6 +218,7 @@ impl NativeCpuFrames {
         if self.generation != Some(generation) {
             self.generation = Some(generation);
             self.frames.clear();
+            self.following.clear();
             self.physical_frames.clear();
         }
         let needed = decoded
@@ -224,13 +227,17 @@ impl NativeCpuFrames {
             .filter(|frame| frame.kind != MediaKind::Image)
             .map(|frame| (&frame.source, frame.requested))
             .collect::<HashSet<_>>();
-        let physical_needed = decoded
+        let mut physical_needed = decoded
             .frames
             .iter()
             .filter(|frame| frame.kind != MediaKind::Image)
             .map(|frame| PhysicalFrameKey::new(generation, &frame.source, &frame.frame))
             .collect::<HashSet<_>>();
+        physical_needed.extend(following_pictures(generation, &decoded.frames));
         self.frames.retain_needed(&needed);
+        if !self.following.is_empty() {
+            self.following.retain_needed(&needed);
+        }
         self.physical_frames
             .retain(|key, _| physical_needed.contains(key));
         self.keep_stills(&decoded.stills);
@@ -251,6 +258,15 @@ impl NativeCpuFrames {
                 self.images.insert(decoded.source, source);
             } else {
                 self.install_video(renderer, generation, &decoded, &mut metrics)?;
+                if let Some(following) = &decoded.following {
+                    self.install_following(
+                        renderer,
+                        generation,
+                        &decoded,
+                        following,
+                        &mut metrics,
+                    )?;
+                }
             }
         }
         for (source, frame) in std::mem::take(&mut self.waiting_images) {
@@ -283,26 +299,54 @@ impl NativeCpuFrames {
             return Ok(());
         }
         let picture = PhysicalFrameKey::new(generation, &decoded.source, &decoded.frame);
-        let source = if let Some(source) = self.physical_frames.get(&picture) {
-            metrics.physical_reuses = metrics.physical_reuses.saturating_add(1);
-            Arc::clone(source)
-        } else {
-            let source = Arc::new(present_frame(
-                renderer,
-                self.size,
-                self.color,
-                &decoded.frame,
-            )?);
-            metrics.direct_yuv_frames = metrics.direct_yuv_frames.saturating_add(1);
-            self.physical_frames
-                .insert(picture.clone(), Arc::clone(&source));
-            source
-        };
+        let source = self.picture_source(renderer, &picture, &decoded.frame, metrics)?;
         self.frames.insert(
             &decoded.source,
             decoded.requested,
             CpuInstalledFrame { picture, source },
         );
+        Ok(())
+    }
+
+    fn picture_source(
+        &mut self,
+        renderer: &CpuRenderer,
+        picture: &PhysicalFrameKey,
+        frame: &Arc<NativeVideoFrame>,
+        metrics: &mut FrameInstallMetrics,
+    ) -> Result<Arc<CpuSource>, String> {
+        if let Some(source) = self.physical_frames.get(picture) {
+            metrics.physical_reuses = metrics.physical_reuses.saturating_add(1);
+            return Ok(Arc::clone(source));
+        }
+        let source = Arc::new(present_frame(renderer, self.size, self.color, frame)?);
+        metrics.direct_yuv_frames = metrics.direct_yuv_frames.saturating_add(1);
+        self.physical_frames
+            .insert(picture.clone(), Arc::clone(&source));
+        Ok(source)
+    }
+
+    fn install_following(
+        &mut self,
+        renderer: &CpuRenderer,
+        generation: u64,
+        decoded: &DecodedSourceFrame,
+        following: &DecodedFollowing,
+        metrics: &mut FrameInstallMetrics,
+    ) -> Result<(), String> {
+        if self.following.contains(&decoded.source, decoded.requested) {
+            return Ok(());
+        }
+        let installed = match following {
+            DecodedFollowing::Last => None,
+            DecodedFollowing::Frame(frame) => {
+                let picture = PhysicalFrameKey::new(generation, &decoded.source, frame);
+                let source = self.picture_source(renderer, &picture, frame, metrics)?;
+                Some(CpuInstalledFrame { picture, source })
+            }
+        };
+        self.following
+            .insert(&decoded.source, decoded.requested, installed);
         Ok(())
     }
 }
@@ -322,5 +366,22 @@ impl FrameProvider for NativeCpuFrames {
             self.frames.get(source, time).map(|frame| &frame.picture),
             self.images.contains_key(source),
         )
+    }
+
+    fn following_for(&self, source: &SourceId, time: MediaTime) -> Following<'_> {
+        let Some(presented) = self.frames.get(source, time) else {
+            return Following::Last;
+        };
+        match self.following.get(source, time) {
+            None => Following::Pending,
+            Some(None) => Following::Last,
+            Some(Some(frame)) => Following::Frame(FollowingFrame {
+                view: SourceView::cpu(&frame.source),
+                key: export_source_key(self.cache_scope, source, Some(&frame.picture), false),
+                pending: None,
+                presented_at: presented.picture.pts(),
+                at: frame.picture.pts(),
+            }),
+        }
     }
 }

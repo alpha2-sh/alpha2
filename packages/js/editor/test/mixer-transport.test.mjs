@@ -154,3 +154,114 @@ test("a start whose first block fails stops the mixer before it rethrows", async
   assert.equal(transport?.aborted, true, "the start's transport is stopped");
   await mixer.close();
 });
+
+function meteredEngine() {
+  const engine = {
+    levelsOn: [],
+    mixed: [],
+    resetAudio() {},
+    setAudioContinuity() {},
+    setAudioLevels(enabled) {
+      engine.levelsOn.push(enabled);
+    },
+    renderAudio(start, frames) {
+      engine.mixed.push([Number(start), frames]);
+      return new Float32Array(2 * frames);
+    },
+    audioChannels: () => 2,
+    audioMissingSources: () => "[]",
+    audioLevels() {
+      const [start, frames] = engine.mixed.at(-1);
+      const level = (node, startSample) => ({
+        node,
+        startSample,
+        frames,
+        peak: [0.5, 0.25],
+        rms: [0.125, 0.0625],
+      });
+      return JSON.stringify([
+        level({ track: "dialog" }, start),
+        level({ bus: "room" }, start + 480),
+        level(null, start),
+      ]);
+    },
+  };
+  return engine;
+}
+
+async function until(condition) {
+  for (let i = 0; i < 200 && !condition(); i += 1)
+    await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
+test("each block's levels arrive once it is heard, by where each node was measured", async () => {
+  const mixer = new EngineAudioMixer({}, { enabled: true });
+  const engine = meteredEngine();
+  const heard = [];
+  mixer.setLevelsListener((levels) => heard.push(levels));
+  await mixer.attach(
+    engine,
+    { settings: { sample_rate: 48_000 } },
+    { supply: async () => {} },
+  );
+  assert.deepEqual(engine.levelsOn, [true]);
+  mixer.setLatencyOffset(2000);
+  await mixer.start(0);
+  await until(() => heard.length > 0);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(heard, [
+    {
+      timelineSample: 0,
+      frames: 1024,
+      nodes: [
+        { node: { track: "dialog" }, peak: [0.5, 0.25], rms: [0.125, 0.0625] },
+        { node: "master", peak: [0.5, 0.25], rms: [0.125, 0.0625] },
+      ],
+    },
+  ]);
+
+  mixer.setLatencyOffset(-2000);
+  const mixed = engine.mixed.length;
+  await until(() => heard.length >= 2 * mixed);
+  const starts = heard.map((levels) => levels.timelineSample);
+  assert.deepEqual(
+    starts,
+    [...starts].sort((a, b) => a - b),
+    "in the order they are heard",
+  );
+  assert.deepEqual(
+    heard.find((levels) => levels.timelineSample === 480)?.nodes,
+    [{ node: { bus: "room" }, peak: [0.5, 0.25], rms: [0.125, 0.0625] }],
+  );
+  await mixer.close();
+});
+
+test("levels stop with the listener and with the transport", async () => {
+  const mixer = new EngineAudioMixer({}, { enabled: true });
+  const engine = meteredEngine();
+  await mixer.attach(
+    engine,
+    { settings: { sample_rate: 48_000 } },
+    { supply: async () => {} },
+  );
+  assert.deepEqual(engine.levelsOn, [], "not measured without a listener");
+  let heard = 0;
+  mixer.setLevelsListener(() => (heard += 1));
+  mixer.setLatencyOffset(2000);
+  await mixer.start(0);
+  await until(() => heard > 0);
+  mixer.setLatencyOffset(-2000);
+  mixer.stop();
+  const stopped = heard;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(heard, stopped, "a stop drops levels not yet heard");
+
+  await mixer.start(0);
+  await until(() => heard > stopped);
+  mixer.setLevelsListener(null);
+  const unsubscribed = heard;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(heard, unsubscribed);
+  assert.deepEqual(engine.levelsOn, [true, false]);
+  await mixer.close();
+});

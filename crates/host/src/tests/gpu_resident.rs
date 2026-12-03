@@ -1102,6 +1102,7 @@ fn a_transcoded_picture_is_the_last_of_its_frame_set_and_a_changed_one_renders()
                     requested: MediaTime::ZERO,
                     kind: MediaKind::Video,
                     frame,
+                    following: None,
                 }],
                 stills: Vec::new(),
                 bytes: 6,

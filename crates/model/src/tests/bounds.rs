@@ -18,7 +18,7 @@ fn document() -> Value {
         "shadows": [{ "color": "#000", "offset": { "x": 0, "y": 0.01 }, "blur": 0.01 }],
         "animators": [{ "selector": { "type": "class", "class": "k" },
                         "properties": { "opacity": constant(&json!(0.5)) } }] });
-    let eq = json!({ "type": "eq", "bands": [{ "kind": "peaking", "frequency_hz": 1000, "q": 1, "gain_db": 3 }] });
+    let eq = json!({ "type": "eq", "bands": [{ "kind": "peaking", "frequency_hz": { "mode": "constant", "value": 1000 }, "q": { "mode": "constant", "value": 1 }, "gain_db": { "mode": "constant", "value": 3 } }] });
     json!({
         "schema_version": 1, "id": "p", "name": "P",
         "settings": { "width": 640, "height": 360, "frame_rate": { "num": 30, "den": 1 }, "sample_rate": 48000 },
@@ -70,14 +70,17 @@ fn document() -> Value {
                               "size": constant(&json!({ "x": 0.2, "y": 0.2 })) } }] }
               ], "transitions": [{ "from_clip": "c", "to_clip": "c", "timeline_range": { "start": 0, "end": 5 },
                                    "easing": { "type": "linear" }, "effect": { "id": "cross_dissolve", "version": 1, "params": {} } }] },
-            { "id": "music", "name": "M", "kind": "audio", "audio": { "effects": [eq.clone()] }, "clips": [
+            { "id": "music", "name": "M", "kind": "audio",
+              "audio": { "effects": [eq.clone()], "sends": [{ "to": "group" }] }, "clips": [
                 { "id": "m", "source_id": "a", "timeline_range": { "start": 0, "end": 10 }, "source_range": { "start": 0, "end": 10 },
-                  "audio": { "effects": [eq.clone()], "channels": [0] } }
+                  "audio": { "effects": [eq.clone()],
+                             "channel_map": { "left": [{ "channel": 0 }], "right": [{ "channel": 1 }] } } }
             ] },
             { "id": "subs", "name": "S", "kind": "caption", "captions": { "style": style_patch(),
                 "cues": [{ "timeline_range": { "start": 0, "end": 10 }, "text": "hi" }] } }
         ] },
-        "audio": { "effects": [eq] },
+        "audio": { "effects": [eq.clone()], "buses": [
+            { "id": "group", "effects": [eq], "sends": [{ "to": "group" }] }] },
         "data": [
             { "id": "s", "anchor": { "type": "timeline" }, "kind": "scalars", "interpolation": "hold",
               "channels": ["c"], "times": [0], "values": [0.5] },
@@ -202,9 +205,16 @@ fn every_bounded_sequence_is_refused_by_the_parser_one_past_its_limit() {
             Box::new(copy_of("/timeline/tracks/1/clips/0/audio/effects/0/bands")),
         ),
         (
-            "/timeline/tracks/1/clips/0/audio/channels",
-            crate::MAX_SELECTED_CHANNELS,
-            Box::new(|at| json!(at)),
+            "/timeline/tracks/1/clips/0/audio/channel_map/left",
+            alpha2_media::MAX_AUDIO_CHANNELS,
+            Box::new(copy_of("/timeline/tracks/1/clips/0/audio/channel_map/left")),
+        ),
+        (
+            "/timeline/tracks/1/clips/0/audio/channel_map/right",
+            alpha2_media::MAX_AUDIO_CHANNELS,
+            Box::new(copy_of(
+                "/timeline/tracks/1/clips/0/audio/channel_map/right",
+            )),
         ),
         (
             "/timeline/tracks/1/audio/effects",
@@ -215,6 +225,26 @@ fn every_bounded_sequence_is_refused_by_the_parser_one_past_its_limit() {
             "/audio/effects",
             crate::MAX_CHAIN_EFFECTS,
             Box::new(copy_of("/audio/effects")),
+        ),
+        (
+            "/timeline/tracks/1/audio/sends",
+            crate::MAX_AUDIO_SENDS,
+            Box::new(copy_of("/timeline/tracks/1/audio/sends")),
+        ),
+        (
+            "/audio/buses",
+            crate::MAX_AUDIO_BUSES,
+            Box::new(copy_of("/audio/buses")),
+        ),
+        (
+            "/audio/buses/0/effects",
+            crate::MAX_CHAIN_EFFECTS,
+            Box::new(copy_of("/audio/buses/0/effects")),
+        ),
+        (
+            "/audio/buses/0/sends",
+            crate::MAX_AUDIO_SENDS,
+            Box::new(copy_of("/audio/buses/0/sends")),
         ),
         (
             "/timeline/tracks/2/captions/cues",

@@ -14,7 +14,7 @@ import {
 } from "alpha2/project";
 import { containerPolicy } from "alpha2/containers";
 import { applyEdit as applyEngineEdit } from "alpha2/apply-edit";
-import { runExtractor } from "alpha2/extract";
+import { engineTimelineAudio, runExtractor } from "alpha2/extract";
 import { loadPlugin } from "alpha2/plugins";
 
 import {
@@ -65,7 +65,7 @@ import {
 const EXTRACT_CAPABILITIES = Object.freeze({
   inputs: Object.freeze({
     video: Object.freeze(["source", "timeline"]),
-    audio: Object.freeze(["source"]),
+    audio: Object.freeze(["source", "timeline"]),
   }),
   artifacts: Object.freeze(["wasm"]),
   slots: true,
@@ -328,9 +328,13 @@ export function createBrowserBridge(options) {
     onError = () => {},
     assetDecisions,
     previewScale: initialPreviewScale = 0.5,
+    previewShutterSamples: initialShutterSamples = 8,
     videoConversion: initialVideoConversion = "engine",
   } = options;
   let previewScale = checkedPreviewScale(initialPreviewScale);
+  let previewShutterSamples = checkedPreviewShutterSamples(
+    initialShutterSamples,
+  );
   if (hdrWithoutPlanes !== "refuse" && hdrWithoutPlanes !== "preview-degraded")
     throw new RangeError(
       'hdrWithoutPlanes must be "refuse" or "preview-degraded"',
@@ -638,6 +642,10 @@ export function createBrowserBridge(options) {
   }
   const pendingImports = new Set();
   const assetListeners = new Set();
+  const levelListeners = new Set();
+  const notifyLevels = (levels) => {
+    for (const listener of levelListeners) listener(levels);
+  };
   let analysis = Promise.resolve();
   const notifyAssets = () => {
     for (const listener of assetListeners) listener();
@@ -1831,11 +1839,13 @@ export function createBrowserBridge(options) {
     });
     mixer.setMasterVolume(monitorVolume);
     mixer.setLatencyOffset(audioOffsetMs);
+    if (levelListeners.size > 0) mixer.setLevelsListener(notifyLevels);
     stalledAudio = null;
     supplier = new AudioWindowSupplier(library, { onError });
     try {
       await engine.start();
       engine.setPreviewScale(previewScale);
+      engine.setPreviewShutterSamples(previewShutterSamples);
       capabilities = capabilityReport(engine.capabilityReport());
       await registerKeptEffects();
       // The worker posts frames to the same bitmap renderer, so copying stays on either way.
@@ -1864,6 +1874,7 @@ export function createBrowserBridge(options) {
           });
           await workerPreview.ready;
           await workerPreview.setPreviewScale(previewScale);
+          await workerPreview.setPreviewShutterSamples(previewShutterSamples);
           if (effectDefinitions.size)
             await workerPreview.registerEffects(keptEffects());
         } catch (error) {
@@ -2059,6 +2070,23 @@ export function createBrowserBridge(options) {
         }
       }
       sizeBoundCanvas(size);
+      await renderAt(tick, await loaded());
+    });
+  }
+  async function setPreviewShutterSamples(samples) {
+    const next = checkedPreviewShutterSamples(samples);
+    if (next === previewShutterSamples) return;
+    previewShutterSamples = next;
+    await enqueue(async () => {
+      if (!engine || disposed) return;
+      engine.setPreviewShutterSamples(previewShutterSamples);
+      if (workerPreview) {
+        try {
+          await workerPreview.setPreviewShutterSamples(previewShutterSamples);
+        } catch (error) {
+          await abandonWorker(error);
+        }
+      }
       await renderAt(tick, await loaded());
     });
   }
@@ -2517,6 +2545,59 @@ export function createBrowserBridge(options) {
       },
     };
   }
+  function holdTimelineAudio(document, project) {
+    const used = shownSources(project);
+    const held = [];
+    const map = new Map();
+    try {
+      for (const source of project.sources) {
+        if (!used.has(source.id)) continue;
+        if (source.kind !== "audio" && source.has_audio !== true) continue;
+        const lease = acquireOwned(document, document.assets[source.id]);
+        held.push(lease);
+        map.set(source.id, sourceView(document, source.id, lease.value));
+      }
+    } catch (error) {
+      held.forEach((lease) => lease.release());
+      throw error;
+    }
+    const lib = { get: (id) => map.get(id) };
+    let started = null;
+    const start = async () => {
+      const undecodable = undecodableAudioOf(document, project, used, map, {});
+      if (undecodable.length > 0)
+        refuseUndecodableAudio(undecodable, "extract");
+      const { WebEffectRegistry } = await loadWasm();
+      const engine = WebEffectRegistry.createCpu(undefined);
+      const supplier = new AudioWindowSupplier(lib);
+      try {
+        engine.loadProject(JSON.stringify(project));
+        supplier.configure(engine, project);
+      } catch (error) {
+        await supplier.close();
+        engine.free();
+        throw error;
+      }
+      const mix = engineTimelineAudio(engine, (startSample, frames, again) =>
+        supplier.supply(Number(startSample), frames, { forceSources: again }),
+      );
+      return { engine, supplier, mix };
+    };
+    return {
+      async mix(startSample, frames, tap) {
+        started ??= start();
+        const { mix } = await started;
+        return mix(startSample, frames, tap);
+      },
+      async close() {
+        held.forEach((lease) => lease.release());
+        if (started === null) return;
+        const { engine, supplier } = await started.catch(() => ({}));
+        await supplier?.close();
+        engine?.free();
+      },
+    };
+  }
   /**
    * Refuses an export up front when it shows a source imported for a degraded preview: the engine
    * would refuse its first frame, and browser tone mapping must not reach a file.
@@ -2577,14 +2658,15 @@ export function createBrowserBridge(options) {
         facts: map.get(source.id).audioDecodeFacts ?? null,
       }));
   }
-  /** Throws the refusal of an export whose audible audio this browser cannot decode. */
-  function refuseUndecodableAudio(undecodable) {
+  function refuseUndecodableAudio(undecodable, operation = "export") {
     const [first] = undecodable;
     const names = undecodable.map((source) => source.name).join(", ");
     throw new EditorError(
       "unsupported_media",
-      `This browser cannot decode the sound of ${names}; export with undecodableAudio: "silence" to write them silent, or with the native host`,
-      "export",
+      operation === "export"
+        ? `This browser cannot decode the sound of ${names}; export with undecodableAudio: "silence" to write them silent, or with the native host`
+        : `This browser cannot decode the sound of ${names}, which the timeline plays, so it cannot read the timeline's sound for an extractor. Use the native host.`,
+      operation,
       first.id,
       true,
       {
@@ -2634,6 +2716,13 @@ export function createBrowserBridge(options) {
         `Export undecodableAudio must be "refuse" or "silence"; received ${JSON.stringify(undecodableAudio)}`,
         "export",
       );
+    if (options.video !== undefined && typeof options.video !== "boolean")
+      throw new EditorError(
+        "invalid_export_video",
+        `Export video must be true or false; received ${JSON.stringify(options.video)}`,
+        "export",
+      );
+    const withVideo = options.video !== false;
     materializeText(editor.document);
     const snapshot = editor.document,
       revision = editor.revision,
@@ -2691,6 +2780,8 @@ export function createBrowserBridge(options) {
       async run(document, signal, progress, attempt) {
         const { Engine } = await import("./runtime/engine.js");
         const { exportTimeline } = await import("./runtime/exporter.js");
+        const { audioFileName, exportAudioTimeline } =
+          await import("./runtime/audio-files.js");
         const { openExportOutput } = await import("./runtime/output.js");
         const project = compiled.project,
           lib = { get: (id) => map.get(id) };
@@ -2706,7 +2797,8 @@ export function createBrowserBridge(options) {
           runtimeAssets,
           {
             videoConversion: exportConversion,
-            renderer: attempt.renderer === "cpu" ? "cpu" : rendererMode,
+            renderer:
+              attempt.renderer === "cpu" || !withVideo ? "cpu" : rendererMode,
           },
         );
         const audio = new AudioWindowSupplier(lib);
@@ -2737,7 +2829,8 @@ export function createBrowserBridge(options) {
               "export",
             );
           const settings = project.settings;
-          const { written, output, result } = await exportTimeline({
+          const jobId = attempt.id.replace(/[^\w-]/g, "_");
+          const shared = {
             engine: renderer.wasm,
             project,
             doc: {
@@ -2753,12 +2846,16 @@ export function createBrowserBridge(options) {
             audioSupplier: audio,
             range: { start: range.start / 120000, end: range.end / 120000 },
             options: attemptOptions(options, attempt, project.settings),
-            openOutput: ({ container, ...estimate }) =>
+            openStemOutput: ({ index, stem, container, ...estimate }) =>
               openExportOutput({
-                jobId: attempt.id.replace(/[^\w-]/g, "_"),
-                name: `${project.name}.${containerPolicy(container).extensions[0]}`,
+                jobId: `${jobId}-stem-${index}`,
+                name: audioFileName(
+                  `${project.name}.${stem.node.track ?? stem.node.bus}${stem.tap === "pre_fader" ? ".pre" : ""}`,
+                  container,
+                ),
                 container,
-                target: options.output,
+                audioOnly: true,
+                target: stem.output,
                 ...estimate,
               }),
             signal,
@@ -2770,15 +2867,39 @@ export function createBrowserBridge(options) {
                   ? {}
                   : { frames: { completed: p.frame, total: p.frameCount } }),
               }),
-            supplyFrame: (seconds) =>
-              renderer.supply(seconds, { context: context(project, lib) }),
-            renderFrame: () => renderer.beginExportFrame(),
-            sourceTransfer: () => renderer.sourceTransfer,
-            videoEncoder: attempt.videoEncoder,
-            onSoftwareEncoder: (available) => {
-              retryPolicy.softwareVideoEncoder = available;
-            },
-          });
+          };
+          const { written, output, stems, result } = withVideo
+            ? await exportTimeline({
+                ...shared,
+                openOutput: ({ container, ...estimate }) =>
+                  openExportOutput({
+                    jobId,
+                    name: `${project.name}.${containerPolicy(container).extensions[0]}`,
+                    container,
+                    target: options.output,
+                    ...estimate,
+                  }),
+                supplyFrame: (seconds) =>
+                  renderer.supply(seconds, { context: context(project, lib) }),
+                renderFrame: () => renderer.beginExportFrame(),
+                sourceTransfer: () => renderer.sourceTransfer,
+                videoEncoder: attempt.videoEncoder,
+                onSoftwareEncoder: (available) => {
+                  retryPolicy.softwareVideoEncoder = available;
+                },
+              })
+            : await exportAudioTimeline({
+                ...shared,
+                openOutput: ({ container, ...estimate }) =>
+                  openExportOutput({
+                    jobId,
+                    name: audioFileName(project.name, container),
+                    container,
+                    audioOnly: true,
+                    target: options.output,
+                    ...estimate,
+                  }),
+              });
           progress({ phase: "publishing", fraction: 0.99 });
           let artifact;
           try {
@@ -2790,6 +2911,7 @@ export function createBrowserBridge(options) {
           }
           return {
             ...artifact,
+            ...(stems.length === 0 ? {} : { stems }),
             media: Object.fromEntries(selection),
             report: {
               ...result,
@@ -3150,7 +3272,19 @@ export function createBrowserBridge(options) {
           "extract",
           id,
         );
-      const frames = timeline ? holdTimelineFrames(document, project) : null;
+      const reads = (extractor?.describe() ?? plugin?.descriptor)?.input.media;
+      const frames =
+        timeline && reads !== "audio"
+          ? holdTimelineFrames(document, project)
+          : null;
+      let sound = null;
+      try {
+        if (timeline && reads !== "video")
+          sound = holdTimelineAudio(document, project);
+      } catch (error) {
+        void frames?.close();
+        throw error;
+      }
       const madeFrom = timeline
         ? undefined
         : (project.sources.find((source) => source.id === id)?.fingerprint ??
@@ -3190,6 +3324,7 @@ export function createBrowserBridge(options) {
                   request: run,
                   ...(file ? { media: { [id]: file } } : {}),
                   ...(frames ? { timelineFrame: frames.frame } : {}),
+                  ...(sound ? { timelineAudio: sound.mix } : {}),
                   ...(madeFrom ? { madeFrom } : {}),
                   ...(onProgress ? { onProgress } : {}),
                   signal: aborted,
@@ -3205,6 +3340,7 @@ export function createBrowserBridge(options) {
               request: run,
               ...(file ? { media: { [id]: file } } : {}),
               ...(frames ? { timelineFrame: frames.frame } : {}),
+              ...(sound ? { timelineAudio: sound.mix } : {}),
               ...(madeFrom ? { madeFrom } : {}),
               signal: aborted,
               ...(onProgress ? { onProgress } : {}),
@@ -3217,6 +3353,7 @@ export function createBrowserBridge(options) {
         () => {
           extractions.delete(job);
           void frames?.close();
+          void sound?.close();
         },
       );
       extractions.add(job);
@@ -3527,6 +3664,10 @@ export function createBrowserBridge(options) {
       return previewScale;
     },
     setPreviewScale,
+    get previewShutterSamples() {
+      return previewShutterSamples;
+    },
+    setPreviewShutterSamples,
     get diagnostics() {
       // The renderer that draws; in worker mode the main-thread one does not.
       const snapshot = workerPreview
@@ -3540,6 +3681,7 @@ export function createBrowserBridge(options) {
           skippedRequests,
           bitmapTransfers,
           previewScale,
+          previewShutterSamples,
           audioLatencySource: mixer?.latencySource ?? null,
         },
       };
@@ -3562,6 +3704,14 @@ export function createBrowserBridge(options) {
     subscribeAssets(listener) {
       assetListeners.add(listener);
       return () => assetListeners.delete(listener);
+    },
+    subscribeAudioLevels(listener) {
+      levelListeners.add(listener);
+      mixer?.setLevelsListener(notifyLevels);
+      return () => {
+        levelListeners.delete(listener);
+        if (levelListeners.size === 0) mixer?.setLevelsListener(null);
+      };
     },
     get previewIssue() {
       return previewIssue;
@@ -3592,6 +3742,19 @@ function checkedPreviewScale(scale) {
       "preview",
     );
   return scale;
+}
+
+function checkedPreviewShutterSamples(samples) {
+  if (
+    samples !== null &&
+    !(Number.isInteger(samples) && samples >= 0 && samples <= 64)
+  )
+    throw new EditorError(
+      "invalid_preview_shutter_samples",
+      "The preview shutter samples must be null or an integer from 0 to 64",
+      "preview",
+    );
+  return samples;
 }
 
 function checkedVideoConversion(value, operation) {

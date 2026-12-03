@@ -241,7 +241,10 @@ export type Command =
       readonly id: string;
       readonly ripple?: boolean;
     }
-  /** Replaces the clip's fields the patch has. A `cache` of `auto` removes the field. */
+  /**
+   * Replaces the clip's fields the patch has. A `cache` of `auto`, a `motion_blur` of `false` or a
+   * `frame_interpolation` of `hold` removes the field.
+   */
   | {
       readonly type: "clip.update";
       readonly id: string;
@@ -256,6 +259,8 @@ export type Command =
           | "time_map"
           | "source_range"
           | "cache"
+          | "motion_blur"
+          | "frame_interpolation"
         >
       >;
     }
@@ -1158,8 +1163,10 @@ function reduce(
     case "clip.update":
       return changeClip(document, command.id, (c) => {
         const next = { ...c, ...command.patch };
-        // The engine writes `auto` by omitting the field.
         if (next.cache === "auto") delete next.cache;
+        if (next.motion_blur === false) delete next.motion_blur;
+        if (next.frame_interpolation === "hold")
+          delete next.frame_interpolation;
         return next;
       });
     case "effect.add":
@@ -1806,6 +1813,7 @@ function assertLocksKept(
             case "source":
               return sources.has(owner.source);
             case "master":
+            case "bus":
               return false;
           }
         };

@@ -44,7 +44,8 @@ export function storageSupport() {
  * counts every write since its last disk scan, so `quota - usage` can be near zero on an empty
  * disk. A full disk fails at the write (`STORAGE_QUOTA_EXCEEDED`); the estimate is only reported.
  *
- * `container` (default `mp4`) sets the temporary file's extension and the artifact's MIME type.
+ * `container` (default `mp4`) sets the temporary file's extension and the artifact's MIME type,
+ * those of a file of sound only with `audioOnly`.
  * Returns `{ mode, destination, storageEstimate, abort, finish }`: `destination` is the sink's,
  * `abort` discards the file, and `finish(sinkOutput)` turns the finished output into artifact
  * fields.
@@ -53,6 +54,7 @@ export async function openExportOutput({
   jobId,
   name,
   container = "mp4",
+  audioOnly = false,
   target,
   durationSeconds,
   videoBitrate,
@@ -63,7 +65,14 @@ export async function openExportOutput({
     videoBitrate,
     audioBitrate,
   });
-  const policy = containerPolicy(container);
+  const described = containerPolicy(container);
+  const policy = audioOnly
+    ? {
+        ...described,
+        extensions: [...described.audioOnlyExtensions, ...described.extensions],
+        mimeType: described.audioMimeType,
+      }
+    : described;
   const kind = target?.kind ?? "opfs";
   if (kind === "file") return openPickedFile(target.handle, estimate);
   if (kind === "opfs") {

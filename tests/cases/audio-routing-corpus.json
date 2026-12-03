@@ -1,0 +1,1391 @@
+[
+  {
+    "expected": {
+      "buses": [
+        {
+          "heard": true,
+          "mixed": true
+        },
+        {
+          "heard": true,
+          "mixed": true
+        }
+      ],
+      "edges": [
+        {
+          "from": {
+            "track": 0
+          },
+          "kind": {
+            "send": 0
+          },
+          "live": true,
+          "to": {
+            "bus": 0
+          }
+        },
+        {
+          "from": {
+            "bus": 1
+          },
+          "kind": {
+            "send": 0
+          },
+          "live": true,
+          "to": {
+            "bus": 0
+          }
+        },
+        {
+          "from": {
+            "track": 0
+          },
+          "kind": "output",
+          "live": true,
+          "to": {
+            "bus": 1
+          }
+        },
+        {
+          "from": {
+            "track": 1
+          },
+          "kind": "output",
+          "live": true,
+          "to": "master"
+        },
+        {
+          "from": {
+            "track": 2
+          },
+          "kind": "output",
+          "live": false,
+          "to": "master"
+        },
+        {
+          "from": {
+            "bus": 0
+          },
+          "kind": "output",
+          "live": true,
+          "to": "master"
+        },
+        {
+          "from": {
+            "bus": 1
+          },
+          "kind": "output",
+          "live": true,
+          "to": "master"
+        }
+      ],
+      "ok": true,
+      "order": [
+        {
+          "track": 0
+        },
+        {
+          "track": 1
+        },
+        {
+          "track": 2
+        },
+        {
+          "bus": 1
+        },
+        {
+          "bus": 0
+        }
+      ],
+      "tracks": [
+        {
+          "heard": true,
+          "mixed": true
+        },
+        {
+          "heard": true,
+          "mixed": true
+        },
+        {
+          "heard": false,
+          "mixed": false
+        }
+      ]
+    },
+    "name": "outputs-and-sends-with-nothing-soloed",
+    "project": {
+      "audio": {
+        "buses": [
+          {
+            "id": "room"
+          },
+          {
+            "id": "voices",
+            "sends": [
+              {
+                "to": "room"
+              }
+            ]
+          }
+        ]
+      },
+      "id": "routing",
+      "name": "Routing",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 360,
+        "sample_rate": 48000,
+        "width": 640
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "audio": {
+              "output": "voices",
+              "sends": [
+                {
+                  "to": "room"
+                }
+              ]
+            },
+            "clips": [],
+            "id": "dialog",
+            "kind": "audio",
+            "name": "dialog"
+          },
+          {
+            "audio": {},
+            "clips": [],
+            "id": "music",
+            "kind": "audio",
+            "name": "music"
+          },
+          {
+            "audio": {
+              "muted": true
+            },
+            "clips": [],
+            "id": "noise",
+            "kind": "audio",
+            "name": "noise"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "expected": {
+      "buses": [
+        {
+          "heard": true,
+          "mixed": true
+        },
+        {
+          "heard": true,
+          "mixed": true
+        }
+      ],
+      "edges": [
+        {
+          "from": {
+            "track": 0
+          },
+          "kind": "output",
+          "live": true,
+          "to": {
+            "bus": 0
+          }
+        },
+        {
+          "from": {
+            "track": 1
+          },
+          "kind": "output",
+          "live": false,
+          "to": {
+            "bus": 0
+          }
+        },
+        {
+          "from": {
+            "bus": 0
+          },
+          "kind": {
+            "send": 0
+          },
+          "live": true,
+          "to": {
+            "bus": 1
+          }
+        },
+        {
+          "from": {
+            "track": 2
+          },
+          "kind": "output",
+          "live": false,
+          "to": "master"
+        },
+        {
+          "from": {
+            "bus": 0
+          },
+          "kind": "output",
+          "live": true,
+          "to": "master"
+        },
+        {
+          "from": {
+            "bus": 1
+          },
+          "kind": "output",
+          "live": true,
+          "to": "master"
+        }
+      ],
+      "ok": true,
+      "order": [
+        {
+          "track": 0
+        },
+        {
+          "track": 1
+        },
+        {
+          "track": 2
+        },
+        {
+          "bus": 0
+        },
+        {
+          "bus": 1
+        }
+      ],
+      "tracks": [
+        {
+          "heard": true,
+          "mixed": true
+        },
+        {
+          "heard": false,
+          "mixed": false
+        },
+        {
+          "heard": false,
+          "mixed": false
+        }
+      ]
+    },
+    "name": "a-soloed-track-is-heard-through-its-buses",
+    "project": {
+      "audio": {
+        "buses": [
+          {
+            "id": "voices",
+            "sends": [
+              {
+                "to": "room"
+              }
+            ]
+          },
+          {
+            "id": "room"
+          }
+        ]
+      },
+      "id": "routing",
+      "name": "Routing",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 360,
+        "sample_rate": 48000,
+        "width": 640
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "audio": {
+              "output": "voices",
+              "solo": true
+            },
+            "clips": [],
+            "id": "dialog",
+            "kind": "audio",
+            "name": "dialog"
+          },
+          {
+            "audio": {
+              "output": "voices"
+            },
+            "clips": [],
+            "id": "music",
+            "kind": "audio",
+            "name": "music"
+          },
+          {
+            "audio": {},
+            "clips": [],
+            "id": "sfx",
+            "kind": "audio",
+            "name": "sfx"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "expected": {
+      "buses": [
+        {
+          "heard": true,
+          "mixed": true
+        }
+      ],
+      "edges": [
+        {
+          "from": {
+            "track": 0
+          },
+          "kind": "output",
+          "live": true,
+          "to": {
+            "bus": 0
+          }
+        },
+        {
+          "from": {
+            "track": 1
+          },
+          "kind": {
+            "send": 0
+          },
+          "live": true,
+          "to": {
+            "bus": 0
+          }
+        },
+        {
+          "from": {
+            "track": 1
+          },
+          "kind": "output",
+          "live": false,
+          "to": "master"
+        },
+        {
+          "from": {
+            "track": 2
+          },
+          "kind": "output",
+          "live": false,
+          "to": "master"
+        },
+        {
+          "from": {
+            "bus": 0
+          },
+          "kind": "output",
+          "live": true,
+          "to": "master"
+        }
+      ],
+      "ok": true,
+      "order": [
+        {
+          "track": 0
+        },
+        {
+          "track": 1
+        },
+        {
+          "track": 2
+        },
+        {
+          "bus": 0
+        }
+      ],
+      "tracks": [
+        {
+          "heard": true,
+          "mixed": true
+        },
+        {
+          "heard": true,
+          "mixed": true
+        },
+        {
+          "heard": false,
+          "mixed": false
+        }
+      ]
+    },
+    "name": "a-soloed-bus-is-heard-with-what-feeds-it",
+    "project": {
+      "audio": {
+        "buses": [
+          {
+            "id": "voices",
+            "solo": true
+          }
+        ]
+      },
+      "id": "routing",
+      "name": "Routing",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 360,
+        "sample_rate": 48000,
+        "width": 640
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "audio": {
+              "output": "voices"
+            },
+            "clips": [],
+            "id": "dialog",
+            "kind": "audio",
+            "name": "dialog"
+          },
+          {
+            "audio": {
+              "sends": [
+                {
+                  "to": "voices"
+                }
+              ]
+            },
+            "clips": [],
+            "id": "music",
+            "kind": "audio",
+            "name": "music"
+          },
+          {
+            "audio": {},
+            "clips": [],
+            "id": "sfx",
+            "kind": "audio",
+            "name": "sfx"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "expected": {
+      "buses": [
+        {
+          "heard": false,
+          "mixed": false
+        },
+        {
+          "heard": true,
+          "mixed": true
+        }
+      ],
+      "edges": [
+        {
+          "from": {
+            "track": 0
+          },
+          "kind": "output",
+          "live": false,
+          "to": {
+            "bus": 0
+          }
+        },
+        {
+          "from": {
+            "track": 0
+          },
+          "kind": {
+            "send": 0
+          },
+          "live": true,
+          "to": {
+            "bus": 1
+          }
+        },
+        {
+          "from": {
+            "track": 1
+          },
+          "kind": "output",
+          "live": true,
+          "to": "master"
+        },
+        {
+          "from": {
+            "bus": 0
+          },
+          "kind": "output",
+          "live": false,
+          "to": "master"
+        },
+        {
+          "from": {
+            "bus": 1
+          },
+          "kind": "output",
+          "live": true,
+          "to": "master"
+        }
+      ],
+      "ok": true,
+      "order": [
+        {
+          "track": 0
+        },
+        {
+          "track": 1
+        },
+        {
+          "bus": 0
+        },
+        {
+          "bus": 1
+        }
+      ],
+      "tracks": [
+        {
+          "heard": true,
+          "mixed": true
+        },
+        {
+          "heard": true,
+          "mixed": true
+        }
+      ]
+    },
+    "name": "a-muted-bus-silences-what-it-alone-carries",
+    "project": {
+      "audio": {
+        "buses": [
+          {
+            "id": "voices",
+            "muted": true
+          },
+          {
+            "id": "room"
+          }
+        ]
+      },
+      "id": "routing",
+      "name": "Routing",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 360,
+        "sample_rate": 48000,
+        "width": 640
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "audio": {
+              "output": "voices",
+              "sends": [
+                {
+                  "to": "room"
+                }
+              ]
+            },
+            "clips": [],
+            "id": "dialog",
+            "kind": "audio",
+            "name": "dialog"
+          },
+          {
+            "audio": {},
+            "clips": [],
+            "id": "music",
+            "kind": "audio",
+            "name": "music"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "expected": {
+      "buses": [
+        {
+          "heard": false,
+          "mixed": true
+        }
+      ],
+      "edges": [
+        {
+          "from": {
+            "bus": 0
+          },
+          "kind": "key",
+          "live": true,
+          "to": {
+            "key": {
+              "effect": 0,
+              "node": {
+                "track": 0
+              }
+            }
+          }
+        },
+        {
+          "from": {
+            "track": 1
+          },
+          "kind": "output",
+          "live": true,
+          "to": {
+            "bus": 0
+          }
+        },
+        {
+          "from": {
+            "track": 0
+          },
+          "kind": "output",
+          "live": true,
+          "to": "master"
+        },
+        {
+          "from": {
+            "bus": 0
+          },
+          "kind": "output",
+          "live": false,
+          "to": "master"
+        }
+      ],
+      "ok": true,
+      "order": [
+        {
+          "track": 1
+        },
+        {
+          "bus": 0
+        },
+        {
+          "track": 0
+        }
+      ],
+      "tracks": [
+        {
+          "heard": true,
+          "mixed": true
+        },
+        {
+          "heard": false,
+          "mixed": true
+        }
+      ]
+    },
+    "name": "a-key-runs-whatever-is-soloed",
+    "project": {
+      "audio": {
+        "buses": [
+          {
+            "id": "dialogue"
+          }
+        ]
+      },
+      "id": "routing",
+      "name": "Routing",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 360,
+        "sample_rate": 48000,
+        "width": 640
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "audio": {
+              "effects": [
+                {
+                  "attack_ms": 5,
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
+                  "release_ms": 100,
+                  "sidechain": {
+                    "bus": "dialogue"
+                  },
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.1
+                  },
+                  "type": "ducker"
+                }
+              ],
+              "solo": true
+            },
+            "clips": [],
+            "id": "music",
+            "kind": "audio",
+            "name": "music"
+          },
+          {
+            "audio": {
+              "output": "dialogue"
+            },
+            "clips": [],
+            "id": "voice",
+            "kind": "audio",
+            "name": "voice"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "expected": {
+      "buses": [],
+      "edges": [
+        {
+          "from": {
+            "track": 1
+          },
+          "kind": "key",
+          "live": false,
+          "to": {
+            "key": {
+              "effect": 0,
+              "node": {
+                "track": 0
+              }
+            }
+          }
+        },
+        {
+          "from": {
+            "track": 0
+          },
+          "kind": "output",
+          "live": true,
+          "to": "master"
+        },
+        {
+          "from": {
+            "track": 1
+          },
+          "kind": "output",
+          "live": false,
+          "to": "master"
+        }
+      ],
+      "ok": true,
+      "order": [
+        {
+          "track": 1
+        },
+        {
+          "track": 0
+        }
+      ],
+      "tracks": [
+        {
+          "heard": true,
+          "mixed": true
+        },
+        {
+          "heard": false,
+          "mixed": false
+        }
+      ]
+    },
+    "name": "a-key-from-a-muted-source-carries-nothing",
+    "project": {
+      "id": "routing",
+      "name": "Routing",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 360,
+        "sample_rate": 48000,
+        "width": 640
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "audio": {
+              "effects": [
+                {
+                  "attack_ms": 5,
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
+                  "release_ms": 100,
+                  "sidechain": {
+                    "track": "voice"
+                  },
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.1
+                  },
+                  "type": "ducker"
+                }
+              ]
+            },
+            "clips": [],
+            "id": "music",
+            "kind": "audio",
+            "name": "music"
+          },
+          {
+            "audio": {
+              "muted": true
+            },
+            "clips": [],
+            "id": "voice",
+            "kind": "audio",
+            "name": "voice"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "expected": {
+      "buses": [],
+      "edges": [
+        {
+          "from": {
+            "track": 0
+          },
+          "kind": "key",
+          "live": true,
+          "to": {
+            "key": {
+              "effect": 0,
+              "node": {
+                "track": 1
+              }
+            }
+          }
+        },
+        {
+          "from": {
+            "track": 0
+          },
+          "kind": "output",
+          "live": true,
+          "to": "master"
+        },
+        {
+          "from": {
+            "track": 1
+          },
+          "kind": "output",
+          "live": true,
+          "to": "master"
+        },
+        {
+          "from": {
+            "track": 1
+          },
+          "kind": "key",
+          "live": true,
+          "to": {
+            "key": {
+              "effect": 0,
+              "node": null
+            }
+          }
+        }
+      ],
+      "ok": true,
+      "order": [
+        {
+          "track": 0
+        },
+        {
+          "track": 1
+        }
+      ],
+      "tracks": [
+        {
+          "heard": true,
+          "mixed": true
+        },
+        {
+          "heard": true,
+          "mixed": true
+        }
+      ]
+    },
+    "name": "the-master-keyed-by-a-track",
+    "project": {
+      "audio": {
+        "buses": [],
+        "effects": [
+          {
+            "attack_ms": 5,
+            "depth_db": {
+              "mode": "constant",
+              "value": -12
+            },
+            "release_ms": 100,
+            "sidechain": {
+              "track": "voice"
+            },
+            "threshold": {
+              "mode": "constant",
+              "value": 0.1
+            },
+            "type": "ducker"
+          }
+        ]
+      },
+      "id": "routing",
+      "name": "Routing",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 360,
+        "sample_rate": 48000,
+        "width": 640
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "audio": {},
+            "clips": [],
+            "id": "music",
+            "kind": "audio",
+            "name": "music"
+          },
+          {
+            "audio": {
+              "effects": [
+                {
+                  "attack_ms": 5,
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
+                  "release_ms": 100,
+                  "sidechain": {
+                    "track": "music"
+                  },
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.1
+                  },
+                  "type": "ducker"
+                }
+              ]
+            },
+            "clips": [],
+            "id": "voice",
+            "kind": "audio",
+            "name": "voice"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "expected": {
+      "buses": [
+        {
+          "heard": false,
+          "mixed": false
+        }
+      ],
+      "edges": [
+        {
+          "from": {
+            "track": 1
+          },
+          "kind": "output",
+          "live": false,
+          "to": {
+            "bus": 0
+          }
+        },
+        {
+          "from": {
+            "track": 2
+          },
+          "kind": "output",
+          "live": false,
+          "to": {
+            "bus": 0
+          }
+        },
+        {
+          "from": {
+            "track": 2
+          },
+          "kind": "key",
+          "live": false,
+          "to": {
+            "key": {
+              "effect": 0,
+              "node": {
+                "bus": 0
+              }
+            }
+          }
+        },
+        {
+          "from": {
+            "track": 0
+          },
+          "kind": "output",
+          "live": true,
+          "to": "master"
+        },
+        {
+          "from": {
+            "bus": 0
+          },
+          "kind": "output",
+          "live": false,
+          "to": "master"
+        }
+      ],
+      "ok": true,
+      "order": [
+        {
+          "track": 0
+        },
+        {
+          "track": 1
+        },
+        {
+          "track": 2
+        },
+        {
+          "bus": 0
+        }
+      ],
+      "tracks": [
+        {
+          "heard": true,
+          "mixed": true
+        },
+        {
+          "heard": false,
+          "mixed": false
+        },
+        {
+          "heard": false,
+          "mixed": false
+        }
+      ]
+    },
+    "name": "a-key-of-a-bus-that-is-not-heard",
+    "project": {
+      "audio": {
+        "buses": [
+          {
+            "effects": [
+              {
+                "attack_ms": 5,
+                "depth_db": {
+                  "mode": "constant",
+                  "value": -12
+                },
+                "release_ms": 100,
+                "sidechain": {
+                  "track": "sfx"
+                },
+                "threshold": {
+                  "mode": "constant",
+                  "value": 0.1
+                },
+                "type": "ducker"
+              }
+            ],
+            "id": "fx"
+          }
+        ]
+      },
+      "id": "routing",
+      "name": "Routing",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 360,
+        "sample_rate": 48000,
+        "width": 640
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "audio": {
+              "solo": true
+            },
+            "clips": [],
+            "id": "music",
+            "kind": "audio",
+            "name": "music"
+          },
+          {
+            "audio": {
+              "output": "fx"
+            },
+            "clips": [],
+            "id": "voice",
+            "kind": "audio",
+            "name": "voice"
+          },
+          {
+            "audio": {
+              "output": "fx"
+            },
+            "clips": [],
+            "id": "sfx",
+            "kind": "audio",
+            "name": "sfx"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "expected": {
+      "ok": false
+    },
+    "name": "a-cycle-does-not-resolve",
+    "project": {
+      "id": "routing",
+      "name": "Routing",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 360,
+        "sample_rate": 48000,
+        "width": 640
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "audio": {
+              "effects": [
+                {
+                  "attack_ms": 5,
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
+                  "release_ms": 100,
+                  "sidechain": {
+                    "track": "b"
+                  },
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.1
+                  },
+                  "type": "ducker"
+                }
+              ]
+            },
+            "clips": [],
+            "id": "a",
+            "kind": "audio",
+            "name": "a"
+          },
+          {
+            "audio": {
+              "effects": [
+                {
+                  "attack_ms": 5,
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
+                  "release_ms": 100,
+                  "sidechain": {
+                    "track": "a"
+                  },
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.1
+                  },
+                  "type": "ducker"
+                }
+              ]
+            },
+            "clips": [],
+            "id": "b",
+            "kind": "audio",
+            "name": "b"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "expected": {
+      "ok": false
+    },
+    "name": "an-unknown-bus-does-not-resolve",
+    "project": {
+      "id": "routing",
+      "name": "Routing",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 360,
+        "sample_rate": 48000,
+        "width": 640
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "audio": {
+              "output": "nowhere"
+            },
+            "clips": [],
+            "id": "a",
+            "kind": "audio",
+            "name": "a"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "expected": {
+      "ok": false
+    },
+    "name": "a-repeated-bus-does-not-resolve",
+    "project": {
+      "audio": {
+        "buses": [
+          {
+            "id": "x"
+          },
+          {
+            "id": "x"
+          }
+        ]
+      },
+      "id": "routing",
+      "name": "Routing",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 360,
+        "sample_rate": 48000,
+        "width": 640
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "audio": {},
+            "clips": [],
+            "id": "a",
+            "kind": "audio",
+            "name": "a"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "expected": {
+      "ok": false
+    },
+    "name": "an-unknown-key-does-not-resolve",
+    "project": {
+      "id": "routing",
+      "name": "Routing",
+      "schema_version": 1,
+      "settings": {
+        "frame_rate": {
+          "den": 1,
+          "num": 30
+        },
+        "height": 360,
+        "sample_rate": 48000,
+        "width": 640
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "audio": {
+              "effects": [
+                {
+                  "attack_ms": 5,
+                  "depth_db": {
+                    "mode": "constant",
+                    "value": -12
+                  },
+                  "release_ms": 100,
+                  "sidechain": {
+                    "bus": "gone"
+                  },
+                  "threshold": {
+                    "mode": "constant",
+                    "value": 0.1
+                  },
+                  "type": "ducker"
+                }
+              ]
+            },
+            "clips": [],
+            "id": "a",
+            "kind": "audio",
+            "name": "a"
+          }
+        ]
+      }
+    }
+  }
+]

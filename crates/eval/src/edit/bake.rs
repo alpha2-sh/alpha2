@@ -2,6 +2,7 @@
 
 use super::{BakeTarget, EditError, EditReport};
 use crate::SampleContext;
+use crate::time_curve::Motion;
 use alpha2_model::{
     Animated, AnimatedPoint, DataAnchor, DataBinding, DataInterpolation, DataSpace, DataValues,
     DataVia, Domain, Interpolation, Keyframe, PointKeyframe, Project, Vec2,
@@ -66,7 +67,7 @@ pub(super) fn bake(
                     "audio.pan" => Slot::Scalar(&mut audio.pan, Domain::PAN),
                     _ => return Err(EditError::UnknownTarget(at)),
                 };
-                bake_slot(project, slot, &at, extent, None)?;
+                bake_value(project, slot, None, &at, extent, None)?;
             }
             BakeTarget::Clip { clip, property } => {
                 let at = format!("clip {clip} {property}");
@@ -81,9 +82,10 @@ pub(super) fn bake(
                     return Err(EditError::CorrectionNotBakeable(at));
                 }
                 let window = found.timeline_range;
+                let (property, channel) = channel_of(property);
                 let slot = clip_slot(found, property)
                     .ok_or_else(|| EditError::UnknownTarget(at.clone()))?;
-                bake_slot(project, slot, &at, window, None)?;
+                bake_value(project, slot, channel, &at, window, None)?;
             }
             BakeTarget::Node {
                 composition,
@@ -108,11 +110,13 @@ pub(super) fn bake(
                     .iter_mut()
                     .find(|candidate| &candidate.id == node)
                     .ok_or_else(|| EditError::UnknownTarget(format!("node {node}")))?;
+                let (property, channel) = channel_of(property);
                 let slot = node_slot(&mut entry.op, property)
                     .ok_or_else(|| EditError::UnknownTarget(at.clone()))?;
-                bake_slot(
+                bake_value(
                     project,
                     slot,
+                    channel,
                     &at,
                     TimeRange::new(MediaTime::ZERO, MediaTime::ZERO).expect("range"),
                     Some(original),
@@ -121,6 +125,66 @@ pub(super) fn bake(
         }
     }
     Ok((edited, EditReport::default()))
+}
+
+fn channel_of(property: &str) -> (&str, Option<usize>) {
+    property
+        .strip_suffix(']')
+        .and_then(|rest| rest.rsplit_once(".channels["))
+        .and_then(|(base, index)| Some((base, Some(index.parse().ok()?))))
+        .unwrap_or((property, None))
+}
+
+fn bake_value(
+    project: &Project,
+    slot: Slot<'_>,
+    channel: Option<usize>,
+    at: &str,
+    window: TimeRange,
+    composition: Option<&alpha2_model::Composition>,
+) -> Result<(), EditError> {
+    let (channels, domain) = match slot.into_channels() {
+        Ok(split) => split,
+        Err(slot) if channel.is_none() => {
+            return bake_slot(project, slot, at, window, composition);
+        }
+        Err(_) => return Err(EditError::UnknownTarget(at.to_owned())),
+    };
+    let domain = domain.ok_or_else(|| EditError::UnboundedParameter(at.to_owned()))?;
+    let mut baked = false;
+    for (index, value) in channels.iter_mut().enumerate() {
+        if channel.is_some_and(|wanted| wanted != index) || value.data().is_none() {
+            continue;
+        }
+        bake_slot(
+            project,
+            Slot::Scalar(value, domain),
+            at,
+            window,
+            composition,
+        )?;
+        baked = true;
+    }
+    if baked {
+        Ok(())
+    } else if channel.is_some_and(|wanted| wanted >= channels.len()) {
+        Err(EditError::UnknownTarget(at.to_owned()))
+    } else {
+        Err(EditError::NothingToBake(at.to_owned()))
+    }
+}
+
+impl<'a> Slot<'a> {
+    fn into_channels(self) -> Result<(&'a mut [Animated<f32>], Option<Domain>), Self> {
+        match self {
+            Self::Vec2(Animated::Split { channels }, domain) => Ok((channels, Some(domain))),
+            Self::Point(AnimatedPoint::Split { channels }) => Ok((channels, Some(Domain::ANY))),
+            Self::Param(Animated::Split { channels }, declared) => {
+                Ok((channels, declared.map(|(_, domain)| domain)))
+            }
+            other => Err(other),
+        }
+    }
 }
 
 fn clip_slot<'a>(clip: &'a mut alpha2_model::Clip, property: &str) -> Option<Slot<'a>> {
@@ -239,8 +303,10 @@ fn binding_of<'a>(slot: &'a Slot<'_>) -> Option<&'a DataBinding> {
 /// The times a baked binding gets keyframes at: where its value can change inside `window`
 /// (timeline places) or at each sample (composition places), plus every frame start for canvas
 /// space, which also follows the other clip's motion. A `linear` binding also keys the first
-/// change after the window, so its last line keeps its slope, and where the clip it reads
-/// through stops showing source time along one line, past which no change is read.
+/// change after the window, so its last line keeps its slope, where the clip it reads through
+/// stops showing source time along one line, past which no change is read, and under a time
+/// curve the tick before each keyframe, turn and jump and every frame start inside a segment
+/// that bends.
 fn key_times(
     project: &Project,
     binding: &DataBinding,
@@ -289,7 +355,8 @@ fn key_times(
         cursor = next.ticks();
     }
     if linear {
-        times.extend(line_breaks(project, set, binding, window));
+        let breaks = line_breaks(project, set, binding, window, &times);
+        times.extend(breaks);
     }
     if binding.space == Some(DataSpace::Canvas) {
         let rate = project.settings.frame_rate;
@@ -315,6 +382,7 @@ fn line_breaks(
     set: &alpha2_model::DataSet,
     binding: &DataBinding,
     window: TimeRange,
+    changes: &[i64],
 ) -> Vec<i64> {
     let (DataAnchor::Source { .. }, Some(DataVia::Clip(via))) = (&set.anchor, &binding.via) else {
         return Vec::new();
@@ -332,10 +400,31 @@ fn line_breaks(
     let mut breaks = crate::picture_line_breaks(
         clip.timeline_range,
         clip.source_range,
-        clip.time_map,
+        &clip.time_map,
         project.settings.frame_rate,
     )
     .unwrap_or_default();
+    if let Some(curve) = crate::TimeCurve::of(&clip.time_map) {
+        let rate = project.settings.frame_rate;
+        let mut frame = rate.frame_at_or_before(window.start()).unwrap_or(0);
+        while let Some(time) = rate.frame_start(frame) {
+            if time.ticks() >= end {
+                break;
+            }
+            if curve.motion_at(time.ticks()) == Motion::Bend {
+                breaks.push(time.ticks());
+            }
+            frame += 1;
+        }
+        let jumps = changes
+            .iter()
+            .map(|change| change - 1)
+            .filter(|before| curve.motion_at(*before) == Motion::Stairs);
+        let cuts = curve
+            .cuts(start, end, crate::retime::MAX_STRETCHES)
+            .unwrap_or_default();
+        breaks.extend(jumps.chain(cuts.iter().map(|cut| cut - 1)));
+    }
     breaks.push(end - 1);
     breaks.retain(|tick| (start..end).contains(tick));
     breaks
@@ -388,16 +477,16 @@ fn bake_slot(
             if linear {
                 times = with_crossings(&times, domain, |at| vec![scalar(at)]);
             }
-            *value = Animated::Keyframes {
-                keyframes: times
+            *value = Animated::keyed(
+                times
                     .iter()
                     .map(|time| Keyframe {
                         time: MediaTime(*time),
                         value: domain.clamp(scalar(*time)),
-                        interpolation,
+                        interpolation: interpolation.clone(),
                     })
                     .collect(),
-            };
+            );
         }
         Slot::Vec2(value, domain) => {
             if linear {
@@ -406,33 +495,33 @@ fn bake_slot(
                     vec![value.x, value.y]
                 });
             }
-            *value = Animated::Keyframes {
-                keyframes: times
+            *value = Animated::keyed(
+                times
                     .iter()
                     .map(|time| {
                         let value = pair(*time);
                         Keyframe {
                             time: MediaTime(*time),
                             value: Vec2::new(domain.clamp(value.x), domain.clamp(value.y)),
-                            interpolation,
+                            interpolation: interpolation.clone(),
                         }
                     })
                     .collect(),
-            };
+            );
         }
         Slot::Point(value) => {
-            *value = AnimatedPoint::Keyframes {
-                keyframes: times
+            *value = AnimatedPoint::keyed(
+                times
                     .iter()
                     .map(|time| PointKeyframe {
                         time: MediaTime(*time),
                         value: pair(*time),
-                        interpolation,
+                        interpolation: interpolation.clone(),
                         out_tangent: Vec2::default(),
                         in_tangent: Vec2::default(),
                     })
                     .collect(),
-            };
+            );
         }
         Slot::Param(value, declared) => {
             let (declared, domain) =
@@ -449,8 +538,8 @@ fn bake_slot(
             if linear {
                 times = with_crossings(&times, domain, sample);
             }
-            *value = Animated::Keyframes {
-                keyframes: times
+            *value = Animated::keyed(
+                times
                     .iter()
                     .map(|time| {
                         let values = sample(*time);
@@ -465,11 +554,11 @@ fn bake_slot(
                         Keyframe {
                             time: MediaTime(*time),
                             value,
-                            interpolation,
+                            interpolation: interpolation.clone(),
                         }
                     })
                     .collect(),
-            };
+            );
         }
     }
     Ok(())

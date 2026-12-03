@@ -1590,6 +1590,7 @@ fn a_provider_only_shard_decodes_beside_the_decoder_shard() {
         clip_id: ClipId::new(clip).expect("clip ID"),
         source_id: SourceId::new(source).expect("source ID"),
         media_time: MediaTime::ZERO,
+        following: false,
     };
     worker
         .send(DecodeJob {

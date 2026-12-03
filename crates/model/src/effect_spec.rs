@@ -1,4 +1,4 @@
-//! The built-in effects and transitions every engine registers, as data.
+//! The built-in effects, transitions and generators every engine registers, as data.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
@@ -7,8 +7,8 @@ use serde::Deserialize;
 
 use crate::{Animated, ClipEffect, EffectValue, NodeId};
 
-/// Id prefix of built-in effects and transitions. A document id under it must name a built-in, so
-/// host effects use ids outside it.
+/// Id prefix of built-in effects, transitions and generators. A document id under it must name a
+/// built-in, so host effects use ids outside it.
 pub const BUILTIN_EFFECT_PREFIX: &str = "alpha2.";
 
 /// The catalog the renderer's built-ins serialize to, written by `emit-effect-catalog`.
@@ -22,6 +22,8 @@ pub enum EffectKind {
     Effect,
     /// A two-input transition at an explicit progress.
     Transition,
+    /// A picture drawn from no input.
+    Generator,
 }
 
 /// The type of a parameter's values: the [`EffectValue`] variant it takes.
@@ -136,20 +138,38 @@ impl EffectParamSpec {
     }
 
     /// Whether every authored value of `animation` is accepted, or for a data binding whether the
-    /// type takes data. Only keyframe values count, since interpolated overshoot is clamped.
+    /// type takes data. Only keyframe values count, since interpolated overshoot is clamped. A
+    /// `split` value is accepted by a `vec2` parameter with two channels and a `vec4` with four.
     #[must_use]
     pub fn accepts_animation(&self, animation: &Animated<EffectValue>) -> bool {
         match animation {
             Animated::Constant { value } => self.accepts(value),
-            Animated::Keyframes { keyframes } => keyframes
+            Animated::Keyframes { keyframes, .. } => keyframes
                 .iter()
                 .all(|keyframe| self.accepts(&keyframe.value)),
+            Animated::Split { channels } => {
+                let components = match self.param_type {
+                    EffectParamType::Vec2 => 2,
+                    EffectParamType::Vec4 => 4,
+                    _ => return false,
+                };
+                let domain = self.domain();
+                channels.len() == components
+                    && channels.iter().all(|channel| match channel {
+                        Animated::Constant { value } => domain.contains(*value),
+                        Animated::Keyframes { keyframes, .. } => keyframes
+                            .iter()
+                            .all(|keyframe| domain.contains(keyframe.value)),
+                        Animated::Data(_) => true,
+                        Animated::Split { .. } => false,
+                    })
+            }
             Animated::Data(_) => self.takes_data(),
         }
     }
 }
 
-/// A built-in effect or transition definition, without its shader.
+/// A built-in effect, transition or generator definition, without its shader.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct EffectSpec {
@@ -182,7 +202,7 @@ impl EffectSpec {
     }
 }
 
-/// Every built-in definition: effects, then transitions, in catalog order.
+/// Every built-in definition: effects, then transitions, then generators, in catalog order.
 #[must_use]
 pub fn builtin_effects() -> &'static [EffectSpec] {
     &catalog().0
@@ -210,6 +230,7 @@ fn catalog() -> &'static (Vec<EffectSpec>, HashMap<String, usize>) {
             .effects
             .into_iter()
             .chain(wire.transitions)
+            .chain(wire.generators)
             .map(EffectSpec::from)
             .collect::<Vec<_>>();
         let index = specs
@@ -232,7 +253,7 @@ pub enum EffectProblem {
         /// The built-in's version.
         expected: u32,
     },
-    /// A transition where an effect belongs, or an effect where a transition belongs.
+    /// A definition of one kind where another belongs: an effect, a transition or a generator.
     Kind,
     /// A parameter the definition does not declare.
     UnknownParam(String),
@@ -245,7 +266,7 @@ pub enum EffectProblem {
 }
 
 /// Checks `effect` against its built-in definition, used as `kind`, as project validation does
-/// for a timeline transition or a node without named inputs. Ids outside
+/// for a timeline transition, a generator or a node without named inputs. Ids outside
 /// [`BUILTIN_EFFECT_PREFIX`] belong to the host and pass.
 ///
 /// # Errors
@@ -301,6 +322,7 @@ pub(crate) fn check_builtin(
 struct CatalogWire {
     effects: Vec<SpecWire>,
     transitions: Vec<SpecWire>,
+    generators: Vec<SpecWire>,
 }
 
 #[derive(Deserialize)]

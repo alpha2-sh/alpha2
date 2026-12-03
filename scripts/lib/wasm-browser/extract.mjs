@@ -288,11 +288,9 @@ report({
 `;
 }
 
-// Every case of tests/cases/surface-conformance.json the page can run, which covers edits through
-// wasm, the digest fixture over each source this browser decodes (H.264 always), the packed
-// plugins' wasm artifacts, and timeline inputs drawn by the CPU renderer.
 export function pluginConformance() {
   return `${prelude}
+const { engineTimelineAudio, mediaAudioSupply } = await import("alpha2/extract");
 const { loadPlugin } = await import("alpha2/plugins");
 const { applyEdit } = await import("alpha2/apply-edit");
 const { dataHash, digestValues } = await import("/scripts/lib/surface-conformance.mjs");
@@ -333,11 +331,15 @@ for (const fixture of table.extract) {
   const media = {};
   for (const [id, path] of Object.entries(fixture.assets)) media[id] = await (await fetch("/" + path)).blob();
   let timelineFrame;
+  let timelineAudio;
+  let audio;
   if (fixture.request.input.from === "timeline") {
     const engine = wasm.WebEffectRegistry.createCpu(
       new OffscreenCanvas(project.settings.width, project.settings.height));
     engine.loadProject(JSON.stringify(project));
     timelineFrame = (time, width, height) => ({ width, height, rgba: engine.readRgbaAt(time, width, height) });
+    audio = mediaAudioSupply(engine, media, wasm);
+    timelineAudio = engineTimelineAudio(engine, audio.supply);
   }
   const loaded = fixture.extractor.plugin === undefined ? undefined : await plugin(fixture.extractor.plugin);
   const extractor = loaded?.extractor() ?? {
@@ -345,14 +347,19 @@ for (const fixture of table.extract) {
     video(frame, out) {
       out.sample("digest", frame.time, digestValues(frame.data));
     },
+    audio(block, out) {
+      const { buffer, byteOffset, byteLength } = block.samples;
+      out.sample("digest", block.start, digestValues(new Uint8Array(buffer, byteOffset, byteLength)));
+    },
   };
   let result;
   try {
     result = await runExtractor({
-      binding: wasm, audioBinding: wasm, project, media, timelineFrame,
+      binding: wasm, audioBinding: wasm, project, media, timelineFrame, timelineAudio,
       request: fixture.request,
     }, extractor);
   } catch (error) {
+    audio?.close();
     if (fixture.refused !== undefined) {
       if (!String(error?.message).includes(fixture.refused)) failed.push(fixture.name);
       continue;
@@ -362,6 +369,7 @@ for (const fixture of table.extract) {
     h264Unavailable ??= fixture.name.includes("h264") ? error : undefined;
     continue;
   }
+  audio?.close();
   if (fixture.refused !== undefined) {
     failed.push(fixture.name);
     continue;

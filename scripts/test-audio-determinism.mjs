@@ -24,6 +24,12 @@ const [
   nativeMono,
   nativeRateAndBlocks,
   nativeStretch,
+  nativeBusMix,
+  nativeTappedBus,
+  nativeMappedAndPitchedMix,
+  nativeCurvedMix,
+  nativeIntegerPcm,
+  nativeTimeCurves,
 ] = cargo(["run", "--quiet", "--release", "-p", "alpha2-audio-determinism"])
   .trim()
   .split("\n");
@@ -146,4 +152,73 @@ assert.equal(
 );
 console.log(
   `verified the stretched mix hashes to ${nativeStretch} natively and as wasm`,
+);
+const wasmBusMix = BigInt.asUintN(64, hashes.alpha2_bus_mix_hash())
+  .toString(16)
+  .padStart(16, "0");
+assert.equal(
+  wasmBusMix,
+  nativeBusMix,
+  `wasm bus mix ${wasmBusMix} != native ${nativeBusMix}`,
+);
+console.log(
+  `verified the bus mix hashes to ${nativeBusMix} natively and as wasm`,
+);
+const wasmTappedBus = BigInt.asUintN(64, hashes.alpha2_tapped_bus_hash())
+  .toString(16)
+  .padStart(16, "0");
+assert.equal(
+  wasmTappedBus,
+  nativeTappedBus,
+  `wasm tapped bus ${wasmTappedBus} != native ${nativeTappedBus}`,
+);
+console.log(
+  `verified the tapped bus and its levels hash to ${nativeTappedBus} natively and as wasm`,
+);
+const wasmMappedAndPitchedMix = BigInt.asUintN(
+  64,
+  hashes.alpha2_mapped_and_pitched_mix_hash(),
+)
+  .toString(16)
+  .padStart(16, "0");
+assert.equal(
+  wasmMappedAndPitchedMix,
+  nativeMappedAndPitchedMix,
+  `wasm mapped and pitched mix ${wasmMappedAndPitchedMix} != native ${nativeMappedAndPitchedMix}`,
+);
+console.log(
+  `verified the mapped and pitched mix hashes to ${nativeMappedAndPitchedMix} natively and as wasm`,
+);
+const wasmCurvedMix = BigInt.asUintN(64, hashes.alpha2_curved_mix_hash())
+  .toString(16)
+  .padStart(16, "0");
+assert.equal(
+  wasmCurvedMix,
+  nativeCurvedMix,
+  `wasm curved mix ${wasmCurvedMix} != native ${nativeCurvedMix}`,
+);
+console.log(
+  `verified the mix with curves on its faders hashes to ${nativeCurvedMix} natively and as wasm`,
+);
+const wasmIntegerPcm = BigInt.asUintN(64, hashes.alpha2_integer_pcm_hash())
+  .toString(16)
+  .padStart(16, "0");
+assert.equal(
+  wasmIntegerPcm,
+  nativeIntegerPcm,
+  `wasm integer PCM ${wasmIntegerPcm} != native ${nativeIntegerPcm}`,
+);
+console.log(
+  `verified the integer PCM bytes hash to ${nativeIntegerPcm} natively and as wasm`,
+);
+const wasmTimeCurves = BigInt.asUintN(64, hashes.alpha2_time_curve_hash())
+  .toString(16)
+  .padStart(16, "0");
+assert.equal(
+  wasmTimeCurves,
+  nativeTimeCurves,
+  `wasm time curve mix ${wasmTimeCurves} != native ${nativeTimeCurves}`,
+);
+console.log(
+  `verified the time curve mix hashes to ${nativeTimeCurves} natively and as wasm`,
 );
