@@ -23,6 +23,7 @@ mod shutter;
 #[cfg(test)]
 mod tests;
 mod text_animation;
+mod time_curve;
 
 pub use animation::{
     EffectParamValue, path_angle, sample_effect_param, sample_hold, sample_insets, sample_length,
@@ -59,11 +60,19 @@ pub use layout::{
     EvaluatedLayout, EvaluatedNode, EvaluatedText, GeneratorPlan, LayoutPlan, NodeContent,
     NodeLayout, NodePaint, NodeVisual, Sides,
 };
+pub use retime::{
+    ClipTimes, Direction, Stretch, picture_source_time, source_instant_to_timeline,
+    source_range_to_timeline,
+};
 pub(crate) use retime::{Mirror, map_source_time, picture_line_breaks};
-pub use retime::{picture_source_time, source_instant_to_timeline, source_range_to_timeline};
 pub use shapes::{ShapesPlan, evaluate_geometry, evaluate_item, evaluate_items};
 pub use shutter::sample_shutter;
 pub use text_animation::{
     SampledAnimator, SampledReveal, SampledSelector, advance_headroom, hash_sampled_animators,
     sample_text_animators,
+};
+pub use time_curve::{
+    PieceMotion, SpeedPoint, TimeControlSegment, TimeCurve, TimeCurveError, TimeCurveSample,
+    TimePiece, clip_stretches, insert_time_key, sample_time_curve, time_auto_tangents,
+    time_curve_from_speeds, time_curve_segments,
 };

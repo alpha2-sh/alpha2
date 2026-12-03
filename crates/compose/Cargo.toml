@@ -18,6 +18,7 @@ include = [
 ]
 
 [dependencies]
+alpha2-eval.workspace = true
 alpha2-layout.workspace = true
 alpha2-media.workspace = true
 alpha2-model.workspace = true

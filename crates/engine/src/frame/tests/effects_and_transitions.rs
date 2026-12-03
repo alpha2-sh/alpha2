@@ -43,6 +43,7 @@ fn evaluated_frame_executes_the_clip_effect_chain() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         }],
         audio: Vec::new(),
         transitions: Vec::new(),
@@ -143,6 +144,7 @@ fn keyframed_effect_parameters_render_at_the_frame_time_and_clamp_only_overshoot
                 generator: None,
                 plan: None,
                 source_composition: None,
+                frame_interpolation: alpha2_model::FrameInterpolation::Hold,
             }],
             audio: Vec::new(),
             transitions: Vec::new(),
@@ -240,6 +242,7 @@ fn evaluated_frame_executes_active_transition_nodes() {
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     };
     let frame = FrameDesc {
         background: Some(alpha2_model::Rgb::BLACK),

@@ -49,7 +49,23 @@ pub struct DecodedSourceFrame {
     pub requested: MediaTime,
     pub kind: MediaKind,
     pub frame: Arc<NativeVideoFrame>,
+    /// For a need that follows ([`FrameNeed::following`]).
+    pub following: Option<DecodedFollowing>,
 }
+
+pub enum DecodedFollowing {
+    /// `frame` is its source's last.
+    Last,
+    Frame(Arc<NativeVideoFrame>),
+}
+
+impl DecodedFollowing {
+    fn of(kept: Option<&Arc<NativeVideoFrame>>) -> Self {
+        kept.map_or(Self::Last, |frame| Self::Frame(Arc::clone(frame)))
+    }
+}
+
+type DecodedPair = (Arc<NativeVideoFrame>, Option<DecodedFollowing>);
 
 pub struct DecodedFrameSet {
     pub generation: u64,
@@ -944,6 +960,10 @@ pub struct ExportDecodeState {
     /// The cursors whose plans share the reverse cache now.
     pub job_cursors: HashSet<DecodeCursorKey>,
     pub reverse_windows: HashMap<DecodeCursorKey, ReverseWindow>,
+    /// For a window built for a need that follows, the frame after each of its times; `None`
+    /// after the source's last frame.
+    pub reverse_following:
+        HashMap<DecodeCursorKey, HashMap<MediaTime, Option<Arc<NativeVideoFrame>>>>,
     pub reverse_cache_bytes: u64,
     pub max_reverse_cache_bytes: u64,
     /// Zero keeps every reverse cursor in software.
@@ -987,6 +1007,9 @@ fn frame_bytes(frame: &NativeVideoFrame) -> u64 {
 pub struct ExportDecodedPosition {
     pub requested: MediaTime,
     pub frame: Arc<NativeVideoFrame>,
+    /// The frame after `frame`, taken from the decoder for a need that follows. The decoder
+    /// stands after it, so the next request tests it before decoding on.
+    pub following: Option<Arc<NativeVideoFrame>>,
 }
 
 impl ExportDecodeState {
@@ -1095,6 +1118,7 @@ impl ExportDecodeState {
             reverse_frame_bytes: HashMap::new(),
             job_cursors: HashSet::new(),
             reverse_windows: HashMap::new(),
+            reverse_following: HashMap::new(),
             reverse_cache_bytes: 0,
             max_reverse_cache_bytes,
             reverse_hardware_surfaces: 0,
@@ -1508,12 +1532,28 @@ impl ExportDecodeState {
                     Some(&crate::heartbeat::ProviderHeartbeat(&self.heartbeat)),
                 )
                 .map_err(crate::providers::tagged)?;
+            let following = if need.following && kind == MediaKind::Video {
+                let after = self
+                    .providers
+                    .following_watched(
+                        &decode_cursor_key(need),
+                        &frame,
+                        self.frame_index,
+                        Some(&crate::heartbeat::ProviderHeartbeat(&self.heartbeat)),
+                    )
+                    .map_err(crate::providers::tagged)?
+                    .map(|after| Arc::new(NativeVideoFrame::Cpu(after)));
+                Some(DecodedFollowing::of(after.as_ref()))
+            } else {
+                None
+            };
             return Ok(Some(DecodedSourceFrame {
                 source: need.source_id.clone(),
                 clip: need.clip_id.clone(),
                 requested: need.media_time,
                 kind,
                 frame: Arc::new(NativeVideoFrame::Cpu(frame)),
+                following,
             }));
         }
         let cursor = decode_cursor_key(need);
@@ -1522,7 +1562,7 @@ impl ExportDecodeState {
         }
         self.session_clock = self.session_clock.saturating_add(1);
         self.session_use.insert(cursor.clone(), self.session_clock);
-        let frame = if kind == MediaKind::Image {
+        let (frame, following) = if kind == MediaKind::Image {
             let decoder = self
                 .decoders
                 .get_mut(&cursor)
@@ -1538,9 +1578,14 @@ impl ExportDecodeState {
             self.session_use.remove(&cursor);
             // Stills decode on the CPU by design, so they stay out of the hardware/software counts
             // and must not look like a fallback in a hardware-required run.
-            Arc::new(frame)
+            (Arc::new(frame), None)
         } else {
-            self.decode_video(&decode_cursor_key(need), need.media_time, cancel)?
+            self.decode_video(
+                &decode_cursor_key(need),
+                need.media_time,
+                need.following,
+                cancel,
+            )?
         };
         Ok(Some(DecodedSourceFrame {
             source: need.source_id.clone(),
@@ -1548,20 +1593,23 @@ impl ExportDecodeState {
             requested: need.media_time,
             kind,
             frame,
+            following,
         }))
     }
 
     /// After a surface the hardware path cannot import, the session is reopened and the request
     /// decoded again from a keyframe, which keeps timestamps and frame selection identical to a
     /// run that never used hardware.
+    /// With `following`, also the frame after the presented one.
     pub fn decode_video(
         &mut self,
         cursor: &DecodeCursorKey,
         requested: MediaTime,
+        following: bool,
         cancel: &CancelToken,
-    ) -> Result<Arc<NativeVideoFrame>, String> {
+    ) -> Result<DecodedPair, String> {
         let source = &cursor.0;
-        match self.decode_video_once(cursor, requested, cancel) {
+        match self.decode_video_once(cursor, requested, following, cancel) {
             Ok(frame) => Ok(frame),
             Err(DecodeVideoFailure::Fatal(message)) => Err(message),
             Err(DecodeVideoFailure::Hardware { reason, message }) => {
@@ -1573,7 +1621,7 @@ impl ExportDecodeState {
                     ));
                 }
                 self.fall_back_to_software(cursor, reason, &message)?;
-                self.decode_video_once(cursor, requested, cancel)
+                self.decode_video_once(cursor, requested, following, cancel)
                     .map_err(DecodeVideoFailure::into_message)
             }
         }
@@ -1583,15 +1631,16 @@ impl ExportDecodeState {
         &mut self,
         cursor: &DecodeCursorKey,
         requested: MediaTime,
+        following: bool,
         cancel: &CancelToken,
-    ) -> Result<Arc<NativeVideoFrame>, DecodeVideoFailure> {
+    ) -> Result<DecodedPair, DecodeVideoFailure> {
         let source = &cursor.0;
-        if let Some(frame) = self.reverse_window_frame(cursor, requested) {
+        if let Some(frame) = self.reverse_window_frame(cursor, requested, following) {
             return Ok(frame);
         }
         if self.plans_next(cursor, requested) {
-            self.build_reverse_window(cursor, requested, cancel)?;
-            if let Some(frame) = self.reverse_window_frame(cursor, requested) {
+            self.build_reverse_window(cursor, requested, following, cancel)?;
+            if let Some(frame) = self.reverse_window_frame(cursor, requested, following) {
                 return Ok(frame);
             }
         }
@@ -1621,12 +1670,16 @@ impl ExportDecodeState {
                 ExportDecodedPosition {
                     requested,
                     frame: Arc::new(frame),
+                    following: None,
                 }
             };
         // The frame presented at `requested` is the last one at or before its deadline; the next
         // stays in the decoder.
         let deadline = decoder.presentation_deadline(requested);
-        while {
+        if let Some(kept) = position.following.take_if(|kept| kept.pts() <= deadline) {
+            position.frame = kept;
+        }
+        while position.following.is_none() && {
             self.heartbeat.beat();
             decoder
                 .peek_video_pts(cancel)
@@ -1644,10 +1697,28 @@ impl ExportDecodeState {
             position.frame = Arc::new(frame);
         }
         position.requested = requested;
+        let mut followed = None;
+        if following {
+            if position.following.is_none() {
+                self.heartbeat.beat();
+                let after = decoder
+                    .peek_video_pts(cancel)
+                    .and_then(|peeked| match peeked {
+                        Some(_) => decoder.decode_video_next(cancel),
+                        None => Ok(None),
+                    })
+                    .map_err(|error| DecodeVideoFailure::classify(&error, decoder))?;
+                if let Some(after) = after {
+                    tally.count(&after);
+                    position.following = Some(Arc::new(after));
+                }
+            }
+            followed = Some(DecodedFollowing::of(position.following.as_ref()));
+        }
         let frame = Arc::clone(&position.frame);
         self.decoded.insert(cursor.clone(), position);
         self.apply_tally(tally);
-        Ok(frame)
+        Ok((frame, followed))
     }
 
     /// Closes the session read next the latest, as the timeline says (Belady's rule). With every
@@ -1703,12 +1774,19 @@ impl ExportDecodeState {
         &mut self,
         cursor: &DecodeCursorKey,
         requested: MediaTime,
-    ) -> Option<Arc<NativeVideoFrame>> {
+        following: bool,
+    ) -> Option<DecodedPair> {
         let window = self.reverse_windows.get(cursor)?;
         if let Some(frame) = window.get(requested) {
+            let followed = if following {
+                let kept = self.reverse_following.get(cursor)?.get(&requested)?;
+                Some(DecodedFollowing::of(kept.as_ref()))
+            } else {
+                None
+            };
             let frame = Arc::clone(frame);
             self.reverse_cache_hits = self.reverse_cache_hits.saturating_add(1);
-            return Some(frame);
+            return Some((frame, followed));
         }
         if window.last_time().is_some_and(|top| requested > top) {
             self.drop_reverse_window(cursor);
@@ -1733,6 +1811,9 @@ impl ExportDecodeState {
     fn drop_reverse_window(&mut self, cursor: &DecodeCursorKey) {
         if let Some(window) = self.reverse_windows.remove(cursor) {
             self.reverse_cache_bytes = self.reverse_cache_bytes.saturating_sub(window.bytes());
+        }
+        if !self.reverse_following.is_empty() {
+            self.reverse_following.remove(cursor);
         }
     }
 
@@ -1772,6 +1853,7 @@ impl ExportDecodeState {
         &mut self,
         cursor: &DecodeCursorKey,
         requested: MediaTime,
+        following: bool,
         cancel: &CancelToken,
     ) -> Result<(), DecodeVideoFailure> {
         let source = &cursor.0;
@@ -1791,8 +1873,11 @@ impl ExportDecodeState {
         let mut capacity = usize::try_from(share / self.expected_frame_bytes(cursor).max(1))
             .unwrap_or(usize::MAX)
             .max(1);
+        let surfaces = self
+            .reverse_hardware_surfaces
+            .saturating_sub(usize::from(following));
         if self.requires_hardware() {
-            capacity = capacity.min(self.reverse_hardware_surfaces.max(1));
+            capacity = capacity.min(surfaces.max(1));
         }
         let ordered = self
             .reverse_plans
@@ -1802,7 +1887,7 @@ impl ExportDecodeState {
         if ordered.last() != Some(&requested) {
             return Ok(());
         }
-        let hardware_window = ordered.len() <= self.reverse_hardware_surfaces;
+        let hardware_window = ordered.len() <= surfaces;
         if !hardware_window && self.requires_hardware() {
             return Err(DecodeVideoFailure::Fatal(format!(
                 "hardware decode is required but source {} runs backward and ALPHA2_REVERSE_DECODE_SURFACES allows no reverse window",
@@ -1866,6 +1951,8 @@ impl ExportDecodeState {
         tally.count(&first);
         let mut current = Arc::new(first);
         let mut window = ReverseWindow::new(share);
+        let mut unfollowed = Vec::new();
+        let mut followed = Vec::new();
         for target in ordered {
             // As on the forward path, each target keeps the last frame at or before its deadline.
             let deadline = decoder.presentation_deadline(target);
@@ -1897,8 +1984,33 @@ impl ExportDecodeState {
                     })?;
                 tally.count(&frame);
                 current = Arc::new(frame);
+                for time in unfollowed.drain(..) {
+                    followed.push((time, Some(Arc::clone(&current))));
+                }
             }
             window.push(target, Arc::clone(&current), frame_bytes);
+            if following {
+                unfollowed.push(target);
+            }
+        }
+        let mut after_top = None;
+        if following {
+            self.heartbeat.beat();
+            let after = decoder
+                .peek_video_pts(cancel)
+                .and_then(|peeked| match peeked {
+                    Some(_) => decoder.decode_video_next(cancel),
+                    None => Ok(None),
+                })
+                .map_err(|error| DecodeVideoFailure::classify(&error, decoder))?;
+            if let Some(after) = after {
+                tally.count(&after);
+                after_top = Some(Arc::new(after));
+            }
+            followed.extend(unfollowed.into_iter().map(|time| (time, after_top.clone())));
+            followed.retain(|(time, _)| window.get(*time).is_some());
+            self.reverse_following
+                .insert(cursor.clone(), followed.into_iter().collect());
         }
         self.apply_tally(tally);
         let bytes = window.bytes();
@@ -1927,6 +2039,7 @@ impl ExportDecodeState {
             ExportDecodedPosition {
                 requested,
                 frame: current,
+                following: after_top,
             },
         );
         Ok(())
@@ -2481,15 +2594,19 @@ pub fn send_decoded_frame(
 /// A picture shared by several entries counts once.
 pub fn unique_decoded_frame_bytes(frames: &[DecodedSourceFrame]) -> u64 {
     let mut unique = Vec::<&Arc<NativeVideoFrame>>::with_capacity(frames.len());
-    frames.iter().fold(0_u64, |bytes, frame| {
-        if unique
-            .iter()
-            .any(|backing| Arc::ptr_eq(backing, &frame.frame))
-        {
+    let mut count = |bytes: u64, frame| {
+        if unique.iter().any(|backing| Arc::ptr_eq(backing, frame)) {
             bytes
         } else {
-            unique.push(&frame.frame);
-            bytes.saturating_add(frame.frame.retained_bytes())
+            unique.push(frame);
+            bytes.saturating_add(frame.retained_bytes())
+        }
+    };
+    frames.iter().fold(0_u64, |bytes, frame| {
+        let bytes = count(bytes, &frame.frame);
+        match &frame.following {
+            Some(DecodedFollowing::Frame(following)) => count(bytes, following),
+            _ => bytes,
         }
     })
 }

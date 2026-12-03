@@ -120,6 +120,7 @@ pub(crate) struct IndexedClip {
     pub(crate) composition: Option<crate::IndexedComposition>,
     pub(crate) blend_mode: ClipBlendMode,
     pub(crate) cache: alpha2_model::CacheIntent,
+    pub(crate) frame_interpolation: alpha2_model::FrameInterpolation,
     pub(crate) masks: Vec<alpha2_model::ShapeMask>,
     pub(crate) matte: Option<alpha2_model::Matte>,
     /// Whether another clip names this one as its matte.

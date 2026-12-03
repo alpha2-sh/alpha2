@@ -64,6 +64,7 @@ fn frame(source: &SourceId, cache: CacheIntent, opacity: f32) -> FrameDesc<'stat
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         }],
         audio: Vec::new(),
         transitions: Vec::new(),

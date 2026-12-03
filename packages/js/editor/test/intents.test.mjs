@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createDocument, createEditor } from "../dist/index.js";
+import { clipSourceTime, createDocument, createEditor } from "../dist/index.js";
 import { assertScalesBelow } from "../../../../scripts/lib/timing.mjs";
 
 const S = 120000;
@@ -271,6 +271,94 @@ test("slip, slide, and retime are single undoable commands that respect locks", 
     assert.equal(result.ok, false, command.type);
     assert.equal(result.error.code, "locked", command.type);
   }
+});
+
+test("a clip takes a time curve, which a retime scales with the clip", () => {
+  const e = createEditor({ document: document() });
+  const rate = { num: 30, den: 1 };
+  const key = (time, source_time, interpolation = { type: "linear" }) => ({
+    time,
+    source_time,
+    interpolation,
+  });
+  const curve = {
+    type: "curve",
+    keyframes: [
+      key(2 * S, 2 * S, { type: "value_bezier", leave: 70000, arrive: 9000 }),
+      key(3 * S, 4 * S),
+      key(4 * S, 3 * S),
+    ],
+  };
+  const clip = () => e.query().clips.get("two").clip;
+  assert.equal(
+    e.dispatch({ type: "clip.update", id: "two", patch: { time_map: curve } })
+      .ok,
+    true,
+  );
+  assert.deepEqual(clip().time_map, curve);
+  assert.equal(clipSourceTime(clip(), 3 * S, rate), 4 * S - 1);
+  assert.equal(clipSourceTime(clip(), 3.5 * S, rate), 3.5 * S);
+  const short = e.dispatch({
+    type: "clip.update",
+    id: "two",
+    patch: { time_map: { ...curve, keyframes: curve.keyframes.slice(0, 1) } },
+  });
+  assert.equal(short.ok, false);
+  assert.deepEqual(clip().time_map, curve);
+
+  const before = clip();
+  assert.equal(
+    e.dispatch({ type: "clip.retime", id: "two", duration: 4 * S }).ok,
+    true,
+  );
+  assert.deepEqual(range(e, "two"), { start: 2 * S, end: 6 * S });
+  assert.deepEqual(
+    clip().time_map.keyframes.map((k) => [k.time, k.source_time]),
+    [
+      [2 * S, 2 * S],
+      [4 * S, 4 * S],
+      [6 * S, 3 * S],
+    ],
+  );
+  for (let elapsed = 0; elapsed < 2 * S; elapsed += 997)
+    assert.equal(
+      clipSourceTime(clip(), 2 * S + 2 * elapsed, rate),
+      clipSourceTime(before, 2 * S + elapsed, rate),
+      `${elapsed}`,
+    );
+  e.undo();
+  assert.deepEqual(clip().time_map, curve);
+
+  const reversed = e.dispatch({
+    type: "clip.retime",
+    id: "two",
+    duration: 2 * S,
+    reverse: true,
+  });
+  assert.equal(reversed.ok, false);
+  assert.equal(reversed.error.code, "unsupported_time_map");
+  const collapsed = e.dispatch({ type: "clip.retime", id: "two", duration: 1 });
+  assert.equal(collapsed.ok, false);
+  assert.equal(collapsed.error.code, "collapsed_time_map");
+  for (const delta of [-1, 1]) {
+    const slipped = e.dispatch({ type: "clip.slip", id: "two", delta });
+    assert.equal(slipped.ok, false, `${delta}`);
+    assert.equal(slipped.error.code, "outside_source", `${delta}`);
+  }
+  e.dispatch({
+    type: "clip.update",
+    id: "two",
+    patch: { source_range: { start: S, end: 4 * S } },
+  });
+  assert.equal(
+    e.dispatch({ type: "clip.slip", id: "two", delta: -S }).ok,
+    true,
+  );
+  assert.deepEqual(
+    clip().time_map.keyframes.map((k) => k.source_time),
+    [S, 3 * S, 2 * S],
+  );
+  assert.deepEqual(clip().source_range, { start: S, end: 4 * S });
 });
 
 test("markers are edited by id and validated", () => {

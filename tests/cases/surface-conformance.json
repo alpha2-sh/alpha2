@@ -3,7 +3,7 @@
   "edit": [
     {
       "expected": {
-        "project_sha256": "014e2890cd02a6c6dbb5db3704515f04770bc6a4c67dfc1c0b26c9da88cd9ab2",
+        "project_sha256": "1514f739a61cfe330f2aab1e505bf7fdc8f7c30a180cfd9b1f6dced4dc0b7ce6",
         "report": {
           "created": [
             {
@@ -61,6 +61,14 @@
             {
               "from": "frz",
               "id": "frz.2"
+            },
+            {
+              "from": "crv",
+              "id": "crv.1"
+            },
+            {
+              "from": "crv",
+              "id": "crv.2"
             },
             {
               "from": "ta",
@@ -139,7 +147,7 @@
     },
     {
       "expected": {
-        "project_sha256": "a9ec417d3696393ebf88ea2fe4454b0b3be837be1952a2c78c1ed9ce9d9a0bc9",
+        "project_sha256": "f47b2f317feb29238871c6fb3a03c7c6b8dda5c4ca30fde76af4776d11f6441c",
         "report": {
           "created": [
             {
@@ -190,7 +198,7 @@
     },
     {
       "expected": {
-        "project_sha256": "0f7368bf2c3807b0f1ca71a7cec9b089fb5695f0e5acdb5314503b483a783b0c",
+        "project_sha256": "127bdbe88bf253a3c1b9e702d3e87a6524a9adbe8c7c2f80e1c202d7127872a9",
         "report": {
           "created": [
             {
@@ -230,7 +238,7 @@
     },
     {
       "expected": {
-        "project_sha256": "b8bbd98fb16fe20f5f5b8ec11fef7bae5c4ba23e3610be2b8bf6ec6fa25ce9c4",
+        "project_sha256": "1071cea9c36ab69b55f6e74b26deac746f1cd8bf76ef0b723161e3c4a1745fa9",
         "report": {
           "created": [
             {
@@ -268,6 +276,10 @@
             {
               "from": "frz",
               "id": "frz.1"
+            },
+            {
+              "from": "crv",
+              "id": "crv.1"
             },
             {
               "from": "ta",
@@ -314,7 +326,7 @@
     },
     {
       "expected": {
-        "project_sha256": "6212152776dcd4b540e59ea7c1648793af3d4db2250928ef4092473cbfae301c",
+        "project_sha256": "1b4249a5074c73ae280cfc9ff9dbb76f80b46d0ae9c0b6d92d8c002ce0ed6ba1",
         "report": {
           "created": [
             {
@@ -388,6 +400,18 @@
             {
               "from": "frz",
               "id": "frz.1"
+            },
+            {
+              "from": "crv",
+              "id": "crv.1"
+            },
+            {
+              "from": "crv",
+              "id": "crv.2"
+            },
+            {
+              "from": "crv",
+              "id": "crv.3"
             },
             {
               "from": "ta",
@@ -508,7 +532,7 @@
     },
     {
       "expected": {
-        "project_sha256": "89d750721fa3c7acd28e0e8043a3308e755f3c7bcae1244279a06af68dcc5336",
+        "project_sha256": "ee1fd4e09bd6ee6acd27825f6c022e8d361548cb8b699f9dccd10d4883f9d850",
         "report": {
           "created": [
             {
@@ -526,6 +550,10 @@
             {
               "from": "pp",
               "id": "pp.1"
+            },
+            {
+              "from": "crv",
+              "id": "crv.1"
             },
             {
               "from": "au",
@@ -597,7 +625,7 @@
     },
     {
       "expected": {
-        "project_sha256": "bd82d26746da55f181d409acbc17d22a45b65feb32855601c18e9fbf14fcd80c",
+        "project_sha256": "d0cef6903962cff93996377606e864e62e064d94e9f84a617a3844a6ee9b95e5",
         "report": {
           "created": [
             {
@@ -627,6 +655,10 @@
             {
               "from": "frz",
               "id": "frz.1"
+            },
+            {
+              "from": "crv",
+              "id": "crv.1"
             },
             {
               "from": "au",
@@ -681,7 +713,7 @@
     },
     {
       "expected": {
-        "project_sha256": "7d0102139da43b068ec67b1f39606f3744f47bec3b508d3c825834a9b6198db4",
+        "project_sha256": "949928aa891bf7a75db18a02c62e43b916faab3ce821f59358cc54144373f079",
         "report": {
           "created": [
             {
@@ -715,6 +747,10 @@
             {
               "from": "frz",
               "id": "frz.1"
+            },
+            {
+              "from": "crv",
+              "id": "crv.1"
             },
             {
               "from": "au",
@@ -763,7 +799,7 @@
     },
     {
       "expected": {
-        "project_sha256": "13e23546c0087f2272dfc2bec2dbd273c9c385b008260ed541cba12f3720880b",
+        "project_sha256": "b88d59610a397aba44a8e6d453169921851b79b8dd8c84624c58daf68c91370c",
         "report": {
           "created": [
             {
@@ -825,6 +861,14 @@
             {
               "from": "frz",
               "id": "frz.1"
+            },
+            {
+              "from": "crv",
+              "id": "crv.1"
+            },
+            {
+              "from": "crv",
+              "id": "crv.2"
             },
             {
               "from": "ta",
@@ -903,7 +947,7 @@
     },
     {
       "expected": {
-        "project_sha256": "ef80bef99bb4c0ef668d2a7d549d5839b561373b2755cd39e6ceaa265af6227c",
+        "project_sha256": "6123dd5344f38a08d75e0a978bf076ebc6e31b450e74599175cba2fe225c9350",
         "report": {
           "created": [
             {
@@ -933,6 +977,10 @@
             {
               "from": "frz",
               "id": "frz.1"
+            },
+            {
+              "from": "crv",
+              "id": "crv.1"
             },
             {
               "from": "au",
@@ -985,7 +1033,7 @@
     },
     {
       "expected": {
-        "project_sha256": "5b7e8c8c5cb7f081c7b51f1eb70bbdf18f067708960be3ba5c0e7bf065d58d42",
+        "project_sha256": "79eab6b3c06be3a3c6140308a653a868e72a846f0b31ddb244407230dcb10b07",
         "report": {
           "created": [],
           "moved": [],
@@ -1133,7 +1181,7 @@
     },
     {
       "expected": {
-        "project_sha256": "721adc8adc66ca7ed3fbfc9be0d3406ffbe1e140f6225c0c64f625d31ec07eec",
+        "project_sha256": "74470c7ebc649d67d9e04c6a038df75b377a795943a0306cf10085723ac55e88",
         "report": {
           "created": [
             {
@@ -1182,7 +1230,7 @@
     },
     {
       "expected": {
-        "project_sha256": "418dba5ad8f0f637b673530fb27f27e769f85a68c39c0fa629b978bdaa0cb92b",
+        "project_sha256": "a99a1c29679f47f1ca6f8f39571790c376d78061df998a2139ad9ed15ac861d5",
         "report": {
           "created": [
             {
@@ -1237,7 +1285,7 @@
     },
     {
       "expected": {
-        "project_sha256": "45ae01cd443a7251faafb2ed0b02abb4c67b553441cb0bd332abc05037c56625",
+        "project_sha256": "c385b2ba47d66a6fd232b29791df04b6d073155ec5f1c4b3c13b27e987ed98c2",
         "report": {
           "created": [
             {
@@ -1269,7 +1317,7 @@
     },
     {
       "expected": {
-        "project_sha256": "29998b70b12a73f1593be50f07e7e50f300b82fc7d4393f08d5fc702f6a2f7ee",
+        "project_sha256": "33d65a926872c40a09cf703b2b6b4b2c7a58ba314726e8aa9dab369ea9428add",
         "report": {
           "created": [
             {
@@ -1416,7 +1464,7 @@
     },
     {
       "expected": {
-        "project_sha256": "b98f9f79c0f799547d84d2594803f2c7075d85576592c6ebca2ebd96520d2a4a",
+        "project_sha256": "b322d5d386443bf4d4dc571b1b1fd755e703c1cf7f26a056b531bb00be582c05",
         "report": {
           "created": [],
           "moved": [],
@@ -1437,7 +1485,7 @@
     },
     {
       "expected": {
-        "project_sha256": "f830e61e1e006db1a02fdb22466e65e2bea76fe9876a823a412291f22caf5eb1",
+        "project_sha256": "5a8c7d7bfa57e8ed3295054a0d42f837a68a76d893f731f3be75e43e366e72a8",
         "report": {
           "created": [],
           "moved": [],
@@ -3208,6 +3256,71 @@
           {
             "clips": [
               {
+                "id": "crv",
+                "source_id": "v",
+                "source_range": {
+                  "end": 240000,
+                  "start": 0
+                },
+                "time_map": {
+                  "keyframes": [
+                    {
+                      "interpolation": {
+                        "type": "linear"
+                      },
+                      "source_time": 0,
+                      "time": 0
+                    },
+                    {
+                      "interpolation": {
+                        "arrive": 15000,
+                        "leave": 20000,
+                        "type": "value_bezier"
+                      },
+                      "source_time": 180000,
+                      "time": 60000
+                    },
+                    {
+                      "interpolation": {
+                        "type": "hold"
+                      },
+                      "source_time": 40000,
+                      "time": 140000
+                    },
+                    {
+                      "interpolation": {
+                        "type": "cubic_bezier",
+                        "x1": 0.42,
+                        "x2": 0.58,
+                        "y1": 0,
+                        "y2": 1
+                      },
+                      "source_time": 120000,
+                      "time": 180000
+                    },
+                    {
+                      "interpolation": {
+                        "type": "linear"
+                      },
+                      "source_time": 240000,
+                      "time": 220000
+                    }
+                  ],
+                  "type": "curve"
+                },
+                "timeline_range": {
+                  "end": 240000,
+                  "start": 0
+                }
+              }
+            ],
+            "id": "t-curve",
+            "kind": "video",
+            "name": "K"
+          },
+          {
+            "clips": [
+              {
                 "id": "ta",
                 "source_id": "v",
                 "source_range": {
@@ -3913,6 +4026,71 @@
             "id": "t-frz",
             "kind": "video",
             "name": "Z"
+          },
+          {
+            "clips": [
+              {
+                "id": "crv",
+                "source_id": "v",
+                "source_range": {
+                  "end": 240000,
+                  "start": 0
+                },
+                "time_map": {
+                  "keyframes": [
+                    {
+                      "interpolation": {
+                        "type": "linear"
+                      },
+                      "source_time": 0,
+                      "time": 0
+                    },
+                    {
+                      "interpolation": {
+                        "arrive": 15000,
+                        "leave": 20000,
+                        "type": "value_bezier"
+                      },
+                      "source_time": 180000,
+                      "time": 60000
+                    },
+                    {
+                      "interpolation": {
+                        "type": "hold"
+                      },
+                      "source_time": 40000,
+                      "time": 140000
+                    },
+                    {
+                      "interpolation": {
+                        "type": "cubic_bezier",
+                        "x1": 0.42,
+                        "x2": 0.58,
+                        "y1": 0,
+                        "y2": 1
+                      },
+                      "source_time": 120000,
+                      "time": 180000
+                    },
+                    {
+                      "interpolation": {
+                        "type": "linear"
+                      },
+                      "source_time": 240000,
+                      "time": 220000
+                    }
+                  ],
+                  "type": "curve"
+                },
+                "timeline_range": {
+                  "end": 240000,
+                  "start": 0
+                }
+              }
+            ],
+            "id": "t-curve",
+            "kind": "video",
+            "name": "K"
           },
           {
             "clips": [

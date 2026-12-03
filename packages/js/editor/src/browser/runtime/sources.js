@@ -160,11 +160,20 @@ export class SourcePixels {
    * `FrameSupply`'s `pixelsFor` callback. `sourceId` is the source the engine asked for, which the
    * layer may stand in for (a proxy has its own ID); decoders are kept per source, as `release`
    * names them. `decode: "software"` asks for a CPU-decoded frame (see `#softwareFrame`).
+   * `following` asks for the frame after the answered one too, for a clip that mixes frames; a
+   * source read by element seeks or through a provider answers that none follows, so its clip
+   * holds each frame.
    */
   pixelsFor = async (
     layer,
     seconds,
-    { preferVideoFrame = false, consumerId = layer.id, sourceId, decode } = {},
+    {
+      preferVideoFrame = false,
+      consumerId = layer.id,
+      sourceId,
+      decode,
+      following = false,
+    } = {},
   ) => {
     const asset = layer.asset ?? layer;
     if (decode === "software")
@@ -173,13 +182,18 @@ export class SourcePixels {
         seconds,
         consumerId,
         sourceId ?? asset.id,
+        following,
       );
-    if (asset.provider)
-      return this.#providerPixels(
+    if (asset.provider) {
+      const pixels = await this.#providerPixels(
         asset,
         providerKey(asset, consumerId),
         seconds,
       );
+      return following && pixels?.kind === "raster-frame"
+        ? { ...pixels, following: null }
+        : pixels;
+    }
     if (asset.kind === "text")
       return this.#cachedRaster(
         asset.id,
@@ -196,6 +210,7 @@ export class SourcePixels {
       preferVideoFrame,
       consumerId,
       sourceId ?? asset.id,
+      following,
     );
   };
 
@@ -492,12 +507,20 @@ export class SourcePixels {
     return pixels;
   }
 
-  async #videoPixels(asset, seconds, preferVideoFrame, consumerId, sourceId) {
+  async #videoPixels(
+    asset,
+    seconds,
+    preferVideoFrame,
+    consumerId,
+    sourceId,
+    following,
+  ) {
     const decoded = await this.#decodeFrame(
       asset,
       seconds,
       consumerId,
       sourceId,
+      following,
     );
     const fallback = decoded
       ? null
@@ -506,16 +529,44 @@ export class SourcePixels {
       frame: new VideoFrame(fallback),
       rotation: 0,
     };
-    const physicalTimeMicroseconds = decoded
-      ? imported.frame.timestamp
-      : Math.round(fallback.currentTime * 1_000_000);
-    const durationMicroseconds = imported.frame.duration ?? undefined;
-    const sourceWidth = imported.frame.displayWidth;
-    const sourceHeight = imported.frame.displayHeight;
+    const after = decoded?.following ?? null;
+    let shown;
+    try {
+      shown = this.#videoSource(
+        imported,
+        imported.frame,
+        decoded
+          ? imported.frame.timestamp
+          : Math.round(fallback.currentTime * 1_000_000),
+        preferVideoFrame,
+      );
+    } catch (error) {
+      after?.frame.close();
+      throw error;
+    }
+    if (!following) return shown;
+    if (after === null) return { ...shown, following: null };
+    try {
+      return {
+        ...shown,
+        following: this.#videoSource(
+          imported,
+          after.frame,
+          after.frame.timestamp,
+          preferVideoFrame,
+        ),
+      };
+    } catch (error) {
+      if (preferVideoFrame) imported.frame.close();
+      throw error;
+    }
+  }
+
+  #videoSource(imported, frame, physicalTimeMicroseconds, preferVideoFrame) {
     if (preferVideoFrame) {
       return {
         kind: "video-frame",
-        frame: imported.frame,
+        frame,
         rotation: imported.rotation,
         mirror: imported.mirror ?? false,
         chromaSiting: imported.chromaSiting,
@@ -523,20 +574,19 @@ export class SourcePixels {
       };
     }
     try {
-      const image = imported.frame;
-      const width = image.displayWidth ?? image.videoWidth ?? image.width;
-      const height = image.displayHeight ?? image.videoHeight ?? image.height;
+      const width = frame.displayWidth ?? frame.videoWidth ?? frame.width;
+      const height = frame.displayHeight ?? frame.videoHeight ?? frame.height;
       return {
         kind: "rgba-frame",
-        pixels: this.#drawToBuffer(image, width, height),
+        pixels: this.#drawToBuffer(frame, width, height),
         physicalTimeMicroseconds,
-        durationMicroseconds,
-        sourceWidth,
-        sourceHeight,
+        durationMicroseconds: frame.duration ?? undefined,
+        sourceWidth: frame.displayWidth,
+        sourceHeight: frame.displayHeight,
         rotation: imported.rotation,
       };
     } finally {
-      imported.frame.close();
+      frame.close();
     }
   }
 
@@ -554,7 +604,7 @@ export class SourcePixels {
     return pixels;
   }
 
-  async #decodeFrame(asset, seconds, consumerId, sourceId) {
+  async #decodeFrame(asset, seconds, consumerId, sourceId, following) {
     if (!asset.file) return null;
     const cursor = decoderCursorKey(sourceId, consumerId);
     let decoder = this.#decoders.get(cursor);
@@ -596,6 +646,7 @@ export class SourcePixels {
       mediaTimeTicks: BigInt(Math.round(seconds * TICKS_PER_SECOND)),
       reason: "prefetch",
       generation: 0,
+      ...(following ? { following: true } : {}),
     };
     let decoded;
     try {
@@ -630,6 +681,7 @@ export class SourcePixels {
       rotation: decoded.rotationDegrees ?? 0,
       mirror: decoded.mirror ?? false,
       chromaSiting: decoded.chromaSiting,
+      following: decoded.following ?? null,
     };
   }
 
@@ -678,7 +730,7 @@ export class SourcePixels {
    * consumer's. It stays open between frames because readback failures come in runs. A consumer
    * whose frames all decode here has no other cursor, so this one opens within the budget.
    */
-  async #softwareFrame(asset, seconds, consumerId, sourceId) {
+  async #softwareFrame(asset, seconds, consumerId, sourceId, following) {
     if (!asset.file)
       throw new Error(`${asset.id} has no file to decode in software`);
     const primary = decoderCursorKey(sourceId, consumerId);
@@ -718,14 +770,21 @@ export class SourcePixels {
         mediaTimeTicks: BigInt(Math.round(seconds * TICKS_PER_SECOND)),
         reason: "prefetch",
         generation: 0,
+        ...(following ? { following: true } : {}),
       });
-      return {
+      const source = (frame) => ({
         kind: "video-frame",
-        frame: decoded.frame,
+        frame,
         rotation: decoded.rotationDegrees ?? 0,
         mirror: decoded.mirror ?? false,
         chromaSiting: decoded.chromaSiting,
-        physicalTimeMicroseconds: decoded.frame.timestamp,
+        physicalTimeMicroseconds: frame.timestamp,
+      });
+      if (!following) return source(decoded.frame);
+      const after = decoded.following ?? null;
+      return {
+        ...source(decoded.frame),
+        following: after === null ? null : source(after.frame),
       };
     } catch (error) {
       closeOpened(decoder);

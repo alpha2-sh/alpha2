@@ -314,6 +314,12 @@ fn shows_source_untouched(clip: &Clip, source: &alpha2_model::MediaSource) -> Re
             clip.id
         ));
     }
+    if !clip.frame_interpolation.is_hold() {
+        return Err(format!(
+            "clip {} mixes frames, which a render draws and a copy does not",
+            clip.id
+        ));
+    }
     Ok(())
 }
 

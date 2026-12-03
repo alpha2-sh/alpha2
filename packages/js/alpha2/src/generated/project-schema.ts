@@ -583,6 +583,12 @@ export const FONT_STYLE_VALUES: readonly FontStyle[] = [
   "oblique",
 ];
 
+/** Every {@link FrameInterpolation}, in the model's order. */
+export const FRAME_INTERPOLATION_VALUES: readonly FrameInterpolation[] = [
+  "hold",
+  "mix",
+];
+
 /** Every {@link GridAutoFlow}, in the model's order. */
 export const GRID_AUTO_FLOW_VALUES: readonly GridAutoFlow[] = [
   "row",
@@ -1600,6 +1606,12 @@ export interface Clip {
    */
   readonly composition?: ClipComposition | null;
   /**
+   * What the clip shows at a source time between two frames of its source. Has no effect on a
+   * source without frames (a still, a generated, composition or adjustment source). Clips of a
+   * video track only.
+   */
+  readonly frame_interpolation?: FrameInterpolation;
+  /**
    * Stable clip identity.
    */
   readonly id: ClipId;
@@ -2506,6 +2518,11 @@ export interface FontSizeFit {
  * Which faces of a family text prefers, as CSS `font-style`.
  */
 export type FontStyle = "normal" | "italic" | "oblique";
+
+/**
+ * What is shown at a source time between two frames of a video source.
+ */
+export type FrameInterpolation = "hold" | "mix";
 
 /**
  * A positive rational frame rate in reduced form, at most one frame per tick (120 000 fps).
@@ -3480,6 +3497,10 @@ export type NodeOp =
       readonly type: "clip";
     }
   | {
+      /**
+       * What the node shows at a source time between two frames of a video source.
+       */
+      readonly frame_interpolation?: FrameInterpolation;
       /**
        * The source; a video, image, or generated source.
        */
@@ -5344,11 +5365,31 @@ export type TextUnit =
   "characters" | "characters_excluding_spaces" | "words" | "lines";
 
 /**
+ * One keyframe of a `TimeMap::Curve`.
+ */
+export interface TimeKeyframe {
+  /**
+   * Interpolation from this keyframe to its successor. A `value_bezier`'s `leave` and
+   * `arrive` are in ticks of source time.
+   */
+  readonly interpolation: Interpolation;
+  /**
+   * Source time shown at `time`; from the start of the clip's source range to its end.
+   */
+  readonly source_time: MediaTime;
+  /**
+   * Timeline time of this value.
+   */
+  readonly time: MediaTime;
+}
+
+/**
  * How a clip plays its source range over its timeline range.
  *
  * `forward` and `reverse` stretch the source range over the timeline range, so their speed
  * is the ratio of the two. A loop plays the source range at its own speed for as long as the
- * timeline range lasts.
+ * timeline range lasts. A curve names the source time at each timeline time, at any speed and
+ * in either direction.
  */
 export type TimeMap =
   | {
@@ -5383,6 +5424,33 @@ export type TimeMap =
        * The source range again and again, at its own speed.
        */
       readonly type: "loop";
+    }
+  | {
+      /**
+       * What the curve does from the last keyframe on.
+       *
+       * @defaultValue `"hold"`
+       */
+      readonly after?: Extrapolation;
+      /**
+       * What the curve does before the first keyframe.
+       *
+       * @defaultValue `"hold"`
+       */
+      readonly before?: Extrapolation;
+      /**
+       * 2 to `MAX_KEYFRAMES` keyframes, strictly ascending in time. They may lie outside
+       * the clip's timeline range.
+       */
+      readonly keyframes: readonly TimeKeyframe[];
+      /**
+       * Source time keyed over timeline time: speed ramps, reverse play and holds in one clip.
+       *
+       * The picture shows the curve's value rounded down to a tick and held inside
+       * `source_range`; a falling stretch shows the instants it names, so it is not `reverse`'s
+       * mirror by frame. Sound follows the curve and is silent where it stands still.
+       */
+      readonly type: "curve";
     };
 
 /**

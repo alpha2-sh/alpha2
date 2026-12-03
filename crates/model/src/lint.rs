@@ -766,6 +766,15 @@ impl Keyframes<'_> {
             self.check_geometry(&format!("masks[{index}].shape"), &mask.shape);
             self.check(&format!("masks[{index}].feather"), &mask.feather);
         }
+        if let crate::TimeMap::Curve {
+            keyframes,
+            before,
+            after,
+        } = &clip.time_map
+        {
+            let times = keyframes.iter().map(|key| key.time).collect::<Vec<_>>();
+            self.check_times("time_map", &times, *before, *after);
+        }
         self.check("audio.gain", &clip.audio.gain);
         self.check("audio.pan", &clip.audio.pan);
         for (index, effect) in clip.audio.effects.iter().enumerate() {
@@ -897,13 +906,14 @@ impl<'a> Shown<'a> {
             .iter()
             .flat_map(|track| &track.clips)
         {
-            let picture = match clip.time_map {
+            let picture = match &clip.time_map {
                 crate::TimeMap::Freeze { source_time } => {
                     (source_time.ticks(), source_time.ticks())
                 }
-                crate::TimeMap::Forward | crate::TimeMap::Reverse | crate::TimeMap::Loop { .. } => {
-                    span(clip.source_range)
-                }
+                crate::TimeMap::Forward
+                | crate::TimeMap::Reverse
+                | crate::TimeMap::Loop { .. }
+                | crate::TimeMap::Curve { .. } => span(clip.source_range),
             };
             base.sources
                 .entry(&clip.source_id)
@@ -977,7 +987,9 @@ impl<'a> Shown<'a> {
                                 .or_default()
                                 .extend(spans);
                         }
-                        crate::NodeOp::Media { source_id, start } => {
+                        crate::NodeOp::Media {
+                            source_id, start, ..
+                        } => {
                             next.sources
                                 .entry(source_id)
                                 .or_default()

@@ -242,8 +242,8 @@ export type Command =
       readonly ripple?: boolean;
     }
   /**
-   * Replaces the clip's fields the patch has. A `cache` of `auto` or a `motion_blur` of `false`
-   * removes the field.
+   * Replaces the clip's fields the patch has. A `cache` of `auto`, a `motion_blur` of `false` or a
+   * `frame_interpolation` of `hold` removes the field.
    */
   | {
       readonly type: "clip.update";
@@ -260,6 +260,7 @@ export type Command =
           | "source_range"
           | "cache"
           | "motion_blur"
+          | "frame_interpolation"
         >
       >;
     }
@@ -1164,6 +1165,8 @@ function reduce(
         const next = { ...c, ...command.patch };
         if (next.cache === "auto") delete next.cache;
         if (next.motion_blur === false) delete next.motion_blur;
+        if (next.frame_interpolation === "hold")
+          delete next.frame_interpolation;
         return next;
       });
     case "effect.add":

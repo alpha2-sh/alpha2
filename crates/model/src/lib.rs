@@ -170,7 +170,12 @@ pub use text_animation::{
     RANGE_PERCENT, RangeShape, RangeUnits, RunState, RunTime, TextAnimator, TextAnimatorProperties,
     TextContent, TextReveal, TextRun, TextRunStyle, TextSelector, TextUnit, valid_class_name,
 };
-pub use time_map::{LOOP_FADE_SECONDS, LoopMode, MAX_LOOP_PASSES, TimeMap, loop_passes};
+pub use time_map::{
+    LOOP_FADE_SECONDS, LoopMode, MAX_LOOP_PASSES, TimeKeyframe, TimeMap, TimeMapProblem,
+    loop_passes,
+};
 pub use time_offset::TimeOffsetProblem;
-pub use timeline::{CacheIntent, Clip, ClipTransition, Timeline, Track, TrackKind};
+pub use timeline::{
+    CacheIntent, Clip, ClipTransition, FrameInterpolation, Timeline, Track, TrackKind,
+};
 pub use timeline_values::{ClipReference, TimelineOwner, TimelineValue, TimelineVisit};

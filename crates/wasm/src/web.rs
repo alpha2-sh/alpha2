@@ -1,7 +1,7 @@
 //! `WebEffectRegistry`, the browser GPU renderer (device, effects, uploaded frames and audio,
 //! preview, export), plus free functions that publish engine decisions to the page.
 
-use alpha2_engine::frame_store::{FrameStore, WorkingSetOverBudget};
+use alpha2_engine::frame_store::{FramePair, FrameStore, KeptFrame, WorkingSetOverBudget};
 use alpha2_engine::{
     EngineProject, ExportStep, Exporter, FramesWithText, GpuFrameRenderer, Player, QualityProfile,
     TextTextures,
@@ -1759,6 +1759,48 @@ impl WebEffectRegistry {
         Ok(aliased)
     }
 
+    /// Makes the frame kept at `following_media_time_ticks` the frame after the one kept at
+    /// `media_time_ticks`, which a clip that mixes frames draws with it. The two frames are
+    /// presented at `presented_at_ticks` and `at_ticks` of source time. Upload the following
+    /// frame at its own presentation time first; both keys then share it. Returns `false`,
+    /// changing nothing, when either time holds no frame.
+    ///
+    /// # Errors
+    /// Refuses with `RESOURCE_LIMIT` a frame that would push the export frame's sources over
+    /// the uploaded-frame budget.
+    #[wasm_bindgen(js_name = followVideoFrame)]
+    pub fn follow_video_frame(
+        &mut self,
+        source_id: &str,
+        media_time_ticks: i64,
+        following_media_time_ticks: i64,
+        presented_at_ticks: i64,
+        at_ticks: i64,
+    ) -> Result<bool, JsValue> {
+        self.frames
+            .alias_following(
+                (
+                    &(source_id.to_owned(), following_media_time_ticks),
+                    KeptFrame::Presented,
+                ),
+                (source_id.to_owned(), media_time_ticks),
+                FramePair {
+                    presented_at: presented_at_ticks,
+                    at: at_ticks,
+                },
+            )
+            .map_err(|refusal| working_set_refusal(refusal, source_id))
+    }
+
+    /// Records that no frame follows the one kept at `media_time_ticks`: it is its source's
+    /// last, or the host has none to give. A clip that mixes frames then shows that frame alone.
+    /// Returns `false` when the time holds no frame.
+    #[wasm_bindgen(js_name = holdVideoFrame)]
+    pub fn hold_video_frame(&mut self, source_id: &str, media_time_ticks: i64) -> bool {
+        self.frames
+            .set_last((source_id.to_owned(), media_time_ticks))
+    }
+
     fn rgba_texture(
         &self,
         width: u32,
@@ -2017,6 +2059,7 @@ impl WebEffectRegistry {
         report.gpu.software_adapter |= self.adapter_info.software();
         let report = report
             .with_feature("renderer.gpu", alpha2_engine::Feature::available())
+            .with_feature("frames.following", alpha2_engine::Feature::available())
             .with_feature(
                 "renderer.cpu",
                 alpha2_engine::Feature::unavailable(
@@ -2991,7 +3034,9 @@ impl WebEffectRegistry {
     }
 
     /// Exact clip/source/timestamp requests from the same snapshot `renderAt` uses. Hosts keep
-    /// separate decoder cursors per clip ID. Tick values are strings to preserve i64.
+    /// separate decoder cursors per clip ID. Tick values are strings to preserve i64. A request
+    /// whose clip mixes frames carries `following: true`: the frame after it is needed with it
+    /// (`followVideoFrame`, `holdVideoFrame`).
     #[wasm_bindgen(js_name = frameNeeds)]
     pub fn frame_needs(&self, time_ticks: i64) -> Result<String, JsValue> {
         let project = self
@@ -3001,18 +3046,7 @@ impl WebEffectRegistry {
         let needs = project
             .frame_needs(MediaTime(time_ticks))
             .map_err(|error| typed_error(&error))?;
-        let needs: Vec<_> = needs
-            .iter()
-            .map(|need| {
-                serde_json::json!({
-                    "clipId": need.clip_id.as_str(),
-                    "readerId": need.reader.as_ref().map(alpha2_model::NodeId::as_str),
-                    "sourceId": need.source_id.as_str(),
-                    "mediaTimeTicks": need.media_time.ticks().to_string(),
-                })
-            })
-            .collect();
-        serde_json::to_string(&needs).map_err(|error| internal_error(error.to_string()))
+        frame_needs_json(&needs)
     }
 
     /// Resolves when submitted WebGPU preview work completes, so the host can pace frames. The
@@ -3228,8 +3262,28 @@ pub(crate) fn missing_frames(
             reader_id: need.reader.as_ref().map(|node| node.as_str().to_owned()),
             source_id: need.source_id.as_str().to_owned(),
             media_time_ticks: need.media_time.ticks().to_string(),
+            following: need.following,
         })
         .collect())
+}
+
+pub(crate) fn frame_needs_json(needs: &[alpha2_eval::FrameNeed]) -> Result<String, JsValue> {
+    let needs: Vec<_> = needs
+        .iter()
+        .map(|need| {
+            let mut json = serde_json::json!({
+                "clipId": need.clip_id.as_str(),
+                "readerId": need.reader.as_ref().map(alpha2_model::NodeId::as_str),
+                "sourceId": need.source_id.as_str(),
+                "mediaTimeTicks": need.media_time.ticks().to_string(),
+            });
+            if need.following {
+                json["following"] = serde_json::Value::Bool(true);
+            }
+            json
+        })
+        .collect();
+    serde_json::to_string(&needs).map_err(|error| internal_error(error.to_string()))
 }
 
 /// `{ kind: "waiting", timeTicks, missingSources, missingFrames }` for an export frame at

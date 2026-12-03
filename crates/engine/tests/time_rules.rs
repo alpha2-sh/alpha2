@@ -4,13 +4,13 @@
 //! engine and fails on drift; `ALPHA2_UPDATE_GOLDENS=1` rewrites it.
 
 use alpha2_engine::{EngineProject, Exporter, QualityProfile};
-use alpha2_eval::{picture_source_time, source_range_to_timeline};
+use alpha2_eval::{ClipTimes, Direction, picture_source_time, source_range_to_timeline};
 use alpha2_media::VideoCodec;
 use alpha2_media::sample_ticks_floor;
 use alpha2_model::{
-    CubicBezier, EasingPoint, LoopMode, MAX_EASING_STEPS, Project, ProjectId, ProjectSettings,
-    StepPosition, Steps, TimeMap, ValueBezier, easing_points_at, easing_points_valid,
-    time_handles_valid,
+    CubicBezier, EasingPoint, Extrapolation, Interpolation, LoopMode, MAX_EASING_STEPS, Project,
+    ProjectId, ProjectSettings, StepPosition, Steps, TimeKeyframe, TimeMap, ValueBezier,
+    easing_points_at, easing_points_valid, time_handles_valid,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 use serde_json::{Value, json};
@@ -350,7 +350,7 @@ fn source_times() -> Value {
     let mut cases = Vec::new();
     for pair in [(30, 1), (90, 1), (30_000, 1_001), (24, 1)] {
         let rate = rate(pair);
-        for map in maps {
+        for map in &maps {
             for (timeline, source) in spans {
                 let (timeline, source) = (range(timeline.0, timeline.1), range(source.0, source.1));
                 let first = rate
@@ -433,7 +433,7 @@ fn source_ranges() -> Value {
     let mut cases = Vec::new();
     for pair in [(30, 1), (30_000, 1_001), (24, 1)] {
         let rate = rate(pair);
-        for map in maps {
+        for map in &maps {
             for (timeline, source) in spans {
                 let (timeline, source) = (range(timeline.0, timeline.1), range(source.0, source.1));
                 let (start, end) = (source.start().ticks(), source.end().ticks());
@@ -474,6 +474,269 @@ fn source_ranges() -> Value {
             }
         }
     }
+    Value::Array(cases)
+}
+
+fn time_key(time: i64, source_time: i64, interpolation: Interpolation) -> TimeKeyframe {
+    TimeKeyframe {
+        time: MediaTime::from_ticks(time),
+        source_time: MediaTime::from_ticks(source_time),
+        interpolation,
+    }
+}
+
+type TimeCurveClip = (TimeRange, TimeRange, TimeMap);
+
+fn time_curve(
+    keyframes: Vec<TimeKeyframe>,
+    before: Extrapolation,
+    after: Extrapolation,
+) -> TimeMap {
+    TimeMap::Curve {
+        keyframes,
+        before,
+        after,
+    }
+}
+
+fn timing(x1: f32, y1: f32, x2: f32, y2: f32) -> Interpolation {
+    Interpolation::CubicBezier(CubicBezier::new(x1, y1, x2, y2))
+}
+
+fn handles(leave: f32, arrive: f32) -> Interpolation {
+    Interpolation::ValueBezier(ValueBezier::unweighted(leave, arrive))
+}
+
+fn weighted_handles(x1: f32, leave: f32, x2: f32, arrive: f32) -> Interpolation {
+    Interpolation::ValueBezier(ValueBezier::weighted(x1, leave, x2, arrive))
+}
+
+fn curved_time_curve_clips() -> Vec<TimeCurveClip> {
+    let (hold, linear) = (Extrapolation::Hold, Interpolation::Linear);
+    let table = Interpolation::Points {
+        points: vec![
+            EasingPoint { x: 0.25, y: 0.75 },
+            EasingPoint { x: 0.5, y: -0.25 },
+            EasingPoint { x: 0.75, y: 1.25 },
+        ],
+    };
+    vec![
+        (
+            range(0, 120_000),
+            range(0, 240_000),
+            time_curve(
+                vec![
+                    time_key(0, 0, linear.clone()),
+                    time_key(20_000, 60_000, Interpolation::Hold),
+                    time_key(30_000, 90_000, timing(0.42, 0.0, 0.58, 1.0)),
+                    time_key(50_000, 150_000, timing(0.3, -0.6, 0.7, 1.8)),
+                    time_key(70_000, 30_000, table.clone()),
+                    time_key(90_001, 200_000, linear.clone()),
+                    time_key(110_000, 200_000, linear.clone()),
+                ],
+                hold,
+                hold,
+            ),
+        ),
+        (
+            range(40_001, 300_000),
+            range(10_000, 130_000),
+            time_curve(
+                vec![
+                    time_key(50_000, 20_000, handles(150_000.0, -40_000.0)),
+                    time_key(
+                        110_000,
+                        100_000,
+                        weighted_handles(0.8, -260_000.0, 0.3, 90_000.5),
+                    ),
+                    time_key(170_003, 40_000, handles(30.0, 30.0)),
+                    time_key(230_000, 40_000, timing(0.1, 2.5, 0.9, -1.5)),
+                    time_key(260_000, 40_000, table),
+                    time_key(280_000, 130_000, linear),
+                ],
+                hold,
+                hold,
+            ),
+        ),
+    ]
+}
+
+fn stepped_and_far_time_curve_clips() -> Vec<TimeCurveClip> {
+    const HOURS: i64 = 3 * 3_600 * TICKS_PER_SECOND;
+    let linear = Interpolation::Linear;
+    let stepped = |count, position| Interpolation::Steps(Steps { count, position });
+    vec![
+        (
+            range(0, 70_000),
+            range(0, 90_000),
+            time_curve(
+                vec![
+                    time_key(0, 0, stepped(4, StepPosition::End)),
+                    time_key(10_001, 30_000, stepped(3, StepPosition::Start)),
+                    time_key(20_000, 10_000, stepped(5, StepPosition::None)),
+                    time_key(30_007, 80_000, stepped(2, StepPosition::Both)),
+                    time_key(40_000, 80_000, stepped(7, StepPosition::End)),
+                    time_key(50_000, 1, stepped(1, StepPosition::Start)),
+                    time_key(60_000, 90_000, linear.clone()),
+                ],
+                Extrapolation::Hold,
+                Extrapolation::Hold,
+            ),
+        ),
+        (
+            range(HOURS, HOURS + 240_000),
+            range(2 * HOURS + 7, 2 * HOURS + 1_000_007),
+            time_curve(
+                vec![
+                    time_key(HOURS + 11, 2 * HOURS + 900_000, linear.clone()),
+                    time_key(
+                        HOURS + 77_777,
+                        2 * HOURS + 123_457,
+                        timing(0.25, 0.1, 0.25, 1.0),
+                    ),
+                    time_key(
+                        HOURS + 150_000,
+                        2 * HOURS + 654_321,
+                        weighted_handles(0.6, 400_000.0, 0.4, -100_000.0),
+                    ),
+                    time_key(HOURS + 230_001, 2 * HOURS + 1_000_007, linear),
+                ],
+                Extrapolation::Linear,
+                Extrapolation::Linear,
+            ),
+        ),
+    ]
+}
+
+fn time_curve_clips() -> Vec<TimeCurveClip> {
+    let mut clips = curved_time_curve_clips();
+    clips.extend(stepped_and_far_time_curve_clips());
+    let ends = [
+        Extrapolation::Hold,
+        Extrapolation::Linear,
+        Extrapolation::Repeat,
+        Extrapolation::RepeatOffset,
+        Extrapolation::PingPong,
+    ];
+    for before in ends {
+        for after in ends {
+            clips.push((
+                range(0, 100_000),
+                range(1_000, 61_000),
+                time_curve(
+                    vec![
+                        time_key(40_000, 21_000, handles(4_000.0, 9_000.0)),
+                        time_key(47_001, 30_000, Interpolation::Linear),
+                        time_key(
+                            52_000,
+                            24_000,
+                            Interpolation::Steps(Steps {
+                                count: 3,
+                                position: StepPosition::End,
+                            }),
+                        ),
+                        time_key(55_000, 27_000, timing(0.5, 0.0, 0.5, 1.0)),
+                        time_key(60_000, 25_000, Interpolation::Linear),
+                    ],
+                    before,
+                    after,
+                ),
+            ));
+        }
+    }
+    clips
+}
+
+fn time_curve_ticks(timeline: TimeRange, map: &TimeMap) -> Vec<i64> {
+    let TimeMap::Curve { keyframes, .. } = map else {
+        panic!("a curve");
+    };
+    let (start, end) = (timeline.start().ticks(), timeline.end().ticks());
+    let (first, last) = (
+        keyframes[0].time.ticks(),
+        keyframes[keyframes.len() - 1].time.ticks(),
+    );
+    let period = last - first;
+    let passes = ((start - first).div_euclid(period)..=(end - first).div_euclid(period))
+        .map(|pass| first + pass * period);
+    let mut ticks: Vec<i64> = keyframes
+        .iter()
+        .map(|key| key.time.ticks())
+        .chain(passes)
+        .chain([start, end])
+        .flat_map(|tick| [tick - 2, tick - 1, tick, tick + 1, tick + 2])
+        .chain((start..end).step_by(usize::try_from((end - start) / 41).expect("a step")))
+        .filter(|tick| timeline.contains(MediaTime::from_ticks(*tick)))
+        .collect();
+    ticks.sort_unstable();
+    ticks.dedup();
+    ticks
+}
+
+fn time_curves() -> Value {
+    let cases = time_curve_clips()
+        .into_iter()
+        .map(|(timeline, source, map)| {
+            let rate = rate((30, 1));
+            let times = time_curve_ticks(timeline, &map)
+                .into_iter()
+                .map(|tick| {
+                    let shown = picture_source_time(
+                        timeline,
+                        source,
+                        &map,
+                        rate,
+                        MediaTime::from_ticks(tick),
+                    )
+                    .expect("source time");
+                    json!([tick, shown.ticks()])
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "rate": rate_json(rate),
+                "timeline": { "start": timeline.start().ticks(), "end": timeline.end().ticks() },
+                "source": { "start": source.start().ticks(), "end": source.end().ticks() },
+                "timeMap": map,
+                "cases": times,
+            })
+        })
+        .collect();
+    Value::Array(cases)
+}
+
+fn time_curve_stretches() -> Value {
+    let cases = time_curve_clips()
+        .into_iter()
+        .map(|(timeline, source, map)| {
+            let rate = rate((30, 1));
+            let times = ClipTimes::new(timeline, source, &map, rate).expect("stretches");
+            let stretches = times
+                .stretches()
+                .iter()
+                .map(|stretch| {
+                    let direction = match stretch.direction {
+                        Direction::Rising => "rising",
+                        Direction::Falling => "falling",
+                        Direction::Still => "still",
+                    };
+                    json!([
+                        stretch.from,
+                        stretch.to,
+                        direction,
+                        stretch.low,
+                        stretch.high
+                    ])
+                })
+                .collect::<Vec<_>>();
+            json!({
+                "rate": rate_json(rate),
+                "timeline": { "start": timeline.start().ticks(), "end": timeline.end().ticks() },
+                "source": { "start": source.start().ticks(), "end": source.end().ticks() },
+                "timeMap": map,
+                "stretches": stretches,
+            })
+        })
+        .collect();
     Value::Array(cases)
 }
 
@@ -666,6 +929,8 @@ fn the_time_rules_table_is_the_engines() {
         "points": points(),
         "sourceTimes": source_times(),
         "sourceRangesToTimeline": source_ranges(),
+        "timeCurves": time_curves(),
+        "timeCurveStretches": time_curve_stretches(),
         "samplesToTicks": samples(),
         "secondsToTicks": seconds(),
         "presentationSlack": presentation_slacks(),

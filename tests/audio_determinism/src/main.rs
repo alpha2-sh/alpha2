@@ -26,4 +26,5 @@ fn main() {
     );
     println!("{:016x}", alpha2_audio_determinism::curved_mix_hash());
     println!("{:016x}", alpha2_audio_determinism::integer_pcm_hash());
+    println!("{:016x}", alpha2_audio_determinism::time_curve_hash());
 }

@@ -1145,13 +1145,16 @@ mod schema {
 
     #[test]
     fn the_timeline_walker_visits_every_timeline_clock_place() {
+        const KEYED_IN_TIMELINE_TIME_WITHOUT_DATA: [&str; 2] =
+            ["ShapeGeometry[path].path", "Clip.time_map"];
         let mut project = every_timeline_place();
         let mut visited = std::collections::BTreeSet::new();
         project.for_each_timeline_value_mut(&mut |_, at, _| {
             visited.insert(at);
         });
-        // Paths carry keyframes in timeline time but take no data, so the table omits them.
-        assert!(visited.remove("ShapeGeometry[path].path"));
+        for place in KEYED_IN_TIMELINE_TIME_WITHOUT_DATA {
+            assert!(visited.remove(place), "{place}");
+        }
         let timeline = CLASSIFIED
             .iter()
             .filter(|(_, clock)| clock.contains("timeline"))

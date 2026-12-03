@@ -4,17 +4,18 @@ use alpha2_model::{
     CaptionCue, Captions, DataAnchor, DataValues, DataWord, MAX_DATA_WORDS, MAX_DERIVED_CUES,
     ModelError, Project, TimeMap, TrackId, end_cues_where_the_next_starts, group_words,
 };
-use alpha2_time::{MediaTime, TimeRange};
+use alpha2_time::MediaTime;
 use std::collections::BTreeMap;
 
 /// The cues a caption track shows, its own or its `from_words` words grouped in timeline time.
 ///
 /// A source-anchored word set contributes through each clip of the named track showing its
-/// source with a forward or loop time map (reversed sound is unintelligible and a freeze is
-/// silent). A word is mapped through the clip's inverse time map, clipped to the clip, and
+/// source with a forward, loop or curve time map (reversed sound is unintelligible and a freeze
+/// is silent). A word is mapped through the clip's inverse time map, clipped to the clip, and
 /// dropped when its midpoint lies outside the clip's source range. Words are grouped per clip
-/// and loop pass, so a cue never spans a cut; where cues of neighbouring clips overlap, each ends
-/// where the next starts.
+/// and per stretch over which the clip's shown time moves one way (a loop pass, a rise or a
+/// fall of a curve), so a cue never spans a cut; where cues of neighbouring clips overlap, each
+/// ends where the next starts.
 ///
 /// Every cue passes the checks of an explicit cue, and the cues are ordered and disjoint.
 ///
@@ -62,7 +63,10 @@ pub fn caption_cues(
         .iter()
         .filter(|clip| {
             &clip.source_id == source
-                && matches!(clip.time_map, TimeMap::Forward | TimeMap::Loop { .. })
+                && matches!(
+                    clip.time_map,
+                    TimeMap::Forward | TimeMap::Loop { .. } | TimeMap::Curve { .. }
+                )
         })
         .collect::<Vec<_>>();
     clips.sort_by_key(|clip| clip.timeline_range.start());
@@ -70,22 +74,19 @@ pub fn caption_cues(
     let mut cues: Vec<CaptionCue> = Vec::new();
     let mut mapped_words = 0_usize;
     for clip in clips {
-        // One group of mapped words per loop pass (a forward clip has one).
-        let mut passes: BTreeMap<i64, Vec<DataWord>> = BTreeMap::new();
+        let Some(times) =
+            crate::ClipTimes::new(clip.timeline_range, clip.source_range, &clip.time_map, rate)
+        else {
+            continue;
+        };
+        let mut passes: BTreeMap<usize, Vec<DataWord>> = BTreeMap::new();
         for word in words {
             let middle =
                 MediaTime(word.start.ticks() + (word.end.ticks() - word.start.ticks()) / 2);
             if !clip.source_range.contains(middle) {
                 continue;
             }
-            let Some(ranges) = crate::source_range_to_timeline(
-                clip.timeline_range,
-                clip.source_range,
-                clip.time_map,
-                rate,
-                word.start,
-                word.end,
-            ) else {
+            let Some(ranges) = times.timeline_ranges(word.start, word.end) else {
                 continue;
             };
             mapped_words += ranges.len();
@@ -93,7 +94,9 @@ pub fn caption_cues(
                 return Err(too_many());
             }
             for range in ranges {
-                let pass = pass_of(clip.timeline_range, clip.source_range, clip.time_map, range);
+                let pass = times
+                    .stretches()
+                    .partition_point(|stretch| stretch.to <= range.start().ticks());
                 passes.entry(pass).or_default().push(DataWord {
                     start: range.start(),
                     end: range.end(),
@@ -112,14 +115,4 @@ pub fn caption_cues(
     cues.sort_by_key(|cue| cue.timeline_range.start());
     end_cues_where_the_next_starts(&mut cues);
     Ok(cues)
-}
-
-/// Which loop pass of a clip `range` lies in; zero for other time maps.
-fn pass_of(timeline: TimeRange, source: TimeRange, map: TimeMap, range: TimeRange) -> i64 {
-    match (map, source.duration()) {
-        (TimeMap::Loop { .. }, Some(length)) if length.ticks() > 0 => {
-            (range.start().ticks() - timeline.start().ticks()) / length.ticks()
-        }
-        _ => 0,
-    }
 }

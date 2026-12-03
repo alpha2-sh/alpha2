@@ -1750,6 +1750,10 @@ fn capabilities_are_the_shared_capability_report() {
         report["features"]["proxyGeneration"]["available"],
         json!(false)
     );
+    assert_eq!(
+        report["features"]["frames.following"]["available"],
+        json!(true)
+    );
     assert!(result.get("encodeCapabilities").is_none());
     assert!(result["effectCatalog"].is_object());
 }

@@ -301,3 +301,49 @@ fn baking_linear_source_data_keeps_moving_until_the_clip_ends() {
         }
     }
 }
+
+#[test]
+fn baking_linear_data_read_through_a_time_curve_keys_each_frame_of_a_bend() {
+    let project = source_linear();
+    let clips = ["crv", "crv2"];
+    let targets = clips
+        .iter()
+        .map(|clip| json!({ "clip": clip, "property": "visual.opacity" }))
+        .collect::<Vec<_>>();
+    let (edited, _) = apply(&project, &bake_request(&json!(targets))).expect("bake");
+    let opacity = |project: &Project, tick: i64| {
+        let index = ActiveIndex::build(project).expect("index");
+        let frame = evaluate(project, &index, MediaTime(tick)).expect("frame");
+        frame
+            .visual
+            .iter()
+            .find(|clip| clips.contains(&clip.clip_id.as_str()))
+            .map(|clip| clip.visual.expect("visual").opacity)
+            .expect("a curve clip")
+    };
+    let bends = |tick: i64| {
+        project
+            .timeline
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+            .filter(|clip| clip.timeline_range.contains(MediaTime(tick)))
+            .filter_map(|clip| crate::TimeCurve::of(&clip.time_map))
+            .any(|curve| curve.motion_at(tick) == crate::time_curve::Motion::Bend)
+    };
+    let mut bent = 0;
+    for tick in (0..90 * FRAME)
+        .step_by(97)
+        .chain((0..90).map(|frame| frame * FRAME))
+    {
+        let (live, baked) = (opacity(&project, tick), opacity(&edited, tick));
+        let exact = tick % FRAME == 0 || !bends(tick);
+        bent += usize::from(!exact);
+        let allowed = if exact { 1e-5 } else { 4e-3 };
+        assert!(
+            (live - baked).abs() < allowed,
+            "at {tick}: live {live}, baked {baked}"
+        );
+    }
+    assert!(bent > 100, "{bent}");
+}

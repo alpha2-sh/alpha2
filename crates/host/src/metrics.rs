@@ -652,6 +652,8 @@ pub fn add_stage_split_metrics(value: &mut Value, metrics: &ExportMetrics) {
     value["decodeReceiveFrameMs"] = milliseconds(decode.receive_frame);
     value["decodeConvertMs"] = milliseconds(decode.convert);
     value["decodeSeekMs"] = milliseconds(decode.seek);
+    value["decodeSeeks"] = json!(decode.seeks);
+    value["decodeConversions"] = json!(decode.conversions);
     // Both are zero while the host keeps up with the decoder.
     value["decodeBudgetWaitMs"] = milliseconds(metrics.decode_budget_wait);
     value["decodeHandoffWaitMs"] = milliseconds(metrics.decode_handoff_wait);

@@ -696,6 +696,7 @@ export const PROJECT_SHAPE: unknown = {
           anyOf: [{ $ref: "#/$defs/ClipComposition" }, { type: "null" }],
           default: null,
         },
+        frame_interpolation: { $ref: "#/$defs/FrameInterpolation" },
         id: { $ref: "#/$defs/ClipId" },
         masks: {
           default: [],
@@ -1428,6 +1429,12 @@ export const PROJECT_SHAPE: unknown = {
         { const: "normal", type: "string" },
         { const: "italic", type: "string" },
         { const: "oblique", type: "string" },
+      ],
+    },
+    FrameInterpolation: {
+      oneOf: [
+        { const: "hold", type: "string" },
+        { const: "mix", type: "string" },
       ],
     },
     FrameRate: {
@@ -2460,6 +2467,7 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
+            frame_interpolation: { $ref: "#/$defs/FrameInterpolation" },
             source_id: { $ref: "#/$defs/SourceId" },
             start: { $ref: "#/$defs/MediaTime", default: 0 },
             type: { const: "media", type: "string" },
@@ -3687,6 +3695,16 @@ export const PROJECT_SHAPE: unknown = {
         { const: "lines", type: "string" },
       ],
     },
+    TimeKeyframe: {
+      additionalProperties: false,
+      properties: {
+        interpolation: { $ref: "#/$defs/Interpolation" },
+        source_time: { $ref: "#/$defs/MediaTime" },
+        time: { $ref: "#/$defs/MediaTime" },
+      },
+      required: ["time", "source_time", "interpolation"],
+      type: "object",
+    },
     TimeMap: {
       oneOf: [
         {
@@ -3717,6 +3735,21 @@ export const PROJECT_SHAPE: unknown = {
             type: { const: "loop", type: "string" },
           },
           required: ["type", "mode"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            after: { $ref: "#/$defs/Extrapolation", default: "hold" },
+            before: { $ref: "#/$defs/Extrapolation", default: "hold" },
+            keyframes: {
+              items: { $ref: "#/$defs/TimeKeyframe" },
+              maxItems: 100000,
+              type: "array",
+            },
+            type: { const: "curve", type: "string" },
+          },
+          required: ["type", "keyframes"],
           type: "object",
         },
       ],

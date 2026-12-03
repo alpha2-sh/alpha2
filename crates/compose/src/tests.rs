@@ -1327,6 +1327,46 @@ fn a_video_in_a_group_keeps_its_sound_outside_the_picture() {
 }
 
 #[test]
+fn a_mixing_video_says_so_on_its_clip_or_on_its_media_node() {
+    let mixing = json!({"type": "media", "path": "talk.mp4", "frame_interpolation": "mix"});
+    let alone = compile(&json!({ "duration": 30, "body": mixing }));
+    let clips = tracks(&alone)
+        .iter()
+        .flat_map(|track| track["clips"].as_array().into_iter().flatten())
+        .map(|clip| {
+            (
+                clip["time_map"]["type"].as_str().unwrap_or("forward"),
+                clip["frame_interpolation"].as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(clips.contains(&("forward", Some("mix"))), "{clips:?}");
+    assert!(
+        clips
+            .iter()
+            .all(|(map, mix)| mix.is_none() || *map == "forward"),
+        "{clips:?}"
+    );
+
+    let grouped = compile(&json!({
+        "duration": 3,
+        "body": {"type": "group", "children": [mixing]},
+    }));
+    let nodes = grouped["project"]["compositions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|composition| composition["nodes"].as_array().into_iter().flatten())
+        .filter(|node| node["op"]["type"] == "media")
+        .map(|node| node["op"]["frame_interpolation"].as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(nodes, [Some("mix")]);
+
+    let held = compile(&json!({ "body": {"type": "media", "path": "talk.mp4"} }));
+    assert!(!held.to_string().contains("frame_interpolation"));
+}
+
+#[test]
 fn a_group_refuses_what_one_picture_over_one_time_cannot_hold() {
     let late_video = compile_error(&json!({
         "duration": 4,
@@ -1988,6 +2028,316 @@ fn a_looping_video_refuses_a_speed_other_than_one() {
         span(slower, "timeline_range"),
         2 * span(slower, "source_range")
     );
+}
+
+fn curve_from(source_start: i64, points: &[(i64, f64)]) -> (Value, i64) {
+    let points: Vec<alpha2_eval::SpeedPoint> = points
+        .iter()
+        .map(|&(time, speed)| alpha2_eval::SpeedPoint {
+            time: alpha2_time::MediaTime::from_ticks(time),
+            speed,
+        })
+        .collect();
+    let (map, [_, reached]) = alpha2_eval::time_curve_from_speeds(
+        alpha2_time::MediaTime::from_ticks(source_start),
+        &points,
+    )
+    .expect("a curve");
+    (serde_json::to_value(&map).expect("JSON"), reached.ticks())
+}
+
+fn keys(clip: &Value) -> Vec<(i64, i64)> {
+    clip["time_map"]["keyframes"]
+        .as_array()
+        .expect("keyframes")
+        .iter()
+        .map(|key| {
+            (
+                key["time"].as_i64().unwrap(),
+                key["source_time"].as_i64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn ticks(start: i64, end: i64) -> Value {
+    json!({"start": start, "end": end})
+}
+
+#[test]
+fn speed_points_play_a_video_along_the_curve_made_from_them() {
+    let ramp = json!([{"at": 0, "speed": 1}, {"at": 4, "speed": 3}]);
+    let clips = video_clips(&json!({"path": "wide.mp4", "speed_points": ramp})).expect("compiles");
+    assert_eq!(clips.len(), 1);
+    let (curve, reached) = curve_from(0, &[(0, 1.0), (4 * SECOND, 3.0), (560_000, 3.0)]);
+    assert_eq!(reached, 10 * SECOND);
+    assert_eq!(clips[0]["time_map"], curve);
+    assert_eq!(clips[0]["timeline_range"], ticks(0, 560_000));
+    assert_eq!(clips[0]["source_range"], ticks(0, 10 * SECOND));
+    assert_eq!(clips[0]["audio"]["preserve_pitch"], true);
+    let resampled =
+        video_clips(&json!({"path": "wide.mp4", "speed_points": ramp, "preserve_pitch": false}))
+            .expect("compiles");
+    assert!(resampled[0]["audio"]["preserve_pitch"].is_null());
+
+    let cut = video_clips(&json!({"path": "wide.mp4", "duration": 2, "speed_points": ramp}))
+        .expect("compiles");
+    assert_eq!(cut.len(), 1);
+    let (curve, reached) = curve_from(0, &[(0, 1.0), (2 * SECOND, 2.0)]);
+    assert_eq!(reached, 3 * SECOND);
+    assert_eq!(cut[0]["time_map"], curve);
+    assert_eq!(cut[0]["timeline_range"], ticks(0, 2 * SECOND));
+    assert_eq!(cut[0]["source_range"], ticks(0, 3 * SECOND));
+
+    let later = visual_clips(&compile(&json!({"body": {"type": "sequence", "children": [
+        {"type": "color", "color": "#ff0000", "duration": 1},
+        {"type": "media", "path": "wide.mp4", "trim_start": 2, "speed_points": [
+            {"at": 0, "speed": 2},
+        ]},
+    ]}})));
+    let later = later
+        .iter()
+        .find(|clip| clip["time_map"]["type"] == "curve")
+        .expect("a curve clip");
+    assert_eq!(later["timeline_range"], ticks(SECOND, 5 * SECOND));
+    assert_eq!(later["source_range"], ticks(2 * SECOND, 10 * SECOND));
+    assert_eq!(
+        keys(later),
+        [(SECOND, 2 * SECOND), (5 * SECOND, 10 * SECOND)]
+    );
+}
+
+#[test]
+fn two_speed_points_at_one_time_are_a_jump() {
+    let jump = video_clips(&json!({"path": "wide.mp4", "speed_points": [
+        {"at": 0, "speed": 1}, {"at": 2, "speed": 1}, {"at": 2, "speed": 3},
+    ]}))
+    .expect("compiles");
+    assert_eq!(
+        keys(&jump[0]),
+        [(0, 0), (2 * SECOND, 2 * SECOND), (560_000, 10 * SECOND)]
+    );
+    let from_the_start = video_clips(&json!({"path": "wide.mp4", "speed_points": [
+        {"at": 0, "speed": 5}, {"at": 0, "speed": 1},
+    ]}))
+    .expect("compiles");
+    assert_eq!(
+        keys(&from_the_start[0]),
+        [(0, 0), (10 * SECOND, 10 * SECOND)]
+    );
+}
+
+#[test]
+fn a_video_with_speed_points_lasts_until_they_have_played_it() {
+    let length = |fields: Value| {
+        let clips = video_clips(&fields).expect("compiles");
+        assert_eq!(clips.len(), 1);
+        clips[0]["timeline_range"]["end"].as_i64().unwrap()
+    };
+    assert_eq!(
+        length(json!({"path": "wide.mp4", "speed_points": [{"at": 0, "speed": 2}]})),
+        5 * SECOND
+    );
+    assert_eq!(
+        length(json!({"path": "wide.mp4", "speed_points": [{"at": 3, "speed": 0.5}]})),
+        20 * SECOND
+    );
+    assert_eq!(
+        length(json!({"path": "wide.mp4", "speed_points": [
+            {"at": 0, "speed": 0}, {"at": 2, "speed": 0}, {"at": 2, "speed": 1},
+        ]})),
+        12 * SECOND
+    );
+
+    let ramp = video_clips(&json!({"speed_points": [
+        {"at": 0, "speed": 1}, {"at": 20, "speed": 3},
+    ]}))
+    .expect("compiles");
+    let end = ramp[0]["timeline_range"]["end"].as_i64().unwrap();
+    #[expect(clippy::cast_precision_loss, reason = "ticks of a media time")]
+    let played = |time: i64| time as f64 * (1.0 + time as f64 / (20 * SECOND) as f64);
+    #[expect(clippy::cast_precision_loss, reason = "ticks of a media time")]
+    let whole = (31 * SECOND) as f64;
+    assert!(played(end) <= whole && whole < played(end + 1), "{end}");
+    let last = *keys(&ramp[0]).last().unwrap();
+    #[expect(clippy::cast_possible_truncation, reason = "a time inside the file")]
+    let reached = played(end) as i64;
+    assert_eq!(last, (end, reached));
+    assert_eq!(ramp[0]["source_range"], ticks(0, reached));
+
+    let held = video_clips(&json!({"duration": 40, "speed_points": [
+        {"at": 0, "speed": 1}, {"at": 20, "speed": 3},
+    ]}))
+    .expect("compiles");
+    assert_eq!(held.len(), 2);
+    assert_eq!(
+        held[1]["time_map"],
+        json!({"type": "freeze", "source_time": 31 * SECOND - 4000})
+    );
+}
+
+#[test]
+fn speed_points_that_end_at_rest_end_the_video_there() {
+    let stop = json!([{"at": 0, "speed": 1}, {"at": 2, "speed": 0}]);
+    let alone = video_clips(&json!({"path": "wide.mp4", "speed_points": stop})).expect("compiles");
+    assert_eq!(alone.len(), 1);
+    assert_eq!(alone[0]["timeline_range"], ticks(0, 2 * SECOND));
+    assert_eq!(alone[0]["source_range"], ticks(0, SECOND));
+
+    let held = video_clips(&json!({"path": "wide.mp4", "duration": 5, "speed_points": stop}))
+        .expect("compiles");
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[1]["timeline_range"], ticks(2 * SECOND, 5 * SECOND));
+    assert_eq!(
+        held[1]["time_map"],
+        json!({"type": "freeze", "source_time": SECOND})
+    );
+
+    let never = video_clips(&json!({"path": "wide.mp4", "speed_points": [{"at": 0, "speed": 0}]}))
+        .expect_err("refused");
+    assert!(
+        never.starts_with("spec.body.speed_points: ") && never.contains("never plays"),
+        "{never}"
+    );
+}
+
+#[test]
+fn speed_points_refuse_what_a_changing_speed_cannot_be() {
+    let one = json!([{"at": 0, "speed": 2}]);
+    let refused = |mut fields: Value, at: &str, says: &str| {
+        let object = fields.as_object_mut().expect("object");
+        object.entry("speed_points").or_insert_with(|| one.clone());
+        let error = video_clips(&fields).expect_err("refused");
+        assert!(
+            error.starts_with(&format!("spec.body.{at}: ")) && error.contains(says),
+            "{error}"
+        );
+    };
+    refused(json!({"speed": 2}), "speed_points", "not both");
+    refused(
+        json!({"loop": true, "duration": 62}),
+        "speed_points",
+        "loops",
+    );
+    refused(
+        json!({"when_short": "loop", "duration": 62}),
+        "speed_points",
+        "loops",
+    );
+    refused(json!({"when_short": "stretch"}), "speed_points", "stretch");
+    refused(json!({"when_long": "stretch"}), "speed_points", "stretch");
+    refused(json!({"reverse": true}), "reverse", "forward");
+    refused(
+        json!({"speed_points": [{"at": 0, "speed": -1}]}),
+        "speed_points[0].speed",
+        "0 or more",
+    );
+    refused(
+        json!({"speed_points": [{"at": -1, "speed": 1}]}),
+        "speed_points[0].at",
+        "not a time",
+    );
+    refused(
+        json!({"speed_points": [{"at": 2, "speed": 1}, {"at": 1, "speed": 1}]}),
+        "speed_points[1].at",
+        "before the point it follows",
+    );
+    let many = (0..alpha2_model::MAX_KEYFRAMES - 1)
+        .map(|index| json!({"at": index, "speed": 1}))
+        .collect::<Vec<_>>();
+    refused(json!({"speed_points": many}), "speed_points", "more than");
+    refused(
+        json!({"speed_points": [{"at": 0, "speed": 1e9}]}),
+        "speed_points",
+        "less than one tick",
+    );
+
+    assert!(video_clips(&json!({"speed": 1, "speed_points": one})).is_ok());
+    assert!(
+        video_clips(&json!({"when_short": "loop", "duration": 10, "speed_points": one})).is_ok()
+    );
+
+    let grid = compile_error(
+        &json!({"body": {"type": "grid", "length": "longest_loop", "children": [
+            {"type": "media", "path": "grid1.mp4", "speed_points": one},
+            {"type": "media", "path": "grid4.mp4"},
+        ]}}),
+    );
+    assert!(
+        grid.starts_with("spec.body.children[0].speed_points: "),
+        "{grid}"
+    );
+    for field in ["speed_points", "reverse"] {
+        let mut child = json!({"type": "media", "path": "talk.mp4"});
+        child[field] = if field == "reverse" {
+            json!(true)
+        } else {
+            one.clone()
+        };
+        let group = compile_error(&json!({
+            "duration": 3,
+            "body": {"type": "group", "children": [child]},
+        }));
+        assert!(group.contains("speed_points, reverse"), "{group}");
+    }
+}
+
+#[test]
+fn a_reversed_video_plays_from_its_end_to_its_start() {
+    let whole = video_clips(&json!({"path": "wide.mp4", "reverse": true})).expect("compiles");
+    assert_eq!(whole.len(), 1);
+    assert_eq!(whole[0]["time_map"], json!({"type": "reverse"}));
+    assert_eq!(whole[0]["timeline_range"], ticks(0, 10 * SECOND));
+    assert_eq!(whole[0]["source_range"], ticks(0, 10 * SECOND));
+    assert!(whole[0]["audio"]["preserve_pitch"].is_null());
+
+    let faster =
+        video_clips(&json!({"path": "wide.mp4", "reverse": true, "speed": 2})).expect("compiles");
+    assert_eq!(faster[0]["time_map"], json!({"type": "reverse"}));
+    assert_eq!(faster[0]["timeline_range"], ticks(0, 5 * SECOND));
+    assert_eq!(faster[0]["source_range"], ticks(0, 10 * SECOND));
+    assert_eq!(faster[0]["audio"]["preserve_pitch"], true);
+
+    let cut = video_clips(&json!({"path": "wide.mp4", "reverse": true, "duration": 4}))
+        .expect("compiles");
+    assert_eq!(cut.len(), 1);
+    assert_eq!(cut[0]["time_map"], json!({"type": "reverse"}));
+    assert_eq!(cut[0]["source_range"], ticks(6 * SECOND, 10 * SECOND));
+
+    let held = video_clips(&json!({
+        "path": "wide.mp4", "reverse": true, "trim_start": 2, "trim_end": 6, "duration": 9,
+    }))
+    .expect("compiles");
+    assert_eq!(held.len(), 2);
+    assert_eq!(held[0]["time_map"], json!({"type": "reverse"}));
+    assert_eq!(held[0]["timeline_range"], ticks(0, 4 * SECOND));
+    assert_eq!(held[0]["source_range"], ticks(2 * SECOND, 6 * SECOND));
+    assert_eq!(held[1]["timeline_range"], ticks(4 * SECOND, 9 * SECOND));
+    assert_eq!(
+        held[1]["time_map"],
+        json!({"type": "freeze", "source_time": 2 * SECOND})
+    );
+    assert_eq!(
+        held[1]["source_range"],
+        ticks(2 * SECOND, 2 * SECOND + 4000)
+    );
+
+    let slowed = video_clips(&json!({
+        "path": "wide.mp4", "reverse": true, "duration": 15, "when_short": "stretch",
+    }))
+    .expect("compiles");
+    assert_eq!(slowed.len(), 1);
+    assert_eq!(slowed[0]["time_map"], json!({"type": "reverse"}));
+    assert_eq!(slowed[0]["timeline_range"], ticks(0, 15 * SECOND));
+    assert_eq!(slowed[0]["source_range"], ticks(0, 10 * SECOND));
+
+    for fields in [
+        json!({"reverse": true, "loop": true, "duration": 62}),
+        json!({"reverse": true, "when_short": "loop", "duration": 62}),
+    ] {
+        let error = video_clips(&fields).expect_err("refused");
+        assert!(error.starts_with("spec.body.reverse: "), "{error}");
+    }
 }
 
 #[test]

@@ -506,6 +506,9 @@ FLEX_WRAP_VALUES: tuple[FlexWrap, ...] = ("nowrap", "wrap")
 FONT_STYLE_VALUES: tuple[FontStyle, ...] = ("normal", "italic", "oblique")
 """Every `FontStyle`, in the model's order."""
 
+FRAME_INTERPOLATION_VALUES: tuple[FrameInterpolation, ...] = ("hold", "mix")
+"""Every `FrameInterpolation`, in the model's order."""
+
 GRID_AUTO_FLOW_VALUES: tuple[GridAutoFlow, ...] = ("row", "column", "row_dense", "column_dense")
 """Every `GridAutoFlow`, in the model's order."""
 
@@ -1233,6 +1236,11 @@ class Clip(TypedDict):
 
     Default: `null`.
     """
+    frame_interpolation: NotRequired[FrameInterpolation]
+    """What the clip shows at a source time between two frames of its source. Has no effect on a
+    source without frames (a still, a generated, composition or adjustment source). Clips of a
+    video track only.
+    """
     id: ClipId
     """Stable clip identity."""
     masks: NotRequired[list[ShapeMask]]
@@ -1908,6 +1916,10 @@ class FontSizeFit(TypedDict):
 
 FontStyle: TypeAlias = Literal["normal", "italic", "oblique"]
 """Which faces of a family text prefers, as CSS `font-style`."""
+
+
+FrameInterpolation: TypeAlias = Literal["hold", "mix"]
+"""What is shown at a source time between two frames of a video source."""
 
 
 class FrameRate(TypedDict):
@@ -2640,6 +2652,8 @@ class NodeOpMedia(TypedDict):
     mix.
     """
 
+    frame_interpolation: NotRequired[FrameInterpolation]
+    """What the node shows at a source time between two frames of a video source."""
     source_id: SourceId
     """The source; a video, image, or generated source."""
     start: NotRequired[MediaTime]
@@ -4094,6 +4108,19 @@ TextUnit: TypeAlias = Literal["characters", "characters_excluding_spaces", "word
 """The units a Range selector counts."""
 
 
+class TimeKeyframe(TypedDict):
+    """One keyframe of a `TimeMap::Curve`."""
+
+    interpolation: Interpolation
+    """Interpolation from this keyframe to its successor. A `value_bezier`'s `leave` and
+    `arrive` are in ticks of source time.
+    """
+    source_time: MediaTime
+    """Source time shown at `time`; from the start of the clip's source range to its end."""
+    time: MediaTime
+    """Timeline time of this value."""
+
+
 class TimeMapForward(TypedDict):
     """From the start of the source range to its end."""
 
@@ -4124,12 +4151,38 @@ class TimeMapLoop(TypedDict):
     type: Literal["loop"]
 
 
-TimeMap: TypeAlias = "TimeMapForward | TimeMapReverse | TimeMapFreeze | TimeMapLoop"
+class TimeMapCurve(TypedDict):
+    """Source time keyed over timeline time: speed ramps, reverse play and holds in one clip.
+
+    The picture shows the curve's value rounded down to a tick and held inside
+    `source_range`; a falling stretch shows the instants it names, so it is not `reverse`'s
+    mirror by frame. Sound follows the curve and is silent where it stands still.
+    """
+
+    after: NotRequired[Extrapolation]
+    """What the curve does from the last keyframe on.
+
+    Default: `"hold"`.
+    """
+    before: NotRequired[Extrapolation]
+    """What the curve does before the first keyframe.
+
+    Default: `"hold"`.
+    """
+    keyframes: list[TimeKeyframe]
+    """2 to `MAX_KEYFRAMES` keyframes, strictly ascending in time. They may lie outside
+    the clip's timeline range.
+    """
+    type: Literal["curve"]
+
+
+TimeMap: TypeAlias = "TimeMapForward | TimeMapReverse | TimeMapFreeze | TimeMapLoop | TimeMapCurve"
 """How a clip plays its source range over its timeline range.
 
 `forward` and `reverse` stretch the source range over the timeline range, so their speed
 is the ratio of the two. A loop plays the source range at its own speed for as long as the
-timeline range lasts.
+timeline range lasts. A curve names the source time at each timeline time, at any speed and
+in either direction.
 """
 
 

@@ -140,6 +140,9 @@ pub enum StepOp {
         source_id: SourceId,
         /// Source time at composition time zero.
         start: MediaTime,
+        /// What the step shows between two frames of the source; `Hold` for a source without
+        /// frames.
+        frame_interpolation: alpha2_model::FrameInterpolation,
     },
     /// A picture the engine draws (a generator node, or a media node naming a generated source).
     Generator {
@@ -551,7 +554,11 @@ impl<'a> Planner<'a, '_> {
                     .collect();
                 return self.group(scope, &id(), composition, inputs, controls);
             }
-            NodeOp::Media { source_id, start } => {
+            NodeOp::Media {
+                source_id,
+                start,
+                frame_interpolation,
+            } => {
                 let source = self.lookup.sources.get(source_id).copied();
                 if let Some(composition) = source.and_then(|source| source.composition.as_ref()) {
                     return self.composition_source(scope, &id(), composition, *start);
@@ -563,6 +570,11 @@ impl<'a> Planner<'a, '_> {
                     || StepOp::Media {
                         source_id: source_id.clone(),
                         start: *start,
+                        frame_interpolation: source
+                            .filter(|source| source.kind == MediaKind::Video)
+                            .map_or(alpha2_model::FrameInterpolation::Hold, |_| {
+                                *frame_interpolation
+                            }),
                     },
                     |generator| self.generator_step(generator, *start),
                 )
@@ -1038,14 +1050,14 @@ pub struct ActiveComposition<'a> {
     plan: &'a CompositionPlan,
     time: MediaTime,
     data: crate::SampleContext<'a>,
-    shown_by: Option<ShowingClip>,
+    shown_by: Option<ShowingClip<'a>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ShowingClip {
+pub(crate) struct ShowingClip<'a> {
     pub(crate) timeline_range: alpha2_time::TimeRange,
     pub(crate) source_range: alpha2_time::TimeRange,
-    pub(crate) time_map: alpha2_model::TimeMap,
+    pub(crate) time_map: &'a alpha2_model::TimeMap,
     pub(crate) mirror: crate::Mirror,
     pub(crate) scale: alpha2_model::TimeScale,
     pub(crate) timeline_time: MediaTime,
@@ -1064,7 +1076,7 @@ impl<'a> ActiveComposition<'a> {
         }
     }
 
-    pub(crate) const fn shown_by(self, clip: ShowingClip) -> Self {
+    pub(crate) const fn shown_by(self, clip: ShowingClip<'a>) -> Self {
         Self {
             shown_by: Some(clip),
             ..self
@@ -1095,18 +1107,33 @@ impl<'a> ActiveComposition<'a> {
         self.time
     }
 
-    /// Each host-supplied source a step reads, with step index and source time.
-    pub fn media(&self) -> impl Iterator<Item = (usize, &'a SourceId, MediaTime)> + 'a {
+    /// Each host-supplied source a step reads, with step index, source time and what the step
+    /// shows between two frames.
+    pub fn media(
+        &self,
+    ) -> impl Iterator<
+        Item = (
+            usize,
+            &'a SourceId,
+            MediaTime,
+            alpha2_model::FrameInterpolation,
+        ),
+    > + 'a {
         let time = self.time;
         self.plan
             .steps
             .iter()
             .enumerate()
             .filter_map(move |(index, step)| match &step.op {
-                StepOp::Media { source_id, start } => Some((
+                StepOp::Media {
+                    source_id,
+                    start,
+                    frame_interpolation,
+                } => Some((
                     index,
                     source_id,
                     MediaTime(start.ticks().saturating_add(step.time(time).ticks())),
+                    *frame_interpolation,
                 )),
                 _ => None,
             })

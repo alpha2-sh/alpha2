@@ -617,10 +617,26 @@ pub enum GridLength {
     LongestLoop,
 }
 
+/// The speed of a video at one time of its node.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SpeedPoint {
+    /// Seconds from the node's start. No point lies before the one it follows; two at one time
+    /// are a jump in speed.
+    pub at: f64,
+    /// Playback speed there: 2 plays twice as fast, 0 holds the frame. 0 or more.
+    pub speed: f64,
+}
+
 /// A video or still file.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is a field of the spec's JSON"
+)]
 pub struct Media {
     /// The node's name, for other nodes to refer to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -640,6 +656,13 @@ pub struct Media {
     /// only speed 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<f64>,
+    /// Speeds of a video over the node's time, for a speed that changes: linear between
+    /// points, the first point's before it and the last point's after it. A speed of 0 holds
+    /// the frame. The video's own length is the time its speeds take to play the trimmed range,
+    /// or the last point's time when they end at 0 before that. Not with a `speed` other than
+    /// 1, `reverse`, a loop, or `stretch` in `when_short` or `when_long`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speed_points: Vec<SpeedPoint>,
     /// Keeps a video's sound at its pitch when `speed` is not 1 (time-stretched instead of
     /// resampled). Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -653,6 +676,16 @@ pub struct Media {
     /// Plays a video again from its start while the node lasts. Its `speed` must be 1.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub r#loop: bool,
+    /// Plays a video's trimmed range backward, from `trim_end` to `trim_start`, at its `speed`
+    /// or stretched to fit; a node that outlasts it then holds the frame at `trim_start`. Not
+    /// with `speed_points` or a loop.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse: bool,
+    /// What a video shows at a time between two of its frames: `hold` keeps the earlier frame,
+    /// `mix` blends the two by how far the time is between them, which smooths slow motion and a
+    /// frame rate that differs from the output's. Default `hold`. A still takes neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_interpolation: Option<alpha2_model::FrameInterpolation>,
     /// What a video does when the node outlasts it. Default: what its parent asks (a grid's
     /// length rule), else `freeze`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -723,9 +756,12 @@ impl Media {
             trim_start: None,
             trim_end: None,
             speed: None,
+            speed_points: Vec::new(),
             preserve_pitch: None,
             pitch_cents: None,
             r#loop: false,
+            reverse: false,
+            frame_interpolation: None,
             volume: None,
             muted: false,
             opacity: None,

@@ -76,6 +76,75 @@ fn a_reversed_clip_exports_its_frames_in_reverse_order() {
     std::fs::remove_dir_all(&directory).ok();
 }
 
+#[test]
+fn a_clip_on_a_time_curve_exports_the_frames_its_curve_names() {
+    let _gpu = gpu_test_lock();
+    let directory = scratch_directory("time-curve");
+    let end_ticks = alpha2_time::TICKS_PER_SECOND;
+    let assets = HashMap::from([("video-source".to_owned(), corpus("frame-index-90fps.mov"))]);
+    let mut project: Value = serde_json::from_str(include_str!(
+        "../../../../tests/cases/host-video-export-project.json"
+    ))
+    .expect("video export project");
+    let clip = &mut project["timeline"]["tracks"][0]["clips"][0];
+    clip["source_range"]["end"] = json!(40_000);
+    clip["time_map"] = json!({ "type": "curve", "keyframes": [
+        { "time": 0, "source_time": 0,
+          "interpolation": { "type": "value_bezier", "leave": 0, "arrive": 0 } },
+        { "time": 40_000, "source_time": 24_000, "interpolation": { "type": "hold" } },
+        { "time": 60_000, "source_time": 24_000, "interpolation": { "type": "linear" } },
+        { "time": 120_000, "source_time": 0, "interpolation": { "type": "linear" } },
+    ] });
+    let eased = [0_u64, 0, 1, 3, 6, 9, 11, 14, 16, 17];
+    let held = [18; 5];
+    let falling = [18, 16, 15, 14, 13, 12, 10, 9, 8, 7, 6, 4, 3, 2, 1];
+    let named = [&eased[..], &held[..], &falling[..]].concat();
+    for (name, renderer) in [
+        ("configured", None),
+        ("cpu", Some(crate::config::RendererPolicy::Cpu)),
+    ] {
+        let output = directory.join(format!("{name}.mp4"));
+        let mut host = match renderer {
+            None => create_host(VideoDecodePolicy::Software),
+            Some(renderer) => create_host_with(VideoDecodePolicy::Software, renderer),
+        }
+        .expect("host");
+        host.export(
+            &project.to_string(),
+            &crate::tests::locations(&assets),
+            &HashMap::new(),
+            Vec::new(),
+            0,
+            end_ticks,
+            RateRequest { num: 30, den: 1 },
+            false,
+            crate::protocol::ResolvedFormat {
+                container: alpha2_media::Container::Mp4,
+                video: NativeVideoCodec::Mpeg4Part2,
+                audio: NativeAudioCodec::Aac,
+                pixels: alpha2_media::PixelLayout::YUV420P,
+            },
+            None,
+            VideoQualityRequest::Level(QualityLevel::VeryHigh),
+            AudioQualityRequest::Level(QualityLevel::High),
+            None,
+            &output,
+            &mut |_| Ok(()),
+        )
+        .expect("export");
+        let shown = decoded_luma(&output)
+            .iter()
+            .map(|luma| {
+                let pixels = u64::try_from(luma.len()).expect("pixels");
+                let sum = luma.iter().map(|&value| u64::from(value)).sum::<u64>();
+                (sum + 3 * pixels).saturating_sub(16 * pixels) / (6 * pixels)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(shown, named, "{name}");
+    }
+    std::fs::remove_dir_all(&directory).ok();
+}
+
 fn decoded_left(path: &Path, sample_rate: u32) -> Vec<f32> {
     let mut audio = alpha2_native::NativeAudioDecoder::open(path, sample_rate).expect("open audio");
     let cancel = CancelToken::default();
@@ -703,6 +772,7 @@ fn a_declared_color_wins_on_the_native_frame_paths() {
         clip_id: ClipId::new("video-clip").expect("clip ID"),
         source_id: source.clone(),
         media_time: MediaTime::ZERO,
+        following: false,
     };
     let assets = HashMap::from([(source.as_str().to_owned(), corpus("hdr-pq-untagged.mp4"))]);
     let mut state =

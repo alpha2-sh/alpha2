@@ -47,6 +47,10 @@ impl EngineProject {
         self.draws_text
     }
 
+    pub(crate) fn curve_stretches(&self, clip: &alpha2_model::ClipId) -> &[alpha2_eval::Stretch] {
+        self.index.curve_stretches(&self.project, clip)
+    }
+
     /// Evaluates a deterministic frame description.
     ///
     /// # Errors

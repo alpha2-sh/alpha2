@@ -34,11 +34,13 @@ use crate::downmix::{ChannelMix, Downmix};
 use crate::{EngineError, EngineProject};
 
 mod control;
+mod curve_read;
 mod edge;
 mod graph;
 mod stretch_read;
 
 use control::{ChainControl, Param, Retuned};
+use curve_read::curve_requests;
 use edge::{AfterFader, BlockRun, DelayedTap, ENVELOPE_PLANES, Edge, Input, KeyInput};
 use graph::{Format, MasterChain, MixGraph};
 use stretch_read::{StretchSlot, stretched_request, stretches};
@@ -306,7 +308,7 @@ pub struct AudioRenderer {
     levels_measured: bool,
     /// Pitch-preserving stretch state for clips a block reads.
     stretch: Stretch,
-    stretch_slots: HashMap<ClipId, StretchSlot>,
+    stretch_slots: HashMap<(ClipId, usize), StretchSlot>,
     /// The most clip effects, and their delay in ticks, built at once.
     #[cfg(test)]
     most_held: (usize, u64),
@@ -633,6 +635,7 @@ impl AudioRenderer {
                 continue;
             };
             source_requests(
+                snapshot,
                 &self.stretch,
                 &clip,
                 read.first,
@@ -910,15 +913,7 @@ impl AudioRenderer {
             let Some(read) = self.clip_read(&clip, start, frames, stages) else {
                 continue;
             };
-            let window = read.window;
-            let complete = self.fill_clip(
-                &clip,
-                read.first,
-                window.count,
-                window.content,
-                provider,
-                Fill::Presence,
-            );
+            let complete = self.fill_clip(snapshot, &clip, &read, provider, Fill::Presence);
             if !complete && !missing.contains(clip.source_id) {
                 missing.push(clip.source_id.clone());
             }
@@ -983,14 +978,7 @@ impl AudioRenderer {
                 continue;
             };
             let window = read.window;
-            let complete = self.fill_clip(
-                clip,
-                read.first,
-                window.count,
-                window.content,
-                provider,
-                Fill::Samples,
-            );
+            let complete = self.fill_clip(snapshot, clip, &read, provider, Fill::Samples);
             complete_block &= complete;
             if !complete && !missing_sources.contains(clip.source_id) {
                 missing_sources.push(clip.source_id.clone());
@@ -1380,13 +1368,13 @@ impl AudioRenderer {
     /// Returns whether every requested sample came from supplied media.
     fn fill_clip(
         &mut self,
+        snapshot: &EngineProject,
         clip: &ActiveAudioClip,
-        first_sample: i64,
-        count: usize,
-        content: usize,
+        read: &ClipRead,
         provider: &dyn AudioBlockProvider,
         fill: Fill,
     ) -> bool {
+        let (first_sample, count, content) = (read.first, read.window.count, read.window.content);
         if fill == Fill::Samples {
             for channel in 0..self.layout.channels() {
                 self.clip_a[channel][..count].fill(0.0);
@@ -1402,16 +1390,19 @@ impl AudioRenderer {
             // A frozen clip is silent.
             TimeMap::Freeze { .. } => true,
             TimeMap::Forward | TimeMap::Reverse if stretches(clip) => {
-                self.read_stretched(clip, first_sample, count, provider, fill)
+                self.read_stretched(clip, None, first_sample, 0, count, provider, fill)
             }
             TimeMap::Forward | TimeMap::Reverse => {
-                let reversed = clip.time_map == TimeMap::Reverse;
+                let reversed = *clip.time_map == TimeMap::Reverse;
                 SourceMap::stretched(clip, reversed, rate).is_some_and(|map| {
                     self.read_source(clip, &map, first_sample, 0, count, provider, fill)
                 })
             }
             TimeMap::Loop { mode } => {
-                self.fill_loop(clip, mode, first_sample, count, provider, fill)
+                self.fill_loop(clip, *mode, first_sample, count, provider, fill)
+            }
+            TimeMap::Curve { .. } => {
+                self.fill_curve(snapshot, clip, first_sample, count, provider, fill)
             }
         }
     }
@@ -1428,8 +1419,7 @@ impl AudioRenderer {
     ) -> bool {
         let rate = self.sample_rate;
         let end = clip.timeline_range.end().ticks();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let fade = ((f64::from(rate) * LOOP_FADE_SECONDS).round() as i64).max(1);
+        let fade = wrap_fade(rate);
         let mut complete = true;
         let mapped = loop_pieces(clip, mode, first_sample, count, rate, |piece| {
             complete &= self.read_source(
@@ -2567,6 +2557,7 @@ fn merge_need(
 /// Calls `request` with each source window `[from, to)` that [`AudioRenderer::fill_clip`] would
 /// read for the same arguments.
 fn source_requests(
+    snapshot: &EngineProject,
     stretch: &Stretch,
     clip: &ActiveAudioClip,
     first_sample: i64,
@@ -2579,13 +2570,18 @@ fn source_requests(
     }
     match clip.time_map {
         TimeMap::Freeze { .. } => {}
+        TimeMap::Curve { .. } => {
+            curve_requests(snapshot, stretch, clip, first_sample, count, rate, request);
+        }
         TimeMap::Forward | TimeMap::Reverse if stretches(clip) => {
-            if let Some((from, to)) = stretched_request(stretch, clip, first_sample, count, rate) {
+            if let Some((from, to)) =
+                stretched_request(stretch, clip, None, first_sample, count, rate)
+            {
                 request(from, to);
             }
         }
         TimeMap::Forward | TimeMap::Reverse => {
-            let reversed = clip.time_map == TimeMap::Reverse;
+            let reversed = *clip.time_map == TimeMap::Reverse;
             if let Some((from, to)) = SourceMap::stretched(clip, reversed, rate)
                 .and_then(|map| map.request(first_sample, count))
             {
@@ -2593,13 +2589,19 @@ fn source_requests(
             }
         }
         TimeMap::Loop { mode } => {
-            loop_pieces(clip, mode, first_sample, count, rate, |piece| {
+            loop_pieces(clip, *mode, first_sample, count, rate, |piece| {
                 if let Some((from, to)) = piece.map.request(piece.sample, piece.length) {
                     request(from, to);
                 }
             });
         }
     }
+}
+
+fn wrap_fade(rate: u32) -> i64 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let samples = (f64::from(rate) * LOOP_FADE_SECONDS).round() as i64;
+    samples.max(1)
 }
 
 /// One pass's share of a looping clip's read.
@@ -2820,9 +2822,9 @@ impl SourceMap {
     }
 
     /// The line through source tick `s0` at timeline tick `t0`, advancing
-    /// `source` ticks per `timeline` ticks.
+    /// `source` ticks per `timeline` ticks: backwards when `source` is negative.
     fn line(t0: i128, s0: i128, timeline: i128, source: i128, rate: u32) -> Option<Self> {
-        if timeline <= 0 || source <= 0 {
+        if timeline <= 0 || source == 0 {
             return None;
         }
         let divisor = gcd(timeline, source);

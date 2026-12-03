@@ -653,6 +653,7 @@ fn cursor_picks(path: &std::path::Path, frames: &[i64], times: &[MediaTime]) -> 
         clip_id: ClipId::new("c").expect("id"),
         source_id: SourceId::new("v").expect("id"),
         media_time,
+        following: false,
     };
     times
         .iter()
@@ -992,6 +993,7 @@ fn random_reads_over_more_cursors_than_the_limit_show_the_same_frames() {
             media_time: MediaTime::from_ticks(
                 i64::try_from(next(60)).expect("small") * alpha2_time::TICKS_PER_SECOND / 30,
             ),
+            following: false,
         };
         assert_eq!(
             shown(&mut few, &need, index),
@@ -1035,6 +1037,7 @@ fn every_clip_of_an_image_source_shares_one_decoded_still() {
             clip_id: ClipId::new(format!("c{clip}")).expect("id"),
             source_id: SourceId::new("v").expect("id"),
             media_time: MediaTime::ZERO,
+            following: false,
         };
         sources
             .frame(&need, clip, &CancelToken::default())
@@ -1061,6 +1064,7 @@ fn the_frames_a_cursor_holds_count_against_the_budget() {
         clip_id: ClipId::new("c").expect("id"),
         source_id: SourceId::new("v").expect("id"),
         media_time: MediaTime::ZERO,
+        following: false,
     };
     sources
         .frame(&need, 0, &CancelToken::default())
@@ -1346,6 +1350,15 @@ impl SourceFrames for MissingOnce<'_> {
         self.sources.frame(need, index, cancel)
     }
 
+    fn following(
+        &mut self,
+        need: &FrameNeed,
+        index: u64,
+        cancel: &CancelToken,
+    ) -> Result<Option<SourceFrame>, String> {
+        self.sources.following(need, index, cancel)
+    }
+
     fn release_finished(&mut self, time: MediaTime) {
         self.sources.release_finished(time);
     }
@@ -1485,4 +1498,103 @@ fn a_waiting_turn_keeps_its_buffer_and_a_cancel_gives_it_back() {
         cancelled.result
     );
     assert_eq!((cancelled.lends, cancelled.returned), (4, 1));
+}
+
+fn slowed(interpolation: alpha2_model::FrameInterpolation) -> EngineProject {
+    let mut slowed = project(0, 12).project().clone();
+    slowed.settings.blend_space = alpha2_model::BlendSpace::SrgbEncoded;
+    let clip = &mut slowed.timeline.tracks[0].clips[0];
+    clip.source_range =
+        TimeRange::new(MediaTime::ZERO, MediaTime::from_ticks(16_000)).expect("range");
+    clip.frame_interpolation = interpolation;
+    EngineProject::new(slowed).expect("project")
+}
+
+#[test]
+fn a_slowed_mixing_clip_exports_the_weighted_sum_of_its_frames() {
+    let lumas = |interpolation| {
+        export_of(&slowed(interpolation), reader)
+            .into_iter()
+            .map(|(_, luma)| i32::from(luma))
+            .collect::<Vec<_>>()
+    };
+    let held = lumas(alpha2_model::FrameInterpolation::Hold);
+    let mixed = lumas(alpha2_model::FrameInterpolation::Mix);
+    assert_eq!((held.len(), mixed.len()), (12, 12));
+    for (index, (held, mixed)) in (0..).zip(held.iter().zip(&mixed)) {
+        assert!(
+            (held - (16 + 6 * (index / 3))).abs() <= 1,
+            "held frame {index}: {held}"
+        );
+        assert!(
+            (mixed - (16 + 2 * index)).abs() <= 1,
+            "mixed frame {index}: {mixed}"
+        );
+    }
+}
+
+fn vfr_cursor() -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, String>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/vfr.mp4");
+    StreamSources::new(move |_: &SourceId| Ok(SourceStream::Video(Box::new(corpus_stream(&path)))))
+}
+
+fn vfr_need(ticks: i64, following: bool) -> FrameNeed {
+    FrameNeed {
+        reader: None,
+        clip_id: ClipId::new("c").expect("id"),
+        source_id: SourceId::new("v").expect("id"),
+        media_time: MediaTime::from_ticks(ticks),
+        following,
+    }
+}
+
+fn shown_at(sources: &mut dyn SourceFrames, ticks: i64) -> i64 {
+    sources
+        .frame(&vfr_need(ticks, false), 0, &CancelToken::default())
+        .expect("decodes")
+        .expect("a frame")
+        .pts()
+        .ticks()
+}
+
+fn pair_at(sources: &mut dyn SourceFrames, ticks: i64) -> (i64, Option<i64>) {
+    let need = vfr_need(ticks, true);
+    let cancel = CancelToken::default();
+    let shown = sources
+        .frame(&need, 0, &cancel)
+        .expect("decodes")
+        .expect("a frame");
+    let after = sources.following(&need, 0, &cancel).expect("decodes");
+    (shown.pts().ticks(), after.map(|frame| frame.pts().ticks()))
+}
+
+#[test]
+fn a_stream_cursor_answers_the_frame_after_the_one_it_shows() {
+    let mut sources = vfr_cursor();
+    let pairs = [
+        0, 2_000, 4_000, 6_000, 12_000, 20_000, 24_000, 30_000, 40_000, 43_000,
+    ]
+    .map(|ticks| pair_at(&mut sources, ticks));
+    assert_eq!(
+        pairs,
+        [
+            (0, Some(4_000)),
+            (0, Some(4_000)),
+            (4_000, Some(12_000)),
+            (4_000, Some(12_000)),
+            (12_000, Some(24_000)),
+            (12_000, Some(24_000)),
+            (24_000, Some(40_000)),
+            (24_000, Some(40_000)),
+            (40_000, None),
+            (40_000, None),
+        ]
+    );
+
+    let mut sources = vfr_cursor();
+    assert_eq!(pair_at(&mut sources, 0), (0, Some(4_000)));
+    assert_eq!(shown_at(&mut sources, 2_000), 0);
+    assert_eq!(shown_at(&mut sources, 4_000), 4_000);
+    assert_eq!(shown_at(&mut sources, 12_000), 12_000);
+    assert_eq!(pair_at(&mut sources, 24_000), (24_000, Some(40_000)));
 }

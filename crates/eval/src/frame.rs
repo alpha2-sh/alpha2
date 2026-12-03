@@ -130,6 +130,8 @@ pub struct ActiveClip<'a> {
     pub blend_mode: ClipBlendMode,
     /// Whether a runtime may keep and reuse the clip's rendered picture.
     pub cache: alpha2_model::CacheIntent,
+    /// What the clip shows between two frames of its source; `Hold` for a source without frames.
+    pub frame_interpolation: alpha2_model::FrameInterpolation,
     /// Shape masks in order. Evaluate outlines with [`crate::evaluate_geometry`] and feathers with
     /// [`crate::sample_scalar`] at the frame's time.
     pub masks: &'a [ShapeMask],
@@ -203,6 +205,9 @@ pub struct FrameNeed {
     pub source_id: SourceId,
     /// Timestamp requested on the source timeline.
     pub media_time: MediaTime,
+    /// The host also supplies the frame after the one presented at `media_time`, and both frames'
+    /// presentation times.
+    pub following: bool,
 }
 
 /// A transition evaluated at one timeline timestamp.

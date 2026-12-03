@@ -175,6 +175,34 @@ pub struct Clip {
     /// picture placed is the one at the frame time. Has no effect on a clip without a picture.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub motion_blur: bool,
+    /// What the clip shows at a source time between two frames of its source. Has no effect on a
+    /// source without frames (a still, a generated, composition or adjustment source). Clips of a
+    /// video track only.
+    #[serde(default, skip_serializing_if = "FrameInterpolation::is_hold")]
+    pub frame_interpolation: FrameInterpolation,
+}
+
+/// What is shown at a source time between two frames of a video source.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum FrameInterpolation {
+    /// The frame presented at that time.
+    #[default]
+    Hold,
+    /// That frame and the one after it, added in the project's blend space at weights `1 - w` and
+    /// `w`, where `w` is how far the time lies from the first frame's timestamp to the second's.
+    /// The source's last frame, and a runtime that cannot supply the frame after, show the frame
+    /// alone.
+    Mix,
+}
+
+impl FrameInterpolation {
+    /// Whether it is [`FrameInterpolation::Hold`].
+    #[must_use]
+    pub const fn is_hold(&self) -> bool {
+        matches!(self, Self::Hold)
+    }
 }
 
 /// Whether a runtime may keep and reuse a clip's rendered picture.
@@ -204,7 +232,7 @@ impl Clip {
     #[must_use]
     pub fn audio_read(&self) -> AudioRead {
         self.audio
-            .read(self.time_map, self.timeline_range, self.source_range)
+            .read(&self.time_map, self.timeline_range, self.source_range)
     }
 
     /// Whether [`Self::audio_read`] has a stretch stage ([`AudioRead::stretches`]).
@@ -235,6 +263,7 @@ impl Clip {
             audio: AudioProperties::default(),
             cache: CacheIntent::Auto,
             motion_blur: false,
+            frame_interpolation: FrameInterpolation::Hold,
         }
     }
 }

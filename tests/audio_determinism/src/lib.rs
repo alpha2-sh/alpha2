@@ -11,8 +11,8 @@ use alpha2_model::{
     Animated, AudioBus, AudioEffect, AudioNodeRef, AudioSend, BusId, ChannelMap, ChannelTerm, Clip,
     ClipId, CubicBezier, Detector, DetectorFilter, EqBand, EqBandKind, Extrapolation, FadeShape,
     Interpolation, Keyframe, Limiter, LoopMode, MediaKind, MediaSource, Project, ProjectId,
-    ProjectSettings, SendTap, StepPosition, Steps, TimeMap, Timeline, Track, TrackId, TrackKind,
-    ValueBezier,
+    ProjectSettings, SendTap, StepPosition, Steps, TimeKeyframe, TimeMap, Timeline, Track, TrackId,
+    TrackKind, ValueBezier,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 
@@ -223,6 +223,18 @@ pub fn stretch_hash() -> u64 {
 #[must_use]
 pub fn mapped_and_pitched_mix_hash() -> u64 {
     mapped_playback_hash(mapped_and_pitched_project())
+}
+
+/// Mix hash for clips on time curves: a ramp up and a ramp down, a clip that rises, holds and
+/// falls along a weighted curve, a curve that repeats through steps, a clip that keeps its
+/// pitch over a rise and a fall, a clip raised by 300 cents and a clip that keeps its pitch
+/// and is lowered by 200 cents, played in [`UNEVEN_BLOCKS`] with seeks.
+///
+/// # Panics
+/// Panics if the engine refuses the fixed project.
+#[must_use]
+pub fn time_curve_hash() -> u64 {
+    mapped_playback_hash(time_curve_project())
 }
 
 fn mapped_playback_hash(project: Project) -> u64 {
@@ -576,6 +588,14 @@ pub extern "C" fn alpha2_integer_pcm_hash() -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn alpha2_mapped_and_pitched_mix_hash() -> u64 {
     mapped_and_pitched_mix_hash()
+}
+
+/// The wasm entry point for [`time_curve_hash`].
+#[cfg(target_arch = "wasm32")]
+#[expect(unsafe_code, reason = "exported by name to the wasm harness")]
+#[unsafe(no_mangle)]
+pub extern "C" fn alpha2_time_curve_hash() -> u64 {
+    time_curve_hash()
 }
 
 /// The wasm entry point for [`tapped_bus_hash`].
@@ -1155,6 +1175,203 @@ fn mapped_and_pitched_project() -> Project {
     project
 }
 
+fn time_key(time: i64, source_time: i64, interpolation: Interpolation) -> TimeKeyframe {
+    TimeKeyframe {
+        time: ticks(time),
+        source_time: ticks(source_time),
+        interpolation,
+    }
+}
+
+fn time_curve(keyframes: Vec<TimeKeyframe>, after: Extrapolation) -> TimeMap {
+    TimeMap::Curve {
+        keyframes,
+        before: Extrapolation::Hold,
+        after,
+    }
+}
+
+fn bend(leave: f32, arrive: f32) -> Interpolation {
+    Interpolation::ValueBezier(ValueBezier::unweighted(leave, arrive))
+}
+
+fn curve_clip(
+    name: &str,
+    source: &str,
+    timeline: TimeRange,
+    source_range: TimeRange,
+    time_map: TimeMap,
+) -> Clip {
+    let mut clip = Clip::new(
+        id(ClipId::new, name),
+        id(SourceId::new, source),
+        timeline,
+        source_range,
+    );
+    clip.time_map = time_map;
+    clip
+}
+
+fn audio_track(name: &str, clips: Vec<Clip>) -> Track {
+    let mut track = Track::new(id(TrackId::new, name), name, TrackKind::Audio);
+    track.clips = clips;
+    track
+}
+
+fn plain_curve_tracks() -> Vec<Track> {
+    let ramps = audio_track(
+        "ramps",
+        vec![
+            curve_clip(
+                "up",
+                "noise",
+                range(0, 10),
+                range(0, 12),
+                time_curve(
+                    vec![
+                        time_key(0, 0, bend(20_000.0, -60_000.0)),
+                        time_key(10, 10, Interpolation::Linear),
+                    ],
+                    Extrapolation::Hold,
+                ),
+            ),
+            curve_clip(
+                "down",
+                "triangle",
+                range(10, 20),
+                range(0, 12),
+                time_curve(
+                    vec![
+                        time_key(10, 0, bend(60_000.0, -20_000.0)),
+                        time_key(20, 10, Interpolation::Linear),
+                    ],
+                    Extrapolation::Hold,
+                ),
+            ),
+        ],
+    );
+    let turns = audio_track(
+        "turns",
+        vec![curve_clip(
+            "turning",
+            "triangle",
+            range(0, 12),
+            range(0, 10),
+            time_curve(
+                vec![
+                    time_key(0, 3, Interpolation::Linear),
+                    time_key(4, 9, Interpolation::Hold),
+                    time_key(
+                        6,
+                        9,
+                        Interpolation::ValueBezier(ValueBezier::weighted(
+                            0.3, 4_000.0, 0.7, 9_000.0,
+                        )),
+                    ),
+                    time_key(12, 1, Interpolation::Linear),
+                ],
+                Extrapolation::Hold,
+            ),
+        )],
+    );
+    let repeating = audio_track(
+        "repeating",
+        vec![curve_clip(
+            "stepping",
+            "noise",
+            range(8, 20),
+            range(0, 6),
+            time_curve(
+                vec![
+                    time_key(
+                        8,
+                        0,
+                        Interpolation::CubicBezier(CubicBezier {
+                            x1: 0.42,
+                            y1: 0.0,
+                            x2: 0.58,
+                            y2: 1.0,
+                        }),
+                    ),
+                    time_key(
+                        10,
+                        3,
+                        Interpolation::Steps(Steps {
+                            count: 3,
+                            position: StepPosition::End,
+                        }),
+                    ),
+                    time_key(11, 5, Interpolation::Linear),
+                ],
+                Extrapolation::Repeat,
+            ),
+        )],
+    );
+    vec![ramps, turns, repeating]
+}
+
+fn pitched_curve_tracks() -> Vec<Track> {
+    let mut kept = curve_clip(
+        "kept",
+        "triangle",
+        range(2, 18),
+        range(0, 12),
+        time_curve(
+            vec![
+                time_key(2, 0, bend(8_000.0, -70_000.0)),
+                time_key(10, 10, Interpolation::Linear),
+                time_key(18, 2, Interpolation::Linear),
+            ],
+            Extrapolation::Hold,
+        ),
+    );
+    kept.audio.preserve_pitch = true;
+    let mut raised = curve_clip(
+        "raised",
+        "noise",
+        range(0, 20),
+        range(0, 25),
+        time_curve(
+            vec![
+                time_key(0, 2, bend(30_000.0, -90_000.0)),
+                time_key(12, 20, Interpolation::Linear),
+                time_key(20, 8, Interpolation::Linear),
+            ],
+            Extrapolation::Hold,
+        ),
+    );
+    raised.audio.pitch_cents = 300.0;
+    let mut lowered = curve_clip(
+        "lowered",
+        "surround",
+        range(4, 20),
+        range(0, 20),
+        time_curve(
+            vec![
+                time_key(4, 0, Interpolation::Linear),
+                time_key(9, 8, bend(40_000.0, 20_000.0)),
+                time_key(14, 12, Interpolation::Linear),
+            ],
+            Extrapolation::PingPong,
+        ),
+    );
+    lowered.audio.preserve_pitch = true;
+    lowered.audio.pitch_cents = -200.0;
+    vec![
+        audio_track("kept", vec![kept]),
+        audio_track("raised", vec![raised]),
+        audio_track("lowered", vec![lowered]),
+    ]
+}
+
+fn time_curve_project() -> Project {
+    let mut project = project();
+    let mut tracks = plain_curve_tracks();
+    tracks.extend(pitched_curve_tracks());
+    project.timeline = Timeline { tracks };
+    project
+}
+
 fn time_map_project() -> Project {
     let mut project = project();
     let mut track = Track::new(id(TrackId::new, "mapped"), "Mapped", TrackKind::Audio);
@@ -1608,6 +1825,19 @@ mod tests {
             EXPECTED_MAPPED_AND_PITCHED_MIX,
             "{:016x}",
             super::mapped_and_pitched_mix_hash()
+        );
+    }
+
+    const EXPECTED_TIME_CURVES: u64 = 0x9244_377a_93c2_844c;
+
+    #[test]
+    fn the_time_curve_mix_hashes_to_the_same_value_everywhere() {
+        assert_eq!(super::time_curve_project().validate(), Ok(()));
+        assert_eq!(
+            super::time_curve_hash(),
+            EXPECTED_TIME_CURVES,
+            "{:016x}",
+            super::time_curve_hash()
         );
     }
 

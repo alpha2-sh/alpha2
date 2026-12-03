@@ -29,6 +29,7 @@ const [
   nativeMappedAndPitchedMix,
   nativeCurvedMix,
   nativeIntegerPcm,
+  nativeTimeCurves,
 ] = cargo(["run", "--quiet", "--release", "-p", "alpha2-audio-determinism"])
   .trim()
   .split("\n");
@@ -209,4 +210,15 @@ assert.equal(
 );
 console.log(
   `verified the integer PCM bytes hash to ${nativeIntegerPcm} natively and as wasm`,
+);
+const wasmTimeCurves = BigInt.asUintN(64, hashes.alpha2_time_curve_hash())
+  .toString(16)
+  .padStart(16, "0");
+assert.equal(
+  wasmTimeCurves,
+  nativeTimeCurves,
+  `wasm time curve mix ${wasmTimeCurves} != native ${nativeTimeCurves}`,
+);
+console.log(
+  `verified the time curve mix hashes to ${nativeTimeCurves} natively and as wasm`,
 );

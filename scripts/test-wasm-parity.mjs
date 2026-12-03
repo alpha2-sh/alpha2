@@ -462,6 +462,96 @@ console.log(
   `verified ${Object.keys(curveGolden).length} curve services answer the same in wasm and natively`,
 );
 
+const timeCurveGolden = JSON.parse(
+  await readFile(
+    join(root, "tests", "golden", "time_curve_services.json"),
+    "utf8",
+  ),
+);
+assert.deepEqual(JSON.parse(wasm.timeCurveParityAnswers()), timeCurveGolden);
+/** @type {import("../packages/js/alpha2/dist/curves.js").TimeCurve} */
+const line = {
+  type: "curve",
+  keyframes: [
+    { time: 0, source_time: 1000, interpolation: { type: "linear" } },
+    { time: 100, source_time: 1300, interpolation: { type: "linear" } },
+  ],
+};
+const timed = {
+  timeline_range: { start: 0, end: 100 },
+  source_range: { start: 1000, end: 1300 },
+  time_map: line,
+};
+const fps = { num: 30, den: 1 };
+assert.deepEqual(curves.sampleTimeCurve(wasm, timed, fps, [0, 50, 100]), [
+  { sourceTime: 1000, speed: 0 },
+  { sourceTime: 1150, speed: 3 },
+  { sourceTime: 1300, speed: 3 },
+]);
+assert.deepEqual(
+  curves.clipSourceTimes(wasm, timed, fps, [-5, 50, 99, 400]),
+  [1000, 1150, 1297, 1299],
+);
+assert.deepEqual(curves.clipStretches(wasm, timed, fps), [
+  { direction: "rising", from: 0, high: 1297, low: 1000, to: 100 },
+]);
+assert.deepEqual(
+  curves.clipTimelineRanges(wasm, timed, fps, [
+    { start: 1150, end: 1180 },
+    { start: 2000, end: 3000 },
+  ]),
+  [[{ start: 50, end: 60 }], []],
+);
+assert.deepEqual(curves.clipTimelineTimes(wasm, timed, fps, [1150, 1299]), [
+  [50],
+  [],
+]);
+assert.deepEqual(
+  curves.timeCurveSegments(wasm, line).map((segment) => segment.kind),
+  ["linear"],
+);
+assert.deepEqual(curves.timeCurveSegments(wasm, { type: "reverse" }), []);
+assert.deepEqual(
+  curves
+    .insertTimeKey(wasm, line, 25)
+    .keyframes.map((key) => [key.time, key.source_time]),
+  [
+    [0, 1000],
+    [25, 1075],
+    [100, 1300],
+  ],
+);
+assert.deepEqual(curves.insertTimeKey(wasm, line, 100), line);
+assert.throws(() => curves.insertTimeKey(wasm, line, 101), {
+  code: "INVALID_INPUT",
+});
+assert.deepEqual(
+  curves.timeAutoTangents(wasm, line, "flat", [0]).keyframes[0].interpolation,
+  { type: "value_bezier", leave: 0, arrive: -100 },
+);
+assert.deepEqual(
+  curves.timeCurveFromSpeeds(wasm, 1000, [
+    { time: 0, speed: 3 },
+    { time: 100, speed: 3 },
+  ]),
+  {
+    timeMap: { ...line, before: "linear", after: "linear" },
+    reach: [1000, 1300],
+  },
+);
+assert.throws(
+  () =>
+    curves.clipStretches(
+      wasm,
+      { ...timed, source_range: { start: 1000, end: 1200 } },
+      fps,
+    ),
+  { code: "INVALID_INPUT" },
+);
+console.log(
+  `verified ${Object.keys(timeCurveGolden).length} time curve services answer the same in wasm and natively`,
+);
+
 const layoutGolden = JSON.parse(
   await readFile(join(root, "tests", "golden", "layout_measure.json"), "utf8"),
 );

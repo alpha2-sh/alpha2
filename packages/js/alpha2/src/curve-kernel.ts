@@ -113,20 +113,31 @@ export function valueCurveAt(
   curve: ValueCurve,
   progress: number,
 ): number {
-  const start = Math.fround(from);
-  const end = Math.fround(to);
-  if (progress <= 0) return start;
-  if (progress >= 1) return end;
+  return wideValueCurveAt(Math.fround(from), Math.fround(to), curve, progress);
+}
+
+/**
+ * {@link valueCurveAt} between ends of any size, such as times in ticks, which are not read as
+ * 32-bit floats. Mirrors `ValueBezier::value_between`.
+ */
+export function wideValueCurveAt(
+  from: number,
+  to: number,
+  curve: ValueCurve,
+  progress: number,
+): number {
+  if (progress <= 0) return from;
+  if (progress >= 1) return to;
   const u =
     curve.x1 == null || curve.x2 == null
       ? progress
       : parameterAt(progress, Math.fround(curve.x1), Math.fround(curve.x2));
   const leave = Math.fround(curve.leave);
-  const change = end - start;
+  const change = to - from;
   const c = 3 * leave;
   const b = 3 * (change + Math.fround(curve.arrive) - leave) - c;
   const a = change - c - b;
-  return start + ((a * u + b) * u + c) * u;
+  return from + ((a * u + b) * u + c) * u;
 }
 
 function finiteFloat32(value: number): number {
@@ -558,10 +569,20 @@ export function valueEndSlope(
   curve: ValueCurve,
   atEnd: boolean,
 ): number {
+  return wideValueEndSlope(Math.fround(from), Math.fround(to), curve, atEnd);
+}
+
+/** Mirrors `ValueBezier::end_slope_between`. */
+export function wideValueEndSlope(
+  from: number,
+  to: number,
+  curve: ValueCurve,
+  atEnd: boolean,
+): number {
   const weighted = curve.x1 != null && curve.x2 != null;
   const x1 = weighted ? Math.fround(curve.x1) : 1 / 3;
   const x2 = weighted ? Math.fround(curve.x2) : 2 / 3;
-  const change = Math.fround(to) - Math.fround(from);
+  const change = to - from;
   const [leave, arrive] = [Math.fround(curve.leave), Math.fround(curve.arrive)];
   return (
     firstLegSlope(

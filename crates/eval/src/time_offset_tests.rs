@@ -386,7 +386,7 @@ fn a_shifted_clip_step_needs_the_clips_source_through_the_time_map() {
                "composition": {{ "id": "look" }}, "time_map": {map}"#
         );
         let project = project_of(&echo(), "main", &clip);
-        let mapped = project.timeline.tracks[0].clips[0].time_map;
+        let mapped = &project.timeline.tracks[0].clips[0].time_map;
         let source = TimeRange::new(MediaTime(600_000), MediaTime(source_end)).expect("ordered");
         let shown = |time: i64| {
             picture_source_time(timeline, source, mapped, rate, MediaTime(time))

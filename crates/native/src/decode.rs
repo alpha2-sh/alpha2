@@ -286,6 +286,10 @@ pub struct DecodeStageTimings {
     pub convert: Duration,
     /// `av_seek_frame` and the codec flush that follows it.
     pub seek: Duration,
+    /// How many times the input was sought.
+    pub seeks: u64,
+    /// How many pictures were turned into host frames.
+    pub conversions: u64,
 }
 
 impl DecodeStageTimings {
@@ -298,6 +302,8 @@ impl DecodeStageTimings {
             receive_frame: self.receive_frame.saturating_add(other.receive_frame),
             convert: self.convert.saturating_add(other.convert),
             seek: self.seek.saturating_add(other.seek),
+            seeks: self.seeks.saturating_add(other.seeks),
+            conversions: self.conversions.saturating_add(other.conversions),
         }
     }
 }
@@ -1646,6 +1652,7 @@ impl NativeDecoder {
             &mut self.video_scaler,
         );
         self.stages.convert = self.stages.convert.saturating_add(started.elapsed());
+        self.stages.conversions = self.stages.conversions.saturating_add(1);
         let mut converted = converted?;
         // With no declared color the frame goes untagged, so the renderer applies and reports the
         // same fallback. A repack to the identity matrix keeps the color it names.
@@ -1776,6 +1783,7 @@ impl NativeDecoder {
             i32::try_from(ffi::AVSEEK_FLAG_BACKWARD).expect("seek flag fits i32"),
         );
         self.stages.seek = self.stages.seek.saturating_add(seek_started.elapsed());
+        self.stages.seeks = self.stages.seeks.saturating_add(1);
         sought.map_err(|error| seek_failure(&self.input, error, cancel))?;
         self.flush_video();
         Ok(())

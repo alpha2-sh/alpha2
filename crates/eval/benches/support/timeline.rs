@@ -7,8 +7,8 @@ use alpha2_model::{
     Animated, AnimatedPoint, Clip, ClipComposition, ClipEffect, ClipId, ClipTransition,
     Composition, CompositionId, CompositionNode, CubicBezier, Easing, EffectValue, Extrapolation,
     Interpolation, Keyframe, MasterAudio, MediaKind, MediaSource, MotionPath, NodeId, NodeOp, Path,
-    PathVertex, Project, ProjectId, ProjectSettings, Subpath, Timeline, Track, TrackId, TrackKind,
-    ValueBezier, Vec2,
+    PathVertex, Project, ProjectId, ProjectSettings, Subpath, TimeKeyframe, TimeMap, Timeline,
+    Track, TrackId, TrackKind, ValueBezier, Vec2,
 };
 use alpha2_time::{FrameRate, MediaTime, TimeRange};
 
@@ -45,11 +45,15 @@ pub enum Load {
     SplitPosition,
     /// Position along a path of 256 vertices.
     PathPosition,
+    /// A bare clip on a time curve of 16 keyframes joined by lines.
+    TimeCurves,
+    /// [`Self::TimeCurves`] joined by value curves.
+    BentTimeCurves,
 }
 
 impl Load {
     /// Every load, in report order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Plain,
         Self::Effects,
         Self::AnimatedEffects,
@@ -63,6 +67,8 @@ impl Load {
         Self::Position,
         Self::SplitPosition,
         Self::PathPosition,
+        Self::TimeCurves,
+        Self::BentTimeCurves,
     ];
 
     /// The name printed for this load.
@@ -81,6 +87,8 @@ impl Load {
             Self::Position => "position",
             Self::SplitPosition => "split_position",
             Self::PathPosition => "path_position",
+            Self::TimeCurves => "time_curves",
+            Self::BentTimeCurves => "bent_time_curves",
         }
     }
 }
@@ -268,7 +276,30 @@ fn curves(clip: &mut Clip, load: Load) {
             clip.visual.position = split(&numbers(0.0, 1.0));
         }
         Load::PathPosition => clip.visual.position = winding_path(),
+        Load::TimeCurves => clip.time_map = time_curve(&Interpolation::Linear),
+        Load::BentTimeCurves => {
+            clip.time_map = time_curve(&Interpolation::ValueBezier(ValueBezier::unweighted(
+                9_000.0, -6_000.0,
+            )));
+        }
         Load::Plain | Load::Effects | Load::AnimatedEffects | Load::Transitions => {}
+    }
+}
+
+fn time_curve(interpolation: &Interpolation) -> TimeMap {
+    const KEYS: i64 = 16;
+    TimeMap::Curve {
+        keyframes: (0..KEYS)
+            .map(|step| TimeKeyframe {
+                time: MediaTime::from_ticks(step * SPAN_TICKS / (KEYS - 1)),
+                source_time: MediaTime::from_ticks(
+                    SPAN_TICKS / 4 + (step % 3) * SPAN_TICKS / 4 + step * 1_000,
+                ),
+                interpolation: interpolation.clone(),
+            })
+            .collect(),
+        before: Extrapolation::Hold,
+        after: Extrapolation::Hold,
     }
 }
 

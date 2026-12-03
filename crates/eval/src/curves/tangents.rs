@@ -1,7 +1,7 @@
 //! Handles computed from keyframes or from another tool's numbers.
 
-use super::{as_value_curve, narrow, span};
-use alpha2_model::{Animated, Interpolation, Keyframe, ValueBezier};
+use super::{WideKey, as_value_curve, narrow, span};
+use alpha2_model::{Animated, Interpolation, ValueBezier};
 use alpha2_time::MediaTime;
 
 /// How [`auto_tangents`] chooses the slope at a keyframe.
@@ -26,17 +26,39 @@ pub fn auto_tangents(animation: &mut Animated<f32>, mode: AutoTangent, keys: Opt
     let Animated::Keyframes { keyframes, .. } = animation else {
         return;
     };
-    let count = keyframes.len();
-    let moving = |keyframes: &[Keyframe<f32>], segment: usize| {
-        !matches!(keyframes[segment].interpolation, Interpolation::Hold)
+    tangents_of(keyframes, mode, keys);
+}
+
+fn slope_through(left: f64, right: f64, left_length: f64, right_length: f64) -> f64 {
+    let through = (left * right_length + right * left_length) / (left_length + right_length);
+    let sign = |slope: f64| {
+        if slope > 0.0 {
+            1.0
+        } else if slope < 0.0 {
+            -1.0
+        } else {
+            0.0
+        }
     };
-    let chord = |keyframes: &[Keyframe<f32>], segment: usize| {
-        (f64::from(keyframes[segment + 1].value) - f64::from(keyframes[segment].value))
-            / span(keyframes[segment].time, keyframes[segment + 1].time)
+    (sign(left) + sign(right)) * left.abs().min(right.abs()).min(through.abs() / 2.0)
+}
+
+pub(crate) fn tangents_of<K: WideKey>(
+    keyframes: &mut [K],
+    mode: AutoTangent,
+    keys: Option<&[MediaTime]>,
+) {
+    let count = keyframes.len();
+    let moving = |keyframes: &[K], segment: usize| {
+        !matches!(keyframes[segment].interpolation(), Interpolation::Hold)
+    };
+    let chord = |keyframes: &[K], segment: usize| {
+        (keyframes[segment + 1].value() - keyframes[segment].value())
+            / span(keyframes[segment].time(), keyframes[segment + 1].time())
     };
     let slopes: Vec<Option<[f64; 2]>> = (0..count)
         .map(|index| {
-            if keys.is_some_and(|keys| !keys.contains(&keyframes[index].time)) {
+            if keys.is_some_and(|keys| !keys.contains(&keyframes[index].time())) {
                 return None;
             }
             let before = (index > 0 && moving(keyframes, index - 1)).then(|| index - 1);
@@ -53,29 +75,15 @@ pub fn auto_tangents(animation: &mut Animated<f32>, mode: AutoTangent, keys: Opt
                 (_, None, Some(after)) => chord(keyframes, after),
                 (_, None, None) => 0.0,
                 (AutoTangent::Smooth, Some(_), Some(_)) => {
-                    (f64::from(keyframes[index + 1].value) - f64::from(keyframes[index - 1].value))
-                        / span(keyframes[index - 1].time, keyframes[index + 1].time)
+                    (keyframes[index + 1].value() - keyframes[index - 1].value())
+                        / span(keyframes[index - 1].time(), keyframes[index + 1].time())
                 }
-                (AutoTangent::Monotone, Some(before), Some(after)) => {
-                    let (left, right) = (chord(keyframes, before), chord(keyframes, after));
-                    let (left_length, right_length) = (
-                        span(keyframes[before].time, keyframes[index].time),
-                        span(keyframes[index].time, keyframes[index + 1].time),
-                    );
-                    let through =
-                        (left * right_length + right * left_length) / (left_length + right_length);
-                    let sign = |slope: f64| {
-                        if slope > 0.0 {
-                            1.0
-                        } else if slope < 0.0 {
-                            -1.0
-                        } else {
-                            0.0
-                        }
-                    };
-                    (sign(left) + sign(right))
-                        * left.abs().min(right.abs()).min(through.abs() / 2.0)
-                }
+                (AutoTangent::Monotone, Some(before), Some(after)) => slope_through(
+                    chord(keyframes, before),
+                    chord(keyframes, after),
+                    span(keyframes[before].time(), keyframes[index].time()),
+                    span(keyframes[index].time(), keyframes[index + 1].time()),
+                ),
             };
             Some([slope, slope])
         })
@@ -85,23 +93,23 @@ pub fn auto_tangents(animation: &mut Animated<f32>, mode: AutoTangent, keys: Opt
         if leave.is_none() && arrive.is_none() {
             continue;
         }
-        let (from, to) = (keyframes[segment].value, keyframes[segment + 1].value);
-        let Some(curve) = as_value_curve(&keyframes[segment].interpolation, from, to) else {
+        let (from, to) = (keyframes[segment].value(), keyframes[segment + 1].value());
+        let Some(curve) = as_value_curve(keyframes[segment].interpolation(), from, to) else {
             continue;
         };
-        let length = span(keyframes[segment].time, keyframes[segment + 1].time);
+        let length = span(keyframes[segment].time(), keyframes[segment + 1].time());
         let leave = leave.map_or_else(
-            || curve.end_slope(from, to, false),
+            || curve.end_slope_between(from, to, false),
             |[_, slope]| slope * length,
         );
         let arrive = arrive.map_or_else(
-            || curve.end_slope(from, to, true),
+            || curve.end_slope_between(from, to, true),
             |[slope, _]| slope * length,
         );
-        keyframes[segment].interpolation = Interpolation::ValueBezier(ValueBezier::unweighted(
+        keyframes[segment].set_interpolation(Interpolation::ValueBezier(ValueBezier::unweighted(
             narrow(leave / 3.0),
             narrow(0.0 - arrive / 3.0),
-        ));
+        )));
     }
 }
 

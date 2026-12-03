@@ -28,6 +28,8 @@ mod routing;
 mod source_blocks;
 mod stretched;
 mod taps_and_levels;
+mod time_curve_pitch;
+mod time_curves;
 
 fn sample_floor(ticks: i64, sample_rate: u32) -> i64 {
     let rate = i128::from(sample_rate.max(1));
@@ -515,9 +517,9 @@ fn distinct_plane() -> Plane {
     })
 }
 
-fn mapped_clip(time_map: TimeMap, timeline_end: i64, source_end: i64) -> Clip {
+fn mapped_clip(time_map: &TimeMap, timeline_end: i64, source_end: i64) -> Clip {
     let mut clip = audio_clip("c1", "tone", 0, timeline_end);
     clip.source_range = TimeRange::new(MediaTime(0), MediaTime(source_end)).expect("range");
-    clip.time_map = time_map;
+    clip.time_map = time_map.clone();
     clip
 }

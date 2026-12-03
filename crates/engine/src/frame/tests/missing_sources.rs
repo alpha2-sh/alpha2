@@ -26,6 +26,7 @@ fn availability_pass_deduplicates_missing_sources() {
         generator: None,
         plan: None,
         source_composition: None,
+        frame_interpolation: alpha2_model::FrameInterpolation::Hold,
     };
     let frame = FrameDesc {
         background: Some(alpha2_model::Rgb::BLACK),
@@ -71,6 +72,7 @@ fn evaluated_frame_render_is_atomic_on_missing_inputs() {
             generator: None,
             plan: None,
             source_composition: None,
+            frame_interpolation: alpha2_model::FrameInterpolation::Hold,
         }],
         audio: Vec::new(),
         transitions: Vec::new(),

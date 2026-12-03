@@ -49,8 +49,8 @@ pub use exporter::{
     export_effective_range,
 };
 pub use frame::{
-    FrameGraph, FrameNv12Render, FrameProvider, FrameRender, FrameRenderer, FrameYuv420pRender,
-    GpuFrameRenderer, RenderReport, check_frame_effects,
+    Following, FollowingFrame, FrameGraph, FrameNv12Render, FrameProvider, FrameRender,
+    FrameRenderer, FrameYuv420pRender, GpuFrameRenderer, RenderReport, check_frame_effects,
 };
 pub use layout::PreparedLayout;
 pub use passthrough::{PassthroughAudio, PassthroughPlan, PassthroughSegment, passthrough_plan};

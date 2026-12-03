@@ -25,6 +25,7 @@ mod split;
 mod text_boxes;
 mod text_fit;
 mod text_runs;
+mod time_curves;
 mod visuals;
 
 fn id<T>(make: impl FnOnce(String) -> Result<T, alpha2_media::IdError>, value: &str) -> T {
@@ -47,6 +48,7 @@ pub(crate) fn project() -> Project {
         audio: crate::AudioProperties::default(),
         cache: crate::CacheIntent::Auto,
         motion_blur: false,
+        frame_interpolation: crate::FrameInterpolation::Hold,
     };
     Project {
         data: Vec::new(),
@@ -132,6 +134,7 @@ fn audio_project() -> Project {
             },
             cache: crate::CacheIntent::Auto,
             motion_blur: false,
+            frame_interpolation: crate::FrameInterpolation::Hold,
         }],
         transitions: Vec::new(),
         audio: crate::TrackAudio::default(),

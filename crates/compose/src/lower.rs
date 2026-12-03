@@ -399,9 +399,12 @@ pub(crate) struct VideoContent {
     pub trim_end: i64,
     /// Source ticks per timeline tick.
     pub speed: f64,
+    pub speed_points: Vec<(i64, f64)>,
+    pub reverse: bool,
     pub preserve_pitch: bool,
     pub pitch_cents: f32,
     pub looped: bool,
+    pub frame_interpolation: alpha2_model::FrameInterpolation,
     pub volume: f32,
     pub muted: bool,
     pub has_audio: bool,
@@ -415,8 +418,48 @@ pub(crate) struct VideoContent {
 
 impl VideoContent {
     /// Its timeline length played once.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "ticks of a media time as a length"
+    )]
     pub(crate) fn natural(&self) -> i64 {
-        ticks_scaled(self.trim_end - self.trim_start, 1.0 / self.speed)
+        let Some(&(_, first)) = self.speed_points.first() else {
+            return ticks_scaled(self.trim_end - self.trim_start, 1.0 / self.speed);
+        };
+        let mut left = (self.trim_end - self.trim_start) as f64;
+        let (mut time, mut speed) = (0_i64, first);
+        for &(at, next) in &self.speed_points {
+            let length = (at - time) as f64;
+            let area = (speed + next) * length / 2.0;
+            if length > 0.0 && area >= left {
+                let bend = (next - speed) / (2.0 * length);
+                let root = libm::sqrt((speed * speed + 4.0 * bend * left).max(0.0));
+                return time
+                    .saturating_add((2.0 * left / (speed + root)) as i64)
+                    .max(1);
+            }
+            left -= area;
+            (time, speed) = (at, next);
+        }
+        if speed > 0.0 {
+            time.saturating_add((left / speed) as i64).max(1)
+        } else {
+            time
+        }
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "ticks of a media time")]
+    pub(crate) fn arriving_speed(&self, time: i64) -> f64 {
+        let after = self.speed_points.partition_point(|(at, _)| *at < time);
+        match (after.checked_sub(1), self.speed_points.get(after)) {
+            (_, None) => self.speed_points.last().map_or(self.speed, |point| point.1),
+            (None, Some(&(_, speed))) => speed,
+            (Some(before), Some(&(at, speed))) => {
+                let (from, leaving) = self.speed_points[before];
+                leaving + (speed - leaving) * ((time - from) as f64 / (at - from) as f64)
+            }
+        }
     }
 }
 
@@ -515,6 +558,9 @@ impl Prim {
 pub(crate) fn ticks_scaled(ticks: i64, factor: f64) -> i64 {
     (ticks as f64 * factor).round() as i64
 }
+
+const CLIP_END_KEYFRAMES: usize = 2;
+const MAX_SPEED_POINTS: usize = alpha2_model::MAX_KEYFRAMES - CLIP_END_KEYFRAMES;
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 pub(crate) fn seconds_to_ticks(seconds: f64) -> i64 {
@@ -642,6 +688,56 @@ impl Context<'_> {
             ));
         }
         Ok(ticks)
+    }
+
+    fn speed_points(path: &str, media: &Media) -> Result<Vec<(i64, f64)>, ComposeError> {
+        let field = format!("{path}.speed_points");
+        if media.speed_points.is_empty() {
+            return Ok(Vec::new());
+        }
+        #[expect(clippy::float_cmp, reason = "1 is the speed a node without one has")]
+        let sped = media.speed.is_some_and(|speed| speed != 1.0);
+        if sped {
+            return Err(Self::error(
+                &field,
+                "a video takes speed or speed_points, not both",
+            ));
+        }
+        if media.when_short == Some(crate::spec::WhenShort::Stretch)
+            || media.when_long == Some(crate::spec::WhenLong::Stretch)
+        {
+            return Err(Self::error(
+                &field,
+                "a video with speed_points does not stretch (when_short or when_long stretch)",
+            ));
+        }
+        if media.speed_points.len() > MAX_SPEED_POINTS {
+            return Err(Self::error(
+                &field,
+                format!(
+                    "{} speed points are more than the {MAX_SPEED_POINTS} a video takes",
+                    media.speed_points.len()
+                ),
+            ));
+        }
+        let mut points: Vec<(i64, f64)> = Vec::with_capacity(media.speed_points.len());
+        for (index, point) in media.speed_points.iter().enumerate() {
+            let at = Self::time(&format!("{field}[{index}]"), "at", point.at)?;
+            if points.last().is_some_and(|(before, _)| at < *before) {
+                return Err(Self::error(
+                    &format!("{field}[{index}].at"),
+                    format!("{} s is before the point it follows", point.at),
+                ));
+            }
+            if !(point.speed.is_finite() && point.speed >= 0.0) {
+                return Err(Self::error(
+                    &format!("{field}[{index}].speed"),
+                    format!("{} is not a speed here: it is 0 or more", point.speed),
+                ));
+            }
+            points.push((at, point.speed));
+        }
+        Ok(points)
     }
 
     fn optional_time(
@@ -1893,6 +1989,13 @@ impl Context<'_> {
                         format!("{speed} is not a speed: it is positive"),
                     ));
                 }
+                let speed_points = Self::speed_points(path, media)?;
+                if media.reverse && !speed_points.is_empty() {
+                    return Err(Self::error(
+                        &format!("{path}.reverse"),
+                        "a video with speed_points plays forward",
+                    ));
+                }
                 let pitch_cents = media.pitch_cents.unwrap_or(0.0);
                 if !pitch_cents.is_finite() || pitch_cents.abs() > alpha2_model::MAX_PITCH_CENTS {
                     return Err(Self::error(
@@ -1908,15 +2011,18 @@ impl Context<'_> {
                     .frame_start(1)
                     .map_or(1, alpha2_time::MediaTime::ticks)
                     .max(1);
-                Content::Video(VideoContent {
+                let video = VideoContent {
                     file: media.path.clone(),
                     size: size.ok_or_else(|| missing("picture size"))?,
                     trim_start,
                     trim_end,
                     speed,
+                    speed_points,
+                    reverse: media.reverse,
                     preserve_pitch: media.preserve_pitch.unwrap_or(true),
                     pitch_cents,
                     looped: media.r#loop,
+                    frame_interpolation: media.frame_interpolation.unwrap_or_default(),
                     when_short: media.when_short,
                     when_long: media.when_long.unwrap_or(crate::spec::WhenLong::Trim),
                     volume: media
@@ -1930,7 +2036,14 @@ impl Context<'_> {
                     },
                     blur,
                     frame_ticks,
-                })
+                };
+                if !video.speed_points.is_empty() && video.natural() < 1 {
+                    return Err(Self::error(
+                        &format!("{path}.speed_points"),
+                        "the video never plays: its speed is 0 from the start",
+                    ));
+                }
+                Content::Video(video)
             }
         };
         let zoom = media

@@ -709,6 +709,14 @@ impl crate::FrameProvider for FramesWithText<'_> {
         self.frames.pending_source_work(source, time)
     }
 
+    fn following_for(
+        &self,
+        source: &alpha2_media::SourceId,
+        time: alpha2_time::MediaTime,
+    ) -> crate::Following<'_> {
+        self.frames.following_for(source, time)
+    }
+
     fn source_key(
         &self,
         source: &alpha2_media::SourceId,

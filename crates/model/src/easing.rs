@@ -149,9 +149,38 @@ impl CubicBezier {
         first_leg_slope(legs).unwrap_or(1.0)
     }
 
+    /// The linear progresses strictly inside `0..1` at which the output stops rising or
+    /// falling, in no order.
+    #[must_use]
+    pub fn turns(self) -> [Option<f64>; 2] {
+        let time = self.time();
+        let (y1, y2) = (f64::from(self.y1), f64::from(self.y2));
+        let c = 3.0 * y1;
+        let b = 3.0 * (y2 - y1) - c;
+        let a = 1.0 - c - b;
+        quadratic_roots(3.0 * a, 2.0 * b, c)
+            .map(|turn| turn.filter(|u| *u > 0.0 && *u < 1.0))
+            .map(|turn| turn.map(|u| component(u, time.x1, time.x2)))
+    }
+
     fn time(self) -> TimeCurve {
         TimeCurve::new(self.x1, self.x2)
     }
+}
+
+fn quadratic_roots(qa: f64, qb: f64, qc: f64) -> [Option<f64>; 2] {
+    if qa.abs() <= f64::EPSILON {
+        return [(qb.abs() > f64::EPSILON).then(|| -qc / qb), None];
+    }
+    let discriminant = qb * qb - 4.0 * qa * qc;
+    if discriminant < 0.0 {
+        return [None, None];
+    }
+    let root = discriminant.sqrt();
+    [
+        Some((-qb + root) / (2.0 * qa)),
+        Some((-qb - root) / (2.0 * qa)),
+    ]
 }
 
 fn rise_over_run(rise: f64, run: f64) -> f64 {
@@ -397,7 +426,14 @@ impl ValueBezier {
     /// Uses only the operations of [`CubicBezier::apply`], so every platform gets the same bits.
     #[must_use]
     pub fn value(self, from: f32, to: f32, progress: f64) -> f64 {
-        let (from, to) = (f64::from(from), f64::from(to));
+        self.value_between(f64::from(from), f64::from(to), progress)
+    }
+
+    /// [`Self::value`] between ends of any size, such as times in ticks: with `u` the curve's
+    /// parameter at `progress` and `a`, `b`, `c` its polynomial, `from + ((a u + b) u + c) u`
+    /// in that order of operations.
+    #[must_use]
+    pub fn value_between(self, from: f64, to: f64, progress: f64) -> f64 {
         if progress <= 0.0 {
             return from;
         }
@@ -416,8 +452,14 @@ impl ValueBezier {
     /// finite: a vertical tangent gives the largest finite `f64` with the slope's sign.
     #[must_use]
     pub fn slope(self, from: f32, to: f32, progress: f64) -> f64 {
+        self.slope_between(f64::from(from), f64::from(to), progress)
+    }
+
+    /// [`Self::slope`] between ends of any size.
+    #[must_use]
+    pub fn slope_between(self, from: f64, to: f64, progress: f64) -> f64 {
         let progress = progress.clamp(0.0, 1.0);
-        let [a, b, c] = self.polynomial(f64::from(from), f64::from(to));
+        let [a, b, c] = self.polynomial(from, to);
         let rise = |u: f64| (3.0 * a * u + 2.0 * b) * u + c;
         let Some((x1, x2)) = self.weights() else {
             return rise(progress);
@@ -438,13 +480,35 @@ impl ValueBezier {
         reason = "values and handles are stored as `f32`"
     )]
     pub fn between(self, from: f32, to: f32, start: f64, end: f64) -> (f32, f32, Self) {
+        let narrow = |value: f64| value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
+        let (low, high) = (
+            narrow(self.value(from, to, start)),
+            narrow(self.value(from, to, end)),
+        );
+        let part = self.part_between(
+            (f64::from(from), f64::from(to)),
+            (start, end),
+            (f64::from(low), f64::from(high)),
+        );
+        (low, high, part)
+    }
+
+    /// The curve of the part of the segment between `ends` from linear progress `span.0` to
+    /// `span.1`, for a segment between `part_ends`: the values a keyframe at each end of the
+    /// part holds. The part's two inner control points stay where they are.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "handles are stored as `f32`"
+    )]
+    pub fn part_between(self, ends: (f64, f64), span: (f64, f64), part_ends: (f64, f64)) -> Self {
         let time = self.weights().map(|(x1, x2)| TimeCurve::new(x1, x2));
         let parameter = |progress: f64| {
             time.map_or(progress.clamp(0.0, 1.0), |time| {
                 time.parameter_within(progress)
             })
         };
-        let (u, v) = (parameter(start), parameter(end));
+        let (u, v) = (parameter(span.0), parameter(span.1));
         let part = |points: [f64; 4]| {
             [
                 blossom(points, u, u, u),
@@ -454,11 +518,7 @@ impl ValueBezier {
             ]
         };
         let narrow = |value: f64| value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
-        let (low, high) = (
-            narrow(self.value(from, to, start)),
-            narrow(self.value(from, to, end)),
-        );
-        let (from, to) = (f64::from(from), f64::from(to));
+        let (from, to) = ends;
         let y = part([
             from,
             from + f64::from(self.leave),
@@ -470,13 +530,12 @@ impl ValueBezier {
             let width = x[3] - x[0];
             (width > 0.0).then(|| settle_time_handles((x[1] - x[0]) / width, (x[2] - x[0]) / width))
         });
-        let curve = Self {
+        Self {
             x1: weights.map(|(x1, _)| x1),
-            leave: narrow(y[1] - f64::from(low)),
+            leave: narrow(y[1] - part_ends.0),
             x2: weights.map(|(_, x2)| x2),
-            arrive: narrow(y[2] - f64::from(high)),
-        };
-        (low, high, curve)
+            arrive: narrow(y[2] - part_ends.1),
+        }
     }
 
     /// The curve of the same segment played backwards, from its right keyframe to its left.
@@ -496,15 +555,24 @@ impl ValueBezier {
     /// The same curve between other end values: its control points stay where they are while
     /// the segment's ends move from `from`, `to` to `new_from`, `new_to`.
     #[must_use]
+    pub fn rebased(self, from: f32, to: f32, new_from: f32, new_to: f32) -> Self {
+        self.rebased_between(
+            (f64::from(from), f64::from(to)),
+            (f64::from(new_from), f64::from(new_to)),
+        )
+    }
+
+    /// [`Self::rebased`] between ends of any size.
+    #[must_use]
     #[expect(
         clippy::cast_possible_truncation,
         reason = "clamped to the `f32` range first"
     )]
-    pub fn rebased(self, from: f32, to: f32, new_from: f32, new_to: f32) -> Self {
+    pub fn rebased_between(self, ends: (f64, f64), new_ends: (f64, f64)) -> Self {
         let narrow = |value: f64| value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
         Self {
-            leave: narrow(f64::from(from) + f64::from(self.leave) - f64::from(new_from)),
-            arrive: narrow(f64::from(to) + f64::from(self.arrive) - f64::from(new_to)),
+            leave: narrow(ends.0 + f64::from(self.leave) - new_ends.0),
+            arrive: narrow(ends.1 + f64::from(self.arrive) - new_ends.1),
             ..self
         }
     }
@@ -515,23 +583,7 @@ impl ValueBezier {
         let (from, to) = (f64::from(from), f64::from(to));
         let [a, b, c] = self.polynomial(from, to);
         let value = |u: f64| from + ((a * u + b) * u + c) * u;
-        let (qa, qb, qc) = (3.0 * a, 2.0 * b, c);
-        let mut turns = [None, None];
-        if qa.abs() <= f64::EPSILON {
-            if qb.abs() > f64::EPSILON {
-                turns[0] = Some(-qc / qb);
-            }
-        } else {
-            let discriminant = qb * qb - 4.0 * qa * qc;
-            if discriminant >= 0.0 {
-                let root = discriminant.sqrt();
-                turns = [
-                    Some((-qb + root) / (2.0 * qa)),
-                    Some((-qb - root) / (2.0 * qa)),
-                ];
-            }
-        }
-        turns
+        quadratic_roots(3.0 * a, 2.0 * b, c)
             .into_iter()
             .flatten()
             .filter(|u| *u > 0.0 && *u < 1.0)
@@ -546,10 +598,16 @@ impl ValueBezier {
     /// time extent, the chord's when none has.
     #[must_use]
     pub fn end_slope(self, from: f32, to: f32, at_end: bool) -> f64 {
+        self.end_slope_between(f64::from(from), f64::from(to), at_end)
+    }
+
+    /// [`Self::end_slope`] between ends of any size.
+    #[must_use]
+    pub fn end_slope_between(self, from: f64, to: f64, at_end: bool) -> f64 {
         let (x1, x2) = self.weights().map_or((1.0 / 3.0, 2.0 / 3.0), |(x1, x2)| {
             (f64::from(x1), f64::from(x2))
         });
-        let change = f64::from(to) - f64::from(from);
+        let change = to - from;
         let (leave, arrive) = (f64::from(self.leave), f64::from(self.arrive));
         let legs = if at_end {
             [(1.0 - x2, -arrive), (1.0 - x1, change - leave)]
@@ -557,6 +615,17 @@ impl ValueBezier {
             [(x1, leave), (x2, change + arrive)]
         };
         first_leg_slope(legs).unwrap_or(change)
+    }
+
+    /// The linear progresses strictly inside `0..1` at which the value between `from` and `to`
+    /// stops rising or falling, in no order.
+    #[must_use]
+    pub fn turns_between(self, from: f64, to: f64) -> [Option<f64>; 2] {
+        let [a, b, c] = self.polynomial(from, to);
+        let time = self.weights().map(|(x1, x2)| TimeCurve::new(x1, x2));
+        quadratic_roots(3.0 * a, 2.0 * b, c)
+            .map(|turn| turn.filter(|u| *u > 0.0 && *u < 1.0))
+            .map(|turn| turn.map(|u| time.map_or(u, |time| component(u, time.x1, time.x2))))
     }
 
     fn polynomial(self, from: f64, to: f64) -> [f64; 3] {
@@ -660,14 +729,21 @@ impl Steps {
     #[must_use]
     #[expect(clippy::cast_precision_loss, reason = "counts of at most 65,537")]
     pub const fn amount(self, index: i128) -> f64 {
+        let (rises, of) = self.fraction(index);
+        rises as f64 / of as f64
+    }
+
+    /// The output on step `index` as an exact fraction: the rises made, over how many the
+    /// curve has.
+    #[must_use]
+    pub const fn fraction(self, index: i128) -> (i128, i128) {
         let count = self.count as i128;
-        let (rises, of) = match self.position {
+        match self.position {
             StepPosition::End => (index, count),
             StepPosition::Start => (index + 1, count),
             StepPosition::None => (index, count - 1),
             StepPosition::Both => (index + 1, count + 1),
-        };
-        rises as f64 / of as f64
+        }
     }
 
     /// The output at linear `progress`: the step it falls on, 0 before the curve and 1 from

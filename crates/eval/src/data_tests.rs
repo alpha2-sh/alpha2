@@ -29,7 +29,7 @@ const MAPS: [TimeMap; 5] = [
 fn brute_force(
     timeline: TimeRange,
     source: TimeRange,
-    map: TimeMap,
+    map: &TimeMap,
     rate: FrameRate,
     from: i64,
     to: i64,
@@ -62,7 +62,7 @@ fn the_preimage_of_every_time_map_matches_brute_force() {
         (range(37, 4_837), range(1_000, 2_200)),
         (range(0, 3_000), range(1_200, 1_500)),
     ];
-    for map in MAPS {
+    for map in &MAPS {
         for (timeline, source) in spans {
             for (from, to) in [
                 (source.start().ticks(), source.end().ticks()),
@@ -98,33 +98,33 @@ fn an_instant_is_reached_once_per_pass() {
     let at = |map| {
         source_instant_to_timeline(timeline, source, map, rate, MediaTime(1_100)).expect("times")
     };
-    assert_eq!(at(TimeMap::Forward), vec![MediaTime(300)]);
+    assert_eq!(at(&TimeMap::Forward), vec![MediaTime(300)]);
     assert_eq!(
-        at(TimeMap::Loop {
+        at(&TimeMap::Loop {
             mode: LoopMode::Repeat
         }),
         vec![MediaTime(100), MediaTime(400), MediaTime(700)]
     );
     assert_eq!(
-        at(TimeMap::Loop {
+        at(&TimeMap::Loop {
             mode: LoopMode::PingPong
         })
         .len(),
         3
     );
     assert_eq!(
-        at(TimeMap::Freeze {
+        at(&TimeMap::Freeze {
             source_time: MediaTime(1_100)
         }),
         Vec::new()
     );
-    for time in at(TimeMap::Reverse) {
+    for time in at(&TimeMap::Reverse) {
         let shown =
-            picture_source_time(timeline, source, TimeMap::Reverse, rate, time).expect("time");
+            picture_source_time(timeline, source, &TimeMap::Reverse, rate, time).expect("time");
         let before = picture_source_time(
             timeline,
             source,
-            TimeMap::Reverse,
+            &TimeMap::Reverse,
             rate,
             MediaTime(time.ticks() - 1),
         )
@@ -227,7 +227,7 @@ fn a_held_set_stays_locked_to_the_frame_shown_at_any_rate() {
         let shown = picture_source_time(
             range(0, 240_000),
             range(0, 240_000),
-            TimeMap::Forward,
+            &TimeMap::Forward,
             project.settings.frame_rate,
             MediaTime(tick),
         )
@@ -240,7 +240,7 @@ fn a_held_set_stays_locked_to_the_frame_shown_at_any_rate() {
 
 #[test]
 fn every_time_map_reads_the_source_time_it_shows() {
-    for map in MAPS {
+    for map in &MAPS {
         for interpolation in ["hold", "linear"] {
             let project = project((30, 1), &frame_numbers(interpolation), |document| {
                 opacity_follows(document);
@@ -257,7 +257,7 @@ fn every_time_map_reads_the_source_time_it_shows() {
                 let shown = picture_source_time(
                     clip.timeline_range,
                     clip.source_range,
-                    clip.time_map,
+                    &clip.time_map,
                     project.settings.frame_rate,
                     MediaTime(tick),
                 )
@@ -506,7 +506,7 @@ fn a_loop_of_the_most_passes_builds_its_index() {
     let whole = source_range_to_timeline(
         clip.timeline_range,
         clip.source_range,
-        clip.time_map,
+        &clip.time_map,
         project.settings.frame_rate,
         MediaTime(0),
         MediaTime(1),
@@ -734,4 +734,177 @@ fn timeline_words_group_as_they_are() {
         project.extent().map(|range| range.end().ticks()),
         Some(305_000)
     );
+}
+
+fn changes(project: &Project, index: &ActiveIndex, from: i64) -> Vec<i64> {
+    let context = index.sample_context(project);
+    let alpha2_model::Animated::Data(binding) =
+        &project.timeline.tracks[0].clips[0].visual.rotation_degrees
+    else {
+        panic!("a binding");
+    };
+    let mut ticks = Vec::new();
+    let mut tick = from;
+    while let Some(next) = crate::next_data_change(binding, MediaTime(tick), &context) {
+        assert!(next.ticks() > tick, "changes ascend");
+        ticks.push(next.ticks());
+        tick = next.ticks();
+    }
+    ticks
+}
+
+fn retimed(map: &Value, timeline: (i64, i64), source: (i64, i64)) -> Project {
+    project((24, 1), &frame_numbers("hold"), |document| {
+        opacity_follows(document);
+        let clip = &mut document["timeline"]["tracks"][0]["clips"][0];
+        clip["time_map"] = map.clone();
+        clip["timeline_range"] = json!({ "start": timeline.0, "end": timeline.1 });
+        clip["source_range"] = json!({ "start": source.0, "end": source.1 });
+    })
+}
+
+#[test]
+fn a_held_value_changes_only_where_a_change_is_reported() {
+    let key = |time: i64, source_time: i64, interpolation: Value| json!({ "time": time, "source_time": source_time, "interpolation": interpolation });
+    let linear = json!({ "type": "linear" });
+    let maps = [
+        json!({ "type": "forward" }),
+        json!({ "type": "reverse" }),
+        json!({ "type": "loop", "mode": "repeat" }),
+        json!({ "type": "loop", "mode": "ping_pong" }),
+        json!({ "type": "curve", "keyframes": [
+            key(1_000, 2_000, linear.clone()),
+            key(9_000, 21_000, json!({ "type": "value_bezier", "leave": 30_000.0, "arrive": 30_000.0 })),
+            key(15_000, 4_000, json!({ "type": "hold" })),
+            key(16_000, 14_000, linear.clone())] }),
+        json!({ "type": "curve", "after": "ping_pong", "before": "repeat", "keyframes": [
+            key(3_000, 0, json!({ "type": "cubic_bezier", "x1": 0.3, "y1": 1.8, "x2": 0.6, "y2": -0.5 })),
+            key(7_000, 23_000, linear.clone()),
+            key(8_000, 11_000, linear)] }),
+    ];
+    for map in &maps {
+        let project = retimed(map, (0, 30_000), (0, 24_000));
+        let index = ActiveIndex::build(&project).expect("index");
+        let reported = changes(&project, &index, 0);
+        let mut previous = rotation(&project, &index, 0);
+        let mut seen = 0;
+        for tick in 1..30_000 {
+            let value = rotation(&project, &index, tick);
+            if value.to_bits() != previous.to_bits() {
+                assert!(reported.binary_search(&tick).is_ok(), "{map} at {tick}");
+                seen += 1;
+            }
+            previous = value;
+        }
+        assert!(seen > 3, "{map} changes");
+        assert!(
+            reported.len() <= seen + 16,
+            "{map}: {} for {seen}",
+            reported.len()
+        );
+    }
+}
+
+#[test]
+fn captions_from_words_follow_a_time_curve() {
+    let key = |time: i64, source_time: i64, kind: &str| json!({ "time": time, "source_time": source_time, "interpolation": { "type": kind } });
+    let map = json!({ "type": "curve", "keyframes": [
+        key(0, 0, "linear"), key(30_000, 30_000, "hold"),
+        key(50_000, 30_000, "linear"), key(80_000, 0, "linear")] });
+    let project = project((30, 1), &words_on_a1(), |document| {
+        with_subtitles(
+            document,
+            json!([audio_clip("k", (0, 80_000), (0, 240_000), &map)]),
+        );
+    });
+    let cues = cue_texts(&project);
+    let clip = &project.timeline.tracks[2].clips[0];
+    let alpha2_model::DataValues::Words(words) = &project.data[0].values else {
+        panic!("words");
+    };
+    for (from, to, text, _) in &cues {
+        for tick in *from..*to {
+            let shown = picture_source_time(
+                clip.timeline_range,
+                clip.source_range,
+                &clip.time_map,
+                FrameRate::new(30, 1).expect("rate"),
+                MediaTime(tick),
+            )
+            .expect("a source time");
+            let said = words
+                .iter()
+                .filter(|word| word.start <= shown && shown < word.end)
+                .map(|word| word.text.as_str())
+                .collect::<Vec<_>>();
+            assert!(
+                said.iter()
+                    .all(|word| text.split(' ').any(|part| part == *word)),
+                "{text:?} at {tick} shows {said:?}"
+            );
+        }
+    }
+    let with = |word: &str| {
+        cues.iter()
+            .filter(|cue| cue.2.split(' ').any(|part| part == word))
+            .map(|cue| (cue.0, cue.1))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(with("w1").len(), 2, "shown forward, then backward");
+    assert_eq!(with("w3").len(), 1, "held");
+    let held = with("w3")[0];
+    assert!(
+        held.0 <= 30_000 && held.1 > 50_000,
+        "over the hold: {held:?}"
+    );
+}
+
+#[test]
+fn a_linear_value_read_through_a_bending_segment_turns_every_tick() {
+    let key = |time: i64, source_time: i64, interpolation: Value| json!({ "time": time, "source_time": source_time, "interpolation": interpolation });
+    let map = json!({ "type": "curve", "keyframes": [
+        key(0, 0, json!({ "type": "linear" })),
+        key(10_000, 12_000, json!({ "type": "value_bezier", "leave": 0.0, "arrive": 0.0 })),
+        key(20_000, 22_000, json!({ "type": "linear" })),
+        key(30_000, 23_000, json!({ "type": "linear" }))] });
+    let project = project((24, 1), &frame_numbers("linear"), |document| {
+        opacity_follows(document);
+        let clip = &mut document["timeline"]["tracks"][0]["clips"][0];
+        clip["time_map"] = map.clone();
+        clip["timeline_range"] = json!({ "start": 0, "end": 30_000 });
+    });
+    let index = ActiveIndex::build(&project).expect("index");
+    let context = index.sample_context(&project);
+    let bound = &project.timeline.tracks[0].clips[0].visual.rotation_degrees;
+    let knot = |tick: i64| crate::next_knot(bound, tick, &context);
+    assert_eq!(
+        knot(0),
+        Some(4_167),
+        "a source frame of 5000 ticks at 1.2 times"
+    );
+    assert_eq!(knot(8_334), Some(10_000), "the keyframe bends the line");
+    assert_eq!(knot(10_000), Some(10_001));
+    assert_eq!(knot(15_000), Some(15_001));
+    assert_eq!(knot(19_999), Some(20_000));
+    assert_eq!(knot(20_000), None, "no frame passes on the last line");
+    for (from, to) in [
+        (0, 4_167),
+        (4_167, 8_334),
+        (8_334, 10_000),
+        (20_000, 29_999),
+    ] {
+        let (first, last) = (
+            rotation(&project, &index, from),
+            rotation(&project, &index, to),
+        );
+        for tick in (from..to).step_by(13) {
+            #[expect(clippy::cast_precision_loss, reason = "small tick counts")]
+            let along = first + (last - first) * (tick - from) as f32 / (to - from) as f32;
+            let value = rotation(&project, &index, tick);
+            assert!(
+                (value - along).abs() < 2e-3,
+                "{from}..{to} at {tick}: {value} for {along}"
+            );
+        }
+    }
 }

@@ -1,6 +1,6 @@
 # Keyframes and curves
 
-How an animated value of a project document moves: the modes a value can be in, the curve between two keyframes, what happens outside the keyframes, and the tools for editing all of it. The JSON Schema (`schema/project.v1.schema.json`) states the shapes; this page states the meaning.
+How an animated value of a project document moves: the modes a value can be in, the curve between two keyframes, what happens outside the keyframes, a clip's source time as a curve, and the tools for editing all of it. The JSON Schema (`schema/project.v1.schema.json`) states the shapes; this page states the meaning.
 
 ## Modes
 
@@ -92,6 +92,70 @@ A position can also be put on a path directly:
 `path` has one subpath of 2 to `MAX_MOTION_PATH_VERTICES` (256) vertices. `distance` is an animated number, the fraction of the path's length travelled: 0 is the first vertex and 1 the end. On an open path it is clamped to `0..=1`; on a closed one it wraps, so 1.25 is a quarter of the way round again. Being a number, it takes value curves, `before` and `after`, and a data binding (`<property>.distance`).
 
 `"orient": "path"` on visual properties adds the direction of the position's path to `rotation_degrees`: of the spatial curve between two keyframes, or of a `path` position's path. It is the path's direction, not the travel's, so a value that backs up along its path (an overshooting curve, a `ping_pong` pass) keeps pointing forwards. While a keyed position holds, it keeps the direction the next move starts with, and after the last move the one that move ended with. A constant, split or data-bound position has no path and adds nothing.
+
+## Time curves
+
+A clip's `time_map` says which source time it shows at each timeline time: `forward` (the default) and `reverse` stretch the source range over the timeline range, `freeze` holds one instant, `loop` repeats the source range, and `curve` keys the source time itself, for speed ramps, reverse play and holds inside one clip:
+
+```json
+{ "type": "curve", "keyframes": [
+  { "time": 0, "source_time": 0, "interpolation": { "type": "value_bezier", "leave": 0, "arrive": -80000 } },
+  { "time": 120000, "source_time": 240000, "interpolation": { "type": "hold" } },
+  { "time": 180000, "source_time": 240000, "interpolation": { "type": "linear" } },
+  { "time": 240000, "source_time": 120000, "interpolation": { "type": "linear" } } ] }
+```
+
+A time keyframe is `{ "time", "source_time", "interpolation" }`: `time` in timeline ticks, strictly ascending, and `source_time` in ticks of the source, from the start of the clip's `source_range` to its end. There are 2 to `MAX_KEYFRAMES` of them, and they may lie outside the clip's timeline range. `interpolation` is any kind a number takes; a `value_bezier`'s `leave` and `arrive` are in ticks of source time. `before` and `after` are the words of [Before and after the keyframes](#before-and-after-the-keyframes), so a ramp can go on at its last speed (`linear`), a pattern of speeds can repeat while the source moves on (`repeat_offset`), and a range can play forward and backward in turn (`ping_pong`). A clip may play at most `MAX_KEYFRAMES` segments, counting each repetition of the keyed range inside its timeline range.
+
+The speed is the curve's slope: 1 is the source's own speed, 0 a held frame, a falling curve plays backwards. At a timeline tick the clip shows the curve's value rounded down to a tick and then held inside the source range. `hold`, `linear` and `steps` segments and the placement outside the keyframes are integer arithmetic on ticks; the curved kinds are evaluated in 64-bit floating point between the two tick values. `clipSourceTime` in `@alpha2-sh/editor` computes the same tick, and `tests/golden/time-rules-corpus.json` pins it.
+
+Three curves are the other time maps exactly: two `linear` keyframes from the timeline start at the source start to the timeline end at the source end are `forward`, in picture, sound and what the clip asks of its source; keyframes of one value are a `freeze` at it; and one `linear` pass over the source range with `after: "repeat"` is a repeating `loop`. A falling curve is not `reverse`: it shows the instants it names, while `reverse` mirrors the forward clip frame by frame. To show a source's frames last to first with a curve, key the frame starts, the first keyframe at the last frame's start.
+
+Decoding a falling stretch costs what a reversed clip costs: the native host and the mediabunny adapter decode backward a window at a time, while the mobile streams and the WebCodecs adapter seek for every frame played backward, and a curve that turns often seeks at each turn.
+
+The curve is a function of timeline time and does not read the clip's ranges. Trimming a clip changes its timeline range only, a split gives each part the keyframes that decide it, and a move shifts the keyframes, so the parts show and sound what the whole did. The clip's `source_range` is the window the curve may name and what the clip asks of its source.
+
+### Between two frames
+
+A clip of a video track, and a `media` node of a composition, take `frame_interpolation`. `hold`, the default, shows the frame presented at the source time. `mix` shows that frame and the one after it, added in the project's blend space at weights `1 - w` and `w`, where `w` is how far the time lies from the first frame's timestamp to the second's. It smooths slow motion, a time curve, and a source whose frame rate is not the project's. It does not estimate motion: something that moves far between two frames shows twice, faintly.
+
+On a frame's own timestamp a mix is that frame, bit for bit. A source's last frame is shown alone, and so is a frame whose follower the runtime cannot supply; a capability report says under `features["frames.following"]` whether it can. A clip that mixes is rendered, never packet copied. A clip that does not mix asks for and decodes exactly the frames it did without the option.
+
+### Sound on a time curve
+
+Without `audio.preserve_pitch` the clip's sound is resampled along the curve: its pitch rises and falls with the speed, and a falling curve plays it backwards. Where the curve stands still (a `hold`, a `steps` segment, a line between equal values) the clip is silent, and the sound fades over 5 ms into and out of each still part. A turn from rising to falling is continuous. Of the repetitions, a `repeat` wrap jumps and fades 5 ms on both sides, as a loop's wrap does; `repeat_offset` and `ping_pong` are continuous.
+
+With `preserve_pitch` each rising or falling stretch of the curve is time-stretched on its own at the source's pitch, played backwards where it falls, with a 5 ms fade where two stretches meet; still parts are silent. Near a turn and along a very slow ramp the stretch works at extreme ratios, where it sounds granular. `pitch_cents` shifts the pitch in either case, from the source's pitch with `preserve_pitch` and from the pitch the speed gives without it. A clip on a time curve that keeps or shifts its pitch counts as one audio effect in a project's budget.
+
+All of it depends only on the sample's position in the project, so the mix is the same bits in any block size, after a seek, natively and in the browser.
+
+### Data and captions through a time curve
+
+Data on a source's clock read through a clip (`via`), captions made from a source's words, and edit ranges and split times given on a source's clock follow the curve: a word is shown each time the curve shows its source time, in every stretch that passes it. A `linear` data set read through a curved segment is not linear in timeline time, so `bake` writes one keyframe per project frame there, as it does for a binding in canvas space.
+
+### Editing a clip on a time curve
+
+`alpha2/edit` treats the curve as part of the clip. `split` gives each half the keyframes that decide it and leaves the source range. `trim`, `rippleTrim`, `rollTrim` and `slide` move the timeline range only, and a clip on a curve can always be extended, since the curve is defined at every tick. `slip` adds its delta to every `source_time`, as far as the source range allows. `retime` scales the keyframe times from the clip's start, so the clip plays the same source in its new length; a length that would put two keyframes on one tick is refused (`collapsed_time_map`), and so is `reverse` (`unsupported_time_map`). Moves and ripples carry the keyframes with the clip. The engine's `remove_ranges` and `split_at` cut a clip on a curve like any other, exactly.
+
+### Time curve services
+
+`alpha2/curves` (and `alpha2_eval` in Rust) answers what a speed editor needs, from the engine's own code:
+
+| Function | Result |
+|---|---|
+| `timeCurveFromSpeeds` (`time_curve_from_speeds`) | the time curve of speed points `{ time, speed }`: the speed is linear between points, of either sign, and two points at one time are a jump. Each keyframe holds the integral of the speed, rounded down to a tick, and the curve stays within one tick of the integral between them. Its `before` and `after` are `linear`, so the first and last speeds go on. It comes with the least and greatest source time it names, which the clip's `source_range` has to cover |
+| `sampleTimeCurve` (`sample_time_curve`) | the source time and the speed of a clip at each time, for any time map: a forward clip's speed is the ratio of its two lengths, a freeze's 0, a curve's its slope |
+| `timeCurveSegments` (`time_curve_segments`) | each segment's ends and control points in (timeline tick, source tick), for drawing the curve and its handles |
+| `clipStretches` (`clip_stretches`) | the spans of a clip over which its picture's source time rises, falls or stands still, each with the least and greatest source tick it shows |
+| `insertTimeKey` (`insert_time_key`) | a keyframe added at a time, after which the curve names source times within one tick of those it named |
+| `timeAutoTangents` (`time_auto_tangents`) | `value_bezier` handles from the neighbouring keyframes, by the modes of `autoTangents`; `monotone` keeps a rising run rising, so a ramp never plays backward |
+| `clipSourceTimes` (`picture_source_time`) | the source tick a clip's picture shows at each timeline time |
+| `clipTimelineRanges` (`ClipTimes::timeline_ranges`) | for a range of source time, every timeline range at which the clip shows a time inside it |
+| `clipTimelineTimes` (`ClipTimes::timeline_times`) | for a source instant, the timeline time at which each stretch that passes it reaches it |
+
+The last three answer for every time map. A curve has no single inverse, so `clipTimelineTime` in `@alpha2-sh/editor` answers `undefined` for one; `clipTimelineTimes` gives every answer.
+
+A compose spec states a changing speed on a video without ticks: `media.speed_points` is a list of `{ "at": seconds, "speed" }`, linear between points, 0 holding the frame, and the node's natural length is the time its speeds take to play the trimmed range. `media.reverse` plays the trimmed range backward. Neither goes with a loop, and `speed_points` not with a `speed` other than 1 or a stretch to fit.
 
 ## Curves on sound
 

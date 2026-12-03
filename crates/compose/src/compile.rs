@@ -2148,8 +2148,8 @@ impl<'a> Context<'a> {
             return Err(ComposeError::new(
                 path,
                 "a video or animated picture in a group plays at its own speed over the group's \
-                 whole time; speed, loop, freeze and a later start or earlier end are not available \
-                 in a group yet",
+                 whole time; speed, speed_points, reverse, loop, freeze and a later start or \
+                 earlier end are not available in a group yet",
             ));
         }
         let picture = if source.kind == ModelKind::Composition {
@@ -2166,6 +2166,11 @@ impl<'a> Context<'a> {
             graph.add(NodeOp::Media {
                 source_id: clip.source_id.clone(),
                 start: MediaTime::from_ticks(if still { 0 } else { from }),
+                frame_interpolation: if still {
+                    alpha2_model::FrameInterpolation::Hold
+                } else {
+                    clip.frame_interpolation
+                },
             })
         };
         let mut node = picture.clone();
@@ -2232,7 +2237,7 @@ impl<'a> Context<'a> {
                 clip.source_range,
             );
             sound.audio = clip.audio.clone();
-            sound.time_map = clip.time_map;
+            sound.time_map = clip.time_map.clone();
             shift(&mut sound);
             let mut lane = Lane::new(TrackKind::Audio, &BTreeSet::new(), self.here());
             lane.clips.push(sound);
@@ -2382,12 +2387,18 @@ impl<'a> Context<'a> {
                 let source = self.media_source(&video.file, ModelKind::Video, video.has_audio);
                 let mut clips = Vec::new();
                 match plan {
-                    VideoPlan::Stretch => clips.push(Clip::new(
-                        self.clip_id(),
-                        source.clone(),
-                        range(start, end),
-                        range(video.trim_start, video.trim_end),
-                    )),
+                    VideoPlan::Stretch => {
+                        let mut clip = Clip::new(
+                            self.clip_id(),
+                            source.clone(),
+                            range(start, end),
+                            range(video.trim_start, video.trim_end),
+                        );
+                        if video.reverse {
+                            clip.time_map = TimeMap::Reverse;
+                        }
+                        clips.push(clip);
+                    }
                     VideoPlan::Loop => {
                         let mut clip = Clip::new(
                             self.clip_id(),
@@ -2401,26 +2412,27 @@ impl<'a> Context<'a> {
                         clips.push(clip);
                     }
                     VideoPlan::Play { play, freeze } => {
-                        let source_end = (video.trim_start + ticks_scaled(play, video.speed))
-                            .min(video.trim_end);
-                        clips.push(Clip::new(
+                        let (played, time_map, held) =
+                            played_range(video, &visual.head.path, start, play)?;
+                        let mut clip = Clip::new(
                             self.clip_id(),
                             source.clone(),
                             range(start, start + play),
-                            range(video.trim_start, source_end.max(video.trim_start + 1)),
-                        ));
+                            played,
+                        );
+                        clip.time_map = time_map;
+                        clips.push(clip);
                         if freeze {
-                            let last = (video.trim_end - video.frame_ticks).max(video.trim_start);
-                            let mut held = Clip::new(
+                            let mut frozen = Clip::new(
                                 self.clip_id(),
                                 source,
                                 range(start + play, end),
-                                range(last, video.trim_end),
+                                range(held, (held + video.frame_ticks).min(video.trim_end)),
                             );
-                            held.time_map = TimeMap::Freeze {
-                                source_time: MediaTime::from_ticks(last),
+                            frozen.time_map = TimeMap::Freeze {
+                                source_time: MediaTime::from_ticks(held),
                             };
-                            clips.push(held);
+                            clips.push(frozen);
                         }
                     }
                 }
@@ -2441,11 +2453,17 @@ impl<'a> Context<'a> {
                     clip.audio.gain = constant(video.volume);
                     clip.audio.muted = video.muted;
                     // At speed 1 the document stays unchanged.
-                    let plays = matches!(clip.time_map, TimeMap::Forward | TimeMap::Reverse);
-                    let sped = clip.timeline_range.duration() != clip.source_range.duration();
+                    let curved = matches!(clip.time_map, TimeMap::Curve { .. });
+                    let plays =
+                        curved || matches!(clip.time_map, TimeMap::Forward | TimeMap::Reverse);
+                    let sped =
+                        curved || clip.timeline_range.duration() != clip.source_range.duration();
                     clip.audio.preserve_pitch = video.preserve_pitch && plays && sped;
                     if plays {
                         clip.audio.pitch_cents = video.pitch_cents;
+                    }
+                    if !matches!(clip.time_map, TimeMap::Freeze { .. }) {
+                        clip.frame_interpolation = video.frame_interpolation;
                     }
                 }
                 lane.clips = clips;
@@ -3228,6 +3246,18 @@ fn video_plan(
                 "a video that loops (loop, when_short loop or a longest_loop grid) plays at speed 1",
             ));
         }
+        if !video.speed_points.is_empty() {
+            return Err(ComposeError::new(
+                &format!("{path}.speed_points"),
+                "a video that loops (loop, when_short loop or a longest_loop grid) plays at speed 1",
+            ));
+        }
+        if video.reverse {
+            return Err(ComposeError::new(
+                &format!("{path}.reverse"),
+                "a video that loops (loop, when_short loop or a longest_loop grid) plays forward",
+            ));
+        }
         if video.pitch_cents != 0.0 {
             return Err(ComposeError::new(
                 &format!("{path}.pitch_cents"),
@@ -3241,6 +3271,65 @@ fn video_plan(
         play,
         freeze: short == WhenShort::Freeze && len > play,
     })
+}
+
+fn played_range(
+    video: &VideoContent,
+    path: &str,
+    start: i64,
+    play: i64,
+) -> Result<(TimeRange, TimeMap, i64), ComposeError> {
+    let (first, end) = (video.trim_start, video.trim_end);
+    let last_frame = (end - video.frame_ticks).max(first);
+    if video.reverse {
+        let from = (end - ticks_scaled(play, video.speed)).clamp(first, end - 1);
+        return Ok((range(from, end), TimeMap::Reverse, first));
+    }
+    if video.speed_points.is_empty() {
+        let to = (first + ticks_scaled(play, video.speed)).min(end);
+        return Ok((
+            range(first, to.max(first + 1)),
+            TimeMap::Forward,
+            last_frame,
+        ));
+    }
+    let point = |at: i64, speed: f64| alpha2_eval::SpeedPoint {
+        time: MediaTime::from_ticks(start + at),
+        speed,
+    };
+    let leaving = video
+        .speed_points
+        .iter()
+        .take_while(|(at, _)| *at == 0)
+        .last()
+        .unwrap_or(&video.speed_points[0])
+        .1;
+    let points: Vec<alpha2_eval::SpeedPoint> = std::iter::once(point(0, leaving))
+        .chain(
+            video
+                .speed_points
+                .iter()
+                .filter(|(at, _)| *at > 0 && *at < play)
+                .map(|(at, speed)| point(*at, *speed)),
+        )
+        .chain([point(play, video.arriving_speed(play))])
+        .collect();
+    let (time_map, [_, reached]) =
+        alpha2_eval::time_curve_from_speeds(MediaTime::from_ticks(first), &points).map_err(
+            |error| ComposeError::new(&format!("{path}.speed_points"), error.to_string()),
+        )?;
+    let reached = reached.ticks();
+    if reached > end {
+        return Err(ComposeError::new(
+            &format!("{path}.speed_points"),
+            "the speeds play the whole video in less than one tick",
+        ));
+    }
+    Ok((
+        range(first, reached.max(first + 1)),
+        time_map,
+        reached.min(last_frame).max(first),
+    ))
 }
 
 fn transition_ticks(transition: &Transition) -> i64 {

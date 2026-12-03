@@ -1,6 +1,8 @@
 use super::*;
 use crate::sample_point;
-use alpha2_model::{EasingPoint, SegmentShape, StepPosition, Steps, time_handles_valid};
+use alpha2_model::{
+    EasingPoint, SegmentShape, StepPosition, Steps, ValueBezier, time_handles_valid,
+};
 
 const NONE: SampleContext<'static> = SampleContext::NONE;
 
@@ -362,15 +364,31 @@ fn a_part_that_ends_where_it_began_keeps_its_bulge() {
         .map(|step| f64::from(step) / 1000.0)
         .find(|progress| *progress > 0.5 && overshoot.apply(*progress) <= 1.0)
         .expect("the curve comes back to its end value");
-    let low = eased(0.0, 1.0, returns, |progress| overshoot.apply(progress));
-    let (from, to, shape) =
-        part(&Interpolation::CubicBezier(overshoot), low, low, 0.0, 1.0).expect("a curve kind");
-    assert_eq!((from, to), (low, low));
-    assert!(matches!(shape, Interpolation::ValueBezier(_)));
-    let whole = Interpolation::CubicBezier(overshoot);
-    let (from, to, shape) = part(&whole, 0.0, 1.0, 0.25, 0.75).expect("a curve kind");
-    let Interpolation::CubicBezier(curve) = shape else {
-        panic!("a part that moves keeps its timing curve: {shape:?}");
+    let low = narrow(overshoot.apply(returns));
+    let key = |time: i64, value: f32, interpolation: Interpolation| Keyframe {
+        time: MediaTime(time),
+        value,
+        interpolation,
+    };
+    let level = [
+        key(0, low, Interpolation::CubicBezier(overshoot)),
+        key(1000, low, Interpolation::Linear),
+    ];
+    let parts = part_keys(&level[0], &level[1], 0, 500);
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].value.to_bits(), low.to_bits());
+    assert!(matches!(
+        parts[0].interpolation,
+        Interpolation::ValueBezier(_)
+    ));
+    let whole = [
+        key(0, 0.0, Interpolation::CubicBezier(overshoot)),
+        key(1000, 1.0, Interpolation::Linear),
+    ];
+    let parts = part_keys(&whole[0], &whole[1], 250, 750);
+    let (from, to) = (parts[0].value, segment_value(&whole[0], &whole[1], 750));
+    let Interpolation::CubicBezier(curve) = parts[0].interpolation else {
+        panic!("a part that moves keeps its timing curve: {parts:?}");
     };
     for step in 0..=100 {
         let local = f64::from(step) / 100.0;

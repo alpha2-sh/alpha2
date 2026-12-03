@@ -5,7 +5,7 @@ use super::*;
 
 const SECOND: i64 = TICKS_PER_SECOND;
 
-fn shifted(time_map: TimeMap, source_end: i64, preserve_pitch: bool, cents: f32) -> EngineProject {
+fn shifted(time_map: &TimeMap, source_end: i64, preserve_pitch: bool, cents: f32) -> EngineProject {
     let mut clip = mapped_clip(time_map, SECOND, source_end);
     clip.audio.preserve_pitch = preserve_pitch;
     clip.audio.pitch_cents = cents;
@@ -110,7 +110,7 @@ fn zero_cents_is_the_read_it_was() {
     let plane = distinct_plane();
     for (time_map, preserve_pitch, source_end, expected) in recorded {
         let hash = fnv1a_of_a_second_in_uneven_blocks_and_a_seek_back(
-            &shifted(time_map, source_end, preserve_pitch, 0.0),
+            &shifted(&time_map, source_end, preserve_pitch, 0.0),
             &plane,
         );
         assert_eq!(
@@ -203,22 +203,22 @@ fn samples_read(snapshot: &EngineProject) -> usize {
 
 #[test]
 fn an_octave_up_doubles_the_frequency_and_keeps_the_length() {
-    let pitched = shifted(TimeMap::Forward, SECOND, false, 1_200.0);
+    let pitched = shifted(&TimeMap::Forward, SECOND, false, 1_200.0);
     assert_a_second_of_440_hz_sounds_at(&pitched, 880.0, "an octave up");
     assert_eq!(
         samples_read(&pitched),
-        samples_read(&shifted(TimeMap::Forward, SECOND, false, 0.0)),
+        samples_read(&shifted(&TimeMap::Forward, SECOND, false, 0.0)),
         "the clip mixes the samples of its second"
     );
 }
 
 #[test]
 fn an_octave_down_halves_it() {
-    let pitched = shifted(TimeMap::Forward, SECOND, false, -1_200.0);
+    let pitched = shifted(&TimeMap::Forward, SECOND, false, -1_200.0);
     assert_a_second_of_440_hz_sounds_at(&pitched, 220.0, "an octave down");
     assert_eq!(
         samples_read(&pitched),
-        samples_read(&shifted(TimeMap::Forward, SECOND, false, 0.0)),
+        samples_read(&shifted(&TimeMap::Forward, SECOND, false, 0.0)),
         "the clip mixes the samples of its second"
     );
 }
@@ -227,22 +227,22 @@ fn an_octave_down_halves_it() {
 fn pitch_and_speed_compose() {
     let fifth = semitones(7.0);
     assert_a_second_of_440_hz_sounds_at(
-        &shifted(TimeMap::Forward, SECOND * 2, false, 700.0),
+        &shifted(&TimeMap::Forward, SECOND * 2, false, 700.0),
         440.0 * 2.0 * fifth,
         "twice as fast and a fifth up",
     );
     assert_a_second_of_440_hz_sounds_at(
-        &shifted(TimeMap::Forward, SECOND * 2, true, 700.0),
+        &shifted(&TimeMap::Forward, SECOND * 2, true, 700.0),
         440.0 * fifth,
         "twice as fast at its pitch, then a fifth up",
     );
     assert_a_second_of_440_hz_sounds_at(
-        &shifted(TimeMap::Forward, SECOND * 3 / 4, false, -300.0),
+        &shifted(&TimeMap::Forward, SECOND * 3 / 4, false, -300.0),
         440.0 * 0.75 * semitones(-3.0),
         "slower and a minor third down",
     );
     assert_a_second_of_440_hz_sounds_at(
-        &shifted(TimeMap::Forward, SECOND * 3 / 4, true, -300.0),
+        &shifted(&TimeMap::Forward, SECOND * 3 / 4, true, -300.0),
         440.0 * semitones(-3.0),
         "slower at its pitch, then a minor third down",
     );
@@ -257,7 +257,7 @@ fn a_reversed_clip_shifts_the_same_way() {
         (SECOND * 2, true, 700.0, 440.0 * semitones(7.0)),
     ] {
         assert_a_second_of_440_hz_sounds_at(
-            &shifted(TimeMap::Reverse, source_end, preserve_pitch, cents),
+            &shifted(&TimeMap::Reverse, source_end, preserve_pitch, cents),
             expected,
             &format!("reversed, source {source_end}, preserve_pitch {preserve_pitch}, {cents}"),
         );
@@ -273,7 +273,7 @@ fn pitched_cases() -> Vec<(TimeMap, i64, bool, f32)> {
             (SECOND / 2, true, 1_100.0),
             (SECOND * 2, false, -2_400.0),
         ] {
-            cases.push((time_map, source_end, preserve_pitch, cents));
+            cases.push((time_map.clone(), source_end, preserve_pitch, cents));
         }
     }
     cases
@@ -285,7 +285,7 @@ fn a_pitched_read_is_position_pure() {
     let total = RATE as usize * 3 / 5;
     for (time_map, source_end, preserve_pitch, cents) in pitched_cases() {
         let case = format!("{time_map:?}, source {source_end}, {preserve_pitch}, {cents}");
-        let snapshot = shifted(time_map, source_end, preserve_pitch, cents);
+        let snapshot = shifted(&time_map, source_end, preserve_pitch, cents);
         let straight = render_all(&snapshot, &plane, total, 512);
         assert!(straight.iter().any(|sample| *sample != 0.0), "{case}");
         for (block, total) in [(333, total), (1_024, total), (1, 150)] {
@@ -324,7 +324,7 @@ fn a_pitched_read_is_position_pure() {
 fn audio_needs_cover_a_pitched_read() {
     let plane = distinct_plane();
     for (time_map, source_end, preserve_pitch, cents) in pitched_cases() {
-        let snapshot = shifted(time_map, source_end, preserve_pitch, cents);
+        let snapshot = shifted(&time_map, source_end, preserve_pitch, cents);
         for start in [0, 7_000, 30_000, 47_800] {
             let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
             let needs = renderer.audio_needs(&snapshot, start, 512).expect("needs");
@@ -359,14 +359,14 @@ fn loops_and_freezes_ignore_pitch() {
         },
     ] {
         let plain = render_all(
-            &shifted(time_map, SECOND / 4, false, 0.0),
+            &shifted(&time_map, SECOND / 4, false, 0.0),
             &plane,
             total,
             512,
         );
         for preserve_pitch in [false, true] {
             let pitched = render_all(
-                &shifted(time_map, SECOND / 4, preserve_pitch, 700.0),
+                &shifted(&time_map, SECOND / 4, preserve_pitch, 700.0),
                 &plane,
                 total,
                 512,
@@ -398,18 +398,18 @@ fn whole_octaves_that_cancel_a_speed_leave_one_stage() {
     };
     for time_map in [TimeMap::Forward, TimeMap::Reverse] {
         same(
-            &shifted(time_map, SECOND * 2, true, 1_200.0),
-            &shifted(time_map, SECOND * 2, false, 0.0),
+            &shifted(&time_map, SECOND * 2, true, 1_200.0),
+            &shifted(&time_map, SECOND * 2, false, 0.0),
             "kept at double speed and raised an octave is the resampled read",
         );
         same(
-            &shifted(time_map, SECOND * 2, false, -1_200.0),
-            &shifted(time_map, SECOND * 2, true, 0.0),
+            &shifted(&time_map, SECOND * 2, false, -1_200.0),
+            &shifted(&time_map, SECOND * 2, true, 0.0),
             "double speed lowered an octave is the stretched read",
         );
         same(
-            &shifted(time_map, SECOND / 2, true, -1_200.0),
-            &shifted(time_map, SECOND / 2, false, 0.0),
+            &shifted(&time_map, SECOND / 2, true, -1_200.0),
+            &shifted(&time_map, SECOND / 2, false, 0.0),
             "kept at half speed and lowered an octave is the resampled read",
         );
     }
@@ -426,7 +426,7 @@ fn a_pitched_clip_counts_one_effect() {
         (SECOND * 2, true, 1_200.0, false),
         (SECOND, false, 0.0, false),
     ] {
-        let mut clip = mapped_clip(TimeMap::Forward, SECOND, source_end);
+        let mut clip = mapped_clip(&TimeMap::Forward, SECOND, source_end);
         clip.audio.preserve_pitch = preserve_pitch;
         clip.audio.pitch_cents = cents;
         let project = project(vec![track("a1", vec![clip])], vec!["tone"]);
@@ -450,9 +450,9 @@ fn a_pitched_clip_counts_one_effect() {
 #[test]
 fn a_changed_pitch_restarts_the_stretch() {
     let plane = distinct_plane();
-    let before = shifted(TimeMap::Forward, SECOND * 5 / 4, true, 500.0);
+    let before = shifted(&TimeMap::Forward, SECOND * 5 / 4, true, 500.0);
     for (preserve_pitch, cents) in [(true, 700.0), (false, 500.0), (true, 0.0)] {
-        let after = shifted(TimeMap::Forward, SECOND * 5 / 4, preserve_pitch, cents);
+        let after = shifted(&TimeMap::Forward, SECOND * 5 / 4, preserve_pitch, cents);
         let mut renderer = AudioRenderer::new(&before, 2, 512).expect("renderer");
         renderer
             .render(&before, 0, 512, &plane, TransportState::Playing)

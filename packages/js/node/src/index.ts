@@ -1348,7 +1348,8 @@ export interface HostCapabilities {
   readonly status: "ready";
   /**
    * The renderer the host started with. `capabilities.features` also reports whether runtime WGSL
-   * effects run (`effects.runtime`, not on the CPU).
+   * effects run (`effects.runtime`, not on the CPU) and whether a clip that mixes frames is given
+   * the frame after the one it shows (`frames.following`).
    */
   readonly renderer: "gpu" | "cpu";
   /** As {@link NativeExportResult.rendererReason}. */

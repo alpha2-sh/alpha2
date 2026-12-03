@@ -42,6 +42,16 @@ fn an_untouched_clip_copies_the_source_interval_under_the_range() {
 }
 
 #[test]
+fn a_mixing_clip_is_not_copied() {
+    let whole = range(SECOND, 5 * SECOND);
+    let mixing = project(|value| clip(value)["frame_interpolation"] = json!("mix"));
+    let reason = passthrough_plan(&mixing, whole, false).expect_err("must refuse");
+    assert!(reason.contains("mixes frames"), "{reason:?}");
+    let holding = project(|value| clip(value)["frame_interpolation"] = json!("hold"));
+    assert!(passthrough_plan(&holding, whole, false).is_ok());
+}
+
+#[test]
 fn anything_rendering_would_change_refuses_and_says_what() {
     let refused = |edit: &dyn Fn(&mut serde_json::Value), within: TimeRange, needle: &str| {
         let reason = passthrough_plan(&project(edit), within, false).expect_err("must refuse");
@@ -834,4 +844,22 @@ fn an_adjustment_clip_in_the_range_makes_the_frame_a_composite() {
     );
     passthrough_plan(&adjusted(5 * SECOND), range(SECOND, 5 * SECOND), false)
         .expect("an adjustment outside the range");
+}
+
+#[test]
+fn a_time_curve_at_the_sources_own_speed_is_still_retimed() {
+    let one_to_one = |value: &mut serde_json::Value| {
+        let clip = clip(value);
+        let key = |end: &str| {
+            json!({
+                "time": clip["timeline_range"][end],
+                "source_time": clip["source_range"][end],
+                "interpolation": {"type": "linear"}
+            })
+        };
+        clip["time_map"] = json!({"type": "curve", "keyframes": [key("start"), key("end")]});
+    };
+    let reason = passthrough_plan(&project(one_to_one), range(SECOND, 5 * SECOND), false)
+        .expect_err("must refuse");
+    assert!(reason.contains("retimed"), "{reason:?}");
 }

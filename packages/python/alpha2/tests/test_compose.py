@@ -43,6 +43,17 @@ def test_constructors_write_the_spec_as_plain_dicts() -> None:
         "loop": True,
         "zoom": {"from": 1, "to": 1.2},
     }
+    assert c.Media("a.mp4", speed_points=[{"at": 0, "speed": 1}, {"at": 2, "speed": 3}]) == {
+        "type": "media",
+        "path": "a.mp4",
+        "speed_points": [{"at": 0, "speed": 1}, {"at": 2, "speed": 3}],
+    }
+    assert c.Media("a.mp4", reverse=True, speed=2) == {
+        "type": "media",
+        "path": "a.mp4",
+        "speed": 2,
+        "reverse": True,
+    }
     assert c.Group(
         [c.Text("Hi")], blend="screen", effects=[c.Effect("gaussian-blur", radius=0.1)]
     ) == {
@@ -136,6 +147,25 @@ def test_a_spec_with_all_its_facts_compiles_without_a_host() -> None:
     assert music["clips"][0]["timeline_range"]["end"] == 29 * SECOND // 2
     options = compiled.export_options()
     assert options["loudness"] == compiled.loudness and options["fonts"] == [str(FONT)]
+
+
+def test_a_video_plays_along_its_speed_points_or_backward() -> None:
+    ramp = c.Media("talk.mp4", speed_points=[{"at": 0, "speed": 1}, {"at": 2, "speed": 3}])
+    ramped = c.Video(ramp).compile(facts=FACTS)
+    assert alpha2.validate_project(ramped.project) == []
+    (clip,) = ramped.project["timeline"]["tracks"][0]["clips"]
+    assert clip["time_map"]["type"] == "curve"
+    assert clip["timeline_range"] == {"start": 0, "end": 4 * SECOND + 80_000}
+    assert clip["source_range"] == {"start": 0, "end": 12 * SECOND}
+
+    backward = c.Video(c.Media("talk.mp4", reverse=True)).compile(facts=FACTS)
+    assert alpha2.validate_project(backward.project) == []
+    (clip,) = backward.project["timeline"]["tracks"][0]["clips"]
+    assert clip["time_map"] == {"type": "reverse"}
+
+    with pytest.raises(Alpha2ComposeError) as caught:
+        c.compile(c.Video(c.Media("talk.mp4", reverse=True, loop=True)), facts=FACTS)
+    assert caught.value.path == "spec.body.reverse"
 
 
 def test_compiling_is_deterministic() -> None:

@@ -81,7 +81,7 @@ fn a_retimed_clip_mixes_from_exactly_the_media_its_needs_name() {
                 let snapshot = rate_project(
                     rate,
                     vec![mapped_clip(
-                        time_map,
+                        &time_map,
                         second,
                         second * numerator / denominator,
                     )],
@@ -111,6 +111,49 @@ fn a_retimed_clip_mixes_from_exactly_the_media_its_needs_name() {
                         assert_eq!(renderer.channel(0)[..1024], reference.channel(0)[..1024]);
                     }
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_curved_clip_mixes_from_exactly_the_media_its_needs_name() {
+    for rate in [44_100, 48_000, 96_000] {
+        let length = i64::from(rate) * 10;
+        let whole = Needed::new(
+            &[(
+                SourceId::new("tone".to_owned()).expect("id"),
+                TimeRange::new(MediaTime(0), MediaTime::from_seconds(10)).expect("range"),
+            )],
+            rate,
+            length,
+            0,
+        );
+        let snapshot = rate_project(rate, vec![time_curves::mixed_clip()]);
+        for start in [0, i64::from(rate) / 3 + 17, i64::from(rate) + 5] {
+            let mut renderer = AudioRenderer::new(&snapshot, 2, 1024).expect("renderer");
+            let mut reference = AudioRenderer::new(&snapshot, 2, 1024).expect("renderer");
+            for block in 0..12 {
+                let first = start + block * 1024;
+                let needs: Vec<(SourceId, TimeRange)> = renderer
+                    .audio_needs(&snapshot, first, 1024)
+                    .expect("needs")
+                    .into_iter()
+                    .map(|need| (need.source_id, need.source_range))
+                    .collect();
+                let supplied = Needed::new(&needs, rate, length, 0);
+                let status = renderer
+                    .render(&snapshot, first, 1024, &supplied, TransportState::Playing)
+                    .expect("render");
+                assert!(status.is_complete(), "{rate} Hz, block at {first}: missing");
+                reference
+                    .render(&snapshot, first, 1024, &whole, TransportState::Playing)
+                    .expect("render");
+                assert_eq!(
+                    renderer.channel(0)[..1024],
+                    reference.channel(0)[..1024],
+                    "{rate} Hz, block at {first}"
+                );
             }
         }
     }
@@ -214,7 +257,7 @@ fn needs_name_the_samples_read_and_skip_clips_not_heard() {
 #[test]
 fn needs_follow_the_time_map() {
     let second = MediaTime::from_seconds(1).ticks();
-    let mapped = |time_map: TimeMap, source_end: i64| {
+    let mapped = |time_map: &TimeMap, source_end: i64| {
         project(
             vec![track("a1", vec![mapped_clip(time_map, second, source_end)])],
             vec!["tone"],
@@ -222,12 +265,12 @@ fn needs_follow_the_time_map() {
     };
     // Reversed, sample n reads sample 47999 - n.
     assert_eq!(
-        block_needs(mapped(TimeMap::Reverse, second)),
+        block_needs(mapped(&TimeMap::Reverse, second)),
         [("tone".into(), 42_720, 43_200)]
     );
     assert_eq!(
         block_needs(mapped(
-            TimeMap::Freeze {
+            &TimeMap::Freeze {
                 source_time: MediaTime(1_000)
             },
             second
@@ -237,7 +280,7 @@ fn needs_follow_the_time_map() {
     let period = second * 105 / 1_000;
     assert_eq!(
         block_needs(mapped(
-            TimeMap::Loop {
+            &TimeMap::Loop {
                 mode: LoopMode::Repeat
             },
             period
@@ -246,7 +289,7 @@ fn needs_follow_the_time_map() {
     );
     assert_eq!(
         block_needs(mapped(
-            TimeMap::Loop {
+            &TimeMap::Loop {
                 mode: LoopMode::PingPong
             },
             period

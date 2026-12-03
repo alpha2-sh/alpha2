@@ -310,6 +310,23 @@ export interface WasmCanvasRenderer extends WasmEffectRegistry {
     existingMediaTimeTicks: bigint,
     requestedMediaTimeTicks: bigint,
   ): boolean;
+  /**
+   * Makes the frame uploaded at `followingMediaTimeTicks` the frame after the one at
+   * `mediaTimeTicks`, which a clip that mixes frames draws with it. The two are presented at
+   * `presentedAtTicks` and `atTicks` of source time. `false` when either time holds no frame.
+   */
+  followVideoFrame(
+    sourceId: string,
+    mediaTimeTicks: bigint,
+    followingMediaTimeTicks: bigint,
+    presentedAtTicks: bigint,
+    atTicks: bigint,
+  ): boolean;
+  /**
+   * Records that no frame follows the one at `mediaTimeTicks`, which a clip that mixes frames
+   * then shows alone. `false` when the time holds no frame.
+   */
+  holdVideoFrame(sourceId: string, mediaTimeTicks: bigint): boolean;
   releaseFrame(sourceId: string, mediaTimeTicks: bigint): boolean;
   releaseFrameGeneration(generation: bigint): boolean;
   /** Whether the still for `sourceId` is still upload `generation`; the engine may evict stills. */
@@ -483,6 +500,8 @@ export interface WasmMissingFrame {
   readonly sourceId: string;
   /** Decimal string to preserve full i64 precision. */
   readonly mediaTimeTicks: string;
+  /** Set when the clip mixes frames, which needs the frame after this one with it. */
+  readonly following?: true;
 }
 
 /** One step of an engine-owned export. */
