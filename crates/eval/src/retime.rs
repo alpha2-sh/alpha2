@@ -184,6 +184,7 @@ pub struct ClipTimes<'a> {
     time_map: &'a TimeMap,
     frame_rate: FrameRate,
     stretches: Vec<Stretch>,
+    shown: (i64, i64),
 }
 
 pub(crate) const MAX_STRETCHES: usize = 1 << 22;
@@ -205,8 +206,15 @@ impl<'a> ClipTimes<'a> {
             time_map,
             frame_rate,
             stretches: Vec::new(),
+            shown: (i64::MAX, i64::MIN),
         };
         times.stretches = times.work_out()?;
+        times.shown = times
+            .stretches
+            .iter()
+            .fold(times.shown, |(low, high), stretch| {
+                (low.min(stretch.low), high.max(stretch.high))
+            });
         Some(times)
     }
 
@@ -333,6 +341,9 @@ impl<'a> ClipTimes<'a> {
             });
         }
         let mut ranges: Vec<TimeRange> = Vec::new();
+        if self.shown.1 < low || self.shown.0 >= high {
+            return Some(ranges);
+        }
         for stretch in &self.stretches {
             if stretch.high < low || stretch.low >= high {
                 continue;
@@ -369,6 +380,9 @@ impl<'a> ClipTimes<'a> {
     pub fn timeline_times(&self, instant: MediaTime) -> Vec<MediaTime> {
         let at = instant.ticks();
         let mut times = Vec::new();
+        if self.shown.1 < at || self.shown.0 > at {
+            return times;
+        }
         for stretch in &self.stretches {
             if stretch.high < at || stretch.low > at {
                 continue;
