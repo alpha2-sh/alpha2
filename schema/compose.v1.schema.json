@@ -7496,6 +7496,17 @@
               ],
               "description": "How a picture fills its area. Default `contain`."
             },
+            "frame_interpolation": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/FrameInterpolation"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What a video shows at a time between two of its frames: `hold` keeps the earlier frame,\n`mix` blends the two by how far the time is between them, which smooths slow motion and a\nframe rate that differs from the output's. Default `hold`. A still takes neither."
+            },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
               "type": [

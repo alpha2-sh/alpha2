@@ -1532,6 +1532,11 @@ class NodeMedia(TypedDict):
     """Seconds of fade out to transparent."""
     fit: NotRequired[Fit | None]
     """How a picture fills its area. Default `contain`."""
+    frame_interpolation: NotRequired[FrameInterpolation | None]
+    """What a video shows at a time between two of its frames: `hold` keeps the earlier frame,
+    `mix` blends the two by how far the time is between them, which smooths slow motion and a
+    frame rate that differs from the output's. Default `hold`. A still takes neither.
+    """
     id: NotRequired[str | None]
     """The node's name, for other nodes to refer to."""
     inset: NotRequired[Inset | None]

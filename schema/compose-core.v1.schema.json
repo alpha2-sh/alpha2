@@ -6213,6 +6213,21 @@
         }
       ]
     },
+    "FrameInterpolation": {
+      "description": "What is shown at a source time between two frames of a video source.",
+      "oneOf": [
+        {
+          "const": "hold",
+          "description": "The frame presented at that time.",
+          "type": "string"
+        },
+        {
+          "const": "mix",
+          "description": "That frame and the one after it, added in the project's blend space at weights `1 - w` and\n`w`, where `w` is how far the time lies from the first frame's timestamp to the second's.\nThe source's last frame, and a runtime that cannot supply the frame after, show the frame\nalone.",
+          "type": "string"
+        }
+      ]
+    },
     "FrameRate": {
       "additionalProperties": false,
       "description": "A positive rational frame rate in reduced form, at most one frame per tick (120 000 fps).",
@@ -8542,6 +8557,17 @@
                 }
               ],
               "description": "How a picture fills its area. Default `contain`."
+            },
+            "frame_interpolation": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FrameInterpolation"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What a video shows at a time between two of its frames: `hold` keeps the earlier frame,\n`mix` blends the two by how far the time is between them, which smooths slow motion and a\nframe rate that differs from the output's. Default `hold`. A still takes neither."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
