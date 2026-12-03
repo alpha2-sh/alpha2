@@ -7,6 +7,13 @@ use crate::keyed::{Placed, placed};
 use alpha2_model::{Extrapolation, Interpolation, TimeKeyframe, TimeMap, ValueBezier};
 use alpha2_time::{MediaTime, TimeRange};
 
+mod services;
+
+pub use services::{
+    SpeedPoint, TimeControlSegment, TimeCurveError, TimeCurveSample, clip_stretches,
+    sample_time_curve, time_curve_from_speeds, time_curve_segments,
+};
+
 /// The keyframes of a [`TimeMap::Curve`] and what it does outside them.
 #[derive(Copy, Clone, Debug)]
 pub struct TimeCurve<'a> {
@@ -676,27 +683,31 @@ impl<'a> TimeCurve<'a> {
         let Some(left) = next.checked_sub(1).map(|index| &self.keys[index]) else {
             return (wide_ticks(self.first().source_time), 0.0);
         };
-        let (from, to) = (wide_ticks(left.source_time), wide_ticks(right.source_time));
         let length = wide_ticks(right.time) - wide_ticks(left.time);
-        let progress = (time - wide_ticks(left.time)) / length;
-        match &left.interpolation {
-            Interpolation::Hold => (from, 0.0),
-            Interpolation::Linear => (from + (to - from) * progress, (to - from) / length),
-            Interpolation::Steps(_) if progress <= 0.0 => (from, 0.0),
-            Interpolation::Steps(steps) => (from + (to - from) * steps.apply(progress), 0.0),
-            Interpolation::CubicBezier(curve) => (
-                from + (to - from) * curve.apply(progress),
-                (to - from) * curve.slope(progress) / length,
-            ),
-            Interpolation::Points { points } => (
-                from + (to - from) * alpha2_model::easing_points_at(points, progress),
-                (to - from) * alpha2_model::easing_points_slope(points, progress) / length,
-            ),
-            Interpolation::ValueBezier(curve) => (
-                curve.value_between(from, to, progress),
-                curve.slope_between(from, to, progress) / length,
-            ),
-        }
+        segment_position(left, right, (time - wide_ticks(left.time)) / length)
+    }
+}
+
+fn segment_position(left: &TimeKeyframe, right: &TimeKeyframe, progress: f64) -> (f64, f64) {
+    let (from, to) = (wide_ticks(left.source_time), wide_ticks(right.source_time));
+    let length = wide_ticks(right.time) - wide_ticks(left.time);
+    match &left.interpolation {
+        Interpolation::Hold => (from, 0.0),
+        Interpolation::Linear => (from + (to - from) * progress, (to - from) / length),
+        Interpolation::Steps(_) if progress <= 0.0 => (from, 0.0),
+        Interpolation::Steps(steps) => (from + (to - from) * steps.apply(progress), 0.0),
+        Interpolation::CubicBezier(curve) => (
+            from + (to - from) * curve.apply(progress),
+            (to - from) * curve.slope(progress) / length,
+        ),
+        Interpolation::Points { points } => (
+            from + (to - from) * alpha2_model::easing_points_at(points, progress),
+            (to - from) * alpha2_model::easing_points_slope(points, progress) / length,
+        ),
+        Interpolation::ValueBezier(curve) => (
+            curve.value_between(from, to, progress),
+            curve.slope_between(from, to, progress) / length,
+        ),
     }
 }
 

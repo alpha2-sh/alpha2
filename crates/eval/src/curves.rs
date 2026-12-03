@@ -110,7 +110,7 @@ const fn coordinate(time: MediaTime) -> f64 {
     clippy::cast_possible_truncation,
     reason = "clamped to the range of f32"
 )]
-fn narrow(value: f64) -> f32 {
+pub(crate) fn narrow(value: f64) -> f32 {
     if value.is_nan() {
         0.0
     } else {
