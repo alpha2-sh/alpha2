@@ -164,6 +164,49 @@ test("a decoder that cannot open falls back for good at once", async (t) => {
   ]);
 });
 
+test("a frame asked for with the one after it carries that frame, or none where the source ends", async (t) => {
+  const asked = [];
+  fakeDecoders(t, (_decoder, request) => {
+    asked.push(Object.hasOwn(request, "following"));
+    if (!request.following) return {};
+    return {
+      following:
+        request.mediaTimeTicks >= 8_000n
+          ? null
+          : {
+              decodedTimeTicks: 8_000n,
+              frame: {
+                timestamp: 66_667,
+                duration: 33_333,
+                displayWidth: 16,
+                displayHeight: 16,
+                close() {},
+              },
+            },
+    };
+  });
+  const pixels = new SourcePixels(null);
+  const asset = { id: "s", kind: "video", file: { name: "s.mp4" } };
+  await pixels.retainConsumers(new Set(["clip"]));
+  const ask = (seconds, options) =>
+    pixels.pixelsFor(asset, seconds, {
+      preferVideoFrame: true,
+      consumerId: "clip",
+      sourceId: "s",
+      ...options,
+    });
+
+  const plain = await ask(0);
+  assert.equal("following" in plain, false);
+  const mixed = await ask(1 / 30, { following: true });
+  assert.equal(mixed.following.kind, "video-frame");
+  assert.equal(mixed.following.physicalTimeMicroseconds, 66_667);
+  assert.equal((await ask(0.1, { following: true })).following, null);
+  const software = await ask(1 / 30, { following: true, decode: "software" });
+  assert.equal(software.following.physicalTimeMicroseconds, 66_667);
+  assert.deepEqual(asked, [false, true, true, true]);
+});
+
 test("a frame asked for in software decodes on a cursor of its own, opened for software, beside the consumer's", async (t) => {
   const opened = fakeDecoders(t);
   const pixels = new SourcePixels(null);
