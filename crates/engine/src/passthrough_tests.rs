@@ -42,6 +42,16 @@ fn an_untouched_clip_copies_the_source_interval_under_the_range() {
 }
 
 #[test]
+fn a_mixing_clip_is_not_copied() {
+    let whole = range(SECOND, 5 * SECOND);
+    let mixing = project(|value| clip(value)["frame_interpolation"] = json!("mix"));
+    let reason = passthrough_plan(&mixing, whole, false).expect_err("must refuse");
+    assert!(reason.contains("mixes frames"), "{reason:?}");
+    let holding = project(|value| clip(value)["frame_interpolation"] = json!("hold"));
+    assert!(passthrough_plan(&holding, whole, false).is_ok());
+}
+
+#[test]
 fn anything_rendering_would_change_refuses_and_says_what() {
     let refused = |edit: &dyn Fn(&mut serde_json::Value), within: TimeRange, needle: &str| {
         let reason = passthrough_plan(&project(edit), within, false).expect_err("must refuse");
