@@ -115,6 +115,18 @@ All notable changes to this project are documented in this file.
   whose natural length is the time the speeds take to play the trimmed range) and `media.reverse`.
   The builders take a time map: `timeMap` in the TypeScript clip options, `time_map=` in Python's
   `clip`, and `speed_points=` and `reverse=` on Python's `compose.Media`.
+- Frame mix. `frame_interpolation: "mix"` on a clip of a video track, and on a `media` node of a
+  composition, shows the frame presented at the source time and the one after it, added in the
+  project's blend space by how far the time lies between their timestamps, which smooths slow
+  motion, time curves and a source whose frame rate is not the project's. `hold` stays the default,
+  and a clip that does not mix asks for, decodes and uploads exactly what it did. The last frame of
+  a source is shown alone, a mixing clip is not packet copied, and a capability report names
+  `features["frames.following"]`. Compose: `media.frame_interpolation`; Python:
+  `Media(frame_interpolation=...)`; editor: `clip.update` takes the field. Browser: a frame need
+  carries `following: true`, `followVideoFrame` and `holdVideoFrame` link or end a pair, a decoder's
+  refill answers `following`, and `FrameSupply` asks its decoders for it; a supply that ignores it
+  leaves the frame missing. Native exports report `performance.decodeSeeks` and
+  `performance.decodeConversions`.
 - `docs/animation.md` states what every interpolation kind, extrapolation word and mode means, what
   a property clamps, how curves are evaluated to the same bits everywhere, how sound follows them,
   the editing services and the conversions from other tools, and time curves: the shown tick, the

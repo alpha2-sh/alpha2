@@ -115,6 +115,12 @@ Decoding a falling stretch costs what a reversed clip costs: the native host and
 
 The curve is a function of timeline time and does not read the clip's ranges. Trimming a clip changes its timeline range only, a split gives each part the keyframes that decide it, and a move shifts the keyframes, so the parts show and sound what the whole did. The clip's `source_range` is the window the curve may name and what the clip asks of its source.
 
+### Between two frames
+
+A clip of a video track, and a `media` node of a composition, take `frame_interpolation`. `hold`, the default, shows the frame presented at the source time. `mix` shows that frame and the one after it, added in the project's blend space at weights `1 - w` and `w`, where `w` is how far the time lies from the first frame's timestamp to the second's. It smooths slow motion, a time curve, and a source whose frame rate is not the project's. It does not estimate motion: something that moves far between two frames shows twice, faintly.
+
+On a frame's own timestamp a mix is that frame, bit for bit. A source's last frame is shown alone, and so is a frame whose follower the runtime cannot supply; a capability report says under `features["frames.following"]` whether it can. A clip that mixes is rendered, never packet copied. A clip that does not mix asks for and decodes exactly the frames it did without the option.
+
 ### Sound on a time curve
 
 Without `audio.preserve_pitch` the clip's sound is resampled along the curve: its pitch rises and falls with the speed, and a falling curve plays it backwards. Where the curve stands still (a `hold`, a `steps` segment, a line between equal values) the clip is silent, and the sound fades over 5 ms into and out of each still part. A turn from rising to falling is continuous. Of the repetitions, a `repeat` wrap jumps and fades 5 ms on both sides, as a loop's wrap does; `repeat_offset` and `ping_pong` are continuous.
