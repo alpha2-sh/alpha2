@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         LoudnessTarget,
         Node,
         SpeakerLook,
+        SpeedPoint,
         TextRole,
         VideoSpec,
     )
@@ -412,9 +413,11 @@ def Media(
     trim_start: float | None = None,
     trim_end: float | None = None,
     speed: float | None = None,
+    speed_points: abc.Sequence[SpeedPoint] | None = None,
     preserve_pitch: bool | None = None,
     pitch_cents: float | None = None,
     loop: bool | None = None,
+    reverse: bool | None = None,
     volume: float | None = None,
     muted: bool | None = None,
     opacity: float | None = None,
@@ -443,8 +446,12 @@ def Media(
     unless ``preserve_pitch`` is false; ``pitch_cents`` (-2400 to 2400) shifts the pitch of its
     sound without changing its length, which suits speech and intervals of a few semitones. A
     video that loops (``loop``, ``when_short="loop"`` or a ``longest_loop`` grid) takes only speed
-    1 and no pitch shift. ``motion_blur`` draws its movement (``enter``, ``exit``, ``zoom``)
-    averaged over the video's ``shutter``."""
+    1 and no pitch shift. ``speed_points`` (``{"at": seconds, "speed": speed}``, from the node's
+    start) change a video's speed over time: linear between points, 0 holds the frame, and the
+    video lasts until they have played it. ``reverse`` plays a video backward, at its ``speed``
+    or stretched to fit. Neither goes with a loop or with the other, and ``speed_points`` go
+    with no ``speed`` other than 1 and no ``stretch``. ``motion_blur`` draws its movement
+    (``enter``, ``exit``, ``zoom``) averaged over the video's ``shutter``."""
     return _node(
         "media",
         **_rename_loop(
@@ -454,9 +461,11 @@ def Media(
                 "trim_start": trim_start,
                 "trim_end": trim_end,
                 "speed": speed,
+                "speed_points": speed_points,
                 "preserve_pitch": preserve_pitch,
                 "pitch_cents": pitch_cents,
                 "loop_": loop,
+                "reverse": reverse,
                 "volume": volume,
                 "muted": muted,
                 "opacity": opacity,

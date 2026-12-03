@@ -8618,6 +8618,10 @@
                 "null"
               ]
             },
+            "reverse": {
+              "description": "Plays a video's trimmed range backward, from `trim_end` to `trim_start`, at its `speed`\nor stretched to fit; a node that outlasts it then holds the frame at `trim_start`. Not\nwith `speed_points` or a loop.",
+              "type": "boolean"
+            },
             "speed": {
               "description": "Playback speed of a video: 2 plays it twice as fast. Default 1. A video that loops takes\nonly speed 1.",
               "format": "double",
@@ -8625,6 +8629,13 @@
                 "number",
                 "null"
               ]
+            },
+            "speed_points": {
+              "description": "Speeds of a video over the node's time, for a speed that changes: linear between\npoints, the first point's before it and the last point's after it. A speed of 0 holds\nthe frame. The video's own length is the time its speeds take to play the trimmed range,\nor the last point's time when they end at 0 before that. Not with a `speed` other than\n1, `reverse`, a loop, or `stretch` in `when_short` or `when_long`.",
+              "items": {
+                "$ref": "#/$defs/SpeedPoint"
+              },
+              "type": "array"
             },
             "trim_end": {
               "description": "Where in the file a video ends, in seconds. Default: its end.",
@@ -11810,6 +11821,27 @@
           "description": "Where their text's middle lies, as fractions of the canvas, `(0, 0)` top-left."
         }
       },
+      "type": "object"
+    },
+    "SpeedPoint": {
+      "additionalProperties": false,
+      "description": "The speed of a video at one time of its node.",
+      "properties": {
+        "at": {
+          "description": "Seconds from the node's start. No point lies before the one it follows; two at one time\nare a jump in speed.",
+          "format": "double",
+          "type": "number"
+        },
+        "speed": {
+          "description": "Playback speed there: 2 plays twice as fast, 0 holds the frame. 0 or more.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "at",
+        "speed"
+      ],
       "type": "object"
     },
     "SpringChoice": {

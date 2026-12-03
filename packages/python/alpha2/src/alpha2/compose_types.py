@@ -1561,9 +1561,21 @@ class NodeMedia(TypedDict):
     """Keeps a video's sound at its pitch when `speed` is not 1 (time-stretched instead of
     resampled). Default true.
     """
+    reverse: NotRequired[bool]
+    """Plays a video's trimmed range backward, from `trim_end` to `trim_start`, at its `speed`
+    or stretched to fit; a node that outlasts it then holds the frame at `trim_start`. Not
+    with `speed_points` or a loop.
+    """
     speed: NotRequired[float | None]
     """Playback speed of a video: 2 plays it twice as fast. Default 1. A video that loops takes
     only speed 1.
+    """
+    speed_points: NotRequired[list[SpeedPoint]]
+    """Speeds of a video over the node's time, for a speed that changes: linear between
+    points, the first point's before it and the last point's after it. A speed of 0 holds
+    the frame. The video's own length is the time its speeds take to play the trimmed range,
+    or the last point's time when they end at 0 before that. Not with a `speed` other than
+    1, `reverse`, a loop, or `stretch` in `when_short` or `when_long`.
     """
     trim_end: NotRequired[float | None]
     """Where in the file a video ends, in seconds. Default: its end."""
@@ -2557,6 +2569,17 @@ class SpeakerLook(TypedDict):
     """Their text color."""
     position: NotRequired[Vec2 | None]
     """Where their text's middle lies, as fractions of the canvas, `(0, 0)` top-left."""
+
+
+class SpeedPoint(TypedDict):
+    """The speed of a video at one time of its node."""
+
+    at: float
+    """Seconds from the node's start. No point lies before the one it follows; two at one time
+    are a jump in speed.
+    """
+    speed: float
+    """Playback speed there: 2 plays twice as fast, 0 holds the frame. 0 or more."""
 
 
 class SpringChoice(TypedDict):
