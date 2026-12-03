@@ -1,4 +1,7 @@
-use super::{FrameStore, MAX_IMAGES, MAX_RETIRED, MAX_VIDEO_FRAMES, WorkingSetOverBudget};
+use super::{
+    FramePair, FrameStore, KeptFrame, MAX_IMAGES, MAX_RETIRED, MAX_VIDEO_FRAMES,
+    WorkingSetOverBudget,
+};
 
 /// One `Rgba16Float` 4K upload.
 const FRAME_4K: u64 = 3840 * 2160 * 8;
@@ -387,4 +390,150 @@ fn unpinning_remembers_what_the_working_set_held() {
             .insert(("video".into(), time), FRAME_4K)
             .expect("the next frame fits");
     }
+}
+
+const PAIR: FramePair = FramePair {
+    presented_at: 0,
+    at: 4_000,
+};
+
+#[test]
+fn a_key_answers_for_the_frame_after_its_own_once_the_host_stored_it() {
+    use crate::{Following, FrameProvider};
+    use alpha2_media::SourceId;
+    use alpha2_render::{CpuImage, CpuSource, RenderSize};
+    use alpha2_time::MediaTime;
+
+    let picture = || {
+        CpuSource::image(std::sync::Arc::new(
+            CpuImage::from_premultiplied_rgba8(RenderSize::new(1, 1).expect("size"), &[0; 4])
+                .expect("picture"),
+        ))
+    };
+    let video = SourceId::new("video").expect("id");
+    let still = SourceId::new("still").expect("id");
+    let mut store = FrameStore::<CpuSource>::default();
+    assert_eq!(
+        store.insert_following(("video".into(), 1_000), picture(), PAIR),
+        Ok(None)
+    );
+    store
+        .insert(("video".into(), 1_000), picture())
+        .expect("stored");
+    assert!(matches!(
+        store.following_for(&video, MediaTime(1_000)),
+        Following::Pending
+    ));
+    let generation = store
+        .insert_following(("video".into(), 1_000), picture(), PAIR)
+        .expect("fits")
+        .expect("its key holds a frame");
+    let Following::Frame(following) = store.following_for(&video, MediaTime(1_000)) else {
+        panic!("the frame after is stored");
+    };
+    assert_eq!(
+        (following.presented_at, following.at),
+        (MediaTime(0), MediaTime(4_000))
+    );
+    assert_ne!(following.key, store.source_key(&video, MediaTime(1_000)));
+    assert!(store.release_generation(generation));
+    assert!(matches!(
+        store.following_for(&video, MediaTime(1_000)),
+        Following::Pending
+    ));
+    assert!(store.set_last(("video".into(), 1_000)));
+    assert!(matches!(
+        store.following_for(&video, MediaTime(1_000)),
+        Following::Last
+    ));
+    assert!(!store.set_last(("video".into(), 2_000)));
+
+    store
+        .insert_image("still".into(), picture())
+        .expect("stored");
+    assert!(matches!(
+        store.following_for(&still, MediaTime(1_000)),
+        Following::Last
+    ));
+}
+
+#[test]
+fn the_frame_after_a_key_is_pinned_and_dropped_with_it() {
+    let mut store = FrameStore::sized(|bytes: &u64| *bytes, 3 * FRAME_4K);
+    store.pin(keys("video", 0..1));
+    store.insert(("video".into(), 0), FRAME_4K).expect("fits");
+    store
+        .insert_following(("video".into(), 0), FRAME_4K, PAIR)
+        .expect("fits");
+    for time in 1..4 {
+        store
+            .insert(("other".into(), time), FRAME_4K)
+            .expect("fits");
+    }
+    assert!(store.follows("video", 0));
+    assert!(store.get("video", 0).is_some());
+    assert_eq!(store.retained_bytes(|bytes| *bytes), 3 * FRAME_4K);
+
+    store.pin(keys("video", 0..2));
+    store.insert(("video".into(), 1), FRAME_4K).expect("fits");
+    assert_eq!(
+        store.insert_following(("video".into(), 1), FRAME_4K, PAIR),
+        Err(WorkingSetOverBudget {
+            held: 3 * FRAME_4K,
+            requested: FRAME_4K,
+            budget: 3 * FRAME_4K,
+        })
+    );
+    assert!(!store.follows("video", 1));
+    store.unpin();
+
+    assert!(store.remove("video", 0));
+    assert!(!store.follows("video", 0));
+}
+
+#[test]
+fn one_upload_serves_as_the_frame_after_one_key_and_the_frame_of_another() {
+    let mut store = FrameStore::sized(|bytes: &u64| *bytes, u64::MAX);
+    let key = |time: i64| ("video".to_owned(), time);
+    store.insert(key(1_000), FRAME_4K).expect("fits");
+    let after = store
+        .insert_following(key(1_000), FRAME_4K, PAIR)
+        .expect("fits")
+        .expect("stored");
+    assert_eq!(
+        store.alias_kept((&key(1_000), KeptFrame::Following), key(4_000)),
+        Ok(true)
+    );
+    assert_eq!(store.generation("video", 4_000), Some(after));
+
+    store.insert(key(2_000), FRAME_4K).expect("fits");
+    assert_eq!(
+        store.alias_following((&key(4_000), KeptFrame::Presented), key(2_000), PAIR),
+        Ok(true)
+    );
+    store.insert(key(3_000), FRAME_4K).expect("fits");
+    assert_eq!(
+        store.alias_following((&key(1_000), KeptFrame::Following), key(3_000), PAIR),
+        Ok(true)
+    );
+    assert!(store.follows("video", 2_000) && store.follows("video", 3_000));
+    assert_eq!(store.retained_bytes(|bytes| *bytes), 4 * FRAME_4K);
+    assert_eq!(
+        store.alias_following((&key(9_000), KeptFrame::Presented), key(2_000), PAIR),
+        Ok(false)
+    );
+    assert_eq!(
+        store.alias_following((&key(4_000), KeptFrame::Presented), key(9_000), PAIR),
+        Ok(false)
+    );
+
+    let replaced = store.retired_len();
+    store.insert(key(1_000), FRAME_4K).expect("fits");
+    assert!(!store.follows("video", 1_000));
+    assert_eq!(store.retired_len(), replaced + 2);
+
+    assert!(store.release_generation(after));
+    assert!(store.get("video", 4_000).is_none());
+    assert!(!store.follows("video", 2_000) && !store.follows("video", 3_000));
+    assert!(store.get("video", 2_000).is_some());
 }

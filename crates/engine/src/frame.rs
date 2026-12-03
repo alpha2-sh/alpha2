@@ -9,7 +9,8 @@ use alpha2_eval::{
 };
 use alpha2_media::{PixelLayout, SourceId, YuvEncoding};
 use alpha2_model::{
-    ClipBlendMode, EffectValue, Generator, MaskMode, MatteMode, Rgb, ShapeMask, TextStyle,
+    ClipBlendMode, EffectValue, FrameInterpolation, Generator, MaskMode, MatteMode, Rgb, ShapeMask,
+    TextStyle,
 };
 use alpha2_render::{
     BlendMode, CacheIntent, Color, CpuImage, CpuRenderer, EffectCatalog, EffectId, EffectInputs,
@@ -63,6 +64,13 @@ pub trait FrameProvider {
         None
     }
 
+    /// Returns the frame after the one [`Self::texture_for`] presents at `time`, for a clip or
+    /// media node that mixes the two. Asked only once that frame is there. With the default
+    /// ([`Following::Last`]) the presented frame is drawn alone.
+    fn following_for(&self, _source: &SourceId, _time: MediaTime) -> Following<'_> {
+        Following::Last
+    }
+
     /// Returns the prepared text [`crate::text_key`] names. With the default (none), a frame
     /// showing text fails with [`RenderError::MissingText`].
     fn text(&self, _key: u64) -> Option<TextTexture<'_>> {
@@ -74,6 +82,33 @@ pub trait FrameProvider {
     fn layout(&self, _key: u128) -> Option<std::sync::Arc<crate::PreparedLayout>> {
         None
     }
+}
+
+/// The frame after the one presented at a source time ([`FrameProvider::following_for`]).
+#[derive(Clone, Copy, Debug)]
+pub enum Following<'a> {
+    /// It has not arrived: the source is reported missing, as for a presented frame.
+    Pending,
+    /// There is none. The presented frame is the source's last, or the provider cannot name the
+    /// next one.
+    Last,
+    /// The frame.
+    Frame(FollowingFrame<'a>),
+}
+
+/// A frame and when it and the frame before it are presented.
+#[derive(Clone, Copy, Debug)]
+pub struct FollowingFrame<'a> {
+    /// The picture, as [`FrameProvider::texture_for`] lends one.
+    pub view: SourceView<'a>,
+    /// What [`FrameProvider::source_key`] promises, for this picture.
+    pub key: Option<RenderCacheKey>,
+    /// What [`FrameProvider::pending_source_work`] returns, for this picture.
+    pub pending: Option<&'a PendingSourceWork>,
+    /// Presentation time of the frame [`FrameProvider::texture_for`] returns.
+    pub presented_at: MediaTime,
+    /// Presentation time of this frame, after `presented_at`.
+    pub at: MediaTime,
 }
 
 /// Outcome of one render attempt when sources may arrive asynchronously.
@@ -685,21 +720,37 @@ pub(crate) fn require_effects<'a, C: EffectCatalog + ?Sized>(
 }
 
 fn pending_source_work<'a>(
-    available: &[(&ActiveClip, ClipFrames<'_>)],
+    available: &[(&ActiveClip, ClipFrames<'a>)],
     frames: &'a dyn FrameProvider,
 ) -> Vec<&'a PendingSourceWork> {
     let mut work = Vec::new();
     for (clip, textures) in available {
-        if textures.source.is_some() {
+        let mixes = !clip.frame_interpolation.is_hold();
+        if let Some(frame) = textures.source {
             work.extend(frames.pending_source_work(clip.source_id, clip.source_time));
-        }
-        for composition in clip.composition.iter().chain(&clip.source_composition) {
-            for (_, source, time, _) in composition.media() {
-                work.extend(frames.pending_source_work(source, time));
+            if mixes {
+                work.extend(frame.following_work());
             }
         }
-        for (_, time) in shifted_frames(clip) {
+        for (composition, media) in [
+            (clip.composition, &textures.media),
+            (clip.source_composition, &textures.source_media),
+        ] {
+            let Some(composition) = composition else {
+                continue;
+            };
+            for (step, source, time, interpolation) in composition.media() {
+                work.extend(frames.pending_source_work(source, time));
+                if !interpolation.is_hold() {
+                    work.extend(following_work(media, step));
+                }
+            }
+        }
+        for (step, time) in shifted_frames(clip) {
             work.extend(frames.pending_source_work(clip.source_id, time));
+            if mixes {
+                work.extend(following_work(&textures.media, step));
+            }
         }
     }
     work
@@ -713,18 +764,72 @@ fn shifted_frames<'c>(clip: &'c ActiveClip<'_>) -> impl Iterator<Item = (usize, 
         .filter_map(|(step, time)| Some((step, time?)))
 }
 
+fn following_work<'t>(
+    media: &[Option<StepFrame<'t>>],
+    step: usize,
+) -> Option<&'t PendingSourceWork> {
+    match media.get(step)? {
+        Some(StepFrame::Media(frame)) => frame.following_work(),
+        _ => None,
+    }
+}
+
 #[derive(Copy, Clone, Debug)]
 struct Frame<'t> {
     view: SourceView<'t>,
     key: Option<RenderCacheKey>,
+    mix: Option<FrameMix<'t>>,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct FrameMix<'t> {
+    following: FollowingFrame<'t>,
+    weight: f32,
+}
+
+impl<'t> FrameMix<'t> {
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "a weight in the unit interval"
+    )]
+    fn at(following: FollowingFrame<'t>, time: MediaTime) -> Option<Self> {
+        let span = following
+            .at
+            .ticks()
+            .checked_sub(following.presented_at.ticks())?;
+        let into = time.ticks().checked_sub(following.presented_at.ticks())?;
+        if span <= 0 || into <= 0 {
+            return None;
+        }
+        let weight = (into as f64 / span as f64).min(1.0) as f32;
+        (weight > 0.0).then_some(Self { following, weight })
+    }
 }
 
 impl<'t> Frame<'t> {
-    fn add_to(self, graph: &mut RenderGraph<'t>) -> RenderNodeId {
-        match self.key {
-            Some(key) => graph.add_source_with_key(self.view, key),
-            None => graph.add_source(self.view),
-        }
+    fn add_to(self, graph: &mut RenderGraph<'t>) -> Result<RenderNodeId, RenderError> {
+        let presented = keyed_source(graph, self.view, self.key);
+        let Some(mix) = self.mix else {
+            return Ok(presented);
+        };
+        let following = keyed_source(graph, mix.following.view, mix.following.key);
+        let weighted = |source, opacity| {
+            let mut layer = identity_layer(source);
+            layer.visual.opacity = opacity;
+            layer.blend_mode = BlendMode::PlusLighter;
+            layer
+        };
+        graph
+            .add_composite(vec![
+                weighted(presented, 1.0 - mix.weight),
+                weighted(following, mix.weight),
+            ])
+            .map_err(GraphError::into_render_error)
+    }
+
+    fn following_work(self) -> Option<&'t PendingSourceWork> {
+        self.mix?.following.pending
     }
 }
 
@@ -836,14 +941,23 @@ fn available_textures<'frame, 'eval, 'texture>(
 ) {
     let mut report = RenderReport::default();
     let mut available = Vec::with_capacity(frame.visual.len());
-    let mut lookup = |source: &SourceId, time| {
-        let texture = frames.texture_for(source, time);
+    let mut lookup = |source: &SourceId, time, interpolation: FrameInterpolation| {
+        let mut texture = frames.texture_for(source, time);
+        let mut mix = None;
+        if texture.is_some() && !interpolation.is_hold() {
+            match frames.following_for(source, time) {
+                Following::Pending => texture = None,
+                Following::Last => {}
+                Following::Frame(following) => mix = FrameMix::at(following, time),
+            }
+        }
         if texture.is_none() && !report.missing_sources.contains(source) {
             report.missing_sources.push(source.clone());
         }
         texture.map(|view| Frame {
             view,
             key: frames.source_key(source, time),
+            mix,
         })
     };
     // A matte no active clip names is drawn nowhere; it needs no frame.
@@ -857,7 +971,7 @@ fn available_textures<'frame, 'eval, 'texture>(
         };
         let mut complete = true;
         if clip.needs_source() {
-            textures.source = lookup(clip.source_id, clip.source_time);
+            textures.source = lookup(clip.source_id, clip.source_time, clip.frame_interpolation);
             complete &= textures.source.is_some();
         }
         for (composition, media) in [
@@ -868,13 +982,14 @@ fn available_textures<'frame, 'eval, 'texture>(
                 continue;
             };
             *media = vec![None; composition.plan().steps.len()];
-            for (step, source, time, _) in composition.media() {
-                media[step] = lookup(source, time).map(StepFrame::Media);
+            for (step, source, time, interpolation) in composition.media() {
+                media[step] = lookup(source, time, interpolation).map(StepFrame::Media);
                 complete &= media[step].is_some();
             }
         }
         for (step, time) in shifted_frames(clip) {
-            textures.media[step] = lookup(clip.source_id, time).map(StepFrame::Media);
+            textures.media[step] =
+                lookup(clip.source_id, time, clip.frame_interpolation).map(StepFrame::Media);
             complete &= textures.media[step].is_some();
         }
         if complete {
@@ -1539,7 +1654,7 @@ fn clip_picture<'a>(
             runtime,
         ),
         (Some(Generator::Fill { paint }), _) => Ok(fill_node(graph, paint, runtime)),
-        (None, Some(frame)) => Ok(frame.add_to(graph)),
+        (None, Some(frame)) => frame.add_to(graph),
         (None, None) => Err(RenderError::InvalidGraph),
     }
 }
@@ -1572,7 +1687,7 @@ fn shifted_clip_picture<'a>(
             generator_effect_node(renderer, graph, effect, source_time, clip.data, runtime)
         }
         (Some(Generator::Fill { paint }), _) => Ok(fill_node(graph, paint, runtime)),
-        (None, Some(StepFrame::Media(frame))) => Ok(frame.add_to(graph)),
+        (None, Some(StepFrame::Media(frame))) => frame.add_to(graph),
         (None, _) => Err(RenderError::InvalidGraph),
     }
 }
@@ -1682,7 +1797,7 @@ fn plan_node<'a>(
                 }
             },
             StepOp::Media { .. } => match media.get(index).and_then(Option::as_ref) {
-                Some(StepFrame::Media(frame)) => frame.add_to(graph),
+                Some(StepFrame::Media(frame)) => frame.add_to(graph)?,
                 _ => return Err(RenderError::InvalidGraph),
             },
             StepOp::Generator {

@@ -19,7 +19,7 @@ use alpha2_media::SourceId;
 use alpha2_render::{CpuSource, PendingSourceWork, RenderCacheKey, SourceView};
 use alpha2_time::MediaTime;
 
-use crate::FrameProvider;
+use crate::{Following, FollowingFrame, FrameProvider};
 
 /// A store entry the renderer can sample.
 pub trait StoredFrame {
@@ -47,9 +47,29 @@ impl<T: StoredFrame> FrameProvider for FrameStore<T> {
     /// Keyed by source and upload generation, since an upload's picture never changes.
     fn source_key(&self, source: &SourceId, time: MediaTime) -> Option<RenderCacheKey> {
         let generation = self.generation(source.as_str(), time.ticks())?;
-        let mut hash = std::hash::DefaultHasher::new();
-        std::hash::Hash::hash(&(source.as_str(), generation), &mut hash);
-        Some(RenderCacheKey::source(std::hash::Hasher::finish(&hash)))
+        Some(upload_key(source.as_str(), generation))
+    }
+
+    fn following_for(&self, source: &SourceId, time: MediaTime) -> Following<'_> {
+        let key = (source.as_str().to_owned(), time.ticks());
+        match self.following.get(&key) {
+            Some(Followed::Last) => Following::Last,
+            Some(Followed::Frame {
+                entry,
+                presented_at,
+                at,
+            }) => Following::Frame(FollowingFrame {
+                view: entry.value.view(),
+                key: Some(upload_key(source.as_str(), entry.generation)),
+                pending: entry.value.pending_work(),
+                presented_at: MediaTime(*presented_at),
+                at: MediaTime(*at),
+            }),
+            None if !self.frames.contains_key(&key) && self.images.contains_key(&key.0) => {
+                Following::Last
+            }
+            None => Following::Pending,
+        }
     }
 
     fn pending_source_work(
@@ -62,9 +82,51 @@ impl<T: StoredFrame> FrameProvider for FrameStore<T> {
     }
 }
 
+fn upload_key(source: &str, generation: u64) -> RenderCacheKey {
+    let mut hash = std::hash::DefaultHasher::new();
+    std::hash::Hash::hash(&(source, generation), &mut hash);
+    RenderCacheKey::source(std::hash::Hasher::finish(&hash))
+}
+
 struct Entry<T> {
     value: Arc<T>,
     generation: u64,
+}
+
+enum Followed<T> {
+    Last,
+    Frame {
+        entry: Entry<T>,
+        presented_at: i64,
+        at: i64,
+    },
+}
+
+impl<T> Followed<T> {
+    const fn entry(&self) -> Option<&Entry<T>> {
+        match self {
+            Self::Last => None,
+            Self::Frame { entry, .. } => Some(entry),
+        }
+    }
+}
+
+/// Which of the two frames a key holds.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeptFrame {
+    /// The frame presented at the key's time.
+    Presented,
+    /// The frame after it.
+    Following,
+}
+
+/// The presentation times of a key's frame and of the frame after it, in ticks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FramePair {
+    /// When the key's frame is presented.
+    pub presented_at: i64,
+    /// When the frame after it is presented.
+    pub at: i64,
 }
 
 impl<T> Entry<T> {
@@ -109,6 +171,7 @@ impl WorkingSetOverBudget {
 /// Timestamped video frames and explicitly registered, time-independent images.
 pub struct FrameStore<T> {
     frames: HashMap<(String, i64), Entry<T>>,
+    following: HashMap<(String, i64), Followed<T>>,
     images: HashMap<String, Entry<T>>,
     retired: HashMap<u64, Entry<T>>,
     /// Keys (source, time) of the pinned working set ([`Self::pin`]).
@@ -138,6 +201,7 @@ impl<T> FrameStore<T> {
     pub fn sized(size: fn(&T) -> u64, video_byte_budget: u64) -> Self {
         Self {
             frames: HashMap::new(),
+            following: HashMap::new(),
             images: HashMap::new(),
             retired: HashMap::new(),
             pinned_frames: HashSet::new(),
@@ -159,14 +223,16 @@ impl<T> FrameStore<T> {
         let mut counted = HashSet::new();
         self.frames
             .values()
+            .chain(self.following.values().filter_map(Followed::entry))
             .filter(|entry| counted.insert(entry.generation))
             .fold(0_u64, |total, entry| {
                 total.saturating_add((self.size)(entry.value.as_ref()))
             })
     }
 
-    /// Pins the working set of the frame being made: the frames at `keys` (source and time) and
-    /// each source's image, which answers a time with no exact frame. Replaces earlier pins.
+    /// Pins the working set of the frame being made: the frames at `keys` (source and time), the
+    /// frames after them the keys hold, and each source's image, which answers a time with no
+    /// exact frame. Replaces earlier pins.
     ///
     /// Until [`Self::unpin`], the budget never evicts a pinned generation, and an upload or
     /// alias that would push the pinned set over budget is refused. A one-frame working set may
@@ -196,7 +262,8 @@ impl<T> FrameStore<T> {
         frame: Option<&(String, i64)>,
         image: Option<&str>,
     ) -> HashSet<u64> {
-        self.pinned_frames
+        let mut pinned: HashSet<u64> = self
+            .pinned_frames
             .iter()
             .filter(|key| Some(*key) != frame)
             .filter_map(|key| match self.frames.get(key) {
@@ -204,7 +271,16 @@ impl<T> FrameStore<T> {
                 None if Some(key.0.as_str()) == image => None,
                 None => self.images.get(&key.0).map(|entry| entry.generation),
             })
-            .collect()
+            .collect();
+        if !self.following.is_empty() {
+            pinned.extend(
+                self.pinned_frames
+                    .iter()
+                    .filter_map(|key| self.following.get(key)?.entry())
+                    .map(|entry| entry.generation),
+            );
+        }
+        pinned
     }
 
     /// Whether `source`'s image is pinned, because a pinned key of that source has no exact
@@ -221,6 +297,7 @@ impl<T> FrameStore<T> {
         self.frames
             .values()
             .chain(self.images.values())
+            .chain(self.following.values().filter_map(Followed::entry))
             .filter(|entry| generations.contains(&entry.generation))
             .filter(|entry| counted.insert(entry.generation))
             .fold(0_u64, |total, entry| {
@@ -270,9 +347,7 @@ impl<T> FrameStore<T> {
         let generation = self.next_generation;
         self.next_generation = generation.checked_add(1).unwrap_or(1);
         if self.next_generation == 1 {
-            self.frames.clear();
-            self.images.clear();
-            self.retired.clear();
+            self.clear();
         }
         Entry {
             value: Arc::new(value),
@@ -281,7 +356,8 @@ impl<T> FrameStore<T> {
     }
 
     /// Stores a frame at `key` and returns its new generation. A frame already at `key` is
-    /// retired, and older unpinned generations are evicted to fit the budget.
+    /// retired with the frame after it the key held, and older unpinned generations are evicted
+    /// to fit the budget.
     ///
     /// # Errors
     /// Refuses a frame at a pinned key that would push the working set over budget, keeping the
@@ -296,11 +372,140 @@ impl<T> FrameStore<T> {
         }
         let entry = self.entry(value);
         let generation = entry.generation;
+        self.retire_following(&key);
         if let Some(old) = self.frames.insert(key, entry) {
             self.retire(old);
         }
         self.enforce_video_budget(Some(generation));
         Ok(generation)
+    }
+
+    fn retire_following(&mut self, key: &(String, i64)) {
+        if self.following.is_empty() {
+            return;
+        }
+        if let Some(Followed::Frame { entry, .. }) = self.following.remove(key) {
+            self.retire(entry);
+        }
+    }
+
+    /// Stores the frame after the one at `key`, with both frames' presentation times, and
+    /// returns its new generation; `None`, storing nothing, when `key` holds no frame. The frame
+    /// is pinned with its key and dropped when the key's frame is replaced or dropped.
+    ///
+    /// # Errors
+    /// Refuses a frame at a pinned key that would push the working set over budget, keeping the
+    /// store unchanged.
+    pub fn insert_following(
+        &mut self,
+        key: (String, i64),
+        value: T,
+        times: FramePair,
+    ) -> Result<Option<u64>, WorkingSetOverBudget> {
+        if !self.frames.contains_key(&key) {
+            return Ok(None);
+        }
+        if self.pinned_frames.contains(&key) {
+            let others = self.pinned_generations(None, None);
+            self.admit_pinned(&others, None, (self.size)(&value))?;
+        }
+        let entry = self.entry(value);
+        let generation = entry.generation;
+        self.follow(key, entry, times);
+        self.enforce_video_budget(Some(generation));
+        Ok(Some(generation))
+    }
+
+    /// Makes the frame after the one at `requested` the frame `existing` holds as `kept`, sharing
+    /// its generation and bytes. Returns `false`, changing nothing, when either key holds no
+    /// such frame.
+    ///
+    /// # Errors
+    /// Refuses a frame at a pinned key that would push the working set over budget, keeping the
+    /// store unchanged.
+    pub fn alias_following(
+        &mut self,
+        existing: (&(String, i64), KeptFrame),
+        requested: (String, i64),
+        times: FramePair,
+    ) -> Result<bool, WorkingSetOverBudget> {
+        let Some(entry) = self.kept(existing.0, existing.1).map(Entry::shared) else {
+            return Ok(false);
+        };
+        if !self.frames.contains_key(&requested) {
+            return Ok(false);
+        }
+        if self.pinned_frames.contains(&requested) {
+            let others = self.pinned_generations(None, None);
+            self.admit_pinned(
+                &others,
+                Some(entry.generation),
+                (self.size)(entry.value.as_ref()),
+            )?;
+        }
+        self.follow(requested, entry, times);
+        Ok(true)
+    }
+
+    /// Records that no frame follows the one at `key`: it is its source's last, or the host
+    /// cannot name the next. Returns `false`, changing nothing, when `key` holds no frame.
+    pub fn set_last(&mut self, key: (String, i64)) -> bool {
+        if !self.frames.contains_key(&key) {
+            return false;
+        }
+        if let Some(Followed::Frame { entry, .. }) = self.following.insert(key, Followed::Last) {
+            self.retire(entry);
+        }
+        true
+    }
+
+    /// Whether `key` holds the frame after its own, or the record that there is none.
+    #[must_use]
+    pub fn follows(&self, source: &str, time: i64) -> bool {
+        !self.following.is_empty() && self.following.contains_key(&(source.to_owned(), time))
+    }
+
+    fn follow(&mut self, key: (String, i64), entry: Entry<T>, times: FramePair) {
+        let generation = entry.generation;
+        let old = self.following.insert(
+            key,
+            Followed::Frame {
+                entry,
+                presented_at: times.presented_at,
+                at: times.at,
+            },
+        );
+        if let Some(Followed::Frame { entry: old, .. }) = old
+            && old.generation != generation
+        {
+            self.retire(old);
+        }
+    }
+
+    fn kept(&self, key: &(String, i64), kept: KeptFrame) -> Option<&Entry<T>> {
+        match kept {
+            KeptFrame::Presented => self.frames.get(key),
+            KeptFrame::Following => self.following.get(key)?.entry(),
+        }
+    }
+
+    /// Makes `requested` answer with the frame `existing` holds as `kept`, as [`Self::alias`]
+    /// does for a presented frame.
+    ///
+    /// # Errors
+    /// As [`Self::alias`].
+    pub fn alias_kept(
+        &mut self,
+        existing: (&(String, i64), KeptFrame),
+        requested: (String, i64),
+    ) -> Result<bool, WorkingSetOverBudget> {
+        if existing.1 == KeptFrame::Presented {
+            return self.alias(existing.0, requested);
+        }
+        let Some(entry) = self.kept(existing.0, existing.1).map(Entry::shared) else {
+            return Ok(false);
+        };
+        self.share(entry, requested)
     }
 
     /// Makes `requested` answer with the frame at `existing`, sharing its generation and bytes.
@@ -320,6 +525,14 @@ impl<T> FrameStore<T> {
         if existing == &requested {
             return Ok(true);
         }
+        self.share(entry, requested)
+    }
+
+    fn share(
+        &mut self,
+        entry: Entry<T>,
+        requested: (String, i64),
+    ) -> Result<bool, WorkingSetOverBudget> {
         let generation = entry.generation;
         if self.pinned_frames.contains(&requested) {
             let others = self.pinned_generations(Some(&requested), None);
@@ -327,6 +540,14 @@ impl<T> FrameStore<T> {
         }
         if !self.frames.contains_key(&requested) && self.frames.len() >= MAX_VIDEO_FRAMES {
             self.evict_oldest_frame();
+        }
+        let replaced = !self.following.is_empty()
+            && self
+                .frames
+                .get(&requested)
+                .is_some_and(|old| old.generation != generation);
+        if replaced {
+            self.retire_following(&requested);
         }
         if let Some(old) = self.frames.insert(requested, entry)
             && old.generation != generation
@@ -388,7 +609,11 @@ impl<T> FrameStore<T> {
 
     /// Drops the frame at `source` and `time`; returns whether there was one.
     pub fn remove(&mut self, source: &str, time: i64) -> bool {
-        self.frames.remove(&(source.to_owned(), time)).is_some()
+        let key = (source.to_owned(), time);
+        if !self.following.is_empty() {
+            self.following.remove(&key);
+        }
+        self.frames.remove(&key).is_some()
     }
 
     /// Generations held, retired ones included.
@@ -416,6 +641,7 @@ impl<T> FrameStore<T> {
             .values()
             .chain(self.images.values())
             .chain(self.retired.values())
+            .chain(self.following.values().filter_map(Followed::entry))
             .filter(|entry| counted.insert(entry.generation))
             .fold(0_u64, |total, entry| {
                 total.saturating_add(bytes(entry.value.as_ref()))
@@ -432,12 +658,32 @@ impl<T> FrameStore<T> {
         let before_images = self.images.len();
         self.images
             .retain(|_, entry| entry.generation != generation);
-        retired || before_frames != self.frames.len() || before_images != self.images.len()
+        let before_following = self.following.len();
+        if before_following != 0 {
+            self.following.retain(|_, followed| {
+                followed
+                    .entry()
+                    .is_none_or(|entry| entry.generation != generation)
+            });
+            self.drop_unpresented();
+        }
+        retired
+            || before_frames != self.frames.len()
+            || before_images != self.images.len()
+            || before_following != self.following.len()
+    }
+
+    fn drop_unpresented(&mut self) {
+        if !self.following.is_empty() {
+            self.following
+                .retain(|key, _| self.frames.contains_key(key));
+        }
     }
 
     /// Drops everything.
     pub fn clear(&mut self) {
         self.frames.clear();
+        self.following.clear();
         self.images.clear();
         self.retired.clear();
     }
@@ -447,6 +693,11 @@ impl<T> FrameStore<T> {
         self.frames.retain(|_, entry| keep(&entry.value));
         self.images.retain(|_, entry| keep(&entry.value));
         self.retired.retain(|_, entry| keep(&entry.value));
+        if !self.following.is_empty() {
+            self.following
+                .retain(|_, followed| followed.entry().is_none_or(|entry| keep(&entry.value)));
+            self.drop_unpresented();
+        }
     }
 
     /// Keeps only the frames and images `keep` accepts, given their source. Retired entries
@@ -456,6 +707,14 @@ impl<T> FrameStore<T> {
             .retain(|(source, _), entry| keep(source, &entry.value));
         self.images
             .retain(|source, entry| keep(source, &entry.value));
+        if !self.following.is_empty() {
+            self.following.retain(|(source, _), followed| {
+                followed
+                    .entry()
+                    .is_none_or(|entry| keep(source, &entry.value))
+            });
+            self.drop_unpresented();
+        }
     }
 
     /// Keeps only the frames and images of sources `keep` accepts. Retired entries stay until
@@ -463,6 +722,7 @@ impl<T> FrameStore<T> {
     pub fn retain_sources(&mut self, keep: impl Fn(&str) -> bool) {
         self.frames.retain(|(source, _), _| keep(source));
         self.images.retain(|source, _| keep(source));
+        self.drop_unpresented();
     }
 
     /// Drops one source's frames and image after its media changed. Retired entries stay until
@@ -477,6 +737,7 @@ impl<T> FrameStore<T> {
     pub fn trim_before(&mut self, source: &str, before: i64) {
         self.frames
             .retain(|(kept, time), _| kept != source || *time >= before);
+        self.drop_unpresented();
     }
 
     fn retire(&mut self, entry: Entry<T>) {
@@ -494,6 +755,7 @@ impl<T> FrameStore<T> {
             .values()
             .chain(self.images.values())
             .chain(self.retired.values())
+            .chain(self.following.values().filter_map(Followed::entry))
             .map(|entry| entry.generation)
             .collect()
     }
@@ -507,6 +769,9 @@ impl<T> FrameStore<T> {
             .min_by_key(|(_, entry)| entry.generation)
             .map(|(key, _)| key.clone());
         if let Some(key) = key {
+            if !self.following.is_empty() {
+                self.following.remove(&key);
+            }
             self.frames.remove(&key);
         }
     }
