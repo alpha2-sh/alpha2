@@ -102,6 +102,24 @@ test("a clip shows the source instant the engine draws, reversed and ping-pong p
   }
 });
 
+test("a clip on a time curve shows the source instant the engine draws, outside its keyframes too", () => {
+  for (const c of corpus.timeCurves) {
+    const clip = clipOf(c);
+    const sides = `${c.timeMap.before ?? "hold"}/${c.timeMap.after ?? "hold"}`;
+    for (const [tick, shown] of c.cases)
+      assert.equal(
+        clipSourceTime(clip, tick, c.rate),
+        shown,
+        `${describe(c)} ${sides} at ${tick}`,
+      );
+  }
+});
+
+test("a time curve has no single inverse", () => {
+  const [c] = corpus.timeCurves;
+  assert.equal(clipTimelineTime(clipOf(c), c.source.start, c.rate), undefined);
+});
+
 test("a source time is first shown at the tick the timeline clock seeks to", () => {
   for (const c of corpus.sourceTimes) {
     const clip = clipOf(c);
