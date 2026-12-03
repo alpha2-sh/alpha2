@@ -73,5 +73,6 @@ pub use text_animation::{
 };
 pub use time_curve::{
     PieceMotion, SpeedPoint, TimeControlSegment, TimeCurve, TimeCurveError, TimeCurveSample,
-    TimePiece, clip_stretches, sample_time_curve, time_curve_from_speeds, time_curve_segments,
+    TimePiece, clip_stretches, insert_time_key, sample_time_curve, time_auto_tangents,
+    time_curve_from_speeds, time_curve_segments,
 };

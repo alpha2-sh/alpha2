@@ -7,8 +7,10 @@ use crate::keyed::{Placed, placed};
 use alpha2_model::{Extrapolation, Interpolation, TimeKeyframe, TimeMap, ValueBezier};
 use alpha2_time::{MediaTime, TimeRange};
 
+mod edits;
 mod services;
 
+pub use edits::{insert_time_key, time_auto_tangents};
 pub use services::{
     SpeedPoint, TimeControlSegment, TimeCurveError, TimeCurveSample, clip_stretches,
     sample_time_curve, time_curve_from_speeds, time_curve_segments,

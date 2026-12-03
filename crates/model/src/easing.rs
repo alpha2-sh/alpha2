@@ -480,13 +480,35 @@ impl ValueBezier {
         reason = "values and handles are stored as `f32`"
     )]
     pub fn between(self, from: f32, to: f32, start: f64, end: f64) -> (f32, f32, Self) {
+        let narrow = |value: f64| value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
+        let (low, high) = (
+            narrow(self.value(from, to, start)),
+            narrow(self.value(from, to, end)),
+        );
+        let part = self.part_between(
+            (f64::from(from), f64::from(to)),
+            (start, end),
+            (f64::from(low), f64::from(high)),
+        );
+        (low, high, part)
+    }
+
+    /// The curve of the part of the segment between `ends` from linear progress `span.0` to
+    /// `span.1`, for a segment between `part_ends`: the values a keyframe at each end of the
+    /// part holds. The part's two inner control points stay where they are.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "handles are stored as `f32`"
+    )]
+    pub fn part_between(self, ends: (f64, f64), span: (f64, f64), part_ends: (f64, f64)) -> Self {
         let time = self.weights().map(|(x1, x2)| TimeCurve::new(x1, x2));
         let parameter = |progress: f64| {
             time.map_or(progress.clamp(0.0, 1.0), |time| {
                 time.parameter_within(progress)
             })
         };
-        let (u, v) = (parameter(start), parameter(end));
+        let (u, v) = (parameter(span.0), parameter(span.1));
         let part = |points: [f64; 4]| {
             [
                 blossom(points, u, u, u),
@@ -496,11 +518,7 @@ impl ValueBezier {
             ]
         };
         let narrow = |value: f64| value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
-        let (low, high) = (
-            narrow(self.value(from, to, start)),
-            narrow(self.value(from, to, end)),
-        );
-        let (from, to) = (f64::from(from), f64::from(to));
+        let (from, to) = ends;
         let y = part([
             from,
             from + f64::from(self.leave),
@@ -512,13 +530,12 @@ impl ValueBezier {
             let width = x[3] - x[0];
             (width > 0.0).then(|| settle_time_handles((x[1] - x[0]) / width, (x[2] - x[0]) / width))
         });
-        let curve = Self {
+        Self {
             x1: weights.map(|(x1, _)| x1),
-            leave: narrow(y[1] - f64::from(low)),
+            leave: narrow(y[1] - part_ends.0),
             x2: weights.map(|(_, x2)| x2),
-            arrive: narrow(y[2] - f64::from(high)),
-        };
-        (low, high, curve)
+            arrive: narrow(y[2] - part_ends.1),
+        }
     }
 
     /// The curve of the same segment played backwards, from its right keyframe to its left.
@@ -538,15 +555,24 @@ impl ValueBezier {
     /// The same curve between other end values: its control points stay where they are while
     /// the segment's ends move from `from`, `to` to `new_from`, `new_to`.
     #[must_use]
+    pub fn rebased(self, from: f32, to: f32, new_from: f32, new_to: f32) -> Self {
+        self.rebased_between(
+            (f64::from(from), f64::from(to)),
+            (f64::from(new_from), f64::from(new_to)),
+        )
+    }
+
+    /// [`Self::rebased`] between ends of any size.
+    #[must_use]
     #[expect(
         clippy::cast_possible_truncation,
         reason = "clamped to the `f32` range first"
     )]
-    pub fn rebased(self, from: f32, to: f32, new_from: f32, new_to: f32) -> Self {
+    pub fn rebased_between(self, ends: (f64, f64), new_ends: (f64, f64)) -> Self {
         let narrow = |value: f64| value.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32;
         Self {
-            leave: narrow(f64::from(from) + f64::from(self.leave) - f64::from(new_from)),
-            arrive: narrow(f64::from(to) + f64::from(self.arrive) - f64::from(new_to)),
+            leave: narrow(ends.0 + f64::from(self.leave) - new_ends.0),
+            arrive: narrow(ends.1 + f64::from(self.arrive) - new_ends.1),
             ..self
         }
     }
