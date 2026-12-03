@@ -604,6 +604,30 @@ test("clip.update marks a clip motion_blur and false stays implicit", () => {
   assert.equal(clip().motion_blur, true);
 });
 
+test("clip.update makes a clip mix frames and hold stays implicit", () => {
+  const editor = createEditor({ document: simple() });
+  const clip = () => editor.document.project.timeline.tracks[0].clips[0];
+  editor.dispatch({
+    type: "clip.update",
+    id: "c",
+    patch: { frame_interpolation: "mix" },
+  });
+  assert.equal(clip().frame_interpolation, "mix");
+  assert.deepEqual(validateProject(editor.document.project), []);
+  editor.dispatch({
+    type: "clip.update",
+    id: "c",
+    patch: { frame_interpolation: "hold" },
+  });
+  assert.equal(
+    "frame_interpolation" in clip(),
+    false,
+    "hold is the default the engine omits",
+  );
+  assert.equal(editor.undo(), true);
+  assert.equal(clip().frame_interpolation, "mix");
+});
+
 test("a document that validates saves to a file that opens again", () => {
   // Indented, many small deep objects would take several times their compact size.
   const cues = Array.from({ length: 1_400_000 }, (_, i) => ({ t: i }));
