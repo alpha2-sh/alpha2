@@ -17558,5 +17558,2335 @@
       },
       "skipped": ["matte_source"]
     }
+  },
+  {
+    "name": "split-a-curve-clip-keeps-its-keys-and-source-range",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 10000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 40000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "split",
+    "arguments": { "clip": "A", "at": 48000, "newId": "A2" },
+    "expected": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 48000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 10000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 40000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "A2",
+                "source_id": "v1",
+                "timeline_range": { "start": 48000, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 40000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "timeline": { "tracks": "all" },
+    "engine": {
+      "request": {
+        "op": "split_at",
+        "times": { "list": [48000], "anchor": { "type": "timeline" } },
+        "target": { "clips": ["A"] }
+      }
+    }
+  },
+  {
+    "name": "split-a-repeating-curve-keeps-its-period",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 30000,
+                      "source_time": 0,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 45000,
+                      "source_time": 30000,
+                      "interpolation": {
+                        "type": "cubic_bezier",
+                        "x1": 0.42,
+                        "y1": 0,
+                        "x2": 0.58,
+                        "y2": 1
+                      }
+                    },
+                    {
+                      "time": 60000,
+                      "source_time": 60000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ],
+                  "before": "ping_pong",
+                  "after": "repeat"
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "split",
+    "arguments": { "clip": "A", "at": 76000, "newId": "A2" },
+    "expected": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 76000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 30000,
+                      "source_time": 0,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 45000,
+                      "source_time": 30000,
+                      "interpolation": {
+                        "type": "cubic_bezier",
+                        "x1": 0.42,
+                        "y1": 0,
+                        "x2": 0.58,
+                        "y2": 1
+                      }
+                    },
+                    {
+                      "time": 60000,
+                      "source_time": 60000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ],
+                  "before": "ping_pong",
+                  "after": "repeat"
+                }
+              },
+              {
+                "id": "A2",
+                "source_id": "v1",
+                "timeline_range": { "start": 76000, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 30000,
+                      "source_time": 0,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 45000,
+                      "source_time": 30000,
+                      "interpolation": {
+                        "type": "cubic_bezier",
+                        "x1": 0.42,
+                        "y1": 0,
+                        "x2": 0.58,
+                        "y2": 1
+                      }
+                    },
+                    {
+                      "time": 60000,
+                      "source_time": 60000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ],
+                  "before": "ping_pong",
+                  "after": "repeat"
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "timeline": { "tracks": "all" },
+    "engine": {
+      "request": {
+        "op": "split_at",
+        "times": { "list": [76000], "anchor": { "type": "timeline" } },
+        "target": { "clips": ["A"] }
+      }
+    }
+  },
+  {
+    "name": "trim-the-end-of-a-curve-clip-keeps-its-source-range",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 10000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 40000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "trim",
+    "arguments": { "clip": "A", "edge": "end", "to": 80000 },
+    "expected": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 80000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 10000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 40000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "trim-the-start-of-a-curve-clip-keeps-its-source-range",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 10000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 40000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "trim",
+    "arguments": { "clip": "A", "edge": "start", "to": 20000 },
+    "expected": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 20000, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 10000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 40000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "trim-extends-a-curve-clip-past-its-keys",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 300000,
+                      "source_time": 120000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 360000,
+                      "source_time": 180000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "trim",
+    "arguments": { "clip": "C", "edge": "start", "to": 250000 },
+    "expected": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 250000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 300000,
+                      "source_time": 120000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 360000,
+                      "source_time": 180000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "slip-a-curve-clip-moves-its-key-values",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 10000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 40000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "slip",
+    "arguments": { "clip": "A", "delta": 20000 },
+    "expected": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 40000,
+                      "source_time": 110000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 50000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "slip-a-curve-clip-past-its-source-range",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 10000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 40000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "slip",
+    "arguments": { "clip": "A", "delta": 30001 },
+    "error": "outside_source"
+  },
+  {
+    "name": "slip-a-curve-clip-before-its-source-range",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 10000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 40000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "slip",
+    "arguments": { "clip": "A", "delta": -10001 },
+    "error": "outside_source"
+  },
+  {
+    "name": "move-a-curve-clip-moves-its-keys",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 290000,
+                      "source_time": 120000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 330000,
+                      "source_time": 180000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 360000,
+                      "source_time": 150000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ],
+                  "before": "linear"
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "move",
+    "arguments": { "clip": "C", "to": 400000 },
+    "expected": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 400000, "end": 460000 },
+                "source_range": { "start": 120000, "end": 180000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 390000,
+                      "source_time": 120000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 430000,
+                      "source_time": 180000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 460000,
+                      "source_time": 150000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ],
+                  "before": "linear"
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "ripple-delete-before-a-curve-clip-moves-its-keys",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 300000,
+                      "source_time": 120000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 360000,
+                      "source_time": 180000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "rippleDelete",
+    "arguments": { "clip": "B" },
+    "expected": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 180000, "end": 240000 },
+                "source_range": { "start": 120000, "end": 180000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 180000,
+                      "source_time": 120000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 240000,
+                      "source_time": 180000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "slide-extends-a-curve-clip-beside-it",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 10000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 40000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "slide",
+    "arguments": { "clip": "B", "delta": 10000 },
+    "expected": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 130000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 10000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 40000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 130000, "end": 250000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "retime-a-curve-clip-scales-its-key-times-and-keeps-other-keyframes",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 10000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 40000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                },
+                "visual": {
+                  "opacity": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 0,
+                        "value": 0,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 30000,
+                        "value": 1,
+                        "interpolation": { "type": "hold" }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "retime",
+    "arguments": { "clip": "A", "duration": 60000, "keyframes": "keep" },
+    "expected": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 60000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 10000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 20000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 60000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                },
+                "visual": {
+                  "opacity": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 0,
+                        "value": 0,
+                        "interpolation": { "type": "linear" }
+                      },
+                      {
+                        "time": 30000,
+                        "value": 1,
+                        "interpolation": { "type": "hold" }
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "retime-a-repeating-curve-scales-its-period",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 300000,
+                      "source_time": 120000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 307500,
+                      "source_time": 170000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 315000,
+                      "source_time": 180000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ],
+                  "after": "repeat"
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "retime",
+    "arguments": { "clip": "C", "duration": 150000 },
+    "expected": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 450000 },
+                "source_range": { "start": 120000, "end": 180000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 300000,
+                      "source_time": 120000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 318750,
+                      "source_time": 170000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 337500,
+                      "source_time": 180000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ],
+                  "after": "repeat"
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "retime-would-give-two-keys-of-a-time-curve-one-tick",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 0,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 1,
+                      "source_time": 10,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 120000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "retime",
+    "arguments": { "clip": "A", "duration": 60000 },
+    "error": "collapsed_time_map"
+  },
+  {
+    "name": "retime-a-curve-clip-in-reverse",
+    "project": {
+      "schema_version": 1,
+      "id": "edit",
+      "name": "Edit",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [
+        { "id": "v1", "kind": "video", "locator": "a.mp4" },
+        { "id": "v2", "kind": "video", "locator": "b.mp4" },
+        { "id": "a1", "kind": "audio", "locator": "c.m4a" }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "A",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 120000 },
+                "source_range": { "start": 0, "end": 120000 },
+                "time_map": {
+                  "type": "curve",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 10000,
+                      "interpolation": { "type": "linear" }
+                    },
+                    {
+                      "time": 40000,
+                      "source_time": 90000,
+                      "interpolation": {
+                        "type": "value_bezier",
+                        "leave": 40000,
+                        "arrive": -5000
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 30000,
+                      "interpolation": { "type": "linear" }
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "B",
+                "source_id": "v2",
+                "timeline_range": { "start": 120000, "end": 240000 },
+                "source_range": { "start": 0, "end": 120000 }
+              },
+              {
+                "id": "C",
+                "source_id": "v1",
+                "timeline_range": { "start": 300000, "end": 360000 },
+                "source_range": { "start": 120000, "end": 180000 }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "Audio",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "M",
+                "source_id": "a1",
+                "timeline_range": { "start": 0, "end": 240000 },
+                "source_range": { "start": 0, "end": 240000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "operation": "retime",
+    "arguments": { "clip": "A", "duration": 120000, "reverse": true },
+    "error": "unsupported_time_map"
   }
 ]
