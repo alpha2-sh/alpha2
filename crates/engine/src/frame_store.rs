@@ -465,6 +465,28 @@ impl<T> FrameStore<T> {
         !self.following.is_empty() && self.following.contains_key(&(source.to_owned(), time))
     }
 
+    /// A key of `source` that keeps the frame presented at `pts` ticks and which of its two frames
+    /// that is. Only keys holding the frame after their own are looked at.
+    #[must_use]
+    pub fn kept_at(&self, source: &str, pts: i64) -> Option<((String, i64), KeptFrame)> {
+        self.following.iter().find_map(|(key, followed)| {
+            let Followed::Frame {
+                presented_at, at, ..
+            } = followed
+            else {
+                return None;
+            };
+            let kept = if *presented_at == pts {
+                KeptFrame::Presented
+            } else if *at == pts {
+                KeptFrame::Following
+            } else {
+                return None;
+            };
+            (key.0 == source).then(|| (key.clone(), kept))
+        })
+    }
+
     fn follow(&mut self, key: (String, i64), entry: Entry<T>, times: FramePair) {
         let generation = entry.generation;
         let old = self.following.insert(

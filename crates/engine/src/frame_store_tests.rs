@@ -501,6 +501,16 @@ fn one_upload_serves_as_the_frame_after_one_key_and_the_frame_of_another() {
         .expect("fits")
         .expect("stored");
     assert_eq!(
+        store.kept_at("video", PAIR.presented_at),
+        Some((key(1_000), KeptFrame::Presented))
+    );
+    assert_eq!(
+        store.kept_at("video", PAIR.at),
+        Some((key(1_000), KeptFrame::Following))
+    );
+    assert_eq!(store.kept_at("video", 2_000), None);
+    assert_eq!(store.kept_at("other", PAIR.at), None);
+    assert_eq!(
         store.alias_kept((&key(1_000), KeptFrame::Following), key(4_000)),
         Ok(true)
     );

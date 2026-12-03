@@ -20,7 +20,7 @@ use super::prepare::{GpuSource, SurfaceImport, prepare_cpu, prepare_gpu};
 use crate::cursor::{CursorReads, DecodeCursorKey, decode_cursor_key};
 use crate::encode::{LentBuffer, PlaneBuffer};
 use crate::video_stream::{BackendImage, DroppedLayer, FrameFacts, StreamFrame, SurfaceLease};
-use alpha2_engine::frame_store::FrameStore;
+use alpha2_engine::frame_store::{FramePair, FrameStore, WorkingSetOverBudget};
 
 /// Steps an export may wait on the same frame, refilling between them, before it fails: a frame
 /// still missing after this many refills will not arrive.
@@ -42,6 +42,17 @@ pub enum SourceFrame {
     Cpu(Arc<DecodedVideoFrame>),
     /// A decoder surface, for the GPU renderer only.
     Surface(SurfaceFrame),
+}
+
+impl SourceFrame {
+    /// When the frame is presented.
+    #[must_use]
+    pub fn pts(&self) -> MediaTime {
+        match self {
+            Self::Cpu(frame) => frame.pts,
+            Self::Surface(surface) => surface.facts.pts,
+        }
+    }
 }
 
 /// A decoder surface and the import that turns it into a GPU source.
@@ -78,6 +89,21 @@ pub trait SourceFrames {
         index: u64,
         cancel: &CancelToken,
     ) -> Result<Option<SourceFrame>, String>;
+
+    /// The frame after the one [`Self::frame`] just answered for `need`, asked for a need that
+    /// follows ([`FrameNeed::following`]). `None` when that frame is its source's last, which is
+    /// also what the default answers: the clip then holds its frame.
+    ///
+    /// # Errors
+    /// A source that cannot be decoded there, with the reason.
+    fn following(
+        &mut self,
+        _need: &FrameNeed,
+        _index: u64,
+        _cancel: &CancelToken,
+    ) -> Result<Option<SourceFrame>, String> {
+        Ok(None)
+    }
 
     /// Lets go of what only frames before timeline `time` read; called before the frame at `time`
     /// is decoded.
@@ -295,6 +321,100 @@ impl SourceFrameCache {
         match self {
             Self::Gpu(store) => store.get(source, time).is_some(),
             Self::Cpu(store) => store.get(source, time).is_some(),
+        }
+    }
+
+    fn follows(&self, source: &str, time: i64) -> bool {
+        match self {
+            Self::Gpu(store) => store.follows(source, time),
+            Self::Cpu(store) => store.follows(source, time),
+        }
+    }
+
+    fn insert(&mut self, key: (String, i64), frame: Prepared) -> Result<(), WorkingSetOverBudget> {
+        match (self, frame) {
+            (Self::Gpu(store), Prepared::Gpu(frame)) => store.insert(key, frame).map(|_| ()),
+            (Self::Cpu(store), Prepared::Cpu(frame)) => store.insert(key, frame).map(|_| ()),
+            _ => unreachable!("the store matches the renderer"),
+        }
+    }
+
+    fn insert_following(
+        &mut self,
+        key: (String, i64),
+        frame: Prepared,
+        times: FramePair,
+    ) -> Result<(), WorkingSetOverBudget> {
+        match (self, frame) {
+            (Self::Gpu(store), Prepared::Gpu(frame)) => {
+                store.insert_following(key, frame, times).map(|_| ())
+            }
+            (Self::Cpu(store), Prepared::Cpu(frame)) => {
+                store.insert_following(key, frame, times).map(|_| ())
+            }
+            _ => unreachable!("the store matches the renderer"),
+        }
+    }
+
+    fn share(
+        &mut self,
+        pts: i64,
+        key: &(String, i64),
+        times: Option<FramePair>,
+    ) -> Result<bool, WorkingSetOverBudget> {
+        macro_rules! share {
+            ($store:expr) => {{
+                let Some((existing, kept)) = $store.kept_at(&key.0, pts) else {
+                    return Ok(false);
+                };
+                match times {
+                    Some(times) => $store.alias_following((&existing, kept), key.clone(), times),
+                    None => $store.alias_kept((&existing, kept), key.clone()),
+                }
+            }};
+        }
+        match self {
+            Self::Gpu(store) => share!(store),
+            Self::Cpu(store) => share!(store),
+        }
+    }
+
+    fn set_last(&mut self, key: (String, i64)) {
+        match self {
+            Self::Gpu(store) => store.set_last(key),
+            Self::Cpu(store) => store.set_last(key),
+        };
+    }
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "moved once into the store, which keeps the value itself"
+)]
+enum Prepared {
+    Gpu(GpuSource),
+    Cpu(CpuSource),
+}
+
+fn prepare(
+    renderer: ExportRenderer<'_>,
+    size: RenderSize,
+    color: ColorPolicy,
+    frame: SourceFrame,
+) -> Result<Prepared, String> {
+    match (renderer, frame) {
+        (ExportRenderer::Gpu(renderer), SourceFrame::Cpu(frame)) => {
+            prepare_gpu(renderer, size, color, &frame).map(Prepared::Gpu)
+        }
+        (ExportRenderer::Gpu(renderer), SourceFrame::Surface(surface)) => surface
+            .import
+            .prepare(renderer, size, color, &surface.facts, &surface.lease)
+            .map(Prepared::Gpu),
+        (ExportRenderer::Cpu(renderer), SourceFrame::Cpu(frame)) => {
+            prepare_cpu(renderer, size, color, frame).map(Prepared::Cpu)
+        }
+        (ExportRenderer::Cpu(_), SourceFrame::Surface(_)) => {
+            Err("the decoder produced a GPU surface, which the CPU renderer cannot draw".into())
         }
     }
 }
@@ -527,58 +647,48 @@ fn fill(
     let mut done = HashSet::new();
     for need in needs {
         let key = (need.source_id.as_str().to_owned(), need.media_time.ticks());
-        if !done.insert(key.clone()) || store.holds(&key.0, key.1) {
+        if !done.insert(key.clone())
+            || (store.holds(&key.0, key.1) && (!need.following || store.follows(&key.0, key.1)))
+        {
             continue;
         }
         let failed = |reason: String| ExportError::Source {
             source: need.source_id.clone(),
             reason,
         };
-        let Some(frame) = sources.frame(need, index, cancel).map_err(failed)? else {
-            continue;
-        };
-        let inserted = match (store as &mut SourceFrameCache, renderer, frame) {
-            (
-                SourceFrameCache::Gpu(store),
-                ExportRenderer::Gpu(renderer),
-                SourceFrame::Cpu(frame),
-            ) => {
-                let prepared = prepare_gpu(renderer, size, color, &frame).map_err(failed)?;
-                store.insert(key, prepared).map(|_| ())
-            }
-            (
-                SourceFrameCache::Gpu(store),
-                ExportRenderer::Gpu(renderer),
-                SourceFrame::Surface(surface),
-            ) => {
-                let prepared = surface
-                    .import
-                    .prepare(renderer, size, color, &surface.facts, &surface.lease)
-                    .map_err(failed)?;
-                store.insert(key, prepared).map(|_| ())
-            }
-            (
-                SourceFrameCache::Cpu(store),
-                ExportRenderer::Cpu(renderer),
-                SourceFrame::Cpu(frame),
-            ) => {
-                let prepared = prepare_cpu(renderer, size, color, frame).map_err(failed)?;
-                store.insert(key, prepared).map(|_| ())
-            }
-            (SourceFrameCache::Cpu(_), ExportRenderer::Cpu(_), SourceFrame::Surface(_)) => {
-                return Err(failed(
-                    "the decoder produced a GPU surface, which the CPU renderer cannot draw".into(),
-                ));
-            }
-            _ => unreachable!("the store matches the renderer"),
-        };
-        inserted.map_err(|over| {
+        let over = |over: WorkingSetOverBudget| {
             failed(format!(
                 "the frame's sources need {} bytes, over the {} byte budget",
                 over.needed(),
                 over.budget
             ))
-        })?;
+        };
+        let Some(frame) = sources.frame(need, index, cancel).map_err(failed)? else {
+            continue;
+        };
+        if !need.following {
+            let prepared = prepare(renderer, size, color, frame).map_err(failed)?;
+            store.insert(key, prepared).map_err(over)?;
+            continue;
+        }
+        let after = sources.following(need, index, cancel).map_err(failed)?;
+        let presented_at = frame.pts().ticks();
+        if !store.share(presented_at, &key, None).map_err(over)? {
+            let prepared = prepare(renderer, size, color, frame).map_err(failed)?;
+            store.insert(key.clone(), prepared).map_err(over)?;
+        }
+        let Some(after) = after else {
+            store.set_last(key);
+            continue;
+        };
+        let times = FramePair {
+            presented_at,
+            at: after.pts().ticks(),
+        };
+        if !store.share(times.at, &key, Some(times)).map_err(over)? {
+            let prepared = prepare(renderer, size, color, after).map_err(failed)?;
+            store.insert_following(key, prepared, times).map_err(over)?;
+        }
     }
     Ok(())
 }
@@ -623,6 +733,7 @@ pub enum SourceStream {
 struct Cursor {
     stream: SourceStream,
     last: Option<(MediaTime, StreamFrame)>,
+    following: Option<StreamFrame>,
     used: u64,
 }
 
@@ -783,6 +894,7 @@ where
                 Cursor {
                     stream,
                     last: None,
+                    following: None,
                     used: index,
                 },
             );
@@ -800,14 +912,64 @@ where
         let time = need.media_time;
         let frame = match entry.last.take() {
             Some((previous, frame)) if crate::cursor::decodes_on(previous, time) => {
-                decode_forward(stream, time, Some(frame), cancel)?
+                decode_forward(stream, time, Some(frame), &mut entry.following, cancel)?
             }
-            _ => stream
-                .seek(time, cancel)
-                .map_err(|error| error.to_string())?,
+            _ => {
+                entry.following = None;
+                stream
+                    .seek(time, cancel)
+                    .map_err(|error| error.to_string())?
+            }
         };
         entry.last = Some((time, frame.clone()));
         source_frame(frame, self.surfaces.as_ref()).map(Some)
+    }
+
+    fn following(
+        &mut self,
+        need: &FrameNeed,
+        index: u64,
+        cancel: &CancelToken,
+    ) -> Result<Option<SourceFrame>, String> {
+        let cursor = decode_cursor_key(need);
+        #[cfg(not(feature = "providers"))]
+        let _ = index;
+        #[cfg(feature = "providers")]
+        if let Some(providers) = self
+            .providers
+            .as_ref()
+            .filter(|providers| providers.supplies(&need.source_id))
+        {
+            let shown = providers
+                .frame(&cursor, need.media_time, index)
+                .map_err(|error| error.to_string())?;
+            return providers
+                .following_watched(&cursor, &shown, index, None::<&crate::providers::Unwatched>)
+                .map(|frame| frame.map(|frame| SourceFrame::Cpu(Arc::new(frame))))
+                .map_err(|error| error.to_string());
+        }
+        let Some(entry) = self.streams.get_mut(&cursor) else {
+            return Ok(None);
+        };
+        let SourceStream::Video(stream) = &mut entry.stream else {
+            return Ok(None);
+        };
+        if !matches!(entry.last, Some((time, _)) if time == need.media_time) {
+            return Ok(None);
+        }
+        if entry.following.is_none()
+            && stream
+                .peek_pts(cancel)
+                .map_err(|error| error.to_string())?
+                .is_some()
+        {
+            entry.following = stream.next(cancel).map_err(|error| error.to_string())?;
+        }
+        entry
+            .following
+            .clone()
+            .map(|frame| source_frame(frame, self.surfaces.as_ref()))
+            .transpose()
     }
 
     fn release_finished(&mut self, time: MediaTime) {
@@ -832,6 +994,10 @@ where
                             .last
                             .as_ref()
                             .map_or(0, |(_, frame)| frame.retained_bytes())
+                        + cursor
+                            .following
+                            .as_ref()
+                            .map_or(0, StreamFrame::retained_bytes)
                 }
                 SourceStream::Still(still) if stills.insert(Arc::as_ptr(still)) => still
                     .planes
@@ -873,11 +1039,16 @@ fn decode_forward(
     stream: &mut crate::video_stream::VideoStream,
     time: MediaTime,
     previous: Option<StreamFrame>,
+    following: &mut Option<StreamFrame>,
     cancel: &CancelToken,
 ) -> Result<StreamFrame, String> {
     let deadline = time.presentation_deadline(stream.presentation_slack());
     let mut shown = previous;
-    while let Some(pts) = stream.peek_pts(cancel).map_err(|error| error.to_string())?
+    if let Some(kept) = following.take_if(|kept| kept.facts.pts <= deadline) {
+        shown = Some(kept);
+    }
+    while following.is_none()
+        && let Some(pts) = stream.peek_pts(cancel).map_err(|error| error.to_string())?
         && pts <= deadline
     {
         shown = stream.next(cancel).map_err(|error| error.to_string())?;
