@@ -2206,6 +2206,11 @@ fn speed_points_refuse_what_a_changing_speed_cannot_be() {
         .map(|index| json!({"at": index, "speed": 1}))
         .collect::<Vec<_>>();
     refused(json!({"speed_points": many}), "speed_points", "more than");
+    refused(
+        json!({"speed_points": [{"at": 0, "speed": 1e9}]}),
+        "speed_points",
+        "less than one tick",
+    );
 
     assert!(video_clips(&json!({"speed": 1, "speed_points": one})).is_ok());
     assert!(

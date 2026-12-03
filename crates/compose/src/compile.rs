@@ -3311,6 +3311,12 @@ fn played_range(
             |error| ComposeError::new(&format!("{path}.speed_points"), error.to_string()),
         )?;
     let reached = reached.ticks();
+    if reached > end {
+        return Err(ComposeError::new(
+            &format!("{path}.speed_points"),
+            "the speeds play the whole video in less than one tick",
+        ));
+    }
     Ok((
         range(first, reached.max(first + 1)),
         time_map,
