@@ -93,6 +93,13 @@ export interface CurvesBinding {
     maxPoints: number,
   ): string;
   materializeCurve(animationJson: string, start: number, end: number): string;
+  pathToKeys(
+    pointJson: string,
+    start: number,
+    end: number,
+    width: number,
+    height: number,
+  ): string;
   timeCurveFromSpeeds(sourceStart: number, pointsJson: string): string;
   sampleTimeCurve(
     clipJson: string,
@@ -423,6 +430,35 @@ export function materializeCurve(
   return JSON.parse(
     binding.materializeCurve(JSON.stringify(animation), range.start, range.end),
   ) as Animated<number>;
+}
+
+/**
+ * Position keyframes that show what a position on a path (`mode: "path"`) shows over `range`, in a
+ * picture of `size`: the same path at the same speed, as an editor's "convert to keyframes".
+ *
+ * Next to a cut, where the distance turns back or passes a vertex between two ticks, the result is
+ * off by at most the travel of one tick. Both sides of the result hold. A keyed position points the
+ * way it travels, so where the distance backs up, `orient: "path"` turns half a turn from what the
+ * path position shows. A constant distance gives a constant position.
+ *
+ * @throws When `position` is not on a path, its distance is bound to data, or the result would hold
+ * more than `MAX_KEYFRAMES` keyframes.
+ */
+export function pathToKeys(
+  binding: CurvesBinding,
+  position: AnimatedPoint,
+  range: TickRange,
+  size: PictureSize,
+): AnimatedPoint {
+  return JSON.parse(
+    binding.pathToKeys(
+      JSON.stringify(position),
+      range.start,
+      range.end,
+      size.width,
+      size.height,
+    ),
+  ) as AnimatedPoint;
 }
 
 /**

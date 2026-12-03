@@ -1438,3 +1438,218 @@ fn a_key_without_a_value_axis_cuts_a_table_and_refuses_a_staircase() {
         Err(CurveError::LevelSegment)
     );
 }
+
+mod path_keys {
+    use super::*;
+    use alpha2_model::{DataBinding, MotionPath, Path, PathVertex, Subpath};
+
+    const ASPECT: f64 = 16.0 / 9.0;
+    const END: i64 = 120_000;
+
+    fn vertex(point: (f32, f32), in_tangent: (f32, f32), out_tangent: (f32, f32)) -> PathVertex {
+        PathVertex {
+            point: Vec2::new(point.0, point.1),
+            in_tangent: Vec2::new(in_tangent.0, in_tangent.1),
+            out_tangent: Vec2::new(out_tangent.0, out_tangent.1),
+        }
+    }
+
+    fn motion(closed: bool, distance: Animated<f32>) -> MotionPath {
+        MotionPath {
+            path: Path {
+                subpaths: vec![Subpath {
+                    closed,
+                    vertices: vec![
+                        vertex((0.1, 0.2), (0.0, 0.0), (0.3, -0.1)),
+                        vertex((0.6, 0.7), (-0.1, -0.2), (0.0, 0.0)),
+                        vertex((0.9, 0.3), (0.0, 0.0), (0.05, -0.2)),
+                    ],
+                }],
+            },
+            distance,
+        }
+    }
+
+    fn on_screen(position: &AnimatedPoint, tick: i64) -> (f64, f64) {
+        let point = sample_point(position, MediaTime(tick), ASPECT, &NONE);
+        (f64::from(point.x) * ASPECT, f64::from(point.y))
+    }
+
+    fn apart(a: (f64, f64), b: (f64, f64)) -> f64 {
+        libm::hypot(a.0 - b.0, a.1 - b.1)
+    }
+
+    fn traced(name: &str, motion: &MotionPath, range: TimeRange) -> AnimatedPoint {
+        let keys = path_to_keys(motion, range, ASPECT).expect("keys");
+        let original = AnimatedPoint::Path(Box::new(motion.clone()));
+        let mut ticks: Vec<i64> = (range.start().ticks()..range.end().ticks())
+            .step_by(331)
+            .collect();
+        if let AnimatedPoint::Keyframes { keyframes, .. } = &keys {
+            for key in keyframes {
+                let tick = key.time.ticks();
+                ticks.extend([tick - 1, tick, tick + 1]);
+            }
+        }
+        ticks.retain(|tick| range.contains(MediaTime(*tick)));
+        let (mut miss, mut tick_travel) = (0.0_f64, 0.0_f64);
+        for tick in ticks {
+            let want = on_screen(&original, tick);
+            miss = miss.max(apart(want, on_screen(&keys, tick)));
+            tick_travel = tick_travel.max(apart(want, on_screen(&original, tick + 1)));
+        }
+        assert!(
+            miss <= tick_travel + 1e-6,
+            "{name}: off by {miss}, a tick travels {tick_travel}"
+        );
+        keys
+    }
+
+    fn whole() -> TimeRange {
+        TimeRange::new(MediaTime(0), MediaTime(END)).expect("a range")
+    }
+
+    #[test]
+    fn keys_trace_the_path_at_its_speed() {
+        let overshoot = CubicBezier::new(0.3, -0.6, 0.7, 1.6);
+        let distances = [
+            (
+                "linear",
+                keyed(&[
+                    (0, 0.0, Interpolation::Linear),
+                    (END, 1.0, Interpolation::Hold),
+                ]),
+            ),
+            (
+                "an overshooting timing curve",
+                keyed(&[
+                    (0, 0.0, Interpolation::CubicBezier(overshoot)),
+                    (END, 1.0, Interpolation::Hold),
+                ]),
+            ),
+            (
+                "a value curve out and back",
+                keyed(&[
+                    (
+                        0,
+                        0.3,
+                        Interpolation::ValueBezier(ValueBezier::unweighted(0.9, 0.9)),
+                    ),
+                    (END, 0.3, Interpolation::Hold),
+                ]),
+            ),
+            (
+                "a table that turns",
+                keyed(&[
+                    (
+                        0,
+                        0.1,
+                        Interpolation::Points {
+                            points: vec![
+                                EasingPoint { x: 0.3, y: 1.2 },
+                                EasingPoint { x: 0.6, y: 0.4 },
+                            ],
+                        },
+                    ),
+                    (END, 0.9, Interpolation::Hold),
+                ]),
+            ),
+            (
+                "steps then a hold",
+                keyed(&[
+                    (
+                        0,
+                        0.0,
+                        Interpolation::Steps(Steps {
+                            count: 3,
+                            position: StepPosition::End,
+                        }),
+                    ),
+                    (60_000, 0.8, Interpolation::Hold),
+                    (90_000, 0.2, Interpolation::Linear),
+                    (END, 0.4, Interpolation::Hold),
+                ]),
+            ),
+        ];
+        for (name, distance) in distances {
+            traced(name, &motion(false, distance), whole());
+        }
+    }
+
+    #[test]
+    fn a_closed_path_wraps_and_a_repeat_is_written_out() {
+        let distance = extrapolated(
+            &[
+                (0, -0.25, Interpolation::Linear),
+                (40_000, 1.5, Interpolation::Hold),
+            ],
+            Extrapolation::Hold,
+            Extrapolation::PingPong,
+        );
+        let keys = traced("ping pong", &motion(true, distance), whole());
+        let AnimatedPoint::Keyframes { before, after, .. } = keys else {
+            panic!("keys");
+        };
+        assert_eq!((before, after), (Extrapolation::Hold, Extrapolation::Hold));
+    }
+
+    #[test]
+    fn keys_fall_on_the_vertices_and_the_ends() {
+        let linear = keyed(&[
+            (0, 0.0, Interpolation::Linear),
+            (END, 1.0, Interpolation::Hold),
+        ]);
+        let keys = traced("linear", &motion(false, linear), whole());
+        let AnimatedPoint::Keyframes { keyframes, .. } = keys else {
+            panic!("keys");
+        };
+        let values: Vec<(f32, f32)> = keyframes
+            .iter()
+            .map(|key| (key.value.x, key.value.y))
+            .collect();
+        assert_eq!(values.len(), 3, "{values:?}");
+        assert_eq!(values[0], (0.1, 0.2));
+        assert!(
+            (values[1].0 - 0.6).abs() < 1e-4 && (values[1].1 - 0.7).abs() < 1e-4,
+            "{values:?}"
+        );
+        assert_eq!(values[2], (0.9, 0.3));
+        assert!(keyframes[1].out_tangent.is_zero() && keyframes[2].in_tangent.is_zero());
+        assert!(!keyframes[0].out_tangent.is_zero() && !keyframes[1].in_tangent.is_zero());
+    }
+
+    #[test]
+    fn a_distance_round_a_closed_path_too_often_is_refused() {
+        let spinning = keyed(&[
+            (0, 0.0, Interpolation::Linear),
+            (END, 1e9, Interpolation::Hold),
+        ]);
+        assert_eq!(
+            path_to_keys(&motion(true, spinning), whole(), ASPECT),
+            Err(CurveError::TooManyKeys)
+        );
+    }
+
+    #[test]
+    fn a_constant_distance_is_a_constant_position_and_data_is_refused() {
+        let held = path_to_keys(
+            &motion(false, Animated::Constant { value: 0.0 }),
+            whole(),
+            ASPECT,
+        );
+        assert_eq!(
+            held,
+            Ok(AnimatedPoint::Constant {
+                value: Vec2::new(0.1, 0.2)
+            })
+        );
+        let bound = Animated::Data(Box::new(
+            serde_json::from_str::<DataBinding>(r#"{ "data": "d", "channel": "x" }"#)
+                .expect("a binding"),
+        ));
+        assert_eq!(
+            path_to_keys(&motion(false, bound), whole(), ASPECT),
+            Err(CurveError::NotKeyed)
+        );
+    }
+}

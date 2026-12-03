@@ -194,10 +194,13 @@ A compose spec's easing is any of the names above, a CSS function (`cubic-bezier
 | `curveFromSlopes`, `curveFromHandlePoints`, `curveFromSpeedInfluence`, `containCurve` | a value curve from another tool's numbers (see the table below) |
 | `materializeCurve` | what `before` and `after` show over a range, written out as keyframes |
 | `pathAngle` | what `orient: "path"` adds at a time |
+| `pathToKeys` | a position on a path written as position keyframes over a range: the same path at the same speed (see below) |
 | `easingPreset`, `springEasing` | the named easings and springs above |
 | `timingCurveBetween`, `valueCurveBetween` | the part of one curve between two fractions of its segment, in JavaScript |
 
 A part of a curve is the curve: both Bezier kinds are cut by subdivision, and the part's handles are rounded to 32-bit floats. A timing curve whose part ends where it began (the value went out and came back) becomes a value curve, the only kind that can draw it. A part of a `steps` segment is `hold` keyframes, one where each value starts; a part of a `points` segment is the points inside it.
+
+`pathToKeys` writes out the distance over the range as `materializeCurve` does and cuts it where it turns back and where it passes a vertex of the path, or an end of an open one. Each part becomes the piece of one cubic of the path it covers, cut by subdivision, with the part's own timing curve; a value curve becomes the timing curve that draws the same line, and a `steps` segment held keyframes. A cut falls on a whole tick, so next to one the keyframes can be off by the travel of one tick. Both sides of the result hold. A keyed position points the way it travels, so where the distance backs up, `orient: "path"` turns half a turn from what it shows on the path.
 
 `curveFromSpeedInfluence` follows the formula the After Effects scripting community documents for speed and influence. It has not been checked against the application.
 

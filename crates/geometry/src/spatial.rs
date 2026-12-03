@@ -88,15 +88,7 @@ pub fn along_path(segments: &[PathSeg], closed: bool, fraction: f64) -> (Point, 
         return (Point::ZERO, Vec2::ZERO);
     };
     let start = kurbo::ParamCurve::eval(first, 0.0);
-    let scale: f64 = segments
-        .iter()
-        .map(|segment| arclen::gauss(segment, 0.0, 1.0))
-        .sum();
-    let tolerance = 1e-7 * scale;
-    let lengths: Vec<f64> = segments
-        .iter()
-        .map(|segment| arclen::length_within(segment, 0.0, 1.0, tolerance))
-        .collect();
+    let (lengths, tolerance) = path_lengths(segments);
     let total: f64 = lengths.iter().sum();
     if total.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) || !fraction.is_finite() {
         return (start, Vec2::ZERO);
@@ -121,6 +113,41 @@ pub fn along_path(segments: &[PathSeg], closed: bool, fraction: f64) -> (Point, 
         return (arclen::point_at(segment, t), direction_at(&cubic, t));
     }
     (start, Vec2::ZERO)
+}
+
+fn path_lengths(segments: &[PathSeg]) -> (Vec<f64>, f64) {
+    let scale: f64 = segments
+        .iter()
+        .map(|segment| arclen::gauss(segment, 0.0, 1.0))
+        .sum();
+    let tolerance = 1e-7 * scale;
+    let lengths = segments
+        .iter()
+        .map(|segment| arclen::length_within(segment, 0.0, 1.0, tolerance))
+        .collect();
+    (lengths, tolerance)
+}
+
+/// Where each of `segments`, which join end to end, starts and where the last ends, as fractions
+/// of the arc length [`along_path`] measures: one more value than segments, from 0 to 1. Empty
+/// for a path of no length.
+#[must_use]
+pub fn segment_fractions(segments: &[PathSeg]) -> Vec<f64> {
+    let (lengths, _) = path_lengths(segments);
+    let total: f64 = lengths.iter().sum();
+    if total.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return Vec::new();
+    }
+    let mut travelled = 0.0;
+    let mut fractions = vec![0.0];
+    for length in &lengths {
+        travelled += length;
+        fractions.push((travelled / total).min(1.0));
+    }
+    if let Some(last) = fractions.last_mut() {
+        *last = 1.0;
+    }
+    fractions
 }
 
 /// The two halves of a spatial segment cut at one point.
