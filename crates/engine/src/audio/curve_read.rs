@@ -1,12 +1,14 @@
-use alpha2_audio::{Interpolator, MAX_FILTERED_SPEED};
-use alpha2_eval::{ActiveAudioClip, PieceMotion, TimeCurve, TimePiece};
+use alpha2_audio::{Interpolator, MAX_FILTERED_SPEED, Stretch};
+use alpha2_eval::{ActiveAudioClip, Direction, PieceMotion, Stretch as Run, TimeCurve, TimePiece};
 use alpha2_media::AudioBlockProvider;
 use alpha2_time::TICKS_PER_SECOND;
 
+use super::stretch_read::{CurveRun, stretched_request, stretches};
 use super::{
     AudioRenderer, Fill, SourceMap, clip_downmix, filtered_sample, sample_at_or_after, ticks_at,
     wrap_fade,
 };
+use crate::EngineProject;
 
 const HULL_MARGIN: i64 = 1;
 
@@ -120,7 +122,46 @@ fn spans(
     }
 }
 
+fn runs<'a>(
+    curve: TimeCurve<'a>,
+    stretches: &[Run],
+    first_sample: i64,
+    count: usize,
+    rate: u32,
+    mut each: impl FnMut(CurveRun<'a>, i64, usize, usize),
+) {
+    let end = first_sample.saturating_add(i64::try_from(count).unwrap_or(i64::MAX));
+    let first =
+        stretches.partition_point(|stretch| sample_at_or_after(stretch.to, rate) <= first_sample);
+    for (number, stretch) in stretches.iter().enumerate().skip(first) {
+        let origin = sample_at_or_after(stretch.from, rate);
+        if origin >= end {
+            break;
+        }
+        let run_end = sample_at_or_after(stretch.to, rate);
+        let (from, to) = (origin.max(first_sample), run_end.min(end));
+        if stretch.direction == Direction::Still || from >= to {
+            continue;
+        }
+        let run = CurveRun {
+            curve,
+            number,
+            falling: stretch.direction == Direction::Falling,
+            origin,
+            end: run_end,
+        };
+        each(
+            run,
+            from,
+            usize::try_from(from - first_sample).unwrap_or(0),
+            usize::try_from(to - from).unwrap_or(0),
+        );
+    }
+}
+
 pub(super) fn curve_requests(
+    snapshot: &EngineProject,
+    stretch: &Stretch,
     clip: &ActiveAudioClip,
     first_sample: i64,
     count: usize,
@@ -130,6 +171,24 @@ pub(super) fn curve_requests(
     let Some(curve) = TimeCurve::of(clip.time_map) else {
         return;
     };
+    if stretches(clip) {
+        let all = snapshot.curve_stretches(clip.clip_id);
+        runs(
+            curve,
+            all,
+            first_sample,
+            count,
+            rate,
+            |run, from, _, length| {
+                if let Some((from, to)) =
+                    stretched_request(stretch, clip, Some(&run), from, length, rate)
+                {
+                    request(from, to);
+                }
+            },
+        );
+        return;
+    }
     spans(clip, &curve, first_sample, count, rate, |span| {
         let window = match span.piece.motion {
             PieceMotion::Level => None,
@@ -147,6 +206,7 @@ pub(super) fn curve_requests(
 impl AudioRenderer {
     pub(super) fn fill_curve(
         &mut self,
+        snapshot: &EngineProject,
         clip: &ActiveAudioClip,
         first_sample: i64,
         count: usize,
@@ -156,6 +216,98 @@ impl AudioRenderer {
         let Some(curve) = TimeCurve::of(clip.time_map) else {
             return false;
         };
+        if !stretches(clip) {
+            return self.fill_pieces(clip, &curve, first_sample, count, provider, fill);
+        }
+        let all = snapshot.curve_stretches(clip.clip_id);
+        let rate = self.sample_rate;
+        let mut complete = true;
+        runs(
+            curve,
+            all,
+            first_sample,
+            count,
+            rate,
+            |run, from, offset, length| {
+                complete &=
+                    self.read_stretched(clip, Some(&run), from, offset, length, provider, fill);
+            },
+        );
+        if fill == Fill::Samples {
+            self.shape_runs(clip, &curve, all, first_sample, count);
+        }
+        complete
+    }
+
+    fn shape_runs(
+        &mut self,
+        clip: &ActiveAudioClip,
+        curve: &TimeCurve,
+        stretches: &[Run],
+        first_sample: i64,
+        count: usize,
+    ) {
+        let rate = self.sample_rate;
+        let fade = wrap_fade(rate);
+        let (start, end) = (
+            clip.timeline_range.start().ticks(),
+            clip.timeline_range.end().ticks(),
+        );
+        let level = |tick: i64| curve.piece(tick, clip.source_range).motion == PieceMotion::Level;
+        spans(clip, curve, first_sample, count, rate, |span| {
+            if span.piece.motion == PieceMotion::Level {
+                for channel in 0..self.layout.channels() {
+                    self.clip_a[channel][span.index..span.index + span.length].fill(0.0);
+                }
+                return;
+            }
+            let span_end = span
+                .sample
+                .saturating_add(i64::try_from(span.length).unwrap_or(i64::MAX));
+            let first = stretches
+                .partition_point(|stretch| sample_at_or_after(stretch.to, rate) <= span.sample);
+            for stretch in &stretches[first..] {
+                if sample_at_or_after(stretch.from, rate) >= span_end {
+                    break;
+                }
+                let (from, to) = (
+                    stretch.from.max(span.piece.from),
+                    stretch.to.min(span.piece.to),
+                );
+                let (first, last) = (
+                    sample_at_or_after(from, rate).max(span.sample),
+                    sample_at_or_after(to, rate).min(span_end),
+                );
+                if stretch.direction == Direction::Still || first >= last {
+                    continue;
+                }
+                let fade_in = (from > start && (from == stretch.from || level(from - 1)))
+                    .then(|| sample_at_or_after(from, rate));
+                let fade_out = (to < end && (to == stretch.to || level(to)))
+                    .then(|| sample_at_or_after(to, rate));
+                if fade_in.is_some() || fade_out.is_some() {
+                    self.fade_wraps(
+                        first,
+                        span.index + usize::try_from(first - span.sample).unwrap_or(0),
+                        usize::try_from(last - first).unwrap_or(0),
+                        fade_in,
+                        fade_out,
+                        fade,
+                    );
+                }
+            }
+        });
+    }
+
+    fn fill_pieces(
+        &mut self,
+        clip: &ActiveAudioClip,
+        curve: &TimeCurve,
+        first_sample: i64,
+        count: usize,
+        provider: &dyn AudioBlockProvider,
+        fill: Fill,
+    ) -> bool {
         let rate = self.sample_rate;
         let fade = wrap_fade(rate);
         let (start, end) = (
@@ -164,7 +316,7 @@ impl AudioRenderer {
         );
         let level = |tick: i64| curve.piece(tick, clip.source_range).motion == PieceMotion::Level;
         let mut complete = true;
-        spans(clip, &curve, first_sample, count, rate, |span| {
+        spans(clip, curve, first_sample, count, rate, |span| {
             let piece = span.piece;
             complete &= match piece.motion {
                 PieceMotion::Level => return,
@@ -180,7 +332,7 @@ impl AudioRenderer {
                     )
                 }),
                 PieceMotion::Curved { steepest } => {
-                    self.read_curved(clip, &curve, &span, steepest, provider, fill)
+                    self.read_curved(clip, curve, &span, steepest, provider, fill)
                 }
             };
             if fill != Fill::Samples {

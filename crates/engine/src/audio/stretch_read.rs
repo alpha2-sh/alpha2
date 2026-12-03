@@ -7,15 +7,15 @@
 use std::collections::HashMap;
 
 use alpha2_audio::{Interpolator, Stretch, StretchReader, StretchSignal};
-use alpha2_eval::ActiveAudioClip;
+use alpha2_eval::{ActiveAudioClip, TimeCurve};
 use alpha2_media::{AudioBlock, AudioBlockProvider, SourceId};
 use alpha2_model::{AudioRead, ClipId, TimeMap};
-use alpha2_time::TimeRange;
+use alpha2_time::{TICKS_PER_SECOND, TimeRange};
 
 use super::{AudioRenderer, Fill, SourceMap, filtered, mixed_sample, sample_at_or_after};
 use crate::downmix::Downmix;
 
-fn read_of(clip: &ActiveAudioClip) -> AudioRead {
+pub(super) fn read_of(clip: &ActiveAudioClip) -> AudioRead {
     clip.audio
         .read(clip.time_map, clip.timeline_range, clip.source_range)
 }
@@ -54,27 +54,71 @@ impl ReadLine {
     }
 }
 
-struct Resampling {
-    pitch: f64,
+struct Tap {
+    at: i64,
+    fraction: f64,
     interpolator: Interpolator,
+}
+
+impl Tap {
+    fn first(&self) -> Option<i64> {
+        self.at.checked_sub(self.interpolator.half_taps() - 1)
+    }
+
+    fn end(&self) -> Option<i64> {
+        self.at.checked_add(self.interpolator.half_taps() + 1)
+    }
+}
+
+enum Resampling {
+    Constant {
+        pitch: f64,
+        interpolator: Interpolator,
+    },
+    Along(Vec<Tap>),
 }
 
 impl Resampling {
     fn new(pitch: f64) -> Option<Self> {
-        (pitch.is_finite() && pitch > 0.0).then(|| Self {
+        (pitch.is_finite() && pitch > 0.0).then(|| Self::Constant {
             pitch,
             interpolator: Interpolator::new(pitch),
         })
     }
 
-    fn stretched_position(&self, clip_sample: i64) -> Option<(i64, f64)> {
-        let position = real(clip_sample) * self.pitch;
-        let at = floored(position)?;
-        Some((at, position - libm::floor(position)))
+    fn along(path: &CurvePath, ratio: f64, clip_first: i64, clip_end: i64) -> Option<Self> {
+        if !(ratio.is_finite() && ratio > 0.0) {
+            return None;
+        }
+        let start = path.ends[0].0;
+        (clip_first..clip_end)
+            .map(|clip_sample| {
+                let (position, speed) = path.inside(real(clip_sample));
+                let stretched = ratio * (position - start);
+                Some(Tap {
+                    at: floored(stretched)?,
+                    fraction: stretched - libm::floor(stretched),
+                    interpolator: Interpolator::new(ratio * speed.abs()),
+                })
+            })
+            .collect::<Option<Vec<Tap>>>()
+            .map(Self::Along)
     }
 
-    fn first_tap(&self, at: i64) -> Option<i64> {
-        at.checked_sub(self.interpolator.half_taps() - 1)
+    fn tap(&self, clip_sample: i64) -> Option<Tap> {
+        let Self::Constant {
+            pitch,
+            interpolator,
+        } = self
+        else {
+            return None;
+        };
+        let position = real(clip_sample) * pitch;
+        Some(Tap {
+            at: floored(position)?,
+            fraction: position - libm::floor(position),
+            interpolator: *interpolator,
+        })
     }
 
     fn resample(
@@ -87,16 +131,19 @@ impl Resampling {
     ) {
         let count = outputs.first().map_or(0, |output| output.len());
         for (index, clip_sample) in (clip_first..).take(count).enumerate() {
-            let Some((at, fraction)) = self.stretched_position(clip_sample) else {
+            let constant = self.tap(clip_sample);
+            let tap = match self {
+                Self::Constant { .. } => constant.as_ref(),
+                Self::Along(taps) => taps.get(index),
+            };
+            let Some(tap) = tap else {
                 continue;
             };
-            let Some(first_tap) = self
-                .first_tap(at)
-                .and_then(|tap| tap.checked_sub(stretched_first))
+            let Some(first_tap) = tap.first().and_then(|tap| tap.checked_sub(stretched_first))
             else {
                 continue;
             };
-            self.interpolator.weights(fraction, weights);
+            tap.interpolator.weights(tap.fraction, weights);
             for (output, plane) in outputs.iter_mut().zip(stretched) {
                 output[index] = filtered(plane, first_tap, weights);
             }
@@ -104,18 +151,98 @@ impl Resampling {
     }
 
     fn stretched_span(&self, clip_first: i64, clip_end: i64) -> Option<(i64, i64)> {
-        let (low, _) = self.stretched_position(clip_first)?;
-        let (high, _) = self.stretched_position(clip_end.checked_sub(1)?)?;
-        Some((
-            self.first_tap(low)?,
-            high.checked_add(self.interpolator.half_taps() + 1)?,
-        ))
+        match self {
+            Self::Constant { .. } => Some((
+                self.tap(clip_first)?.first()?,
+                self.tap(clip_end.checked_sub(1)?)?.end()?,
+            )),
+            Self::Along(taps) => {
+                let mut span = (i64::MAX, i64::MIN);
+                for tap in taps {
+                    span = (span.0.min(tap.first()?), span.1.max(tap.end()?));
+                }
+                (span.0 < span.1).then_some(span)
+            }
+        }
     }
 }
 
+pub(super) struct CurveRun<'a> {
+    pub(super) curve: TimeCurve<'a>,
+    pub(super) number: usize,
+    pub(super) falling: bool,
+    pub(super) origin: i64,
+    pub(super) end: i64,
+}
+
+struct CurvePath<'a> {
+    curve: TimeCurve<'a>,
+    rate: u32,
+    falling: bool,
+    origin: i64,
+    last: f64,
+    clip_samples_per_stretched: f64,
+    ends: [(f64, f64); 2],
+}
+
+impl<'a> CurvePath<'a> {
+    fn new(run: &CurveRun<'a>, rate: u32, read: AudioRead) -> Option<Self> {
+        let clip_samples_per_stretched = match read {
+            AudioRead::PitchedAlong {
+                ratio,
+                preserve: true,
+            } => 1.0 / ratio,
+            _ => 1.0,
+        };
+        if !(clip_samples_per_stretched.is_finite() && clip_samples_per_stretched > 0.0) {
+            return None;
+        }
+        let mut path = Self {
+            curve: run.curve,
+            rate,
+            falling: run.falling,
+            origin: run.origin,
+            last: real(run.end.checked_sub(run.origin)?.checked_sub(1)?.max(0)),
+            clip_samples_per_stretched,
+            ends: [(0.0, 0.0); 2],
+        };
+        path.ends = [path.inside(0.0), path.inside(path.last)];
+        Some(path)
+    }
+
+    fn inside(&self, clip_sample: f64) -> (f64, f64) {
+        let time =
+            (real(self.origin) + clip_sample) * real(TICKS_PER_SECOND) / f64::from(self.rate);
+        let (value, speed) = self.curve.position(time);
+        let position = value * f64::from(self.rate) / real(TICKS_PER_SECOND);
+        if self.falling {
+            (-position, -speed)
+        } else {
+            (position, speed)
+        }
+    }
+
+    fn at(&self, clip_sample: f64) -> f64 {
+        let continued =
+            |(position, speed): (f64, f64), beyond: f64| position + beyond * speed.max(0.0);
+        if clip_sample < 0.0 {
+            continued(self.ends[0], clip_sample)
+        } else if clip_sample > self.last {
+            continued(self.ends[1], clip_sample - self.last)
+        } else {
+            self.inside(clip_sample).0
+        }
+    }
+}
+
+enum Along<'a> {
+    Clip(SourceMap),
+    Curve(CurvePath<'a>),
+}
+
 /// Where a stretched clip's grains read.
-struct GrainMap {
-    map: SourceMap,
+struct GrainMap<'a> {
+    along: Along<'a>,
     reversed: bool,
     /// The clip's first project sample, which is the stretch's output sample zero.
     origin: i64,
@@ -125,16 +252,34 @@ struct GrainMap {
     pitched: Option<ReadLine>,
 }
 
-impl GrainMap {
-    fn new(clip: &ActiveAudioClip, rate: u32, hop: i64, read: AudioRead) -> Option<Self> {
-        let reversed = *clip.time_map == TimeMap::Reverse;
-        let map = SourceMap::stretched(clip, reversed, rate)?;
+impl<'a> GrainMap<'a> {
+    fn new(
+        clip: &ActiveAudioClip,
+        run: Option<&CurveRun<'a>>,
+        rate: u32,
+        hop: i64,
+        read: AudioRead,
+    ) -> Option<Self> {
+        let (along, reversed, origin) = if let Some(run) = run {
+            (
+                Along::Curve(CurvePath::new(run, rate, read)?),
+                run.falling,
+                run.origin,
+            )
+        } else {
+            let reversed = *clip.time_map == TimeMap::Reverse;
+            (
+                Along::Clip(SourceMap::stretched(clip, reversed, rate)?),
+                reversed,
+                sample_at_or_after(clip.timeline_range.start().ticks(), rate),
+            )
+        };
         let low = sample_at_or_after(clip.source_range.start().ticks(), rate);
         let high = sample_at_or_after(clip.source_range.end().ticks(), rate);
         let mut grains = Self {
-            map,
+            along,
             reversed,
-            origin: sample_at_or_after(clip.timeline_range.start().ticks(), rate),
+            origin,
             hop,
             bounds: if reversed {
                 (1 - high, 1 - low)
@@ -143,22 +288,35 @@ impl GrainMap {
             },
             pitched: None,
         };
-        if let AudioRead::Pitched { stretch, .. } = read {
-            if !(stretch.is_finite() && stretch > 0.0) {
-                return None;
-            }
-            let (whole, fraction) = grains.read_position(grains.origin)?;
-            grains.pitched = Some(ReadLine {
-                whole,
-                fraction,
-                step: stretch,
-            });
+        let step = match read {
+            AudioRead::Pitched { stretch, .. } => stretch,
+            AudioRead::PitchedAlong {
+                ratio,
+                preserve: false,
+            } => 1.0 / ratio,
+            _ => return Some(grains),
+        };
+        if !(step.is_finite() && step > 0.0) {
+            return None;
         }
+        let (whole, fraction) = grains.read_position(grains.origin)?;
+        grains.pitched = Some(ReadLine {
+            whole,
+            fraction,
+            step,
+        });
         Some(grains)
     }
 
     fn read_position(&self, sample: i64) -> Option<(i64, f64)> {
-        let (whole, fraction) = self.map.position(sample)?;
+        let map = match &self.along {
+            Along::Clip(map) => map,
+            Along::Curve(path) => {
+                let position = path.at(real(sample.checked_sub(self.origin)?));
+                return Some((floored(position)?, position - libm::floor(position)));
+            }
+        };
+        let (whole, fraction) = map.position(sample)?;
         if !self.reversed {
             return Some((whole, fraction));
         }
@@ -172,9 +330,12 @@ impl GrainMap {
     /// The read position of a grain's start, one hop before its centre, floored in read order.
     fn position(&self, grain: i64) -> Option<i64> {
         let centre = grain.checked_add(1)?.checked_mul(self.hop)?;
-        let at = match &self.pitched {
-            Some(line) => line.floor_at(centre)?,
-            None => self.read_position(self.origin.checked_add(centre)?)?.0,
+        let at = match (&self.pitched, &self.along) {
+            (Some(line), _) => line.floor_at(centre)?,
+            (None, Along::Curve(path)) => {
+                floored(path.at(real(centre) * path.clip_samples_per_stretched))?
+            }
+            (None, Along::Clip(_)) => self.read_position(self.origin.checked_add(centre)?)?.0,
         };
         at.checked_sub(self.hop)
     }
@@ -225,8 +386,8 @@ impl GrainMap {
 }
 
 /// What a stretched read of project samples takes.
-struct Window {
-    grains: GrainMap,
+struct Window<'a> {
+    grains: GrainMap<'a>,
     /// The stretch's first output sample.
     first: i64,
     stretched_frames: usize,
@@ -237,21 +398,36 @@ struct Window {
     resampling: Option<Resampling>,
 }
 
-fn window(
+fn window<'a>(
     stretch: &Stretch,
     clip: &ActiveAudioClip,
+    run: Option<&CurveRun<'a>>,
     first_sample: i64,
     count: usize,
     rate: u32,
-) -> Option<Window> {
+) -> Option<Window<'a>> {
     let read = read_of(clip);
-    let resampling = match read {
-        AudioRead::Pitched { pitch, .. } => Some(Resampling::new(pitch)?),
-        AudioRead::Resampled | AudioRead::Stretched | AudioRead::PitchedAlong { .. } => None,
-    };
-    let grains = GrainMap::new(clip, rate, stretch.hop(), read)?;
+    let grains = GrainMap::new(clip, run, rate, stretch.hop(), read)?;
     let clip_first = first_sample.checked_sub(grains.origin)?;
     let clip_end = clip_first.checked_add(i64::try_from(count).ok()?)?;
+    let resampling = match (read, &grains.along) {
+        (AudioRead::Pitched { pitch, .. }, _) => Some(Resampling::new(pitch)?),
+        (
+            AudioRead::PitchedAlong {
+                ratio,
+                preserve: true,
+            },
+            _,
+        ) => Some(Resampling::new(ratio)?),
+        (
+            AudioRead::PitchedAlong {
+                ratio,
+                preserve: false,
+            },
+            Along::Curve(path),
+        ) => Some(Resampling::along(path, ratio, clip_first, clip_end)?),
+        _ => None,
+    };
     let (first, end) = match &resampling {
         Some(resampling) => resampling.stretched_span(clip_first, clip_end)?,
         None => (clip_first, clip_end),
@@ -277,11 +453,12 @@ fn window(
 pub(super) fn stretched_request(
     stretch: &Stretch,
     clip: &ActiveAudioClip,
+    run: Option<&CurveRun<'_>>,
     first_sample: i64,
     count: usize,
     rate: u32,
 ) -> Option<(i64, i64)> {
-    window(stretch, clip, first_sample, count, rate)?.source
+    window(stretch, clip, run, first_sample, count, rate)?.source
 }
 
 /// A clip's reader and the clip state it was made for, since its offsets are only valid for that.
@@ -299,8 +476,9 @@ pub(super) struct StretchSlot {
 
 /// The reader of `clip`, recreated if missing or if the clip changed, marked used in `block`.
 fn reader_for<'a>(
-    slots: &'a mut HashMap<ClipId, StretchSlot>,
+    slots: &'a mut HashMap<(ClipId, usize), StretchSlot>,
     clip: &ActiveAudioClip,
+    run: usize,
     rate: u32,
     block: u64,
 ) -> &'a mut StretchReader {
@@ -315,7 +493,9 @@ fn reader_for<'a>(
         reader: StretchReader::new(rate),
         used_in: block,
     };
-    let slot = slots.entry(clip.clip_id.clone()).or_insert_with(fresh);
+    let slot = slots
+        .entry((clip.clip_id.clone(), run))
+        .or_insert_with(fresh);
     if slot.source != *clip.source_id
         || slot.stream != clip.audio.stream
         || slot.channel_map != clip.audio.channel_map
@@ -333,16 +513,22 @@ fn reader_for<'a>(
 impl AudioRenderer {
     /// Stretched counterpart of [`AudioRenderer::read_source`]. Returns whether every requested
     /// sample came from supplied media.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a read is a clip, a span of it, where it goes and where it comes from"
+    )]
     pub(super) fn read_stretched(
         &mut self,
         clip: &ActiveAudioClip,
+        run: Option<&CurveRun<'_>>,
         first_sample: i64,
+        offset: usize,
         count: usize,
         provider: &dyn AudioBlockProvider,
         fill: Fill,
     ) -> bool {
         let rate = self.sample_rate;
-        let Some(window) = window(&self.stretch, clip, first_sample, count, rate) else {
+        let Some(window) = window(&self.stretch, clip, run, first_sample, count, rate) else {
             return false;
         };
         // Wholly outside the source range: `clip_a` already holds silence.
@@ -390,7 +576,13 @@ impl AudioRenderer {
             })
             .collect();
 
-        let reader = reader_for(&mut self.stretch_slots, clip, rate, self.blocks_mixed);
+        let reader = reader_for(
+            &mut self.stretch_slots,
+            clip,
+            run.map_or(0, |run| run.number),
+            rate,
+            self.blocks_mixed,
+        );
         let mut stretched = match window.resampling {
             Some(_) => vec![vec![0.0; window.stretched_frames]; channels],
             None => Vec::new(),
@@ -401,7 +593,7 @@ impl AudioRenderer {
             self.clip_a
                 .iter_mut()
                 .take(channels)
-                .map(|plane| &mut plane[..count])
+                .map(|plane| &mut plane[offset..offset + count])
                 .collect()
         };
         reader.render(
@@ -421,7 +613,7 @@ impl AudioRenderer {
             .clip_a
             .iter_mut()
             .take(channels)
-            .map(|plane| &mut plane[..count])
+            .map(|plane| &mut plane[offset..offset + count])
             .collect();
         resampling.resample(
             &stretched,

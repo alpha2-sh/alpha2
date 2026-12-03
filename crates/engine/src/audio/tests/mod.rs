@@ -28,6 +28,7 @@ mod routing;
 mod source_blocks;
 mod stretched;
 mod taps_and_levels;
+mod time_curve_pitch;
 mod time_curves;
 
 fn sample_floor(ticks: i64, sample_rate: u32) -> i64 {

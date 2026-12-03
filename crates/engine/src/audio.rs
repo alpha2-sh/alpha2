@@ -308,7 +308,7 @@ pub struct AudioRenderer {
     levels_measured: bool,
     /// Pitch-preserving stretch state for clips a block reads.
     stretch: Stretch,
-    stretch_slots: HashMap<ClipId, StretchSlot>,
+    stretch_slots: HashMap<(ClipId, usize), StretchSlot>,
     /// The most clip effects, and their delay in ticks, built at once.
     #[cfg(test)]
     most_held: (usize, u64),
@@ -635,6 +635,7 @@ impl AudioRenderer {
                 continue;
             };
             source_requests(
+                snapshot,
                 &self.stretch,
                 &clip,
                 read.first,
@@ -912,15 +913,7 @@ impl AudioRenderer {
             let Some(read) = self.clip_read(&clip, start, frames, stages) else {
                 continue;
             };
-            let window = read.window;
-            let complete = self.fill_clip(
-                &clip,
-                read.first,
-                window.count,
-                window.content,
-                provider,
-                Fill::Presence,
-            );
+            let complete = self.fill_clip(snapshot, &clip, &read, provider, Fill::Presence);
             if !complete && !missing.contains(clip.source_id) {
                 missing.push(clip.source_id.clone());
             }
@@ -985,14 +978,7 @@ impl AudioRenderer {
                 continue;
             };
             let window = read.window;
-            let complete = self.fill_clip(
-                clip,
-                read.first,
-                window.count,
-                window.content,
-                provider,
-                Fill::Samples,
-            );
+            let complete = self.fill_clip(snapshot, clip, &read, provider, Fill::Samples);
             complete_block &= complete;
             if !complete && !missing_sources.contains(clip.source_id) {
                 missing_sources.push(clip.source_id.clone());
@@ -1382,13 +1368,13 @@ impl AudioRenderer {
     /// Returns whether every requested sample came from supplied media.
     fn fill_clip(
         &mut self,
+        snapshot: &EngineProject,
         clip: &ActiveAudioClip,
-        first_sample: i64,
-        count: usize,
-        content: usize,
+        read: &ClipRead,
         provider: &dyn AudioBlockProvider,
         fill: Fill,
     ) -> bool {
+        let (first_sample, count, content) = (read.first, read.window.count, read.window.content);
         if fill == Fill::Samples {
             for channel in 0..self.layout.channels() {
                 self.clip_a[channel][..count].fill(0.0);
@@ -1404,7 +1390,7 @@ impl AudioRenderer {
             // A frozen clip is silent.
             TimeMap::Freeze { .. } => true,
             TimeMap::Forward | TimeMap::Reverse if stretches(clip) => {
-                self.read_stretched(clip, first_sample, count, provider, fill)
+                self.read_stretched(clip, None, first_sample, 0, count, provider, fill)
             }
             TimeMap::Forward | TimeMap::Reverse => {
                 let reversed = *clip.time_map == TimeMap::Reverse;
@@ -1415,7 +1401,9 @@ impl AudioRenderer {
             TimeMap::Loop { mode } => {
                 self.fill_loop(clip, *mode, first_sample, count, provider, fill)
             }
-            TimeMap::Curve { .. } => self.fill_curve(clip, first_sample, count, provider, fill),
+            TimeMap::Curve { .. } => {
+                self.fill_curve(snapshot, clip, first_sample, count, provider, fill)
+            }
         }
     }
 
@@ -2569,6 +2557,7 @@ fn merge_need(
 /// Calls `request` with each source window `[from, to)` that [`AudioRenderer::fill_clip`] would
 /// read for the same arguments.
 fn source_requests(
+    snapshot: &EngineProject,
     stretch: &Stretch,
     clip: &ActiveAudioClip,
     first_sample: i64,
@@ -2581,9 +2570,13 @@ fn source_requests(
     }
     match clip.time_map {
         TimeMap::Freeze { .. } => {}
-        TimeMap::Curve { .. } => curve_requests(clip, first_sample, count, rate, request),
+        TimeMap::Curve { .. } => {
+            curve_requests(snapshot, stretch, clip, first_sample, count, rate, request);
+        }
         TimeMap::Forward | TimeMap::Reverse if stretches(clip) => {
-            if let Some((from, to)) = stretched_request(stretch, clip, first_sample, count, rate) {
+            if let Some((from, to)) =
+                stretched_request(stretch, clip, None, first_sample, count, rate)
+            {
                 request(from, to);
             }
         }

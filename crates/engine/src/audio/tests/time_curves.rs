@@ -2,7 +2,7 @@ use alpha2_model::{CubicBezier, Extrapolation, StepPosition, Steps, TimeKeyframe
 
 use super::*;
 
-const SECOND: i64 = TICKS_PER_SECOND;
+pub(super) const SECOND: i64 = TICKS_PER_SECOND;
 
 pub(super) fn time_key(time: i64, source_time: i64, interpolation: Interpolation) -> TimeKeyframe {
     TimeKeyframe {
@@ -23,17 +23,19 @@ pub(super) fn lines(points: &[(i64, i64)], after: Extrapolation) -> TimeMap {
     }
 }
 
-fn bend(leave: f32, arrive: f32) -> Interpolation {
+pub(super) fn bend(leave: f32, arrive: f32) -> Interpolation {
     Interpolation::ValueBezier(ValueBezier::unweighted(leave, arrive))
 }
 
-pub(super) fn mixed_curve() -> TimeMap {
+pub(super) fn mixed_curve(unit: i64) -> TimeMap {
+    #[allow(clippy::cast_precision_loss)]
+    let scaled = |ticks: f32| ticks * unit as f32 / SECOND as f32;
     TimeMap::Curve {
         keyframes: vec![
-            time_key(0, 0, bend(10_000.0, -30_000.0)),
+            time_key(0, 0, bend(scaled(10_000.0), scaled(-30_000.0))),
             time_key(
-                SECOND / 5,
-                SECOND / 5,
+                unit / 5,
+                unit / 5,
                 Interpolation::CubicBezier(CubicBezier {
                     x1: 0.42,
                     y1: 0.0,
@@ -41,34 +43,47 @@ pub(super) fn mixed_curve() -> TimeMap {
                     y2: 1.0,
                 }),
             ),
-            time_key(SECOND * 2 / 5, SECOND / 2, Interpolation::Hold),
+            time_key(unit * 2 / 5, unit / 2, Interpolation::Hold),
             time_key(
-                SECOND / 2,
-                SECOND / 2,
-                Interpolation::ValueBezier(ValueBezier::weighted(0.3, 5_000.0, 0.6, -20_000.0)),
+                unit / 2,
+                unit / 2,
+                Interpolation::ValueBezier(ValueBezier::weighted(
+                    0.3,
+                    scaled(5_000.0),
+                    0.6,
+                    scaled(-20_000.0),
+                )),
             ),
-            time_key(SECOND * 7 / 10, SECOND / 5, Interpolation::Linear),
+            time_key(unit * 7 / 10, unit / 5, Interpolation::Linear),
             time_key(
-                SECOND * 8 / 10,
-                SECOND * 3 / 10,
+                unit * 8 / 10,
+                unit * 3 / 10,
                 Interpolation::Steps(Steps {
                     count: 4,
                     position: StepPosition::End,
                 }),
             ),
-            time_key(SECOND * 9 / 10, SECOND * 4 / 10, bend(30_000.0, 30_000.0)),
-            time_key(SECOND, SECOND * 6 / 10, Interpolation::Linear),
+            time_key(
+                unit * 9 / 10,
+                unit * 4 / 10,
+                bend(scaled(30_000.0), scaled(30_000.0)),
+            ),
+            time_key(unit, unit * 6 / 10, Interpolation::Linear),
         ],
         before: Extrapolation::Hold,
         after: Extrapolation::PingPong,
     }
 }
 
-pub(super) fn mixed_clip() -> Clip {
-    mapped_clip(&mixed_curve(), SECOND * 3 / 2, SECOND)
+pub(super) fn mixed_clip_over(unit: i64) -> Clip {
+    mapped_clip(&mixed_curve(unit), unit * 3 / 2, unit)
 }
 
-fn plane_of(samples: Vec<f32>) -> Plane {
+pub(super) fn mixed_clip() -> Clip {
+    mixed_clip_over(SECOND)
+}
+
+pub(super) fn plane_of(samples: Vec<f32>) -> Plane {
     Plane(AudioBlock {
         start_sample: 0,
         sample_rate: RATE,
@@ -77,7 +92,7 @@ fn plane_of(samples: Vec<f32>) -> Plane {
     })
 }
 
-fn position_plane() -> Plane {
+pub(super) fn position_plane() -> Plane {
     #[allow(clippy::cast_precision_loss)]
     plane_of(
         (0..RAMP_SAMPLES)
@@ -102,7 +117,7 @@ fn curved(time_map: &TimeMap, timeline_end: i64, source_end: i64) -> EngineProje
     rate_project(RATE, vec![mapped_clip(time_map, timeline_end, source_end)])
 }
 
-fn same_bits(left: &[f32], right: &[f32]) -> bool {
+pub(super) fn same_bits(left: &[f32], right: &[f32]) -> bool {
     left.len() == right.len()
         && left
             .iter()
@@ -111,7 +126,7 @@ fn same_bits(left: &[f32], right: &[f32]) -> bool {
 }
 
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn fade_samples() -> usize {
+pub(super) fn fade_samples() -> usize {
     (f64::from(RATE) * alpha2_model::LOOP_FADE_SECONDS).round() as usize
 }
 
