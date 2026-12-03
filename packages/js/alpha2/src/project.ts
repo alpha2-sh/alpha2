@@ -37,10 +37,20 @@ import type {
 import { BUILTIN_EFFECT_RULES } from "./generated/builtin-effects.js";
 import { dataProblems } from "./project-data.js";
 import {
+  resolveAudioRouting,
   routeAudio,
+  type ResolvedAudioRouting,
   type RoutedAudio,
   type RoutedKey,
   type RoutedNode,
+  type RoutingInput,
+} from "./audio-routing.js";
+export type {
+  AudioNodeLiveness,
+  AudioRoutingEdge,
+  AudioRoutingEdgeKind,
+  AudioRoutingNode,
+  AudioRoutingSink,
 } from "./audio-routing.js";
 import { shortestFloat32 } from "./float32.js";
 import { timeHandlesValid } from "./curve-kernel.js";
@@ -3396,14 +3406,9 @@ function effectKeys(effects: unknown): RoutedKey[] {
   for (const effect of [...(effects as unknown[])].reverse()) {
     if (!isRecord(effect)) continue;
     lookaheadFromEffect += effectLookaheadTicks(effect);
-    const sidechain = effect.sidechain;
-    if (
-      !isRecord(sidechain) ||
-      !["compressor", "expander", "ducker"].includes(text(effect.type))
-    )
-      continue;
-    const kind = "track" in sidechain ? "track" : "bus";
-    keys.unshift({ kind, id: text(sidechain[kind]), lookaheadFromEffect });
+    const sidechain = sideChainOf(effect);
+    if (sidechain !== undefined)
+      keys.unshift({ ...sidechain, lookaheadFromEffect });
   }
   return keys;
 }
@@ -3509,6 +3514,105 @@ function routedAudio(
       keys: effectKeys(masterEffects),
     },
   );
+}
+
+/**
+ * The routing of a project's audio as the engine resolves it, or every problem that stops it from
+ * resolving: a repeated bus id, an output, send or key naming no track or bus, or a cycle, in the
+ * words of {@link validateProject}.
+ */
+export type AudioRouting =
+  | ({ readonly ok: true } & ResolvedAudioRouting)
+  | { readonly ok: false; readonly problems: readonly string[] };
+
+/**
+ * Resolves every output, send and effect key of `project` into the graph the engine mixes, and
+ * says which edges carry signal and which tracks and buses are heard and mixed under mute and solo.
+ *
+ * - `order` lists every track and bus after the nodes that feed or key it.
+ * - `edges` are grouped by what reads them: tracks, then buses, then the master. Within a group,
+ *   the sums come first, by source, each source's output before its sends; keys follow by effect.
+ * - `tracks` and `buses` are parallel to `timeline.tracks` and `audio.buses`.
+ *
+ * A muted track or bus feeds and keys nothing. With nothing soloed every other output and send is
+ * live. Otherwise one is live when its source is soloed or fed by a soloed node, or its bus is
+ * soloed or feeds one, and only while that bus is heard. Solo does not silence a key: a key is live
+ * when its source is unmuted and the keyed effect runs, and a node mixed only to form a key takes
+ * every unmuted input.
+ */
+export function audioRouting(project: Project): AudioRouting {
+  const tracks: readonly unknown[] = Array.isArray(project.timeline?.tracks)
+    ? project.timeline.tracks
+    : [];
+  const trackIds = tracks.map((track) =>
+    isRecord(track) ? text(track.id) : "",
+  );
+  const trackAudio = tracks.map((track) =>
+    isRecord(track) ? track.audio : undefined,
+  );
+  const buses = audioBuses(project.audio).map((bus) =>
+    isRecord(bus) ? bus : {},
+  );
+  const busIds = buses.map((bus) => text(bus.id));
+  const masterEffects = isRecord(project.audio)
+    ? project.audio.effects
+    : undefined;
+  const { problems } = routeAudio(
+    trackAudio.map((audio, index) =>
+      routedNode(`track ${trackIds[index]}`, audio),
+    ),
+    trackIds,
+    buses.map((bus, index) => routedNode(`bus ${busIds[index]}`, bus)),
+    busIds,
+    {
+      lookahead: chainLoad(masterEffects).lookahead,
+      keys: effectKeys(masterEffects),
+    },
+  );
+  if (problems.length > 0) return { ok: false, problems };
+  return {
+    ok: true,
+    ...resolveAudioRouting(
+      trackAudio.map(routingInput),
+      trackIds,
+      buses.map(routingInput),
+      busIds,
+      keyedEffects(masterEffects),
+    ),
+  };
+}
+
+function routingInput(audio: unknown): RoutingInput {
+  const record = isRecord(audio) ? audio : {};
+  const sends = Array.isArray(record.sends) ? record.sends : [];
+  return {
+    output: record.output == null ? undefined : text(record.output),
+    sends: sends.map((send: unknown) => (isRecord(send) ? text(send.to) : "")),
+    keys: keyedEffects(record.effects),
+    muted: record.muted === true,
+    solo: record.solo === true,
+  };
+}
+
+function keyedEffects(effects: unknown): RoutingInput["keys"] {
+  if (!Array.isArray(effects)) return [];
+  return effects.flatMap((effect: unknown, index) => {
+    const sidechain = isRecord(effect) ? sideChainOf(effect) : undefined;
+    return sidechain === undefined ? [] : [{ effect: index, ...sidechain }];
+  });
+}
+
+function sideChainOf(
+  effect: Record<string, unknown>,
+): { kind: "track" | "bus"; id: string } | undefined {
+  const sidechain = effect.sidechain;
+  if (
+    !isRecord(sidechain) ||
+    !["compressor", "expander", "ducker"].includes(text(effect.type))
+  )
+    return undefined;
+  const kind = "track" in sidechain ? "track" : "bus";
+  return { kind, id: text(sidechain[kind]) };
 }
 
 function validSends(sends: unknown): boolean {

@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
 import {
   CURRENT_SCHEMA_VERSION,
   EASING_PRESETS,
   TICKS_PER_SECOND,
+  audioRouting,
   constant,
   cubicBezier,
   samplesToTicks,
@@ -1213,4 +1215,57 @@ test("an integer field spelled as a float is refused, and fractions elsewhere ar
     validateProjectJson(text.replace('"width":1920', '"width":1920')),
     [],
   );
+});
+
+test("the routing matches the model's on the shared routing corpus", async () => {
+  const cases = JSON.parse(
+    await readFile(
+      new URL(
+        "../../../../tests/cases/audio-routing-corpus.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  for (const { name, project, expected } of cases) {
+    const routing = audioRouting(project);
+    if (expected.ok) assert.deepEqual(routing, expected, name);
+    else {
+      assert.equal(routing.ok, false, name);
+      assert.ok(routing.problems.length > 0, name);
+      const problems = validateProject(project);
+      for (const problem of routing.problems)
+        assert.ok(problems.includes(problem), `${name}: ${problem}`);
+    }
+  }
+});
+
+test("a routing problem is named as validation names it", () => {
+  const document = {
+    schema_version: 1,
+    id: "p",
+    name: "P",
+    settings: {
+      width: 640,
+      height: 360,
+      frame_rate: { num: 30, den: 1 },
+      sample_rate: 48000,
+    },
+    sources: [],
+    timeline: {
+      tracks: [
+        {
+          id: "a",
+          name: "a",
+          kind: "audio",
+          clips: [],
+          audio: { output: "nowhere" },
+        },
+      ],
+    },
+  };
+  assert.deepEqual(audioRouting(document), {
+    ok: false,
+    problems: ["track a routes to unknown bus nowhere"],
+  });
 });
