@@ -54,6 +54,8 @@ mod readback_wait;
 mod resample;
 #[cfg(any(target_arch = "wasm32", test))]
 mod text;
+#[cfg(any(target_arch = "wasm32", test))]
+mod time_curves;
 #[cfg(target_arch = "wasm32")]
 mod waveform;
 #[cfg(target_arch = "wasm32")]

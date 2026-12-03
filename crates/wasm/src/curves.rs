@@ -23,7 +23,7 @@ fn refused(error: CurveError) -> String {
     format!("invalid curve: {error}")
 }
 
-fn to_text(value: &impl serde::Serialize) -> Result<String, String> {
+pub(crate) fn to_text(value: &impl serde::Serialize) -> Result<String, String> {
     serde_json::to_string(value).map_err(|error| error.to_string())
 }
 
@@ -54,6 +54,29 @@ fn value_curve(curve: ValueBezier) -> Result<String, String> {
     to_text(&Interpolation::ValueBezier(curve))
 }
 
+pub(crate) const fn kind_name(kind: SegmentKind) -> &'static str {
+    match kind {
+        SegmentKind::Hold => "hold",
+        SegmentKind::Linear => "linear",
+        SegmentKind::Timing => "timing",
+        SegmentKind::Value => "value",
+        SegmentKind::Steps => "steps",
+        SegmentKind::Points => "points",
+    }
+}
+
+pub(crate) fn tangent_mode(mode: &str) -> Result<AutoTangent, String> {
+    match mode {
+        "smooth" => Ok(AutoTangent::Smooth),
+        "monotone" => Ok(AutoTangent::Monotone),
+        "flat" => Ok(AutoTangent::Flat),
+        "linear" => Ok(AutoTangent::Linear),
+        other => Err(format!(
+            "invalid curve: a tangent mode is smooth, monotone, flat or linear, not {other}"
+        )),
+    }
+}
+
 pub(crate) fn curve_segments(animation_json: &str) -> Result<String, String> {
     let point = |(time, value): (f64, f64)| json!({ "time": time, "value": value });
     #[expect(clippy::cast_precision_loss, reason = "ticks as a JSON number")]
@@ -62,14 +85,7 @@ pub(crate) fn curve_segments(animation_json: &str) -> Result<String, String> {
         .into_iter()
         .map(|segment| {
             json!({
-                "kind": match segment.kind {
-                    SegmentKind::Hold => "hold",
-                    SegmentKind::Linear => "linear",
-                    SegmentKind::Timing => "timing",
-                    SegmentKind::Value => "value",
-                    SegmentKind::Steps => "steps",
-                    SegmentKind::Points => "points",
-                },
+                "kind": kind_name(segment.kind),
                 "start": key(segment.start),
                 "end": key(segment.end),
                 "controls": segment.controls.map(|[first, second]| json!([point(first), point(second)])),
@@ -132,17 +148,7 @@ pub(crate) fn auto_tangents(
     mode: &str,
     keys: Option<&[i64]>,
 ) -> Result<String, String> {
-    let mode = match mode {
-        "smooth" => AutoTangent::Smooth,
-        "monotone" => AutoTangent::Monotone,
-        "flat" => AutoTangent::Flat,
-        "linear" => AutoTangent::Linear,
-        other => {
-            return Err(format!(
-                "invalid curve: a tangent mode is smooth, monotone, flat or linear, not {other}"
-            ));
-        }
-    };
+    let mode = tangent_mode(mode)?;
     let mut animation = number(animation_json)?;
     let keys: Option<Vec<MediaTime>> =
         keys.map(|keys| keys.iter().copied().map(MediaTime).collect());

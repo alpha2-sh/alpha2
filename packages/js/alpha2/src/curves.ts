@@ -8,6 +8,10 @@
  * inserted without changing the curve, conversions between timing curves and value curves,
  * computed tangents, and extrapolation written out as keyframes.
  *
+ * The time services at the end do the same for a clip's time map: a time curve made from speeds,
+ * its source time and speed at a time, its control points, a keyframe inserted, computed
+ * tangents, and where a clip shows a source time.
+ *
  * Times are in ticks, velocities in value per second. Every service throws an `INVALID_INPUT`
  * error for a value a project cannot hold (keyframes out of order, an invalid interpolation, a
  * number that is not finite) and for a time that is not a whole number of ticks.
@@ -18,8 +22,12 @@ import type {
   Animated,
   AnimatedPoint,
   Easing,
+  Extrapolation,
+  FrameRate,
   Interpolation,
   Ticks,
+  TimeMap,
+  TimeRange,
 } from "./project.js";
 
 export {
@@ -86,6 +94,43 @@ export interface CurvesBinding {
     maxPoints: number,
   ): string;
   materializeCurve(animationJson: string, start: number, end: number): string;
+  timeCurveFromSpeeds(sourceStart: number, pointsJson: string): string;
+  sampleTimeCurve(
+    clipJson: string,
+    frameRateNum: number,
+    frameRateDen: number,
+    times: BigInt64Array,
+  ): string;
+  timeCurveSegments(timeMapJson: string): string;
+  clipStretches(
+    clipJson: string,
+    frameRateNum: number,
+    frameRateDen: number,
+  ): string;
+  insertTimeKey(timeMapJson: string, time: number): string;
+  timeAutoTangents(
+    timeMapJson: string,
+    mode: string,
+    keys?: BigInt64Array | null,
+  ): string;
+  clipSourceTimes(
+    clipJson: string,
+    frameRateNum: number,
+    frameRateDen: number,
+    times: BigInt64Array,
+  ): string;
+  clipTimelineRanges(
+    clipJson: string,
+    frameRateNum: number,
+    frameRateDen: number,
+    ranges: BigInt64Array,
+  ): string;
+  clipTimelineTimes(
+    clipJson: string,
+    frameRateNum: number,
+    frameRateDen: number,
+    instants: BigInt64Array,
+  ): string;
 }
 
 /** A point of a curve. The time of a control point may fall between ticks. */
@@ -459,4 +504,267 @@ export function springEasing(
       options.maxPoints ?? 192,
     ),
   ) as SpringEasing;
+}
+
+/** A keyframe of a time curve. */
+export interface TimeKeyframe {
+  readonly time: Ticks;
+  /** The source time shown at `time`. */
+  readonly source_time: Ticks;
+  /** To the next keyframe. A `value_bezier` has its `leave` and `arrive` in source ticks. */
+  readonly interpolation: Interpolation;
+}
+
+/**
+ * A `curve` time map: source time keyed over timeline time, with what it does before its first
+ * keyframe and from its last one on (`hold` when left out).
+ */
+export interface TimeCurve {
+  readonly type: "curve";
+  readonly keyframes: readonly TimeKeyframe[];
+  readonly before?: Extrapolation;
+  readonly after?: Extrapolation;
+}
+
+/** The parts of a clip the time services read. `time_map` is `forward` when left out. */
+export interface ClipTime {
+  readonly timeline_range: TimeRange;
+  readonly source_range: TimeRange;
+  readonly time_map?: TimeMap | TimeCurve;
+}
+
+/** A playback speed at a timeline time: 1 is the source's own speed, 0 holds, below 0 is backward. */
+export interface SpeedPoint {
+  readonly time: Ticks;
+  readonly speed: number;
+}
+
+/** A time curve made from speeds. */
+export interface SpeedCurve {
+  /** The curve, with `linear` ends: the first and last speeds go on outside the points. */
+  readonly timeMap: TimeCurve;
+  /** The least and greatest source time the curve names between its points. */
+  readonly reach: readonly [least: Ticks, greatest: Ticks];
+}
+
+/** A clip's time map at one timeline time. */
+export interface TimeCurveSample {
+  /**
+   * The source time the map names, in ticks. A curve's and a forward clip's are not rounded to a
+   * tick, and a curve's is not held inside the source range.
+   */
+  readonly sourceTime: number;
+  /**
+   * Source ticks per timeline tick: 1 is the source's own speed. Where the map has a corner it is
+   * the speed the map arrives with. A vertical tangent gives `Number.MAX_VALUE` with its sign.
+   */
+  readonly speed: number;
+}
+
+/** A span of a clip's timeline over which its picture's source time moves one way. */
+export interface ClipStretch {
+  /** Its first tick. */
+  readonly from: Ticks;
+  /** One past its last tick. */
+  readonly to: Ticks;
+  readonly direction: "rising" | "falling" | "still";
+  /** The least source tick shown in it. */
+  readonly low: Ticks;
+  /** The greatest source tick shown in it. */
+  readonly high: Ticks;
+}
+
+function clipJson(clip: ClipTime): string {
+  return JSON.stringify({
+    timeline_range: clip.timeline_range,
+    source_range: clip.source_range,
+    time_map: clip.time_map ?? { type: "forward" },
+  });
+}
+
+function tickArray(times: readonly Ticks[]): BigInt64Array {
+  return BigInt64Array.from(times, (time) => BigInt(time));
+}
+
+/**
+ * The time curve of a speed that is linear between `points`, playing `sourceStart` at the first
+ * point's time. Two points at one time are a jump in speed. Each keyframe holds the integral of
+ * the speed from the first point, rounded down to a tick, and between keyframes the curve stays
+ * within one tick of that integral. A ramp is one unweighted `value_bezier` segment; a ramp over
+ * very long source times is cut into several.
+ *
+ * @throws When the points lie at fewer than two times or are out of order, or the curve reaches
+ * a source time beyond ticks.
+ */
+export function timeCurveFromSpeeds(
+  binding: CurvesBinding,
+  sourceStart: Ticks,
+  points: readonly SpeedPoint[],
+): SpeedCurve {
+  return JSON.parse(
+    binding.timeCurveFromSpeeds(
+      sourceStart,
+      JSON.stringify(points.map(({ time, speed }) => ({ time, speed }))),
+    ),
+  ) as SpeedCurve;
+}
+
+/**
+ * The source time and speed of a clip at each of `times`, for any time map: a forward clip
+ * reports the ratio of its two lengths, a reversed clip that ratio below zero, a freeze 0, a loop
+ * 1 (-1 on the returning passes of a ping-pong) and a curve its slope.
+ *
+ * @throws When the clip's time map is not valid on its ranges.
+ */
+export function sampleTimeCurve(
+  binding: CurvesBinding,
+  clip: ClipTime,
+  frameRate: FrameRate,
+  times: readonly Ticks[],
+): TimeCurveSample[] {
+  const pairs = JSON.parse(
+    binding.sampleTimeCurve(
+      clipJson(clip),
+      frameRate.num,
+      frameRate.den,
+      tickArray(times),
+    ),
+  ) as [number, number][];
+  return pairs.map(([sourceTime, speed]) => ({ sourceTime, speed }));
+}
+
+/**
+ * The segments of a time curve, for drawing it and its handles: values are source times in
+ * ticks. Empty for a time map that is not a curve.
+ */
+export function timeCurveSegments(
+  binding: CurvesBinding,
+  timeMap: TimeMap | TimeCurve,
+): CurveSegment[] {
+  return JSON.parse(
+    binding.timeCurveSegments(JSON.stringify(timeMap)),
+  ) as CurveSegment[];
+}
+
+/**
+ * The stretches of a clip in timeline order; together they cover the clip. Pictures of a
+ * reversed clip are mirrored by project frames at `frameRate`.
+ *
+ * @throws When the clip's time map is not valid on its ranges.
+ */
+export function clipStretches(
+  binding: CurvesBinding,
+  clip: ClipTime,
+  frameRate: FrameRate,
+): ClipStretch[] {
+  return JSON.parse(
+    binding.clipStretches(clipJson(clip), frameRate.num, frameRate.den),
+  ) as ClipStretch[];
+}
+
+/**
+ * Adds a keyframe at `time` to a time curve, cutting the segment it falls in as
+ * {@link insertKey} cuts a number's. The new keyframe holds the source tick the curve shows at
+ * `time`, so between the keyframes the curve names source times within one tick of those it
+ * named. A `time` that already has a keyframe changes nothing.
+ *
+ * @throws When `time` is before the first keyframe or after the last, whatever the curve does
+ * there, or the curve already holds the most keyframes it can.
+ */
+export function insertTimeKey(
+  binding: CurvesBinding,
+  timeMap: TimeCurve,
+  time: Ticks,
+): TimeCurve {
+  return JSON.parse(
+    binding.insertTimeKey(JSON.stringify(timeMap), time),
+  ) as TimeCurve;
+}
+
+/**
+ * Writes `value_bezier` handles, in source ticks, at the chosen keyframes of a time curve (every
+ * keyframe when `keys` is left out) from their neighbours, by the modes of {@link autoTangents}.
+ * `monotone` keeps a run of rising keyframes rising, so a ramp between them does not play
+ * backward at any time.
+ */
+export function timeAutoTangents(
+  binding: CurvesBinding,
+  timeMap: TimeCurve,
+  mode: AutoTangent,
+  keys?: readonly Ticks[],
+): TimeCurve {
+  return JSON.parse(
+    binding.timeAutoTangents(
+      JSON.stringify(timeMap),
+      mode,
+      keys && tickArray(keys),
+    ),
+  ) as TimeCurve;
+}
+
+/**
+ * The source tick a clip's picture shows at each of `times`; `null` for a time that maps
+ * beyond what ticks hold.
+ *
+ * @throws When the clip's time map is not valid on its ranges.
+ */
+export function clipSourceTimes(
+  binding: CurvesBinding,
+  clip: ClipTime,
+  frameRate: FrameRate,
+  times: readonly Ticks[],
+): (Ticks | null)[] {
+  return JSON.parse(
+    binding.clipSourceTimes(
+      clipJson(clip),
+      frameRate.num,
+      frameRate.den,
+      tickArray(times),
+    ),
+  ) as (Ticks | null)[];
+}
+
+/**
+ * For each of `ranges` of source time, the timeline ranges at which a clip's picture shows a
+ * source time inside it, in timeline order and disjoint; `null` for a range beyond ticks.
+ *
+ * @throws When the clip's time map is not valid on its ranges.
+ */
+export function clipTimelineRanges(
+  binding: CurvesBinding,
+  clip: ClipTime,
+  frameRate: FrameRate,
+  ranges: readonly TickRange[],
+): (TickRange[] | null)[] {
+  return JSON.parse(
+    binding.clipTimelineRanges(
+      clipJson(clip),
+      frameRate.num,
+      frameRate.den,
+      tickArray(ranges.flatMap((range) => [range.start, range.end])),
+    ),
+  ) as (TickRange[] | null)[];
+}
+
+/**
+ * For each of `instants` of source time, the timeline times at which a clip's picture reaches
+ * it: per stretch that passes it, the first tick at which the shown time has reached it in that
+ * stretch's direction. A freeze reaches nothing.
+ *
+ * @throws When the clip's time map is not valid on its ranges.
+ */
+export function clipTimelineTimes(
+  binding: CurvesBinding,
+  clip: ClipTime,
+  frameRate: FrameRate,
+  instants: readonly Ticks[],
+): Ticks[][] {
+  return JSON.parse(
+    binding.clipTimelineTimes(
+      clipJson(clip),
+      frameRate.num,
+      frameRate.den,
+      tickArray(instants),
+    ),
+  ) as Ticks[][];
 }
