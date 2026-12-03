@@ -293,32 +293,37 @@ impl<'a> TimeCurve<'a> {
         let (left, right) = (&self.keys[segment], &self.keys[segment + 1]);
         let (from, to) = (left.time.ticks() - start, right.time.ticks() - start);
         let length = wide(i128::from(to - from));
-        for progress in self.turns(segment) {
+        self.each_turn(segment, |progress| {
             let turn = wide(i128::from(from)) + progress * length;
             self.cuts_around(from, to, turn, cuts);
-        }
+        });
     }
 
-    fn turns(&self, segment: usize) -> Vec<f64> {
+    fn each_turn(&self, segment: usize, mut each: impl FnMut(f64)) {
         let (left, right) = (&self.keys[segment], &self.keys[segment + 1]);
         let ends = (wide_ticks(left.source_time), wide_ticks(right.source_time));
         let level = left.source_time == right.source_time;
-        let mut turns: Vec<f64> = match &left.interpolation {
+        let mut inside = |progress: f64| {
+            if progress > 0.0 && progress < 1.0 {
+                each(progress);
+            }
+        };
+        match &left.interpolation {
             Interpolation::CubicBezier(curve) if !level => {
-                curve.turns().into_iter().flatten().collect()
+                curve.turns().into_iter().flatten().for_each(inside);
             }
             Interpolation::Points { points } if !level => {
-                points.iter().map(|point| f64::from(point.x)).collect()
+                for point in points {
+                    inside(f64::from(point.x));
+                }
             }
             Interpolation::ValueBezier(curve) => curve
                 .turns_between(ends.0, ends.1)
                 .into_iter()
                 .flatten()
-                .collect(),
-            _ => Vec::new(),
-        };
-        turns.retain(|progress| *progress > 0.0 && *progress < 1.0);
-        turns
+                .for_each(inside),
+            _ => {}
+        }
     }
 
     /// The least and greatest source time the curve names over timeline times `from..=to`
@@ -336,7 +341,7 @@ impl<'a> TimeCurve<'a> {
             wide_ticks(right.time) - wide_ticks(left.time),
         );
         let period = wide_ticks(self.last().time) - wide_ticks(self.first().time);
-        for progress in self.turns(place.segment) {
+        self.each_turn(place.segment, |progress| {
             let keyed = start + progress * length;
             let offset = if place.backward {
                 period - keyed
@@ -348,7 +353,7 @@ impl<'a> TimeCurve<'a> {
                 let value = self.position(time).0;
                 hull = (hull.0.min(value), hull.1.max(value));
             }
-        }
+        });
         hull
     }
 

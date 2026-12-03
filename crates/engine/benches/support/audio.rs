@@ -3,8 +3,9 @@
 use alpha2_media::{AudioBlock, AudioBlockProvider, AudioSpan, SourceId};
 use alpha2_model::{
     Animated, AudioBus, AudioEffect, AudioNodeRef, AudioSend, BusId, Clip, ClipId, EqBand,
-    EqBandKind, Extrapolation, Interpolation, Keyframe, MasterAudio, MediaKind, MediaSource,
-    Project, ProjectId, ProjectSettings, SendTap, Timeline, Track, TrackId, TrackKind,
+    EqBandKind, Extrapolation, Interpolation, Keyframe, LoopMode, MasterAudio, MediaKind,
+    MediaSource, Project, ProjectId, ProjectSettings, SendTap, TimeKeyframe, TimeMap, Timeline,
+    Track, TrackId, TrackKind, ValueBezier,
 };
 use alpha2_time::{FrameRate, MediaTime, TICKS_PER_SECOND, TimeRange};
 
@@ -68,6 +69,82 @@ pub fn retimed(mut project: Project, extra_ticks: i64) -> Project {
     for track in &mut project.timeline.tracks {
         for clip in &mut track.clips {
             clip.source_range = source;
+        }
+    }
+    project
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Remap {
+    Bent,
+    Weighted,
+    BentKept,
+    ForwardKept,
+    Looped,
+    RepeatingLine,
+}
+
+pub fn remapped(mut project: Project, remap: Remap) -> Project {
+    let length = SECONDS * TICKS_PER_SECOND;
+    let tenth = TICKS_PER_SECOND / 10;
+    let range =
+        |ticks: i64| TimeRange::new(MediaTime::ZERO, MediaTime::from_ticks(ticks)).expect("range");
+    let key = |time: i64, source_time: i64, interpolation: Interpolation| TimeKeyframe {
+        time: MediaTime::from_ticks(time),
+        source_time: MediaTime::from_ticks(source_time),
+        interpolation,
+    };
+    let curve = |first: Interpolation, (time, source_time): (i64, i64), after: Extrapolation| {
+        TimeMap::Curve {
+            keyframes: vec![
+                key(0, 0, first),
+                key(time, source_time, Interpolation::Linear),
+            ],
+            before: Extrapolation::Hold,
+            after,
+        }
+    };
+    #[allow(clippy::cast_precision_loss)]
+    let (leave, arrive) = (length as f32 * 0.25, length as f32 * -1.75 / 3.0);
+    let ramp = (length, length * 5 / 4);
+    let (time_map, source, preserve_pitch) = match remap {
+        Remap::Bent | Remap::BentKept => (
+            curve(
+                Interpolation::ValueBezier(ValueBezier::unweighted(leave, arrive)),
+                ramp,
+                Extrapolation::Hold,
+            ),
+            range(ramp.1 + tenth),
+            matches!(remap, Remap::BentKept),
+        ),
+        Remap::Weighted => (
+            curve(
+                Interpolation::ValueBezier(ValueBezier::weighted(0.3, leave, 0.6, arrive)),
+                ramp,
+                Extrapolation::Hold,
+            ),
+            range(ramp.1 + tenth),
+            false,
+        ),
+        Remap::ForwardKept => (TimeMap::Forward, range(ramp.1), true),
+        Remap::Looped => (
+            TimeMap::Loop {
+                mode: LoopMode::Repeat,
+            },
+            range(tenth),
+            false,
+        ),
+        Remap::RepeatingLine => (
+            curve(Interpolation::Linear, (tenth, tenth), Extrapolation::Repeat),
+            range(tenth),
+            false,
+        ),
+    };
+    for track in &mut project.timeline.tracks {
+        for clip in &mut track.clips {
+            clip.source_range = source;
+            clip.time_map = time_map.clone();
+            clip.audio.preserve_pitch = preserve_pitch;
         }
     }
     project

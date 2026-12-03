@@ -1,6 +1,6 @@
 //! Standalone benchmark for the timeline audio mixer. Prints one line per case; times are
-//! recorded, never gated. An argument (`mix`, `seek`, `routed`, `tapped`, `band`, `nudge`, `hold`,
-//! or a full case name) filters the cases by substring.
+//! recorded, never gated. An argument (`mix`, `remap`, `seek`, `routed`, `tapped`, `band`,
+//! `nudge`, `hold`, or a full case name) filters the cases by substring.
 
 use std::{hint::black_box, time::Instant};
 
@@ -13,8 +13,8 @@ mod audio;
 use alpha2_model::{AudioNodeRef, CubicBezier, Interpolation, ValueBezier};
 use alpha2_time::TICKS_PER_SECOND;
 use audio::{
-    ROUTED_TRACKS, SECONDS, Sine, automated, banded, lengthened, project, retimed, routed,
-    staggered,
+    ROUTED_TRACKS, Remap, SECONDS, Sine, automated, banded, lengthened, project, remapped, retimed,
+    routed, staggered,
 };
 
 fn main() {
@@ -22,6 +22,20 @@ fn main() {
     let runs = |name: &str| only.as_deref().is_none_or(|only| name.contains(only));
     if runs("audio_mix") {
         mix_cases();
+    }
+    if runs("audio_remap") {
+        for remap in [
+            Remap::Bent,
+            Remap::Weighted,
+            Remap::Looped,
+            Remap::RepeatingLine,
+            Remap::ForwardKept,
+            Remap::BentKept,
+        ] {
+            for block in [4_096, 128] {
+                run_remapped(remap, block);
+            }
+        }
     }
     if runs("audio_idle") {
         for effects in [false, true] {
@@ -369,6 +383,39 @@ fn run(clips: usize, rate: u32, effects: bool, block: usize, retime: Option<i64>
                     Some(0) => "1.25",
                     Some(_) => "1.25+1tick",
                 },
+                per_block * 1e6,
+            );
+        }
+    }
+}
+
+fn run_remapped(remap: Remap, block: usize) {
+    let (clips, rate) = (16, 48_000);
+    let snapshot =
+        EngineProject::new(remapped(project(clips, rate, false), remap)).expect("valid project");
+    let provider = Sine::lasting(rate, SECONDS * 2);
+    let mut renderer = AudioRenderer::new(&snapshot, 2, block).expect("renderer");
+    let total = usize::try_from(SECONDS).expect("small") * rate as usize;
+    let blocks = total / block;
+    for pass in 0..2 {
+        renderer.reset();
+        let started = Instant::now();
+        for index in 0..blocks {
+            let start = i64::try_from(index * block).expect("small");
+            let status = renderer
+                .render(&snapshot, start, block, &provider, TransportState::Playing)
+                .expect("render");
+            assert!(status.is_complete(), "every source is supplied");
+            black_box(renderer.channel(0));
+        }
+        if pass == 1 {
+            #[allow(clippy::cast_precision_loss)]
+            let per_block = started.elapsed().as_secs_f64() / blocks as f64;
+            #[allow(clippy::cast_precision_loss)]
+            let realtime = per_block / (block as f64 / f64::from(rate)) * 100.0;
+            println!(
+                "audio_remap clips={clips} rate={rate} block={block} remap={remap:?} \
+                 us_per_block={:.2} realtime_pct={realtime:.3}",
                 per_block * 1e6,
             );
         }
