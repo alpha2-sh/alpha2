@@ -882,6 +882,9 @@ impl AudioProperties {
     /// with `preserve_pitch` and by `s r` without it, and the read stretches by the speed over
     /// that. A stage whose factor is exactly 1 is left out: `r` is rational only at whole
     /// octaves, so only there can it cancel against a speed.
+    ///
+    /// A time curve has no one speed, so nothing cancels on it: it reads `Stretched` with
+    /// `preserve_pitch`, `Resampled` without, and `PitchedAlong` for any `pitch_cents`.
     #[must_use]
     pub fn read(
         &self,
@@ -889,8 +892,19 @@ impl AudioProperties {
         timeline_range: TimeRange,
         source_range: TimeRange,
     ) -> AudioRead {
-        if !matches!(time_map, TimeMap::Forward | TimeMap::Reverse) {
-            return AudioRead::Resampled;
+        let ratio = || libm::exp2(f64::from(self.pitch_cents) / f64::from(CENTS_PER_OCTAVE));
+        match time_map {
+            TimeMap::Forward | TimeMap::Reverse => {}
+            TimeMap::Curve { .. } if self.pitch_cents != 0.0 => {
+                return AudioRead::PitchedAlong {
+                    ratio: ratio(),
+                    preserve: self.preserve_pitch,
+                };
+            }
+            TimeMap::Curve { .. } if self.preserve_pitch => return AudioRead::Stretched,
+            TimeMap::Curve { .. } | TimeMap::Loop { .. } | TimeMap::Freeze { .. } => {
+                return AudioRead::Resampled;
+            }
         }
         let ticks = |range: TimeRange| range.duration().map_or(0, MediaTime::ticks);
         let (timeline, source) = (ticks(timeline_range), ticks(source_range));
@@ -929,11 +943,10 @@ impl AudioProperties {
         } else {
             1.0
         };
-        let ratio = libm::exp2(f64::from(self.pitch_cents) / f64::from(CENTS_PER_OCTAVE));
         let pitch = if self.preserve_pitch {
-            ratio
+            ratio()
         } else {
-            speed * ratio
+            speed * ratio()
         };
         AudioRead::Pitched {
             stretch: speed / pitch,
@@ -956,6 +969,14 @@ pub enum AudioRead {
         stretch: f64,
         /// The frequency ratio the resampling moves the stretched signal by.
         pitch: f64,
+    },
+    /// On a time curve: time-stretched along the curve, then resampled.
+    PitchedAlong {
+        /// The frequency ratio `pitch_cents` names.
+        ratio: f64,
+        /// Whether the pitch stays at the source's times `ratio` whatever the curve's speed;
+        /// otherwise it also moves with the speed.
+        preserve: bool,
     },
 }
 

@@ -247,7 +247,7 @@ fn window(
     let read = read_of(clip);
     let resampling = match read {
         AudioRead::Pitched { pitch, .. } => Some(Resampling::new(pitch)?),
-        AudioRead::Resampled | AudioRead::Stretched => None,
+        AudioRead::Resampled | AudioRead::Stretched | AudioRead::PitchedAlong { .. } => None,
     };
     let grains = GrainMap::new(clip, rate, stretch.hop(), read)?;
     let clip_first = first_sample.checked_sub(grains.origin)?;

@@ -1697,6 +1697,44 @@ fn a_clip_reads_through_the_stages_its_speed_and_pitch_leave() {
 }
 
 #[test]
+fn a_time_curve_reads_by_its_two_pitch_controls_alone() {
+    use crate::{AudioRead, Interpolation, TimeKeyframe, TimeMap};
+    let second = 120_000;
+    let key = |time, source_time| TimeKeyframe {
+        time: MediaTime(time),
+        source_time: MediaTime(source_time),
+        interpolation: Interpolation::Linear,
+    };
+    for source in [second, second * 2] {
+        let time_map = TimeMap::Curve {
+            keyframes: vec![key(0, 0), key(second, source)],
+            before: crate::Extrapolation::Hold,
+            after: crate::Extrapolation::Hold,
+        };
+        let read = |cents, preserve_pitch| {
+            pitched(cents, preserve_pitch).read(&time_map, span(second), span(source))
+        };
+        assert_eq!(read(0.0, false), AudioRead::Resampled);
+        assert_eq!(read(0.0, true), AudioRead::Stretched);
+        assert_eq!(
+            read(1_200.0, true),
+            AudioRead::PitchedAlong {
+                ratio: 2.0,
+                preserve: true
+            }
+        );
+        assert_eq!(
+            read(-1_200.0, false),
+            AudioRead::PitchedAlong {
+                ratio: 0.5,
+                preserve: false
+            }
+        );
+        assert!(read(1.0, false).stretches() && read(0.0, true).stretches());
+    }
+}
+
+#[test]
 fn a_clip_whose_read_stretches_counts_one_effect() {
     let load = |cents, preserve_pitch, source: i64, time_map: &crate::TimeMap| {
         let mut project = audio_project();
