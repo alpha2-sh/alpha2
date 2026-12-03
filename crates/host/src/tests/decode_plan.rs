@@ -244,22 +244,14 @@ fn shared_source_clips_keep_independent_decoder_cursors() {
             assert!(Arc::ptr_eq(&frame.frame, cached));
         }
         let backing = Arc::clone(&decoded.frames[0].frame);
-        let aliases = [
-            DecodedSourceFrame {
-                source: source.clone(),
-                clip: first_clip.clone(),
-                requested: first_time,
-                kind: MediaKind::Video,
-                frame: Arc::clone(&backing),
-            },
-            DecodedSourceFrame {
-                source: source.clone(),
-                clip: first_clip.clone(),
-                requested: first_time,
-                kind: MediaKind::Video,
-                frame: Arc::clone(&backing),
-            },
-        ];
+        let aliases = [(); 2].map(|()| DecodedSourceFrame {
+            source: source.clone(),
+            clip: first_clip.clone(),
+            requested: first_time,
+            kind: MediaKind::Video,
+            frame: Arc::clone(&backing),
+            following: None,
+        });
         assert_eq!(
             unique_decoded_frame_bytes(&aliases),
             backing.retained_bytes()

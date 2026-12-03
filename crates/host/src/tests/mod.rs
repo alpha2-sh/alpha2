@@ -58,6 +58,7 @@ mod encoder_refusal;
 mod export_pipeline;
 mod extract;
 mod failures;
+mod frame_mix;
 mod gpu_encode;
 mod gpu_renderer;
 mod gpu_resident;
