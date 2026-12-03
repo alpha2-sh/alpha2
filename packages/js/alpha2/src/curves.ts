@@ -22,7 +22,6 @@ import type {
   Animated,
   AnimatedPoint,
   Easing,
-  Extrapolation,
   FrameRate,
   Interpolation,
   Ticks,
@@ -506,31 +505,14 @@ export function springEasing(
   ) as SpringEasing;
 }
 
-/** A keyframe of a time curve. */
-export interface TimeKeyframe {
-  readonly time: Ticks;
-  /** The source time shown at `time`. */
-  readonly source_time: Ticks;
-  /** To the next keyframe. A `value_bezier` has its `leave` and `arrive` in source ticks. */
-  readonly interpolation: Interpolation;
-}
-
-/**
- * A `curve` time map: source time keyed over timeline time, with what it does before its first
- * keyframe and from its last one on (`hold` when left out).
- */
-export interface TimeCurve {
-  readonly type: "curve";
-  readonly keyframes: readonly TimeKeyframe[];
-  readonly before?: Extrapolation;
-  readonly after?: Extrapolation;
-}
+/** A `curve` time map: source time keyed over timeline time. */
+export type TimeCurve = Extract<TimeMap, { type: "curve" }>;
 
 /** The parts of a clip the time services read. `time_map` is `forward` when left out. */
 export interface ClipTime {
   readonly timeline_range: TimeRange;
   readonly source_range: TimeRange;
-  readonly time_map?: TimeMap | TimeCurve;
+  readonly time_map?: TimeMap;
 }
 
 /** A playback speed at a timeline time: 1 is the source's own speed, 0 holds, below 0 is backward. */
@@ -639,7 +621,7 @@ export function sampleTimeCurve(
  */
 export function timeCurveSegments(
   binding: CurvesBinding,
-  timeMap: TimeMap | TimeCurve,
+  timeMap: TimeMap,
 ): CurveSegment[] {
   return JSON.parse(
     binding.timeCurveSegments(JSON.stringify(timeMap)),
