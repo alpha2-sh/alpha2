@@ -649,6 +649,7 @@ impl Host {
         report.features.extend(extension_features());
         report
             .with_feature("conform", alpha2_engine::Feature::available())
+            .with_feature("frames.following", alpha2_engine::Feature::available())
             .with_feature(
                 "proxyGeneration",
                 alpha2_engine::Feature::unavailable(
