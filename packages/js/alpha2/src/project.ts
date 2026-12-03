@@ -956,6 +956,15 @@ function clipProblems(
   if (clip.matte != null && (trackKind !== "video" || isAdjustment(source))) {
     problems.push(`clip ${clipId} has an invalid matte`);
   }
+  if (
+    trackKind !== "video" &&
+    clip.frame_interpolation != null &&
+    clip.frame_interpolation !== "hold"
+  ) {
+    problems.push(
+      `clip ${clipId} sets a frame interpolation outside a video track`,
+    );
+  }
   return problems;
 }
 
