@@ -144,4 +144,6 @@ pub(crate) struct WebMissingFrame {
     pub(crate) source_id: String,
     /// Decimal string, so JavaScript keeps every i64 bit.
     pub(crate) media_time_ticks: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) following: bool,
 }

@@ -6,7 +6,7 @@
 //! the canvas's 2D context; export frames are packed into I420 planes for `WebCodecs`. Runtime
 //! WGSL effects register but cannot draw, so a project that draws one is refused.
 
-use alpha2_engine::frame_store::{FrameStore, StoredFrame};
+use alpha2_engine::frame_store::{FramePair, FrameStore, KeptFrame, StoredFrame};
 use alpha2_engine::{
     EngineProject, ExportPlaneStep, Exporter, FrameRenderer, FramesWithText, Player,
     QualityProfile, TextTextures,
@@ -988,6 +988,42 @@ impl WebCpuRenderer {
         Ok(aliased)
     }
 
+    /// `WebEffectRegistry.followVideoFrame`.
+    ///
+    /// # Errors
+    /// Refuses a frame that would push the export frame's sources over the uploaded-frame
+    /// budget.
+    #[wasm_bindgen(js_name = followVideoFrame)]
+    pub fn follow_video_frame(
+        &mut self,
+        source_id: &str,
+        media_time_ticks: i64,
+        following_media_time_ticks: i64,
+        presented_at_ticks: i64,
+        at_ticks: i64,
+    ) -> Result<bool, JsValue> {
+        self.frames
+            .alias_following(
+                (
+                    &(source_id.to_owned(), following_media_time_ticks),
+                    KeptFrame::Presented,
+                ),
+                (source_id.to_owned(), media_time_ticks),
+                FramePair {
+                    presented_at: presented_at_ticks,
+                    at: at_ticks,
+                },
+            )
+            .map_err(|refusal| working_set_refusal(refusal, source_id))
+    }
+
+    /// `WebEffectRegistry.holdVideoFrame`.
+    #[wasm_bindgen(js_name = holdVideoFrame)]
+    pub fn hold_video_frame(&mut self, source_id: &str, media_time_ticks: i64) -> bool {
+        self.frames
+            .set_last((source_id.to_owned(), media_time_ticks))
+    }
+
     /// Releases an uploaded frame.
     #[wasm_bindgen(js_name = releaseFrame)]
     pub fn release_frame(&mut self, source_id: &str, media_time_ticks: i64) -> bool {
@@ -1121,6 +1157,7 @@ impl WebCpuRenderer {
                     ),
                 )
                 .with_feature("renderer.cpu", alpha2_engine::Feature::available())
+                .with_feature("frames.following", alpha2_engine::Feature::available())
                 .with_feature(
                     "effects.runtime",
                     alpha2_engine::Feature::unavailable(RUNTIME_EFFECT_REFUSAL),
@@ -1662,18 +1699,7 @@ impl WebCpuRenderer {
             .project()?
             .frame_needs(MediaTime(time_ticks))
             .map_err(|error| typed_error(&error))?;
-        let needs: Vec<_> = needs
-            .iter()
-            .map(|need| {
-                serde_json::json!({
-                    "clipId": need.clip_id.as_str(),
-                    "readerId": need.reader.as_ref().map(alpha2_model::NodeId::as_str),
-                    "sourceId": need.source_id.as_str(),
-                    "mediaTimeTicks": need.media_time.ticks().to_string(),
-                })
-            })
-            .collect();
-        serde_json::to_string(&needs).map_err(|error| internal_error(error.to_string()))
+        crate::web::frame_needs_json(&needs)
     }
 
     /// Appends an OpenType font to the fallback stack text draws with.
