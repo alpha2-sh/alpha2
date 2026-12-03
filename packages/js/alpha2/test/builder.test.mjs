@@ -329,6 +329,49 @@ test("a faster clip can keep its pitch", () => {
   assert.deepEqual(validateProject(project), []);
 });
 
+test("a clip takes a time map", () => {
+  const builder = new ProjectBuilder({
+    name: "Backward",
+    width: 640,
+    height: 360,
+    frameRate: { num: 30, den: 1 },
+  });
+  const video = builder.source("video", "asset://talk.mp4");
+  const track = builder.videoTrack();
+  track.clip({
+    source: video,
+    at: 0,
+    duration: 2,
+    timeMap: { type: "reverse" },
+  });
+  track.clip({
+    source: video,
+    at: 2,
+    duration: 1,
+    timeMap: { type: "freeze", source_time: 0 },
+  });
+  const project = builder.build();
+  assert.deepEqual(
+    project.timeline.tracks[0].clips.map((clip) => clip.time_map),
+    [{ type: "reverse" }, { type: "freeze", source_time: 0 }],
+  );
+  assert.deepEqual(validateProject(project), []);
+
+  const outside = new ProjectBuilder({
+    name: "Outside",
+    width: 640,
+    height: 360,
+    frameRate: { num: 30, den: 1 },
+  });
+  outside.videoTrack().clip({
+    source: outside.source("video", "asset://talk.mp4"),
+    at: 0,
+    duration: 1,
+    timeMap: { type: "freeze", source_time: 10 * 120_000 },
+  });
+  assert.throws(() => outside.build(), RangeError);
+});
+
 test("a clip can shift its pitch", () => {
   const builder = new ProjectBuilder({
     name: "Pitch",

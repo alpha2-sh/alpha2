@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from typing import Any
 
 import pytest
 from conftest import ROOT, corpus, expand_repeats
@@ -248,6 +249,38 @@ def test_a_faster_clip_can_keep_its_pitch() -> None:
     assert clip["id"] == clip_id
     assert clip["audio"] == {"preserve_pitch": True}
     assert validate_project(project) == []
+
+
+def test_a_clip_takes_a_time_map() -> None:
+    builder = ProjectBuilder("Ramp", width=640, height=360, frame_rate=(30, 1))
+    video = builder.source("video", "talk.mp4")
+    curve: Any = {
+        "type": "curve",
+        "keyframes": [
+            {"time": 0, "source_time": 0, "interpolation": {"type": "linear"}},
+            {"time": 120_000, "source_time": 120_000, "interpolation": {"type": "linear"}},
+            {"time": 240_000, "source_time": 480_000, "interpolation": {"type": "linear"}},
+        ],
+    }
+    track = builder.video_track()
+    track.clip(video, at=0, duration=2, source_duration=4, time_map=curve)
+    track.clip(video, at=2, duration=1, time_map={"type": "reverse"})
+    project = builder.build()
+    ramped, reversed_ = project["timeline"]["tracks"][0]["clips"]
+    assert ramped["time_map"] == curve
+    assert reversed_["time_map"] == {"type": "reverse"}
+    assert validate_project(project) == []
+
+    late = ProjectBuilder("Late", width=640, height=360, frame_rate=(30, 1))
+    late.video_track().clip(
+        late.source("video", "talk.mp4"),
+        at=0,
+        duration=2,
+        source_duration=4,
+        time_map={**curve, "keyframes": curve["keyframes"][::-1]},
+    )
+    with pytest.raises(ValueError, match="time curve"):
+        late.build()
 
 
 def test_a_clip_can_shift_its_pitch() -> None:

@@ -34,6 +34,7 @@ if TYPE_CHECKING:
         TextRun,
         TextStyle,
         TextStylePatch,
+        TimeMap,
         Vec2,
         VisualProperties,
     )
@@ -471,6 +472,7 @@ class TrackBuilder:
         effects: Sequence[ClipEffect] | None = None,
         preserve_pitch: bool | None = None,
         pitch_cents: float | None = None,
+        time_map: TimeMap | None = None,
         **fields: Any,
     ) -> str:
         """Places a clip of ``source``; returns its id.
@@ -479,7 +481,9 @@ class TrackBuilder:
         ``preserve_pitch`` then time-stretches instead of resampling. ``pitch_cents`` (-2400 to
         2400) shifts the pitch without changing the length: from the source's pitch with
         ``preserve_pitch``, else from the pitch the speed gives. It suits speech and intervals of
-        a few semitones; music and wide intervals sound rougher. ``effects``
+        a few semitones; music and wide intervals sound rougher. ``time_map`` says how the clip
+        plays its source range (``forward`` when left out); a ``curve`` keys source time over
+        timeline time, both in ticks. ``effects``
         (:func:`alpha2.effect`) adds a composition chaining them. ``fields`` are other clip fields:
         ``visual`` (:func:`alpha2.visual`), ``composition``, ``blend_mode``, ``masks``, and so on.
 
@@ -506,6 +510,8 @@ class TrackBuilder:
             clip["audio"] = {**clip.get("audio", {}), "preserve_pitch": preserve_pitch}
         if pitch_cents is not None:
             clip["audio"] = {**clip.get("audio", {}), "pitch_cents": pitch_cents}
+        if time_map is not None:
+            clip["time_map"] = dict(time_map)
         clip.update(
             {
                 "id": clip_id,

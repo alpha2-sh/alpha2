@@ -120,6 +120,11 @@ export interface ClipOptions {
    * rougher.
    */
   readonly pitchCents?: number;
+  /**
+   * How the clip plays its source range (sets `time_map`): `forward` when left out. A `curve`
+   * keys source time over timeline time, both in ticks.
+   */
+  readonly timeMap?: NonNullable<Clip["time_map"]>;
   readonly id?: string;
   /**
    * Effects applied in order, added as a composition chain for this clip. Cannot be combined with
@@ -408,6 +413,7 @@ export class TrackBuilder {
       ...(effects.length === 0
         ? {}
         : { composition: { id: this.#chain(effects) } }),
+      ...(options.timeMap === undefined ? {} : { time_map: options.timeMap }),
       id,
       source_id: options.source,
       timeline_range: { start, end: start + duration },
