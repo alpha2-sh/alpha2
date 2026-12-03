@@ -154,3 +154,14 @@ fn samples_are_value_and_velocity_pairs() {
     );
     assert_eq!(curve_range(RAMP, 25.0, 76.0).expect("range"), "[0.25,0.75]");
 }
+
+#[test]
+fn only_a_position_on_a_path_becomes_keys() {
+    let still = r#"{ "mode": "constant", "value": { "x": 0.5, "y": 0.5 } }"#;
+    assert_eq!(
+        path_to_keys(still, 0.0, 100.0, 320, 180).expect_err("not on a path"),
+        "invalid curve: the position is not on a path"
+    );
+    assert!(path_to_keys(PATH_POSITION, 100.0, 0.0, 320, 180).is_err());
+    assert!(path_to_keys(PATH_POSITION, 0.0, 100.0, 0, 180).is_err());
+}

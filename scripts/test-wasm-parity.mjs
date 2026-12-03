@@ -447,6 +447,30 @@ assert.deepEqual(
   ),
   JSON.parse(geometryGolden.pathAngle),
 );
+const keyedPath = curves.pathToKeys(
+  wasm,
+  onAPath,
+  { start: 0, end: 1400 },
+  size,
+);
+assert.ok(keyedPath.mode === "keyframes");
+assert.deepEqual(
+  [keyedPath.before, keyedPath.after],
+  [undefined, undefined],
+  "both sides hold",
+);
+assert.deepEqual(keyedPath.keyframes[0].value, { x: 0.25, y: 0.25 });
+assert.ok((keyedPath.keyframes.at(-1)?.time ?? 0) >= 1399);
+assert.throws(
+  () =>
+    curves.pathToKeys(
+      wasm,
+      { mode: "constant", value: { x: 0, y: 0 } },
+      { start: 0, end: 10 },
+      size,
+    ),
+  { code: "INVALID_INPUT" },
+);
 const { motionPath } = await import("../packages/js/alpha2/dist/geometry.js");
 assert.deepEqual(
   motionPath(wasm, onAPath, size),

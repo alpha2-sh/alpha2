@@ -33,7 +33,7 @@ pub fn sample_visual(
     }
 }
 
-fn screen_aspect(aspect: f64) -> f64 {
+pub(crate) fn screen_aspect(aspect: f64) -> f64 {
     if aspect.is_finite() && aspect > 0.0 {
         aspect
     } else {
@@ -41,7 +41,7 @@ fn screen_aspect(aspect: f64) -> f64 {
     }
 }
 
-fn motion_segments(
+pub(crate) fn motion_segments(
     motion: &MotionPath,
     aspect: f64,
 ) -> (Vec<alpha2_geometry::kurbo::PathSeg>, bool) {

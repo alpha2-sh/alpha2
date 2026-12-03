@@ -642,6 +642,10 @@ export function createBrowserBridge(options) {
   }
   const pendingImports = new Set();
   const assetListeners = new Set();
+  const levelListeners = new Set();
+  const notifyLevels = (levels) => {
+    for (const listener of levelListeners) listener(levels);
+  };
   let analysis = Promise.resolve();
   const notifyAssets = () => {
     for (const listener of assetListeners) listener();
@@ -1835,6 +1839,7 @@ export function createBrowserBridge(options) {
     });
     mixer.setMasterVolume(monitorVolume);
     mixer.setLatencyOffset(audioOffsetMs);
+    if (levelListeners.size > 0) mixer.setLevelsListener(notifyLevels);
     stalledAudio = null;
     supplier = new AudioWindowSupplier(library, { onError });
     try {
@@ -3699,6 +3704,14 @@ export function createBrowserBridge(options) {
     subscribeAssets(listener) {
       assetListeners.add(listener);
       return () => assetListeners.delete(listener);
+    },
+    subscribeAudioLevels(listener) {
+      levelListeners.add(listener);
+      mixer?.setLevelsListener(notifyLevels);
+      return () => {
+        levelListeners.delete(listener);
+        if (levelListeners.size === 0) mixer?.setLevelsListener(null);
+      };
     },
     get previewIssue() {
       return previewIssue;

@@ -4,16 +4,18 @@
 use crate::{SampleContext, sample_scalar};
 use alpha2_model::{
     Animated, AnimatedPoint, CubicBezier, Extrapolation, Interpolation, Keyframe, MAX_KEYFRAMES,
-    PointKeyframe, Vec2,
+    PointKeyframe, ValueBezier, Vec2,
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND, TimeRange};
 
 mod materialize;
+mod motion;
 mod tangents;
 mod wide;
 mod within;
 
 pub use materialize::materialize;
+pub use motion::path_to_keys;
 pub(crate) use tangents::tangents_of;
 pub use tangents::{
     AutoTangent, auto_tangents, contain, from_handle_points, from_slopes, from_speed_influence,
@@ -725,22 +727,26 @@ pub fn to_timing_curves(animation: &mut Animated<f32>) -> Result<(), CurveError>
             continue;
         };
         let change = f64::from(pair[1].value) - f64::from(pair[0].value);
-        if change == 0.0 {
-            return Err(CurveError::LevelSegment);
-        }
-        let (x1, x2) = curve.weights().unwrap_or((1.0 / 3.0, 2.0 / 3.0));
-        let timing = CubicBezier::new(
-            x1,
-            narrow(f64::from(curve.leave) / change),
-            x2,
-            narrow(1.0 + f64::from(curve.arrive) / change),
-        );
+        let timing = timing_curve(curve, change).ok_or(CurveError::LevelSegment)?;
         rewritten.push((index, Interpolation::CubicBezier(timing)));
     }
     for (index, interpolation) in rewritten {
         keyframes[index].interpolation = interpolation;
     }
     Ok(())
+}
+
+fn timing_curve(curve: ValueBezier, change: f64) -> Option<CubicBezier> {
+    if change == 0.0 {
+        return None;
+    }
+    let (x1, x2) = curve.weights().unwrap_or((1.0 / 3.0, 2.0 / 3.0));
+    Some(CubicBezier::new(
+        x1,
+        narrow(f64::from(curve.leave) / change),
+        x2,
+        narrow(1.0 + f64::from(curve.arrive) / change),
+    ))
 }
 
 #[cfg(test)]

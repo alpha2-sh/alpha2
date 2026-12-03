@@ -1,4 +1,9 @@
-import type { Generator, MediaFingerprint, Project } from "alpha2/project";
+import type {
+  AudioNodeRef,
+  Generator,
+  MediaFingerprint,
+  Project,
+} from "alpha2/project";
 import type { LayoutBounds } from "alpha2/layout";
 import type {
   AssetBinding,
@@ -480,6 +485,26 @@ export interface PreviewRenderer {
  * ticks (120000 per second). Methods that change the document dispatch through the session, so
  * they are undoable.
  */
+/** The levels of one block of preview audio (see `BrowserBridge.subscribeAudioLevels`). */
+export interface AudioLevels {
+  /** The project-rate timeline sample the block starts at. */
+  readonly timelineSample: number;
+  readonly frames: number;
+  /**
+   * Every track and bus the mix runs (one that a solo or mute leaves out is absent), then the
+   * master. Measured after the fader and pan; the master after its limiter.
+   */
+  readonly nodes: readonly AudioNodeLevels[];
+}
+
+export interface AudioNodeLevels {
+  readonly node: AudioNodeRef | "master";
+  /** The largest sample magnitude of the left and right channel. */
+  readonly peak: readonly [number, number];
+  /** The root mean square of the left and right channel. */
+  readonly rms: readonly [number, number];
+}
+
 export interface BrowserBridge {
   /** Where the preview renders: nowhere until `bindPreview`, then a worker or the main thread. */
   readonly previewBackend: "unbound" | "worker" | "main-thread";
@@ -589,6 +614,16 @@ export interface BrowserBridge {
   getAsset(id: string): RuntimeAsset | null;
   /** Notifies when derived runtime data (such as waveform peaks) arrives for an imported asset. */
   subscribeAssets(listener: () => void): () => void;
+  /**
+   * Calls `listener` with the levels of each block of preview audio as it is heard, whether the
+   * preview renders in a worker or on the main thread. The engine measures levels while at least
+   * one listener is subscribed; calling the returned function unsubscribes. Kept across bindings.
+   *
+   * A block is delivered once the playhead's audio, output latency and the audio offset included,
+   * reaches its `timelineSample`; blocks of one mix whose tracks and buses lead by different
+   * latencies arrive as separate events. Nothing arrives while paused, nor without audio preview.
+   */
+  subscribeAudioLevels(listener: (levels: AudioLevels) => void): () => void;
   /**
    * Why the viewer holds its last frame, or `null` when it is current (a composition at the
    * playhead cannot draw its output yet). Also set while an HDR source shows through the browser's

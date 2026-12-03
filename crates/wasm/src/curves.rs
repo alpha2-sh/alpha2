@@ -269,6 +269,27 @@ pub(crate) fn materialize_curve(
     to_text(&animation)
 }
 
+pub(crate) fn path_to_keys(
+    point_json: &str,
+    start: f64,
+    end: f64,
+    width: u32,
+    height: u32,
+) -> Result<String, String> {
+    let size = crate::geometry::canvas(width, height)?;
+    let point: AnimatedPoint =
+        serde_json::from_str(point_json).map_err(|error| format!("invalid curve: {error}"))?;
+    if !point.is_valid() {
+        return Err("invalid curve: not a position a project can hold".into());
+    }
+    let AnimatedPoint::Path(motion) = point else {
+        return Err("invalid curve: the position is not on a path".into());
+    };
+    let keys = curves::path_to_keys(&motion, range(start, end)?, crate::geometry::aspect(size))
+        .map_err(refused)?;
+    to_text(&keys)
+}
+
 pub(crate) fn parity_cases() -> Vec<(&'static str, String)> {
     let number = r#"{ "mode": "keyframes", "after": "ping_pong", "keyframes": [
         { "time": 0, "value": 0.25,
@@ -341,11 +362,27 @@ pub(crate) fn parity_cases() -> Vec<(&'static str, String)> {
             "materializeCurve",
             materialize_curve(number, 0.0, 12_000.0).expect("keyframes"),
         ),
+        (
+            "pathToKeys",
+            path_to_keys(PATH_POSITION, 0.0, 12_000.0, 320, 180).expect("position keys"),
+        ),
     ]
     .into_iter()
     .chain(stepped_and_made_cases())
     .collect()
 }
+
+const PATH_POSITION: &str = r#"{ "mode": "path",
+    "path": { "subpaths": [ { "closed": true, "vertices": [
+        { "point": { "x": 0.2, "y": 0.3 }, "out_tangent": { "x": 0.3, "y": 0 } },
+        { "point": { "x": 0.8, "y": 0.7 }, "in_tangent": { "x": 0, "y": -0.25 } },
+        { "point": { "x": 0.3, "y": 0.8 } } ] } ] },
+    "distance": { "mode": "keyframes", "after": "ping_pong", "keyframes": [
+        { "time": 0, "value": -0.1,
+          "interpolation": { "type": "cubic_bezier", "x1": 0.42, "y1": -0.4, "x2": 0.58, "y2": 1 } },
+        { "time": 6000, "value": 1.2,
+          "interpolation": { "type": "value_bezier", "leave": 0.5, "arrive": 0.5 } },
+        { "time": 9000, "value": 1.2, "interpolation": { "type": "hold" } } ] } }"#;
 
 fn stepped_and_made_cases() -> Vec<(&'static str, String)> {
     let stepped = r#"{ "mode": "keyframes", "before": "ping_pong", "keyframes": [
@@ -547,6 +584,22 @@ mod exports {
         end: f64,
     ) -> Result<String, JsValue> {
         super::materialize_curve(animation_json, start, end).map_err(invalid_input)
+    }
+
+    /// The keyframes that show what a position on a path shows over a range of ticks.
+    ///
+    /// # Errors
+    /// Rejects a value that is not a valid position, one not on a path or whose distance is bound
+    /// to data, a bad range or size, and a result past the keyframe limit.
+    #[wasm_bindgen(js_name = pathToKeys)]
+    pub fn path_to_keys(
+        point_json: &str,
+        start: f64,
+        end: f64,
+        width: u32,
+        height: u32,
+    ) -> Result<String, JsValue> {
+        super::path_to_keys(point_json, start, end, width, height).map_err(invalid_input)
     }
 
     /// The clockwise angle in degrees of a position's path where the position is.
