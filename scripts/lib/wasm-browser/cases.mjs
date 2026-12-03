@@ -135,6 +135,7 @@ import {
   yuvAnamorphic,
 } from "./video.mjs";
 import { shiftedClipRead } from "./time-offset.mjs";
+import { slowedMix } from "./frame-mix.mjs";
 import { heavyEffectSplit, splitFrameRejectedSubmission } from "./watchdog.mjs";
 import { pluginSilenceLongTasks } from "./plugin-perf.mjs";
 
@@ -183,6 +184,9 @@ export const cases = {
   "export-survives-frozen-page": exportSurvivesFrozenPage,
   "sdr-chroma-siting": sdrChromaSiting,
   "time-offset-shifted-read": shiftedClipRead,
+  "frame-mix-slowed": () => slowedMix("webgpu"),
+  "webgl2-frame-mix-slowed": () => slowedMix("webgl2"),
+  "cpu-frame-mix-slowed": () => slowedMix("cpu"),
   "audio-clock-tracking": () => audioClockTracking(48_000),
   "audio-clock-tracking-other-rate": () => audioClockTracking(44_100),
   "audio-worklet-other-rate": audioWorkletOtherRate,
@@ -334,5 +338,6 @@ export const videoImportCases = new Set([
   "browser-video-conversion",
   "sdr-chroma-siting",
   "time-offset-shifted-read",
+  "frame-mix-slowed",
   "presentation-cache-resize",
 ]);
