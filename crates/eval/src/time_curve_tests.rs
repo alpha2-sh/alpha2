@@ -714,3 +714,85 @@ fn stretches_recur_pass_by_pass() {
         [(-5_000, 200, Rising)]
     );
 }
+
+#[test]
+fn pieces_tile_the_timeline_and_say_how_the_source_time_moves() {
+    use crate::{PieceMotion, TimePiece};
+    let mut random = Random(0x1234_5678_9abc_def1);
+    let source = range(1_000, 1_400);
+    let inside = |value: f64| (1_000.0 - 1e-6..=1_400.0 + 1e-6).contains(&value);
+    #[expect(clippy::cast_precision_loss, reason = "small tick counts")]
+    let real = |tick: i64| tick as f64;
+    for _ in 0..2_000 {
+        let map = random.curve();
+        let curve = TimeCurve::of(&map).expect("a curve");
+        let mut tick = random.below(300) - 400;
+        let end = tick + 1_500;
+        let mut previous: Option<TimePiece> = None;
+        while tick < end {
+            let piece = curve.piece(tick, source);
+            assert!(
+                piece.from <= tick && tick < piece.to,
+                "{map:?}\n{piece:?} at {tick}"
+            );
+            if let Some(previous) = previous {
+                assert_eq!(previous.to, piece.from, "{map:?}");
+                let moving = |piece: &TimePiece| piece.motion != PieceMotion::Level;
+                if moving(&previous) && moving(&piece) && !piece.jumps_in {
+                    let before = curve.position(real(piece.from) - 1e-6).0;
+                    let after = curve.position(real(piece.from)).0;
+                    assert!((before - after).abs() < 0.5, "{map:?}\n{piece:?}");
+                }
+                assert_eq!(previous.jumps_out, piece.jumps_in, "{map:?}\n{piece:?}");
+            }
+            let last = piece.to.min(end) - 1;
+            let ticks = [
+                tick,
+                tick + (last - tick) / 3,
+                tick + (last - tick) / 2,
+                last,
+            ];
+            let values = ticks.map(|tick| curve.position(real(tick) + 0.5));
+            match piece.motion {
+                PieceMotion::Level => {
+                    let still = |(value, speed): (f64, f64)| speed == 0.0 || !inside(value);
+                    for (at, between) in ticks.iter().zip(values) {
+                        assert!(
+                            still(between) || still(curve.position(real(*at))),
+                            "{map:?}\n{piece:?} at {at}: {between:?}"
+                        );
+                    }
+                }
+                PieceMotion::Line {
+                    time,
+                    source_time,
+                    over,
+                    by,
+                } => {
+                    for (at, (value, speed)) in ticks.iter().zip(values) {
+                        let on =
+                            real(source_time) + (real(at - time) + 0.5) * real(by) / real(over);
+                        assert!((value - on).abs() < 1e-6, "{map:?}\n{piece:?} at {at}");
+                        assert!((speed - real(by) / real(over)).abs() < 1e-9, "{map:?}");
+                        assert!(
+                            inside(value - 0.5 * real(by) / real(over)),
+                            "{map:?}\n{piece:?} at {at}: {value}"
+                        );
+                    }
+                }
+                PieceMotion::Curved { steepest } => {
+                    let (low, high) = curve.hull(&piece, real(tick), real(last) + 0.75);
+                    for (value, speed) in values {
+                        assert!(
+                            low - 1e-6 <= value && value <= high + 1e-6,
+                            "{map:?}\n{piece:?} {value} outside {low}..{high}"
+                        );
+                        assert!(speed.abs() <= steepest * (1.0 + 1e-9), "{map:?}\n{piece:?}");
+                    }
+                }
+            }
+            previous = Some(piece);
+            tick = piece.to;
+        }
+    }
+}

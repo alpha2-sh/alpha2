@@ -117,6 +117,49 @@ fn a_retimed_clip_mixes_from_exactly_the_media_its_needs_name() {
 }
 
 #[test]
+fn a_curved_clip_mixes_from_exactly_the_media_its_needs_name() {
+    for rate in [44_100, 48_000, 96_000] {
+        let length = i64::from(rate) * 10;
+        let whole = Needed::new(
+            &[(
+                SourceId::new("tone".to_owned()).expect("id"),
+                TimeRange::new(MediaTime(0), MediaTime::from_seconds(10)).expect("range"),
+            )],
+            rate,
+            length,
+            0,
+        );
+        let snapshot = rate_project(rate, vec![time_curves::mixed_clip()]);
+        for start in [0, i64::from(rate) / 3 + 17, i64::from(rate) + 5] {
+            let mut renderer = AudioRenderer::new(&snapshot, 2, 1024).expect("renderer");
+            let mut reference = AudioRenderer::new(&snapshot, 2, 1024).expect("renderer");
+            for block in 0..12 {
+                let first = start + block * 1024;
+                let needs: Vec<(SourceId, TimeRange)> = renderer
+                    .audio_needs(&snapshot, first, 1024)
+                    .expect("needs")
+                    .into_iter()
+                    .map(|need| (need.source_id, need.source_range))
+                    .collect();
+                let supplied = Needed::new(&needs, rate, length, 0);
+                let status = renderer
+                    .render(&snapshot, first, 1024, &supplied, TransportState::Playing)
+                    .expect("render");
+                assert!(status.is_complete(), "{rate} Hz, block at {first}: missing");
+                reference
+                    .render(&snapshot, first, 1024, &whole, TransportState::Playing)
+                    .expect("render");
+                assert_eq!(
+                    renderer.channel(0)[..1024],
+                    reference.channel(0)[..1024],
+                    "{rate} Hz, block at {first}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn needs_leave_out_tracks_the_mix_does_not_hear() {
     let second = MediaTime::from_seconds(1).ticks();
     let mut muted = track("muted", vec![audio_clip("c1", "music", 0, second)]);

@@ -71,4 +71,4 @@ pub use text_animation::{
     SampledAnimator, SampledReveal, SampledSelector, advance_headroom, hash_sampled_animators,
     sample_text_animators,
 };
-pub use time_curve::TimeCurve;
+pub use time_curve::{PieceMotion, TimeCurve, TimePiece};

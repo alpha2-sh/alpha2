@@ -22,7 +22,7 @@ pub(super) fn sine(seconds: usize) -> Plane {
 }
 
 /// Rising zero crossings per second over `samples`, by linear interpolation.
-fn frequency(samples: &[f32]) -> f64 {
+pub(super) fn frequency(samples: &[f32]) -> f64 {
     let mut crossings = Vec::new();
     for (index, pair) in samples.windows(2).enumerate() {
         if pair[0] < 0.0 && pair[1] >= 0.0 {

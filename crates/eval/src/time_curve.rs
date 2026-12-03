@@ -4,8 +4,8 @@
 //! arithmetic of number curves with the two ends in `f64`, then round down.
 
 use crate::keyed::{Placed, placed};
-use alpha2_model::{Extrapolation, Interpolation, TimeKeyframe, TimeMap};
-use alpha2_time::MediaTime;
+use alpha2_model::{Extrapolation, Interpolation, TimeKeyframe, TimeMap, ValueBezier};
+use alpha2_time::{MediaTime, TimeRange};
 
 /// The keyframes of a [`TimeMap::Curve`] and what it does outside them.
 #[derive(Copy, Clone, Debug)]
@@ -31,6 +31,136 @@ pub(crate) enum Spot {
     Beyond {
         ticks: i128,
     },
+}
+
+#[derive(Copy, Clone, Debug, PartialEq)]
+struct Place {
+    segment: usize,
+    pass_start: i64,
+    backward: bool,
+}
+
+/// A span of a time curve over which the source time moves along one key segment of one pass.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct TimePiece {
+    /// Its first tick; `i64::MIN` when it reaches back without end.
+    pub from: i64,
+    /// One past its last tick; `i64::MAX` when it goes on without end.
+    pub to: i64,
+    /// How the source time moves over it.
+    pub motion: PieceMotion,
+    /// Whether the source time jumps where the piece starts: a `repeat` end starts over there.
+    pub jumps_in: bool,
+    /// Whether the source time jumps where the piece ends.
+    pub jumps_out: bool,
+    place: Option<Place>,
+}
+
+/// How the source time moves over a [`TimePiece`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum PieceMotion {
+    /// It stays, steps, or lies outside the source range: there is no sound.
+    Level,
+    /// Along a line through `source_time` at `time`, moving `by` ticks every `over` ticks.
+    Line {
+        /// A timeline tick on the line.
+        time: i64,
+        /// The source tick there.
+        source_time: i64,
+        /// Timeline ticks, more than zero.
+        over: i64,
+        /// Source ticks moved in `over`: negative when the line falls, never zero.
+        by: i64,
+    },
+    /// Along a curve, read with [`TimeCurve::position`].
+    Curved {
+        /// A speed the curve never exceeds on the piece, in source ticks per timeline tick;
+        /// infinite when no bound is known.
+        steepest: f64,
+    },
+}
+
+impl PieceMotion {
+    const fn line(time: i64, source_time: i64, over: i64, by: i64) -> Self {
+        if over > 0 && by != 0 {
+            Self::Line {
+                time,
+                source_time,
+                over,
+                by,
+            }
+        } else {
+            Self::Level
+        }
+    }
+}
+
+impl TimePiece {
+    const fn level(from: i64, to: i64) -> Self {
+        Self {
+            from,
+            to,
+            motion: PieceMotion::Level,
+            jumps_in: false,
+            jumps_out: false,
+            place: None,
+        }
+    }
+
+    fn cut_at(&mut self, cut: i64, tick: i64) {
+        if cut <= self.from || cut >= self.to {
+            return;
+        }
+        if tick < cut {
+            (self.to, self.jumps_out) = (cut, false);
+        } else {
+            (self.from, self.jumps_in) = (cut, false);
+        }
+    }
+
+    fn inside(mut self, tick: i64, source: TimeRange) -> Self {
+        let PieceMotion::Line {
+            time,
+            source_time,
+            over,
+            by,
+        } = self.motion
+        else {
+            return self;
+        };
+        let (over, by) = (i128::from(over), i128::from(by));
+        let reach =
+            |target: MediaTime| (i128::from(target.ticks()) - i128::from(source_time)) * over;
+        let at = |offset: i128| {
+            i64::try_from(i128::from(time) + offset).unwrap_or(if offset < 0 {
+                i64::MIN
+            } else {
+                i64::MAX
+            })
+        };
+        let floor = |value: i128| (value * by.signum()).div_euclid(by.abs());
+        let ceil = |value: i128| -floor(-value);
+        let (enters, leaves) = if by > 0 {
+            (
+                at(ceil(reach(source.start()))),
+                at(floor(reach(source.end())) + 1),
+            )
+        } else {
+            (
+                at(ceil(reach(source.end()))),
+                at(floor(reach(source.start())) + 1),
+            )
+        };
+        if tick < enters {
+            return Self::level(self.from, enters.min(self.to));
+        }
+        if tick >= leaves {
+            return Self::level(leaves.max(self.from), self.to);
+        }
+        self.cut_at(enters, tick);
+        self.cut_at(leaves, tick);
+        self
+    }
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -146,40 +276,80 @@ impl<'a> TimeCurve<'a> {
     fn keyed_cuts(&self, period: i64) -> Vec<i64> {
         let start = self.first().time.ticks();
         let mut cuts = Vec::new();
-        for (index, pair) in self.keys.windows(2).enumerate() {
-            let (left, right) = (&pair[0], &pair[1]);
-            let (from, to) = (left.time.ticks() - start, right.time.ticks() - start);
-            if index > 0 {
-                cuts.push(from);
+        for segment in 0..self.keys.len() - 1 {
+            if segment > 0 {
+                cuts.push(self.keys[segment].time.ticks() - start);
             }
-            let ends = (wide_ticks(left.source_time), wide_ticks(right.source_time));
-            let level = left.source_time == right.source_time;
-            let length = wide(i128::from(to - from));
-            let turns: Vec<f64> = match &left.interpolation {
-                Interpolation::CubicBezier(curve) if !level => {
-                    curve.turns().into_iter().flatten().collect()
-                }
-                Interpolation::Points { points } if !level => {
-                    points.iter().map(|point| f64::from(point.x)).collect()
-                }
-                Interpolation::ValueBezier(curve) => curve
-                    .turns_between(ends.0, ends.1)
-                    .into_iter()
-                    .flatten()
-                    .collect(),
-                _ => Vec::new(),
-            };
-            for progress in turns {
-                if progress > 0.0 && progress < 1.0 {
-                    let turn = wide(i128::from(from)) + progress * length;
-                    self.cuts_around(from, to, turn, &mut cuts);
-                }
-            }
+            self.turn_cuts(segment, &mut cuts);
         }
         cuts.retain(|cut| *cut > 0 && *cut < period);
         cuts.sort_unstable();
         cuts.dedup();
         cuts
+    }
+
+    fn turn_cuts(&self, segment: usize, cuts: &mut Vec<i64>) {
+        let start = self.first().time.ticks();
+        let (left, right) = (&self.keys[segment], &self.keys[segment + 1]);
+        let (from, to) = (left.time.ticks() - start, right.time.ticks() - start);
+        let length = wide(i128::from(to - from));
+        for progress in self.turns(segment) {
+            let turn = wide(i128::from(from)) + progress * length;
+            self.cuts_around(from, to, turn, cuts);
+        }
+    }
+
+    fn turns(&self, segment: usize) -> Vec<f64> {
+        let (left, right) = (&self.keys[segment], &self.keys[segment + 1]);
+        let ends = (wide_ticks(left.source_time), wide_ticks(right.source_time));
+        let level = left.source_time == right.source_time;
+        let mut turns: Vec<f64> = match &left.interpolation {
+            Interpolation::CubicBezier(curve) if !level => {
+                curve.turns().into_iter().flatten().collect()
+            }
+            Interpolation::Points { points } if !level => {
+                points.iter().map(|point| f64::from(point.x)).collect()
+            }
+            Interpolation::ValueBezier(curve) => curve
+                .turns_between(ends.0, ends.1)
+                .into_iter()
+                .flatten()
+                .collect(),
+            _ => Vec::new(),
+        };
+        turns.retain(|progress| *progress > 0.0 && *progress < 1.0);
+        turns
+    }
+
+    /// The least and greatest source time the curve names over timeline times `from..=to`
+    /// inside `piece`, neither rounded.
+    #[must_use]
+    pub fn hull(&self, piece: &TimePiece, from: f64, to: f64) -> (f64, f64) {
+        let (first, last) = (self.position(from).0, self.position(to).0);
+        let mut hull = (first.min(last), first.max(last));
+        let Some(place) = piece.place else {
+            return hull;
+        };
+        let (left, right) = (&self.keys[place.segment], &self.keys[place.segment + 1]);
+        let (start, length) = (
+            wide_ticks(left.time) - wide_ticks(self.first().time),
+            wide_ticks(right.time) - wide_ticks(left.time),
+        );
+        let period = wide_ticks(self.last().time) - wide_ticks(self.first().time);
+        for progress in self.turns(place.segment) {
+            let keyed = start + progress * length;
+            let offset = if place.backward {
+                period - keyed
+            } else {
+                keyed
+            };
+            let time = wide(i128::from(place.pass_start)) + offset;
+            if time > from && time < to {
+                let value = self.position(time).0;
+                hull = (hull.0.min(value), hull.1.max(value));
+            }
+        }
+        hull
     }
 
     #[expect(clippy::cast_possible_truncation, reason = "a tick inside the segment")]
@@ -263,6 +433,145 @@ impl<'a> TimeCurve<'a> {
         cuts.sort_unstable();
         cuts.dedup();
         Some(cuts)
+    }
+
+    /// The piece of the curve that timeline `tick` falls on, for reading sound along it:
+    /// one key segment on one pass, cut where a line leaves `source`.
+    #[must_use]
+    pub fn piece(&self, tick: i64, source: TimeRange) -> TimePiece {
+        let (first, last) = (self.first().time.ticks(), self.last().time.ticks());
+        let Some(period) = self.period() else {
+            return TimePiece::level(i64::MIN, i64::MAX);
+        };
+        let side = if tick < first {
+            Some(self.before)
+        } else if tick >= last {
+            Some(self.after)
+        } else {
+            None
+        };
+        let at_end = tick >= last;
+        match side {
+            Some(Extrapolation::Hold) if at_end => TimePiece::level(last, i64::MAX),
+            Some(Extrapolation::Hold) => TimePiece::level(i64::MIN, first),
+            Some(Extrapolation::Linear) => self.continued_piece(at_end).inside(tick, source),
+            _ => self
+                .keyed_piece(tick, period, side)
+                .map_or(TimePiece::level(tick, tick.saturating_add(1)), |piece| {
+                    piece.inside(tick, source)
+                }),
+        }
+    }
+
+    fn continued_piece(&self, at_end: bool) -> TimePiece {
+        let (left, right) = self.end_segment(at_end);
+        let edge = if at_end { right } else { left };
+        let (from, to) = if at_end {
+            (edge.time.ticks(), i64::MAX)
+        } else {
+            (i64::MIN, edge.time.ticks())
+        };
+        let over = right.time.ticks().saturating_sub(left.time.ticks());
+        let by = right
+            .source_time
+            .ticks()
+            .saturating_sub(left.source_time.ticks());
+        let motion = if matches!(left.interpolation, Interpolation::Linear) {
+            PieceMotion::line(edge.time.ticks(), edge.source_time.ticks(), over, by)
+        } else {
+            let speed = end_speed(left, right, at_end);
+            if speed.is_finite() && speed != 0.0 {
+                PieceMotion::Curved {
+                    steepest: speed.abs(),
+                }
+            } else {
+                PieceMotion::Level
+            }
+        };
+        TimePiece {
+            from,
+            to,
+            motion,
+            jumps_in: false,
+            jumps_out: false,
+            place: None,
+        }
+    }
+
+    fn keyed_piece(
+        &self,
+        tick: i64,
+        period: i64,
+        side: Option<Extrapolation>,
+    ) -> Option<TimePiece> {
+        let first = self.first().time.ticks();
+        let pass = match side {
+            None => 0,
+            Some(_) => (i128::from(tick) - i128::from(first)).div_euclid(i128::from(period)),
+        };
+        let pass_start = i64::try_from(i128::from(first) + pass * i128::from(period)).ok()?;
+        let backward = side == Some(Extrapolation::PingPong) && pass.rem_euclid(2) == 1;
+        let offset = tick.checked_sub(pass_start)?;
+        let keyed = if backward { period - offset } else { offset };
+        let after = |key: &TimeKeyframe| {
+            let at = key.time.ticks() - first;
+            if backward { at < keyed } else { at <= keyed }
+        };
+        let segment = self.keys.partition_point(after).checked_sub(1)?;
+        let (left, right) = (self.keys.get(segment)?, self.keys.get(segment + 1)?);
+        let (start, end) = (left.time.ticks() - first, right.time.ticks() - first);
+        let (from, to) = if backward {
+            (period - end, period - start)
+        } else {
+            (start, end)
+        };
+        let (from, to) = (pass_start.checked_add(from)?, pass_start.checked_add(to)?);
+        let raised = if side == Some(Extrapolation::RepeatOffset) {
+            i64::try_from(pass * self.rise()).ok()?
+        } else {
+            0
+        };
+        let change = right
+            .source_time
+            .ticks()
+            .checked_sub(left.source_time.ticks())?;
+        let (leaves, by) = if backward {
+            (right.source_time.ticks(), change.checked_neg()?)
+        } else {
+            (left.source_time.ticks(), change)
+        };
+        let motion = match &left.interpolation {
+            Interpolation::Hold | Interpolation::Steps(_) => PieceMotion::Level,
+            Interpolation::Linear => {
+                PieceMotion::line(from, leaves.checked_add(raised)?, end - start, by)
+            }
+            Interpolation::CubicBezier(_) | Interpolation::Points { .. } if change == 0 => {
+                PieceMotion::Level
+            }
+            Interpolation::CubicBezier(_) | Interpolation::Points { .. } => PieceMotion::Curved {
+                steepest: f64::INFINITY,
+            },
+            Interpolation::ValueBezier(curve) => PieceMotion::Curved {
+                steepest: steepest(*curve, left, right),
+            },
+        };
+        let wraps = |pass_after: bool| {
+            let end = if pass_after { self.after } else { self.before };
+            end == Extrapolation::Repeat
+        };
+        let last = self.keys.len() - 2;
+        Some(TimePiece {
+            from,
+            to,
+            motion,
+            jumps_in: segment == if backward { last } else { 0 } && wraps(pass >= 1),
+            jumps_out: segment == if backward { 0 } else { last } && wraps(pass >= 0),
+            place: Some(Place {
+                segment,
+                pass_start,
+                backward,
+            }),
+        })
     }
 
     fn end_segment(&self, at_end: bool) -> (&'a TimeKeyframe, &'a TimeKeyframe) {
@@ -368,6 +677,7 @@ impl<'a> TimeCurve<'a> {
         match &left.interpolation {
             Interpolation::Hold => (from, 0.0),
             Interpolation::Linear => (from + (to - from) * progress, (to - from) / length),
+            Interpolation::Steps(_) if progress <= 0.0 => (from, 0.0),
             Interpolation::Steps(steps) => (from + (to - from) * steps.apply(progress), 0.0),
             Interpolation::CubicBezier(curve) => (
                 from + (to - from) * curve.apply(progress),
@@ -446,6 +756,19 @@ fn continued(left: &TimeKeyframe, right: &TimeKeyframe, at_end: bool, outside: f
             _ => edge,
         },
     }
+}
+
+fn steepest(curve: ValueBezier, left: &TimeKeyframe, right: &TimeKeyframe) -> f64 {
+    if curve.weights().is_some() {
+        return f64::INFINITY;
+    }
+    let (from, to) = (wide_ticks(left.source_time), wide_ticks(right.source_time));
+    let (leave, arrive) = (f64::from(curve.leave), f64::from(curve.arrive));
+    let legs = [leave, to + arrive - from - leave, arrive];
+    let longest = legs
+        .iter()
+        .fold(0.0_f64, |longest, leg| longest.max(leg.abs()));
+    3.0 * longest / (wide_ticks(right.time) - wide_ticks(left.time))
 }
 
 fn end_speed(left: &TimeKeyframe, right: &TimeKeyframe, at_end: bool) -> f64 {

@@ -34,11 +34,13 @@ use crate::downmix::{ChannelMix, Downmix};
 use crate::{EngineError, EngineProject};
 
 mod control;
+mod curve_read;
 mod edge;
 mod graph;
 mod stretch_read;
 
 use control::{ChainControl, Param, Retuned};
+use curve_read::curve_requests;
 use edge::{AfterFader, BlockRun, DelayedTap, ENVELOPE_PLANES, Edge, Input, KeyInput};
 use graph::{Format, MasterChain, MixGraph};
 use stretch_read::{StretchSlot, stretched_request, stretches};
@@ -1400,7 +1402,7 @@ impl AudioRenderer {
         let rate = self.sample_rate;
         match clip.time_map {
             // A frozen clip is silent.
-            TimeMap::Freeze { .. } | TimeMap::Curve { .. } => true,
+            TimeMap::Freeze { .. } => true,
             TimeMap::Forward | TimeMap::Reverse if stretches(clip) => {
                 self.read_stretched(clip, first_sample, count, provider, fill)
             }
@@ -1413,6 +1415,7 @@ impl AudioRenderer {
             TimeMap::Loop { mode } => {
                 self.fill_loop(clip, *mode, first_sample, count, provider, fill)
             }
+            TimeMap::Curve { .. } => self.fill_curve(clip, first_sample, count, provider, fill),
         }
     }
 
@@ -1428,8 +1431,7 @@ impl AudioRenderer {
     ) -> bool {
         let rate = self.sample_rate;
         let end = clip.timeline_range.end().ticks();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let fade = ((f64::from(rate) * LOOP_FADE_SECONDS).round() as i64).max(1);
+        let fade = wrap_fade(rate);
         let mut complete = true;
         let mapped = loop_pieces(clip, mode, first_sample, count, rate, |piece| {
             complete &= self.read_source(
@@ -2578,7 +2580,8 @@ fn source_requests(
         return;
     }
     match clip.time_map {
-        TimeMap::Freeze { .. } | TimeMap::Curve { .. } => {}
+        TimeMap::Freeze { .. } => {}
+        TimeMap::Curve { .. } => curve_requests(clip, first_sample, count, rate, request),
         TimeMap::Forward | TimeMap::Reverse if stretches(clip) => {
             if let Some((from, to)) = stretched_request(stretch, clip, first_sample, count, rate) {
                 request(from, to);
@@ -2600,6 +2603,12 @@ fn source_requests(
             });
         }
     }
+}
+
+fn wrap_fade(rate: u32) -> i64 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let samples = (f64::from(rate) * LOOP_FADE_SECONDS).round() as i64;
+    samples.max(1)
 }
 
 /// One pass's share of a looping clip's read.
@@ -2820,9 +2829,9 @@ impl SourceMap {
     }
 
     /// The line through source tick `s0` at timeline tick `t0`, advancing
-    /// `source` ticks per `timeline` ticks.
+    /// `source` ticks per `timeline` ticks: backwards when `source` is negative.
     fn line(t0: i128, s0: i128, timeline: i128, source: i128, rate: u32) -> Option<Self> {
-        if timeline <= 0 || source <= 0 {
+        if timeline <= 0 || source == 0 {
             return None;
         }
         let divisor = gcd(timeline, source);

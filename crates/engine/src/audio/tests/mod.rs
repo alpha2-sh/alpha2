@@ -28,6 +28,7 @@ mod routing;
 mod source_blocks;
 mod stretched;
 mod taps_and_levels;
+mod time_curves;
 
 fn sample_floor(ticks: i64, sample_rate: u32) -> i64 {
     let rate = i128::from(sample_rate.max(1));
