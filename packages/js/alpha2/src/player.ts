@@ -14,6 +14,7 @@ import {
 import {
   type DecoderRefillReason,
   type DecoderRefillRequest,
+  type FollowingVideoFrame,
   decoderConsumerId,
 } from "./media.js";
 
@@ -38,6 +39,11 @@ export interface DecodedVideoFrame {
    * render host that cannot take it refuses the source instead of asking again.
    */
   readonly decode?: "software";
+  /**
+   * The frame after this one, for a clip that mixes frames
+   * ({@link DecoderRefillRequest.following}); `null` when this is the source's last frame.
+   */
+  readonly following?: FollowingVideoFrame | null;
 }
 
 interface WaitingPresentation {
@@ -62,6 +68,8 @@ export interface MissingFrame {
   readonly mediaTimeTicks: bigint;
   /** `"software"` when the refill must decode this frame in software. */
   readonly decode?: "software";
+  /** Set when the clip mixes frames: the refill supplies the frame after this one with it. */
+  readonly following?: true;
 }
 
 /** Result of one real-time presentation attempt. */
@@ -191,10 +199,12 @@ export class Alpha2Player {
     if (!this.#initialized) {
       // A refill still decoding when the player is disposed delivers here.
       frame.frame.close();
+      frame.following?.frame.close();
       this.#assertInitialized();
     }
     if (frame.generation !== this.#generation) {
       frame.frame.close();
+      frame.following?.frame.close();
       return;
     }
     try {
@@ -452,6 +462,13 @@ export class Alpha2Player {
     // Two clips of one source at one time need one decode, through the first clip's cursor.
     const requested = new Set<string>();
     const requests: DecoderRefillRequest[] = [];
+    let following: Set<string> | undefined;
+    for (const missing of result.missingFrames) {
+      if (missing.following === true)
+        (following ??= new Set()).add(
+          frameKey(missing.sourceId, missing.mediaTimeTicks),
+        );
+    }
     for (const {
       clipId,
       readerId,
@@ -471,6 +488,7 @@ export class Alpha2Player {
         generation: this.#generation,
         consumerId: decoderConsumerId(clipId, readerId),
         ...(software ? { decode: "software" as const } : {}),
+        ...(following?.has(key) === true ? { following: true as const } : {}),
       });
     }
     await this.#onRefill(requests);

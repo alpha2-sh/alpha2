@@ -1237,6 +1237,93 @@ test("a picture held past the stream's end decodes nothing more once the end was
   }
 });
 
+function thirtyFrameSource(frames, count) {
+  return {
+    config: { codec: "fake" },
+    chunksFrom: () =>
+      (async function* chunks() {
+        for (let index = 0; index < frames; index += 1) {
+          count.decoded += 1;
+          yield { timestamp: Math.round((index * 1_000_000) / 30) };
+        }
+      })(),
+  };
+}
+
+test("a request that follows is answered with the frame after the one it shows, decoded once", async () => {
+  const original = globalThis.VideoDecoder;
+  // Chromium's Windows decoder leaves about five spare surfaces.
+  globalThis.VideoDecoder = pooledDecoderClass(5);
+  const count = { decoded: 0 };
+  const frames = 20;
+  const decoder = new WebCodecsVideoDecoder(
+    "source",
+    thirtyFrameSource(frames, count),
+    { stallTimeoutMs: 10_000 },
+  );
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 3_000);
+  try {
+    const pairs = [];
+    for (let step = 0; step < frames * 3; step += 1) {
+      const answer = await decoder.refill(
+        {
+          sourceId: "source",
+          mediaTimeTicks: (BigInt(step) * 4_000n) / 3n,
+          reason: step === 0 ? "seek" : "prefetch",
+          generation: 1,
+          following: true,
+        },
+        abort.signal,
+      );
+      pairs.push([
+        Number(answer.decodedTimeTicks) / 4_000,
+        answer.following === null
+          ? null
+          : Number(answer.following.decodedTimeTicks) / 4_000,
+      ]);
+      answer.frame.close();
+      answer.following?.frame.close();
+    }
+    assert.deepEqual(
+      pairs,
+      Array.from({ length: frames * 3 }, (_, step) => {
+        const shown = Math.floor(step / 3);
+        return [shown, shown === frames - 1 ? null : shown + 1];
+      }),
+    );
+    assert.equal(count.decoded, frames);
+  } finally {
+    clearTimeout(timer);
+    decoder.close();
+    globalThis.VideoDecoder = original;
+  }
+});
+
+test("a request that does not follow is answered with one frame", async () => {
+  const original = globalThis.VideoDecoder;
+  globalThis.VideoDecoder = FakeVideoDecoder;
+  const count = { decoded: 0 };
+  const decoder = new WebCodecsVideoDecoder(
+    "source",
+    thirtyFrameSource(8, count),
+  );
+  try {
+    const answer = await decoder.refill({
+      sourceId: "source",
+      mediaTimeTicks: 0n,
+      reason: "seek",
+      generation: 1,
+    });
+    assert.equal("following" in answer, false);
+    assert.equal(count.decoded, 1);
+    answer.frame.close();
+  } finally {
+    decoder.close();
+    globalThis.VideoDecoder = original;
+  }
+});
+
 test("each consumer of a source decodes forward through its own cursor", async () => {
   const opened = [];
   const open = (sourceId) => {

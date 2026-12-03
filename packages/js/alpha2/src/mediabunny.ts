@@ -369,6 +369,80 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
     request: DecoderRefillRequest,
     signal?: AbortSignal,
   ): Promise<BrowserDecodedFrame> {
+    const shown = await this.#refillShown(request, signal);
+    if (request.following !== true) return shown;
+    try {
+      const frame = await this.#frameAfter(
+        shown.decodedTimeTicks,
+        request.generation,
+        signal,
+      );
+      return {
+        ...shown,
+        following:
+          frame === null
+            ? null
+            : { frame, decodedTimeTicks: ticksFromVideoFrame(frame) },
+      };
+    } catch (error) {
+      shown.frame.close();
+      throw error;
+    }
+  }
+
+  async #frameAfter(
+    shown: bigint,
+    generation: number,
+    signal?: AbortSignal,
+  ): Promise<VideoFrame | null> {
+    const reversed = this.#reverse.after(shown);
+    if (reversed !== undefined) return reversed;
+    for (;;) {
+      const kept = this.#cache.after(shown);
+      if (kept !== undefined) return kept;
+      if (this.#cache.endsAt(shown)) return null;
+      if (this.#iterator === undefined) {
+        this.#cache.clear();
+        const start = await this.#keyframeStart(shown + this.#slack);
+        this.#iterator = this.#sink
+          .samples(start.seconds)
+          [Symbol.asyncIterator]();
+        this.#generation = generation;
+        this.#cursorTicks = shown;
+      }
+      let next: IteratorResult<VideoSample>;
+      try {
+        next = await this.#nextSample(this.#iterator, signal);
+      } catch (error) {
+        this.#iterator = undefined;
+        this.#generation = undefined;
+        this.#lastTargetTicks = undefined;
+        this.#cursorTicks = undefined;
+        this.#cache.clear();
+        throw error;
+      }
+      if (next.done) {
+        this.#iterator = undefined;
+        this.#cache.markEnd();
+        return this.#cache.after(shown) ?? null;
+      }
+      const sample = next.value;
+      try {
+        throwIfAborted(signal);
+        const frame = sample.toVideoFrame();
+        this.#cache.add(frame);
+        frame.close();
+        this.#headSinceSeek = false;
+      } finally {
+        sample.close();
+      }
+    }
+  }
+
+  async #refillShown(
+    request: DecoderRefillRequest,
+    signal?: AbortSignal,
+  ): Promise<BrowserDecodedFrame> {
     if (this.#closed) throw new Error("mediabunny decoder is closed");
     if (request.sourceId !== this.#sourceId) {
       throw new Error(`decoder source mismatch: ${request.sourceId}`);
@@ -416,7 +490,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
       request.reason === "seek" || request.reason === "device-recovery";
     // One step back is a seek (a loop's wrap); two in a row is a backward run.
     if (!seek && this.#backwardSteps >= 2) {
-      await this.#fillReverseWindow(target, signal);
+      await this.#fillReverseWindow(target, signal, request.following === true);
       this.#generation = request.generation;
       this.#lastTargetTicks = target;
       const reversed = this.#reverse.presentedAt(target);
@@ -514,7 +588,8 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
   /** Drops the previous window and the forward cursor, then decodes and copies a new window. */
   async #fillReverseWindow(
     target: bigint,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    following: boolean,
   ): Promise<void> {
     await this.#resetIterator();
     this.#cache.clear();
@@ -536,6 +611,7 @@ export class MediabunnyVideoDecoder implements BrowserVideoDecoder {
           const ticks = microsecondsToTicks(sample.microsecondTimestamp);
           if (ticks > target + this.#slack) {
             this.#reverse.end(ticks);
+            if (following) await this.#reverse.add(sample, ticks);
             break;
           }
           floor ??= target - this.#reverse.span(sample);
@@ -661,6 +737,14 @@ class MediabunnyFrameWindow {
     this.#endTicks = this.#entries.at(-1)?.ticks;
   }
 
+  after(ticks: bigint): VideoFrame | undefined {
+    return this.#entries.find((entry) => entry.ticks > ticks)?.frame.clone();
+  }
+
+  endsAt(ticks: bigint): boolean {
+    return this.#endTicks === ticks;
+  }
+
   /** A clone of the presented frame, or `undefined` when no later frame proves it yet. */
   presentedAt(target: bigint, final = false): PresentedFrame | undefined {
     const deadline = target + this.#slack;
@@ -752,6 +836,14 @@ class ReverseFrameWindow {
   seal(): void {
     const newest = this.#entries.at(-1);
     if (newest !== undefined && newest.end === undefined) newest.end = null;
+  }
+
+  after(start: bigint): VideoFrame | null | undefined {
+    const index = this.#entries.findIndex((entry) => entry.start === start);
+    const entry = this.#entries[index];
+    if (entry === undefined) return undefined;
+    if (entry.end === null) return null;
+    return this.#entries[index + 1]?.frame.clone();
   }
 
   presentedAt(target: bigint): PresentedFrame | undefined {

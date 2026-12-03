@@ -253,6 +253,18 @@ export interface DecoderRefillRequest {
   readonly consumerId?: string;
   /** `"software"` decodes on the CPU, for a host that cannot take the browser decoder's frame. */
   readonly decode?: "default" | "software";
+  /**
+   * Set when the clip mixes frames: the answer carries the frame after the one it shows
+   * ({@link BrowserDecodedFrame.following}).
+   */
+  readonly following?: true;
+}
+
+/** The frame after a decoded one; the receiver must close `frame`. */
+export interface FollowingVideoFrame {
+  readonly frame: VideoFrame;
+  /** PTS of the frame. */
+  readonly decodedTimeTicks: bigint;
 }
 
 /** The owner of a decode cursor: a clip, or a composition step that reads the source itself. */
@@ -691,6 +703,12 @@ export interface BrowserDecodedFrame {
   readonly chromaSiting?: ChromaSiting;
   /** Set on a frame a `decode: "software"` request was answered with. */
   readonly decode?: "software";
+  /**
+   * The frame after this one, on the answer to a request that asked for it
+   * ({@link DecoderRefillRequest.following}); `null` when this is the stream's last frame. A
+   * decoder that leaves it out leaves the frame of a clip that mixes missing.
+   */
+  readonly following?: FollowingVideoFrame | null;
 }
 
 /** Public browser decoder contract; no optional demuxer types leak through it. */
@@ -952,6 +970,67 @@ export class WebCodecsVideoDecoder implements BrowserVideoDecoder {
   }
 
   async #refillOnce(
+    request: DecoderRefillRequest,
+    signal: AbortSignal,
+  ): Promise<BrowserDecodedFrame> {
+    const shown = await this.#refillShown(request, signal);
+    if (request.following !== true) return shown;
+    try {
+      const frame = await this.#frameAfter(shown.decodedTimeTicks, signal);
+      return {
+        ...shown,
+        following:
+          frame === null
+            ? null
+            : { frame, decodedTimeTicks: microsecondsToTicks(frame.timestamp) },
+      };
+    } catch (error) {
+      shown.frame.close();
+      this.#resetCursor();
+      this.#cache.clear();
+      throw error;
+    }
+  }
+
+  async #frameAfter(
+    shown: bigint,
+    signal: AbortSignal,
+  ): Promise<VideoFrame | null> {
+    const decoder = this.#ensureDecoder();
+    for (;;) {
+      throwIfAborted(signal);
+      if (this.#decoderError !== undefined) throw this.#decoderError;
+      const kept = this.#cache.after(shown) ?? this.#ready[0]?.clone();
+      if (kept !== undefined) return kept;
+      const iterator = this.#iterator;
+      if (iterator === undefined) return null;
+      const next = await nextOrAbort(iterator, signal);
+      if (next.done) {
+        this.#iterator = undefined;
+        await this.#flushAtEnd(decoder, signal);
+        if (this.#ready.length === 0) this.#cache.markEnd();
+        continue;
+      }
+      this.#readSitingFrom(next.value);
+      decoder.decode(next.value);
+      if (decoder.decodeQueueSize > 8) {
+        if (
+          !(await this.#waitForOutput(signal)) &&
+          this.#cache.releaseAllButPresentedAt(shown) === 0
+        )
+          throw decoderStalled(
+            `video decoder ${this.#sourceId} stalled: no output for ` +
+              `${this.#stallTimeoutMs} ms with ${decoder.decodeQueueSize} chunks queued; ` +
+              "its surfaces are held by frames that were never closed",
+            "video-decoder-stalled",
+          );
+      } else {
+        await Promise.resolve();
+      }
+    }
+  }
+
+  async #refillShown(
     request: DecoderRefillRequest,
     signal: AbortSignal,
   ): Promise<BrowserDecodedFrame> {
@@ -1486,6 +1565,7 @@ export class DecoderRefillCoordinator {
       }
       if (frame.generation !== this.#generation) {
         frame.frame.close();
+        frame.following?.frame.close();
         return;
       }
       await this.#deliver(software ? { ...frame, decode: "software" } : frame);
@@ -1749,6 +1829,10 @@ class VideoFrameWindow {
 
   markEnd(): void {
     this.#endTicks = this.#entries.at(-1)?.ticks;
+  }
+
+  after(ticks: bigint): VideoFrame | undefined {
+    return this.#entries.find((entry) => entry.ticks > ticks)?.frame.clone();
   }
 
   /** A clone of the presented frame, or `undefined` when no later frame proves it yet. */

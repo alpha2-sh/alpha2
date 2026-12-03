@@ -464,6 +464,84 @@ test("a decoder with a fixed pool of surfaces plays forward and seeks without ru
   assert.equal(decoder.surfacesHeld, 0);
 });
 
+async function pairAt(video, ticks, reason = "prefetch") {
+  const decoded = await video.refill({
+    sourceId: "clip",
+    mediaTimeTicks: ticks,
+    reason,
+    generation: 0,
+    following: true,
+  });
+  const after = decoded.following;
+  const pair = [decoded.frame.index, after === null ? null : after.frame.index];
+  if (after !== null)
+    assert.equal(
+      after.decodedTimeTicks,
+      BigInt(after.frame.index) * TICKS_PER_FRAME,
+    );
+  decoded.frame.close();
+  after?.frame.close();
+  return pair;
+}
+
+const pairOf = (frame) => [frame, frame === FRAMES - 1 ? null : frame + 1];
+
+test("a request that follows is answered with the frame after the one it shows, decoded once", async () => {
+  // Chromium's Windows decoder leaves about five spare surfaces.
+  pool.size = 5;
+  const video = await open({ stallTimeoutMs: 1_000 });
+  try {
+    for (let step = 0; step < FRAMES * 2; step += 1) {
+      const frame = Math.floor(step / 2);
+      assert.deepEqual(
+        await pairAt(video, (BigInt(step) * TICKS_PER_FRAME) / 2n),
+        pairOf(frame),
+        `step ${step}`,
+      );
+    }
+    assert.equal(decoder.decoded, FRAMES);
+    assert.deepEqual(
+      await pairAt(video, 200n * TICKS_PER_FRAME),
+      pairOf(FRAMES - 1),
+    );
+    assert.equal(decoder.decoded, FRAMES);
+  } finally {
+    video.close();
+    pool.size = undefined;
+  }
+  assert.equal(decoder.surfacesHeld, 0);
+});
+
+test("a reverse run that follows keeps the frame after the top of each window", async () => {
+  const video = await open({ maxReverseFrameBytes: 10 * FRAME_BYTES });
+  try {
+    for (let frame = FRAMES - 1; frame >= 0; frame -= 1)
+      assert.deepEqual(
+        await pairAt(video, BigInt(frame) * TICKS_PER_FRAME),
+        pairOf(frame),
+        `frame ${frame}`,
+      );
+    assert.ok(decoder.decoded < 330, `${decoder.decoded} packets decoded`);
+    assert.ok(video.reverseWindowsBuilt <= 12, `${video.reverseWindowsBuilt}`);
+  } finally {
+    video.close();
+  }
+  assert.equal(decoder.surfacesHeld, 0, "closing releases every surface");
+});
+
+test("the top of a reverse window built for a request that did not follow is decoded on for one that does", async () => {
+  const video = await open({ maxReverseFrameBytes: 10 * FRAME_BYTES });
+  try {
+    for (const frame of [50, 49, 48]) await presented(video, frame);
+    assert.ok(video.reverseWindowsBuilt >= 1);
+    assert.deepEqual(await pairAt(video, 48n * TICKS_PER_FRAME), pairOf(48));
+    assert.deepEqual(await pairAt(video, 47n * TICKS_PER_FRAME), pairOf(47));
+  } finally {
+    video.close();
+  }
+  assert.equal(decoder.surfacesHeld, 0);
+});
+
 test("a decoder that runs out of surfaces fails the request, and a seek after it decodes", async () => {
   pool.size = 3;
   const video = await open({ stallTimeoutMs: 50 });
