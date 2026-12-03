@@ -885,7 +885,7 @@ impl AudioProperties {
     #[must_use]
     pub fn read(
         &self,
-        time_map: TimeMap,
+        time_map: &TimeMap,
         timeline_range: TimeRange,
         source_range: TimeRange,
     ) -> AudioRead {

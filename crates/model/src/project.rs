@@ -706,14 +706,14 @@ fn validate_clip<'a>(
             clip: clip.id.clone(),
         });
     }
-    if let crate::TimeMap::Freeze { source_time } = clip.time_map
-        && !clip.source_range.contains(source_time)
+    if let crate::TimeMap::Freeze { source_time } = &clip.time_map
+        && !clip.source_range.contains(*source_time)
     {
         return Err(ModelError::InvalidTimeMap {
             clip: clip.id.clone(),
         });
     }
-    if let crate::TimeMap::Loop { .. } = clip.time_map {
+    if let crate::TimeMap::Loop { .. } = &clip.time_map {
         let length = |range: alpha2_time::TimeRange| range.duration().map_or(0, MediaTime::ticks);
         let found = crate::loop_passes(length(clip.timeline_range), length(clip.source_range));
         if found > crate::MAX_LOOP_PASSES {

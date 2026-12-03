@@ -897,7 +897,7 @@ impl<'a> Shown<'a> {
             .iter()
             .flat_map(|track| &track.clips)
         {
-            let picture = match clip.time_map {
+            let picture = match &clip.time_map {
                 crate::TimeMap::Freeze { source_time } => {
                     (source_time.ticks(), source_time.ticks())
                 }

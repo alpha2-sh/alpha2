@@ -25,7 +25,7 @@ pub struct ActiveAudioClip<'a> {
     /// Whole source interval consumed by the clip.
     pub source_range: TimeRange,
     /// How the clip's timeline time maps onto its source range.
-    pub time_map: TimeMap,
+    pub time_map: &'a TimeMap,
     /// Part of the evaluated span this clip covers.
     pub active_range: TimeRange,
     /// Authored presentation of the immutable project snapshot.
@@ -199,7 +199,7 @@ fn fill_span<'a, 's>(
             if crate::map_source_time(
                 entry.timeline_range,
                 entry.source_range,
-                entry.time_map,
+                &entry.time_map,
                 crate::Mirror::TICK,
                 active_range.start(),
             )
@@ -236,7 +236,7 @@ fn active_clip(entry: &IndexedClip, range: TimeRange) -> ActiveAudioClip<'_> {
         visual_track: entry.track_kind == alpha2_model::TrackKind::Video,
         timeline_range: entry.timeline_range,
         source_range: entry.source_range,
-        time_map: entry.time_map,
+        time_map: &entry.time_map,
         active_range: entry.timeline_range.intersection(range).unwrap_or(range),
         audio: &entry.audio,
     }

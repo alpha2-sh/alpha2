@@ -355,7 +355,7 @@ fn anchor_time(
             crate::picture_source_time(
                 clip.timeline_range,
                 clip.source_range,
-                clip.time_map,
+                &clip.time_map,
                 scope.project.settings.frame_rate,
                 time,
             )
@@ -462,7 +462,7 @@ pub fn correction_at(
 ) -> Option<Correction> {
     clip_correction(
         &clip.visual,
-        (clip.timeline_range, clip.source_range, clip.time_map),
+        (clip.timeline_range, clip.source_range, &clip.time_map),
         time,
         context,
     )
@@ -475,7 +475,7 @@ pub(crate) fn clip_correction(
     placement: (
         alpha2_time::TimeRange,
         alpha2_time::TimeRange,
-        alpha2_model::TimeMap,
+        &alpha2_model::TimeMap,
     ),
     time: MediaTime,
     context: &SampleContext<'_>,
@@ -541,7 +541,7 @@ pub fn next_data_change(
                 crate::picture_source_time(
                     clip.timeline_range,
                     clip.source_range,
-                    clip.time_map,
+                    &clip.time_map,
                     rate,
                     MediaTime(tick),
                 )
@@ -552,7 +552,7 @@ pub fn next_data_change(
             let current = index_at(after.ticks());
             let (mut low, mut high) = (after.ticks() + 1, end);
             // The sample index is monotone within a stretch; a loop pass boundary is a change too.
-            if let alpha2_model::TimeMap::Loop { .. } = clip.time_map {
+            if let alpha2_model::TimeMap::Loop { .. } = &clip.time_map {
                 let length = clip.source_range.duration()?.ticks();
                 let pass_end = start + ((after.ticks() - start) / length + 1) * length;
                 high = high.min(pass_end);

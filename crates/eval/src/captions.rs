@@ -81,7 +81,7 @@ pub fn caption_cues(
             let Some(ranges) = crate::source_range_to_timeline(
                 clip.timeline_range,
                 clip.source_range,
-                clip.time_map,
+                &clip.time_map,
                 rate,
                 word.start,
                 word.end,
@@ -93,7 +93,12 @@ pub fn caption_cues(
                 return Err(too_many());
             }
             for range in ranges {
-                let pass = pass_of(clip.timeline_range, clip.source_range, clip.time_map, range);
+                let pass = pass_of(
+                    clip.timeline_range,
+                    clip.source_range,
+                    &clip.time_map,
+                    range,
+                );
                 passes.entry(pass).or_default().push(DataWord {
                     start: range.start(),
                     end: range.end(),
@@ -115,7 +120,7 @@ pub fn caption_cues(
 }
 
 /// Which loop pass of a clip `range` lies in; zero for other time maps.
-fn pass_of(timeline: TimeRange, source: TimeRange, map: TimeMap, range: TimeRange) -> i64 {
+fn pass_of(timeline: TimeRange, source: TimeRange, map: &TimeMap, range: TimeRange) -> i64 {
     match (map, source.duration()) {
         (TimeMap::Loop { .. }, Some(length)) if length.ticks() > 0 => {
             (range.start().ticks() - timeline.start().ticks()) / length.ticks()

@@ -350,7 +350,7 @@ fn source_times() -> Value {
     let mut cases = Vec::new();
     for pair in [(30, 1), (90, 1), (30_000, 1_001), (24, 1)] {
         let rate = rate(pair);
-        for map in maps {
+        for map in &maps {
             for (timeline, source) in spans {
                 let (timeline, source) = (range(timeline.0, timeline.1), range(source.0, source.1));
                 let first = rate
@@ -433,7 +433,7 @@ fn source_ranges() -> Value {
     let mut cases = Vec::new();
     for pair in [(30, 1), (30_000, 1_001), (24, 1)] {
         let rate = rate(pair);
-        for map in maps {
+        for map in &maps {
             for (timeline, source) in spans {
                 let (timeline, source) = (range(timeline.0, timeline.1), range(source.0, source.1));
                 let (start, end) = (source.start().ticks(), source.end().ticks());

@@ -29,7 +29,7 @@ const MAPS: [TimeMap; 5] = [
 fn brute_force(
     timeline: TimeRange,
     source: TimeRange,
-    map: TimeMap,
+    map: &TimeMap,
     rate: FrameRate,
     from: i64,
     to: i64,
@@ -62,7 +62,7 @@ fn the_preimage_of_every_time_map_matches_brute_force() {
         (range(37, 4_837), range(1_000, 2_200)),
         (range(0, 3_000), range(1_200, 1_500)),
     ];
-    for map in MAPS {
+    for map in &MAPS {
         for (timeline, source) in spans {
             for (from, to) in [
                 (source.start().ticks(), source.end().ticks()),
@@ -98,33 +98,33 @@ fn an_instant_is_reached_once_per_pass() {
     let at = |map| {
         source_instant_to_timeline(timeline, source, map, rate, MediaTime(1_100)).expect("times")
     };
-    assert_eq!(at(TimeMap::Forward), vec![MediaTime(300)]);
+    assert_eq!(at(&TimeMap::Forward), vec![MediaTime(300)]);
     assert_eq!(
-        at(TimeMap::Loop {
+        at(&TimeMap::Loop {
             mode: LoopMode::Repeat
         }),
         vec![MediaTime(100), MediaTime(400), MediaTime(700)]
     );
     assert_eq!(
-        at(TimeMap::Loop {
+        at(&TimeMap::Loop {
             mode: LoopMode::PingPong
         })
         .len(),
         3
     );
     assert_eq!(
-        at(TimeMap::Freeze {
+        at(&TimeMap::Freeze {
             source_time: MediaTime(1_100)
         }),
         Vec::new()
     );
-    for time in at(TimeMap::Reverse) {
+    for time in at(&TimeMap::Reverse) {
         let shown =
-            picture_source_time(timeline, source, TimeMap::Reverse, rate, time).expect("time");
+            picture_source_time(timeline, source, &TimeMap::Reverse, rate, time).expect("time");
         let before = picture_source_time(
             timeline,
             source,
-            TimeMap::Reverse,
+            &TimeMap::Reverse,
             rate,
             MediaTime(time.ticks() - 1),
         )
@@ -227,7 +227,7 @@ fn a_held_set_stays_locked_to_the_frame_shown_at_any_rate() {
         let shown = picture_source_time(
             range(0, 240_000),
             range(0, 240_000),
-            TimeMap::Forward,
+            &TimeMap::Forward,
             project.settings.frame_rate,
             MediaTime(tick),
         )
@@ -240,7 +240,7 @@ fn a_held_set_stays_locked_to_the_frame_shown_at_any_rate() {
 
 #[test]
 fn every_time_map_reads_the_source_time_it_shows() {
-    for map in MAPS {
+    for map in &MAPS {
         for interpolation in ["hold", "linear"] {
             let project = project((30, 1), &frame_numbers(interpolation), |document| {
                 opacity_follows(document);
@@ -257,7 +257,7 @@ fn every_time_map_reads_the_source_time_it_shows() {
                 let shown = picture_source_time(
                     clip.timeline_range,
                     clip.source_range,
-                    clip.time_map,
+                    &clip.time_map,
                     project.settings.frame_rate,
                     MediaTime(tick),
                 )
@@ -506,7 +506,7 @@ fn a_loop_of_the_most_passes_builds_its_index() {
     let whole = source_range_to_timeline(
         clip.timeline_range,
         clip.source_range,
-        clip.time_map,
+        &clip.time_map,
         project.settings.frame_rate,
         MediaTime(0),
         MediaTime(1),

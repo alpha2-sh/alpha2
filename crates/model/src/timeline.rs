@@ -204,7 +204,7 @@ impl Clip {
     #[must_use]
     pub fn audio_read(&self) -> AudioRead {
         self.audio
-            .read(self.time_map, self.timeline_range, self.source_range)
+            .read(&self.time_map, self.timeline_range, self.source_range)
     }
 
     /// Whether [`Self::audio_read`] has a stretch stage ([`AudioRead::stretches`]).

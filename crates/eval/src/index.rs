@@ -86,7 +86,7 @@ impl ActiveIndex {
                     track_kind: track.kind,
                     timeline_range: clip.timeline_range,
                     source_range: clip.source_range,
-                    time_map: clip.time_map,
+                    time_map: clip.time_map.clone(),
                     visual: clip.visual.clone(),
                     motion_blur: clip.motion_blur,
                     // Validation guarantees the composition exists.

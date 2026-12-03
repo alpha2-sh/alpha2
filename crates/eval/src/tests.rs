@@ -1143,7 +1143,7 @@ fn frame_instants(
     rate: FrameRate,
     timeline: TimeRange,
     source: TimeRange,
-    time_map: alpha2_model::TimeMap,
+    time_map: &alpha2_model::TimeMap,
 ) -> Vec<(i64, i64)> {
     let last = rate
         .frame_at_or_before(MediaTime(timeline.end().ticks() - 1))
@@ -1184,8 +1184,8 @@ fn a_reversed_clip_shows_the_forward_clips_frame_instants_in_the_opposite_order(
                 let timeline = range(start, end);
                 let source = range(7_000, 7_000 + (end - start) * speed);
                 let label = format!("{num}/{den} +{start_shift} +{end_shift} x{speed}");
-                let forward = frame_instants(rate, timeline, source, TimeMap::Forward);
-                let reverse = frame_instants(rate, timeline, source, TimeMap::Reverse);
+                let forward = frame_instants(rate, timeline, source, &TimeMap::Forward);
+                let reverse = frame_instants(rate, timeline, source, &TimeMap::Reverse);
                 let mirrored = forward
                     .iter()
                     .rev()
@@ -1205,7 +1205,7 @@ fn a_reversed_clip_shows_the_forward_clips_frame_instants_in_the_opposite_order(
                 rate,
                 pass,
                 source,
-                TimeMap::Loop {
+                &TimeMap::Loop {
                     mode: LoopMode::PingPong,
                 },
             )
@@ -1214,7 +1214,7 @@ fn a_reversed_clip_shows_the_forward_clips_frame_instants_in_the_opposite_order(
                 picture_source_time(
                     timeline,
                     source,
-                    TimeMap::Loop {
+                    &TimeMap::Loop {
                         mode: LoopMode::PingPong,
                     },
                     rate,
@@ -1224,7 +1224,7 @@ fn a_reversed_clip_shows_the_forward_clips_frame_instants_in_the_opposite_order(
                 .ticks()
             })
             .collect::<Vec<_>>();
-            let played = frame_instants(rate, pass, source, TimeMap::Forward)
+            let played = frame_instants(rate, pass, source, &TimeMap::Forward)
                 .into_iter()
                 .rev()
                 .map(|(tick, _)| 7_000 + tick - pass.start().ticks())

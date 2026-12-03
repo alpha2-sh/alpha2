@@ -1405,13 +1405,13 @@ impl AudioRenderer {
                 self.read_stretched(clip, first_sample, count, provider, fill)
             }
             TimeMap::Forward | TimeMap::Reverse => {
-                let reversed = clip.time_map == TimeMap::Reverse;
+                let reversed = *clip.time_map == TimeMap::Reverse;
                 SourceMap::stretched(clip, reversed, rate).is_some_and(|map| {
                     self.read_source(clip, &map, first_sample, 0, count, provider, fill)
                 })
             }
             TimeMap::Loop { mode } => {
-                self.fill_loop(clip, mode, first_sample, count, provider, fill)
+                self.fill_loop(clip, *mode, first_sample, count, provider, fill)
             }
         }
     }
@@ -2585,7 +2585,7 @@ fn source_requests(
             }
         }
         TimeMap::Forward | TimeMap::Reverse => {
-            let reversed = clip.time_map == TimeMap::Reverse;
+            let reversed = *clip.time_map == TimeMap::Reverse;
             if let Some((from, to)) = SourceMap::stretched(clip, reversed, rate)
                 .and_then(|map| map.request(first_sample, count))
             {
@@ -2593,7 +2593,7 @@ fn source_requests(
             }
         }
         TimeMap::Loop { mode } => {
-            loop_pieces(clip, mode, first_sample, count, rate, |piece| {
+            loop_pieces(clip, *mode, first_sample, count, rate, |piece| {
                 if let Some((from, to)) = piece.map.request(piece.sample, piece.length) {
                     request(from, to);
                 }

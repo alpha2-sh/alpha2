@@ -36,7 +36,7 @@ fn frequency(samples: &[f32]) -> f64 {
     cycles * f64::from(RATE) / (last - first)
 }
 
-fn kept(time_map: TimeMap, source_end: i64, preserve_pitch: bool) -> EngineProject {
+fn kept(time_map: &TimeMap, source_end: i64, preserve_pitch: bool) -> EngineProject {
     let mut clip = mapped_clip(time_map, TICKS_PER_SECOND, source_end);
     clip.audio.preserve_pitch = preserve_pitch;
     rate_project(RATE, vec![clip])
@@ -47,8 +47,13 @@ fn preserve_pitch_at_unit_speed_is_the_plain_read() {
     let plane = distinct_plane();
     let total = RATE as usize;
     for time_map in [TimeMap::Forward, TimeMap::Reverse] {
-        let plain = render_all(&kept(time_map, TICKS_PER_SECOND, false), &plane, total, 512);
-        let flagged = render_all(&kept(time_map, TICKS_PER_SECOND, true), &plane, total, 512);
+        let plain = render_all(
+            &kept(&time_map, TICKS_PER_SECOND, false),
+            &plane,
+            total,
+            512,
+        );
+        let flagged = render_all(&kept(&time_map, TICKS_PER_SECOND, true), &plane, total, 512);
         assert!(
             plain
                 .iter()
@@ -65,13 +70,13 @@ fn a_preserved_clip_keeps_its_pitch_where_the_plain_read_raises_it() {
     let total = RATE as usize;
     for time_map in [TimeMap::Forward, TimeMap::Reverse] {
         let plain = render_all(
-            &kept(time_map, TICKS_PER_SECOND * 3 / 2, false),
+            &kept(&time_map, TICKS_PER_SECOND * 3 / 2, false),
             &source,
             total,
             512,
         );
         let stretched = render_all(
-            &kept(time_map, TICKS_PER_SECOND * 3 / 2, true),
+            &kept(&time_map, TICKS_PER_SECOND * 3 / 2, true),
             &source,
             total,
             512,
@@ -101,7 +106,7 @@ fn a_preserved_clip_keeps_video_alignment() {
         channels: vec![impulse_at(click, RATE as usize * 3).0.channels[0].clone()],
     });
     let output = render_all(
-        &kept(TimeMap::Forward, TICKS_PER_SECOND * 3 / 2, true),
+        &kept(&TimeMap::Forward, TICKS_PER_SECOND * 3 / 2, true),
         &source,
         RATE as usize,
         512,
@@ -129,7 +134,7 @@ fn blocks_and_seeks_give_a_preserved_clip_the_same_samples() {
     let plane = distinct_plane();
     let total = RATE as usize;
     for time_map in [TimeMap::Forward, TimeMap::Reverse] {
-        let snapshot = kept(time_map, TICKS_PER_SECOND * 5 / 4, true);
+        let snapshot = kept(&time_map, TICKS_PER_SECOND * 5 / 4, true);
         let straight = render_all(&snapshot, &plane, total, 512);
         let blocked = render_all(&snapshot, &plane, total, 333);
         assert!(
@@ -189,7 +194,7 @@ fn needs_cover_a_preserved_clip_read() {
     let plane = distinct_plane();
     for time_map in [TimeMap::Forward, TimeMap::Reverse] {
         for speed_end in [TICKS_PER_SECOND / 2, TICKS_PER_SECOND * 2] {
-            let snapshot = kept(time_map, speed_end, true);
+            let snapshot = kept(&time_map, speed_end, true);
             for start in [0, 7_000, 30_000] {
                 let mut renderer = AudioRenderer::new(&snapshot, 2, 512).expect("renderer");
                 let needs = renderer.audio_needs(&snapshot, start, 512).expect("needs");
@@ -212,7 +217,7 @@ fn needs_cover_a_preserved_clip_read() {
 #[test]
 fn stretched_clips_count_against_the_effect_budget() {
     let clip = |preserve_pitch, source_end| {
-        let mut clip = mapped_clip(TimeMap::Forward, TICKS_PER_SECOND, source_end);
+        let mut clip = mapped_clip(&TimeMap::Forward, TICKS_PER_SECOND, source_end);
         clip.audio.preserve_pitch = preserve_pitch;
         clip
     };

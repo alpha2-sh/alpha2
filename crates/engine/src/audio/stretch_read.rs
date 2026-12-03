@@ -127,7 +127,7 @@ struct GrainMap {
 
 impl GrainMap {
     fn new(clip: &ActiveAudioClip, rate: u32, hop: i64, read: AudioRead) -> Option<Self> {
-        let reversed = clip.time_map == TimeMap::Reverse;
+        let reversed = *clip.time_map == TimeMap::Reverse;
         let map = SourceMap::stretched(clip, reversed, rate)?;
         let low = sample_at_or_after(clip.source_range.start().ticks(), rate);
         let high = sample_at_or_after(clip.source_range.end().ticks(), rate);
@@ -310,7 +310,7 @@ fn reader_for<'a>(
         channel_map: clip.audio.channel_map.clone(),
         timeline_range: clip.timeline_range,
         source_range: clip.source_range,
-        time_map: clip.time_map,
+        time_map: clip.time_map.clone(),
         read: read_of(clip),
         reader: StretchReader::new(rate),
         used_in: block,
@@ -321,7 +321,7 @@ fn reader_for<'a>(
         || slot.channel_map != clip.audio.channel_map
         || slot.timeline_range != clip.timeline_range
         || slot.source_range != clip.source_range
-        || slot.time_map != clip.time_map
+        || slot.time_map != *clip.time_map
         || slot.read != read_of(clip)
     {
         *slot = fresh();

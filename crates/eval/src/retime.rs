@@ -84,7 +84,7 @@ impl Mirror {
 pub(crate) fn map_source_time(
     timeline: TimeRange,
     source: TimeRange,
-    time_map: TimeMap,
+    time_map: &TimeMap,
     mirror: Mirror,
     time: MediaTime,
 ) -> Option<MediaTime> {
@@ -104,7 +104,7 @@ pub(crate) fn map_source_time(
             elapsed,
             source_duration,
         )?,
-        TimeMap::Freeze { source_time } => return Some(source_time),
+        TimeMap::Freeze { source_time } => return Some(*source_time),
         TimeMap::Loop { mode } => {
             let within = elapsed.rem_euclid(source_duration);
             let pass = elapsed.div_euclid(source_duration);
@@ -134,7 +134,7 @@ pub(crate) fn map_source_time(
 pub fn picture_source_time(
     timeline: TimeRange,
     source: TimeRange,
-    time_map: TimeMap,
+    time_map: &TimeMap,
     frame_rate: FrameRate,
     time: MediaTime,
 ) -> Option<MediaTime> {
@@ -155,7 +155,7 @@ enum Direction {
 fn monotone_stretches(
     timeline: TimeRange,
     source: TimeRange,
-    time_map: TimeMap,
+    time_map: &TimeMap,
 ) -> Option<impl Iterator<Item = (i64, i64, Direction)>> {
     let (start, end) = (timeline.start().ticks(), timeline.end().ticks());
     let source_length = source.duration()?.ticks();
@@ -194,7 +194,7 @@ fn monotone_stretches(
 pub(crate) fn picture_line_breaks(
     timeline: TimeRange,
     source: TimeRange,
-    time_map: TimeMap,
+    time_map: &TimeMap,
     frame_rate: FrameRate,
 ) -> Option<Vec<i64>> {
     let shown = |tick: i64| {
@@ -240,7 +240,7 @@ fn first_reached(from: i64, to: i64, reached: impl Fn(i64) -> bool) -> i64 {
 pub fn source_range_to_timeline(
     timeline: TimeRange,
     source: TimeRange,
-    time_map: TimeMap,
+    time_map: &TimeMap,
     frame_rate: FrameRate,
     range_start: MediaTime,
     range_end: MediaTime,
@@ -304,7 +304,7 @@ pub fn source_range_to_timeline(
 pub fn source_instant_to_timeline(
     timeline: TimeRange,
     source: TimeRange,
-    time_map: TimeMap,
+    time_map: &TimeMap,
     frame_rate: FrameRate,
     instant: MediaTime,
 ) -> Option<Vec<MediaTime>> {

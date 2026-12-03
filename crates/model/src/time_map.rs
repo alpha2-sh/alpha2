@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 /// `forward` and `reverse` stretch the source range over the timeline range, so their speed
 /// is the ratio of the two. A loop plays the source range at its own speed for as long as the
 /// timeline range lasts.
-#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case", from = "TimeMapWire")]
 pub enum TimeMap {

@@ -1038,14 +1038,14 @@ pub struct ActiveComposition<'a> {
     plan: &'a CompositionPlan,
     time: MediaTime,
     data: crate::SampleContext<'a>,
-    shown_by: Option<ShowingClip>,
+    shown_by: Option<ShowingClip<'a>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ShowingClip {
+pub(crate) struct ShowingClip<'a> {
     pub(crate) timeline_range: alpha2_time::TimeRange,
     pub(crate) source_range: alpha2_time::TimeRange,
-    pub(crate) time_map: alpha2_model::TimeMap,
+    pub(crate) time_map: &'a alpha2_model::TimeMap,
     pub(crate) mirror: crate::Mirror,
     pub(crate) scale: alpha2_model::TimeScale,
     pub(crate) timeline_time: MediaTime,
@@ -1064,7 +1064,7 @@ impl<'a> ActiveComposition<'a> {
         }
     }
 
-    pub(crate) const fn shown_by(self, clip: ShowingClip) -> Self {
+    pub(crate) const fn shown_by(self, clip: ShowingClip<'a>) -> Self {
         Self {
             shown_by: Some(clip),
             ..self

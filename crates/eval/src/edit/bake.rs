@@ -395,7 +395,7 @@ fn line_breaks(
     let mut breaks = crate::picture_line_breaks(
         clip.timeline_range,
         clip.source_range,
-        clip.time_map,
+        &clip.time_map,
         project.settings.frame_rate,
     )
     .unwrap_or_default();

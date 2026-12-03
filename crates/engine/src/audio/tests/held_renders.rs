@@ -193,7 +193,7 @@ fn every_read() -> EngineProject {
     let tracks = clips
         .into_iter()
         .map(|(id, time_map, source_end)| {
-            let mut clip = mapped_clip(time_map, second, source_end);
+            let mut clip = mapped_clip(&time_map, second, source_end);
             clip.id = alpha2_model::ClipId::new(id.to_owned()).expect("id");
             if id == "c1" {
                 clip.audio.effects = vec![alpha2_model::AudioEffect::Reverb {

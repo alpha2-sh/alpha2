@@ -2232,7 +2232,7 @@ impl<'a> Context<'a> {
                 clip.source_range,
             );
             sound.audio = clip.audio.clone();
-            sound.time_map = clip.time_map;
+            sound.time_map = clip.time_map.clone();
             shift(&mut sound);
             let mut lane = Lane::new(TrackKind::Audio, &BTreeSet::new(), self.here());
             lane.clips.push(sound);

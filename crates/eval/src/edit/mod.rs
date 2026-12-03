@@ -238,7 +238,7 @@ fn timeline_ranges(
                     let mapped = crate::source_range_to_timeline(
                         clip.timeline_range,
                         clip.source_range,
-                        clip.time_map,
+                        &clip.time_map,
                         project.settings.frame_rate,
                         *start,
                         *end,
@@ -1015,7 +1015,7 @@ fn split_cuts(
                     let mapped = crate::source_instant_to_timeline(
                         clip.timeline_range,
                         clip.source_range,
-                        clip.time_map,
+                        &clip.time_map,
                         rate,
                         *instant,
                     )

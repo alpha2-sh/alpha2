@@ -515,9 +515,9 @@ fn distinct_plane() -> Plane {
     })
 }
 
-fn mapped_clip(time_map: TimeMap, timeline_end: i64, source_end: i64) -> Clip {
+fn mapped_clip(time_map: &TimeMap, timeline_end: i64, source_end: i64) -> Clip {
     let mut clip = audio_clip("c1", "tone", 0, timeline_end);
     clip.source_range = TimeRange::new(MediaTime(0), MediaTime(source_end)).expect("range");
-    clip.time_map = time_map;
+    clip.time_map = time_map.clone();
     clip
 }

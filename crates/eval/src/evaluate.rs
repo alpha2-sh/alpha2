@@ -119,7 +119,7 @@ fn active_clip<'a>(
     let source_time = map_source_time(
         entry.timeline_range,
         entry.source_range,
-        entry.time_map,
+        &entry.time_map,
         frame_mirror,
         time,
     )
@@ -152,7 +152,7 @@ fn active_clip<'a>(
             .then(|| {
                 crate::data::clip_correction(
                     &entry.visual,
-                    (entry.timeline_range, entry.source_range, entry.time_map),
+                    (entry.timeline_range, entry.source_range, &entry.time_map),
                     time,
                     context,
                 )
@@ -213,7 +213,7 @@ fn active_composition(
     let shown_by = crate::composition::ShowingClip {
         timeline_range: entry.timeline_range,
         source_range: entry.source_range,
-        time_map: entry.time_map,
+        time_map: &entry.time_map,
         mirror: frame_mirror,
         scale: indexed.reference.scale,
         timeline_time: time,
