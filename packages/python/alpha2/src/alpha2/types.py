@@ -4094,6 +4094,19 @@ TextUnit: TypeAlias = Literal["characters", "characters_excluding_spaces", "word
 """The units a Range selector counts."""
 
 
+class TimeKeyframe(TypedDict):
+    """One keyframe of a `TimeMap::Curve`."""
+
+    interpolation: Interpolation
+    """Interpolation from this keyframe to its successor. A `value_bezier`'s `leave` and
+    `arrive` are in ticks of source time.
+    """
+    source_time: MediaTime
+    """Source time shown at `time`; from the start of the clip's source range to its end."""
+    time: MediaTime
+    """Timeline time of this value."""
+
+
 class TimeMapForward(TypedDict):
     """From the start of the source range to its end."""
 
@@ -4124,12 +4137,38 @@ class TimeMapLoop(TypedDict):
     type: Literal["loop"]
 
 
-TimeMap: TypeAlias = "TimeMapForward | TimeMapReverse | TimeMapFreeze | TimeMapLoop"
+class TimeMapCurve(TypedDict):
+    """Source time keyed over timeline time: speed ramps, reverse play and holds in one clip.
+
+    The picture shows the curve's value rounded down to a tick and held inside
+    `source_range`; a falling stretch shows the instants it names, so it is not `reverse`'s
+    mirror by frame. Sound follows the curve and is silent where it stands still.
+    """
+
+    after: NotRequired[Extrapolation]
+    """What the curve does from the last keyframe on.
+
+    Default: `"hold"`.
+    """
+    before: NotRequired[Extrapolation]
+    """What the curve does before the first keyframe.
+
+    Default: `"hold"`.
+    """
+    keyframes: list[TimeKeyframe]
+    """2 to `MAX_KEYFRAMES` keyframes, strictly ascending in time. They may lie outside
+    the clip's timeline range.
+    """
+    type: Literal["curve"]
+
+
+TimeMap: TypeAlias = "TimeMapForward | TimeMapReverse | TimeMapFreeze | TimeMapLoop | TimeMapCurve"
 """How a clip plays its source range over its timeline range.
 
 `forward` and `reverse` stretch the source range over the timeline range, so their speed
 is the ratio of the two. A loop plays the source range at its own speed for as long as the
-timeline range lasts.
+timeline range lasts. A curve names the source time at each timeline time, at any speed and
+in either direction.
 """
 
 

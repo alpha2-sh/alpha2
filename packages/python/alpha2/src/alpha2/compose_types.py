@@ -144,6 +144,7 @@ from .types import (
     TextStyle,
     TextStylePatch,
     TextUnit,
+    TimeKeyframe,
     TimeMap,
     TimeRange,
     TimeScale,

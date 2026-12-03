@@ -8932,8 +8932,32 @@
         }
       ]
     },
+    "TimeKeyframe": {
+      "additionalProperties": false,
+      "description": "One keyframe of a [`TimeMap::Curve`].",
+      "properties": {
+        "interpolation": {
+          "$ref": "#/$defs/Interpolation",
+          "description": "Interpolation from this keyframe to its successor. A `value_bezier`'s `leave` and\n`arrive` are in ticks of source time."
+        },
+        "source_time": {
+          "$ref": "#/$defs/MediaTime",
+          "description": "Source time shown at `time`; from the start of the clip's source range to its end."
+        },
+        "time": {
+          "$ref": "#/$defs/MediaTime",
+          "description": "Timeline time of this value."
+        }
+      },
+      "required": [
+        "time",
+        "source_time",
+        "interpolation"
+      ],
+      "type": "object"
+    },
     "TimeMap": {
-      "description": "How a clip plays its source range over its timeline range.\n\n`forward` and `reverse` stretch the source range over the timeline range, so their speed\nis the ratio of the two. A loop plays the source range at its own speed for as long as the\ntimeline range lasts.",
+      "description": "How a clip plays its source range over its timeline range.\n\n`forward` and `reverse` stretch the source range over the timeline range, so their speed\nis the ratio of the two. A loop plays the source range at its own speed for as long as the\ntimeline range lasts. A curve names the source time at each timeline time, at any speed and\nin either direction.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -8998,6 +9022,39 @@
           "required": [
             "type",
             "mode"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Source time keyed over timeline time: speed ramps, reverse play and holds in one clip.\n\nThe picture shows the curve's value rounded down to a tick and held inside\n`source_range`; a falling stretch shows the instants it names, so it is not `reverse`'s\nmirror by frame. Sound follows the curve and is silent where it stands still.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "default": "hold",
+              "description": "What the curve does from the last keyframe on."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "default": "hold",
+              "description": "What the curve does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "2 to [`MAX_KEYFRAMES`] keyframes, strictly ascending in time. They may lie outside\nthe clip's timeline range.",
+              "items": {
+                "$ref": "#/$defs/TimeKeyframe"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "type": {
+              "const": "curve",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "keyframes"
           ],
           "type": "object"
         }

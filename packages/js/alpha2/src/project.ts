@@ -126,6 +126,7 @@ import {
   MAX_TEXT_FONT_SELECTIONS,
   MIN_FONT_SCALE,
   MAX_FONT_SCALE,
+  MAX_KEYFRAMES,
   MAX_LOOP_PASSES,
   MAX_ANIMATOR_OFFSET,
   MAX_ASPECT_RATIO,
@@ -897,9 +898,8 @@ function clipProblems(
   ) {
     problems.push(`clip ${clipId} starts before the timeline origin`);
   }
-  if (!freezesInside(clip.time_map, clip.source_range)) {
-    problems.push(`clip ${clipId} freezes outside its source range`);
-  }
+  const timeMapProblem = timeMapProblemOf(clip, clipId);
+  if (timeMapProblem !== undefined) problems.push(timeMapProblem);
   const passes = loopPasses(clip);
   if (passes > BigInt(MAX_LOOP_PASSES)) {
     problems.push(
@@ -2775,17 +2775,71 @@ function validRange(range: unknown): boolean {
   );
 }
 
-function freezesInside(timeMap: unknown, sourceRange: unknown): boolean {
-  if (!isRecord(timeMap) || timeMap.type !== "freeze") return true;
-  const instant = timeMap.source_time;
-  return (
-    isRecord(sourceRange) &&
-    safeInteger(instant) &&
-    safeInteger(sourceRange.start) &&
-    safeInteger(sourceRange.end) &&
-    instant >= sourceRange.start &&
-    instant < sourceRange.end
-  );
+const MAX_U64 = 2n ** 64n - 1n;
+
+function timeMapProblemOf(
+  clip: Record<string, unknown>,
+  clipId: string,
+): string | undefined {
+  const map = clip.time_map;
+  if (!isRecord(map)) return undefined;
+  if (map.type === "freeze") {
+    const instant = map.source_time;
+    const source = clip.source_range;
+    const inside =
+      isRecord(source) &&
+      safeInteger(instant) &&
+      safeInteger(source.start) &&
+      safeInteger(source.end) &&
+      instant >= source.start &&
+      instant < source.end;
+    return inside
+      ? undefined
+      : `clip ${clipId} freezes outside its source range`;
+  }
+  if (map.type !== "curve" || !Array.isArray(map.keyframes)) return undefined;
+  if (!validRange(clip.timeline_range) || !validRange(clip.source_range))
+    return undefined;
+  const timeline = clip.timeline_range as { start: number; end: number };
+  const source = clip.source_range as { start: number; end: number };
+  const keys = map.keyframes as readonly unknown[];
+  if (keys.length < 2 || keys.length > MAX_KEYFRAMES) {
+    return `the time curve of clip ${clipId} takes 2 to ${MAX_KEYFRAMES} keyframes, not ${keys.length}`;
+  }
+  let previous: number | undefined;
+  for (const [index, key] of keys.entries()) {
+    if (!isRecord(key) || !safeInteger(key.time)) return undefined;
+    if (previous !== undefined && previous >= key.time) {
+      return `keyframe ${index} of clip ${clipId}'s time curve is not after the one before it`;
+    }
+    previous = key.time;
+    const value = key.source_time;
+    if (!safeInteger(value)) return undefined;
+    if (value < source.start || value > source.end) {
+      return `keyframe ${index} of clip ${clipId}'s time curve is outside its source range`;
+    }
+    if (!validCurve(key.interpolation)) {
+      return `keyframe ${index} of clip ${clipId}'s time curve has an invalid interpolation`;
+    }
+  }
+  const first = BigInt((keys[0] as { time: number }).time);
+  const last = BigInt((keys[keys.length - 1] as { time: number }).time);
+  const period = last - first;
+  const passes = (extrapolation: unknown, ticks: bigint): bigint =>
+    extrapolation === undefined ||
+    extrapolation === "hold" ||
+    extrapolation === "linear" ||
+    ticks <= 0n
+      ? 0n
+      : (ticks + period - 1n) / period;
+  const found =
+    (passes(map.before, first - BigInt(timeline.start)) +
+      passes(map.after, BigInt(timeline.end) - last) +
+      1n) *
+    BigInt(keys.length - 1);
+  if (found <= BigInt(MAX_KEYFRAMES)) return undefined;
+  const reported = found > MAX_U64 ? MAX_U64 : found;
+  return `clip ${clipId}'s time curve plays ${reported} segments; the maximum is ${MAX_KEYFRAMES}`;
 }
 
 /** Passes of a valid looping clip, rounded up, as `loop_passes`; else 0. */
@@ -3504,6 +3558,7 @@ function stretchesAudio(clip: Record<string, unknown>): boolean {
   const cents = finiteNumber(pitch) ? Math.fround(pitch) : 0;
   if (cents === 0 && !preserved) return false;
   const map = clip.time_map;
+  if (isRecord(map) && map.type === "curve") return true;
   if (
     map !== undefined &&
     !(isRecord(map) && (map.type === "forward" || map.type === "reverse"))

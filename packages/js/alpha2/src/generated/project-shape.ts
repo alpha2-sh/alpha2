@@ -3687,6 +3687,16 @@ export const PROJECT_SHAPE: unknown = {
         { const: "lines", type: "string" },
       ],
     },
+    TimeKeyframe: {
+      additionalProperties: false,
+      properties: {
+        interpolation: { $ref: "#/$defs/Interpolation" },
+        source_time: { $ref: "#/$defs/MediaTime" },
+        time: { $ref: "#/$defs/MediaTime" },
+      },
+      required: ["time", "source_time", "interpolation"],
+      type: "object",
+    },
     TimeMap: {
       oneOf: [
         {
@@ -3717,6 +3727,21 @@ export const PROJECT_SHAPE: unknown = {
             type: { const: "loop", type: "string" },
           },
           required: ["type", "mode"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            after: { $ref: "#/$defs/Extrapolation", default: "hold" },
+            before: { $ref: "#/$defs/Extrapolation", default: "hold" },
+            keyframes: {
+              items: { $ref: "#/$defs/TimeKeyframe" },
+              maxItems: 100000,
+              type: "array",
+            },
+            type: { const: "curve", type: "string" },
+          },
+          required: ["type", "keyframes"],
           type: "object",
         },
       ],
