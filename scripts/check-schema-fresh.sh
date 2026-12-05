@@ -13,7 +13,7 @@ cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-model \
 cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-compose \
   --features schema --example emit-compose-schema -- "$fresh" "$fresh/compose-shape.json"
 cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-engine \
-  --features schema --example emit-plugin-manifest-schema -- "$fresh"
+  --features schema --example emit-plugin-manifest-schema -- "$fresh" "$fresh/plugin-manifest-shape.json"
 status=0
 for name in project.v1.schema.json project-limits.v1.json easing-presets.v1.json compose.v1.schema.json compose-core.v1.schema.json effects.v1.json plugin-manifest.v1.json; do
   if ! diff -u "$root/schema/$name" "$fresh/$name"; then
@@ -31,6 +31,10 @@ if ! diff -q "$root/crates/model/src/project-shape.json" "$fresh/project-shape.j
 fi
 if ! diff -q "$root/crates/compose/src/compose-shape.json" "$fresh/compose-shape.json"; then
   echo "crates/compose/src/compose-shape.json is stale; run \`npm run generate:schema\`" >&2
+  status=1
+fi
+if ! diff -q "$root/crates/engine/src/extract/plugin-manifest-shape.json" "$fresh/plugin-manifest-shape.json"; then
+  echo "crates/engine/src/extract/plugin-manifest-shape.json is stale; run \`npm run generate:schema\`" >&2
   status=1
 fi
 node "$root/scripts/generate-project-types.mjs" --check || status=1

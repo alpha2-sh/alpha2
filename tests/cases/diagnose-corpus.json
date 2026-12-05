@@ -415,5 +415,27 @@
     "text": "{\n  \"template\": {\n    \"id\": \"acme/x\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"text\",\n    \"text\": {\n      \"$param\": \"title\"\n    }\n  }\n}",
     "valid": true,
     "expect": []
+  },
+  {
+    "name": "manifest-misspelt-field",
+    "document": "plugin_manifest",
+    "text": "{\n  \"id\": \"com.example.silence\",\n  \"version\": \"1.0.0\",\n  \"abi\": \"alpha2-plugin/1\",\n  \"kind\": \"extractor\",\n  \"resources\": [\n    {\n      \"name\": \"vad.onnx\",\n      \"url\": \"https://example.com/vad.onnx\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    }\n  ],\n  \"descriptor\": {\n    \"id\": \"com.example.silence\",\n    \"version\": 1,\n    \"input\": {\n      \"media\": \"audio\",\n      \"from\": [\n        \"source\"\n      ],\n      \"format\": \"f32\",\n      \"sample_rate\": 16000,\n      \"channels\": \"mono\",\n      \"block_frames\": 512\n    },\n    \"params_schema\": {\n      \"type\": \"object\"\n    },\n    \"outputs\": [\n      {\n        \"name\": \"silence\",\n        \"kind\": \"intervals\",\n        \"suggest\": \"remove_ranges\"\n      }\n    ]\n  },\n  \"artifcts\": [\n    {\n      \"target\": \"wasm32\",\n      \"type\": \"wasm\",\n      \"url\": \"silence.wasm\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    },\n    {\n      \"target\": \"x86_64-unknown-linux-gnu\",\n      \"type\": \"cdylib\",\n      \"url\": \"libsilence.so\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    }\n  ]\n}",
+    "valid": false,
+    "expect": [
+      {
+        "code": "shape.unknown_field",
+        "path": "plugin_manifest.artifcts",
+        "help_has": "\"artifacts\"",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "manifest-id-differs-from-the-descriptor",
+    "document": "plugin_manifest",
+    "text": "{\n  \"id\": \"com.example.other\",\n  \"version\": \"1.0.0\",\n  \"abi\": \"alpha2-plugin/1\",\n  \"kind\": \"extractor\",\n  \"artifacts\": [\n    {\n      \"target\": \"wasm32\",\n      \"type\": \"wasm\",\n      \"url\": \"silence.wasm\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    },\n    {\n      \"target\": \"x86_64-unknown-linux-gnu\",\n      \"type\": \"cdylib\",\n      \"url\": \"libsilence.so\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    }\n  ],\n  \"resources\": [\n    {\n      \"name\": \"vad.onnx\",\n      \"url\": \"https://example.com/vad.onnx\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    }\n  ],\n  \"descriptor\": {\n    \"id\": \"com.example.silence\",\n    \"version\": 1,\n    \"input\": {\n      \"media\": \"audio\",\n      \"from\": [\n        \"source\"\n      ],\n      \"format\": \"f32\",\n      \"sample_rate\": 16000,\n      \"channels\": \"mono\",\n      \"block_frames\": 512\n    },\n    \"params_schema\": {\n      \"type\": \"object\"\n    },\n    \"outputs\": [\n      {\n        \"name\": \"silence\",\n        \"kind\": \"intervals\",\n        \"suggest\": \"remove_ranges\"\n      }\n    ]\n  }\n}",
+    "valid": false,
+    "errors": 1,
+    "expect": [{ "code": "manifest.refused", "path": "plugin_manifest.id" }]
   }
 ]
