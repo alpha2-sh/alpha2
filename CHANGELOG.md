@@ -23,6 +23,8 @@ All notable changes to this project are documented in this file.
   draws with) and, for a media source of known displayed size, the corners of its contained
   picture, plus the adjustment and matte flags. They do not look inside a composition or apply
   masks, corrections or a shutter.
+- `alpha2/layers`: `evaluateLayers(binding, project, time)` answers the same layers in the browser,
+  through the wasm module's `evaluateLayers`, with the corners as `[x, y]` canvas pixels.
 
 ## [0.9.0] - 2026-12-02
 

@@ -35,6 +35,8 @@ mod geometry;
 #[cfg(target_arch = "wasm32")]
 mod interop;
 #[cfg(target_arch = "wasm32")]
+mod layers;
+#[cfg(target_arch = "wasm32")]
 mod loudness;
 #[cfg(target_arch = "wasm32")]
 mod panic_hook;
