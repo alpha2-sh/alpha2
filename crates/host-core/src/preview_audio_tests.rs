@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use alpha2_container::TrackInfo;
-use alpha2_media::{DecodeEvent, Decoder};
+use alpha2_media::{AudioBlockProvider, DecodeEvent, Decoder};
 use alpha2_model::Project;
 
 use super::*;
@@ -47,6 +47,10 @@ fn write_wav(path: &Path, seconds: u32) {
 
 /// The audio project with its audio clip stretched over an hour of the source.
 fn hour_project() -> EngineProject {
+    project_reading_from(0)
+}
+
+fn project_reading_from(offset: i64) -> EngineProject {
     let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
     let mut project: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(tests.join("cases/host-audio-export-project.json"))
@@ -59,7 +63,8 @@ fn hour_project() -> EngineProject {
     {
         for clip in track["clips"].as_array_mut().expect("clips") {
             clip["timeline_range"]["end"] = HOUR_TICKS.into();
-            clip["source_range"]["end"] = HOUR_TICKS.into();
+            clip["source_range"]["start"] = offset.into();
+            clip["source_range"]["end"] = (offset + HOUR_TICKS).into();
         }
     }
     let project = Project::from_json(&project.to_string()).expect("loads");
@@ -94,8 +99,14 @@ impl ProjectAudioSources for Peaked {
 }
 
 fn windowed(path: &Path, budget: u64) -> WindowedAudioSources<AudioStream> {
+    WindowedAudioSources::new(RATE, budget, opener(path, &Arc::default()))
+}
+
+fn opener(path: &Path, opened: &Arc<AtomicU64>) -> OpenAudio<AudioStream> {
     let path = path.to_path_buf();
-    let open: OpenAudio<AudioStream> = Box::new(move |_, stream| {
+    let opened = Arc::clone(opened);
+    Box::new(move |_, stream| {
+        opened.fetch_add(1, Ordering::Relaxed);
         AudioStream::open_file(
             &path,
             &WithPcm(NoDecoders),
@@ -104,8 +115,7 @@ fn windowed(path: &Path, budget: u64) -> WindowedAudioSources<AudioStream> {
             DecodePolicy::default(),
         )
         .map_err(crate::audio_windows::AudioWindowError::Decode)
-    });
-    WindowedAudioSources::new(RATE, budget, open)
+    })
 }
 
 fn decoded_whole(path: &Path) -> DecodedAudioSources {
@@ -143,7 +153,7 @@ fn decoded_whole(path: &Path) -> DecodedAudioSources {
     sources
 }
 
-fn mix_range(mixer: &mut Mixer, start: i64, blocks: usize) -> Vec<f32> {
+fn mix_range<S: ProjectAudioSources>(mixer: &mut Mixer<S>, start: i64, blocks: usize) -> Vec<f32> {
     (0..blocks)
         .flat_map(|index| {
             let at = start + i64::try_from(index * MIX_BLOCK).expect("small");
@@ -163,8 +173,8 @@ fn the_preview_mix_reads_an_hour_of_audio_in_windows_with_the_samples_of_the_who
     let budget = 4 << 20;
     let peak = Arc::new(AtomicU64::new(0));
     let sources = Peaked(windowed(&hour, budget), Arc::clone(&peak));
-    let mut windowed = Mixer::new(hour_project(), Box::new(sources)).expect("mix");
-    let mut whole = Mixer::new(hour_project(), Box::new(decoded_whole(&start))).expect("mix");
+    let mut windowed = Mixer::new(hour_project(), sources).expect("mix");
+    let mut whole = Mixer::new(hour_project(), decoded_whole(&start)).expect("mix");
     let ten_seconds = 10 * RATE as usize / MIX_BLOCK;
     let from_windows = mix_range(&mut windowed, 0, ten_seconds);
     let from_whole = mix_range(&mut whole, 0, ten_seconds);
@@ -186,4 +196,141 @@ fn the_preview_mix_reads_an_hour_of_audio_in_windows_with_the_samples_of_the_who
     assert!(peak <= budget, "{peak} bytes held, over {budget}");
     let _ = std::fs::remove_file(hour);
     let _ = std::fs::remove_file(start);
+}
+
+fn scratch_wav(name: &str, seconds: u32) -> std::path::PathBuf {
+    let path =
+        std::env::temp_dir().join(format!("alpha2-preview-{name}-{}.wav", std::process::id()));
+    write_wav(&path, seconds);
+    path
+}
+
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < until, "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn ring_left(ring: &Ring, frames: std::ops::Range<u64>) -> Vec<f32> {
+    frames.map(|frame| ring.get(frame)[0]).collect()
+}
+
+const RING_BLOCKS: usize = RING_FRAMES / MIX_BLOCK;
+fn frames(count: usize) -> i64 {
+    i64::try_from(count).expect("small")
+}
+const SECOND_TICKS: i64 = alpha2_time::TICKS_PER_SECOND;
+
+#[test]
+fn a_rebind_keeps_the_windows_of_the_sources_named() {
+    let wav = scratch_wav("rebind", 20);
+    let source = alpha2_media::SourceId::new("audio-source").expect("id");
+    let opened = Arc::new(AtomicU64::new(0));
+    let sources = WindowedAudioSources::new(RATE, 4 << 20, opener(&wav, &opened));
+    let mut mixer = Mixer::new(hour_project(), sources).expect("mix");
+    mix_range(&mut mixer, 0, 1);
+    assert_eq!(opened.load(Ordering::Relaxed), 1);
+    let path = wav.clone();
+    let reopened = Arc::clone(&opened);
+    mixer
+        .replace(hour_project(), move |sources| {
+            sources.rebind(opener(&path, &reopened), |_| true);
+        })
+        .expect("replaced");
+    assert!(mixer.sources.block(&source, None, 0, MIX_BLOCK).is_some());
+    mix_range(&mut mixer, frames(MIX_BLOCK), 1);
+    assert_eq!(
+        opened.load(Ordering::Relaxed),
+        1,
+        "a kept source opened again"
+    );
+    let path = wav.clone();
+    let reopened = Arc::clone(&opened);
+    mixer
+        .replace(hour_project(), move |sources| {
+            sources.rebind(opener(&path, &reopened), |_| false);
+        })
+        .expect("replaced");
+    assert!(mixer.sources.block(&source, None, 0, MIX_BLOCK).is_none());
+    assert_eq!(mixer.sources.retained_bytes, 0);
+    mix_range(&mut mixer, 2 * frames(MIX_BLOCK), 1);
+    assert_eq!(
+        opened.load(Ordering::Relaxed),
+        2,
+        "a dropped source did not open again"
+    );
+    let _ = std::fs::remove_file(wav);
+}
+
+#[test]
+fn a_replaced_mix_goes_on_from_the_same_sample() {
+    let wav = scratch_wav("replaced", 20);
+    let ring = Arc::new(Ring::new());
+    let mix = MixThread::spawn(
+        Arc::clone(&ring),
+        Mixer::new(hour_project(), windowed(&wav, 4 << 20)).expect("mix"),
+        0,
+    )
+    .expect("mix thread");
+    let full = RING_FRAMES as u64;
+    wait_for("the ring fills", || {
+        ring.written.load(Ordering::Acquire) == full
+    });
+    let path = wav.clone();
+    mix.replace(project_reading_from(SECOND_TICKS), move |sources| {
+        sources.rebind(opener(&path, &Arc::default()), |_| true);
+    });
+    let before = ring_left(&ring, 0..full);
+    ring.read.store(full, Ordering::Release);
+    wait_for("the ring fills again", || {
+        ring.written.load(Ordering::Acquire) == 2 * full
+    });
+    let after = ring_left(&ring, full..2 * full);
+    drop(mix);
+    let mut old = Mixer::new(hour_project(), windowed(&wav, 4 << 20)).expect("mix");
+    let mut new =
+        Mixer::new(project_reading_from(SECOND_TICKS), windowed(&wav, 4 << 20)).expect("mix");
+    assert_eq!(before, mix_range(&mut old, 0, RING_BLOCKS));
+    assert_eq!(after, mix_range(&mut new, frames(RING_FRAMES), RING_BLOCKS));
+    assert_ne!(
+        after,
+        mix_range(&mut old, frames(RING_FRAMES), RING_BLOCKS),
+        "the two projects mix alike"
+    );
+    let _ = std::fs::remove_file(wav);
+}
+
+#[test]
+fn a_replacement_while_paused_plays_the_new_project_on_the_next_play() {
+    let wav = scratch_wav("paused", 20);
+    let ring = Arc::new(Ring::new());
+    let mix = MixThread::spawn(
+        Arc::clone(&ring),
+        Mixer::new(hour_project(), windowed(&wav, 4 << 20)).expect("mix"),
+        0,
+    )
+    .expect("mix thread");
+    let full = RING_FRAMES as u64;
+    wait_for("the ring fills", || {
+        ring.written.load(Ordering::Acquire) == full
+    });
+    mix.pause();
+    let path = wav.clone();
+    mix.replace(project_reading_from(SECOND_TICKS), move |sources| {
+        sources.rebind(opener(&path, &Arc::default()), |_| true);
+    });
+    std::thread::sleep(Duration::from_millis(20));
+    let origin = mix.reposition(i64::from(RATE));
+    assert_eq!(origin, full);
+    wait_for("the ring fills after the play", || {
+        ring.written.load(Ordering::Acquire) == origin + full
+    });
+    let played = ring_left(&ring, origin..origin + full);
+    drop(mix);
+    let mut new =
+        Mixer::new(project_reading_from(SECOND_TICKS), windowed(&wav, 4 << 20)).expect("mix");
+    assert_eq!(played, mix_range(&mut new, i64::from(RATE), RING_BLOCKS));
+    let _ = std::fs::remove_file(wav);
 }

@@ -87,6 +87,10 @@
     "description": "A GPU that presents to the platform's native windows (an app's surface or layer).",
     "probe": "a Player attached to a native window presents its first frame instead of refusing the window"
   },
+  "audio-output": {
+    "description": "An audio output device this process may open, which a preview's sound plays on.",
+    "probe": "a playing Player of a project with sound reports is_sounding within 3 s"
+  },
   "webm-encode": {
     "description": "A VP9 or AV1 video encoder, which WebM output needs.",
     "probe": "the session's capabilities list vp9 or av1 among the video encoders"

@@ -109,21 +109,18 @@ impl RealtimeAudioSource for RingSource {
 }
 
 /// A project's mix ahead of the output: each block makes ready what it reads, then renders.
-pub struct Mixer {
+pub struct Mixer<S> {
     snapshot: EngineProject,
     renderer: AudioRenderer,
-    sources: Box<dyn ProjectAudioSources + Send>,
+    sources: S,
 }
 
-impl Mixer {
+impl<S: ProjectAudioSources> Mixer<S> {
     /// A stereo mix of `snapshot` reading `sources`.
     ///
     /// # Errors
     /// The renderer's refusal of the project.
-    pub fn new(
-        snapshot: EngineProject,
-        sources: Box<dyn ProjectAudioSources + Send>,
-    ) -> Result<Self, String> {
+    pub fn new(snapshot: EngineProject, sources: S) -> Result<Self, String> {
         let renderer =
             AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
         Ok(Self {
@@ -131,6 +128,22 @@ impl Mixer {
             renderer,
             sources,
         })
+    }
+
+    /// Mixes `snapshot` from the next block on, its sources the ones `rebind` leaves.
+    ///
+    /// # Errors
+    /// The renderer's refusal of the project; the mix is then unchanged.
+    pub fn replace(
+        &mut self,
+        snapshot: EngineProject,
+        rebind: impl FnOnce(&mut S),
+    ) -> Result<(), String> {
+        self.renderer =
+            AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
+        self.snapshot = snapshot;
+        rebind(&mut self.sources);
+        Ok(())
     }
 
     /// The mix of [`MIX_BLOCK`] frames from project sample `at`.
@@ -151,7 +164,7 @@ impl Mixer {
                 &self.snapshot,
                 at,
                 MIX_BLOCK,
-                &*self.sources,
+                &self.sources,
                 TransportState::Playing,
             )
             .map_err(|error| error.to_string())?;
@@ -159,8 +172,10 @@ impl Mixer {
     }
 }
 
+type Rebind<S> = Box<dyn FnOnce(&mut S) + Send>;
+
 /// Where the mix thread mixes, set by the player's thread.
-struct Control {
+struct Control<S> {
     /// The project sample the next block starts at.
     next: i64,
     /// Bumped by every reposition; a block of an older one is dropped.
@@ -169,51 +184,18 @@ struct Control {
     /// Stops the current reposition's source preparation.
     cancel: CancelToken,
     ended: bool,
+    replacement: Option<(EngineProject, Rebind<S>)>,
 }
 
-/// A project's audio on the default output, one stream for the preview's life: paused and
-/// repositioned in place.
-pub struct PreviewAudio {
-    host: CpalOutputHost,
+struct MixThread<S> {
     ring: Arc<Ring>,
-    control: Arc<(Mutex<Control>, Condvar)>,
+    control: Arc<(Mutex<Control<S>>, Condvar)>,
     failure: Arc<Mutex<Option<MixFailure>>>,
-    mixer: Option<JoinHandle<()>>,
-    /// The project sample of the ring's frame `origin`.
-    start_sample: i64,
-    origin: u64,
+    thread: Option<JoinHandle<()>>,
 }
 
-impl std::fmt::Debug for PreviewAudio {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PreviewAudio")
-            .field("start_sample", &self.start_sample)
-            .finish_non_exhaustive()
-    }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl PreviewAudio {
-    /// Starts `snapshot`'s mix of `sources` at project sample `start_sample` on the default
-    /// output. No source is decoded here: the mix thread decodes what each block reads.
-    ///
-    /// # Errors
-    /// No output device, none at the project rate, or a platform without audio output for this
-    /// process (Android before the app hands over its context).
-    pub fn start(
-        snapshot: EngineProject,
-        sources: Box<dyn ProjectAudioSources + Send>,
-        start_sample: i64,
-    ) -> Result<Self, CpalHostError> {
-        let rate = snapshot.project().settings.sample_rate;
-        let ring = Arc::new(Ring::new());
-        let source = RingSource(Arc::clone(&ring));
-        let host = open_output(source, rate)?;
-        let mixer = Mixer::new(snapshot, sources).map_err(CpalHostError::Device)?;
+impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
+    fn spawn(ring: Arc<Ring>, mixer: Mixer<S>, start_sample: i64) -> std::io::Result<Self> {
         let control = Arc::new((
             Mutex::new(Control {
                 next: start_sample,
@@ -221,6 +203,7 @@ impl PreviewAudio {
                 running: true,
                 cancel: CancelToken::default(),
                 ended: false,
+                replacement: None,
             }),
             Condvar::new(),
         ));
@@ -247,14 +230,101 @@ impl PreviewAudio {
                         stopped: true,
                     });
                 }
-            })
-            .map_err(|error| CpalHostError::Device(error.to_string()))?;
-        let audio = Self {
-            host,
+            })?;
+        Ok(Self {
             ring,
             control,
             failure,
-            mixer: Some(thread),
+            thread: Some(thread),
+        })
+    }
+
+    fn pause(&self) {
+        let mut control = lock(&self.control.0);
+        control.running = false;
+        control.cancel.cancel();
+    }
+
+    fn reposition(&self, sample: i64) -> u64 {
+        let (control, changed) = &*self.control;
+        let mut control = lock(control);
+        control.cancel.cancel();
+        control.cancel = CancelToken::default();
+        control.generation += 1;
+        control.next = sample;
+        control.running = true;
+        // The mix writes the ring under this lock, so `written` stands still here.
+        let written = self.ring.written.load(Ordering::Acquire);
+        self.ring.discard.store(written, Ordering::Release);
+        changed.notify_all();
+        written
+    }
+
+    fn replace(&self, snapshot: EngineProject, rebind: impl FnOnce(&mut S) + Send + 'static) {
+        let mut control = lock(&self.control.0);
+        control.replacement = Some((snapshot, Box::new(rebind)));
+    }
+}
+
+impl<S> Drop for MixThread<S> {
+    fn drop(&mut self) {
+        {
+            let (control, changed) = &*self.control;
+            let mut control = lock(control);
+            control.ended = true;
+            control.cancel.cancel();
+            changed.notify_all();
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// A project's audio on the default output, one stream for the preview's life: paused,
+/// repositioned and given a new project in place.
+pub struct PreviewAudio<S> {
+    mix: MixThread<S>,
+    host: CpalOutputHost,
+    /// The project sample of the ring's frame `origin`.
+    start_sample: i64,
+    origin: u64,
+}
+
+impl<S> std::fmt::Debug for PreviewAudio<S> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreviewAudio")
+            .field("start_sample", &self.start_sample)
+            .finish_non_exhaustive()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
+    /// Starts `snapshot`'s mix of `sources` at project sample `start_sample` on the default
+    /// output. No source is decoded here: the mix thread decodes what each block reads.
+    ///
+    /// # Errors
+    /// No output device, none at the project rate, or a platform without audio output for this
+    /// process (Android before the app hands over its context).
+    pub fn start(
+        snapshot: EngineProject,
+        sources: S,
+        start_sample: i64,
+    ) -> Result<Self, CpalHostError> {
+        let rate = snapshot.project().settings.sample_rate;
+        let ring = Arc::new(Ring::new());
+        let host = open_output(RingSource(Arc::clone(&ring)), rate)?;
+        let mixer = Mixer::new(snapshot, sources).map_err(CpalHostError::Device)?;
+        let mix = MixThread::spawn(ring, mixer, start_sample)
+            .map_err(|error| CpalHostError::Device(error.to_string()))?;
+        let audio = Self {
+            mix,
+            host,
             start_sample,
             origin: 0,
         };
@@ -266,7 +336,7 @@ impl PreviewAudio {
     fn begin(&self) -> Result<(), CpalHostError> {
         let until = Instant::now() + Duration::from_millis(200);
         let wanted = self.origin + (MIX_BLOCK * 2) as u64;
-        while self.ring.written.load(Ordering::Acquire) < wanted && Instant::now() < until {
+        while self.mix.ring.written.load(Ordering::Acquire) < wanted && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(1));
         }
         self.host.play()
@@ -277,11 +347,7 @@ impl PreviewAudio {
     /// # Errors
     /// The device error cpal reports.
     pub fn pause(&mut self) -> Result<(), CpalHostError> {
-        {
-            let mut control = lock(&self.control.0);
-            control.running = false;
-            control.cancel.cancel();
-        }
+        self.mix.pause();
         self.host.pause()
     }
 
@@ -291,29 +357,24 @@ impl PreviewAudio {
     /// # Errors
     /// The device error cpal reports.
     pub fn reposition(&mut self, sample: i64) -> Result<(), CpalHostError> {
-        {
-            let (control, changed) = &*self.control;
-            let mut control = lock(control);
-            control.cancel.cancel();
-            control.cancel = CancelToken::default();
-            control.generation += 1;
-            control.next = sample;
-            control.running = true;
-            // The mix writes the ring under this lock, so `written` stands still here.
-            let written = self.ring.written.load(Ordering::Acquire);
-            self.ring.discard.store(written, Ordering::Release);
-            self.origin = written;
-            self.start_sample = sample;
-            changed.notify_all();
-        }
+        self.origin = self.mix.reposition(sample);
+        self.start_sample = sample;
         self.begin()
+    }
+
+    /// Mixes `snapshot` from the mix's next block on, playing or paused, with the sources
+    /// `rebind` leaves of the current ones. What the ring holds still plays, so the heard
+    /// position goes on without a jump. `snapshot` must have the sample rate the output opened
+    /// at.
+    pub fn replace(&self, snapshot: EngineProject, rebind: impl FnOnce(&mut S) + Send + 'static) {
+        self.mix.replace(snapshot, rebind);
     }
 
     /// The project sample the listener hears now: where playing started, plus what the device
     /// took since, less the output's latency.
     #[must_use]
     pub fn heard_sample(&self) -> i64 {
-        let read = self.ring.read.load(Ordering::Acquire);
+        let read = self.mix.ring.read.load(Ordering::Acquire);
         let taken = i64::try_from(read.saturating_sub(self.origin)).unwrap_or(i64::MAX);
         self.start_sample + taken - i64::from(self.host.latency_samples())
     }
@@ -321,18 +382,18 @@ impl PreviewAudio {
     /// Whether the ring holds mixed samples the device has not taken.
     #[must_use]
     pub fn buffered(&self) -> bool {
-        let read = self
-            .ring
+        let ring = &self.mix.ring;
+        let read = ring
             .read
             .load(Ordering::Acquire)
-            .max(self.ring.discard.load(Ordering::Acquire));
-        self.ring.written.load(Ordering::Acquire) > read
+            .max(ring.discard.load(Ordering::Acquire));
+        ring.written.load(Ordering::Acquire) > read
     }
 
     /// Output frames that played silent because the mix fell behind, plus stream errors.
     #[must_use]
     pub fn shortfall(&self) -> u64 {
-        self.ring.short.load(Ordering::Relaxed) + self.host.underruns()
+        self.mix.ring.short.load(Ordering::Relaxed) + self.host.underruns()
     }
 
     /// The last error the output stream reported, `None` while it reported none.
@@ -344,7 +405,7 @@ impl PreviewAudio {
     /// The mix's last failure, `None` while every block mixed.
     #[must_use]
     pub fn last_error(&self) -> Option<MixFailure> {
-        lock(&self.failure).clone()
+        lock(&self.mix.failure).clone()
     }
 }
 
@@ -371,33 +432,18 @@ fn open_output(source: RingSource, rate: u32) -> Result<CpalOutputHost, CpalHost
     })
 }
 
-impl Drop for PreviewAudio {
-    fn drop(&mut self) {
-        {
-            let (control, changed) = &*self.control;
-            let mut control = lock(control);
-            control.ended = true;
-            control.cancel.cancel();
-            changed.notify_all();
-        }
-        if let Some(mixer) = self.mixer.take() {
-            let _ = mixer.join();
-        }
-    }
-}
-
 /// Mixes ahead of the callback until the audio drops, or until one block fails
 /// [`MAX_CONSECUTIVE_MIX_FAILURES`] times in a row.
-fn mix(
-    mixer: &mut Mixer,
+fn mix<S: ProjectAudioSources>(
+    mixer: &mut Mixer<S>,
     ring: &Ring,
-    control: &(Mutex<Control>, Condvar),
+    control: &(Mutex<Control<S>>, Condvar),
     failure: &Mutex<Option<MixFailure>>,
 ) {
     let (control, changed) = control;
     let mut consecutive = 0_u32;
     loop {
-        let (at, generation, cancel) = {
+        let (at, generation, cancel, replacement) = {
             let mut state = lock(control);
             while !state.running && !state.ended {
                 state = changed.wait(state).unwrap_or_else(PoisonError::into_inner);
@@ -405,8 +451,22 @@ fn mix(
             if state.ended {
                 return;
             }
-            (state.next, state.generation, state.cancel.clone())
+            (
+                state.next,
+                state.generation,
+                state.cancel.clone(),
+                state.replacement.take(),
+            )
         };
+        if let Some((snapshot, rebind)) = replacement
+            && let Err(message) = mixer.replace(snapshot, rebind)
+        {
+            *lock(failure) = Some(MixFailure {
+                message: format!("the new project's audio does not mix: {message}"),
+                consecutive: 0,
+                stopped: false,
+            });
+        }
         let free = RING_FRAMES as u64
             - (ring.written.load(Ordering::Acquire)
                 - ring

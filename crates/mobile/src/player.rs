@@ -18,6 +18,8 @@ use alpha2_engine::{
     TextTextures,
 };
 use alpha2_host_core::audio_stream::AudioBackends;
+use alpha2_host_core::audio_stream::AudioStream;
+use alpha2_host_core::audio_windows::WindowedAudioSources;
 use alpha2_host_core::cursor::DecodeCursorKey;
 use alpha2_host_core::export::{
     ExportRenderer, FrameBudget, SourceFrameCache, SourceStream, StreamSources,
@@ -136,6 +138,8 @@ struct Shared {
     presented: AtomicU64,
     dropped: AtomicU64,
     revision: AtomicU64,
+    #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
+    shortfall: AtomicU64,
     error: Mutex<Option<String>>,
     /// Set when the player ends: work stops at its next check and no further command runs.
     stop: CancelToken,
@@ -342,6 +346,11 @@ impl Player {
     #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
     pub(crate) fn shown_revision(&self) -> u64 {
         self.shared.revision.load(Ordering::Acquire)
+    }
+
+    #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn audio_shortfall(&self) -> u64 {
+        self.shared.shortfall.load(Ordering::Acquire)
     }
 
     fn send(&self, command: Command) {
@@ -750,6 +759,8 @@ fn contained(shared: &Shared, body: impl FnOnce()) {
     }
 }
 
+type AudioWindows = WindowedAudioSources<AudioStream>;
+
 /// Opens a source's stream for the preview.
 type OpenSource = Box<dyn FnMut(&SourceId) -> Result<SourceStream, String> + Send>;
 
@@ -773,7 +784,7 @@ struct State {
     index: u64,
     /// The project's audio on the output, opened on the first play and kept while it plays: its
     /// heard position is the clock while playing.
-    audio: Option<PreviewAudio>,
+    audio: Option<PreviewAudio<AudioWindows>>,
     /// What the session's pause held back, done when it resumes.
     deferred: Option<Deferred>,
     /// Whether the session's pause stopped playing, which goes on when the session resumes.
@@ -868,6 +879,8 @@ impl State {
             return;
         };
         let heard = audio.heard_sample();
+        #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
+        shared.shortfall.store(audio.shortfall(), Ordering::Release);
         if let Some(failure) = audio.last_error().filter(|failure| failure.stopped) {
             record(
                 shared,
@@ -1249,24 +1262,67 @@ impl State {
         };
         let rate = next.project.settings.sample_rate;
         let previous_length = self.showing.frame_length;
+        let gains_sound = !audible(&self.showing.project) && audible(&next.project);
         self.showing = next;
         let (end, frame_length) = (self.showing.end, self.showing.frame_length);
         let time = now.min(end).max(MediaTime::ZERO);
         self.position = time;
-        if rate != self.rate {
+        if rate == self.rate {
+            if let Err(error) = self.replace_audio(session, &stale) {
+                alpha2_os::diagnostic!("alpha2 preview: no audio: {error}");
+                self.audio = None;
+                shared.sounding.store(false, Ordering::Release);
+            }
+            if playing && self.audio.is_none() && gains_sound {
+                self.start_playing(time, session, shared);
+            } else if playing && frame_length != previous_length {
+                self.played_frame = Some(time.ticks() / frame_length.ticks().max(1));
+            }
+        } else {
             self.rate = rate;
             self.audio = None;
             shared.sounding.store(false, Ordering::Release);
             if playing {
                 self.start_playing(time, session, shared);
             }
-        } else if playing && frame_length != previous_length {
-            self.played_frame = Some(time.ticks() / frame_length.ticks().max(1));
         }
         if !playing {
             self.show(session, shared, token);
         }
     }
+
+    fn replace_audio(&self, session: &Session, stale: &HashSet<SourceId>) -> Result<(), String> {
+        let (Some(audio), Some(decoders)) = (self.audio.as_ref(), session.audio.as_ref()) else {
+            return Ok(());
+        };
+        let open = crate::export::audio_opener(
+            &self.showing.project,
+            &asset_paths(&self.showing.request),
+            Arc::clone(decoders),
+            self.rate,
+        )
+        .map_err(|error| error.to_string())?;
+        let stale = stale.clone();
+        audio.replace(self.showing.snapshot.clone(), move |sources| {
+            sources.rebind(open, |source| !stale.contains(source));
+        });
+        Ok(())
+    }
+}
+
+fn audible(project: &Project) -> bool {
+    project
+        .sources
+        .iter()
+        .any(alpha2_model::MediaSource::is_audible)
+}
+
+fn asset_paths(request: &PlayerRequest) -> HashMap<String, PathBuf> {
+    request
+        .assets
+        .iter()
+        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
+        .collect()
 }
 
 fn text_textures(fonts: &[LoadedFont], shared: &Shared) -> TextTextures {
@@ -1295,12 +1351,7 @@ fn sources(
 }
 
 fn opener(session: &Session, showing: &Showing, frames: Option<&GpuFrames>) -> OpenSource {
-    let assets = showing
-        .request
-        .assets
-        .iter()
-        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
-        .collect();
+    let assets = asset_paths(&showing.request);
     let video = frames
         .map(|frames| Arc::clone(&frames.decoders))
         .or_else(|| session.video.clone());
@@ -1322,24 +1373,14 @@ fn open_audio(
     session: &Session,
     showing: &Showing,
     sample: i64,
-) -> Result<Option<PreviewAudio>, String> {
+) -> Result<Option<PreviewAudio<AudioWindows>>, String> {
     let Some(decoders) = session.audio.as_ref() else {
         return Ok(None);
     };
-    if !showing
-        .project
-        .sources
-        .iter()
-        .any(alpha2_model::MediaSource::is_audible)
-    {
+    if !audible(&showing.project) {
         return Ok(None);
     }
-    let assets = showing
-        .request
-        .assets
-        .iter()
-        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
-        .collect();
+    let assets = asset_paths(&showing.request);
     let sources = crate::export::audio_windows(
         &showing.project,
         &assets,
@@ -1347,7 +1388,7 @@ fn open_audio(
         (showing.project.settings.sample_rate, PREVIEW_AUDIO_BYTES),
     )
     .map_err(|error| error.to_string())?;
-    PreviewAudio::start(showing.snapshot.clone(), Box::new(sources), sample)
+    PreviewAudio::start(showing.snapshot.clone(), sources, sample)
         .map(Some)
         .map_err(|error| error.to_string())
 }
@@ -1358,12 +1399,7 @@ fn register_resources(
     showing: &Showing,
     shared: &Shared,
 ) {
-    let assets = showing
-        .request
-        .assets
-        .iter()
-        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
-        .collect::<HashMap<_, _>>();
+    let assets = asset_paths(&showing.request);
     let wanted = showing
         .project
         .effect_resources

@@ -69,6 +69,8 @@ pub enum Capability {
     PreviousFfmpegSdk,
     /// A GPU that presents to the platform's native windows (an app's surface or layer).
     WindowPresent,
+    /// An audio output device this process may open, which a preview's sound plays on.
+    AudioOutput,
     /// A VP9 or AV1 video encoder, which `WebM` output needs.
     WebmEncode,
     /// A hardware decoder for the codec of the stream under test.
@@ -174,6 +176,7 @@ impl Capability {
         Self::FfmpegTools,
         Self::PreviousFfmpegSdk,
         Self::WindowPresent,
+        Self::AudioOutput,
         Self::WebmEncode,
         Self::HardwareVideoDecode,
         Self::CCompiler,
@@ -242,6 +245,7 @@ impl Capability {
             Self::FfmpegTools => "ffmpeg-tools",
             Self::PreviousFfmpegSdk => "previous-ffmpeg-sdk",
             Self::WindowPresent => "window-present",
+            Self::AudioOutput => "audio-output",
             Self::WebmEncode => "webm-encode",
             Self::HardwareVideoDecode => "hardware-video-decode",
             Self::CCompiler => "c-compiler",

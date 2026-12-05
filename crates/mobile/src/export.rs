@@ -849,6 +849,19 @@ pub(crate) fn audio_windows(
     decoders: Arc<dyn AudioBackends>,
     (project_rate, ceiling): (u32, u64),
 ) -> Result<WindowedAudioSources<AudioStream>, Alpha2Error> {
+    let open = audio_opener(project, assets, decoders, project_rate)?;
+    let bytes = alpha2_os::memory_capacity()
+        .headroom()
+        .map_or(ceiling, |free| (free / 4).min(ceiling));
+    Ok(WindowedAudioSources::new(project_rate, bytes, open))
+}
+
+pub(crate) fn audio_opener(
+    project: &Project,
+    assets: &HashMap<String, PathBuf>,
+    decoders: Arc<dyn AudioBackends>,
+    project_rate: u32,
+) -> Result<OpenAudio<AudioStream>, Alpha2Error> {
     let mut paths = HashMap::new();
     for source in project
         .used_sources()
@@ -863,10 +876,7 @@ pub(crate) fn audio_windows(
         })?;
         paths.insert(source.id.clone(), path.clone());
     }
-    let bytes = alpha2_os::memory_capacity()
-        .headroom()
-        .map_or(ceiling, |free| (free / 4).min(ceiling));
-    let open: OpenAudio<AudioStream> = Box::new(move |source, stream| {
+    Ok(Box::new(move |source, stream| {
         let path = paths.get(source).ok_or_else(|| {
             AudioWindowError::MissingInput(format!("audio source {source} has no asset path"))
         })?;
@@ -878,8 +888,7 @@ pub(crate) fn audio_windows(
             DecodePolicy::default(),
         )
         .map_err(AudioWindowError::Decode)
-    });
-    Ok(WindowedAudioSources::new(project_rate, bytes, open))
+    }))
 }
 
 #[cfg(test)]

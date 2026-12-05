@@ -72,7 +72,9 @@ All notable changes to this project are documented in this file.
   open decoders of every source whose media and files are unchanged are kept, the position stays
   (within the new timeline), and a playing preview goes on playing. A project that does not load is
   refused by the call and leaves the player as it was; text uses the session's fonts at the time of
-  the update, and an effect resource is read again only when its declaration or file changes.
+  the update, and an effect resource is read again only when its declaration or file changes. The
+  sound follows without a gap: the mix takes the new project at its next block, keeping the decoded
+  audio of unchanged sources, and the output plays on.
 - Runtime WGSL effects on iOS and Android. `ExportRequest`, `StillsRequest`, `ExtractRequest` and
   `PlayerRequest` take `effectsJson`, the desktop host's `effects` as a JSON array, and register the
   definitions as the desktop host does: one id and version defined twice differently is refused, a

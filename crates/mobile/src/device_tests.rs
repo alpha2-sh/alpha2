@@ -1911,6 +1911,99 @@ fn a_preview_of_a_long_recording_ends_at_once_and_plays_from_windows() {
     let _ = std::fs::remove_file(wav);
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[test]
+fn updates_while_playing_cause_no_shortfall() {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    use alpha2_host_core::audio_stream::INJECT_DECODE_DELAY_MS_PER_SECOND;
+    use alpha2_test_support::{Capability, skip};
+
+    use crate::{Player, PlayerRequest};
+
+    const DECODE_DELAY_MS_PER_SECOND: u64 = 20;
+    const UPDATES: u32 = 300;
+
+    let tests = tests_dir();
+    let wav = std::env::temp_dir().join("alpha2-update-sound.wav");
+    write_silence(&wav, 48_000, 30);
+    let request = |end: i64| {
+        let mut project: Value = serde_json::from_str(
+            &std::fs::read_to_string(tests.join("cases/host-audio-export-project.json"))
+                .expect("project"),
+        )
+        .expect("JSON");
+        for track in project["timeline"]["tracks"]
+            .as_array_mut()
+            .expect("tracks")
+        {
+            for clip in track["clips"].as_array_mut().expect("clips") {
+                clip["timeline_range"]["end"] = end.into();
+                clip["source_range"]["end"] = end.into();
+            }
+        }
+        PlayerRequest {
+            project_json: project.to_string(),
+            assets: HashMap::from([
+                (
+                    "image-source".to_owned(),
+                    tests
+                        .join("corpus/cross_topology_parity.png")
+                        .to_string_lossy()
+                        .into_owned(),
+                ),
+                (
+                    "audio-source".to_owned(),
+                    wav.to_string_lossy().into_owned(),
+                ),
+            ]),
+            ..PlayerRequest::default()
+        }
+    };
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let player =
+        Player::new(Alpha2::new(EngineConfig::default()), request(20 * second)).expect("player");
+    player.play();
+    let until = Instant::now() + Duration::from_secs(3);
+    while !player.is_sounding() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    if !player.is_sounding() {
+        let error = player.last_error();
+        player.end();
+        skip!(
+            Capability::AudioOutput,
+            "the preview did not sound: {error:?}"
+        );
+        return;
+    }
+    INJECT_DECODE_DELAY_MS_PER_SECOND.store(DECODE_DELAY_MS_PER_SECOND, Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(300));
+    let before = player.audio_shortfall();
+    let started = Instant::now();
+    for index in 0..UPDATES {
+        let end = if index % 2 == 0 { 19 } else { 20 } * second;
+        player.update(request(end)).expect("update");
+        let next = started + Duration::from_secs(1) * (index + 1) / 60;
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    let shortfall = player.audio_shortfall() - before;
+    INJECT_DECODE_DELAY_MS_PER_SECOND.store(0, Ordering::Relaxed);
+    eprintln!(
+        "{UPDATES} updates in {:?}: shortfall {shortfall} frames, at {} ticks, sounding {}",
+        started.elapsed(),
+        player.position_ticks(),
+        player.is_sounding()
+    );
+    assert_eq!(player.last_error(), None);
+    assert!(player.is_sounding());
+    assert_eq!(shortfall, 0);
+    player.end();
+    let _ = std::fs::remove_file(wav);
+}
+
 /// Previews into an image reader's window, which only Android has.
 #[cfg(target_os = "android")]
 mod reader_window {
