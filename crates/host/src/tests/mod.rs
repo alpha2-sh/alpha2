@@ -53,6 +53,7 @@ mod d3d12va_encode;
 mod decode_plan;
 mod decoder_sessions;
 mod device_hung;
+mod diagnose;
 mod edit;
 mod encoder_refusal;
 mod export_pipeline;

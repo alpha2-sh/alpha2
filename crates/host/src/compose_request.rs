@@ -1,5 +1,6 @@
 //! The `compose` operation, answered with the functions the browser and Python bindings use.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -7,9 +8,27 @@ use serde_json::{Value, json};
 use crate::protocol::{ComposeRequest, EditRequest, HostError};
 
 /// A compose error as `INVALID_INPUT`, with `path` and `problem` in its details.
-fn refused(error: &alpha2_compose::ComposeError) -> HostError {
+pub(crate) fn refused(error: &alpha2_compose::ComposeError) -> HostError {
     HostError::new("INVALID_INPUT", error.to_string())
         .with_details(json!({"path": error.path, "problem": error.message}))
+}
+
+/// The font files a spec is measured with.
+///
+/// # Errors
+/// `INVALID_INPUT` naming a file that cannot be read.
+pub(crate) fn read_fonts(paths: &[PathBuf]) -> Result<Vec<Arc<[u8]>>, HostError> {
+    paths
+        .iter()
+        .map(|path| {
+            std::fs::read(path).map(Arc::<[u8]>::from).map_err(|error| {
+                HostError::new(
+                    "INVALID_INPUT",
+                    format!("cannot read font {}: {error}", path.display()),
+                )
+            })
+        })
+        .collect()
 }
 
 fn required<'a>(value: Option<&'a Value>, field: &str) -> Result<&'a Value, HostError> {
@@ -90,18 +109,7 @@ pub fn answer(request: &ComposeRequest) -> Result<Value, HostError> {
                         .map_err(|error| refused(&error))?,
                 )?;
             }
-            let fonts = request
-                .fonts
-                .iter()
-                .map(|path| {
-                    std::fs::read(path).map(Arc::<[u8]>::from).map_err(|error| {
-                        HostError::new(
-                            "INVALID_INPUT",
-                            format!("cannot read font {}: {error}", path.display()),
-                        )
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            let fonts = read_fonts(&request.fonts)?;
             let compiled = alpha2_compose::compile_json(
                 &spec.to_string(),
                 &text(request.facts.as_ref()),

@@ -134,6 +134,12 @@ const { project: tight } = await client.edit(project, {
 
 Kept moments render as before for clip picture and sound, clip keyframes, captions, timeline-anchored data and track, bus and master automation, a matte or a binding read through another clip follows the part beside it or the edit is refused (`matte_source`, `read_through`), and `projectJson` is the same bytes on every surface. The host protocol lists what is not exact in this release. A refusal rejects with `INVALID_INPUT`, whose `refusal` names why (`unknown_data`, `empty_target`, ...). [The host protocol](../../../docs/host-protocol.md#edit) lists the fields.
 
+## Diagnose documents
+
+`client.diagnose({ document, text, options })` reports every problem in a project, compose spec, template or plugin manifest, in the host and without a GPU: the same report as `diagnoseProject` in `alpha2`, with a `code`, `path`, `span`, `message`, `help` and `fixes` per problem, and the engine's verdict in `valid`. `text` need not be JSON. `options` takes `fix`, `text`, `excerpt` and `limit`, and for a spec `facts`, `templates` and `theme`; `fonts` lists a spec's font files. A document with problems resolves.
+
+`alpha2-node diagnose FILE` prints the same report as text and exits 1 when the document has an error: `--kind` names the document kind (taken from the document otherwise), `--fix` applies the fixes that cannot change its meaning, `--output PATH` writes the fixed document, and `--json` prints the report as JSON.
+
 ## Software H.264 (OpenH264)
 
 Where no hardware H.264 encoder is available, `alpha2-host` can encode H.264 in software with Cisco's OpenH264 library, which it loads at run time. Neither this package nor the native archives include that library, and nothing downloads it unless you ask: Cisco's patent licence covers its binary only when the user fetches it from Cisco.
