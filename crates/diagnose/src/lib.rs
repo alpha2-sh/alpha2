@@ -13,6 +13,8 @@ mod path;
 pub mod read;
 pub mod render;
 mod report;
+pub mod schema;
+pub mod shape;
 mod tree;
 pub mod write;
 
