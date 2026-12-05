@@ -250,5 +250,9 @@
   "sample-media": {
     "description": "A media file outside the corpus that an environment variable names.",
     "probe": "the variable the test names is set to a readable file"
+  },
+  "packed-plugins": {
+    "description": "The first-party wasm plugins packed in the directory ALPHA2_PLUGINS_DIR names.",
+    "probe": "ALPHA2_PLUGINS_DIR is set and holds first-party/<name>/manifest.json (scripts/pack-plugins.sh <dir> --no-native)"
   }
 }

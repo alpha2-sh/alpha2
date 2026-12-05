@@ -1,0 +1,70 @@
+[
+  {
+    "anchor": {
+      "type": "timeline"
+    },
+    "id": "black",
+    "intervals": [
+      {
+        "end": 1800000,
+        "score": 1.0,
+        "start": 1560000
+      },
+      {
+        "end": 3780000,
+        "score": 1.0,
+        "start": 3600000
+      }
+    ],
+    "kind": "intervals"
+  },
+  {
+    "anchor": {
+      "type": "timeline"
+    },
+    "id": "cuts",
+    "intervals": [
+      {
+        "end": 720000,
+        "score": 0.87682,
+        "start": 720000
+      },
+      {
+        "end": 1560000,
+        "score": 0.89973396,
+        "start": 1560000
+      },
+      {
+        "end": 1800000,
+        "score": 0.94612676,
+        "start": 1800000
+      },
+      {
+        "end": 2640000,
+        "score": 0.8923004,
+        "start": 2640000
+      },
+      {
+        "end": 3600000,
+        "score": 0.92417645,
+        "start": 3600000
+      },
+      {
+        "end": 3780000,
+        "score": 0.9310341,
+        "start": 3780000
+      },
+      {
+        "end": 4800000,
+        "score": 0.78705287,
+        "start": 4800000
+      },
+      {
+        "end": 6480000,
+        "score": 0.87682,
+        "start": 6480000
+      }
+    ],
+    "kind": "intervals"
+  }
+]

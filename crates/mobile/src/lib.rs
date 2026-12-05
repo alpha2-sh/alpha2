@@ -44,6 +44,8 @@ mod player;
 mod player_events;
 #[cfg(feature = "plugins")]
 mod plugin;
+#[cfg(all(test, feature = "plugins"))]
+mod plugin_runs_tests;
 mod probe;
 mod services;
 mod session;
