@@ -1913,7 +1913,12 @@ fn play_backwards(player: &crate::Player, wait: Wait<'_>) {
 fn sound_only_at_the_projects_rate(player: &crate::Player, wait: Wait<'_>) {
     use alpha2_test_support::{Capability, skip};
 
-    player.play();
+    player
+        .play_with(crate::PlayOptions {
+            looping: true,
+            ..crate::PlayOptions::default()
+        })
+        .expect("play");
     if !wait(3, &|| player.is_sounding()) {
         skip!(
             Capability::AudioOutput,
@@ -1927,6 +1932,7 @@ fn sound_only_at_the_projects_rate(player: &crate::Player, wait: Wait<'_>) {
     let heard = listening(player);
     player
         .play_with(crate::PlayOptions {
+            looping: true,
             rate: 2.0,
             ..crate::PlayOptions::default()
         })
@@ -1939,6 +1945,50 @@ fn sound_only_at_the_projects_rate(player: &crate::Player, wait: Wait<'_>) {
     );
     assert!(player.is_playing());
     assert!(!player.is_sounding());
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn a_looped_sound_has_no_gap(player: &crate::Player, wait: Wait<'_>) {
+    use alpha2_test_support::{Capability, skip};
+
+    let heard = listening(player);
+    player
+        .play_with(crate::PlayOptions {
+            start_ticks: Some(6_000),
+            end_ticks: Some(42_000),
+            looping: true,
+            rate: 1.0,
+        })
+        .expect("play");
+    if !wait(3, &|| player.is_sounding()) {
+        skip!(
+            Capability::AudioOutput,
+            "the preview did not sound: {:?}",
+            player.last_error()
+        );
+        return;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let before = player.audio_shortfall();
+    let wraps = || {
+        heard
+            .frames()
+            .windows(2)
+            .filter(|pair| pair[1] < pair[0])
+            .count()
+    };
+    let rounds = wraps();
+    assert!(wait(10, &|| wraps() >= rounds + 4), "{:?}", heard.frames());
+    let shortfall = player.audio_shortfall() - before;
+    eprintln!(
+        "looped {} rounds, shortfall {shortfall} frames, sounding {}",
+        wraps() - rounds,
+        player.is_sounding()
+    );
+    assert!(player.is_sounding());
+    assert_eq!(shortfall, 0);
+    assert_eq!(heard.ended(), None);
+    assert_eq!(player.last_error(), None);
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2428,6 +2478,15 @@ mod reader_window {
     }
 
     #[test]
+    fn a_looped_preview_sounds_without_a_gap_at_the_wrap() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::sounding_request(),
+            |player, wait, _| super::a_looped_sound_has_no_gap(player, wait),
+        );
+    }
+
+    #[test]
     fn playing_at_another_rate_is_silent() {
         on_window(
             Alpha2::new(EngineConfig::default()),
@@ -2863,6 +2922,15 @@ mod metal_layer {
             Alpha2::new(EngineConfig::default()),
             super::video_request(120_000, None),
             |player, wait, _| super::play_backwards(player, wait),
+        );
+    }
+
+    #[test]
+    fn a_looped_preview_sounds_without_a_gap_at_the_wrap() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::sounding_request(),
+            |player, wait, _| super::a_looped_sound_has_no_gap(player, wait),
         );
     }
 

@@ -83,7 +83,8 @@ All notable changes to this project are documented in this file.
 - `Player.playWith(PlayOptions)` on iOS and Android plays a range, looped or ending on its last
   frame, at any rate other than 0, backwards when negative. Frames are timed by the engine's
   playback clock (the browser's), by the sound at 1x and by the wall clock, silently, at other
-  rates; late frames are dropped and counted.
+  rates; late frames are dropped and counted. A loop at 1x sounds without a gap at the wrap: the
+  preview mix renders the range over and over and the picture follows the heard position round it.
 - Runtime WGSL effects on iOS and Android. `ExportRequest`, `StillsRequest`, `ExtractRequest` and
   `PlayerRequest` take `effectsJson`, the desktop host's `effects` as a JSON array, and register the
   definitions as the desktop host does: one id and version defined twice differently is refused, a

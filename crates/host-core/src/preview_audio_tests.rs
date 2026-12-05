@@ -157,7 +157,9 @@ fn mix_range<S: ProjectAudioSources>(mixer: &mut Mixer<S>, start: i64, blocks: u
     (0..blocks)
         .flat_map(|index| {
             let at = start + i64::try_from(index * MIX_BLOCK).expect("small");
-            let block = mixer.block(at, &CancelToken::default()).expect("mixes");
+            let block = mixer
+                .block(at, MIX_BLOCK, &CancelToken::default())
+                .expect("mixes");
             block.channels[0].clone()
         })
         .collect()
@@ -333,4 +335,68 @@ fn a_replacement_while_paused_plays_the_new_project_on_the_next_play() {
         Mixer::new(project_reading_from(SECOND_TICKS), windowed(&wav, 4 << 20)).expect("mix");
     assert_eq!(played, mix_range(&mut new, i64::from(RATE), RING_BLOCKS));
     let _ = std::fs::remove_file(wav);
+}
+
+fn mix_span<S: ProjectAudioSources>(mixer: &mut Mixer<S>, start: i64, end: i64) -> Vec<f32> {
+    let mut samples = Vec::new();
+    let mut at = start;
+    while at < end {
+        let wanted = usize::try_from(end - at).expect("ahead").min(MIX_BLOCK);
+        let block = mixer
+            .block(at, wanted, &CancelToken::default())
+            .expect("mixes");
+        samples.extend_from_slice(&block.channels[0]);
+        at += frames(block.channels[0].len());
+    }
+    samples
+}
+
+#[test]
+fn a_looped_mix_is_the_range_repeated_sample_for_sample() {
+    let wav = scratch_wav("looped", 20);
+    let (start, end) = (i64::from(RATE) / 3, i64::from(RATE) / 3 + 2_500);
+    let ring = Arc::new(Ring::new());
+    let mix = MixThread::spawn(
+        Arc::clone(&ring),
+        Mixer::new(hour_project(), windowed(&wav, 4 << 20)).expect("mix"),
+        0,
+    )
+    .expect("mix thread");
+    mix.pause();
+    mix.set_loop(Some((start, end)));
+    let origin = mix.reposition(start);
+    let length = u64::try_from(end - start).expect("length");
+    wait_for("two rounds are mixed", || {
+        ring.written.load(Ordering::Acquire) > origin + 2 * length
+    });
+    let played = ring_left(&ring, origin..origin + 2 * length + 1);
+    drop(mix);
+    let round = |mixer: &mut Mixer<WindowedAudioSources<AudioStream>>| mix_span(mixer, start, end);
+    let mut once = Mixer::new(hour_project(), windowed(&wav, 4 << 20)).expect("mix");
+    let mut again = Mixer::new(hour_project(), windowed(&wav, 4 << 20)).expect("mix");
+    let first = round(&mut once);
+    assert!(
+        first.iter().any(|sample| sample.abs() > 0.01),
+        "the range is silent"
+    );
+    let length = first.len();
+    assert_eq!(played[..length], first[..]);
+    assert_eq!(played[length..2 * length], round(&mut again)[..]);
+    assert_eq!(
+        played[2 * length],
+        first[0],
+        "the third round starts at the start"
+    );
+    let _ = std::fs::remove_file(wav);
+}
+
+#[test]
+fn the_heard_position_wraps_with_the_mix() {
+    let looped = Some((1_000, 1_500));
+    assert_eq!(looped_sample(999, looped), 999);
+    assert_eq!(looped_sample(1_499, looped), 1_499);
+    assert_eq!(looped_sample(1_500, looped), 1_000);
+    assert_eq!(looped_sample(2_250, looped), 1_250);
+    assert_eq!(looped_sample(2_250, None), 2_250);
+    assert_eq!(looped_sample(2_250, Some((1_500, 1_500))), 2_250);
 }

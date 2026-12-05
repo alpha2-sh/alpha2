@@ -146,14 +146,20 @@ impl<S: ProjectAudioSources> Mixer<S> {
         Ok(())
     }
 
-    /// The mix of [`MIX_BLOCK`] frames from project sample `at`.
+    /// The mix of `frames` frames, at most [`MIX_BLOCK`], from project sample `at`.
     ///
     /// # Errors
     /// What making the sources ready or rendering met, or a cancel by `cancel`.
-    pub fn block(&mut self, at: i64, cancel: &CancelToken) -> Result<AudioBlock, String> {
+    pub fn block(
+        &mut self,
+        at: i64,
+        frames: usize,
+        cancel: &CancelToken,
+    ) -> Result<AudioBlock, String> {
+        let frames = frames.min(MIX_BLOCK);
         let needs = self
             .renderer
-            .audio_needs(&self.snapshot, at, MIX_BLOCK)
+            .audio_needs(&self.snapshot, at, frames)
             .map_err(|error| error.to_string())?;
         self.sources
             .prepare(&needs, cancel)
@@ -163,7 +169,7 @@ impl<S: ProjectAudioSources> Mixer<S> {
             .render(
                 &self.snapshot,
                 at,
-                MIX_BLOCK,
+                frames,
                 &self.sources,
                 TransportState::Playing,
             )
@@ -185,6 +191,7 @@ struct Control<S> {
     cancel: CancelToken,
     ended: bool,
     replacement: Option<(EngineProject, Rebind<S>)>,
+    looped: Option<(i64, i64)>,
 }
 
 struct MixThread<S> {
@@ -204,6 +211,7 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
                 cancel: CancelToken::default(),
                 ended: false,
                 replacement: None,
+                looped: None,
             }),
             Condvar::new(),
         ));
@@ -264,6 +272,10 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
         let mut control = lock(&self.control.0);
         control.replacement = Some((snapshot, Box::new(rebind)));
     }
+
+    fn set_loop(&self, looped: Option<(i64, i64)>) {
+        lock(&self.control.0).looped = looped.filter(|(start, end)| start < end);
+    }
 }
 
 impl<S> Drop for MixThread<S> {
@@ -286,6 +298,7 @@ impl<S> Drop for MixThread<S> {
 pub struct PreviewAudio<S> {
     mix: MixThread<S>,
     host: CpalOutputHost,
+    looped: Option<(i64, i64)>,
     /// The project sample of the ring's frame `origin`.
     start_sample: i64,
     origin: u64,
@@ -325,6 +338,7 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
         let audio = Self {
             mix,
             host,
+            looped: None,
             start_sample,
             origin: 0,
         };
@@ -370,10 +384,24 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
         self.mix.replace(snapshot, rebind);
     }
 
+    /// Mixes the project samples `start..end` over and over, without a gap, from the next
+    /// [`Self::reposition`] on, which must be within them; `None` mixes straight on again.
+    pub fn set_loop(&mut self, looped: Option<(i64, i64)>) {
+        self.looped = looped.filter(|(start, end)| start < end);
+        self.mix.set_loop(self.looped);
+    }
+
     /// The project sample the listener hears now: where playing started, plus what the device
-    /// took since, less the output's latency.
+    /// took since, less the output's latency, taken round the loop if one is set.
     #[must_use]
     pub fn heard_sample(&self) -> i64 {
+        looped_sample(self.heard_run_sample(), self.looped)
+    }
+
+    /// The sample [`Self::heard_sample`] would be if the loop did not wrap: it only grows while
+    /// playing, by what the device took.
+    #[must_use]
+    pub fn heard_run_sample(&self) -> i64 {
         let read = self.mix.ring.read.load(Ordering::Acquire);
         let taken = i64::try_from(read.saturating_sub(self.origin)).unwrap_or(i64::MAX);
         self.start_sample + taken - i64::from(self.host.latency_samples())
@@ -406,6 +434,17 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     #[must_use]
     pub fn last_error(&self) -> Option<MixFailure> {
         lock(&self.mix.failure).clone()
+    }
+}
+
+/// Where `sample`, counted on as if `looped` did not wrap, falls within the loop.
+#[must_use]
+pub fn looped_sample(sample: i64, looped: Option<(i64, i64)>) -> i64 {
+    match looped {
+        Some((start, end)) if sample >= end && start < end => {
+            start + (sample - start).rem_euclid(end - start)
+        }
+        _ => sample,
     }
 }
 
@@ -443,7 +482,7 @@ fn mix<S: ProjectAudioSources>(
     let (control, changed) = control;
     let mut consecutive = 0_u32;
     loop {
-        let (at, generation, cancel, replacement) = {
+        let (at, generation, cancel, replacement, looped) = {
             let mut state = lock(control);
             while !state.running && !state.ended {
                 state = changed.wait(state).unwrap_or_else(PoisonError::into_inner);
@@ -456,8 +495,14 @@ fn mix<S: ProjectAudioSources>(
                 state.generation,
                 state.cancel.clone(),
                 state.replacement.take(),
+                state.looped,
             )
         };
+        let wanted = looped
+            .filter(|&(_, end)| at < end)
+            .map_or(MIX_BLOCK, |(_, end)| {
+                usize::try_from(end - at).map_or(MIX_BLOCK, |left| left.min(MIX_BLOCK))
+            });
         if let Some((snapshot, rebind)) = replacement
             && let Err(message) = mixer.replace(snapshot, rebind)
         {
@@ -477,7 +522,7 @@ fn mix<S: ProjectAudioSources>(
             std::thread::sleep(Duration::from_millis(5));
             continue;
         }
-        let block = mixer.block(at, &cancel);
+        let block = mixer.block(at, wanted, &cancel);
         let state = lock(control);
         if state.generation != generation || !state.running || state.ended {
             continue;
@@ -515,7 +560,11 @@ fn mix<S: ProjectAudioSources>(
         ring.written
             .store(written + frames as u64, Ordering::Release);
         let mut state = state;
-        state.next = at + i64::try_from(frames).unwrap_or(0);
+        let next = at + i64::try_from(frames).unwrap_or(0);
+        state.next = match looped {
+            Some((start, end)) if next >= end => start,
+            _ => next,
+        };
     }
 }
 
