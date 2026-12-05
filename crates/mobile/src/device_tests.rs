@@ -1726,6 +1726,68 @@ fn fonts_after_the_player(engine: &Alpha2, player: &crate::Player, wait: Wait<'_
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+#[derive(Default)]
+struct Heard(std::sync::Mutex<Vec<crate::PlayerEvent>>);
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl crate::PlayerListener for Heard {
+    fn on_event(&self, event: crate::PlayerEvent) -> Result<(), crate::ListenerFailure> {
+        self.0.lock().expect("events").push(event);
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn played_timeline_events(player: &crate::Player, wait: Wait<'_>) {
+    use crate::PlayerEvent;
+
+    let heard = Arc::new(Heard::default());
+    player.set_listener(Some(Arc::clone(&heard) as Arc<dyn crate::PlayerListener>));
+    player.play();
+    assert!(
+        wait(10, &|| heard
+            .0
+            .lock()
+            .expect("events")
+            .iter()
+            .any(|event| matches!(event, PlayerEvent::Ended { .. }))),
+        "{:?}",
+        player.last_error()
+    );
+    player.set_listener(None);
+    let events = heard.0.lock().expect("events").clone();
+    eprintln!("{} events, the last {:?}", events.len(), events.last());
+    assert!(
+        matches!(events.first(), Some(PlayerEvent::Playing { .. })),
+        "{:?}",
+        events.first()
+    );
+    let frames = events
+        .iter()
+        .filter_map(|event| match event {
+            PlayerEvent::Frame { position_ticks, .. } => Some(*position_ticks),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(frames.len() > 1, "{frames:?}");
+    assert!(frames.is_sorted(), "{frames:?}");
+    let ended = events
+        .iter()
+        .position(|event| matches!(event, PlayerEvent::Ended { .. }))
+        .expect("ended");
+    assert_eq!(ended, events.len() - 1, "{:?}", &events[ended..]);
+    assert!(matches!(events[ended - 1], PlayerEvent::Frame { .. }));
+    let last = frames.last().copied();
+    assert_eq!(last, Some(player.position_ticks()));
+    assert_eq!(
+        events[ended],
+        PlayerEvent::Ended {
+            position_ticks: player.position_ticks()
+        }
+    );
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn runtime_effect_request(body: &str) -> crate::PlayerRequest {
     let second = alpha2_time::TICKS_PER_SECOND;
     crate::PlayerRequest {
@@ -2159,6 +2221,15 @@ mod reader_window {
     }
 
     #[test]
+    fn a_played_timeline_reports_playing_frames_and_ended() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(60_000, None),
+            |player, wait, _| super::played_timeline_events(player, wait),
+        );
+    }
+
+    #[test]
     fn an_update_while_paused_draws_the_new_project_at_the_position() {
         on_window(
             Alpha2::new(EngineConfig::default()),
@@ -2534,6 +2605,15 @@ mod metal_layer {
         );
         test(&player, &|seconds, done| wait_for(seconds, done), &|| None);
         player.end();
+    }
+
+    #[test]
+    fn a_played_timeline_reports_playing_frames_and_ended() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(60_000, None),
+            |player, wait, _| super::played_timeline_events(player, wait),
+        );
     }
 
     #[test]

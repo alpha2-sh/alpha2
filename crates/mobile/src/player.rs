@@ -34,6 +34,7 @@ use alpha2_time::MediaTime;
 
 use crate::effects::{EffectSet, RuntimeEffects};
 use crate::error::Alpha2Error;
+use crate::player_events::{Notifier, PlayerEvent, PlayerListener};
 use crate::session::{Alpha2, LoadedFont, PauseGate};
 use crate::surface::NativeWindow;
 use crate::zero_copy::GpuFrames;
@@ -141,6 +142,7 @@ struct Shared {
     #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
     shortfall: AtomicU64,
     error: Mutex<Option<String>>,
+    events: Notifier,
     /// Set when the player ends: work stops at its next check and no further command runs.
     stop: CancelToken,
     /// The newest seek's or update's token, cancelled by the seek or update after it.
@@ -278,6 +280,14 @@ impl Player {
         self.send(Command::Pause);
     }
 
+    /// Hands the player's events to `listener` from now on, or to none. Events come on a thread
+    /// of the player's own, in order, with frame events coalesced to the latest while the
+    /// listener is busy. Returns once no call to the listener set before is running, unless
+    /// called from that listener; no event reaches it afterwards.
+    pub fn set_listener(&self, listener: Option<Arc<dyn PlayerListener>>) {
+        self.shared.events.set_listener(listener);
+    }
+
     /// The timeline tick of the frame shown last.
     pub fn position_ticks(&self) -> i64 {
         self.shared.position.load(Ordering::Acquire)
@@ -319,6 +329,7 @@ impl Player {
     /// working on and skips the commands still queued; the player does nothing afterwards.
     /// Dropping the player (Kotlin `close()`, Swift release) ends it too.
     pub fn end(&self) {
+        self.shared.events.end();
         self.shared.stop.cancel();
         self.shared
             .seek
@@ -726,6 +737,9 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
                 state.show(session, shared, &shared.stop);
             }
             state.pause_at(last, shared);
+            shared.events.post(PlayerEvent::Ended {
+                position_ticks: last.ticks(),
+            });
             continue;
         }
         // A frame already drawn is not drawn again: the loop waits for the next one by the clock
@@ -902,6 +916,7 @@ impl State {
         let from = self.clock_time();
         self.audio = None;
         shared.sounding.store(false, Ordering::Release);
+        shared.events.post(PlayerEvent::Playing { sounding: false });
         self.started = Some((Instant::now(), from));
     }
 
@@ -1046,7 +1061,11 @@ impl State {
                 }
                 self.held = false;
                 self.silence(shared);
-                shared.playing.store(false, Ordering::Release);
+                if shared.playing.swap(false, Ordering::AcqRel) {
+                    shared.events.post(PlayerEvent::Paused {
+                        position_ticks: self.position.ticks(),
+                    });
+                }
             }
             Command::Resize { width, height } => match self.defer(session) {
                 Some(Deferred {
@@ -1079,11 +1098,20 @@ impl State {
                 };
                 self.start_playing(from, session, shared);
                 shared.playing.store(true, Ordering::Release);
+                shared.events.post(PlayerEvent::Playing {
+                    sounding: shared.sounding.load(Ordering::Acquire),
+                });
             }
             Command::Pause => {
+                let playing = shared.playing.load(Ordering::Acquire);
                 let time = self.clock_time().min(self.showing.end);
                 self.pause_at(time, shared);
                 self.show(session, shared, &shared.stop);
+                if playing {
+                    shared.events.post(PlayerEvent::Paused {
+                        position_ticks: time.ticks(),
+                    });
+                }
             }
         }
     }
@@ -1207,6 +1235,13 @@ impl State {
         cache.unpin();
         shared.revision.store(showing.revision, Ordering::Release);
         shared.position.store(time.ticks(), Ordering::Release);
+        if presented {
+            shared.events.post(PlayerEvent::Frame {
+                position_ticks: time.ticks(),
+                revision: showing.revision,
+                exact: !frame.repeated && frame.missing_sources.is_empty(),
+            });
+        }
         Ok(())
     }
 
@@ -1440,7 +1475,8 @@ fn register_resources(
 
 fn record(shared: &Shared, error: String) {
     alpha2_os::diagnostic!("alpha2 preview: {error}");
-    *shared.error.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+    *shared.error.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.clone());
+    shared.events.post(PlayerEvent::Failed { message: error });
 }
 
 #[cfg(test)]

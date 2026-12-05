@@ -41,6 +41,7 @@ mod extract_cases;
 mod job;
 mod platform;
 mod player;
+mod player_events;
 #[cfg(feature = "plugins")]
 mod plugin;
 mod probe;
@@ -70,6 +71,7 @@ pub use extract::{
     ExtractorFailure,
 };
 pub use player::{Player, PlayerRequest};
+pub use player_events::{PlayerEvent, PlayerListener};
 #[cfg(feature = "plugins")]
 pub use plugin::Plugin;
 pub use probe::{ProbeHandle, ProbeRequest};

@@ -75,6 +75,11 @@ All notable changes to this project are documented in this file.
   the update, and an effect resource is read again only when its declaration or file changes. The
   sound follows without a gap: the mix takes the new project at its next block, keeping the decoded
   audio of unchanged sources, and the output plays on.
+- A mobile `Player` reports what it does to a `PlayerListener` (`setListener`), or as Swift
+  `events()` (an `AsyncStream`) and Kotlin `events()` (a `Flow`): each frame that reached the
+  window with its position, the count of updates its project had taken and whether it is exact,
+  playing with or without sound, paused, ended on the timeline's last frame, and failures. Events
+  come on a thread of the player's own; frame events coalesce to the latest for a slow listener.
 - Runtime WGSL effects on iOS and Android. `ExportRequest`, `StillsRequest`, `ExtractRequest` and
   `PlayerRequest` take `effectsJson`, the desktop host's `effects` as a JSON array, and register the
   definitions as the desktop host does: one id and version defined twice differently is refused, a

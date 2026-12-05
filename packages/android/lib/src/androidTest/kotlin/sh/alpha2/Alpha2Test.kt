@@ -10,8 +10,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -305,6 +309,26 @@ class Alpha2Test {
             }
         } finally {
             setDiagnosticListener(null)
+        }
+    }
+
+    @Test
+    fun thePlayersEventsFlowReportsPlayingAndPaused(): Unit = runBlocking {
+        engine().use { engine ->
+            val request = PlayerRequest(
+                projectJson = text("host-audio-export-project.json"),
+                assets = audioAssets,
+                frames = emptyMap(),
+                resources = emptyMap(),
+            )
+            Player(engine, request).use { player ->
+                val events = async { player.events().takeWhile { it !is PlayerEvent.Paused }.toList() }
+                yield()
+                player.play()
+                player.pause()
+                val seen = withTimeout(20_000) { events.await() }
+                assertTrue("$seen", seen.firstOrNull() is PlayerEvent.Playing)
+            }
         }
     }
 }
