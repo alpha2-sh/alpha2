@@ -1610,14 +1610,6 @@ fn long_gop_request() -> crate::PlayerRequest {
     )
 }
 
-// libtest captures the print macros only, and a passing test's capture is not shown.
-#[cfg(any(target_os = "android", target_os = "ios"))]
-fn uncaptured(line: &str) {
-    use std::io::Write as _;
-
-    let _ = writeln!(std::io::stderr(), "{line}");
-}
-
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[derive(Default)]
 struct Timed(std::sync::Mutex<Vec<(std::time::Instant, crate::PlayerEvent)>>);
@@ -1711,7 +1703,7 @@ fn sweep(
 fn forward_drag(player: &crate::Player, wait: Wait<'_>) {
     let end = SWEPT_SECONDS * alpha2_time::TICKS_PER_SECOND;
     let drag = sweep(player, wait, 0, 1, 3, end);
-    uncaptured(&format!(
+    measured(&format!(
         "a forward drag over 3 s of 4K: {} seeks, {} frames ({} exact), {} presented",
         drag.seeks, drag.frames, drag.exact, drag.presented
     ));
@@ -1752,10 +1744,23 @@ fn phone_footage_request(sound: bool, opacity: f64) -> Option<crate::PlayerReque
         audio["name"] = "Audio".into();
         audio["kind"] = "audio".into();
         audio["clips"][0]["id"] = "audio-clip".into();
+        audio["clips"][0]["source_id"] = "footage-sound".into();
         if let Some(clip) = audio["clips"][0].as_object_mut() {
             clip.remove("visual");
         }
         tracks.push(audio);
+        project["sources"]
+            .as_array_mut()
+            .expect("sources")
+            .push(serde_json::json!({
+                "id": "footage-sound",
+                "locator": "fixture://footage-sound",
+                "kind": "audio"
+            }));
+        request.assets.insert(
+            "footage-sound".to_owned(),
+            path.to_string_lossy().into_owned(),
+        );
     }
     request.project_json = project.to_string();
     Some(request)
@@ -1767,8 +1772,8 @@ fn measured_sweep(player: &crate::Player, wait: Wait<'_>, source: &str, rate: i6
     let start = if rate < 0 { end - 1 } else { 0 };
     let seconds = 10;
     let swept = sweep(player, wait, start, rate, seconds, end);
-    uncaptured(&format!(
-        "measure: seeks every 16 ms for {seconds} s over {source} at {rate}x: {} seeks, {} frames \
+    measured(&format!(
+        "seeks every 16 ms for {seconds} s over {source} at {rate}x: {} seeks, {} frames \
          shown ({} exact), {} presented",
         swept.seeks, swept.frames, swept.exact, swept.presented
     ));
@@ -1797,8 +1802,8 @@ fn measured_reverse_play(player: &crate::Player, wait: Wait<'_>) {
     );
     let drawn = player.frames_presented() - presented;
     let skipped = player.frames_dropped() - dropped;
-    uncaptured(&format!(
-        "measure: playing the phone footage at -1x: {drawn} drawn and {skipped} dropped, {:.1}% \
+    measured(&format!(
+        "playing the phone footage at -1x: {drawn} drawn and {skipped} dropped, {:.1}% \
          drawn",
         percent(drawn, drawn + skipped)
     ));
@@ -1849,8 +1854,8 @@ fn measured_update_while_paused(player: &crate::Player, wait: Wait<'_>) {
     player.set_listener(None);
     latencies.sort_unstable();
     let at = |share: usize| latencies[(latencies.len() * share).div_ceil(100) - 1];
-    uncaptured(&format!(
-        "measure: {UPDATES} updates while paused, update to frame: median {:?}, 95th percentile \
+    measured(&format!(
+        "{UPDATES} updates while paused, update to frame: median {:?}, 95th percentile \
          {:?}, longest {:?}",
         at(50),
         at(95),
@@ -1900,13 +1905,42 @@ fn measured_play(player: &crate::Player, wait: Wait<'_>, updating: bool) {
     let skipped = player.frames_dropped() - dropped;
     let shortfall = player.audio_shortfall() - shortfall;
     let (early_drawn, early_skipped) = early.unwrap_or_default();
-    uncaptured(&format!(
-        "measure: playing the phone footage with {updates} updates in {elapsed:?}: {drawn} drawn \
+    measured(&format!(
+        "playing the phone footage with {updates} updates in {elapsed:?}: {drawn} drawn \
          and {skipped} dropped ({:.1}% dropped); in its first {COUNTED_SECONDS} s {early_drawn} \
          drawn and {early_skipped} dropped; sounded {sounded}, shortfall {shortfall} frames",
         percent(skipped, drawn + skipped)
     ));
     assert!(!player.is_playing(), "still playing after {elapsed:?}");
+    assert_eq!(player.last_error(), None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn measured_reopened_sources(player: &crate::Player, wait: Wait<'_>) {
+    const ROUNDS: i64 = 8;
+
+    measured(&format!("reopened sources before: {}", footprint_mib()));
+    for round in 1..=ROUNDS {
+        let mut request = long_gop_request();
+        let source = format!("video-source-{round}");
+        request.project_json = request.project_json.replace("video-source", &source);
+        let path = request.assets.remove("video-source").expect("asset");
+        request.assets.insert(source, path);
+        let presented = player.frames_presented();
+        player.update(request).expect("update");
+        let target = round * alpha2_time::TICKS_PER_SECOND / 2;
+        player.seek(target);
+        assert!(
+            wait(10, &|| player.frames_presented() > presented
+                && player.position_ticks() == target),
+            "round {round}: {:?}",
+            player.last_error()
+        );
+        measured(&format!(
+            "reopened sources round {round}: {}",
+            footprint_mib()
+        ));
+    }
     assert_eq!(player.last_error(), None);
 }
 
@@ -1983,6 +2017,15 @@ macro_rules! measurements {
             on_footage(false, |player, wait, _| {
                 super::measured_update_while_paused(player, wait);
             });
+        }
+
+        #[test]
+        fn measure_memory_over_reopened_sources() {
+            $on(
+                Alpha2::new(EngineConfig::default()),
+                super::long_gop_request(),
+                |player, wait, _| super::measured_reopened_sources(player, wait),
+            );
         }
 
         #[test]
