@@ -1,0 +1,31 @@
+[package]
+name = "alpha2-diagnose"
+version.workspace = true
+description = "Format-neutral document diagnostics for alpha2: a document tree, a JSON reader that recovers, a schema walker, advice and fixes."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords = ["json", "schema", "diagnostics", "lint", "validation"]
+categories = ["parser-implementations", "development-tools"]
+include = [
+  "/src/**",
+  "/README.md",
+  "/LICENSE.md",
+  "!/src/**/tests.rs",
+  "!/src/**/*_tests.rs",
+  "!/src/**/tests/**",
+]
+
+[dependencies]
+schemars = { workspace = true, optional = true }
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+schema = ["dep:schemars"]

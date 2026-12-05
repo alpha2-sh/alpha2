@@ -1,0 +1,23 @@
+//! Format-neutral document diagnostics.
+//!
+//! A document is read into a [`Node`] tree that keeps where each value was in the text. Problems
+//! are [`Diagnostic`]s with a stable [`Code`], a [`Path`], a place, a message and, where it can be
+//! known, help and [`Fix`]es. A [`Report`] orders, groups and caps them for one document and
+//! renders them as text. Nothing here knows an alpha2 document type: the project and compose
+//! packs in `alpha2-model` and `alpha2-compose` bring their schemas, rules and judges.
+
+pub mod codes;
+mod diagnostic;
+mod path;
+pub mod render;
+mod report;
+mod tree;
+
+pub use diagnostic::{
+    Applicability, Code, Collector, Diagnostic, Edit, Fix, REVIEW_PREFIX, Reference, Severity,
+};
+pub use path::{Path, PathError, Segment};
+pub use report::{
+    Counts, DEFAULT_LIMIT, MAX_ALSO, MAX_EXCERPT_BYTES, Options, Report, excerpt, group, order,
+};
+pub use tree::{Entry, Node, Number, NumberKind, Span, Value};
