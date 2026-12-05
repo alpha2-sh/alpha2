@@ -113,6 +113,21 @@ fn fields() {
 }
 
 #[test]
+fn a_repeated_field_is_walked_where_its_path_leads() {
+    let text = r#"{"size": {"widht": 1}, "size": {"width": 1, "heigth": 2}}"#;
+    let found = problems(text);
+    let tree = read::json(text, &Path::root("doc")).tree.unwrap();
+    for (_, path) in &found {
+        assert!(tree.at(&Path::parse(path).unwrap()).is_some(), "{path}");
+    }
+    assert!(found.contains(&("shape.repeated_field".to_owned(), "doc.size".to_owned())));
+    assert!(found.contains(&(
+        "shape.unknown_field".to_owned(),
+        "doc.size.heigth".to_owned()
+    )));
+}
+
+#[test]
 fn an_unknown_field_is_placed_at_its_key() {
     let root = Path::root("doc");
     let text = "{\n  \"nmae\": 1}";

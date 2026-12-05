@@ -1104,9 +1104,9 @@ impl<'s> Walker<'s, '_> {
             }
             let property = rule.property(&entry.key);
             if property.is_some()
-                && entries[..index]
+                && entries[index + 1..]
                     .iter()
-                    .any(|earlier| earlier.key == entry.key)
+                    .any(|later| later.key == entry.key)
             {
                 Self::push(
                     out,
