@@ -2825,6 +2825,16 @@ fn pictures_assets() -> HashMap<String, String> {
     ])
 }
 
+/// Removes the clips `pictures_assets` made, leaving the lab's phone footage in place.
+fn remove_made_pictures(assets: &HashMap<String, String>) {
+    let given = std::env::var_os("ALPHA2_PHONE_FOOTAGE");
+    for path in assets.values() {
+        if given.as_deref() != Some(std::ffi::OsStr::new(path)) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Each picture's arrival on the listener.
 #[derive(Default)]
 struct Arrivals(std::sync::Mutex<Vec<(std::time::Instant, crate::FrameResult)>>);
@@ -3544,9 +3554,7 @@ mod reader_window {
         on_window(Arc::clone(&engine), request, |_, _, _| {
             super::timeline_pictures_beside_a_player(&engine, &assets, &before);
         });
-        for path in assets.values() {
-            let _ = std::fs::remove_file(path);
-        }
+        super::remove_made_pictures(&assets);
     }
 
     #[test]
@@ -4039,9 +4047,7 @@ mod metal_layer {
         on_layer(Arc::clone(&engine), request, |_, _, _| {
             super::timeline_pictures_beside_a_player(&engine, &assets, &before);
         });
-        for path in assets.values() {
-            let _ = std::fs::remove_file(path);
-        }
+        super::remove_made_pictures(&assets);
     }
 
     #[test]
