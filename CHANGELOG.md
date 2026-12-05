@@ -4,7 +4,20 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Breaking
+
+- Mobile `conform` checks media as the desktop host's `conform` does and runs as a job:
+  `Alpha2::conform` returns a `ConformHandle` whose outcome is `{catalog, report}`, the asset
+  catalog of what the device finds and the conform report for the request's `purpose`, which is
+  now read. The `{sources: [{id, path, readable, reason}]}` result is gone. `ConformRequest` gains
+  `frames` for image sequences.
+
 ### Added
+
+- Mobile `probe`: `Alpha2::probe(ProbeRequest { paths, hash })` reads each file's container and
+  parameter sets without a decoder and returns a `ProbeHandle` whose outcome lists per file the
+  fingerprint a project records (displayed size, measured rate, duration, audio shape, color,
+  optional SHA-256), its kind and its tracks and audio streams.
 
 - Mobile `waveform`: `Alpha2::waveform(WaveformRequest { path, stream, base_bucket, levels })`
   decodes one audio stream of a file at its own rate on a library thread and returns a

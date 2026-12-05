@@ -2,9 +2,8 @@
 //!
 //! Swift and Kotlin bindings are generated from this crate with uniffi. The shape follows the
 //! Node client: [`Alpha2::capabilities`], [`Alpha2::conform`], [`Alpha2::export`] and typed
-//! [`Alpha2Error`]s with a code. Projects and results cross as JSON in this library's own shapes:
-//! a conform result says whether each source's file opens, not what the desktop host's conform
-//! report says.
+//! [`Alpha2Error`]s with a code. Projects and results cross as JSON, in the desktop host's shapes
+//! where it has the call.
 //!
 //! Long operations run on threads this library owns. uniffi futures cannot be cancelled, so an
 //! export returns an [`ExportHandle`] whose [`ExportHandle::cancel`] stops it and whose
@@ -22,6 +21,7 @@ uniffi::setup_scaffolding!();
 
 #[cfg(feature = "compose")]
 mod compose;
+mod conform;
 mod diagnostics;
 mod edit;
 mod error;
@@ -40,6 +40,7 @@ mod platform;
 mod player;
 #[cfg(feature = "plugins")]
 mod plugin;
+mod probe;
 mod session;
 mod stills;
 mod surface;
@@ -54,6 +55,7 @@ mod apple_frames_tests;
 #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
 mod device_tests;
 
+pub use conform::{ConformHandle, ConformRequest};
 pub use diagnostics::{DiagnosticListener, ListenerFailure, set_diagnostic_listener};
 pub use edit::{EditedProject, apply_edit};
 pub use error::{Alpha2Error, EncoderRefusalRecord};
@@ -64,10 +66,11 @@ pub use extract::{
 pub use player::{Player, PlayerRequest};
 #[cfg(feature = "plugins")]
 pub use plugin::Plugin;
+pub use probe::{ProbeHandle, ProbeRequest};
 pub use session::{
-    Alpha2, ConformRequest, EngineConfig, ExportHandle, ExportOutcome, ExportProgress,
-    ExportProgressEvent, ExportRequest, FontFile, ProgressFailure, RendererMode, StillEntry,
-    StillsRequest, VideoDecodeMode, VideoFrameMode,
+    Alpha2, EngineConfig, ExportHandle, ExportOutcome, ExportProgress, ExportProgressEvent,
+    ExportRequest, FontFile, ProgressFailure, RendererMode, StillEntry, StillsRequest,
+    VideoDecodeMode, VideoFrameMode,
 };
 pub use waveform::{Waveform, WaveformHandle, WaveformLevel, WaveformRequest};
 

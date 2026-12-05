@@ -738,15 +738,20 @@ pub(crate) fn source_opener(
     }
 }
 
-/// Whether the file at `path` opens as a still, a video or an audio source here.
-pub(crate) fn probe_source(path: &Path, media: &MediaBackends) -> Result<(), String> {
+/// Whether the file at `path` opens as a still, a video or an audio source here, and why its
+/// video's alpha is dropped when it is.
+pub(crate) fn probe_source(path: &Path, media: &MediaBackends) -> Result<Option<String>, String> {
     let video = open_source(
         path,
         Arc::clone(&media.video_decoders),
         StreamOptions::default(),
     );
-    if video.is_ok() {
-        return Ok(());
+    match &video {
+        Ok(SourceStream::Video(stream)) => {
+            return Ok(stream.dropped_layer().map(|dropped| dropped.reason.clone()));
+        }
+        Ok(_) => return Ok(None),
+        Err(_) => {}
     }
     AudioStream::open_file(
         path,
@@ -755,7 +760,7 @@ pub(crate) fn probe_source(path: &Path, media: &MediaBackends) -> Result<(), Str
         None,
         DecodePolicy::default(),
     )
-    .map(|_| ())
+    .map(|_| None)
     .map_err(|audio| {
         format!(
             "no video ({}) and no audio ({audio})",

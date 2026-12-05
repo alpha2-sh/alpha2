@@ -87,16 +87,18 @@ val report = JSONObject(outcome.reportJson)
 ## Stills, conform and capabilities
 
 - `engine.stills(StillsRequest(...))` renders frames to 8-bit sRGB RGBA PNG files, as an export draws them before encoding. Each `StillEntry(timeTicks, outputPath)` renders the frame of the project's grid that holds the time; `alpha` keeps the project's transparency. It runs on the calling thread and blocks there while the session is paused, so call it off the main thread.
-- `engine.conform(ConformRequest(projectJson, assets, purpose))` reports whether each source's file opens: its container is read and a decoder takes it. It does not compare the media with what the project recorded, and `purpose` is not read.
+- `engine.conform(ConformRequest(projectJson, assets, purpose, frames))` checks the media of every source the project renders as the desktop host's `conform` does and returns a `ConformHandle` at once; `handle.outcome()` is `{catalog, report}`: the asset catalog of what the device finds (each file probed, hashed only where the project records a hash, and opened by a decoder here) and the conform report for `purpose` (`export_original` when unset). Image sequences name their frame files in `frames`.
+- `engine.probe(ProbeRequest(paths, hash))` returns a `ProbeHandle` whose outcome lists each file's fingerprint, kind, tracks and audio streams, read from its container and parameter sets without a decoder.
 - `engine.capabilities()` reports the device: the renderer and GPU, the extension formats and what the encoders take.
 - `validateProject(projectJson)` lists why a project is invalid, one line per problem, and `alpha2Version()` is the library's version.
 
-Results are JSON strings in the library's own shapes, which are not the desktop host's protocol objects:
+Results are JSON strings. Conform's are the desktop host's shapes; the others are the library's own:
 
 | Call | Fields |
 | --- | --- |
 | `capabilities()` | `hostVersion`, `os`, `osVersion`, `arch`, `renderer` (`gpu` or `cpu`), `gpu` (`adapter`, `backend`, `driver`, `softwareRasterizer`, or `unavailable` with the reason, or `null` under `RendererMode.CPU`), `features` (`extensions.svg`, `extensions.animated-image`, `extensions.lottie`, `extensions.exr`, `extensions.pdf`, `extensions.image-sequence`, `extensions.latex`, each `{available}`), `media` (`platform`: `android`, `containers`, `videoEncoders`, `audioEncoders`) |
-| `conform()` | `sources`: `{id, path, readable, reason}` each |
+| `conform()` outcome | `catalog` (`assets`: `{source_id, revision, original, alpha_dropped, audio_streams}` each) and `report` (`purpose`, `ready`, `sources`, `stale_data`), the desktop host's shapes |
+| `probe()` outcome | `files`: `{path, fingerprint, kind, hasAudio, tracks, audioStreams}` or `{path, error: {kind, reason}}` each |
 | `outcome().reportJson` | `container`, `videoCodec`, `videoEncoder`, `hardwareEncoder`, `softwareRetry`, `audioCodec`, `audioEncoder`, `audioBitrate`, `renderer`, `gpuUnavailable` (why no GPU drew, when one was allowed), `surfaceFrames` (frames that stayed on the GPU), `surfaceFallbacks` and `framesRenderedInPlace` (0 on Android), `decodeDiagnostics`, `frames`, `width`, `height` |
 | `stills()` | `stills`: `{output, frameTime, width, height}` each, `renderer`, `gpuUnavailable` |
 

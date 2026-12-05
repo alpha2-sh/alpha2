@@ -657,6 +657,27 @@ fn the_mobile_probe_agrees_with_the_hosts() {
     );
 }
 
+#[test]
+fn the_phone_footage_probes_as_the_desktop_reads_it() {
+    use crate::assets::{HardwareVideoDecode, fingerprint};
+    use alpha2_assets::{FingerprintMatch, compare};
+    let Some(path) = std::env::var_os("ALPHA2_PHONE_FOOTAGE") else {
+        eprintln!("skipped: ALPHA2_PHONE_FOOTAGE is not set");
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let mobile =
+        alpha2_host_core::probe::probe_file(&path, false, &alpha2_media::CancelToken::default())
+            .expect("probe");
+    let desktop = fingerprint(&path, false, false, &HardwareVideoDecode::None).expect("desktop");
+    assert_eq!(
+        compare(&desktop, &mobile.fingerprint),
+        FingerprintMatch::Consistent,
+        "desktop {desktop:?}\nmobile {:?}",
+        mobile.fingerprint
+    );
+}
+
 /// A browser proxy keeps its original's timestamps; one starting at zero is no proxy of a stream
 /// that starts late.
 #[test]

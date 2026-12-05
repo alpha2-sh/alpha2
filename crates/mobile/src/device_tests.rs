@@ -2290,3 +2290,85 @@ fn an_aac_streams_waveform_holds_each_channels_tone() {
         assert!((0.18..0.25).contains(&rms), "channel {channel}: rms {rms}");
     }
 }
+
+fn conform_one(kind: &str, path: &std::path::Path) -> Value {
+    let mut project: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            tests_dir().join("cases/host-first-frame-small-layer-project.json"),
+        )
+        .expect("project"),
+    )
+    .expect("JSON");
+    project["sources"][0]["kind"] = kind.into();
+    let request = crate::ConformRequest {
+        project_json: project.to_string(),
+        assets: HashMap::from([("still".to_owned(), path.to_string_lossy().into_owned())]),
+        ..crate::ConformRequest::default()
+    };
+    let handle = Alpha2::new(EngineConfig::default())
+        .conform(request)
+        .expect("started");
+    serde_json::from_str(&pollster::block_on(handle.outcome()).expect("conform")).expect("JSON")
+}
+
+#[test]
+fn a_source_no_decoder_here_reads_is_unsupported_with_the_reason() {
+    let result = conform_one("video", &tests_dir().join("corpus/bt2020-sdr.mkv"));
+    let original = &result["catalog"]["assets"][0]["original"];
+    assert_eq!(original["state"], "unsupported", "{result}");
+    assert!(
+        original["reason"]
+            .as_str()
+            .is_some_and(|reason| !reason.is_empty()),
+        "{result}"
+    );
+    let issue = &result["report"]["sources"][0]["issues"][0];
+    assert_eq!(issue["kind"], "unsupported", "{result}");
+    assert_eq!(issue["blocking"], true, "{result}");
+}
+
+#[test]
+fn a_clip_a_decoder_here_reads_is_online_with_its_probed_fingerprint() {
+    let path = tests_dir().join("corpus/h264-bt709-copy.mp4");
+    let result = conform_one("video", &path);
+    assert_eq!(result["report"]["ready"], true, "{result}");
+    let handle = Alpha2::new(EngineConfig::default())
+        .probe(crate::ProbeRequest {
+            paths: vec![path.to_string_lossy().into_owned()],
+            hash: false,
+        })
+        .expect("started");
+    let probed: Value =
+        serde_json::from_str(&pollster::block_on(handle.outcome()).expect("probe")).expect("JSON");
+    assert_eq!(
+        result["catalog"]["assets"][0]["original"]["fingerprint"],
+        probed["files"][0]["fingerprint"]
+    );
+}
+
+#[test]
+fn the_phone_footage_is_online_with_a_size_a_rate_and_a_duration() {
+    let Some(path) = std::env::var_os("ALPHA2_PHONE_FOOTAGE") else {
+        eprintln!("skipped: ALPHA2_PHONE_FOOTAGE is not set");
+        return;
+    };
+    let result = conform_one("video", std::path::Path::new(&path));
+    assert_eq!(result["report"]["ready"], true, "{result}");
+    let fingerprint = &result["catalog"]["assets"][0]["original"]["fingerprint"];
+    let video = &fingerprint["streams"]["video"];
+    assert!(
+        video["width"].as_u64().is_some_and(|width| width > 0),
+        "{result}"
+    );
+    assert!(
+        video["height"].as_u64().is_some_and(|height| height > 0),
+        "{result}"
+    );
+    assert!(video["frame_rate"]["num"].as_u64().is_some(), "{result}");
+    assert!(
+        fingerprint["duration_ticks"]
+            .as_i64()
+            .is_some_and(|ticks| ticks > 0),
+        "{result}"
+    );
+}
