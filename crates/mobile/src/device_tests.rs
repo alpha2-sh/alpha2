@@ -1008,6 +1008,289 @@ fn seek_while_paused(
     assert_eq!(player.last_error(), None);
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const GRADED_TICKS: i64 = alpha2_time::TICKS_PER_SECOND * 3 / 4;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn graded_project() -> String {
+    let half = alpha2_time::TICKS_PER_SECOND / 2;
+    let clip = |id: &str, start: i64, composition: Option<&str>| {
+        let mut clip = serde_json::json!({
+            "id": id,
+            "source_id": "solid",
+            "timeline_range": { "start": start, "end": start + half },
+            "source_range": { "start": 0, "end": half },
+        });
+        if let Some(composition) = composition {
+            clip["composition"] = serde_json::json!({ "id": composition });
+        }
+        clip
+    };
+    serde_json::json!({
+        "schema_version": 1,
+        "id": "graded",
+        "name": "Graded",
+        "settings": {
+            "width": 64,
+            "height": 48,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48000,
+        },
+        "sources": [{
+            "id": "solid",
+            "kind": "generated",
+            "generator": {
+                "type": "fill",
+                "paint": {
+                    "type": "solid",
+                    "color": { "red": 0.3, "green": 0.5, "blue": 0.7, "alpha": 1 },
+                },
+            },
+        }],
+        "effect_resources": [{ "id": "grade", "kind": "lut3d", "locator": "asset://grade" }],
+        "compositions": [{
+            "id": "look",
+            "nodes": [
+                { "id": "clip", "op": { "type": "clip" } },
+                {
+                    "id": "effect",
+                    "op": {
+                        "type": "effect",
+                        "input": "clip",
+                        "effect": {
+                            "id": "alpha2.effect.lut-3d",
+                            "version": 1,
+                            "resources": { "lut": "grade" },
+                        },
+                    },
+                },
+            ],
+            "output": "effect",
+        }],
+        "timeline": { "tracks": [{
+            "id": "video",
+            "name": "Video",
+            "kind": "video",
+            "clips": [clip("plain", 0, None), clip("graded", half, Some("look"))],
+        }]},
+    })
+    .to_string()
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn grade_file() -> PathBuf {
+    tests_dir().join("corpus/parity-grade.cube")
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn graded_player(engine: Arc<Alpha2>, with_lut: bool) -> Arc<crate::Player> {
+    let assets = if with_lut {
+        HashMap::from([(
+            "grade".to_owned(),
+            grade_file().to_string_lossy().into_owned(),
+        )])
+    } else {
+        HashMap::new()
+    };
+    crate::Player::new(
+        engine,
+        crate::PlayerRequest {
+            project_json: graded_project(),
+            assets,
+            ..crate::PlayerRequest::default()
+        },
+    )
+    .expect("player")
+}
+
+#[cfg(target_os = "android")]
+fn graded_still_mean(engine: &Alpha2, ticks: i64) -> [f64; 3] {
+    let output = std::env::temp_dir().join(format!("graded-still-{ticks}.png"));
+    engine
+        .stills(crate::StillsRequest {
+            project_json: graded_project(),
+            assets: HashMap::from([(
+                "grade".to_owned(),
+                grade_file().to_string_lossy().into_owned(),
+            )]),
+            stills: vec![crate::StillEntry {
+                time_ticks: ticks,
+                output_path: output.to_string_lossy().into_owned(),
+            }],
+            overwrite: true,
+            ..crate::StillsRequest::default()
+        })
+        .expect("still");
+    let mut reader = png::Decoder::new(std::io::BufReader::new(
+        std::fs::File::open(&output).expect("png"),
+    ))
+    .read_info()
+    .expect("png header");
+    let mut pixels = vec![0; reader.output_buffer_size().expect("png size")];
+    let info = reader.next_frame(&mut pixels).expect("png pixels");
+    let _ = std::fs::remove_file(output);
+    assert_eq!(
+        (info.color_type, info.bit_depth),
+        (png::ColorType::Rgba, png::BitDepth::Eight)
+    );
+    let mut sums = [0.0; 3];
+    let samples = &pixels[..info.buffer_size()];
+    for pixel in samples.as_chunks::<4>().0 {
+        for (sum, value) in sums.iter_mut().zip(pixel) {
+            *sum += f64::from(*value);
+        }
+    }
+    #[allow(clippy::cast_precision_loss)]
+    sums.map(|sum| sum / (samples.len() / 4).max(1) as f64)
+}
+
+#[cfg(target_os = "android")]
+fn within_one_step(left: [f64; 3], right: [f64; 3]) -> bool {
+    left.iter()
+        .zip(right)
+        .all(|(left, right)| (left - right).abs() <= 1.0)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn seek_into_the_grade(player: &crate::Player, wait: &dyn Fn(u64, &dyn Fn() -> bool) -> bool) {
+    assert!(
+        wait(10, &|| player.frames_presented() >= 1),
+        "{:?}",
+        player.last_error()
+    );
+    let before = player.frames_presented();
+    player.seek(GRADED_TICKS);
+    assert!(
+        wait(10, &|| player.position_ticks() == GRADED_TICKS
+            && player.frames_presented() > before),
+        "{:?}",
+        player.last_error()
+    );
+    assert_eq!(player.last_error(), None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn open_without_the_grade(player: &crate::Player, wait: &dyn Fn(u64, &dyn Fn() -> bool) -> bool) {
+    assert!(wait(10, &|| player.frames_presented() >= 1));
+    let error = player
+        .last_error()
+        .expect("the missing resource is reported");
+    assert!(error.contains("effect resource grade"), "{error}");
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const OPEN_GOP_SYNC_TICKS: [i64; 3] = [
+    alpha2_time::TICKS_PER_SECOND / 2,
+    alpha2_time::TICKS_PER_SECOND,
+    alpha2_time::TICKS_PER_SECOND * 3 / 2,
+];
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn open_gop_project(source_start: i64, length: i64) -> String {
+    serde_json::json!({
+        "schema_version": 1,
+        "id": "open-gop",
+        "name": "Open GOP",
+        "settings": {
+            "width": 320,
+            "height": 180,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48000,
+        },
+        "sources": [{ "id": "v", "locator": "asset://v", "kind": "video" }],
+        "timeline": { "tracks": [{
+            "id": "video",
+            "name": "Video",
+            "kind": "video",
+            "clips": [{
+                "id": "clip",
+                "source_id": "v",
+                "timeline_range": { "start": 0, "end": length },
+                "source_range": { "start": source_start, "end": source_start + length },
+            }],
+        }]},
+    })
+    .to_string()
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn open_gop_assets() -> HashMap<String, String> {
+    HashMap::from([(
+        "v".to_owned(),
+        tests_dir()
+            .join("corpus/hevc-open-gop.mp4")
+            .to_string_lossy()
+            .into_owned(),
+    )])
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn start_past_a_later_keyframe(
+    engine: &Arc<Alpha2>,
+    attach: &dyn Fn(&crate::Player) -> bool,
+    wait: &dyn Fn(u64, &dyn Fn() -> bool) -> bool,
+) {
+    let whole = open_gop_project(0, 2 * alpha2_time::TICKS_PER_SECOND);
+    for ticks in OPEN_GOP_SYNC_TICKS {
+        let output = std::env::temp_dir().join(format!("open-gop-{ticks}.png"));
+        engine
+            .stills(crate::StillsRequest {
+                project_json: whole.clone(),
+                assets: open_gop_assets(),
+                stills: vec![crate::StillEntry {
+                    time_ticks: ticks,
+                    output_path: output.to_string_lossy().into_owned(),
+                }],
+                overwrite: true,
+                ..crate::StillsRequest::default()
+            })
+            .unwrap_or_else(|error| panic!("still at {ticks}: {error}"));
+        let _ = std::fs::remove_file(output);
+    }
+
+    let player = crate::Player::new(
+        Arc::clone(engine),
+        crate::PlayerRequest {
+            project_json: whole,
+            assets: open_gop_assets(),
+            ..crate::PlayerRequest::default()
+        },
+    )
+    .expect("player");
+    if attach(&player) {
+        for ticks in OPEN_GOP_SYNC_TICKS.into_iter().rev() {
+            let before = player.frames_presented();
+            player.seek(ticks);
+            assert!(
+                wait(10, &|| player.position_ticks() == ticks
+                    && player.frames_presented() > before),
+                "seek {ticks}: {:?}",
+                player.last_error()
+            );
+        }
+        assert_eq!(player.last_error(), None);
+    }
+    player.end();
+
+    let tenth = alpha2_time::TICKS_PER_SECOND / 10;
+    let trimmed = std::env::temp_dir().join("open-gop-trimmed-project.json");
+    std::fs::write(
+        &trimmed,
+        open_gop_project(OPEN_GOP_SYNC_TICKS[2] + tenth, 4 * tenth),
+    )
+    .expect("project file");
+    let (path, report) = export(
+        &trimmed.to_string_lossy(),
+        &[("v", "hevc-open-gop.mp4")],
+        &[],
+        "open-gop-trimmed.mp4",
+    );
+    check(&path, &report, false);
+    assert_eq!(report["frames"], 12);
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(trimmed);
+}
+
 /// Writes `seconds` of 16-bit mono silence at `rate` as a WAV file.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn write_silence(path: &std::path::Path, rate: u32, seconds: u32) {
@@ -1334,6 +1617,89 @@ mod reader_window {
     }
 
     #[test]
+    fn a_preview_draws_a_clip_graded_by_a_lut() {
+        let engine = Alpha2::new(EngineConfig::default());
+        let (plain, graded) = (
+            super::graded_still_mean(&engine, 0),
+            super::graded_still_mean(&engine, super::GRADED_TICKS),
+        );
+        assert!(
+            plain
+                .iter()
+                .zip(graded)
+                .any(|(plain, graded)| (plain - graded).abs() > 8.0),
+            "the grade leaves {plain:?} as {graded:?}"
+        );
+        let player = super::graded_player(engine, true);
+        let reader = WindowReader::new(64, 48);
+        if !attached(&player, &reader, 64, 48) {
+            return;
+        }
+        super::seek_into_the_grade(&player, &|seconds, done| {
+            wait_for(Some(&reader), seconds, done)
+        });
+        wait_for(Some(&reader), 2, || {
+            reader
+                .latest_mean()
+                .is_some_and(|shown| super::within_one_step(shown, graded))
+        });
+        let shown = reader.latest_mean();
+        assert!(
+            shown.is_some_and(|shown| super::within_one_step(shown, graded)),
+            "shown {shown:?}, the still {graded:?}"
+        );
+        player.end();
+    }
+
+    #[test]
+    fn a_still_a_seek_and_a_trimmed_export_start_past_a_later_keyframe() {
+        let engine = Alpha2::new(EngineConfig::default());
+        let reader = WindowReader::new(320, 180);
+        super::start_past_a_later_keyframe(
+            &engine,
+            &|player| attached(player, &reader, 320, 180),
+            &|seconds, done| wait_for(Some(&reader), seconds, done),
+        );
+    }
+
+    #[test]
+    fn a_preview_whose_lut_file_is_missing_opens_and_reports_it() {
+        use alpha2_test_support::{Capability, skip};
+
+        let engine = Alpha2::new(EngineConfig::default());
+        let plain = super::graded_still_mean(&engine, 0);
+        let player = super::graded_player(engine, false);
+        let reader = WindowReader::new(64, 48);
+        player
+            .attach_window(reader.window(), 64, 48)
+            .expect("attach");
+        wait_for(Some(&reader), 10, || {
+            player.frames_presented() >= 1 || player.last_error().is_some()
+        });
+        if let Some(error) = player
+            .last_error()
+            .filter(|error| error.starts_with(crate::player::PRESENT_REFUSED))
+        {
+            skip!(Capability::WindowPresent, "{error}");
+            return;
+        }
+        super::open_without_the_grade(&player, &|seconds, done| {
+            wait_for(Some(&reader), seconds, done)
+        });
+        wait_for(Some(&reader), 2, || {
+            reader
+                .latest_mean()
+                .is_some_and(|shown| super::within_one_step(shown, plain))
+        });
+        let shown = reader.latest_mean();
+        assert!(
+            shown.is_some_and(|shown| super::within_one_step(shown, plain)),
+            "shown {shown:?}, the still {plain:?}"
+        );
+        player.end();
+    }
+
+    #[test]
     fn preview_of_a_project_with_audio_keeps_time_without_an_output() {
         use crate::{Player, PlayerRequest};
 
@@ -1577,6 +1943,48 @@ mod metal_layer {
             .attach_window(objc2::rc::Retained::as_ptr(&layer) as u64, 64, 48)
             .expect("attach");
         super::seek_while_paused(&engine, &player, &|seconds, done| wait_for(seconds, done));
+        player.end();
+    }
+
+    #[test]
+    fn a_preview_draws_a_clip_graded_by_a_lut() {
+        let player = super::graded_player(Alpha2::new(EngineConfig::default()), true);
+        let layer = objc2_quartz_core::CAMetalLayer::new();
+        player
+            .attach_window(objc2::rc::Retained::as_ptr(&layer) as u64, 64, 48)
+            .expect("attach");
+        super::seek_into_the_grade(&player, &|seconds, done| wait_for(seconds, done));
+        player.end();
+    }
+
+    #[test]
+    fn a_still_a_seek_and_a_trimmed_export_start_past_a_later_keyframe() {
+        let layer = objc2_quartz_core::CAMetalLayer::new();
+        super::start_past_a_later_keyframe(
+            &Alpha2::new(EngineConfig::default()),
+            &|player| {
+                player
+                    .attach_window(objc2::rc::Retained::as_ptr(&layer) as u64, 320, 180)
+                    .expect("attach");
+                assert!(
+                    wait_for(10, || player.frames_presented() >= 1),
+                    "{:?}",
+                    player.last_error()
+                );
+                true
+            },
+            &|seconds, done| wait_for(seconds, done),
+        );
+    }
+
+    #[test]
+    fn a_preview_whose_lut_file_is_missing_opens_and_reports_it() {
+        let player = super::graded_player(Alpha2::new(EngineConfig::default()), false);
+        let layer = objc2_quartz_core::CAMetalLayer::new();
+        player
+            .attach_window(objc2::rc::Retained::as_ptr(&layer) as u64, 64, 48)
+            .expect("attach");
+        super::open_without_the_grade(&player, &|seconds, done| wait_for(seconds, done));
         player.end();
     }
 

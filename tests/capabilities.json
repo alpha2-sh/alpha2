@@ -242,5 +242,9 @@
   "mediacodec-encode-av1": {
     "description": "A MediaCodec AV1 encoder.",
     "probe": "AndroidVideoEncoders::available_codecs() lists av1"
+  },
+  "sample-media": {
+    "description": "A media file outside the corpus that an environment variable names.",
+    "probe": "the variable the test names is set to a readable file"
   }
 }

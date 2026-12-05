@@ -114,24 +114,33 @@ fn writer(
     })
 }
 
+pub(crate) fn read_resources<'a>(
+    project: &'a Project,
+    assets: &'a HashMap<String, PathBuf>,
+) -> impl Iterator<Item = Result<(&'a str, alpha2_render::Lut3dData), String>> + 'a {
+    project.effect_resources.iter().map(|resource| {
+        let id = resource.id.as_str();
+        let path = assets
+            .get(id)
+            .ok_or_else(|| format!("effect resource {id} has no asset path"))?;
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("effect resource {id}: {error}"))?;
+        let data = alpha2_render::Lut3dData::from_cube(&text)
+            .map_err(|error| format!("effect resource {id}: {error}"))?;
+        Ok((id, data))
+    })
+}
+
 /// Registers the project's effect resources (3D LUTs) from their asset files with `drawing`.
 pub(crate) fn register_resources(
     project: &Project,
     assets: &HashMap<String, PathBuf>,
     drawing: &mut Drawing,
 ) -> Result<(), Alpha2Error> {
-    for resource in &project.effect_resources {
-        let path = assets.get(resource.id.as_str()).ok_or_else(|| {
-            Alpha2Error::invalid(format!("effect resource {} has no asset path", resource.id))
-        })?;
-        let text = std::fs::read_to_string(path).map_err(|error| {
-            Alpha2Error::invalid(format!("effect resource {}: {error}", resource.id))
-        })?;
-        let data = alpha2_render::Lut3dData::from_cube(&text).map_err(|error| {
-            Alpha2Error::invalid(format!("effect resource {}: {error}", resource.id))
-        })?;
+    for resource in read_resources(project, assets) {
+        let (id, data) = resource.map_err(Alpha2Error::invalid)?;
         drawing
-            .register_lut3d(resource.id.as_str(), &data)
+            .register_lut3d(id, &data)
             .map_err(|reason| failed("RENDER_FAILED", reason))?;
     }
     Ok(())
@@ -849,6 +858,59 @@ mod tests {
         wav.extend(bytes.to_le_bytes());
         wav.resize(wav.len() + bytes as usize, 0);
         std::fs::write(path, wav).expect("wav");
+    }
+
+    #[test]
+    fn the_effect_resources_of_a_project_are_read_from_its_assets() {
+        let tests = std::env::var_os("ALPHA2_TESTS_DIR").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests"),
+            PathBuf::from,
+        );
+        let resource = |id: &str| serde_json::json!({ "id": id, "kind": "lut3d", "locator": format!("asset://{id}") });
+        let project = Project::from_json(
+            &serde_json::json!({
+                "schema_version": 1,
+                "id": "luts",
+                "name": "LUTs",
+                "settings": {
+                    "width": 16,
+                    "height": 16,
+                    "frame_rate": { "num": 30, "den": 1 },
+                    "sample_rate": 48000,
+                },
+                "sources": [],
+                "effect_resources": [
+                    resource("grade"),
+                    resource("unlisted"),
+                    resource("absent"),
+                    resource("garbled"),
+                ],
+                "timeline": { "tracks": [] },
+            })
+            .to_string(),
+        )
+        .expect("loads");
+        let garbled =
+            std::env::temp_dir().join(format!("alpha2-mobile-garbled-{}.cube", std::process::id()));
+        std::fs::write(&garbled, "LUT_3D_SIZE 2\n0 0 0\n").expect("write");
+        let assets = HashMap::from([
+            ("grade".to_owned(), tests.join("corpus/parity-grade.cube")),
+            ("absent".to_owned(), tests.join("corpus/no-such-grade.cube")),
+            ("garbled".to_owned(), garbled.clone()),
+        ]);
+        let read = read_resources(&project, &assets)
+            .map(|resource| resource.map(|(id, data)| (id.to_owned(), data.edge_length)))
+            .collect::<Vec<_>>();
+        let _ = std::fs::remove_file(garbled);
+        assert_eq!(read.len(), 4);
+        assert_eq!(read[0], Ok(("grade".to_owned(), 5)));
+        for (result, id) in read[1..].iter().zip(["unlisted", "absent", "garbled"]) {
+            let reason = result.as_ref().expect_err(id);
+            assert!(
+                reason.starts_with(&format!("effect resource {id}")),
+                "{reason}"
+            );
+        }
     }
 
     #[test]

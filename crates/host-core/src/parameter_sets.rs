@@ -208,6 +208,61 @@ pub fn hevc_decoder_config(annex_b: &[u8]) -> Option<Vec<u8>> {
     Some(record)
 }
 
+/// The size in bytes of the NAL unit lengths before each unit of the samples an `hvcC` record
+/// (ISO/IEC 14496-15 8.3.3.1) describes; `None` for Annex B extradata or a record too short.
+#[must_use]
+pub fn hevc_nal_length_size(extradata: &[u8]) -> Option<usize> {
+    // FFmpeg tells a record from Annex B by its first three bytes not being a start code.
+    if matches!(extradata, [0, 0, 0 | 1, ..]) || extradata.len() < 23 {
+        return None;
+    }
+    Some(usize::from(extradata[21] & 3) + 1)
+}
+
+/// The kind of picture an HEVC access unit holds, by the type of its first VCL NAL unit of the
+/// base layer (ITU-T H.265 Table 7-1).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HevcPictureClass {
+    /// An intra random access point picture (types 16 to 23: BLA, IDR, CRA).
+    Irap,
+    /// A random access skipped leading picture (types 8 and 9: `RASL_N`, `RASL_R`).
+    Rasl,
+    /// Any other picture.
+    Other,
+}
+
+/// The class of the access unit in `packet`, NAL units each after a big-endian length of
+/// `length_size` bytes; `None` when the units do not parse or none is a VCL unit of layer 0.
+#[must_use]
+pub fn hevc_picture_class(packet: &[u8], length_size: usize) -> Option<HevcPictureClass> {
+    if !(1..=4).contains(&length_size) {
+        return None;
+    }
+    let mut at = 0;
+    while at < packet.len() {
+        let length = packet
+            .get(at..at + length_size)?
+            .iter()
+            .fold(0_usize, |length, byte| length << 8 | usize::from(*byte));
+        at += length_size;
+        let unit = packet.get(at..at + length)?;
+        at += length;
+        let [first, second, ..] = *unit else {
+            continue;
+        };
+        let (kind, layer) = ((first >> 1) & 0x3f, (first & 1) << 5 | second >> 3);
+        if kind >= 32 || layer != 0 {
+            continue;
+        }
+        return Some(match kind {
+            16..=23 => HevcPictureClass::Irap,
+            8 | 9 => HevcPictureClass::Rasl,
+            _ => HevcPictureClass::Other,
+        });
+    }
+    None
+}
+
 /// The crop windows of every SPS in `extradata` (`avcC`, `hvcC` or Annex B); `None` when one does
 /// not parse.
 fn crop_windows(codec: ParameterSetCodec, extradata: &[u8]) -> Option<Vec<CropWindow>> {
@@ -1002,9 +1057,9 @@ impl<'a> Bits<'a> {
 #[cfg(test)]
 mod tests {
     use super::{
-        HevcLayers, ParameterSetCodec, Vp9Format, avc_decoder_config, crop_window,
-        hevc_decoder_config, hevc_layers, leading_crop, length_prefixed_units, sequence_facts,
-        vp9_format,
+        HevcLayers, HevcPictureClass, ParameterSetCodec, Vp9Format, avc_decoder_config,
+        crop_window, hevc_decoder_config, hevc_layers, hevc_nal_length_size, hevc_picture_class,
+        leading_crop, length_prefixed_units, sequence_facts, vp9_format,
     };
     use alpha2_media::ColorMetadata;
 
@@ -1015,6 +1070,107 @@ mod tests {
         0x03, 0x00, 0x00, 0x03, 0x00, 0x1e, 0x17, 0x06, 0xff, 0x1e, 0x08, 0x00, 0x08, 0x30, 0x28,
         0x53, 0x80, 0x50, 0x00, 0x30, 0x50, 0x0c, 0x23, 0xf1, 0x7a, 0x40,
     ];
+
+    fn hevc_units(length_size: usize, units: &[(u8, u8)]) -> Vec<u8> {
+        let mut packet = Vec::new();
+        for &(kind, layer) in units {
+            let unit = [kind << 1 | layer >> 5, (layer & 31) << 3 | 1, 0xaa];
+            packet.extend_from_slice(&unit.len().to_be_bytes()[8 - length_size..]);
+            packet.extend_from_slice(&unit);
+        }
+        packet
+    }
+
+    #[test]
+    fn an_hevc_packet_is_classed_by_its_first_picture_unit_of_the_base_layer() {
+        let (aud, vps, sps, pps, sei) = ((35, 0), (32, 0), (33, 0), (34, 0), (39, 0));
+        let class = |units: &[(u8, u8)]| hevc_picture_class(&hevc_units(4, units), 4);
+        assert_eq!(
+            class(&[aud, vps, sps, pps, sei, (21, 0), (1, 0)]),
+            Some(HevcPictureClass::Irap)
+        );
+        for irap in 16..=23 {
+            assert_eq!(class(&[(irap, 0)]), Some(HevcPictureClass::Irap));
+        }
+        assert_eq!(class(&[aud, sei, (8, 0)]), Some(HevcPictureClass::Rasl));
+        assert_eq!(class(&[(9, 0), (21, 0)]), Some(HevcPictureClass::Rasl));
+        for other in [0, 1, 6, 7, 10, 31] {
+            assert_eq!(class(&[(other, 0)]), Some(HevcPictureClass::Other));
+        }
+        assert_eq!(
+            class(&[(21, 1), (8, 1), (1, 0)]),
+            Some(HevcPictureClass::Other)
+        );
+        assert_eq!(class(&[(8, 1), (19, 0)]), Some(HevcPictureClass::Irap));
+        assert_eq!(class(&[aud, vps, sps, pps, sei]), None);
+        assert_eq!(
+            hevc_picture_class(&hevc_units(2, &[sei, (8, 0)]), 2),
+            Some(HevcPictureClass::Rasl)
+        );
+        let mut truncated = hevc_units(4, &[sei, (21, 0)]);
+        truncated.truncate(truncated.len() - 1);
+        assert_eq!(hevc_picture_class(&truncated, 4), None);
+        assert_eq!(hevc_picture_class(&[0, 0, 0], 4), None);
+        assert_eq!(hevc_picture_class(&hevc_units(4, &[(21, 0)]), 0), None);
+    }
+
+    #[test]
+    fn every_sync_sample_of_the_corpus_hevc_files_is_a_random_access_point() {
+        use alpha2_container::{TrackKind, default_track};
+        let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
+        for name in [
+            "hevc-open-gop.mp4",
+            "hevc-alpha.mov",
+            "hevc-hvc1.mp4",
+            "hevc-topleft.mp4",
+            "hevc-main10-hlg.mp4",
+        ] {
+            let mut reader = alpha2_container::open(&corpus.join(name)).expect(name);
+            let index = default_track(reader.tracks(), TrackKind::Video).expect(name);
+            let track = reader.tracks()[index].clone();
+            let video = track.video.expect(name);
+            let length_size = hevc_nal_length_size(&video.codec_private).expect(name);
+            let mut classes = Vec::new();
+            while let Some(packet) = reader.next_packet(track.id).expect(name) {
+                let class = hevc_picture_class(&packet.data, length_size);
+                assert_eq!(
+                    packet.keyframe,
+                    class == Some(HevcPictureClass::Irap),
+                    "{name}: packet at {}",
+                    packet.pts
+                );
+                classes.push(class.expect(name));
+            }
+            let led = classes
+                .windows(2)
+                .filter(|pair| pair == &[HevcPictureClass::Irap, HevcPictureClass::Rasl])
+                .count();
+            let rasl = classes.contains(&HevcPictureClass::Rasl);
+            if name == "hevc-open-gop.mp4" {
+                assert!(
+                    led >= 2,
+                    "{name}: {led} random access points lead skipped pictures"
+                );
+            } else {
+                assert!(!rasl, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_nal_length_size_is_read_from_an_hvcc_record_only() {
+        let mut record = vec![1; 23];
+        record[21] = 0xff;
+        assert_eq!(hevc_nal_length_size(&record), Some(4));
+        record[21] = 0xfd;
+        assert_eq!(hevc_nal_length_size(&record), Some(2));
+        record[0] = 0;
+        assert_eq!(hevc_nal_length_size(&record), Some(2));
+        assert_eq!(hevc_nal_length_size(&record[..22]), None);
+        let annex_b = [&[0, 0, 0, 1, 0x40, 0x01][..], &[0; 20]].concat();
+        assert_eq!(hevc_nal_length_size(&annex_b), None);
+        assert_eq!(hevc_nal_length_size(&annex_b[1..]), None);
+    }
 
     fn start_coded(nal: &[u8]) -> Vec<u8> {
         let mut data = vec![0, 0, 0, 1];

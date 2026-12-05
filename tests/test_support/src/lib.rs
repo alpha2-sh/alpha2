@@ -143,6 +143,8 @@ pub enum Capability {
     MediacodecEncodeVp9,
     /// A `MediaCodec` AV1 encoder.
     MediacodecEncodeAv1,
+    /// A media file outside the corpus that an environment variable names.
+    SampleMedia,
 }
 
 impl Capability {
@@ -209,6 +211,7 @@ impl Capability {
         Self::MediacodecEncodeHevc,
         Self::MediacodecEncodeVp9,
         Self::MediacodecEncodeAv1,
+        Self::SampleMedia,
     ];
 
     /// The capability's name in `ALPHA2_REQUIRE` and the skip log.
@@ -276,6 +279,7 @@ impl Capability {
             Self::MediacodecEncodeHevc => "mediacodec-encode-hevc",
             Self::MediacodecEncodeVp9 => "mediacodec-encode-vp9",
             Self::MediacodecEncodeAv1 => "mediacodec-encode-av1",
+            Self::SampleMedia => "sample-media",
         }
     }
 
