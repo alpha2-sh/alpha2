@@ -708,8 +708,22 @@ impl VideoStream {
         time: MediaTime,
         cancel: &CancelToken,
     ) -> Result<StreamFrame, DecodeError> {
+        self.seek_passing(time, cancel, None)
+    }
+
+    /// As [`Self::seek`], handing `passed` each frame decoded on the way that is shown before
+    /// the answer, in presentation order, with the time the frame after it is presented.
+    ///
+    /// # Errors
+    /// As [`Self::seek`].
+    pub fn seek_passing(
+        &mut self,
+        time: MediaTime,
+        cancel: &CancelToken,
+        mut passed: Option<&mut dyn FnMut(StreamFrame, MediaTime)>,
+    ) -> Result<StreamFrame, DecodeError> {
         loop {
-            match self.seek_once(time, cancel) {
+            match self.seek_once(time, cancel, passed.as_deref_mut()) {
                 Ok(frame) => {
                     self.last_returned = Some(self.track_units(frame.facts.pts));
                     return Ok(frame);
@@ -720,10 +734,11 @@ impl VideoStream {
         }
     }
 
-    fn seek_once(
+    fn seek_once<'a>(
         &mut self,
         time: MediaTime,
         cancel: &CancelToken,
+        mut passed: Option<&mut (dyn FnMut(StreamFrame, MediaTime) + 'a)>,
     ) -> Result<StreamFrame, Interrupt> {
         self.resume_after = None;
         let deadline = time.presentation_deadline(self.slack);
@@ -751,7 +766,15 @@ impl VideoStream {
         self.passed = Some(first);
         loop {
             match self.decode_raw(cancel)? {
-                Some(frame) if frame.facts.pts <= deadline => self.passed = Some(frame),
+                Some(frame) if frame.facts.pts <= deadline => {
+                    let next = frame.facts.pts;
+                    if let (Some(before), Some(passed)) =
+                        (self.passed.replace(frame), passed.as_deref_mut())
+                        && before.facts.pts < next
+                    {
+                        passed(before, next);
+                    }
+                }
                 Some(frame) => {
                     self.lookahead = Some(frame);
                     break;

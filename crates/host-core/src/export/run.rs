@@ -2,6 +2,7 @@
 //! out to the encoder.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::{Arc, Weak};
 
 use alpha2_engine::ExportStepTimings;
@@ -22,7 +23,7 @@ use super::prepare::{GpuSource, SurfaceImport, prepare_cpu, prepare_gpu};
 use crate::cursor::{CursorReads, DecodeCursorKey, decode_cursor_key};
 use crate::encode::{LentBuffer, PlaneBuffer};
 use crate::video_stream::{BackendImage, DroppedLayer, FrameFacts, StreamFrame, SurfaceLease};
-use alpha2_engine::frame_store::{FramePair, FrameStore, WorkingSetOverBudget};
+use alpha2_engine::frame_store::{FramePair, FrameStore, StoredFrame, WorkingSetOverBudget};
 
 /// Steps an export may wait on the same frame, refilling between them, before it fails: a frame
 /// still missing after this many refills will not arrive.
@@ -55,6 +56,15 @@ impl SourceFrame {
             Self::Surface(surface) => surface.facts.pts,
         }
     }
+}
+
+/// A frame decoded on the way to the frame asked for.
+#[derive(Debug)]
+pub struct PassedFrame {
+    /// The frame.
+    pub frame: SourceFrame,
+    /// The source times, in ticks, it is the frame shown at.
+    pub shown: Range<i64>,
 }
 
 /// A decoder surface and the import that turns it into a GPU source.
@@ -91,6 +101,21 @@ pub trait SourceFrames {
         index: u64,
         cancel: &CancelToken,
     ) -> Result<Option<SourceFrame>, String>;
+
+    /// As [`Self::frame`], handing `passed` the frames decoded on the way that are shown before
+    /// the answer, in presentation order. The default decodes no frame on the way.
+    ///
+    /// # Errors
+    /// As [`Self::frame`].
+    fn frame_passing(
+        &mut self,
+        need: &FrameNeed,
+        index: u64,
+        cancel: &CancelToken,
+        _passed: &mut dyn FnMut(PassedFrame),
+    ) -> Result<Option<SourceFrame>, String> {
+        self.frame(need, index, cancel)
+    }
 
     /// The frame after the one [`Self::frame`] just answered for `need`, asked for a need that
     /// follows ([`FrameNeed::following`]). `None` when that frame is its source's last, which is
@@ -242,24 +267,44 @@ impl std::error::Error for ExportError {}
 /// Prepared frames for whichever renderer runs.
 /// Decoded source frames prepared for one renderer, kept within a byte budget: what an export or a
 /// preview renders from.
-pub enum SourceFrameCache {
-    /// Frames uploaded for the GPU renderer.
+pub struct SourceFrameCache {
+    store: Store,
+    passed: Passed,
+}
+
+enum Store {
     Gpu(FrameStore<GpuSource>),
-    /// Frames converted for the CPU renderer.
     Cpu(FrameStore<CpuSource>),
+}
+
+#[derive(Default)]
+struct Passed {
+    share: u64,
+    kept: Vec<KeptPassed>,
+    frame_bytes: Option<u64>,
+}
+
+struct KeptPassed {
+    source: String,
+    shown: Range<i64>,
+    bytes: u64,
 }
 
 impl SourceFrameCache {
     /// An empty cache for `renderer`, keeping up to `bytes` of frames.
     #[must_use]
     pub fn for_renderer(renderer: ExportRenderer<'_>, bytes: u64) -> Self {
-        match renderer {
+        let store = match renderer {
             ExportRenderer::Gpu(_) => {
-                Self::Gpu(FrameStore::sized(GpuSource::retained_bytes, bytes))
+                Store::Gpu(FrameStore::sized(GpuSource::retained_bytes, bytes))
             }
             ExportRenderer::Cpu(_) => {
-                Self::Cpu(FrameStore::sized(CpuSource::retained_bytes, bytes))
+                Store::Cpu(FrameStore::sized(CpuSource::retained_bytes, bytes))
             }
+        };
+        Self {
+            store,
+            passed: Passed::default(),
         }
     }
 
@@ -268,22 +313,36 @@ impl SourceFrameCache {
     /// memory pressure still lets the next frame of the same shape render.
     pub fn follow(&mut self, budget: &FrameBudget, held: u64) {
         let bytes = budget.bytes().saturating_sub(held);
-        match self {
-            Self::Gpu(store) => {
+        match &mut self.store {
+            Store::Gpu(store) => {
                 store.set_video_byte_budget(bytes.max(store.last_working_set_bytes()));
             }
-            Self::Cpu(store) => {
+            Store::Cpu(store) => {
                 store.set_video_byte_budget(bytes.max(store.last_working_set_bytes()));
             }
         }
     }
 
+    /// Keeps up to `bytes` of the frames sources decode on the way to the ones [`Self::fill`]
+    /// asks for, nearest the time asked for first, and answers later needs those frames are shown
+    /// at from them; 0, the default, keeps none and lets go of those kept.
+    pub fn keep_passed(&mut self, bytes: u64) {
+        self.passed.share = bytes;
+        self.trim_passed(None, &[]);
+    }
+
+    /// Bytes of the frames kept from those decoded on the way ([`Self::keep_passed`]).
+    #[must_use]
+    pub fn passed_bytes(&self) -> u64 {
+        self.passed.kept.iter().map(|kept| kept.bytes).sum()
+    }
+
     /// The frames, for the renderer.
     #[must_use]
     pub fn provider(&self) -> &dyn FrameProvider {
-        match self {
-            Self::Gpu(store) => store,
-            Self::Cpu(store) => store,
+        match &self.store {
+            Store::Gpu(store) => store,
+            Store::Cpu(store) => store,
         }
     }
 
@@ -306,54 +365,58 @@ impl SourceFrameCache {
 
     /// Lets the frames the last [`Self::fill`] kept go when the budget needs room.
     pub fn unpin(&mut self) {
-        match self {
-            Self::Gpu(store) => store.unpin(),
-            Self::Cpu(store) => store.unpin(),
+        match &mut self.store {
+            Store::Gpu(store) => store.unpin(),
+            Store::Cpu(store) => store.unpin(),
         }
     }
 
     /// Drops the frames of the sources in `sources`, whose media changed.
     pub fn release_sources(&mut self, sources: &HashSet<SourceId>) {
         let stale = sources.iter().map(SourceId::as_str).collect::<HashSet<_>>();
-        match self {
-            Self::Gpu(store) => store.retain_sources(|source| !stale.contains(source)),
-            Self::Cpu(store) => store.retain_sources(|source| !stale.contains(source)),
+        match &mut self.store {
+            Store::Gpu(store) => store.retain_sources(|source| !stale.contains(source)),
+            Store::Cpu(store) => store.retain_sources(|source| !stale.contains(source)),
         }
+        self.passed
+            .kept
+            .retain(|kept| !stale.contains(kept.source.as_str()));
     }
 
     /// Drops every frame.
     pub fn clear(&mut self) {
-        match self {
-            Self::Gpu(store) => store.clear(),
-            Self::Cpu(store) => store.clear(),
+        match &mut self.store {
+            Store::Gpu(store) => store.clear(),
+            Store::Cpu(store) => store.clear(),
         }
+        self.passed.kept.clear();
     }
 
     fn pin(&mut self, keys: Vec<(String, i64)>) {
-        match self {
-            Self::Gpu(store) => store.pin(keys),
-            Self::Cpu(store) => store.pin(keys),
+        match &mut self.store {
+            Store::Gpu(store) => store.pin(keys),
+            Store::Cpu(store) => store.pin(keys),
         }
     }
 
     fn holds(&self, source: &str, time: i64) -> bool {
-        match self {
-            Self::Gpu(store) => store.get(source, time).is_some(),
-            Self::Cpu(store) => store.get(source, time).is_some(),
+        match &self.store {
+            Store::Gpu(store) => store.get(source, time).is_some(),
+            Store::Cpu(store) => store.get(source, time).is_some(),
         }
     }
 
     fn follows(&self, source: &str, time: i64) -> bool {
-        match self {
-            Self::Gpu(store) => store.follows(source, time),
-            Self::Cpu(store) => store.follows(source, time),
+        match &self.store {
+            Store::Gpu(store) => store.follows(source, time),
+            Store::Cpu(store) => store.follows(source, time),
         }
     }
 
     fn insert(&mut self, key: (String, i64), frame: Prepared) -> Result<(), WorkingSetOverBudget> {
-        match (self, frame) {
-            (Self::Gpu(store), Prepared::Gpu(frame)) => store.insert(key, frame).map(|_| ()),
-            (Self::Cpu(store), Prepared::Cpu(frame)) => store.insert(key, frame).map(|_| ()),
+        match (&mut self.store, frame) {
+            (Store::Gpu(store), Prepared::Gpu(frame)) => store.insert(key, frame).map(|_| ()),
+            (Store::Cpu(store), Prepared::Cpu(frame)) => store.insert(key, frame).map(|_| ()),
             _ => unreachable!("the store matches the renderer"),
         }
     }
@@ -364,11 +427,11 @@ impl SourceFrameCache {
         frame: Prepared,
         times: FramePair,
     ) -> Result<(), WorkingSetOverBudget> {
-        match (self, frame) {
-            (Self::Gpu(store), Prepared::Gpu(frame)) => {
+        match (&mut self.store, frame) {
+            (Store::Gpu(store), Prepared::Gpu(frame)) => {
                 store.insert_following(key, frame, times).map(|_| ())
             }
-            (Self::Cpu(store), Prepared::Cpu(frame)) => {
+            (Store::Cpu(store), Prepared::Cpu(frame)) => {
                 store.insert_following(key, frame, times).map(|_| ())
             }
             _ => unreachable!("the store matches the renderer"),
@@ -392,17 +455,137 @@ impl SourceFrameCache {
                 }
             }};
         }
-        match self {
-            Self::Gpu(store) => share!(store),
-            Self::Cpu(store) => share!(store),
+        match &mut self.store {
+            Store::Gpu(store) => share!(store),
+            Store::Cpu(store) => share!(store),
         }
     }
 
     fn set_last(&mut self, key: (String, i64)) {
-        match self {
-            Self::Gpu(store) => store.set_last(key),
-            Self::Cpu(store) => store.set_last(key),
+        match &mut self.store {
+            Store::Gpu(store) => store.set_last(key),
+            Store::Cpu(store) => store.set_last(key),
         };
+    }
+
+    fn answer_from_passed(&mut self, key: &(String, i64)) -> Result<bool, WorkingSetOverBudget> {
+        self.forget_evicted_passed();
+        let Some(kept) = self
+            .passed
+            .kept
+            .iter()
+            .find(|kept| kept.source == key.0 && kept.shown.contains(&key.1))
+        else {
+            return Ok(false);
+        };
+        let existing = (kept.source.clone(), kept.shown.start);
+        match &mut self.store {
+            Store::Gpu(store) => store.alias(&existing, key.clone()),
+            Store::Cpu(store) => store.alias(&existing, key.clone()),
+        }
+    }
+
+    fn keep_passed_frame(
+        &mut self,
+        (renderer, size, color): (ExportRenderer<'_>, RenderSize, ColorPolicy),
+        (source, target): (&str, i64),
+        pinned: &[(String, i64)],
+        passed: PassedFrame,
+    ) {
+        let shown = passed.shown;
+        if self
+            .passed
+            .kept
+            .iter()
+            .any(|kept| kept.source == source && kept.shown.start == shown.start)
+        {
+            return;
+        }
+        if let Some(bytes) = self.passed.frame_bytes {
+            let length = (shown.end - shown.start).max(1);
+            let between = u64::try_from(target.saturating_sub(shown.end) / length).unwrap_or(0);
+            if between.saturating_mul(bytes) >= self.passed.share {
+                return;
+            }
+        }
+        let (import, planes) = match &passed.frame {
+            SourceFrame::Surface(surface) => (Some(Arc::clone(&surface.import)), 0),
+            SourceFrame::Cpu(frame) => (
+                None,
+                frame
+                    .planes
+                    .iter()
+                    .map(|plane| plane.bytes.len() as u64)
+                    .sum(),
+            ),
+        };
+        let Ok(prepared) = prepare(renderer, size, color, passed.frame) else {
+            return;
+        };
+        let bytes = match &prepared {
+            Prepared::Gpu(frame) => {
+                if let (ExportRenderer::Gpu(renderer), Some(pending)) =
+                    (renderer, frame.pending_work())
+                {
+                    renderer.submit_pending_source(pending);
+                    if let Some(import) = import {
+                        let _ = renderer.reclaim_external_leases();
+                        import.collect();
+                    }
+                }
+                frame.retained_bytes()
+            }
+            Prepared::Cpu(frame) => frame.retained_bytes().max(planes),
+        };
+        self.passed.frame_bytes = Some(bytes);
+        if self
+            .insert((source.to_owned(), shown.start), prepared)
+            .is_err()
+        {
+            return;
+        }
+        self.passed.kept.push(KeptPassed {
+            source: source.to_owned(),
+            shown,
+            bytes,
+        });
+        self.trim_passed(Some((source, target)), pinned);
+    }
+
+    fn trim_passed(&mut self, target: Option<(&str, i64)>, pinned: &[(String, i64)]) {
+        self.forget_evicted_passed();
+        let distance = |kept: &KeptPassed| match target {
+            Some((source, time)) if source == kept.source => kept.shown.start.abs_diff(time),
+            _ => u64::MAX,
+        };
+        while self.passed_bytes() > self.passed.share {
+            let Some(farthest) = self
+                .passed
+                .kept
+                .iter()
+                .enumerate()
+                .filter(|(_, kept)| {
+                    !pinned
+                        .iter()
+                        .any(|key| key.0 == kept.source && key.1 == kept.shown.start)
+                })
+                .max_by_key(|(_, kept)| distance(kept))
+                .map(|(at, _)| at)
+            else {
+                return;
+            };
+            let kept = self.passed.kept.swap_remove(farthest);
+            match &mut self.store {
+                Store::Gpu(store) => store.remove(&kept.source, kept.shown.start),
+                Store::Cpu(store) => store.remove(&kept.source, kept.shown.start),
+            };
+        }
+    }
+
+    fn forget_evicted_passed(&mut self) {
+        let mut kept = std::mem::take(&mut self.passed.kept);
+        kept.retain(|kept| self.holds(&kept.source, kept.shown.start));
+        self.passed.kept = kept;
     }
 }
 
@@ -662,7 +845,7 @@ fn fill(
         .iter()
         .map(|need| (need.source_id.as_str().to_owned(), need.media_time.ticks()))
         .collect::<Vec<_>>();
-    store.pin(keys);
+    store.pin(keys.clone());
     let mut done = HashSet::new();
     for need in needs {
         let key = (need.source_id.as_str().to_owned(), need.media_time.ticks());
@@ -682,7 +865,18 @@ fn fill(
                 over.budget
             ))
         };
-        let Some(frame) = sources.frame(need, index, cancel).map_err(failed)? else {
+        let keeps_passed = store.passed.share > 0 && !need.following;
+        if keeps_passed && store.answer_from_passed(&key).map_err(over)? {
+            continue;
+        }
+        let answer = if keeps_passed {
+            sources.frame_passing(need, index, cancel, &mut |passed| {
+                store.keep_passed_frame((renderer, size, color), (&key.0, key.1), &keys, passed);
+            })
+        } else {
+            sources.frame(need, index, cancel)
+        };
+        let Some(frame) = answer.map_err(failed)? else {
             continue;
         };
         if !need.following {
@@ -752,6 +946,7 @@ pub enum SourceStream {
 struct Cursor {
     stream: SourceStream,
     last: Option<(MediaTime, StreamFrame)>,
+    reached: bool,
     following: Option<StreamFrame>,
     used: u64,
 }
@@ -922,15 +1117,16 @@ where
     }
 }
 
-impl<F> SourceFrames for StreamSources<F>
+impl<F> StreamSources<F>
 where
     F: FnMut(&SourceId) -> Result<SourceStream, String>,
 {
-    fn frame(
+    fn frame_with(
         &mut self,
         need: &FrameNeed,
         index: u64,
         cancel: &CancelToken,
+        passed: Option<&mut dyn FnMut(PassedFrame)>,
     ) -> Result<Option<SourceFrame>, String> {
         let cursor = decode_cursor_key(need);
         // Only provider sources keep frames by output frame.
@@ -954,6 +1150,7 @@ where
                 Cursor {
                     stream,
                     last: None,
+                    reached: false,
                     following: None,
                     used: index,
                 },
@@ -970,14 +1167,34 @@ where
             SourceStream::Video(stream) => stream,
         };
         let time = need.media_time;
-        let decoded = match entry.last.take() {
-            Some((previous, frame)) if crate::cursor::decodes_on(previous, time) => {
-                decode_forward(stream, time, Some(frame), &mut entry.following, cancel)
+        let slack = stream.presentation_slack().ticks();
+        let surfaces = self.surfaces.as_ref();
+        let mut hand_on = passed.map(|passed| {
+            move |frame: StreamFrame, next: MediaTime| {
+                let from = frame.facts.pts.ticks().saturating_sub(slack);
+                if let Ok(frame) = source_frame(frame, surfaces) {
+                    passed(PassedFrame {
+                        frame,
+                        shown: from..next.ticks().saturating_sub(slack),
+                    });
+                }
             }
+        });
+        let hand_on = hand_on
+            .as_mut()
+            .map(|hand_on| hand_on as &mut dyn FnMut(StreamFrame, MediaTime));
+        let decoded = match entry.last.take() {
+            Some((previous, frame)) if crate::cursor::decodes_on(previous, time) => decode_forward(
+                stream,
+                time,
+                (Some(frame), entry.reached, &mut entry.following),
+                cancel,
+                hand_on,
+            ),
             _ => {
                 entry.following = None;
                 stream
-                    .seek(time, cancel)
+                    .seek_passing(time, cancel, hand_on)
                     .map_err(|error| Stopped::seeking(stream, &error))
             }
         };
@@ -987,12 +1204,38 @@ where
                 entry.following = None;
                 if cancel.is_cancelled() {
                     entry.last = stopped.reached.map(|frame| (frame.facts.pts, frame));
+                    entry.reached = true;
                 }
                 return Err(stopped.error);
             }
         };
         entry.last = Some((time, frame.clone()));
+        entry.reached = false;
         source_frame(frame, self.surfaces.as_ref()).map(Some)
+    }
+}
+
+impl<F> SourceFrames for StreamSources<F>
+where
+    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+{
+    fn frame(
+        &mut self,
+        need: &FrameNeed,
+        index: u64,
+        cancel: &CancelToken,
+    ) -> Result<Option<SourceFrame>, String> {
+        self.frame_with(need, index, cancel, None)
+    }
+
+    fn frame_passing(
+        &mut self,
+        need: &FrameNeed,
+        index: u64,
+        cancel: &CancelToken,
+        passed: &mut dyn FnMut(PassedFrame),
+    ) -> Result<Option<SourceFrame>, String> {
+        self.frame_with(need, index, cancel, Some(passed))
     }
 
     fn following(
@@ -1122,14 +1365,25 @@ impl Stopped {
 fn decode_forward(
     stream: &mut crate::video_stream::VideoStream,
     time: MediaTime,
-    previous: Option<StreamFrame>,
-    following: &mut Option<StreamFrame>,
+    (previous, unanswered, following): (Option<StreamFrame>, bool, &mut Option<StreamFrame>),
     cancel: &CancelToken,
+    mut passed: Option<&mut dyn FnMut(StreamFrame, MediaTime)>,
 ) -> Result<StreamFrame, Stopped> {
     let deadline = time.presentation_deadline(stream.presentation_slack());
     let mut shown = previous;
+    let mut handed_on = !unanswered;
+    let mut pass = |before: Option<StreamFrame>, after: Option<&StreamFrame>| {
+        let answered = std::mem::replace(&mut handed_on, false);
+        if let (false, Some(passed), Some(before), Some(after)) =
+            (answered, passed.as_deref_mut(), before, after)
+            && before.facts.pts < after.facts.pts
+        {
+            passed(before, after.facts.pts);
+        }
+    };
     if let Some(kept) = following.take_if(|kept| kept.facts.pts <= deadline) {
-        shown = Some(kept);
+        let before = shown.replace(kept);
+        pass(before, shown.as_ref());
     }
     while following.is_none() {
         let due = match stream.peek_pts(cancel) {
@@ -1145,7 +1399,10 @@ fn decode_forward(
             break;
         }
         match stream.next(cancel) {
-            Ok(next) => shown = next,
+            Ok(next) => {
+                let before = std::mem::replace(&mut shown, next);
+                pass(before, shown.as_ref());
+            }
             Err(error) => {
                 return Err(Stopped {
                     error: error.to_string(),
@@ -1157,7 +1414,7 @@ fn decode_forward(
     match shown {
         Some(frame) => Ok(frame),
         None => stream
-            .seek(time, cancel)
+            .seek_passing(time, cancel, passed)
             .map_err(|error| Stopped::seeking(stream, &error)),
     }
 }
