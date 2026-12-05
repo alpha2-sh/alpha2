@@ -5,10 +5,11 @@
 //! draws, unless it asks for a time at or after that frame's and at most the sequential decode gap
 //! ahead: then that frame is finished and presented, and the newest seek runs next. After a seek
 //! back while paused, or while playing backward, the frames a decode passes on its way to the
-//! frame asked for are kept, nearest that frame first, within half the preview's frame budget, so
-//! a backward drag or reverse play shows them without decoding again. Nothing is drawn without an
-//! attached window or while the session is paused for the background. A window, resize, seek or
-//! update sent while paused takes effect, with one frame drawn, when the session resumes.
+//! frame asked for are kept, nearest that frame first, within half the preview's frame budget
+//! after a seek and all of it while playing backward, so a backward drag or reverse play shows
+//! them without decoding again. Nothing is drawn without an attached window or while the session
+//! is paused for the background. A window, resize, seek or update sent while paused takes effect,
+//! with one frame drawn, when the session resumes.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -1648,15 +1649,11 @@ impl State {
             &session.budget,
             alpha2_host_core::export::SourceFrames::held_bytes(&self.sources),
         );
-        let backward = self
-            .run
-            .as_ref()
-            .map_or(self.sought_back, |run| !run.options.forward());
-        cache.keep_passed(if backward {
-            session.budget.bytes() / 2
-        } else {
-            0
-        });
+        cache.keep_passed(passed_share(
+            self.run.as_ref().map(|run| run.options),
+            self.sought_back,
+            session.budget.bytes(),
+        ));
         cache
             .fill(
                 ExportRenderer::Gpu(&output.renderer),
@@ -1843,6 +1840,14 @@ fn text_textures(fonts: &[LoadedFont], shared: &Shared) -> TextTextures {
     })
 }
 
+fn passed_share(playing: Option<PlayOptions>, sought_back: bool, budget: u64) -> u64 {
+    match playing {
+        Some(options) if !options.forward() => budget,
+        None if sought_back => budget / 2,
+        _ => 0,
+    }
+}
+
 /// The decode side of a preview: one stream per source and cursor, opened on first use and kept
 /// while the preview lives, the least recently read closed past the timeline's peak of cursors
 /// reading at once plus a spare. With `frames`, hardware-decoded frames stay on the GPU.
@@ -1960,6 +1965,19 @@ fn record(shared: &Shared, error: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passed_frames_take_the_whole_budget_playing_backward_and_half_after_a_seek_back() {
+        let backward = PlayOptions {
+            rate: -1.0,
+            ..PlayOptions::default()
+        };
+        assert_eq!(passed_share(Some(backward), false, 1000), 1000);
+        assert_eq!(passed_share(Some(backward), true, 1000), 1000);
+        assert_eq!(passed_share(None, true, 1000), 500);
+        assert_eq!(passed_share(None, false, 1000), 0);
+        assert_eq!(passed_share(Some(PlayOptions::default()), true, 1000), 0);
+    }
 
     fn names(commands: &[Command]) -> Vec<String> {
         commands
