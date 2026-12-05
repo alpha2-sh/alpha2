@@ -271,6 +271,7 @@ pub struct Player {
     commands: Mutex<Option<Sender<Command>>>,
     revisions: AtomicU64,
     shared: Arc<Shared>,
+    given: Mutex<Arc<EngineProject>>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -296,6 +297,7 @@ impl Player {
         shared
             .content_end
             .store(showing.end.ticks(), Ordering::Release);
+        let given = Mutex::new(Arc::clone(&showing.snapshot));
         let thread_shared = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("alpha2-preview".into())
@@ -314,6 +316,7 @@ impl Player {
             commands: Mutex::new(Some(commands)),
             revisions: AtomicU64::new(0),
             shared,
+            given,
             thread: Mutex::new(Some(thread)),
         }))
     }
@@ -337,6 +340,8 @@ impl Player {
             self.shared
                 .content_end
                 .store(showing.end.ticks(), Ordering::Release);
+            *self.given.lock().unwrap_or_else(PoisonError::into_inner) =
+                Arc::clone(&showing.snapshot);
             let token = self.shared.next_token();
             let _ = commands.send(Command::Update(Box::new(showing), token));
         }
@@ -463,6 +468,17 @@ impl Player {
             .clone()
     }
 
+    /// The clips the frame at `ticks` places in the project last given to [`Player::new`] or
+    /// [`Self::update`], as `evaluate_layers` answers, without parsing it again; an update counts
+    /// from the moment it returns, before the preview shows it.
+    ///
+    /// # Errors
+    /// As `evaluate_layers` for a project that loaded.
+    pub fn layers_at(&self, ticks: i64) -> Result<String, Alpha2Error> {
+        let snapshot = Arc::clone(&self.given.lock().unwrap_or_else(PoisonError::into_inner));
+        crate::services::layers_json(&snapshot, ticks)
+    }
+
     /// Ends the preview and waits for its thread, which stops the frame or audio decode it is
     /// working on and skips the commands still queued; the player does nothing afterwards.
     /// Dropping the player (Kotlin `close()`, Swift release) ends it too.
@@ -542,7 +558,7 @@ struct Session {
 
 struct Showing {
     project: Project,
-    snapshot: EngineProject,
+    snapshot: Arc<EngineProject>,
     request: PlayerRequest,
     fonts: Vec<LoadedFont>,
     frame_length: MediaTime,
@@ -595,7 +611,7 @@ impl Showing {
         Ok(Self {
             end: range.map_or(MediaTime::ZERO, alpha2_time::TimeRange::end),
             project,
-            snapshot,
+            snapshot: Arc::new(snapshot),
             request,
             fonts,
             frame_length,
@@ -1736,7 +1752,7 @@ impl State {
         )
         .map_err(|error| error.to_string())?;
         let stale = stale.clone();
-        audio.replace(self.showing.snapshot.clone(), move |sources| {
+        audio.replace((*self.showing.snapshot).clone(), move |sources| {
             sources.rebind(open, |source| !stale.contains(source));
         });
         Ok(())
@@ -1823,7 +1839,7 @@ fn open_audio(
         (showing.project.settings.sample_rate, PREVIEW_AUDIO_BYTES),
     )
     .map_err(|error| error.to_string())?;
-    PreviewAudio::start(showing.snapshot.clone(), sources, sample, looped, levels)
+    PreviewAudio::start((*showing.snapshot).clone(), sources, sample, looped, levels)
         .map(Some)
         .map_err(|error| error.to_string())
 }

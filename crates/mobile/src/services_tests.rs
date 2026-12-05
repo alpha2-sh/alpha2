@@ -428,3 +428,98 @@ fn fonts_set_later_change_the_next_measurement() {
         regular
     );
 }
+
+fn layers_case_project(case: &serde_json::Value) -> String {
+    let path = case["project"].as_str().expect("a project path");
+    std::fs::read_to_string(tests_file(
+        path.strip_prefix("tests/").expect("under tests"),
+    ))
+    .expect("project")
+}
+
+fn player_of(project_json: String) -> Arc<crate::Player> {
+    crate::Player::new(
+        Alpha2::new(EngineConfig::default()),
+        crate::PlayerRequest {
+            project_json,
+            ..crate::PlayerRequest::default()
+        },
+    )
+    .expect("player")
+}
+
+#[test]
+fn layers_answer_the_golden_through_the_function_and_the_player() {
+    for case in golden("evaluated_layers.json")["cases"]
+        .as_array()
+        .expect("cases")
+    {
+        let project = layers_case_project(case);
+        let time = case["time"].as_i64().expect("a time");
+        let expected = case["expected"].as_str().expect("expected");
+        let name = &case["name"];
+        assert_eq!(
+            evaluate_layers(project.clone(), time).expect("layers"),
+            expected,
+            "{name}"
+        );
+        let player = player_of(project);
+        assert_eq!(player.layers_at(time).expect("layers"), expected, "{name}");
+        player.end();
+    }
+}
+
+#[test]
+fn layers_follow_the_last_update_at_once() {
+    let cases = golden("evaluated_layers.json");
+    let cases = cases["cases"].as_array().expect("cases");
+    let (first, second) = (
+        layers_case_project(&cases[0]),
+        layers_case_project(&cases[3]),
+    );
+    let time = cases[3]["time"].as_i64().expect("a time");
+    let layers_of = |project: &String| evaluate_layers(project.clone(), time).expect("layers");
+    assert_ne!(layers_of(&first), layers_of(&second));
+    let request = |project_json| crate::PlayerRequest {
+        project_json,
+        ..crate::PlayerRequest::default()
+    };
+    let player = player_of(first.clone());
+    assert_eq!(player.layers_at(time).expect("layers"), layers_of(&first));
+    player.update(request(second.clone())).expect("loads");
+    assert_eq!(player.layers_at(time).expect("layers"), layers_of(&second));
+    assert!(
+        player
+            .update(request("{\"schema_version\": 1}".into()))
+            .is_err()
+    );
+    assert_eq!(player.layers_at(time).expect("layers"), layers_of(&second));
+    player.update(request(first.clone())).expect("loads");
+    player.update(request(second.clone())).expect("loads");
+    assert_eq!(player.layers_at(time).expect("layers"), layers_of(&second));
+    player.end();
+    player
+        .update(request(first))
+        .expect("an ended player takes no update");
+    assert_eq!(player.layers_at(time).expect("layers"), layers_of(&second));
+}
+
+#[test]
+fn layers_refuse_with_the_engines_codes() {
+    let refused = evaluate_layers("{\"schema_version\": 1}".into(), 0);
+    assert!(
+        matches!(refused, Err(Alpha2Error::InvalidInput { .. })),
+        "{refused:?}"
+    );
+    let cases = golden("evaluated_layers.json");
+    let mut project: serde_json::Value =
+        serde_json::from_str(&layers_case_project(&cases["cases"][1])).expect("JSON");
+    project["compositions"][0]["output"] = serde_json::Value::Null;
+    let incomplete = evaluate_layers(project.to_string(), 36_000).expect_err("refused");
+    assert_eq!(incomplete.code(), "INCOMPLETE_COMPOSITION", "{incomplete}");
+    let player = player_of(project.to_string());
+    let incomplete = player.layers_at(36_000).expect_err("refused");
+    assert_eq!(incomplete.code(), "INCOMPLETE_COMPOSITION", "{incomplete}");
+    assert!(player.layers_at(0).is_ok());
+    player.end();
+}

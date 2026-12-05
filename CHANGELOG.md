@@ -61,6 +61,9 @@ All notable changes to this project are documented in this file.
   masks, corrections or a shutter.
 - `alpha2/layers`: `evaluateLayers(binding, project, time)` answers the same layers in the browser,
   through the wasm module's `evaluateLayers`, with the corners as `[x, y]` canvas pixels.
+- Mobile `evaluateLayers(projectJson, ticks)` and `Player.layersAt(ticks)` answer the same layers
+  JSON on iOS and Android. The player's answers for the project it was last given, without
+  parsing it again, from the moment `update` returns.
 - The Android library and the Swift package are release assets: each GitHub release has
   `alpha2-android-<version>.aar`, `alpha2-swift-<version>.zip`, and the XCFramework alone as
   `Alpha2FFI-<version>.xcframework.zip` with its SwiftPM checksum. `checksums.sha256` lists them,
