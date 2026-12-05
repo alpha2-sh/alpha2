@@ -44,6 +44,7 @@ alpha2-engine = { workspace = true, features = ["extract-fixtures"] }
 alpha2-host-core = { workspace = true, features = ["test-hooks"] }
 alpha2-test-support.workspace = true
 bytes.workspace = true
+png.workspace = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 alpha2-apple-media.workspace = true

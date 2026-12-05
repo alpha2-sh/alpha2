@@ -802,6 +802,7 @@ impl State {
                 Arc::clone(shared),
             )
             .map(|output| {
+                register_resources(&output.renderer, session, shared);
                 self.cache = Some(SourceFrameCache::for_renderer(
                     ExportRenderer::Gpu(&output.renderer),
                     session.budget.bytes(),
@@ -1122,6 +1123,25 @@ fn open_audio(session: &Session, sample: i64) -> Result<Option<PreviewAudio>, St
     PreviewAudio::start(session.snapshot.clone(), Box::new(sources), sample)
         .map(Some)
         .map_err(|error| error.to_string())
+}
+
+fn register_resources(renderer: &Renderer, session: &Session, shared: &Shared) {
+    let assets = session
+        .request
+        .assets
+        .iter()
+        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
+        .collect();
+    for resource in crate::export::read_resources(&session.project, &assets) {
+        let registered = resource.and_then(|(id, data)| {
+            renderer
+                .register_lut3d(id, &data)
+                .map_err(|error| format!("effect resource {id}: {error}"))
+        });
+        if let Err(error) = registered {
+            record(shared, error);
+        }
+    }
 }
 
 fn record(shared: &Shared, error: String) {
