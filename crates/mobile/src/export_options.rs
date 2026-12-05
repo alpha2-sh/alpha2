@@ -66,8 +66,6 @@ pub struct LoudnessTarget {
     pub true_peak_ceiling_dbtp: Option<f64>,
 }
 
-/// The loudness target of a request, refused as the desktop refuses it: out of range, without
-/// the export's audio, or for a project that hears nothing.
 pub(crate) fn loudness(
     requested: Option<LoudnessTarget>,
     include_audio: bool,
@@ -96,7 +94,6 @@ pub(crate) fn loudness(
     Ok(Some(target))
 }
 
-/// The output frame rate: `requested`, or the project's when absent.
 pub(crate) fn frame_rate(
     requested: Option<FrameRateValue>,
     project: FrameRate,
@@ -130,8 +127,6 @@ impl ResolvedVideoRate {
     }
 }
 
-/// The rate control `quality` asks of `codec` at `width` by `height` and `rate`; the default
-/// level when absent.
 pub(crate) fn video_rate(
     quality: Option<&VideoQuality>,
     codec: VideoCodec,
@@ -205,7 +200,6 @@ pub(crate) fn check_audio_quality(quality: Option<&AudioQuality>) -> Result<(), 
     }
 }
 
-/// The bitrate `quality` asks of `codec`; the default level when absent.
 pub(crate) fn audio_rate(
     quality: Option<&AudioQuality>,
     codec: AudioCodec,
