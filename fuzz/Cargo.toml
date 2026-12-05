@@ -281,3 +281,17 @@ path = "fuzz_targets/diagnose_read.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "diagnose_project"
+path = "fuzz_targets/diagnose_project.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "diagnose_spec"
+path = "fuzz_targets/diagnose_spec.rs"
+test = false
+doc = false
+bench = false

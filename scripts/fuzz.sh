@@ -116,7 +116,7 @@ seed() {
         });' "$corpus/normalize-cases.json" "$dir"
       hostile "$target" "$dir"
       ;;
-    project_from_json | project_lint | project_data) projects "$dir" ;;
+    project_from_json | project_lint | project_data | diagnose_read | diagnose_project) projects "$dir" ;;
     edit_apply)
       node -e '
         const [table, dir] = process.argv.slice(1);
@@ -232,7 +232,7 @@ seed() {
         [...strings].forEach((text, index) => fs.writeFileSync(`${dir}/value-${index}`, text));
       ' tests/golden/layout_measure.json "$dir"
       ;;
-    compose_compile)
+    compose_compile | diagnose_spec)
       # The spec, a NUL, then the facts the golden cases compile with.
       node -e '
         const [golden, dir] = process.argv.slice(1);

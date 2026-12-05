@@ -24,7 +24,11 @@ fuzz_target!(|text: &str| {
         let edits = fix::certain(&read.diagnostics).flat_map(|fix| &fix.edits);
         if let Ok(fixed) = fix::apply_text(text, edits) {
             let again = read::json(&fixed, &root);
-            assert!(again.diagnostics.is_empty(), "{fixed:?}: {:?}", again.diagnostics);
+            assert!(
+                again.diagnostics.is_empty(),
+                "{fixed:?}: {:?}",
+                again.diagnostics
+            );
         }
     }
 });
