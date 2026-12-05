@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 use super::RequestError;
-use super::effect::EffectRequest;
 use super::media::{ExportMedia, ProjectJson, ProxyRequest, output_key};
+use crate::effect_request::EffectRequest;
 
 /// A `still` request.
 #[derive(Deserialize)]

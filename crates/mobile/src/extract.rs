@@ -141,6 +141,10 @@ pub struct ExtractRequest {
     pub assets: HashMap<String, String>,
     /// The original source's fingerprint JSON, recorded as `made_from` on source-anchored data.
     pub made_from_json: Option<String>,
+    /// The runtime WGSL effects the project's clips name, as
+    /// [`crate::StillsRequest::effects_json`]; timeline frames draw them.
+    #[uniffi(default = None)]
+    pub effects_json: Option<String>,
 }
 
 /// Calls the app's extractor as the engine's.
@@ -245,6 +249,7 @@ impl TimelineFrames {
         session: &Alpha2,
         project: &Project,
         assets: HashMap<String, String>,
+        effects_json: Option<String>,
         (width, height): (u32, u32),
         cancel: CancelToken,
     ) -> Result<Self, Alpha2Error> {
@@ -261,6 +266,7 @@ impl TimelineFrames {
             stills: Vec::new(),
             alpha: false,
             overwrite: false,
+            effects_json,
         };
         let config = session.engine_config().clone();
         let fonts = session.fonts();
@@ -526,6 +532,7 @@ fn extract(
                 session,
                 &project,
                 request.assets.clone(),
+                request.effects_json.clone(),
                 delivered,
                 cancel.clone(),
             )?)
@@ -906,6 +913,7 @@ mod tests {
             request_json: MEAN_REQUEST.into(),
             assets: HashMap::new(),
             made_from_json: None,
+            effects_json: None,
         }
     }
 

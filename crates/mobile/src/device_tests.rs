@@ -1725,6 +1725,69 @@ fn fonts_after_the_player(engine: &Alpha2, player: &crate::Player, wait: Wait<'_
     assert_eq!(player.frames_presented(), shown + 1);
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn runtime_effect_request(body: &str) -> crate::PlayerRequest {
+    let second = alpha2_time::TICKS_PER_SECOND;
+    crate::PlayerRequest {
+        project_json: serde_json::json!({
+            "schema_version": 1, "id": "runtime", "name": "runtime",
+            "settings": {"width": 64, "height": 48, "frame_rate": {"num": 30, "den": 1},
+                "sample_rate": 48_000},
+            "sources": [{"id": "made", "kind": "generated", "generator": {"type": "effect",
+                "effect": {"id": "studio.flat", "version": 1}}}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+                {"id": "clip", "source_id": "made",
+                    "timeline_range": {"start": 0, "end": second},
+                    "source_range": {"start": 0, "end": second}}
+            ]}]}
+        })
+        .to_string(),
+        effects_json: Some(
+            serde_json::json!([{"id": "studio.flat", "version": 1, "kind": "generator",
+                "wgslBody": format!("fn generate(uv: vec2f) -> vec4f {{ {body} }}")}])
+            .to_string(),
+        ),
+        ..crate::PlayerRequest::default()
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn runtime_effect_updates(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>) {
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let red = mean();
+    player
+        .update(runtime_effect_request("return vec4f(0.0, 1.0, 0.0, 1.0);"))
+        .expect("update");
+    assert!(
+        wait(10, &|| player.shown_revision() == 1),
+        "{:?}",
+        player.last_error()
+    );
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let green = mean();
+    eprintln!("runtime effect means: first body {red:?}, edited body {green:?}");
+    if let (Some(red), Some(green)) = (red, green) {
+        assert!(red[0] > 200.0 && red[1] < 60.0, "{red:?}");
+        assert!(green[1] > 200.0 && green[0] < 60.0, "{green:?}");
+    }
+    assert_eq!(player.last_error(), None);
+    let shown = player.frames_presented();
+    player
+        .update(runtime_effect_request("return nothing;"))
+        .expect("update");
+    assert!(
+        wait(10, &|| player.last_error().is_some()),
+        "a broken body drew"
+    );
+    let error = player.last_error().unwrap_or_default();
+    assert!(
+        error.contains("studio.flat@1, but its shader registration failed")
+            && error.contains("nothing"),
+        "{error}"
+    );
+    assert_eq!(player.frames_presented(), shown);
+}
+
 /// Writes `seconds` of 16-bit mono silence at `rate` as a WAV file.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn write_silence(path: &std::path::Path, rate: u32, seconds: u32) {
@@ -2036,6 +2099,15 @@ mod reader_window {
             Arc::clone(&engine),
             super::text_request(),
             |player, wait, _| super::fonts_after_the_player(&engine, player, wait),
+        );
+    }
+
+    #[test]
+    fn a_preview_draws_a_runtime_effect_and_an_update_can_change_its_body() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::runtime_effect_request("return vec4f(1.0, 0.0, 0.0, 1.0);"),
+            |player, wait, mean| super::runtime_effect_updates(player, wait, mean),
         );
     }
 
@@ -2405,6 +2477,15 @@ mod metal_layer {
             Arc::clone(&engine),
             super::text_request(),
             |player, wait, _| super::fonts_after_the_player(&engine, player, wait),
+        );
+    }
+
+    #[test]
+    fn a_preview_draws_a_runtime_effect_and_an_update_can_change_its_body() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::runtime_effect_request("return vec4f(1.0, 0.0, 0.0, 1.0);"),
+            |player, wait, mean| super::runtime_effect_updates(player, wait, mean),
         );
     }
 

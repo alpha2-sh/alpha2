@@ -24,6 +24,7 @@ mod compose;
 mod conform;
 mod diagnostics;
 mod edit;
+mod effects;
 mod error;
 // The media pipeline is built everywhere so desktop tests compile it; only platforms with a media
 // backend run it.

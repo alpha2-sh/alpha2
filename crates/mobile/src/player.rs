@@ -30,6 +30,7 @@ use alpha2_model::{Project, ProviderSource};
 use alpha2_render::{RenderedTexture, Renderer, SurfacePresenter};
 use alpha2_time::MediaTime;
 
+use crate::effects::{EffectSet, RuntimeEffects};
 use crate::error::Alpha2Error;
 use crate::session::{Alpha2, LoadedFont, PauseGate};
 use crate::surface::NativeWindow;
@@ -71,6 +72,11 @@ pub struct PlayerRequest {
     /// as the project's shutter allows at 64. More than 64 is refused.
     #[uniffi(default = None)]
     pub shutter_samples: Option<u32>,
+    /// The runtime WGSL effects the project's clips name, as
+    /// [`crate::StillsRequest::effects_json`]. A definition that does not compile fails the
+    /// frames that draw it; an update that repeats one unchanged keeps its compiled pipelines.
+    #[uniffi(default = None)]
+    pub effects_json: Option<String>,
 }
 
 fn preview_quality(request: &PlayerRequest) -> QualityProfile {
@@ -376,6 +382,7 @@ struct Showing {
     end: MediaTime,
     decoder_peak: usize,
     cursors: HashSet<DecodeCursorKey>,
+    effects: EffectSet,
     revision: u64,
 }
 
@@ -385,6 +392,7 @@ impl Showing {
         fonts: Vec<LoadedFont>,
         revision: u64,
     ) -> Result<Self, Alpha2Error> {
+        let effects = EffectSet::parse(request.effects_json.as_deref())?;
         let project = Project::from_json(&request.project_json)
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         let snapshot = EngineProject::new(project.clone())
@@ -422,6 +430,7 @@ impl Showing {
             frame_length,
             decoder_peak,
             cursors,
+            effects,
             revision,
         })
     }
@@ -774,6 +783,7 @@ struct State {
     /// Sources whose dropped layer a diagnostic line already named.
     dropped_named: HashSet<SourceId>,
     resources: HashMap<String, String>,
+    effects: RuntimeEffects,
 }
 
 /// Tells an audio output that stopped taking samples from one that is playing.
@@ -824,6 +834,7 @@ impl State {
             heard: HeardClock::default(),
             dropped_named: HashSet::new(),
             resources: HashMap::new(),
+            effects: RuntimeEffects::default(),
         }
     }
 
@@ -927,6 +938,8 @@ impl State {
             )
             .map(|output| {
                 register_resources(&mut self.resources, &output.renderer, &self.showing, shared);
+                self.effects
+                    .apply(Some(&output.renderer), self.showing.effects.clone());
                 self.cache = Some(SourceFrameCache::for_renderer(
                     ExportRenderer::Gpu(&output.renderer),
                     session.budget.bytes(),
@@ -1166,7 +1179,7 @@ impl State {
         let frame = self
             .frames
             .render_at(snapshot, &output.renderer, &provider, time)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| self.effects.explain(&error))?;
         // A frame the window did not take (not ready, occluded, being rebuilt) is dropped.
         let presented = match frame.texture {
             Some(texture) => output.present(texture)?,
@@ -1221,6 +1234,8 @@ impl State {
         self.dropped_named.retain(|source| !stale.contains(source));
         if let Some(output) = self.output.as_ref() {
             register_resources(&mut self.resources, &output.renderer, &next, shared);
+            self.effects
+                .apply(Some(&output.renderer), next.effects.clone());
         }
         if !same_fonts(&self.showing.fonts, &next.fonts) {
             self.texts = text_textures(&next.fonts, shared);

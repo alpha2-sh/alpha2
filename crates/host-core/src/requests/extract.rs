@@ -7,8 +7,8 @@ use alpha2_engine::extract::{Descriptor, ExtractRequest};
 use serde::Deserialize;
 
 use super::RequestError;
-use super::effect::EffectRequest;
 use super::media::{ExportMedia, ProjectJson, ProxyRequest};
+use crate::effect_request::EffectRequest;
 
 /// The `plugin` of an `extract` request, a manifest the host fetches and runs.
 #[derive(Clone, Debug, Deserialize)]

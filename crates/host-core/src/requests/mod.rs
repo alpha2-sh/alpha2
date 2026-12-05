@@ -4,7 +4,6 @@
 //! Every request type refuses fields it does not know. A refusal is a [`RequestError`] holding the
 //! protocol code and message of the answer.
 
-mod effect;
 mod export;
 mod extract;
 mod location;
@@ -19,7 +18,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-pub use effect::{
+pub use crate::effect_request::{
     EffectKindRequest, EffectRequest, InputRequest, ParameterRequest, ParameterTypeRequest,
     ParameterUnitRequest, ResourceKindRequest, ResourceRequest, TierRequest,
 };

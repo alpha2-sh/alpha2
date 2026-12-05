@@ -20,6 +20,8 @@ pub mod audio_windows;
 pub mod codecs;
 #[cfg(feature = "engine")]
 pub mod cursor;
+#[cfg(feature = "effect-requests")]
+pub mod effect_request;
 pub mod encode;
 pub mod encode_policy;
 pub mod encode_watch;

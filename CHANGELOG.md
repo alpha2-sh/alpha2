@@ -73,6 +73,12 @@ All notable changes to this project are documented in this file.
   (within the new timeline), and a playing preview goes on playing. A project that does not load is
   refused by the call and leaves the player as it was; text uses the session's fonts at the time of
   the update, and an effect resource is read again only when its declaration or file changes.
+- Runtime WGSL effects on iOS and Android. `ExportRequest`, `StillsRequest`, `ExtractRequest` and
+  `PlayerRequest` take `effectsJson`, the desktop host's `effects` as a JSON array, and register the
+  definitions as the desktop host does: one id and version defined twice differently is refused, a
+  definition that does not compile fails with `EFFECT_ERROR` only a request or frame that draws it,
+  and the CPU renderer refuses them. A player update that repeats a definition unchanged keeps its
+  compiled shader and drops the ones it no longer lists.
 
 ### Changed
 

@@ -77,7 +77,8 @@ let report = try JSONSerialization.jsonObject(with: Data(outcome.reportJson.utf8
 - `loudness` (`LoudnessTarget(targetLufs:truePeakCeilingDbtp:)`) normalizes the mix to an integrated loudness in `-60..=0` LUFS under a true-peak ceiling in `-20..=0` dBTP (-1 when unset), as the desktop host does: a first pass measures the mix, a second writes it with the planned gain. It needs `includeAudio` and an audible source. The report's `loudness` has what was measured, the gain applied and what was written.
 - `includeVideo` false writes the mix alone: the output may then end in `m4a` (MP4) or `wav`, and `audioCodec` may be `pcm-f32`, `pcm-s24` or `pcm-s16` in a WAVE file. It needs `includeAudio`, names no `videoCodec` or `bitDepth`, and its progress counts samples of the mix. The report has `frames` 0, `audioFrames`, and `null` video fields.
 - `stems` (up to 32 `StemRequest(node: .track(id:), tap: .postFader, outputPath:audioCodec:audioQuality:)`) writes a track's or a bus's signal (`.track(id:)` or `.bus(id:)`, read at `.preFader` or `.postFader` (the default)) as its own audio file beside any export, before the master: no master effects, normalization or limiter. Each stem's extension names its container; `audioCodec` defaults to the container's and `audioQuality` to the export's. Two outputs that are one file and a node the project lacks are refused before anything opens. The report's `stems` has each one's `node`, `tap`, `output`, `container`, `audioCodec`, `audioEncoder`, `audioBitrate` and `audioRateControl`.
-- Mobile export does not take what the desktop host's `export` takes beyond these fields: no alpha and no runtime WGSL effects.
+- `effectsJson` is the desktop host's `effects`, as a JSON array: the runtime WGSL effects, transitions and generators the project's clips name. `StillsRequest`, `ExtractRequest` and `PlayerRequest` take it too. One id and version defined twice differently is refused with `InvalidInput`. A definition the GPU does not compile fails the request with `Failed` code `EFFECT_ERROR` only when the project draws it; the CPU renderer runs none of them.
+- Mobile export does not take what the desktop host's `export` takes beyond these fields: no alpha.
 
 ## Stills, conform and capabilities
 
@@ -115,6 +116,7 @@ player.end() // or release the player
 
 - `attach(layer:width:height:)` replaces any layer attached before and keeps its own reference to it until it is detached or replaced; `resize(width:height:)` follows a size change.
 - `PlayerRequest`'s optional `shutterSamples` caps the shutter samples the preview averages a clip or transform node marked `motion_blur` from: 8 when absent, at most 64.
+- `try player.update(request:)` shows a new `PlayerRequest` (an edited project, its files and effects) on the open player at the same position, playing or paused. A source whose file or declared color did not change keeps its decoders and frames, an unchanged effect keeps its compiled shader, and an effect resource is read again only when its declaration or file changes. A request that does not load throws and leaves the player as it was. A frame that fails to draw (a runtime effect that did not compile) is not presented, and `lastError()` says why.
 - `positionTicks()`, `isPlaying()`, `isSounding()`, `framesPresented()`, `framesDropped()` and `lastError()` report what it did.
 
 ## Other calls
