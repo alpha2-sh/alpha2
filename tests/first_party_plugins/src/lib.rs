@@ -22,7 +22,7 @@ const WORKER_ENV: &str = "ALPHA2_TEST_PLUGIN_WORKER";
 /// The directory `plugins/first-party/<name>` packs to, packed once per test process.
 ///
 /// # Panics
-/// When pack fails.
+/// When pack fails; the message carries the packer's exit status and standard error.
 pub fn packed(name: &'static str) -> PathBuf {
     static PACKED: Mutex<BTreeMap<&str, PathBuf>> = Mutex::new(BTreeMap::new());
     let mut packed = PACKED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -31,7 +31,7 @@ pub fn packed(name: &'static str) -> PathBuf {
         .or_insert_with(|| {
             let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
             let out = plugins.join(format!("target/tmp/{name}-packed"));
-            let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            let output = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
                 .args(["run", "--manifest-path"])
                 .arg(plugins.join("Cargo.toml"))
                 .arg("--target-dir")
@@ -41,9 +41,14 @@ pub fn packed(name: &'static str) -> PathBuf {
                 .arg("--out")
                 .arg(&out)
                 .env_remove("CARGO_TARGET_DIR")
-                .status()
+                .output()
                 .expect("cargo runs");
-            assert!(status.success(), "plugins/first-party/{name} packs");
+            assert!(
+                output.status.success(),
+                "plugins/first-party/{name} does not pack ({}):\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
             out
         })
         .clone()

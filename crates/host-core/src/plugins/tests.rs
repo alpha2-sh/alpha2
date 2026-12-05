@@ -28,7 +28,7 @@ pub(super) fn built() -> &'static Built {
     static BUILT: OnceLock<Built> = OnceLock::new();
     BUILT.get_or_init(|| {
         let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let target_dir = plugins.join("target");
+        let target_dir = plugins.join("target").join("host-core-fixtures");
         for target in ["wasm32-unknown-unknown", TARGET] {
             let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
                 .args(["build", "--release", "--target", target, "--manifest-path"])
@@ -50,7 +50,10 @@ pub(super) fn built() -> &'static Built {
                 )
                 .status()
                 .expect("cargo runs");
-            assert!(status.success(), "the fixture plugins build for {target}");
+            assert!(
+                status.success(),
+                "the fixture plugins do not build for {target} ({status})"
+            );
         }
         let names = [
             "alpha2_plugin_fixture_digest",
@@ -90,7 +93,7 @@ impl Fetch for Local {
 
 /// A manifest entry for `path`, which lies under `built().dir`.
 fn entry(path: &Path) -> Value {
-    let bytes = std::fs::read(path).expect("artifact");
+    let bytes = std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let url = path
         .strip_prefix(&built().dir)
         .expect("under the manifest directory")

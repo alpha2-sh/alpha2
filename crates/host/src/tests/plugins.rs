@@ -13,7 +13,7 @@ fn built() -> &'static Path {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
     BUILT.get_or_init(|| {
         let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let target_dir = plugins.join("target");
+        let target_dir = plugins.join("target").join("host-fixtures");
         for target in ["wasm32-unknown-unknown", TARGET] {
             let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
                 .args(["build", "--release", "--target", target, "--manifest-path"])
@@ -35,7 +35,10 @@ fn built() -> &'static Path {
                 )
                 .status()
                 .expect("cargo runs");
-            assert!(status.success(), "the fixture plugins build for {target}");
+            assert!(
+                status.success(),
+                "the fixture plugins do not build for {target} ({status})"
+            );
         }
         target_dir
     })
@@ -66,7 +69,8 @@ fn plugin_dir(dir: &Path, name: &str, wasm: bool, native: bool) -> (PathBuf, Str
     let library = format!("alpha2_plugin_fixture_{name}");
     let mut artifacts = Vec::new();
     let mut place = |from: PathBuf, url: String, target: &str, kind: &str| {
-        let bytes = std::fs::read(&from).expect("artifact");
+        let bytes =
+            std::fs::read(&from).unwrap_or_else(|error| panic!("{}: {error}", from.display()));
         let to = dir.join(&url);
         std::fs::create_dir_all(to.parent().expect("parent")).expect("dir");
         std::fs::write(&to, &bytes).expect("copy");
