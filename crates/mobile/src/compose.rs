@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use alpha2_compose::diagnose::{SpecOptions, TemplateOptions};
+
 use crate::{Alpha2Error, FontFile};
 
 /// A compose error as `INVALID_INPUT`, its one problem `path: problem`.
@@ -63,7 +65,7 @@ pub fn compose_data_schema(template_json: String) -> Result<String, Alpha2Error>
     alpha2_compose::data_schema_json(&template_json).map_err(|error| refused(&error))
 }
 
-/// A template's problems as a JSON list of `{path, code, message, severity}`; `data_json` may be
+/// A template's problems as a JSON list of diagnostics (codes `template.*`); `data_json` may be
 /// empty for none.
 ///
 /// # Errors
@@ -76,6 +78,58 @@ pub fn compose_lint(
 ) -> Result<String, Alpha2Error> {
     alpha2_compose::lint_json(&template_json, &data_json, &options_json)
         .map_err(|error| refused(&error))
+}
+
+/// Every problem in a compose spec given as text, as the diagnostics report's JSON.
+/// `options_json` is `{fix?, text?, excerpt?, limit?, facts?, templates?, theme?}`, or empty for
+/// none; text that must fit is measured with `fonts`, the first face of each.
+///
+/// # Errors
+/// `InvalidInput` for options that do not parse.
+#[uniffi::export]
+pub fn diagnose_spec(
+    spec_json: String,
+    options_json: String,
+    fonts: Vec<FontFile>,
+) -> Result<String, Alpha2Error> {
+    let mut options: SpecOptions =
+        serde_json::from_str(or_none(&options_json)).map_err(|error| refused_options(&error))?;
+    options.fonts = fonts
+        .into_iter()
+        .map(|font| Arc::<[u8]>::from(font.bytes))
+        .collect();
+    report_json(&alpha2_compose::diagnose_spec(&spec_json, &options))
+}
+
+/// Every problem in a compose template given as text, as the diagnostics report's JSON.
+/// `options_json` is `{fix?, text?, excerpt?, limit?, data?, templates?}`, or empty for none.
+///
+/// # Errors
+/// `InvalidInput` for options that do not parse.
+#[uniffi::export]
+pub fn diagnose_template(
+    template_json: String,
+    options_json: String,
+) -> Result<String, Alpha2Error> {
+    let options: TemplateOptions =
+        serde_json::from_str(or_none(&options_json)).map_err(|error| refused_options(&error))?;
+    report_json(&alpha2_compose::diagnose_template(&template_json, &options))
+}
+
+fn or_none(json: &str) -> &str {
+    if json.trim().is_empty() { "{}" } else { json }
+}
+
+fn refused_options(error: &serde_json::Error) -> Alpha2Error {
+    Alpha2Error::invalid(format!("options: {error}"))
+}
+
+fn report_json(report: &alpha2_diagnose::Report) -> Result<String, Alpha2Error> {
+    serde_json::to_string(report).map_err(|error| Alpha2Error::Failed {
+        details: None,
+        code: "INTERNAL".into(),
+        reason: error.to_string(),
+    })
 }
 
 /// The 1st-party `alpha2/` templates, as a JSON list.

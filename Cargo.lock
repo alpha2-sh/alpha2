@@ -200,6 +200,7 @@ dependencies = [
 name = "alpha2-compose"
 version = "0.9.0"
 dependencies = [
+ "alpha2-diagnose",
  "alpha2-eval",
  "alpha2-layout",
  "alpha2-media",
@@ -238,10 +239,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "alpha2-diagnose"
+version = "0.9.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "alpha2-engine"
 version = "0.9.0"
 dependencies = [
  "alpha2-audio",
+ "alpha2-compose",
+ "alpha2-diagnose",
  "alpha2-eval",
  "alpha2-geometry",
  "alpha2-golden-support",
@@ -527,6 +539,7 @@ dependencies = [
  "alpha2-audio",
  "alpha2-compose",
  "alpha2-container",
+ "alpha2-diagnose",
  "alpha2-engine",
  "alpha2-eval",
  "alpha2-extensions",
@@ -559,6 +572,7 @@ dependencies = [
 name = "alpha2-model"
 version = "0.9.0"
 dependencies = [
+ "alpha2-diagnose",
  "alpha2-media",
  "alpha2-scaling-support",
  "alpha2-time",
@@ -649,6 +663,7 @@ name = "alpha2-python"
 version = "0.9.0"
 dependencies = [
  "alpha2-compose",
+ "alpha2-diagnose",
  "alpha2-eval",
  "alpha2-layout",
  "alpha2-media",

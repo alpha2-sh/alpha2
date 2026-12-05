@@ -822,3 +822,12 @@ pub fn plugin_manifest_json_schema() -> serde_json::Value {
 
 /// Where the plugin manifest schema is published.
 pub const PLUGIN_MANIFEST_SCHEMA_ID: &str = "https://alpha2.sh/schema/plugin-manifest.v1.json";
+
+/// The plugin manifest schema without its prose, as the diagnostics walker embeds it.
+#[cfg(feature = "schema")]
+#[must_use]
+pub fn plugin_manifest_shape_json() -> serde_json::Value {
+    let mut value = plugin_manifest_json_schema();
+    alpha2_model::strip_json_schema_prose(&mut value);
+    value
+}

@@ -196,7 +196,7 @@ def test_validation_is_the_engines_and_names_what_it_refuses() -> None:
     assert validate_project(project) == []
     assert validate_project({**project, "schema_version": 999}) != []
     [problem] = validate_project({**project, "settings": {**project["settings"], "width": 0}})
-    assert problem == "invalid project: canvas dimensions must be positive"
+    assert problem == "project.settings.width: canvas dimensions must be positive"
     assert validate_project({**project, "name": float("nan")})[0].startswith(
         "project cannot be written as JSON"
     )

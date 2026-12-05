@@ -29,7 +29,7 @@ except ImportError as _refused:
         ) from _refused
     raise
 
-from . import compose, edit, layout, reference, schemas, shapes
+from . import compose, diagnostics, edit, layout, reference, schemas, shapes
 from . import effect_values as fx
 from ._native import __version__
 from .builder import (
@@ -62,6 +62,7 @@ from .client import (
     still,
     stills,
 )
+from .diagnostics import diagnose_project
 from .errors import (
     Alpha2AbortError,
     Alpha2ComposeError,
@@ -155,6 +156,8 @@ __all__ = [
     "conform",
     "constant",
     "cubic_bezier",
+    "diagnose_project",
+    "diagnostics",
     "easing_points",
     "edit",
     "effect",

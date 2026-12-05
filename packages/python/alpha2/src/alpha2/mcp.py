@@ -30,6 +30,7 @@ from . import reference as _reference
 from . import schemas as _schemas
 from .builder import TICKS_PER_SECOND, seconds_to_ticks, ticks
 from .client import _URL_SCHEME, HostClient, _absolute
+from .diagnostics import Report, diagnose_project
 from .errors import Alpha2ComposeError, Alpha2HostError, Alpha2InternalError
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -42,8 +43,9 @@ alpha2 renders videos from JSON. To make one from a template: `templates` lists 
 `template_data_schema` says what a template's data takes, `bind_template` or `check` tries the
 data, and `render_frame` shows a frame before `render_video` writes the file. To write a spec
 yourself, read `compose_reference` (no arguments first, then one node type at a time). A spec,
-template or data that does not compile names where: fix that path and try again. To read or fix a
-project document, such as one `describe_project` reports on, read `project_reference`."""
+template or data that does not compile is answered with diagnostics: each names a code, a path and,
+where it can be known, help and a fix; fix those and try again. `describe_project` diagnoses a
+project document (the engine's format); `project_reference` explains its definitions."""
 
 
 class ToolError(Exception):
@@ -196,8 +198,7 @@ def _ticks(arguments: Mapping[str, Any], name: str) -> int | None:
     return seconds_to_ticks(value)
 
 
-def _read_json(path: str, what: str, shown: str | None = None) -> Any:
-    """The JSON document in the regular file at ``path``, which messages call ``shown``."""
+def _read_text(path: str, what: str, shown: str | None = None) -> str:
     shown = path if shown is None else shown
     limit = _native.MAX_PROJECT_JSON_BYTES
     try:
@@ -213,9 +214,41 @@ def _read_json(path: str, what: str, shown: str | None = None) -> Any:
     if len(data) > limit:
         raise ToolError(f"the {what} {shown} is larger than {limit} bytes")
     try:
-        return json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as error:
         raise ToolError(f"the {what} {shown} is not JSON: {error}") from None
+
+
+def _read_json(path: str, what: str, shown: str | None = None) -> Any:
+    """The JSON document in the regular file at ``path``, which messages call ``shown``."""
+    shown = path if shown is None else shown
+    text = _read_text(path, what, shown)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ToolError(f"the {what} {shown} is not JSON: {error}") from None
+
+
+def _parsed(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+@dataclass
+class _Diagnosed:
+    """A result whose ``text`` is a diagnostics rendering: answered first, as a model reads it."""
+
+    result: dict[str, Any]
+
+
+def _diagnosed(report: Report, **fields: Any) -> dict[str, Any]:
+    answer = {**fields, "valid": report["valid"], "diagnostics": report["diagnostics"]}
+    if report["omitted"]:
+        answer["omitted"] = report["omitted"]
+    answer["text"] = report.get("text", "")
+    return answer
 
 
 def _under(path: str, root: str) -> bool:
@@ -293,6 +326,9 @@ class Server:
     def read_json(self, path: str, what: str) -> Any:
         return _read_json(self.readable(path), what, path)
 
+    def read_text(self, path: str, what: str) -> str:
+        return _read_text(self.readable(path), what, path)
+
     def all_templates(self) -> list[dict[str, Any]]:
         return [*self.templates, *_compose.TEMPLATES]
 
@@ -314,7 +350,15 @@ class Server:
         """The spec ``arguments`` names, as ``spec`` or as ``template`` bound to ``data``."""
         if "spec" in arguments:
             value = arguments["spec"]
-            spec = self.read_json(value, "spec") if isinstance(value, str) else value
+            if isinstance(value, str):
+                text = self.read_text(value, "spec")
+                spec = _parsed(text)
+                if spec is None:
+                    raise self.diagnosed(
+                        _compose.diagnose(text, kind="spec", text=True, templates=self.templates)
+                    )
+            else:
+                spec = value
             if not isinstance(spec, dict):
                 raise ToolError("spec is an object or the path of a JSON file holding one")
             return spec
@@ -331,13 +375,58 @@ class Server:
         return _compose.bind(template, data, templates=self.templates)
 
     def compiled(self, arguments: Mapping[str, Any]) -> _compose.Compiled:
-        spec = self.spec(arguments)
-        if self.templates:
-            spec = _compose.bind(spec, templates=self.templates)
-        needed = _compose.requirements(spec)
+        try:
+            spec = self.spec(arguments)
+            if self.templates:
+                spec = _compose.bind(spec, templates=self.templates)
+        except Alpha2ComposeError as error:
+            raise self.unbound(error, arguments) from None
+        try:
+            needed = _compose.requirements(spec)
+        except Alpha2ComposeError as error:
+            raise self.refused(error, spec, None) from None
         for path in [entry["path"] for entry in needed["media"]] + list(needed["texts"]):
             self.readable(path)
-        return _compose.compile(spec, fonts=self.fonts, client=self.client())
+        facts = _compose.gather_facts(spec, client=self.client())
+        try:
+            return _compose.compile(spec, facts=facts, fonts=self.fonts, client=self.client())
+        except Alpha2ComposeError as error:
+            raise self.refused(error, spec, facts) from None
+
+    def diagnosed(self, report: Report, error: Alpha2ComposeError | None = None) -> ToolError:
+        """A refusal answered with ``report``'s diagnostics, text first; ``error`` alone when the
+        report finds no error."""
+        if error is not None and report["valid"]:
+            return ToolError(str(error), {"path": error.path, "problem": error.problem})
+        fields = {} if error is None else {"path": error.path, "problem": error.problem}
+        details = _diagnosed(report, **fields)
+        return ToolError(details["text"].rstrip("\n"), details)
+
+    def refused(
+        self, error: Alpha2ComposeError, spec: Mapping[str, Any], facts: Mapping[str, Any] | None
+    ) -> ToolError:
+        """The compiler's refusal of ``spec`` as the diagnostics of the spec."""
+        report = _compose.diagnose(
+            spec, kind="spec", text=True, facts=facts, fonts=self.fonts, templates=self.templates
+        )
+        return self.diagnosed(report, error)
+
+    def unbound(self, error: Alpha2ComposeError, arguments: Mapping[str, Any]) -> ToolError:
+        """A template or spec that does not bind, as the diagnostics of what was given."""
+        if "template" in arguments and "spec" not in arguments:
+            document: Mapping[str, Any] = self.template(arguments["template"])
+            report = _compose.diagnose(
+                document,
+                kind="template",
+                text=True,
+                data=arguments.get("data", {}),
+                templates=self.templates,
+            )
+        else:
+            report = _compose.diagnose(
+                self.spec(arguments), kind="spec", text=True, templates=self.templates
+            )
+        return self.diagnosed(report, error)
 
     def renderable(self, arguments: Mapping[str, Any]) -> _compose.Compiled:
         """The compiled spec, refused when a file it reads lies outside the roots or its canvas
@@ -407,10 +496,15 @@ class Server:
         return {"spec": _compose.bind(template, arguments.get("data", {}), **options)}
 
     def lint_template(self, arguments: dict[str, Any]) -> Any:
-        issues = _compose.lint(
-            self.template(arguments["template"]), arguments.get("data"), templates=self.templates
+        template = self.template(arguments["template"])
+        report = _compose.diagnose(
+            template,
+            kind="template",
+            text=True,
+            data=arguments.get("data"),
+            templates=self.templates,
         )
-        return {"issues": issues}
+        return _Diagnosed(_diagnosed(report))
 
     def compose_reference(self, arguments: dict[str, Any]) -> Any:
         if "node" in arguments:
@@ -491,11 +585,21 @@ class Server:
 
     def describe_project(self, arguments: dict[str, Any]) -> Any:
         value = arguments["project"]
-        project = self.read_json(value, "project") if isinstance(value, str) else value
-        if not isinstance(project, dict):
+        fix = arguments.get("fix", False)
+        if not isinstance(fix, bool):
+            raise ToolError("fix is true or false")
+        if isinstance(value, str):
+            text = self.read_text(value, "project")
+        elif isinstance(value, dict):
+            text = json.dumps(value, ensure_ascii=False)
+        else:
             raise ToolError("project is an object or the path of a JSON file holding one")
-        problems = _native.validate_project_json(json.dumps(project))
-        return {"summary": _summary(project), "problems": problems}
+        report = diagnose_project(text, fix=fix, text=True)
+        project = _parsed(report.get("fixed", text))
+        answer = _diagnosed(report, summary=_summary(project if isinstance(project, dict) else {}))
+        if "fixed" in report:
+            answer["fixed"] = project if project is not None else report["fixed"]
+        return _Diagnosed(answer)
 
     def render_frame(self, arguments: dict[str, Any]) -> Any:
         output = arguments.get("output")
@@ -595,9 +699,9 @@ class Server:
             Tool(
                 "lint_template",
                 "Lint a template",
-                "A template's problems: unknown or unused parameters, literal media, colors or "
-                "words that belong in its data, and whether it binds (to `data`, or to sample "
-                "data).",
+                "A template's problems as diagnostics, text first: unknown or unused "
+                "parameters, literal media, colors or words that belong in its data, and "
+                "whether it binds (to `data`, or to sample data).",
                 _object({"template": _TEMPLATE, "data": _DATA}, ["template"]),
                 self.lint_template,
             ),
@@ -646,7 +750,8 @@ class Server:
                 "Check a spec",
                 "Compiles a spec (or a template with its data) without rendering: its size, "
                 "length, tracks and media, and what the compiler could not do as asked. Reads "
-                "the media the spec names.",
+                "the media the spec names. A spec that does not compile is answered with its "
+                "diagnostics, text first.",
                 _object(_SOURCE),
                 self.check,
             ),
@@ -654,14 +759,21 @@ class Server:
                 "describe_project",
                 "Describe a project",
                 "Summarizes an alpha2 project document (the engine's format, not a compose "
-                "spec) and lists why it is invalid, if it is.",
+                "spec) and diagnoses it: every problem, each with a code, a path and, where it "
+                "can be known, help and a fix, as text first; likely mistakes in a valid one "
+                "are warnings. A file that is not quite JSON is read as far as it can be.",
                 _object(
                     {
                         "project": {
                             "description": "A project document, or the path of a JSON file "
                             "holding one.",
                             "type": ["object", "string"],
-                        }
+                        },
+                        "fix": {
+                            "type": "boolean",
+                            "description": "Apply every certain fix and diagnose the result, "
+                            "answered as `fixed`. Default false.",
+                        },
                     },
                     ["project"],
                 ),
@@ -722,6 +834,21 @@ class _Image:
 
 
 def _content(result: Any, structured: bool) -> dict[str, Any]:
+    if isinstance(result, _Diagnosed):
+        rest = {key: value for key, value in result.result.items() if key != "text"}
+        diagnosed: dict[str, Any] = {
+            "content": [
+                {"type": "text", "text": result.result["text"]},
+                {
+                    "type": "text",
+                    "text": json.dumps(rest, ensure_ascii=False, separators=(",", ":")),
+                },
+            ],
+            "isError": False,
+        }
+        if structured:
+            diagnosed["structuredContent"] = result.result
+        return diagnosed
     if isinstance(result, _Image):
         answer: dict[str, Any] = {
             "content": [

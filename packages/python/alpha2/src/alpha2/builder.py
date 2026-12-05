@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from . import _native
+from .diagnostics import diagnose_project
 
 if TYPE_CHECKING:
     from .types import (
@@ -159,7 +160,8 @@ def to_ticks(time: Time) -> int:
 
 
 def validate_project(project: Mapping[str, Any]) -> list[str]:
-    """What the engine's validator refuses in ``project``; empty when it is valid."""
+    """Why the engine refuses ``project``, one ``path: message`` line per error; empty when it is
+    valid. :func:`alpha2.diagnose_project` answers the same errors with codes, help and fixes."""
     try:
         text = json.dumps(project, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     except (TypeError, ValueError) as error:
@@ -167,16 +169,24 @@ def validate_project(project: Mapping[str, Any]) -> list[str]:
     return list(_native.validate_project_json(text))
 
 
+def _refusal(project: Mapping[str, Any], problems: list[str]) -> ValueError:
+    try:
+        report = diagnose_project(project, text=True)
+    except ValueError:
+        return ValueError("\n".join(problems))
+    return ValueError(report.get("text", "\n".join(problems)).rstrip("\n"))
+
+
 def lint_project(project: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Likely mistakes in a valid ``project``, from the engine's ``Project::lint``. Each issue is a
     dict whose ``kind`` names it, such as ``unreached_keyframe`` (often a keyframe in the wrong
     time base), ``hidden_clip`` or ``short_transition``. Issues never block an export.
 
-    Raises ``ValueError`` naming the problem for a project that does not validate.
+    Raises ``ValueError`` with the diagnostics' text for a project that does not validate.
     """
     problems = validate_project(project)
     if problems:
-        raise ValueError(f"invalid project: {'; '.join(problems)}")
+        raise _refusal(project, problems)
     text = json.dumps(project, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
     return cast("list[dict[str, Any]]", json.loads(_native.lint_project_json(text)))
 
@@ -384,7 +394,8 @@ class ProjectBuilder:
         return track
 
     def build(self) -> Project:
-        """The document. Raises ``ValueError`` naming the problem when it does not validate."""
+        """The document. Raises ``ValueError`` with the diagnostics' text rendering (every error,
+        its path and line, help and fixes) when it does not validate."""
         project: dict[str, Any] = {
             "schema_version": _native.SCHEMA_VERSION,
             "id": self._id,
@@ -397,7 +408,7 @@ class ProjectBuilder:
         project["timeline"] = {"tracks": [track._build() for track in self._tracks]}
         problems = validate_project(project)
         if problems:
-            raise ValueError(f"invalid project: {'; '.join(problems)}")
+            raise _refusal(project, problems)
         return cast("Project", project)
 
     def _track(

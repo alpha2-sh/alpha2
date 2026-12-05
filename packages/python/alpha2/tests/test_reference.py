@@ -14,6 +14,8 @@ def test_every_schema_file_parses_and_names_its_id() -> None:
         schemas.limits(),
         schemas.easing_presets(),
         schemas.plugin_manifest(),
+        schemas.diagnostics(),
+        schemas.diagnostic_codes(),
     ]
     assert all(isinstance(file, dict) and file for file in files)
     ids = [schema["$id"] for schema in files[:3]]
@@ -23,6 +25,8 @@ def test_every_schema_file_parses_and_names_its_id() -> None:
         "https://alpha2.sh/schema/compose-core.v1.json",
     ]
     assert schemas.project() is files[0]
+    assert schemas.diagnostics()["$id"] == "https://alpha2.sh/schema/diagnostics.v1.json"
+    assert schemas.diagnostic_codes()["shape.unknown_field"]["severity"] == "error"
 
 
 def test_the_embedded_core_schema_is_the_computed_one() -> None:

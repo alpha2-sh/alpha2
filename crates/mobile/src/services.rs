@@ -540,6 +540,28 @@ pub fn lint_project(project_json: String) -> Result<String, Alpha2Error> {
     })
 }
 
+/// Every problem in a project document given as text, as the diagnostics report's JSON (the
+/// browser module's `diagnoseProject`). `options_json` is `{fix?, text?, excerpt?, limit?}`, or
+/// empty for none.
+///
+/// # Errors
+/// `InvalidInput` for options that do not parse.
+#[uniffi::export]
+pub fn diagnose_project(project_json: String, options_json: String) -> Result<String, Alpha2Error> {
+    let options = if options_json.trim().is_empty() {
+        alpha2_model::DiagnoseOptions::default()
+    } else {
+        serde_json::from_str(&options_json)
+            .map_err(|error| Alpha2Error::invalid(format!("options: {error}")))?
+    };
+    let report = alpha2_model::diagnose_project(&project_json, &options);
+    serde_json::to_string(&report).map_err(|error| Alpha2Error::Failed {
+        details: None,
+        code: "INTERNAL".into(),
+        reason: error.to_string(),
+    })
+}
+
 /// The engine's effect and transition authoring catalog, as JSON.
 #[uniffi::export]
 #[must_use]

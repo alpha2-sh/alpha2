@@ -582,3 +582,170 @@ The built-in generators of the groups Noise, Patterns, with their parameters.
 - [`alpha2.generator.cellular-noise`](effects/generators.md#alpha2generatorcellular-noise) (also `cellular-noise`): Cellular Noise (Noise).
 - [`alpha2.generator.checkerboard`](effects/generators.md#alpha2generatorcheckerboard) (also `checkerboard`): Checkerboard (Patterns).
 - [`alpha2.generator.grid`](effects/generators.md#alpha2generatorgrid) (also `grid`): Grid (Patterns).
+
+## diagnostics
+
+### [Diagnostic codes](diagnostics/codes.md)
+
+Every code a diagnosis answers, with its severity, its level and what it means.
+
+- [`syntax.byte_order_mark`](diagnostics/codes.md#syntaxbyte_order_mark): The text starts with a byte-order mark.
+- [`syntax.code_fence`](diagnostics/codes.md#syntaxcode_fence): The document is wrapped in a Markdown code fence.
+- [`syntax.comment`](diagnostics/codes.md#syntaxcomment): The document holds a comment, which JSON does not allow.
+- [`syntax.control_character`](diagnostics/codes.md#syntaxcontrol_character): A string holds a raw control character, such as a line break, that JSON writes escaped.
+- [`syntax.cut`](diagnostics/codes.md#syntaxcut): The text ends inside the document; what was open was closed to check the rest.
+- [`syntax.foreign_literal`](diagnostics/codes.md#syntaxforeign_literal): A literal from another language: True, False, None, undefined.
+- [`syntax.invalid_escape`](diagnostics/codes.md#syntaxinvalid_escape): A string holds an escape JSON does not define.
+- [`syntax.lone_surrogate`](diagnostics/codes.md#syntaxlone_surrogate): A string escapes half of a UTF-16 surrogate pair.
+- [`syntax.missing_comma`](diagnostics/codes.md#syntaxmissing_comma): Two entries or items follow each other without a comma.
+- [`syntax.not_finite`](diagnostics/codes.md#syntaxnot_finite): NaN or an infinity, which JSON cannot write.
+- [`syntax.number_spelling`](diagnostics/codes.md#syntaxnumber_spelling): A number spelt in a way JSON does not allow: a leading plus or zero, or a bare decimal point.
+- [`syntax.single_quotes`](diagnostics/codes.md#syntaxsingle_quotes): A string or key is written in single quotes.
+- [`syntax.surrounding_text`](diagnostics/codes.md#syntaxsurrounding_text): Text that is not part of the document comes before or after it.
+- [`syntax.too_deep`](diagnostics/codes.md#syntaxtoo_deep): Arrays and objects nest deeper than the reader accepts.
+- [`syntax.trailing_comma`](diagnostics/codes.md#syntaxtrailing_comma): A comma follows the last entry or item of an object or array.
+- [`syntax.unquoted_key`](diagnostics/codes.md#syntaxunquoted_key): An object key is written without quotes.
+- [`syntax.unreadable`](diagnostics/codes.md#syntaxunreadable): The text cannot be read as a document from this place on.
+- [`shape.missing_field`](diagnostics/codes.md#shapemissing_field): An object lacks a field its type requires.
+- [`shape.missing_tag`](diagnostics/codes.md#shapemissing_tag): A tagged object lacks the field that names its kind.
+- [`shape.no_form`](diagnostics/codes.md#shapeno_form): A value fits none of the forms its place takes.
+- [`shape.not_integer`](diagnostics/codes.md#shapenot_integer): An integer field holds a number with a fraction or an exponent.
+- [`shape.not_one_of`](diagnostics/codes.md#shapenot_one_of): A value is not one of the values its place takes.
+- [`shape.out_of_range`](diagnostics/codes.md#shapeout_of_range): A number lies outside the range its place takes.
+- [`shape.repeated_field`](diagnostics/codes.md#shaperepeated_field): An object gives one of its fields more than once.
+- [`shape.too_deep`](diagnostics/codes.md#shapetoo_deep): Arrays and objects nest deeper than the checker follows.
+- [`shape.too_few`](diagnostics/codes.md#shapetoo_few): An array holds fewer items than its place takes.
+- [`shape.too_long`](diagnostics/codes.md#shapetoo_long): A string is longer than its place takes.
+- [`shape.too_many`](diagnostics/codes.md#shapetoo_many): An array or object holds more items or fields than its place takes.
+- [`shape.too_short`](diagnostics/codes.md#shapetoo_short): A string is shorter than its place takes.
+- [`shape.unknown_field`](diagnostics/codes.md#shapeunknown_field): An object has a field its type does not define.
+- [`shape.unknown_tag`](diagnostics/codes.md#shapeunknown_tag): A tagged object names a kind its place does not take.
+- [`shape.wrong_type`](diagnostics/codes.md#shapewrong_type): A value is of a JSON type its place does not take.
+- [`load.refused`](diagnostics/codes.md#loadrefused): The engine's parser refuses the document at this place.
+- [`load.too_large`](diagnostics/codes.md#loadtoo_large): The document is larger than the engine reads.
+- [`load.unsupported_version`](diagnostics/codes.md#loadunsupported_version): The document is of a schema version this build does not read.
+- [`model.audio_on_image`](diagnostics/codes.md#modelaudio_on_image): A still image source says it has audio, which no image holds.
+- [`model.audio_routing_cycle`](diagnostics/codes.md#modelaudio_routing_cycle): Outputs, sends and effect keys lead from a track or bus back to itself.
+- [`model.canvas_dimension_too_large`](diagnostics/codes.md#modelcanvas_dimension_too_large): A canvas edge exceeds the portable GPU-independent limit.
+- [`model.canvas_pixel_budget_exceeded`](diagnostics/codes.md#modelcanvas_pixel_budget_exceeded): The canvas area exceeds the bounded pixel budget.
+- [`model.composition_cycle`](diagnostics/codes.md#modelcomposition_cycle): A node depends on its own output.
+- [`model.composition_nested_too_deep`](diagnostics/codes.md#modelcomposition_nested_too_deep): Compositions nest, through group nodes, composition sources or time offset nodes, more than `MAX_COMPOSITION_DEPTH` deep.
+- [`model.composition_uses_itself`](diagnostics/codes.md#modelcomposition_uses_itself): A composition uses itself through group nodes or composition sources.
+- [`model.contradictory_color`](diagnostics/codes.md#modelcontradictory_color): A source declares a color whose dynamic range contradicts its transfer (HDR is exactly a PQ or HLG transfer).
+- [`model.duplicate_audio_bus`](diagnostics/codes.md#modelduplicate_audio_bus): Two buses share an id.
+- [`model.duplicate_clip_id`](diagnostics/codes.md#modelduplicate_clip_id): Two clips share one ID.
+- [`model.duplicate_composition_id`](diagnostics/codes.md#modelduplicate_composition_id): Two compositions share one ID.
+- [`model.duplicate_data_set_id`](diagnostics/codes.md#modelduplicate_data_set_id): Two data sets share one ID.
+- [`model.duplicate_effect_resource_id`](diagnostics/codes.md#modelduplicate_effect_resource_id): Two effect resources share one ID.
+- [`model.duplicate_node_id`](diagnostics/codes.md#modelduplicate_node_id): Two nodes of one composition share an ID.
+- [`model.duplicate_source_id`](diagnostics/codes.md#modelduplicate_source_id): Two sources share one ID.
+- [`model.duplicate_track_id`](diagnostics/codes.md#modelduplicate_track_id): Two tracks share one ID.
+- [`model.duplicate_transition`](diagnostics/codes.md#modelduplicate_transition): Two clips have more than one transition between them, in either direction.
+- [`model.empty_clip_range`](diagnostics/codes.md#modelempty_clip_range): A clip has an empty source or timeline range.
+- [`model.empty_effect_resource_locator`](diagnostics/codes.md#modelempty_effect_resource_locator): An effect resource locator was empty.
+- [`model.empty_identifier`](diagnostics/codes.md#modelempty_identifier): At least one ID was empty.
+- [`model.empty_locator`](diagnostics/codes.md#modelempty_locator): A source locator was empty.
+- [`model.frame_draws_too_many_nodes`](diagnostics/codes.md#modelframe_draws_too_many_nodes): The clips at one instant draw more than `MAX_FRAME_INLINED_NODES` composition nodes together.
+- [`model.incompatible_clip_source`](diagnostics/codes.md#modelincompatible_clip_source): A source cannot be placed on the selected track kind.
+- [`model.invalid_adjustment_source`](diagnostics/codes.md#modelinvalid_adjustment_source): An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider or audio.
+- [`model.invalid_adjustment_transition`](diagnostics/codes.md#modelinvalid_adjustment_transition): A transition from or to an adjustment clip is not `alpha2.transition.fade`.
+- [`model.invalid_audio_bus`](diagnostics/codes.md#modelinvalid_audio_bus): A bus has an invalid gain, pan or effect parameter, or too many sends.
+- [`model.invalid_audio_properties`](diagnostics/codes.md#modelinvalid_audio_properties): A clip has an invalid gain, pan, fade, or audio effect parameter.
+- [`model.invalid_audio_send`](diagnostics/codes.md#modelinvalid_audio_send): A send has an invalid gain.
+- [`model.invalid_background`](diagnostics/codes.md#modelinvalid_background): A background component is non-finite or outside `0..=1`.
+- [`model.invalid_caption_cue_style`](diagnostics/codes.md#modelinvalid_caption_cue_style): A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections.
+- [`model.invalid_captions`](diagnostics/codes.md#modelinvalid_captions): A caption track has no captions, has clips or transitions, or has invalid cues or style; or another track has captions.
+- [`model.invalid_clip_composition`](diagnostics/codes.md#modelinvalid_clip_composition): A clip's composition has a non-positive scale, reaches a composition time past `MAX_SERIALIZED_TICKS` before the clip ends, or is on an audio clip.
+- [`model.invalid_clip_mask`](diagnostics/codes.md#modelinvalid_clip_mask): A clip has more than `MAX_CLIP_MASKS` masks, a mask with a negative or non-finite value, or masks on an audio track.
+- [`model.invalid_clip_transition`](diagnostics/codes.md#modelinvalid_clip_transition): A transition is not contained in two distinct visual clips on its track.
+- [`model.invalid_color_pipeline`](diagnostics/codes.md#modelinvalid_color_pipeline): The color pipeline's HDR peak is outside `HDR_PEAK_NITS_RANGE`.
+- [`model.invalid_composition_ports`](diagnostics/codes.md#modelinvalid_composition_ports): A composition's group inputs are unnamed, repeated or too many, or a control names no effect setting of its nodes or repeats one.
+- [`model.invalid_composition_source`](diagnostics/codes.md#modelinvalid_composition_source): A composition source names an absent composition, or has what only a host-supplied source has.
+- [`model.invalid_data_binding`](diagnostics/codes.md#modelinvalid_data_binding): A data binding, correction or caption words reference is unusable where it sits.
+- [`model.invalid_data_set`](diagnostics/codes.md#modelinvalid_data_set): A data set breaks a rule of its kind.
+- [`model.invalid_effect`](diagnostics/codes.md#modelinvalid_effect): An effect, transition or generator under `BUILTIN_EFFECT_PREFIX` that does not match its built-in definition.
+- [`model.invalid_fingerprint`](diagnostics/codes.md#modelinvalid_fingerprint): A source's fingerprint is malformed, or a generated source has one.
+- [`model.invalid_frame_interpolation`](diagnostics/codes.md#modelinvalid_frame_interpolation): A clip outside a video track sets a frame interpolation.
+- [`model.invalid_generator`](diagnostics/codes.md#modelinvalid_generator): A generated source has no valid generator, or has a locator, color metadata or audio; or another source has a generator.
+- [`model.invalid_layout`](diagnostics/codes.md#modelinvalid_layout): A layout tree breaks a limit or structure rule, has a value out of range, or has keyframes that cannot interpolate.
+- [`model.invalid_master_audio`](diagnostics/codes.md#modelinvalid_master_audio): The project master bus has an invalid gain, effect, or limiter parameter.
+- [`model.invalid_matte`](diagnostics/codes.md#modelinvalid_matte): A clip's matte names no visual clip, itself, a clip with its own matte, an adjustment clip, or a clip in a transition; or an audio or adjustment clip has a matte.
+- [`model.invalid_node`](diagnostics/codes.md#modelinvalid_node): A node has an invalid setting: effect identity, version, parameter or value; transform, progress, opacity or mask out of range; too many merge layers or masks; or a bypass on a node without inputs.
+- [`model.invalid_node_id`](diagnostics/codes.md#modelinvalid_node_id): A node ID contains `/`, which is reserved for joining the IDs of inlined group and media nodes.
+- [`model.invalid_node_source`](diagnostics/codes.md#modelinvalid_node_source): A media node names an absent source or one that is not visual.
+- [`model.invalid_provider`](diagnostics/codes.md#modelinvalid_provider): A source's provider does not fit it (wrong source kind, audio, or incoherent settings), or a generated source has one.
+- [`model.invalid_shape`](diagnostics/codes.md#modelinvalid_shape): A shapes content tree or mask outline breaks a limit, has a value out of range, or has keyframes that cannot interpolate.
+- [`model.invalid_shutter`](diagnostics/codes.md#modelinvalid_shutter): A field of the project's shutter is out of range.
+- [`model.invalid_text_run_style`](diagnostics/codes.md#modelinvalid_text_run_style): A text generator's run has a style out of range once applied, or the runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections from this run on.
+- [`model.invalid_time_map`](diagnostics/codes.md#modelinvalid_time_map): A clip's time map cannot be played: a freeze outside the source range, or a curve with unusable keyframes.
+- [`model.invalid_time_offset`](diagnostics/codes.md#modelinvalid_time_offset): A time offset node reads what has no other time.
+- [`model.invalid_track_audio`](diagnostics/codes.md#modelinvalid_track_audio): A track bus has an invalid gain, pan or effect parameter, or too many sends.
+- [`model.invalid_visual_properties`](diagnostics/codes.md#modelinvalid_visual_properties): A visual clip has non-finite values, invalid opacity, or unordered keyframes.
+- [`model.negative_clip_range`](diagnostics/codes.md#modelnegative_clip_range): A clip starts before the project or source timeline origin.
+- [`model.overlapping_clips`](diagnostics/codes.md#modeloverlapping_clips): Two clips overlap without one transition covering their intersection.
+- [`model.too_many_audio_buses`](diagnostics/codes.md#modeltoo_many_audio_buses): The project holds more buses than `MAX_AUDIO_BUSES`.
+- [`model.too_many_audio_effects`](diagnostics/codes.md#modeltoo_many_audio_effects): More audio effects hold state at once than `MAX_AUDIO_EFFECTS`.
+- [`model.too_many_caption_cues`](diagnostics/codes.md#modeltoo_many_caption_cues): A caption track holds more than `MAX_CLIPS_PER_TRACK` cues.
+- [`model.too_many_clips`](diagnostics/codes.md#modeltoo_many_clips): The timeline contains too many clips in total.
+- [`model.too_many_clips_on_track`](diagnostics/codes.md#modeltoo_many_clips_on_track): One track contains too many clips.
+- [`model.too_many_composition_nodes`](diagnostics/codes.md#modeltoo_many_composition_nodes): A composition has more nodes than the renderer will schedule.
+- [`model.too_many_compositions`](diagnostics/codes.md#modeltoo_many_compositions): The project contains too many compositions.
+- [`model.too_many_data_sets`](diagnostics/codes.md#modeltoo_many_data_sets): The project has more than `MAX_DATA_SETS` data sets.
+- [`model.too_many_derived_cues`](diagnostics/codes.md#modeltoo_many_derived_cues): A caption track derives more than `MAX_DERIVED_CUES` cues from its words, or maps more than `MAX_DATA_WORDS` words through its clips.
+- [`model.too_many_effect_resources`](diagnostics/codes.md#modeltoo_many_effect_resources): The project has more than `MAX_EFFECT_RESOURCES` effect resources.
+- [`model.too_many_inlined_nodes`](diagnostics/codes.md#modeltoo_many_inlined_nodes): The compositions draw more than `MAX_INLINED_NODES` nodes, counting each group node and composition-source media node as the nodes it draws and each time offset node as the nodes it draws again.
+- [`model.too_many_loop_passes`](diagnostics/codes.md#modeltoo_many_loop_passes): A looping clip makes more than `MAX_LOOP_PASSES` passes.
+- [`model.too_many_sources`](diagnostics/codes.md#modeltoo_many_sources): The source table exceeds the bounded project resource budget.
+- [`model.too_many_tracks`](diagnostics/codes.md#modeltoo_many_tracks): The timeline contains too many tracks.
+- [`model.too_many_transitions`](diagnostics/codes.md#modeltoo_many_transitions): One track contains too many transitions.
+- [`model.too_much_audio_delay`](diagnostics/codes.md#modeltoo_much_audio_delay): The audio effects hold more than `MAX_AUDIO_DELAY_MS` of delay at once.
+- [`model.transition_cycle`](diagnostics/codes.md#modeltransition_cycle): Transitions active at one instant lead from clip to clip in a circle, leaving no clip to show.
+- [`model.unknown_audio_bus`](diagnostics/codes.md#modelunknown_audio_bus): An output or send names a bus the project does not have.
+- [`model.unknown_audio_sidechain`](diagnostics/codes.md#modelunknown_audio_sidechain): An effect's `sidechain` names a track or bus the project does not have.
+- [`model.unknown_caption_style`](diagnostics/codes.md#modelunknown_caption_style): A caption cue names a style its track does not have.
+- [`model.unknown_clip_source`](diagnostics/codes.md#modelunknown_clip_source): A clip refers to an absent source.
+- [`model.unknown_composition`](diagnostics/codes.md#modelunknown_composition): A clip names an absent composition.
+- [`model.unknown_composition_output`](diagnostics/codes.md#modelunknown_composition_output): A composition's output names a node it does not have.
+- [`model.unknown_effect_resource`](diagnostics/codes.md#modelunknown_effect_resource): A clip effect references an absent effect resource.
+- [`model.unknown_group_composition`](diagnostics/codes.md#modelunknown_group_composition): A group node names an absent composition.
+- [`model.unknown_node_input`](diagnostics/codes.md#modelunknown_node_input): A node input names a node its composition does not have.
+- [`model.unknown_node_resource`](diagnostics/codes.md#modelunknown_node_resource): A node's effect references an absent effect resource.
+- [`model.unknown_source_resource`](diagnostics/codes.md#modelunknown_source_resource): A generated source's effect generator references an absent effect resource.
+- [`model.unsupported_sample_rate`](diagnostics/codes.md#modelunsupported_sample_rate): The project sample rate is outside the supported DSP interval.
+- [`model.unsupported_schema_version`](diagnostics/codes.md#modelunsupported_schema_version): This build cannot interpret the document version.
+- [`model.unwritable_time`](diagnostics/codes.md#modelunwritable_time): A time lies past `MAX_SERIALIZED_TICKS` either way, which no document holds.
+- [`model.zero_canvas_dimension`](diagnostics/codes.md#modelzero_canvas_dimension): Width or height was zero.
+- [`lint.captions_without_word_times`](diagnostics/codes.md#lintcaptions_without_word_times): A caption style that highlights words was given captions without word times, so they draw as bold.
+- [`lint.empty_subpath`](diagnostics/codes.md#lintempty_subpath): A path's subpath without vertices, which draws nothing.
+- [`lint.empty_text_animator`](diagnostics/codes.md#lintempty_text_animator): A text animator that sets no property, which changes nothing.
+- [`lint.hdr_source`](diagnostics/codes.md#linthdr_source): A high-dynamic-range source in a project whose color pipeline refuses HDR, so rendering it fails.
+- [`lint.hidden_clip`](diagnostics/codes.md#linthidden_clip): A clip wholly covered for its whole time by an opaque full-frame clip on a later track.
+- [`lint.highlight_without_timed_runs`](diagnostics/codes.md#linthighlight_without_timed_runs): A highlight over a text with no timed run, which draws nothing.
+- [`lint.many_shifted_reads`](diagnostics/codes.md#lintmany_shifted_reads): A clip whose composition reads one host-supplied video at more than four other times.
+- [`lint.motion_blur_without_motion`](diagnostics/codes.md#lintmotion_blur_without_motion): A clip or transform node marked for motion blur that does not move.
+- [`lint.off_frame_boundary`](diagnostics/codes.md#lintoff_frame_boundary): A boundary that is not where a project frame starts, so the change shows at the next frame.
+- [`lint.overlapping_motions`](diagnostics/codes.md#lintoverlapping_motions): A node is shorter than its entrance and exit, so they overlap or are cut short.
+- [`lint.paint_without_geometry`](diagnostics/codes.md#lintpaint_without_geometry): A fill or stroke with no geometry before it in its group, which paints nothing.
+- [`lint.short_transition`](diagnostics/codes.md#lintshort_transition): A transition no project frame shows as a mix.
+- [`lint.skipped_caption_blocks`](diagnostics/codes.md#lintskipped_caption_blocks): Blocks of a caption file that are not cues were skipped.
+- [`lint.stale_data`](diagnostics/codes.md#lintstale_data): A source-anchored data set made from other media than its source holds now.
+- [`lint.starts_after_end`](diagnostics/codes.md#lintstarts_after_end): A node starts after its parent or the video ends, so it is not shown.
+- [`lint.sub_frame_clip`](diagnostics/codes.md#lintsub_frame_clip): A clip on the timeline for less than one project frame.
+- [`lint.unreached_keyframe`](diagnostics/codes.md#lintunreached_keyframe): A keyframe that no shown time depends on.
+- [`lint.unused_caption_style`](diagnostics/codes.md#lintunused_caption_style): A caption style no cue names and no cue's speaker matches.
+- [`lint.unused_source`](diagnostics/codes.md#lintunused_source): A source no render reads.
+- [`compose.not_compiled`](diagnostics/codes.md#composenot_compiled): The spec names files and no facts about them were given, so it was parsed and not compiled.
+- [`compose.refused`](diagnostics/codes.md#composerefused): The compose compiler refuses the spec at this place.
+- [`template.bind`](diagnostics/codes.md#templatebind): The template does not bind to the data given, or to sample data.
+- [`template.header`](diagnostics/codes.md#templateheader): The template's `template` header is missing or malformed.
+- [`template.literal_color`](diagnostics/codes.md#templateliteral_color): The template holds a literal color, which it takes from its theme or data.
+- [`template.literal_media`](diagnostics/codes.md#templateliteral_media): The template holds a literal file, which it takes from its data.
+- [`template.literal_text`](diagnostics/codes.md#templateliteral_text): The template holds literal words, which it takes from its data.
+- [`template.param_type`](diagnostics/codes.md#templateparam_type): A directive names a parameter of a type it does not take.
+- [`template.params`](diagnostics/codes.md#templateparams): A parameter declaration is malformed or repeated.
+- [`template.spec`](diagnostics/codes.md#templatespec): The template binds to a spec or node that does not parse.
+- [`template.unknown_param`](diagnostics/codes.md#templateunknown_param): The template names a parameter it does not declare.
+- [`template.unused_param`](diagnostics/codes.md#templateunused_param): A declared parameter is never used.
+- [`manifest.refused`](diagnostics/codes.md#manifestrefused): The plugin manifest parser refuses the manifest at this place.
+- [`manifest.too_large`](diagnostics/codes.md#manifesttoo_large): The manifest is longer than a manifest may be; nothing else was checked.
+- [`manifest.unsupported_abi`](diagnostics/codes.md#manifestunsupported_abi): The manifest names another version of the plugin ABI than this build implements; nothing else was checked.

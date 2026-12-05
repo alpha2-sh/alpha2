@@ -406,7 +406,7 @@ fn karaoke_preset_highlights_the_active_word() {
     assert!(
         warnings
             .iter()
-            .any(|warning| warning.contains("draw as bold")),
+            .any(|warning| warning.message.contains("draw as bold")),
         "{warnings:?}"
     );
 }

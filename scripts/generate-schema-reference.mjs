@@ -12,6 +12,7 @@ import { dirname, join, relative } from "node:path";
 
 import {
   COMPOSE_REFERENCE,
+  DIAGNOSTICS_REFERENCE,
   EFFECT_FILES,
   PROJECT_REFERENCE,
 } from "./lib/reference-groups.mjs";
@@ -20,6 +21,7 @@ import {
   README,
   indexMarkdown,
   renderComposeTopic,
+  renderDiagnosticsTopic,
   renderEffectsTopic,
   renderSchemaTopic,
   topicFiles,
@@ -54,10 +56,16 @@ const effects = renderEffectsTopic(
   EFFECT_FILES,
   placements,
 );
+const diagnostics = renderDiagnosticsTopic(
+  read("diagnostic-codes.v1.json"),
+  DIAGNOSTICS_REFERENCE,
+  placements,
+);
 const topics = [
   topicIndex("project", project),
   topicIndex("compose", compose),
   topicIndex("effects", effects),
+  topicIndex("diagnostics", diagnostics),
 ];
 
 const files = new Map([
@@ -65,6 +73,7 @@ const files = new Map([
   ...topicFiles("project", "schema/project.v1.schema.json", project),
   ...topicFiles("compose", "schema/compose-core.v1.schema.json", compose),
   ...topicFiles("effects", "schema/effects.v1.json", effects),
+  ...topicFiles("diagnostics", "schema/diagnostic-codes.v1.json", diagnostics),
   ["index.md", indexMarkdown(topics, placements)],
   [
     "index.json",

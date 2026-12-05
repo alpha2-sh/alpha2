@@ -769,13 +769,73 @@ export function renderEffectsTopic(catalog, files, placements) {
   });
 }
 
+/**
+ * The diagnostics topic: one group, a section per code headed by its name, by layer in the
+ * table's order and by name within a layer.
+ *
+ * @param {Record<string, { severity: string, level: number, summary: string }>} codes
+ * @param {typeof import("./reference-groups.mjs").DIAGNOSTICS_REFERENCE} spec
+ * @param {Placements} placements
+ * @returns {RenderedGroup[]}
+ */
+export function renderDiagnosticsTopic(codes, spec, placements) {
+  const file = `${spec.topic}/${spec.id}.md`;
+  const order = new Map(
+    spec.layers.map((entry, index) => [entry.layer, index]),
+  );
+  const layerOf = (name) => name.slice(0, name.indexOf("."));
+  for (const name of Object.keys(codes)) {
+    if (!order.has(layerOf(name))) {
+      throw new Error(
+        `diagnostics: the layer of ${name} is not in the layer table`,
+      );
+    }
+  }
+  const names = Object.keys(codes).sort(
+    (a, b) =>
+      order.get(layerOf(a)) - order.get(layerOf(b)) ||
+      (a < b ? -1 : a > b ? 1 : 0),
+  );
+  for (const name of names) placements.add(name, file);
+  return [
+    {
+      id: spec.id,
+      title: spec.title,
+      summary: spec.summary,
+      intro: [
+        "A diagnostic's `code` is `layer.name`; the layers are:",
+        "",
+        ...spec.layers.map((entry) => `- \`${entry.layer}\`: ${entry.text}`),
+      ].join("\n"),
+      file,
+      sections: names.map((name) => {
+        const code = codes[name];
+        return {
+          name,
+          text: [
+            `## ${name}`,
+            "",
+            code.summary,
+            "",
+            `Severity \`${code.severity}\`, level ${code.level}.`,
+            "",
+          ].join("\n"),
+          summary: code.summary,
+          refersTo: [],
+        };
+      }),
+    },
+  ];
+}
+
 /** The set's README, the same in every artifact that carries it. */
 export const README = `# alpha2 schema reference
 
-A reference of the project document, the compose spec and the built-in effects, written to be read
-by a person or a model. It is generated from the files beside it (\`project.v1.schema.json\`,
-\`compose-core.v1.schema.json\`, \`compose.v1.schema.json\`, \`effects.v1.json\` and
-\`project-limits.v1.json\`) by \`npm run generate:schema\`.
+A reference of the project document, the compose spec, the built-in effects and the diagnostic
+codes, written to be read by a person or a model. It is generated from the files beside it
+(\`project.v1.schema.json\`, \`compose-core.v1.schema.json\`, \`compose.v1.schema.json\`,
+\`effects.v1.json\`, \`project-limits.v1.json\` and \`diagnostic-codes.v1.json\`) by
+\`npm run generate:schema\`.
 
 The JSON Schemas are the contract. This reference is documentation: its wording, its tables and how
 it is split into files may change in any release. The lookup rule below does not.
@@ -784,7 +844,7 @@ it is split into files may change in any release. The lookup rule below does not
 
 - \`index.md\`: every group and its definitions, one line each.
 - \`index.json\`: the same for a program: the engine version, then per topic (\`project\`,
-  \`compose\`, \`effects\`) its groups, each with \`id\`, \`title\`, \`summary\`, \`file\` and its
+  \`compose\`, \`effects\`, \`diagnostics\`) its groups, each with \`id\`, \`title\`, \`summary\`, \`file\` and its
   definitions, each with \`name\`, \`summary\`, \`refers_to\` (the names its fields use) and, for a
   definition known by more than one name, \`also\`.
 - \`project/<group>.md\`: the project document, one file per group.
@@ -793,6 +853,8 @@ it is split into files may change in any release. The lookup rule below does not
 - \`effects/<file>.md\`: the built-in effects, transitions and generators with their parameters,
   by catalog group; each entry is headed by its full id, and the index also lists it under the
   short name a compose spec writes.
+- \`diagnostics/codes.md\`: every diagnostic code, headed by its name, with its severity, level
+  and meaning.
 
 ## Looking up a name
 
@@ -801,6 +863,11 @@ it is split into files may change in any release. The lookup rule below does not
 2. In that file, the definition's section starts at the line \`## <name>\` and ends before the next
    line that starts with \`## \`.
 3. The names in its \`refers_to\` are found the same way, in any topic.
+
+A diagnostic (\`diagnostics.v1.schema.json\`) is looked up the same way: its \`code\` is a name of
+the \`diagnostics\` topic, and its \`reference\`, \`{topic, definition}\`, names a definition of
+that topic. The one topic a reference names that this set does not cover is \`plugin_manifest\`:
+its definitions are under \`$defs\` in \`plugin-manifest.v1.json\`.
 
 A section holds the definition's description, then a table of its fields (name, type, required or
 default, limits, text), one table per variant of a tagged union, or the values of an enumeration.

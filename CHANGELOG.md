@@ -129,9 +129,55 @@ All notable changes to this project are documented in this file.
   still answers at every time and a time past the end the last frame.
 - Mobile `StillsRequest.size` draws the project at a canvas size, as the desktop host's still
   `size` does.
+- Lint `sub_frame_clip` reports a clip on the timeline for less than one project frame, which is
+  what times written in seconds rather than ticks look like once the document is valid.
+- Document diagnostics: `diagnose` takes a project, a compose spec, a compose template or a
+  plugin manifest as text and answers every problem it finds in one report, each with a stable
+  `code`, the `path` of the value, its place in the text, one sentence, help lines, the section of
+  the schema reference it concerns and, where it is known, fixes as edits. Text that is not JSON
+  is recovered (code fences, prose around the document, trailing or missing commas, comments,
+  single quotes, `True`/`None`/`NaN`, cut text) and checked on; `fix: true` applies the fixes that
+  cannot change the document's meaning. `valid` is the engine's own verdict. The report is also
+  rendered as plain text for a model to read. [`docs/diagnostics.md`](docs/diagnostics.md)
+  describes it.
+- The Rust crate `alpha2-diagnose`: a document tree with places in the text, a JSON reader that
+  recovers, a walker over the JSON Schema subset the published schemas use, advice and fixes, and
+  the report with its text rendering. `alpha2_model::diagnose_project`,
+  `alpha2_compose::{diagnose_spec, diagnose_template, diagnose_json}` and
+  `alpha2_engine::extract::diagnose_manifest` are built on it.
+- `schema/diagnostics.v1.schema.json` (the report) and `schema/diagnostic-codes.v1.json` (every
+  code with its severity, level and summary); the schema reference gains `diagnostics/codes.md`,
+  and Python `alpha2.schemas` gains `diagnostics()` and `diagnostic_codes()`.
+- `alpha2` (npm): `diagnoseProject` in `alpha2/project`, `diagnoseSpec` and `diagnoseTemplate` in
+  `alpha2/compose`, and the report's types in `alpha2/diagnostics`.
+- The host protocol's `diagnose` operation (`document`, `text`, `options`, `fonts`) answers the
+  report without a GPU; `@alpha2-sh/node` has `client.diagnose(request)` and the command
+  `alpha2-node diagnose FILE`.
+- Python: `alpha2.diagnose_project`, `alpha2.compose.diagnose`, the report's types in
+  `alpha2.diagnostics`, and `python -m alpha2 diagnose FILE`, which prints the text, writes the
+  fixed document with `--fix --output`, and exits 1 when the document has an error.
+- Mobile: `diagnoseProject`, `diagnoseSpec` and `diagnoseTemplate`.
+- Compose compile warnings carry codes (`lint.overlapping_motions`, `lint.starts_after_end`,
+  `lint.skipped_caption_blocks`, `lint.captions_without_word_times`) in `diagnose_spec`;
+  `compile` answers the same `path: message` strings as before.
 
 ### Changed
 
+- **Breaking:** template lint answers diagnostics: `lintTemplate` (JavaScript, now `Diagnostic[]`;
+  the `TemplateIssue` type is gone), `alpha2.compose.lint_template`, the host `compose` action
+  `lint` and the MCP server's `lint_template` answer the report's diagnostics, and the codes are
+  `template.param_type`, `template.unknown_param` and `template.unused_param` instead of
+  `param-type`, `unknown-param` and `unused-param`. Paths of unused parameters are
+  `template.params[i]`.
+- **Breaking:** Python `validate_project` and mobile `validateProject` answer one `path: message`
+  line per error, every error and not only the first; the `InvalidInput` problems of mobile
+  `export` and `stills` are written the same way. `ProjectBuilder.build()` and `lint_project`
+  raise `ValueError` with the diagnostics' text rendering.
+- **Breaking:** the MCP server's `describe_project` answers `{summary, valid, diagnostics, text}`
+  (was `{summary, problems}`) and takes `fix`; a refused `check` or render answers the spec's
+  diagnostics, the text first.
+- The wasm modules grow with the diagnostics: the main module by about 516 KB, the compose module
+  by about 499 KB.
 - **Breaking:** mobile `conform` checks media as the desktop host's `conform` does and runs as a
   job: `Alpha2::conform` returns a `ConformHandle` whose outcome is `{catalog, report}`, the asset
   catalog of what the device finds and the conform report for the request's `purpose`, which is

@@ -2541,6 +2541,108 @@
     "messages": []
   },
   {
+    "name": "a diagnose request answers a document's report",
+    "requestValid": true,
+    "request": {
+      "protocolVersion": 2,
+      "operation": "diagnose",
+      "requestId": "diagnose-1",
+      "document": "project",
+      "text": "{\n  \"schema_version\": 1,\n  \"id\": \"surface\",\n  \"name\": \"Surface\",\n  \"settings\": {\n    \"width\": 64,\n    \"height\": 36,\n    \"frame_rate\": {\n      \"num\": 30,\n      \"den\": 1\n    },\n    \"sample_rate\": 48000,\n  },\n  \"sources\": [\n    {\n      \"id\": \"image-1\",\n      \"kind\": \"image\",\n      \"locator\": \"asset://image-1\"\n    }\n  ],\n  \"timeline\": {\n    \"tracks\": [\n      {\n        \"id\": \"track-1\",\n        \"name\": \"Video\",\n        \"kind\": \"video\",\n        \"clips\": [\n          {\n            \"id\": \"clip-1\",\n            \"source_id\": \"image-1\",\n            \"source_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            },\n            \"timeline_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            }\n          }\n        ]\n      }\n    ]\n  }\n}",
+      "options": {
+        "text": true
+      }
+    },
+    "messages": [
+      {
+        "protocolVersion": 2,
+        "requestId": "diagnose-1",
+        "ok": true,
+        "result": {
+          "diagnostics": [
+            {
+              "code": "syntax.trailing_comma",
+              "count": 1,
+              "fixes": [
+                {
+                  "applicability": "certain",
+                  "edits": [
+                    {
+                      "length": 1,
+                      "offset": 199,
+                      "op": "text",
+                      "replacement": ""
+                    }
+                  ],
+                  "title": "remove the comma"
+                }
+              ],
+              "help": [],
+              "level": 1,
+              "message": "A comma follows the last entry; JSON allows none there.",
+              "path": "project.settings",
+              "severity": "error",
+              "span": {
+                "column": 25,
+                "length": 1,
+                "line": 12,
+                "offset": 199
+              }
+            }
+          ],
+          "document": "project",
+          "omitted": 0,
+          "text": "project: invalid, 1 error\n\nerror[syntax.trailing_comma] project.settings (line 12, column 25)\n  A comma follows the last entry; JSON allows none there.\n  fix (certain): remove the comma\n",
+          "valid": false
+        },
+        "hostState": "ready"
+      }
+    ]
+  },
+  {
+    "name": "a diagnose request with an unknown field is refused",
+    "requestValid": false,
+    "expectedErrorCode": "INVALID_REQUEST",
+    "request": {
+      "protocolVersion": 2,
+      "operation": "diagnose",
+      "requestId": "unknown-diagnose",
+      "document": "spec",
+      "text": "{}",
+      "includeaudio": false
+    },
+    "messages": []
+  },
+  {
+    "name": "a diagnose request of an unknown document kind is refused",
+    "requestValid": false,
+    "expectedErrorCode": "INVALID_REQUEST",
+    "request": {
+      "protocolVersion": 2,
+      "operation": "diagnose",
+      "requestId": "diagnose-kind",
+      "document": "timeline",
+      "text": "{}"
+    },
+    "messages": []
+  },
+  {
+    "name": "a diagnose request with fonts for a project is refused",
+    "requestValid": false,
+    "expectedErrorCode": "INVALID_REQUEST",
+    "request": {
+      "protocolVersion": 2,
+      "operation": "diagnose",
+      "requestId": "diagnose-fonts",
+      "document": "project",
+      "text": "{}",
+      "fonts": [
+        "/fonts/a.ttf"
+      ]
+    },
+    "messages": []
+  },
+  {
     "name": "a still request with an unknown field is refused",
     "requestValid": false,
     "expectedErrorCode": "INVALID_REQUEST",

@@ -6,7 +6,7 @@ use super::*;
 /// into N elements: T at i = 0..N-1, with `{i}` in strings replaced by i and
 /// `{"$index": {"start": a, "step": b}}` by a + b*i. A nested `$repeat` counts its own i. The
 /// TypeScript tests expand it the same way.
-fn expand_repeats(value: serde_json::Value) -> serde_json::Value {
+pub(super) fn expand_repeats(value: serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
     fn is_repeat(value: &Value) -> bool {
         value

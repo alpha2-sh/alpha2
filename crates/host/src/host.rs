@@ -711,6 +711,7 @@ impl Host {
             Request::Still(still) => return self.handle_still(*still),
             Request::Compose(compose) => return crate::compose_request::answer(&compose),
             Request::Edit(edit) => return crate::compose_request::answer_edit(&edit),
+            Request::Diagnose(diagnose) => return crate::diagnose_request::answer(&diagnose),
             Request::Extract(_) => {
                 return Err(HostError::new(
                     "INTERNAL",

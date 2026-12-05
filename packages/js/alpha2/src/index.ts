@@ -27,3 +27,4 @@ export * from "./text.js";
 export * from "./waveform.js";
 export * from "./worker.js";
 export type * from "./capabilities.js";
+export type * from "./diagnostics.js";

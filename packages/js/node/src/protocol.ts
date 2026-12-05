@@ -16,6 +16,7 @@ export function createRequest(
     | "still"
     | "compose"
     | "edit"
+    | "diagnose"
     | "extract"
     | "extract.ack"
     | "cancel"

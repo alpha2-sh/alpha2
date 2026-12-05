@@ -2330,10 +2330,11 @@ impl Context<'_> {
             }
             .map_err(|error| Self::error(&format!("{path}.{field}"), error.to_string()))?;
             if imported.skipped > 0 {
-                self.warn(format!(
-                    "{path}.{field}: {} blocks that are not cues were skipped",
-                    imported.skipped
-                ));
+                self.warn(
+                    &crate::diagnose::LINT_SKIPPED_CAPTION_BLOCKS,
+                    &format!("{path}.{field}"),
+                    format!("{} blocks that are not cues were skipped", imported.skipped),
+                );
             }
             imported.cues
         };
@@ -2379,9 +2380,11 @@ impl Context<'_> {
             .any(|cue| cue.text.runs().iter().any(|run| run.time.is_some()));
         let mut look = captions.style;
         if matches!(look, CaptionStyle::Karaoke | CaptionStyle::Pop) && !timed {
-            self.warn(format!(
-                "{path}.style: the captions have no word times, so they draw as bold"
-            ));
+            self.warn(
+                &crate::diagnose::LINT_CAPTIONS_WITHOUT_WORD_TIMES,
+                &format!("{path}.style"),
+                "the captions have no word times, so they draw as bold",
+            );
             look = CaptionStyle::Bold;
         }
         let highlight = captions

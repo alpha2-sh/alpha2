@@ -44,6 +44,12 @@ fuzz_target!(|bytes: &[u8]| {
                 }
                 Request::Compose(_) => "compose",
                 Request::Edit(_) => "edit",
+                Request::Diagnose(diagnose) => {
+                    diagnose
+                        .check()
+                        .expect("an accepted diagnose passes its check again");
+                    "diagnose"
+                }
                 Request::Extract(extract) => {
                     extract
                         .check()

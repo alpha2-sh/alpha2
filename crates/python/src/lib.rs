@@ -10,10 +10,12 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 
+use alpha2_diagnose::Severity;
 use alpha2_layout::FontFileError;
 use alpha2_layout::json::{MeasureError, measure_layout_json, measure_text_json};
 use alpha2_media::{Container, ExportAudioCodec, ExportFormatRequest, VideoCodec};
-use alpha2_model::{CURRENT_SCHEMA_VERSION, MAX_PROJECT_JSON_BYTES, Project};
+use alpha2_model::diagnose::{DiagnoseOptions, Report};
+use alpha2_model::{CURRENT_SCHEMA_VERSION, MAX_PROJECT_JSON_BYTES, Project, diagnose_project};
 use alpha2_text::TextRasterizer;
 use alpha2_time::MediaTime;
 use pyo3::exceptions::{PyFileNotFoundError, PyKeyError, PyOSError, PyRuntimeError, PyValueError};
@@ -61,12 +63,37 @@ fn _panic(py: Python<'_>, message: &str) -> PyResult<()> {
     guarded(py, || panic!("{message}"))
 }
 
-/// Validation errors for a project document; empty when valid, at most one entry.
+/// Why a project document is invalid, one `path: message` line per error diagnostic; empty when
+/// the engine accepts it.
 #[pyfunction]
 fn validate_project_json(py: Python<'_>, json: &str) -> PyResult<Vec<String>> {
-    guarded(py, || match Project::from_json(json) {
-        Ok(_) => Ok(Vec::new()),
-        Err(error) => Ok(vec![error.to_string()]),
+    guarded(py, || {
+        if Project::from_json(json).is_ok() {
+            return Ok(Vec::new());
+        }
+        let report = diagnose_project(json, &DiagnoseOptions::default());
+        Ok(report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == Severity::Error)
+            .map(|diagnostic| format!("{}: {}", diagnostic.path, diagnostic.message))
+            .collect())
+    })
+}
+
+fn report_json(report: &Report) -> PyResult<String> {
+    serde_json::to_string(report).map_err(|error| PyValueError::new_err(error.to_string()))
+}
+
+/// Every problem in a project document given as text, as the diagnostics report's JSON.
+/// `options` is the JSON of `{fix?, text?, excerpt?, limit?}`. Raises `ValueError` for options
+/// that do not parse.
+#[pyfunction]
+fn diagnose_project_json(py: Python<'_>, json: &str, options: &str) -> PyResult<String> {
+    guarded(py, || {
+        let options: DiagnoseOptions = serde_json::from_str(options)
+            .map_err(|error| PyValueError::new_err(format!("options: {error}")))?;
+        report_json(&diagnose_project(json, &options))
     })
 }
 
@@ -242,12 +269,31 @@ fn compose_data_schema(py: Python<'_>, template: &str) -> PyResult<String> {
     })
 }
 
-/// A template's problems, with `data` when not empty, as a JSON list of
-/// `{path, code, message, severity}`. Raises `ValueError` for text that is not JSON.
+/// A template's problems, with `data` when not empty, as a JSON list of diagnostics (codes
+/// `template.*`). Raises `ValueError` for text that is not JSON.
 #[pyfunction]
 fn compose_lint(py: Python<'_>, template: &str, data: &str, options: &str) -> PyResult<String> {
     guarded(py, || {
         alpha2_compose::lint_json(template, data, options).map_err(|error| compose_error(&error))
+    })
+}
+
+/// Every problem in a compose spec or template given as text, as the diagnostics report's JSON.
+/// `document` is `spec` or `template`; `options` is the JSON of its options, and `fonts` measure
+/// a spec's text that must fit. Raises `ValueError(message, path, problem)` for an unknown kind
+/// or options that do not parse.
+#[pyfunction]
+fn compose_diagnose(
+    py: Python<'_>,
+    document: &str,
+    text: &str,
+    options: &str,
+    fonts: Vec<Vec<u8>>,
+) -> PyResult<String> {
+    guarded(py, || {
+        let fonts: Vec<Arc<[u8]>> = fonts.into_iter().map(Arc::from).collect();
+        alpha2_compose::diagnose_json_with_fonts(document, text, options, &fonts)
+            .map_err(|error| compose_error(&error))
     })
 }
 
@@ -424,6 +470,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(_panic, module)?)?;
     module.add_function(wrap_pyfunction!(validate_project_json, module)?)?;
     module.add_function(wrap_pyfunction!(project_end_ticks, module)?)?;
+    module.add_function(wrap_pyfunction!(diagnose_project_json, module)?)?;
     module.add_function(wrap_pyfunction!(lint_project_json, module)?)?;
     module.add_function(wrap_pyfunction!(resolve_export_format, module)?)?;
     module.add_function(wrap_pyfunction!(resolve_pixels, module)?)?;
@@ -436,6 +483,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(compose_bind, module)?)?;
     module.add_function(wrap_pyfunction!(compose_data_schema, module)?)?;
     module.add_function(wrap_pyfunction!(compose_lint, module)?)?;
+    module.add_function(wrap_pyfunction!(compose_diagnose, module)?)?;
     module.add_function(wrap_pyfunction!(compose_core_schema, module)?)?;
     module.add_function(wrap_pyfunction!(schema_file, module)?)?;
     module.add_function(wrap_pyfunction!(schema_files, module)?)?;

@@ -1,3 +1,4 @@
+use crate::problems::{Full, Problems};
 use crate::{
     Composition, EffectResource, EffectResourceId, Generator, MasterAudio, MediaKind, MediaSource,
     ModelError, ProjectId, ProjectLoadError, ProjectWriteError, Timeline, TrackKind,
@@ -116,7 +117,15 @@ impl TryFrom<ProjectWire> for Project {
     type Error = ModelError;
 
     fn try_from(wire: ProjectWire) -> Result<Self, Self::Error> {
-        let project = Self {
+        let project = Self::assemble(wire);
+        project.validate()?;
+        Ok(project)
+    }
+}
+
+impl Project {
+    fn assemble(wire: ProjectWire) -> Self {
+        Self {
             schema_version: wire.schema_version,
             id: wire.id,
             name: wire.name,
@@ -127,9 +136,7 @@ impl TryFrom<ProjectWire> for Project {
             timeline: wire.timeline,
             audio: wire.audio,
             data: wire.data,
-        };
-        project.validate()?;
-        Ok(project)
+        }
     }
 }
 
@@ -152,6 +159,19 @@ impl Project {
     /// # Errors
     /// [`ProjectLoadError`] for a malformed, unsupported, or structurally invalid document.
     pub fn from_json(json: &str) -> Result<Self, ProjectLoadError> {
+        Self::from_json_with(json, |wire| {
+            Self::try_from(wire).map_err(ProjectLoadError::InvalidProject)
+        })
+    }
+
+    pub(crate) fn from_json_unvalidated(json: &str) -> Result<Self, ProjectLoadError> {
+        Self::from_json_with(json, |wire| Ok(Self::assemble(wire)))
+    }
+
+    fn from_json_with(
+        json: &str,
+        finish: impl FnOnce(ProjectWire) -> Result<Self, ProjectLoadError>,
+    ) -> Result<Self, ProjectLoadError> {
         // Reads only the version and skips every other field. A failed probe leaves the error to
         // the full parse below.
         #[derive(Deserialize)]
@@ -175,7 +195,7 @@ impl Project {
             ));
         }
         let wire = serde_json::from_str::<ProjectWire>(json).map_err(ProjectLoadError::Json)?;
-        Self::try_from(wire).map_err(ProjectLoadError::InvalidProject)
+        finish(wire)
     }
 
     /// The document as compact JSON, refused once it passes [`MAX_PROJECT_JSON_BYTES`], so a
@@ -400,129 +420,211 @@ impl Project {
     /// # Errors
     /// Returns the first invalid document invariant encountered.
     pub fn validate(&self) -> Result<(), ModelError> {
+        self.problems(1).into_iter().next().map_or(Ok(()), Err)
+    }
+
+    pub(crate) fn problems(&self, capacity: usize) -> Vec<ModelError> {
+        let mut problems = Problems::new(capacity);
+        let _full = self.check(&mut problems);
+        problems.into_errors()
+    }
+
+    fn check(&self, problems: &mut Problems) -> Result<(), Full> {
         if self.schema_version != CURRENT_SCHEMA_VERSION {
-            return Err(ModelError::UnsupportedSchemaVersion {
+            return problems.report(ModelError::UnsupportedSchemaVersion {
                 found: self.schema_version,
             });
         }
-        self.settings.validate()?;
-        ensure_id(&self.id)?;
+        let settings = problems.unit(self.settings.validate())?;
+        problems.unit(ensure_id(&self.id))?;
         if !self.audio.validate() {
-            return Err(ModelError::InvalidMasterAudio);
+            problems.report(ModelError::InvalidMasterAudio)?;
+        }
+        if !settings {
+            return Ok(());
         }
         if self.sources.len() > MAX_CLIPS {
-            return Err(ModelError::TooManySources {
+            return problems.report(ModelError::TooManySources {
                 found: self.sources.len(),
                 maximum: MAX_CLIPS,
             });
         }
         if self.timeline.tracks.len() > MAX_TRACKS {
-            return Err(ModelError::TooManyTracks {
+            return problems.report(ModelError::TooManyTracks {
                 found: self.timeline.tracks.len(),
                 maximum: MAX_TRACKS,
             });
         }
 
-        let effect_resource_ids = self.validate_effect_resources()?;
-        let sources = self.validate_sources(&effect_resource_ids)?;
-        let inlined = crate::composition::validate_compositions(
+        let Some(effect_resource_ids) = self.check_effect_resources(problems)? else {
+            return Ok(());
+        };
+        let sources = self.check_sources(&effect_resource_ids, problems)?;
+        let compositions = crate::composition::check_compositions(
             &self.compositions,
             &self.sources,
-            &sources,
+            &sources.by_id,
             &effect_resource_ids,
             (self.settings.width, self.settings.height),
+            problems,
         )?;
-        let index = DocumentIndex::new(sources, &self.compositions);
+        let Some(compositions) = compositions else {
+            return Ok(());
+        };
+        let index = DocumentIndex::new(
+            sources.by_id,
+            &self.compositions,
+            compositions.inlined.is_some(),
+        );
 
+        let Some(TracksChecked {
+            tracks_whole,
+            clips_whole,
+        }) = self.check_tracks(&index, &sources.broken, &effect_resource_ids, problems)?
+        else {
+            return Ok(());
+        };
+        if tracks_whole {
+            problems.unit(self.validate_audio_graph())?;
+        }
+        if !(clips_whole && sources.whole && compositions.whole) {
+            return Ok(());
+        }
+        problems.unit(self.ensure_audio_effects_fit())?;
+        problems.unit(crate::data_places::validate_data(self, &index.sources))?;
+        problems.unit(ensure_mattes_are_usable(&self.timeline, &index.sources))?;
+        if let Some(inlined) = &compositions.inlined {
+            problems.unit(ensure_frames_fit(&self.timeline, &index.sources, inlined))?;
+        }
+        problems.unit(crate::time_bound::ensure_times_are_writable(self))?;
+        Ok(())
+    }
+
+    fn check_tracks(
+        &self,
+        index: &DocumentIndex<'_>,
+        broken_sources: &HashSet<&alpha2_media::SourceId>,
+        effect_resource_ids: &HashSet<&EffectResourceId>,
+        problems: &mut Problems,
+    ) -> Result<Option<TracksChecked>, Full> {
         let mut track_ids = HashSet::new();
         let mut clip_ids = HashSet::new();
         let mut clip_count = 0_usize;
+        let mut tracks_whole = true;
+        let mut clips_whole = true;
         for track in &self.timeline.tracks {
-            ensure_id(&track.id)?;
-            if !track_ids.insert(&track.id) {
-                return Err(ModelError::DuplicateTrackId(track.id.clone()));
-            }
+            let identity = (|| {
+                ensure_id(&track.id)?;
+                if track_ids.insert(&track.id) {
+                    Ok(())
+                } else {
+                    Err(ModelError::DuplicateTrackId(track.id.clone()))
+                }
+            })();
+            tracks_whole &= problems.unit(identity)?;
             if track.clips.len() > MAX_CLIPS_PER_TRACK {
-                return Err(ModelError::TooManyClipsOnTrack {
+                problems.report(ModelError::TooManyClipsOnTrack {
                     track: track.id.clone(),
                     found: track.clips.len(),
                     maximum: MAX_CLIPS_PER_TRACK,
-                });
+                })?;
+                return Ok(None);
             }
-            validate_captions(track)?;
+            problems.unit(validate_captions(track))?;
             if track.transitions.len() > MAX_TRANSITIONS_PER_TRACK {
-                return Err(ModelError::TooManyTransitions {
+                problems.report(ModelError::TooManyTransitions {
                     track: track.id.clone(),
                     found: track.transitions.len(),
                     maximum: MAX_TRANSITIONS_PER_TRACK,
-                });
+                })?;
+                return Ok(None);
             }
-            clip_count =
-                clip_count
-                    .checked_add(track.clips.len())
-                    .ok_or(ModelError::TooManyClips {
-                        found: usize::MAX,
-                        maximum: MAX_CLIPS,
-                    })?;
+            clip_count = clip_count.saturating_add(track.clips.len());
             if clip_count > MAX_CLIPS {
-                return Err(ModelError::TooManyClips {
+                problems.report(ModelError::TooManyClips {
                     found: clip_count,
                     maximum: MAX_CLIPS,
-                });
+                })?;
+                return Ok(None);
             }
+            let mut track_clips_whole = true;
             for clip in &track.clips {
-                validate_clip(&index, track, clip, &mut clip_ids)?;
+                let checkable = !broken_sources.contains(&clip.source_id)
+                    && (clip.composition.is_none() || index.compositions_whole);
+                track_clips_whole &=
+                    checkable && problems.unit(validate_clip(index, track, clip, &mut clip_ids))?;
             }
+            clips_whole &= track_clips_whole;
             for transition in &track.transitions {
-                ensure_effect_resources_exist(
+                problems.unit(ensure_effect_resources_exist(
                     &transition.effect,
-                    &effect_resource_ids,
+                    effect_resource_ids,
                     &transition.to_clip,
-                )?;
+                ))?;
             }
-            ensure_transitions_are_supported(track, &index.sources)?;
-            ensure_transition_effects_match_builtins(track)?;
+            if track_clips_whole {
+                problems.unit(ensure_transitions_are_supported(track, &index.sources))?;
+            }
+            problems.unit(ensure_transition_effects_match_builtins(track))?;
             if !track.audio.validate() {
-                return Err(ModelError::InvalidTrackAudio {
+                problems.report(ModelError::InvalidTrackAudio {
                     track: track.id.clone(),
-                });
+                })?;
             }
-            ensure_overlaps_have_transitions(track)?;
+            if track_clips_whole {
+                problems.unit(ensure_overlaps_have_transitions(track))?;
+            }
         }
-        self.validate_audio_graph()?;
-        crate::data_places::validate_data(self, &index.sources)?;
-
-        ensure_mattes_are_usable(&self.timeline, &index.sources)?;
-        ensure_frames_fit(&self.timeline, &index.sources, &inlined)?;
-        crate::time_bound::ensure_times_are_writable(self)
+        Ok(Some(TracksChecked {
+            tracks_whole,
+            clips_whole,
+        }))
     }
 
     /// Checks each source, and returns them by ID.
-    fn validate_sources(
+    fn check_sources(
         &self,
         effect_resources: &HashSet<&EffectResourceId>,
-    ) -> Result<HashMap<&alpha2_media::SourceId, &MediaSource>, ModelError> {
-        let mut sources = HashMap::with_capacity(self.sources.len());
+        problems: &mut Problems,
+    ) -> Result<SourceTable<'_>, Full> {
+        let mut table = SourceTable {
+            by_id: HashMap::with_capacity(self.sources.len()),
+            broken: HashSet::new(),
+            whole: true,
+        };
         for source in &self.sources {
-            ensure_id(&source.id)?;
-            if source.kind == MediaKind::Adjustment {
-                if *source != MediaSource::adjustment(source.id.clone()) {
-                    return Err(ModelError::InvalidAdjustmentSource {
-                        source: source.id.clone(),
-                    });
+            let content = (|| {
+                ensure_id(&source.id)?;
+                if source.kind == MediaKind::Adjustment {
+                    if *source != MediaSource::adjustment(source.id.clone()) {
+                        return Err(ModelError::InvalidAdjustmentSource {
+                            source: source.id.clone(),
+                        });
+                    }
+                } else {
+                    validate_source_content(
+                        source,
+                        (self.settings.width, self.settings.height),
+                        effect_resources,
+                    )?;
+                }
+                Ok(())
+            })();
+            let sound = problems.unit(content)?;
+            if !sound {
+                table.broken.insert(&source.id);
+                table.whole = false;
+            }
+            if table.by_id.contains_key(&source.id) {
+                if sound {
+                    table.whole = false;
+                    problems.report(ModelError::DuplicateSourceId(source.id.clone()))?;
                 }
             } else {
-                validate_source_content(
-                    source,
-                    (self.settings.width, self.settings.height),
-                    effect_resources,
-                )?;
-            }
-            if sources.insert(&source.id, source).is_some() {
-                return Err(ModelError::DuplicateSourceId(source.id.clone()));
+                table.by_id.insert(&source.id, source);
             }
         }
-        Ok(sources)
+        Ok(table)
     }
 
     fn validate_audio_graph(&self) -> Result<(), ModelError> {
@@ -555,8 +657,7 @@ impl Project {
                 });
             }
         }
-        self.audio_routing()?;
-        self.ensure_audio_effects_fit()
+        self.audio_routing().map(|_| ())
     }
 
     /// Bounds the audio effect state held at once (see [`Project::audio_effect_load`]) to
@@ -580,27 +681,47 @@ impl Project {
         Ok(())
     }
 
-    fn validate_effect_resources(&self) -> Result<HashSet<&EffectResourceId>, ModelError> {
+    fn check_effect_resources(
+        &self,
+        problems: &mut Problems,
+    ) -> Result<Option<HashSet<&EffectResourceId>>, Full> {
         if self.effect_resources.len() > MAX_EFFECT_RESOURCES {
-            return Err(ModelError::TooManyEffectResources {
+            problems.report(ModelError::TooManyEffectResources {
                 found: self.effect_resources.len(),
                 maximum: MAX_EFFECT_RESOURCES,
-            });
+            })?;
+            return Ok(None);
         }
         let mut ids = HashSet::new();
         for resource in &self.effect_resources {
-            ensure_id(&resource.id)?;
-            if resource.locator.is_empty() {
-                return Err(ModelError::EmptyEffectResourceLocator {
-                    resource: resource.id.clone(),
-                });
-            }
-            if !ids.insert(&resource.id) {
-                return Err(ModelError::DuplicateEffectResourceId(resource.id.clone()));
-            }
+            let unit = (|| {
+                ensure_id(&resource.id)?;
+                if resource.locator.is_empty() {
+                    return Err(ModelError::EmptyEffectResourceLocator {
+                        resource: resource.id.clone(),
+                    });
+                }
+                if ids.contains(&resource.id) {
+                    return Err(ModelError::DuplicateEffectResourceId(resource.id.clone()));
+                }
+                Ok(())
+            })();
+            ids.insert(&resource.id);
+            problems.unit(unit)?;
         }
-        Ok(ids)
+        Ok(Some(ids))
     }
+}
+
+struct TracksChecked {
+    tracks_whole: bool,
+    clips_whole: bool,
+}
+
+struct SourceTable<'a> {
+    by_id: HashMap<&'a alpha2_media::SourceId, &'a MediaSource>,
+    broken: HashSet<&'a alpha2_media::SourceId>,
+    whole: bool,
 }
 
 fn ensure_effect_resources_exist(
@@ -730,12 +851,14 @@ struct DocumentIndex<'a> {
     sources: HashMap<&'a alpha2_media::SourceId, &'a MediaSource>,
     compositions: HashSet<&'a crate::CompositionId>,
     shifted_clip_reads: crate::time_offset::ShiftedClipReads<'a>,
+    compositions_whole: bool,
 }
 
 impl<'a> DocumentIndex<'a> {
     fn new(
         sources: HashMap<&'a alpha2_media::SourceId, &'a MediaSource>,
         compositions: &'a [crate::Composition],
+        compositions_whole: bool,
     ) -> Self {
         Self {
             sources,
@@ -743,7 +866,12 @@ impl<'a> DocumentIndex<'a> {
                 .iter()
                 .map(|composition| &composition.id)
                 .collect(),
-            shifted_clip_reads: crate::time_offset::shifted_clip_reads(compositions),
+            shifted_clip_reads: if compositions_whole {
+                crate::time_offset::shifted_clip_reads(compositions)
+            } else {
+                HashMap::new()
+            },
+            compositions_whole,
         }
     }
 }

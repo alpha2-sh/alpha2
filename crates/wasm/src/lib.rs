@@ -23,6 +23,8 @@ mod completion;
 #[cfg(target_arch = "wasm32")]
 mod curves;
 #[cfg(target_arch = "wasm32")]
+mod diagnose;
+#[cfg(target_arch = "wasm32")]
 mod edit;
 #[cfg(any(target_arch = "wasm32", test))]
 mod effect;

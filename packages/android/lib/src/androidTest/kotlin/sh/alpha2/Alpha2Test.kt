@@ -24,6 +24,7 @@ import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** The library through its Kotlin API in an app process, where audio output and windows exist. */
@@ -55,6 +56,34 @@ class Alpha2Test {
             "image-source" to asset("cross_topology_parity.png"),
             "audio-source" to asset("audio-only-aac-priming.m4a"),
         )
+
+    private fun plain(value: Any?): Any? = when (value) {
+        is JSONObject -> value.keys().asSequence().associateWith { plain(value.get(it)) }
+        is JSONArray -> (0 until value.length()).map { plain(value.get(it)) }
+        is Number -> value.toDouble()
+        JSONObject.NULL -> null
+        else -> value
+    }
+
+    @Test
+    fun eachSurfaceCaseIsAnsweredWithTheEnginesReport() {
+        val cases = JSONArray(text("diagnose-surface-cases.json"))
+        assertTrue(cases.length() > 0)
+        for (index in 0 until cases.length()) {
+            val case = cases.getJSONObject(index)
+            val document = case.getString("text")
+            val options = case.getJSONObject("options").toString()
+            val answer = when (case.getString("document")) {
+                "project" -> diagnoseProject(document, options)
+                "spec" -> diagnoseSpec(document, options, emptyList())
+                "template" -> diagnoseTemplate(document, options)
+                else -> continue
+            }
+            assertEquals(case.getString("name"), plain(case.getJSONObject("report")), plain(JSONObject(answer)))
+        }
+        assertTrue(validateProject(text("host-parity-project.json")).isEmpty())
+        assertTrue(validateProject("{}").all { it.startsWith("project") })
+    }
 
     @Test
     fun capabilitiesNameTheAndroidMediaBackend() {

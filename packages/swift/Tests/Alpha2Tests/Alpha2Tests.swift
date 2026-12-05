@@ -29,6 +29,28 @@ final class Alpha2Tests: XCTestCase {
         }
     }
 
+    func testEachSurfaceCaseIsAnsweredWithTheEnginesReport() throws {
+        let data = try Data(contentsOf: fixture("diagnose-surface-cases.json"))
+        let cases = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        for entry in cases {
+            let name = try XCTUnwrap(entry["name"] as? String)
+            let text = try XCTUnwrap(entry["text"] as? String)
+            let options = String(decoding: try JSONSerialization.data(withJSONObject: entry["options"] ?? [:]), as: UTF8.self)
+            let answer: String
+            switch entry["document"] as? String {
+            case "project": answer = try diagnoseProject(projectJson: text, optionsJson: options)
+            case "spec": answer = try diagnoseSpec(specJson: text, optionsJson: options, fonts: [])
+            case "template": answer = try diagnoseTemplate(templateJson: text, optionsJson: options)
+            default: continue
+            }
+            let report = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(answer.utf8)) as? NSDictionary)
+            XCTAssertEqual(report, try XCTUnwrap(entry["report"] as? NSDictionary), name)
+        }
+        XCTAssertTrue(validateProject(projectJson: try String(contentsOf: fixture("host-parity-project.json"), encoding: .utf8)).isEmpty)
+        XCTAssertTrue(validateProject(projectJson: "{}").allSatisfy { $0.hasPrefix("project") })
+    }
+
     private final class ThrowingProgress: ExportProgress {
         func onProgress(event: ExportProgressEvent) throws {
             throw ProgressFailure.Failed(reason: "the app broke")
