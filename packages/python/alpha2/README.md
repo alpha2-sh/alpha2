@@ -447,7 +447,9 @@ in any release, while the schemas are the contract.
 
 `python -m alpha2 mcp` serves compose, templates and rendering as MCP tools on standard input and
 output, for an agent to list templates, fill in their data, check, look at a frame and render the
-video, or write a spec from the compose schema one node type at a time.
+video, or write a spec from the compose reference one node type at a time. `compose_reference` and
+`project_reference` answer sections of the [schema reference](#schemas-and-the-schema-reference)
+and the names each refers to.
 
 ```sh
 claude mcp add alpha2 -- python -m alpha2 mcp --font Inter.ttf --templates ./templates

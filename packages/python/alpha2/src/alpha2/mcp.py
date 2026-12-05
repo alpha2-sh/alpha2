@@ -13,7 +13,6 @@ the end of input, ``KeyboardInterrupt`` or ``SystemExit`` ends the server.
 from __future__ import annotations
 
 import base64
-import functools
 import json
 import math
 import os
@@ -23,10 +22,12 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, cast
+from typing import IO, Any
 
 from . import _native
 from . import compose as _compose
+from . import reference as _reference
+from . import schemas as _schemas
 from .builder import TICKS_PER_SECOND, seconds_to_ticks, ticks
 from .client import _URL_SCHEME, HostClient, _absolute
 from .errors import Alpha2ComposeError, Alpha2HostError, Alpha2InternalError
@@ -41,7 +42,8 @@ alpha2 renders videos from JSON. To make one from a template: `templates` lists 
 `template_data_schema` says what a template's data takes, `bind_template` or `check` tries the
 data, and `render_frame` shows a frame before `render_video` writes the file. To write a spec
 yourself, read `compose_reference` (no arguments first, then one node type at a time). A spec,
-template or data that does not compile names where: fix that path and try again."""
+template or data that does not compile names where: fix that path and try again. To read or fix a
+project document, such as one `describe_project` reports on, read `project_reference`."""
 
 
 class ToolError(Exception):
@@ -100,57 +102,36 @@ _DATA = {"description": "The template's data, as its data schema says.", "type":
 _SOURCE = {"spec": _SPEC, "template": _TEMPLATE, "data": _DATA}
 
 
-@functools.cache
-def _core_schema() -> dict[str, Any]:
-    return cast("dict[str, Any]", json.loads(_native.compose_core_schema()))
-
-
-def _refs(value: Any) -> list[str]:
-    found: list[str] = []
-    stack = [value]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, dict):
-            ref = item.get("$ref")
-            if isinstance(ref, str) and ref.startswith("#/$defs/"):
-                found.append(ref.removeprefix("#/$defs/"))
-            stack.extend(item.values())
-        elif isinstance(item, list):
-            stack.extend(item)
-    return found
-
-
-def _with_definitions(value: Any) -> dict[str, Any]:
-    """``value`` and the definitions it refers to, except ``Node`` (any node) and ``EffectUse``
-    (any effect), which ``compose_reference`` describes one type at a time."""
-    defs = _core_schema()["$defs"]
-    picked: dict[str, Any] = {}
-    stack = _refs(value)
-    while stack:
-        name = stack.pop()
-        if name in picked or name in ("Node", "EffectUse") or name not in defs:
-            continue
-        picked[name] = defs[name]
-        stack.extend(_refs(defs[name]))
-    return {"schema": value, "$defs": dict(sorted(picked.items()))}
-
-
-def _node_variants() -> dict[str, dict[str, Any]]:
-    variants = _core_schema()["$defs"]["Node"]["oneOf"]
+def _section(topic: str, name: str, fallback: str | None = None) -> dict[str, Any]:
+    """The reference section of ``name`` in ``topic`` (else in ``fallback``) and the names it
+    refers to, which answer in turn."""
+    try:
+        found = _reference.entry(topic, name)
+    except KeyError as missing:
+        if fallback is None:
+            raise ToolError(missing.args[0]) from None
+        try:
+            found = _reference.entry(fallback, name)
+        except KeyError:
+            raise ToolError(missing.args[0]) from None
+        topic = fallback
     return {
-        variant["properties"]["type"]["const"]: variant
+        "text": _reference.definition(topic, found["name"]),
+        "refers_to": found["refers_to"],
+    }
+
+
+def _topic(topic: str) -> list[dict[str, Any]]:
+    return next(item["groups"] for item in _reference.index()["topics"] if item["topic"] == topic)
+
+
+def _node_types() -> list[str]:
+    variants = _schemas.compose_core()["$defs"]["Node"]["oneOf"]
+    return [
+        variant["properties"]["type"]["const"]
         for variant in variants
         if "const" in variant["properties"]["type"]
-    }
-
-
-def _effect_variants() -> dict[str, dict[str, Any]]:
-    variants = _core_schema()["$defs"]["EffectUse"]["oneOf"]
-    return {
-        variant["properties"]["effect"]["const"]: variant
-        for variant in variants
-        if "const" in variant["properties"]["effect"]
-    }
+    ]
 
 
 def _get(value: Any, name: str, kind: type[Any]) -> Any:
@@ -432,36 +413,72 @@ class Server:
         return {"issues": issues}
 
     def compose_reference(self, arguments: dict[str, Any]) -> Any:
-        schema = _core_schema()
         if "node" in arguments:
-            nodes = _node_variants()
+            nodes = _node_types()
             if arguments["node"] not in nodes:
                 raise ToolError(
                     f'no node type "{arguments["node"]}"; the types are {", ".join(nodes)}'
                 )
-            return _with_definitions(nodes[arguments["node"]])
+            return _section("compose", arguments["node"])
         if "effect" in arguments:
-            effects = _effect_variants()
-            if arguments["effect"] not in effects:
-                raise ToolError(f'no built-in effect "{arguments["effect"]}"')
-            return _with_definitions(effects[arguments["effect"]])
+            return _section("effects", arguments["effect"])
         if "definition" in arguments:
-            if arguments["definition"] not in schema["$defs"]:
-                raise ToolError(f'no definition "{arguments["definition"]}"')
-            return _with_definitions(schema["$defs"][arguments["definition"]])
-        top = {key: value for key, value in schema.items() if key != "$defs"}
+            return _section("compose", arguments["definition"], fallback="project")
         return {
-            "spec": _with_definitions(top),
-            "nodes": [
-                {"type": name, "description": variant.get("description", "")}
-                for name, variant in _node_variants().items()
+            "groups": [
+                {
+                    "id": group["id"],
+                    "title": group["title"],
+                    "summary": group["summary"],
+                    "definitions": [item["name"] for item in group["definitions"]],
+                }
+                for group in _topic("compose")
             ],
-            "effects": list(_effect_variants()),
+            "nodes": [
+                {"type": name, "summary": _reference.entry("compose", name)["summary"]}
+                for name in _node_types()
+            ],
+            "effects": {
+                group["title"]: [
+                    next(iter(item.get("also", ())), item["name"]) for item in group["definitions"]
+                ]
+                for group in _topic("effects")
+            },
             "templates": [template["template"]["id"] for template in self.all_templates()],
             "themes": list(_native.COMPOSE_THEMES),
-            "note": "`#/$defs/Node` is any node: pass `node` for one type's fields. "
-            "`#/$defs/EffectUse` is any effect: pass `effect` for one. A node may also be a "
-            'template, `{"type": "<template id>", "with": {...data}}`.',
+            "note": "Pass `node` for one node type's section, `effect` for one built-in effect, "
+            "transition or generator (its compose name, or its full id where a name is shared), "
+            "and `definition` for a name a section refers to; each answers the section's "
+            "Markdown and the names it refers to. A node may also be a template, "
+            '`{"type": "<template id>", "with": {...data}}`.',
+        }
+
+    def project_reference(self, arguments: dict[str, Any]) -> Any:
+        groups = _topic("project")
+        if "definition" in arguments:
+            return _section("project", arguments["definition"])
+        if "group" in arguments:
+            files = {group["id"]: group["file"] for group in groups}
+            if arguments["group"] not in files:
+                raise ToolError(
+                    f'no group "{arguments["group"]}"; the groups are {", ".join(files)}'
+                )
+            return {"text": _reference.page(files[arguments["group"]])}
+        return {
+            "groups": [
+                {
+                    "id": group["id"],
+                    "title": group["title"],
+                    "summary": group["summary"],
+                    "definitions": [
+                        {"name": item["name"], "summary": item["summary"]}
+                        for item in group["definitions"]
+                    ],
+                }
+                for group in groups
+            ],
+            "note": "Pass `definition` for one definition's section of Markdown and the names it "
+            "refers to, or `group` for a group's whole file.",
         }
 
     def check(self, arguments: dict[str, Any]) -> Any:
@@ -587,21 +604,42 @@ class Server:
             Tool(
                 "compose_reference",
                 "Compose reference",
-                "The compose schema, a slice at a time. No arguments: the spec's top-level "
-                "fields and the node types, effects, templates and themes. `node`: one node "
-                "type's fields. `effect`: one built-in effect's parameters. `definition`: a "
-                "named definition the others refer to.",
+                "The compose spec's reference, a section at a time. No arguments: its groups "
+                "and the node types, effects, templates and themes. `node`: one node type's "
+                "section. `effect`: one built-in effect's, transition's or generator's "
+                "parameters. `definition`: a name a section refers to.",
                 _object(
                     {
                         "node": {"type": "string", "description": "A node type, such as `box`."},
                         "effect": {
                             "type": "string",
-                            "description": "An effect id, such as `gaussian-blur`.",
+                            "description": "An effect's compose name, such as `gaussian-blur`, "
+                            "or its full id.",
                         },
-                        "definition": {"type": "string", "description": "A `$defs` name."},
+                        "definition": {
+                            "type": "string",
+                            "description": "A name a section refers to, such as `Motion`.",
+                        },
                     }
                 ),
                 self.compose_reference,
+            ),
+            Tool(
+                "project_reference",
+                "Project reference",
+                "The project document's reference (the engine's format, not a compose spec), a "
+                "section at a time. No arguments: its groups and their definitions. "
+                "`definition`: one definition's section. `group`: a group's whole file.",
+                _object(
+                    {
+                        "definition": {
+                            "type": "string",
+                            "description": "A definition name, such as `Clip`.",
+                        },
+                        "group": {"type": "string", "description": "A group id, such as `text`."},
+                    }
+                ),
+                self.project_reference,
             ),
             Tool(
                 "check",
