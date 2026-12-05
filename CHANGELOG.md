@@ -10,6 +10,8 @@ All notable changes to this project are documented in this file.
   `alpha2-android-<version>.aar`, `alpha2-swift-<version>.zip`, and the XCFramework alone as
   `Alpha2FFI-<version>.xcframework.zip` with its SwiftPM checksum. `checksums.sha256` lists them,
   and each has a build provenance attestation. They are still in no package registry.
+- `scripts/build-android.sh --plugins` and `scripts/build-ios.sh --plugins` build the mobile
+  library with extractor plugins (the crate's `plugins` feature); the default build has none.
 
 ### Fixed
 
@@ -22,6 +24,11 @@ All notable changes to this project are documented in this file.
   were sent to VideoToolbox without the pictures they reference. A decode that starts at a sync
   sample now leaves those pictures out, as H.265 specifies for a stream that starts there, on iOS
   and Android alike.
+
+### Breaking
+
+- Mobile `Plugin.load` has no `allowNative` parameter: the mobile library runs only a plugin's
+  wasm artifact, and refuses a plugin that has none with `PLUGIN_NATIVE_REFUSED` when it loads.
 
 ## [0.9.0] - 2026-12-02
 

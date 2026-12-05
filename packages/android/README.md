@@ -31,7 +31,7 @@ dependencies {
 - The AAR carries R8 rules that keep what JNA and the bindings reach by name (`com.sun.jna`, the classes that implement or extend JNA types, and `sh.alpha2`), so a minified release build works without rules of its own.
 - The native libraries are linked for 16 KB pages.
 - The AAR carries `LICENSE.md`, `THIRD_PARTY_NOTICES.md` and, when the build named them with `ALPHA2_NOTICES`, the Rust crates' licences, under `META-INF/alpha2/`.
-- Compose is built in; extractor plugins (`Plugin`) are not, since the build script does not enable the crate's `plugins` feature. A build that enables it loads a plugin with `Plugin.load(manifestPath, sha256, allowNative, supplied)`; `supplied` maps a resource slot of the manifest to the path of a file or directory the app may read (a model the user picked), read in the app's process. A `content:` document from the storage access framework is not a path: copy it into the app's storage first and pass that path.
+- Compose is built in; extractor plugins (`Plugin`) are not unless the library is built with `scripts/build-android.sh --plugins` (the crate's `plugins` feature). Such a library loads a plugin with `Plugin.load(manifestPath, sha256, supplied)` and runs its wasm artifact; a plugin with no wasm artifact is refused with `PLUGIN_NATIVE_REFUSED`, as the library never runs native plugin code. `supplied` maps a resource slot of the manifest to the path of a file or directory the app may read (a model the user picked), read in the app's process. A `content:` document from the storage access framework is not a path: copy it into the app's storage first and pass that path.
 
 ## Start
 

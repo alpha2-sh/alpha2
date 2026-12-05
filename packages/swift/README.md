@@ -27,7 +27,7 @@ dependencies: [.package(path: "../alpha2/packages/swift")],
 
 - iOS 17 or later. The simulator slice is arm64 only.
 - Each framework slice carries `LICENSE.md`, `THIRD_PARTY_NOTICES.md` and, when the build named them with `ALPHA2_NOTICES`, the Rust crates' licences.
-- Compose is built in; extractor plugins (`Plugin`) are not, since the build script does not enable the crate's `plugins` feature. A build that enables it loads a plugin with `Plugin.load(manifestPath:sha256:allowNative:supplied:)`; `supplied` maps a resource slot of the manifest to a file or directory the app may read (a model the user picked), read in the app's process. A document-picker URL is security-scoped: call `startAccessingSecurityScopedResource()` before `extractPlugin` and `stopAccessingSecurityScopedResource()` once the extraction has ended.
+- Compose is built in; extractor plugins (`Plugin`) are not unless the package is built with `scripts/build-ios.sh --plugins` (the crate's `plugins` feature). Such a package loads a plugin with `Plugin.load(manifestPath:sha256:supplied:)` and runs its wasm artifact; a plugin with no wasm artifact is refused with `PLUGIN_NATIVE_REFUSED`, as the library never runs native plugin code. `supplied` maps a resource slot of the manifest to a file or directory the app may read (a model the user picked), read in the app's process. A document-picker URL is security-scoped: call `startAccessingSecurityScopedResource()` before `extractPlugin` and `stopAccessingSecurityScopedResource()` once the extraction has ended.
 
 ## Start
 
