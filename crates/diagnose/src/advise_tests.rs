@@ -35,7 +35,10 @@ const SCHEMA: &str = r##"{
          "required": ["mode", "value"]},
         {"type": "object", "additionalProperties": false,
          "properties": {"mode": {"const": "keyframes", "type": "string"}, "keys": {"type": "array"}},
-         "required": ["mode", "keys"]}
+         "required": ["mode", "keys"]},
+        {"type": "object", "additionalProperties": false,
+         "properties": {"mode": {"const": "steps", "type": "string"}, "count": {"type": "integer"}},
+         "required": ["mode", "count"]}
       ]
     }
   },
@@ -143,6 +146,36 @@ fn a_bare_value_is_wrapped_in_its_tagged_form() {
     assert_eq!(
         diagnostic.help,
         ["a bare value is written in its tagged form here: {\"mode\":\"constant\",\"value\":0.5}"]
+    );
+}
+
+#[test]
+fn a_bare_value_fitting_two_forms_takes_the_one_of_its_own_type() {
+    let diagnostic = only(&clip(r#", "visual": {"opacity": 0.5}"#));
+    assert_eq!(diagnostic.fixes.len(), 1);
+    let diagnostic = only(&clip(r#", "visual": {"opacity": 2}"#));
+    assert!(diagnostic.fixes.is_empty(), "{diagnostic:?}");
+}
+
+#[test]
+fn a_misspelt_tag_field_is_a_likely_rename() {
+    let diagnostic = only(&clip(
+        r#", "visual": {"opacity": {"mdoe": "constant", "value": 1}}"#,
+    ));
+    assert_eq!(diagnostic.code, "shape.missing_tag");
+    assert_eq!(diagnostic.fixes.len(), 1);
+    assert_eq!(diagnostic.fixes[0].applicability, Applicability::Likely);
+    assert_eq!(
+        diagnostic.fixes[0].edits,
+        [Edit::RenameKey {
+            path: Path::root("doc")
+                .key("clips")
+                .index(0)
+                .key("visual")
+                .key("opacity")
+                .key("mdoe"),
+            to: "mode".to_owned(),
+        }]
     );
 }
 

@@ -1,8 +1,8 @@
 //! Advisors: help lines and fixes added to diagnostics from what the schema says.
 
 use crate::codes::{
-    SHAPE_MISSING_FIELD, SHAPE_NOT_INTEGER, SHAPE_NOT_ONE_OF, SHAPE_OUT_OF_RANGE,
-    SHAPE_UNKNOWN_FIELD, SHAPE_UNKNOWN_TAG, SHAPE_WRONG_TYPE,
+    SHAPE_MISSING_FIELD, SHAPE_MISSING_TAG, SHAPE_NOT_INTEGER, SHAPE_NOT_ONE_OF,
+    SHAPE_OUT_OF_RANGE, SHAPE_UNKNOWN_FIELD, SHAPE_UNKNOWN_TAG, SHAPE_WRONG_TYPE,
 };
 use crate::diagnostic::{Diagnostic, Edit, Fix};
 use crate::path::{Path, Segment};
@@ -92,6 +92,7 @@ pub fn generic() -> Vec<&'static dyn Advisor> {
         &one_level_off,
         &close_name,
         &bare_value,
+        &misspelt_tag,
         &missing_field,
         &percent_for_fraction,
     ]
@@ -174,6 +175,43 @@ fn property(schema: &Schema, id: SchemaId, name: &str) -> Option<SchemaId> {
 fn field_of(diagnostic: &Diagnostic) -> Option<(Path, String)> {
     let field = diagnostic.path.last_key()?.to_owned();
     Some((diagnostic.path.parent()?, field))
+}
+
+/// A union's tag field written under another name (`tpye` for `type`): the rename, as a
+/// likely fix, when exactly one field of the object is near the tag's name.
+pub fn misspelt_tag(diagnostic: &mut Diagnostic, context: &Context<'_>) {
+    if !diagnostic.is(&SHAPE_MISSING_TAG) || diagnostic.has_advice() {
+        return;
+    }
+    let Some(tag) = diagnostic
+        .datum("tag")
+        .and_then(Node::as_str)
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    let Some(entries) = context.tree.at(&diagnostic.path).and_then(Node::as_map) else {
+        return;
+    };
+    let keys = entries
+        .iter()
+        .map(|entry| entry.key.as_str())
+        .filter(|key| *key != tag);
+    let Suggestion::One(written) = suggest::closest(&tag, keys) else {
+        return;
+    };
+    diagnostic.help.push(format!(
+        "{} looks like {} misspelt (a guess)",
+        quote(written),
+        quote(&tag)
+    ));
+    diagnostic.fixes.push(Fix::likely(
+        format!("rename {} to {}", quote(written), quote(&tag)),
+        vec![Edit::RenameKey {
+            path: diagnostic.path.key(written),
+            to: tag,
+        }],
+    ));
 }
 
 /// `1920.0` in an integer field: the same number spelt as an integer, a certain fix.
@@ -457,17 +495,24 @@ pub fn bare_value(diagnostic: &mut Diagnostic, context: &Context<'_>) {
                 .required
                 .iter()
                 .all(|name| *name == tag || fits.first().is_some_and(|(fit, _)| fit == name));
-            if let [(name, _)] = fits.as_slice()
+            if let [(name, property)] = fits.as_slice()
                 && required_ok
             {
-                wraps.push(Node::map([
-                    (tag.clone(), tag_value.clone()),
-                    (name.clone(), value.clone().without_spans()),
-                ]));
+                let exact = schema.types(*property).intersects(Types::of(value));
+                wraps.push((
+                    exact,
+                    Node::map([
+                        (tag.clone(), tag_value.clone()),
+                        (name.clone(), value.clone().without_spans()),
+                    ]),
+                ));
             }
         }
     }
-    let [wrapped] = wraps.as_slice() else {
+    if wraps.len() > 1 {
+        wraps.retain(|(exact, _)| *exact);
+    }
+    let [(_, wrapped)] = wraps.as_slice() else {
         return;
     };
     diagnostic.help.push(format!(
