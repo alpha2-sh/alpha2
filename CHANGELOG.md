@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- The Android library and the Swift package are release assets: each GitHub release has
+  `alpha2-android-<version>.aar`, `alpha2-swift-<version>.zip`, and the XCFramework alone as
+  `Alpha2FFI-<version>.xcframework.zip` with its SwiftPM checksum. `checksums.sha256` lists them,
+  and each has a build provenance attestation. They are still in no package registry.
+
 ### Fixed
 
 - Mobile `Player`: a clip under an effect that reads a resource, such as a 3D LUT, drew nothing,
