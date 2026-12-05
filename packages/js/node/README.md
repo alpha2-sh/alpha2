@@ -1,6 +1,6 @@
 # @alpha2-sh/node
 
-A Node.js client for `alpha2-host`, the native alpha2 renderer: it exports alpha2 projects to MP4, MOV, Matroska or WebM files from Node.js or an Electron main process, with FFmpeg for decoding and encoding and the GPU for rendering.
+A Node.js client for `alpha2-host`, the native alpha2 renderer: it exports alpha2 projects to MP4, MOV, Matroska or WebM files, or their sound alone to one of those or to WAVE, from Node.js or an Electron main process, with FFmpeg for decoding and encoding and the GPU for rendering.
 
 ## Install
 
@@ -69,7 +69,7 @@ await client.exportProject({
 
 ## Capabilities
 
-`client.getCapabilities()` reports what the host can decode and encode, and `encode.containers` which codecs each container offers. An MP4, MOV or Matroska export without `videoCodec` gets H.264, and a host that cannot encode it refuses the export instead of writing another codec. A host encodes H.264 either with an encoder listed in `encode.video` or through its GPU-resident path, `encode.gpuOutputPath`, whose encoder takes frames on the GPU only (on Linux, `h264_vulkan`) and so is not in `encode.video`. `encode.h264` sums this up: `available` (every export can), `gpu-only` (only exports the GPU-resident path takes) or `unavailable`, with a `reason` and a `remedy`:
+`client.getCapabilities()` reports what the host can decode and encode, and `encode.containers` which codecs each container offers. An MP4, MOV or Matroska export without `videoCodec` gets H.264, and a host that cannot encode it refuses the export instead of writing another codec. A host encodes H.264 either with an encoder listed in `encode.video` or through its GPU-resident path, `encode.gpuOutputPath`, whose encoder takes frames on the GPU only (`h264_vulkan` on Linux, `h264_d3d12va` on Windows) and so is not in `encode.video`. `encode.h264` sums this up: `available` (every export can), `gpu-only` (only exports the GPU-resident path takes) or `unavailable`, with a `reason` and a `remedy`:
 
 ```js
 const { encode } = (await client.getCapabilities()).capabilities;

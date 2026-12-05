@@ -12,7 +12,7 @@ How to build alpha2 from a checkout and run its checks on one machine.
 | GPU without a GPU | `mesa-vulkan-drivers libegl1 libegl-mesa0` | not needed | not needed |
 | JavaScript | Node.js 22 | Node.js 22 | Node.js 22 |
 
-- rustup installs the pinned toolchain (`rust-toolchain.toml`: Rust 1.99.0 with clippy, rustfmt and the `wasm32-unknown-unknown` target) on the first `cargo` command.
+- rustup installs the pinned toolchain (`rust-toolchain.toml`: Rust 1.99.0 with clippy, rustfmt, `llvm-tools` and the `wasm32-unknown-unknown` target) on the first `cargo` command.
 - bindgen needs clang: on Windows, LLVM's `bin/` must be on `PATH` or `LIBCLANG_PATH` must name it.
 - The npm build also needs two cargo tools at these exact versions:
 
@@ -82,7 +82,7 @@ cargo test --workspace --no-default-features --no-fail-fast
 
 ### GPU
 
-The renderer and engine tests need a GPU adapter. They run on the device the host renders on: DX12 on Windows, Metal on macOS, Vulkan (then GL) on Linux, the adapter `ALPHA2_GPU_ADAPTER` names (an enumeration index or part of the name) or else a discrete GPU before an integrated one, and lavapipe (software Vulkan) on Linux without a GPU. `WGPU_BACKEND` picks another backend for a second run:
+The renderer and engine tests need a GPU adapter. They run on DX12 on Windows, Metal on macOS and Vulkan (then GL) on Linux, on the adapter `ALPHA2_GPU_ADAPTER` names (an enumeration index or part of the name) or else a discrete GPU before an integrated one, which on a machine with two GPUs can differ from the one the host's `auto` renders on, and on lavapipe (software Vulkan) on Linux without a GPU. `WGPU_BACKEND` picks another backend for a second run:
 
 ```sh
 WGPU_BACKEND=vulkan cargo test -p alpha2-render -p alpha2-engine -- --test-threads=1   # or metal, dx12, gl
@@ -235,7 +235,7 @@ scripts/build-native-release.sh bundled linux-x64     # or linux-arm64, macos-ar
 
 It extracts the SDK afresh from its checked download, sets the FFmpeg environment itself, builds `alpha2` and `alpha2-host` in release (`--locked`, for macOS 11.0), and writes the bundled archive to `target/alpha2-native-release/archives/`, its members recorded as root's. [`release/ffmpeg-lgpl/README.md`](../release/ffmpeg-lgpl/README.md) describes what it holds. Keep the SDK cache's `bin/` off `PATH` outside the build: on Windows it holds the FFmpeg DLLs, which every program started from such a shell would then load.
 
-`scripts/packaging/install-journeys.sh <dir>` installs a packaging job's outputs (the linux-x64 archive, the wheels and the `npm pack` tarball of `@alpha2-sh/node`) in containers: Debian as root, through a proxy, Alpine (refused: musl), AlmaLinux 9 (refused: glibc older than the floor) and Ubuntu without a CA store. `scripts/packaging/serve-mirror.mjs` and `forward-proxy.mjs` are the mirror and proxy it uses; `unicode-cache-install.mjs` installs into caches named outside the ANSI code page, which the Windows packaging job runs.
+`scripts/packaging/install-journeys.sh <dir>` installs a packaging job's outputs (the linux-x64 archive, the wheels and the `npm pack` tarball of `@alpha2-sh/node`) in containers: Debian as root, through a proxy, Alpine (refused: musl), the wheel on Debian (`python:3.12-slim`), AlmaLinux 9 (refused: glibc older than the floor), AlmaLinux 8 (where pip refuses the client too) and Ubuntu without a CA store. `scripts/packaging/serve-mirror.mjs` and `forward-proxy.mjs` are the mirror and proxy it uses; `unicode-cache-install.mjs` installs into caches named outside the ANSI code page, which the Windows packaging job runs.
 
 ## Versions
 

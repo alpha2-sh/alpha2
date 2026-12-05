@@ -96,6 +96,7 @@ player.end() // or release the player
 ```
 
 - `attach(layer:width:height:)` replaces any layer attached before and keeps its own reference to it until it is detached or replaced; `resize(width:height:)` follows a size change.
+- `PlayerRequest`'s optional `shutterSamples` caps the shutter samples the preview averages a clip or transform node marked `motion_blur` from: 8 when absent, at most 64.
 - `positionTicks()`, `isPlaying()`, `isSounding()`, `framesPresented()`, `framesDropped()` and `lastError()` report what it did.
 
 ## Other calls
