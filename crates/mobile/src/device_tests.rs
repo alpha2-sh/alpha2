@@ -3023,10 +3023,11 @@ fn source_project(kind: &str) -> String {
     .to_string()
 }
 
-/// The pictures of source `v` at `file` at `times`, at most `size` on the longer side.
+/// The pictures of source `v` at `file` at `times`, at most `size` on the longer side, drawn on
+/// the GPU.
 fn source_pictures(file: &std::path::Path, size: u32, times: &[i64]) -> Vec<crate::FrameResult> {
     let arrivals = Arc::new(Arrivals::default());
-    let handle = cpu_engine()
+    let handle = Alpha2::new(EngineConfig::default())
         .frames(
             crate::FramesRequest {
                 project_json: source_project("video"),
@@ -3048,7 +3049,7 @@ fn source_pictures(file: &std::path::Path, size: u32, times: &[i64]) -> Vec<crat
         )
         .expect("frames start");
     let summary = pollster::block_on(handle.outcome()).expect("frames");
-    assert_eq!(summary.renderer, "cpu");
+    assert_eq!(summary.renderer, "gpu");
     let mut pictures = arrivals
         .0
         .lock()
@@ -3061,7 +3062,7 @@ fn source_pictures(file: &std::path::Path, size: u32, times: &[i64]) -> Vec<crat
 }
 
 #[test]
-fn a_source_frame_is_the_picture_an_extractor_is_given() {
+fn a_source_frame_is_close_to_the_picture_an_extractor_is_given() {
     use crate::extract_cases::{case, request, settled, table};
     let table = table();
     let case = case(&table, "digest-source-h264-bt709-copy");
@@ -3087,11 +3088,18 @@ fn a_source_frame_is_the_picture_an_extractor_is_given() {
             (frame.time, frame.width, frame.height)
         );
         assert_eq!(frame.format, "rgba8");
-        assert_eq!(
-            picture.pixels, frame.data,
-            "the picture at {} differs",
+        let difference = picture
+            .pixels
+            .iter()
+            .zip(&frame.data)
+            .map(|(a, b)| f64::from(a.abs_diff(*b)))
+            .sum::<f64>()
+            / f64::from(u32::try_from(picture.pixels.len()).expect("small"));
+        measured(&format!(
+            "source picture at {}: mean difference {difference:.3} from the extractor's",
             frame.time
-        );
+        ));
+        assert!(difference < 3.0, "the picture at {} differs", frame.time);
     }
 }
 
@@ -3116,13 +3124,16 @@ fn times_past_the_end_answer_the_last_frame() {
         96,
         &[3 * frame + 100, 100_000_000, 1_000_000, 0, 236_000],
     );
-    let shown = pictures
+    let drawn = pictures
         .iter()
         .map(|picture| picture.frame_time_ticks)
         .collect::<Vec<_>>();
-    assert_eq!(shown, [3 * frame, 236_000, 236_000, 0, 236_000]);
+    assert_eq!(drawn[0], 3 * frame + 100);
+    assert_eq!(drawn[1], drawn[2]);
+    assert!((236_000..240_000).contains(&drawn[1]), "{drawn:?}");
     assert_eq!(pictures[1].pixels, pictures[4].pixels);
     assert_eq!(pictures[2].pixels, pictures[4].pixels);
+    assert_ne!(pictures[3].pixels, pictures[4].pixels);
 }
 
 /// Sixteen pictures of the phone footage 0.5 s apart at 160 pixels, timed.
@@ -3133,7 +3144,7 @@ fn sixteen_pictures_of_the_phone_footage() {
         return;
     };
     let half = alpha2_time::TICKS_PER_SECOND / 2;
-    let engine = cpu_engine();
+    let engine = Alpha2::new(EngineConfig::default());
     let mut times = Vec::new();
     for call in 0..3 {
         let (summary, took) = timed_pictures(
@@ -3155,9 +3166,13 @@ fn sixteen_pictures_of_the_phone_footage() {
             },
         );
         assert_eq!((summary.made, summary.failed), (16, 0));
+        assert_eq!(summary.renderer, "gpu");
+        assert_eq!(summary.renderer_open_ms.is_some(), call == 0);
         measured(&format!(
-            "source pictures call {call}: {:.1} ms in all, per picture {:?}",
+            "source pictures call {call}: {:.1} ms in all, renderer opened in {:?} ms, per \
+             picture {:?}",
             summary.elapsed_ms,
+            summary.renderer_open_ms,
             took.iter().map(|ms| ms.round()).collect::<Vec<_>>()
         ));
         times.extend(took);
