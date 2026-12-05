@@ -30,6 +30,7 @@ use alpha2_render::{CpuRenderer, Renderer};
 use serde_json::json;
 
 use crate::error::Alpha2Error;
+use crate::export_audio;
 use crate::export_options;
 use crate::platform::ExportJob;
 use crate::session::{ExportOutcome, ExportProgressEvent, RendererMode, VideoFrameMode};
@@ -47,7 +48,7 @@ pub(crate) struct MediaBackends {
 pub(crate) const SPARE_SESSIONS: usize = 2;
 
 /// Samples per block of the offline mix.
-const AUDIO_BLOCK: usize = 4096;
+pub(crate) const AUDIO_BLOCK: usize = 4096;
 
 /// Bytes the open extension sources may hold, as the desktop host's default.
 const PROVIDER_SOURCE_BYTES: u64 = 512 << 20;
@@ -246,6 +247,7 @@ fn attempt(
     software: bool,
 ) -> Result<ExportOutcome, Failure> {
     let request = &job.request;
+    export_audio::check(request)?;
     let project = Project::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let snapshot = EngineProject::new(project.clone())
@@ -266,13 +268,24 @@ fn attempt(
         audio: request
             .audio_codec
             .as_deref()
-            .map(parse_audio)
-            .transpose()?
-            .map(Into::into),
+            .map(export_audio::parse_audio)
+            .transpose()?,
+        include_video: request.include_video.unwrap_or(true),
         ..alpha2_media::ExportFormatRequest::default()
     })
     .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let container = format.container;
+    if format.video.is_none() {
+        let range = export_range(&snapshot, request.start_ticks, request.end_ticks)?;
+        return export_audio::export_without_video(
+            job,
+            media,
+            (&project, &snapshot, range),
+            (container, format.audio),
+        )
+        .map_err(Failure::Other);
+    }
+    let stems = export_audio::stems(request, &project)?;
     let (Some(video_codec), Some(audio_codec)) = (format.video, format.audio.encoded()) else {
         return Err(Alpha2Error::invalid(
             alpha2_media::ContainerError::VideoNotOffered { container }.to_string(),
@@ -328,7 +341,7 @@ fn attempt(
 
     // The mix is encoded first; the sink holds its packets and writes them in step with the video.
     let has_audio = request.include_audio && project.sources.iter().any(MediaSource::is_audible);
-    let mut audio_sources = if has_audio {
+    let mut audio_sources = if has_audio || !stems.is_empty() {
         Some(audio_windows(
             &project,
             &assets,
@@ -398,50 +411,45 @@ fn attempt(
         audio,
         job.cancel.clone(),
     );
+    let mut stems = export_audio::OpenStems::open(
+        stems,
+        media,
+        settings.sample_rate,
+        target.existing,
+        &job.cancel,
+    )
+    .map_err(encode)?;
 
     let mut loudness_outcome = None;
     if let Some(sources) = audio_sources.as_mut() {
         let window = exporter
             .audio_window(settings.sample_rate)
             .map_err(|error| failed("RENDER_FAILED", error.to_string()))?;
-        let audio_request = ProjectAudioRequest {
-            channels: 2,
-            start_sample: window.start_sample,
-            total_frames: window.frames,
-            block_sizes: &[AUDIO_BLOCK],
-            taps: &[],
-        };
-        let mut held = Held {
-            sink: &mut sink,
-            job,
-        };
-        match loudness {
-            Some(target) => alpha2_host_core::render_project_audio_normalized(
-                &snapshot,
-                &audio_request,
-                target,
-                sources,
-                (&mut held, &mut []),
-                &job.cancel,
-            )
-            .map(|outcome| loudness_outcome = Some(outcome)),
-            None => alpha2_host_core::render_project_audio(
-                &snapshot,
-                &audio_request,
-                sources,
-                &mut held,
-                &job.cancel,
+        let taps = stems.taps();
+        let mut tap_sinks = stems.sinks();
+        loudness_outcome = export_audio::mix(
+            &snapshot,
+            &ProjectAudioRequest {
+                channels: 2,
+                start_sample: window.start_sample,
+                total_frames: window.frames,
+                block_sizes: &[AUDIO_BLOCK],
+                taps: &taps,
+            },
+            loudness,
+            sources,
+            (
+                &mut Held {
+                    sink: &mut sink,
+                    job,
+                },
+                &mut tap_sinks,
             ),
-        }
+            &job.cancel,
+        )
         .map_err(|error| match error {
             alpha2_host_core::OfflineAudioError::Sink(error) => encode(error),
-            alpha2_host_core::OfflineAudioError::Sources(AudioWindowError::MissingInput(why)) => {
-                Failure::Other(failed("MISSING_INPUT", why))
-            }
-            alpha2_host_core::OfflineAudioError::Sources(AudioWindowError::ResourceLimit(why)) => {
-                Failure::Other(failed("RESOURCE_LIMIT", why))
-            }
-            error => Failure::Other(failed("AUDIO_RENDER_FAILED", error.to_string())),
+            error => Failure::Other(export_audio::mix_error(error)),
         })?;
     }
 
@@ -522,6 +530,7 @@ fn attempt(
     let in_place = drawing.gpu_frames().map_or(0, GpuFrames::rendered_in_place);
     let applied_rate_control = sink.video_encoder().2;
     sink.finish().map_err(encode)?;
+    let stems = stems.finish(&job.cancel).map_err(encode)?;
     partial.finish(&job.cancel).map_err(encode)?;
     let report = json!({
         "container": container.as_str(),
@@ -546,6 +555,7 @@ fn attempt(
         "height": size.height,
         "bitDepth": pixels.bit_depth.bits(),
         "loudness": loudness_outcome.as_ref().map(alpha2_host_core::LoudnessOutcome::to_json),
+        "stems": stems,
     });
     Ok(ExportOutcome {
         output_path: request.output_path.clone(),
@@ -677,11 +687,6 @@ fn parse_container(name: &str) -> Result<Container, Alpha2Error> {
 fn parse_video(name: &str) -> Result<alpha2_media::VideoCodec, Alpha2Error> {
     serde_json::from_value(json!(name))
         .map_err(|_| Alpha2Error::invalid(format!("videoCodec: unknown codec {name}")))
-}
-
-fn parse_audio(name: &str) -> Result<alpha2_media::AudioCodec, Alpha2Error> {
-    serde_json::from_value(json!(name))
-        .map_err(|_| Alpha2Error::invalid(format!("audioCodec: unknown codec {name}")))
 }
 
 /// The request's ticks to export, each unset end taken from the project's default export range.
@@ -1675,5 +1680,262 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(opened(&encoders), (vec![], 0));
+    }
+
+    fn temp_output(name: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("alpha2-mobile-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    fn export_tone(
+        encoders: &Arc<Encoders>,
+        output: &Path,
+        request: crate::ExportRequest,
+    ) -> Result<serde_json::Value, Alpha2Error> {
+        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
+        let wav = output.with_extension("tone.wav");
+        tone_wav(&wav);
+        let path = |path: &Path| path.to_string_lossy().into_owned();
+        let outcome = run(
+            encoders,
+            crate::ExportRequest {
+                project_json: std::fs::read_to_string(
+                    tests.join("cases/host-audio-export-project.json"),
+                )
+                .expect("project"),
+                assets: HashMap::from([
+                    (
+                        "image-source".to_owned(),
+                        path(&tests.join("corpus/cross_topology_parity.png")),
+                    ),
+                    ("audio-source".to_owned(), path(&wav)),
+                ]),
+                output_path: path(output),
+                ..request
+            },
+        );
+        std::fs::remove_file(wav).expect("cleanup");
+        outcome.map(|outcome| serde_json::from_str(&outcome.report_json).expect("report"))
+    }
+
+    fn float_samples(path: &Path) -> Vec<f32> {
+        let mut reader = alpha2_container::open(path).expect("reads");
+        let track = reader.tracks()[0].id;
+        let mut samples = Vec::new();
+        while let Some(packet) = reader.next_packet(track).expect("packet") {
+            samples.extend(
+                packet
+                    .data
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|bytes| f32::from_le_bytes(*bytes)),
+            );
+        }
+        samples
+    }
+
+    fn stem(output: &Path) -> crate::StemRequest {
+        crate::StemRequest {
+            node: crate::AudioNode::Track { id: "audio".into() },
+            tap: None,
+            output_path: output.to_string_lossy().into_owned(),
+            audio_codec: Some("pcm-f32".into()),
+            audio_quality: None,
+        }
+    }
+
+    #[test]
+    fn an_export_without_video_has_one_audio_track() {
+        for (name, codec) in [("sound.m4a", "aac"), ("sound.wav", "pcm-s16")] {
+            let output = temp_output(name);
+            let encoders = Arc::new(Encoders::default());
+            let report = export_tone(
+                &encoders,
+                &output,
+                crate::ExportRequest {
+                    include_video: Some(false),
+                    include_audio: true,
+                    audio_codec: Some(codec.into()),
+                    ..crate::ExportRequest::default()
+                },
+            )
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(report["frames"], 0, "{name}");
+            assert_eq!(report["videoCodec"], serde_json::Value::Null, "{name}");
+            assert_eq!(report["audioCodec"], codec, "{name}");
+            assert_eq!(
+                opened(&encoders).0,
+                Vec::<bool>::new(),
+                "{name}: no video encoder"
+            );
+            let reader = alpha2_container::open(&output).expect("reads");
+            assert_eq!(reader.tracks().len(), 1, "{name}");
+            let track = &reader.tracks()[0];
+            assert_eq!(track.kind, alpha2_container::TrackKind::Audio, "{name}");
+            let audio = track.audio.as_ref().expect("audio");
+            let frames = report["audioFrames"].as_u64().expect("frames");
+            assert!(frames > 0, "{name}");
+            if codec == "aac" {
+                assert_eq!(audio.codec, alpha2_container::AudioCodec::Aac, "{name}");
+                assert_eq!(report["audioEncoder"], "fake audio", "{name}");
+            } else {
+                assert_eq!(report["audioEncoder"], serde_json::Value::Null, "{name}");
+                let bytes = std::fs::metadata(&output).expect("file").len();
+                assert_eq!(bytes, 44 + frames * 4, "{name}");
+            }
+            std::fs::remove_file(output).expect("cleanup");
+        }
+
+        let output = temp_output("silent.wav");
+        let refused = export_tone(
+            &Arc::new(Encoders::default()),
+            &output,
+            crate::ExportRequest {
+                include_video: Some(false),
+                include_audio: true,
+                bit_depth: Some(10),
+                ..crate::ExportRequest::default()
+            },
+        );
+        assert!(
+            matches!(&refused, Err(Alpha2Error::InvalidInput { problems })
+                if problems[0].starts_with("bitDepth describes the export's video")),
+            "{refused:?}"
+        );
+    }
+
+    #[test]
+    fn a_stem_is_its_node_before_the_master() {
+        let quiet = |output: &Path| crate::ExportRequest {
+            include_video: Some(false),
+            include_audio: true,
+            audio_codec: Some("pcm-f32".into()),
+            loudness: Some(crate::LoudnessTarget {
+                target_lufs: -40.0,
+                true_peak_ceiling_dbtp: None,
+            }),
+            stems: vec![stem(output)],
+            ..crate::ExportRequest::default()
+        };
+        let (master, stem_path) = (temp_output("master.wav"), temp_output("stem.wav"));
+        let report = export_tone(&Arc::new(Encoders::default()), &master, quiet(&stem_path))
+            .expect("exported");
+        let stems = report["stems"].as_array().expect("stems");
+        assert_eq!(stems.len(), 1);
+        assert_eq!(stems[0]["node"], json!({"track": "audio"}));
+        assert_eq!(stems[0]["tap"], "post_fader");
+        assert_eq!(stems[0]["audioCodec"], "pcm-f32");
+        let (mixed, stemmed) = (float_samples(&master), float_samples(&stem_path));
+        assert_eq!(mixed.len(), stemmed.len());
+        let peak = |samples: &[f32]| {
+            samples
+                .iter()
+                .fold(0.0_f32, |peak, value| peak.max(value.abs()))
+        };
+        assert!((peak(&stemmed) - 0.1).abs() < 1.0e-3, "{}", peak(&stemmed));
+        assert!(
+            peak(&mixed) < 0.05,
+            "the master has the gain: {}",
+            peak(&mixed)
+        );
+        std::fs::remove_file(&master).expect("cleanup");
+
+        let video = temp_output("with-stem.mkv");
+        let beside = temp_output("beside.wav");
+        let report = export_tone(
+            &Arc::new(Encoders::default()),
+            &video,
+            crate::ExportRequest {
+                video_codec: Some("vp9".into()),
+                audio_codec: Some("aac".into()),
+                include_audio: true,
+                stems: vec![stem(&beside)],
+                ..crate::ExportRequest::default()
+            },
+        )
+        .expect("exported with video");
+        assert_eq!(report["stems"][0]["container"], "wav");
+        assert_eq!(
+            float_samples(&beside),
+            stemmed,
+            "the same stem beside a video"
+        );
+        for path in [video, beside, stem_path] {
+            std::fs::remove_file(path).expect("cleanup");
+        }
+    }
+
+    #[test]
+    fn two_outputs_that_are_one_file_are_refused() {
+        let output = temp_output("one.wav");
+        let upper = PathBuf::from(output.to_string_lossy().to_uppercase());
+        let other = temp_output("other.wav");
+        let missing = crate::StemRequest {
+            node: crate::AudioNode::Bus { id: "music".into() },
+            ..stem(&temp_output("bus.wav"))
+        };
+        for (stems, include_audio, refusal) in [
+            (
+                vec![stem(&upper)],
+                true,
+                "stems[0].output: two outputs of the export write one file",
+            ),
+            (
+                vec![stem(&other), stem(&other)],
+                true,
+                "stems[1].output: two outputs of the export write one file",
+            ),
+            (
+                vec![missing],
+                true,
+                "stems[0].node: the project has no bus music",
+            ),
+            (
+                vec![crate::StemRequest {
+                    output_path: temp_output("stem.xyz").to_string_lossy().into_owned(),
+                    audio_codec: None,
+                    ..stem(&other)
+                }],
+                true,
+                "stems[0].output: ",
+            ),
+            (
+                vec![crate::StemRequest {
+                    audio_codec: Some("aac".into()),
+                    ..stem(&other)
+                }],
+                true,
+                "stems[0].audioCodec: ",
+            ),
+            (vec![stem(&other); 33], true, "stems has 33 entries"),
+            (
+                vec![stem(&other)],
+                false,
+                "stems are written from the export's audio",
+            ),
+        ] {
+            let encoders = Arc::new(Encoders::default());
+            let refused = export_tone(
+                &encoders,
+                &output,
+                crate::ExportRequest {
+                    include_video: include_audio.then_some(false),
+                    audio_codec: Some("pcm-f32".into()),
+                    stems,
+                    include_audio,
+                    ..crate::ExportRequest::default()
+                },
+            );
+            assert!(
+                matches!(&refused, Err(Alpha2Error::InvalidInput { problems })
+                    if problems[0].starts_with(refusal)),
+                "{refusal}: {refused:?}"
+            );
+            assert_eq!(opened(&encoders), (vec![], 0), "{refusal}");
+            assert!(!output.exists() && !other.exists(), "{refusal}");
+        }
     }
 }

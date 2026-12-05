@@ -32,6 +32,7 @@ mod error;
     allow(dead_code)
 )]
 mod export;
+mod export_audio;
 mod export_options;
 mod extract;
 #[cfg(test)]
@@ -57,6 +58,7 @@ mod device_tests;
 pub use diagnostics::{DiagnosticListener, ListenerFailure, set_diagnostic_listener};
 pub use edit::{EditedProject, apply_edit};
 pub use error::{Alpha2Error, EncoderRefusalRecord};
+pub use export_audio::{AudioNode, StemRequest, StemTap};
 pub use export_options::{AudioQuality, FrameRateValue, LoudnessTarget, VideoQuality};
 pub use extract::{
     ExtractAudioBlock, ExtractRequest, ExtractVideoFrame, ExtractionHandle, Extractor,

@@ -348,6 +348,22 @@ pub enum ContainerError {
     },
 }
 
+impl ContainerError {
+    /// The export request field the error is about, in the hosts' JSON spelling.
+    #[must_use]
+    pub const fn field(&self) -> &'static str {
+        match self {
+            Self::Unknown(_) => "container",
+            Self::UnknownExtension { .. }
+            | Self::ExtensionMismatch { .. }
+            | Self::AudioOnlyExtension { .. } => "output",
+            Self::NoStreams | Self::VideoNotOffered { .. } => "includeVideo",
+            Self::VideoCodecWithoutVideo { .. } | Self::VideoCodecNotOffered { .. } => "videoCodec",
+            Self::UnknownAudioCodec(_) | Self::AudioCodecNotOffered { .. } => "audioCodec",
+        }
+    }
+}
+
 fn dotted(extensions: &[&str]) -> String {
     let dotted: Vec<String> = extensions.iter().map(|ext| format!(".{ext}")).collect();
     dotted.join(", ")

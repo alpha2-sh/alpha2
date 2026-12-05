@@ -423,3 +423,81 @@ fn an_aborted_or_dropped_audio_only_output_leaves_no_file() {
         }
     }
 }
+
+#[test]
+fn the_container_wave_writer_writes_the_desktops_files() {
+    use alpha2_container::{AudioCodec, AudioTrack, ContainerWriter, PcmFormat, TrackInfo};
+    use alpha2_media::Speaker::{FrontLeft, FrontRight, LowFrequency, SideLeft};
+
+    let layouts = [
+        SpeakerLayout::STEREO,
+        SpeakerLayout::default_for(6).expect("5.1"),
+        SpeakerLayout::new(&[FrontRight, FrontLeft, LowFrequency]).expect("masked"),
+        SpeakerLayout::new(&[SideLeft, FrontLeft]).expect("masked"),
+    ];
+    for speakers in layouts {
+        for samples in [
+            PcmSampleFormat::F32,
+            PcmSampleFormat::S24,
+            PcmSampleFormat::S16,
+        ] {
+            let label = format!("container-wav-{}-{samples:?}", speakers.channels());
+            let (_, desktop) = wav_of(&label, samples, speakers);
+
+            let (_, order) = alpha2_container::wave_channel_layout(&speakers).expect("layout");
+            let planes = (0..speakers.channels())
+                .map(|plane| vec![0.25 * f32::from(u8::try_from(plane + 1).expect("small")); 7])
+                .collect::<Vec<_>>();
+            let planes = planes.iter().map(Vec::as_slice).collect::<Vec<_>>();
+            let mut data = Vec::new();
+            samples.interleave(&planes, &order, 7, &mut data);
+            let path = output_path(&format!("{label}-container")).with_extension("wav");
+            let mut writer: Box<dyn ContainerWriter> = Box::new(
+                alpha2_container::WavWriter::create(fs::File::create(&path).expect("file")),
+            );
+            let track = writer
+                .add_track(&TrackInfo {
+                    id: alpha2_container::TrackId(0),
+                    kind: alpha2_container::TrackKind::Audio,
+                    timescale: 44_100,
+                    duration: None,
+                    language: None,
+                    title: None,
+                    default: true,
+                    enabled: true,
+                    video: None,
+                    audio: Some(AudioTrack {
+                        codec: AudioCodec::Pcm(PcmFormat {
+                            bits: samples.bits(),
+                            float: samples == PcmSampleFormat::F32,
+                            big_endian: false,
+                            signed: true,
+                        }),
+                        codec_private: bytes::Bytes::new(),
+                        sample_rate: 44_100,
+                        channels: u32::try_from(speakers.channels()).expect("channels"),
+                        speakers: Some(speakers),
+                        bits_per_sample: Some(samples.bits()),
+                        priming: 0,
+                        seek_preroll: None,
+                    }),
+                })
+                .expect("track");
+            writer
+                .write(alpha2_container::Packet {
+                    track,
+                    pts: 0,
+                    dts: 0,
+                    duration: 7,
+                    keyframe: true,
+                    data: data.into(),
+                    discard: (0, 0),
+                })
+                .expect("packet");
+            writer.finish().expect("finish");
+            let written = fs::read(&path).expect("container wav");
+            fs::remove_file(&path).expect("cleanup");
+            assert_eq!(written, desktop, "{label}");
+        }
+    }
+}

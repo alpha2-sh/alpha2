@@ -19,6 +19,9 @@ pub(crate) mod flac;
 pub(crate) mod mpeg;
 pub(crate) mod ogg;
 mod wav;
+mod wav_write;
+
+pub use wav_write::{WavWriter, wave_channel_layout};
 
 #[cfg(test)]
 mod tests;

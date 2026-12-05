@@ -28,6 +28,19 @@ use std::time::{Duration, Instant};
 
 use alpha2_media::{CancelToken, EncodeError};
 use alpha2_os::{NameLimit, NameUnit, PublishMethod, Published, RetryPolicy};
+use unicode_normalization::UnicodeNormalization;
+
+/// The absolute path, NFC-composed and lower-cased. Windows and macOS file systems usually ignore
+/// case, and macOS also normalization; the clients compare by the same rule.
+#[must_use]
+pub fn output_key(path: &Path) -> String {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    absolute
+        .to_string_lossy()
+        .nfc()
+        .collect::<String>()
+        .to_lowercase()
+}
 
 /// The prefix of an [`EncodeError::OutputInUse`] message, when a live export writes the partial.
 pub const PARTIAL_OUTPUT_IN_USE: &str = "another export is writing this output";

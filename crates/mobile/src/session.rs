@@ -164,6 +164,13 @@ pub struct ExportRequest {
     /// A loudness the mix is normalized to; without one it keeps its own loudness.
     #[uniffi(default = None)]
     pub loudness: Option<crate::export_options::LoudnessTarget>,
+    /// Whether the output has video; true when unset. Without video the output holds the mix
+    /// alone, in an audio container such as `m4a` or `wav`, and needs `include_audio`.
+    #[uniffi(default = None)]
+    pub include_video: Option<bool>,
+    /// Tracks and buses written as their own audio files beside the output, at most 32.
+    #[uniffi(default)]
+    pub stems: Vec<crate::export_audio::StemRequest>,
 }
 
 /// One progress report of an export.

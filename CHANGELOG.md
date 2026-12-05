@@ -19,6 +19,12 @@ All notable changes to this project are documented in this file.
   ceiling with the desktop's ranges, defaults and refusals, and the report's `loudness` has the
   desktop's shape. The two passes are `alpha2_host_core::render_project_audio_normalized`, which
   answers a `LoudnessOutcome`; the desktop host keeps its own driver.
+- Mobile exports write audio without video and stems: `ExportRequest.include_video` false writes
+  the mix alone to MP4, Matroska or WebM, or to WAV as `pcm-f32`, `pcm-s24` or `pcm-s16`, and
+  `stems` writes up to 32 tracks or buses as their own files beside any export, read before the
+  master, with the desktop's checks. `alpha2_container::WavWriter` writes the desktop's WAVE
+  header bytes, and `alpha2_host_core::audio_file::AudioFileSink` writes a file without video.
+  `ContainerError::field` names the request field an error is about.
 
 ## [0.9.0] - 2026-12-02
 

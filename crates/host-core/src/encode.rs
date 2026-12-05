@@ -306,20 +306,20 @@ pub trait AudioEncoders: Send + Sync {
 }
 
 /// How long encoders may take no frame and hand out no packet before the sink gives up on them.
-const DRAIN_STALL: Duration = Duration::from_secs(10);
+pub(crate) const DRAIN_STALL: Duration = Duration::from_secs(10);
 
 /// The most one turn of a wait adds to a stall, so a process frozen inside a wait adds no more.
 const STALL_TURN: Duration = Duration::from_millis(100);
 
 /// The time a wait on the encoders has made no progress, added up turn by turn.
-struct Stall {
+pub(crate) struct Stall {
     last: Instant,
     stalled: Duration,
     limit: Duration,
 }
 
 impl Stall {
-    fn new(limit: Duration) -> Self {
+    pub(crate) fn new(limit: Duration) -> Self {
         Self {
             last: Instant::now(),
             stalled: Duration::ZERO,
@@ -328,7 +328,7 @@ impl Stall {
     }
 
     /// Records one turn of the wait; true once the turns without progress reach the limit.
-    fn turn(&mut self, progressed: bool) -> bool {
+    pub(crate) fn turn(&mut self, progressed: bool) -> bool {
         let now = Instant::now();
         let spent = now.saturating_duration_since(self.last).min(STALL_TURN);
         self.last = now;
@@ -360,7 +360,7 @@ fn container_video_codec(codec: alpha2_media::VideoCodec, layout: PixelLayout) -
     }
 }
 
-fn container_audio_codec(codec: alpha2_media::AudioCodec) -> AudioCodec {
+pub(crate) fn container_audio_codec(codec: alpha2_media::AudioCodec) -> AudioCodec {
     match codec {
         alpha2_media::AudioCodec::Aac => AudioCodec::Aac,
         alpha2_media::AudioCodec::Opus => AudioCodec::Opus,
