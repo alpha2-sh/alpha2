@@ -6,10 +6,10 @@ Mobile is a preview in this release. The library is not in a Maven repository: a
 
 ## Take the library from a release
 
-Each [GitHub release](https://github.com/alpha2-sh/alpha2/releases) has `alpha2-android-<version>.aar`, built as below. The release's `checksums.sha256` has its SHA-256, and it has a build provenance attestation:
+Each [GitHub release](https://github.com/alpha2-sh/alpha2/releases) has `alpha2-android-<version>.aar`, built as below, which has no extractor plugins, and `alpha2-android-<version>-plugins.aar`, the same library built with `--plugins`: it adds wasm extractor plugins (`Plugin.load` and `extractPlugin`, below) and is about a quarter larger. The release's `checksums.sha256` has the SHA-256 of both, and each has a build provenance attestation (for the plugins library, put its name in both lines):
 
 ```sh
-grep alpha2-android- checksums.sha256 | sha256sum -c
+grep -F alpha2-android-<version>.aar checksums.sha256 | sha256sum -c
 gh attestation verify alpha2-android-<version>.aar --repo alpha2-sh/alpha2
 ```
 
@@ -31,7 +31,7 @@ dependencies {
 - The AAR carries R8 rules that keep what JNA and the bindings reach by name (`com.sun.jna`, the classes that implement or extend JNA types, and `sh.alpha2`), so a minified release build works without rules of its own.
 - The native libraries are linked for 16 KB pages.
 - The AAR carries `LICENSE.md`, `THIRD_PARTY_NOTICES.md` and, when the build named them with `ALPHA2_NOTICES`, the Rust crates' licences, under `META-INF/alpha2/`.
-- Compose is built in; extractor plugins (`Plugin`) are not unless the library is built with `scripts/build-android.sh --plugins` (the crate's `plugins` feature). Such a library loads a plugin with `Plugin.load(manifestPath, sha256, supplied)` and runs its wasm artifact; a plugin with no wasm artifact is refused with `PLUGIN_NATIVE_REFUSED`, as the library never runs native plugin code. `supplied` maps a resource slot of the manifest to the path of a file or directory the app may read (a model the user picked), read in the app's process. A `content:` document from the storage access framework is not a path: copy it into the app's storage first and pass that path.
+- Compose is built in; extractor plugins (`Plugin`) are not unless the library is built with `scripts/build-android.sh --plugins` (the crate's `plugins` feature), as the release's `alpha2-android-<version>-plugins.aar` is. Such a library loads a plugin with `Plugin.load(manifestPath, sha256, supplied)` and runs its wasm artifact; a plugin with no wasm artifact is refused with `PLUGIN_NATIVE_REFUSED`, as the library never runs native plugin code. `supplied` maps a resource slot of the manifest to the path of a file or directory the app may read (a model the user picked), read in the app's process. A `content:` document from the storage access framework is not a path: copy it into the app's storage first and pass that path.
 
 ## Start
 

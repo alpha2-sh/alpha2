@@ -6,10 +6,10 @@ Mobile is a preview in this release. The package is not in a package registry: a
 
 ## Take the package from a release
 
-Each [GitHub release](https://github.com/alpha2-sh/alpha2/releases) has `alpha2-swift-<version>.zip`, this directory with the built XCFramework and the Swift bindings, and the XCFramework alone as `Alpha2FFI-<version>.xcframework.zip` with `Alpha2FFI-<version>.xcframework.zip.checksum`, its SwiftPM checksum. The release's `checksums.sha256` has the SHA-256 of both zips, and each has a build provenance attestation:
+Each [GitHub release](https://github.com/alpha2-sh/alpha2/releases) has `alpha2-swift-<version>.zip`, this directory with the built XCFramework and the Swift bindings, and the XCFramework alone as `Alpha2FFI-<version>.xcframework.zip` with `Alpha2FFI-<version>.xcframework.zip.checksum`, its SwiftPM checksum. These have no extractor plugins. `alpha2-swift-<version>-plugins.zip` and `Alpha2FFI-<version>-plugins.xcframework.zip` with its `.checksum` are the same package built with `--plugins`: it adds wasm extractor plugins (`Plugin.load` and `extractPlugin`, below) and is about a fifth larger. The release's `checksums.sha256` has the SHA-256 of every zip, and each has a build provenance attestation (for another zip, put its name in both lines):
 
 ```sh
-grep alpha2-swift- checksums.sha256 | shasum -a 256 -c
+grep -F alpha2-swift-<version>.zip checksums.sha256 | shasum -a 256 -c
 gh attestation verify alpha2-swift-<version>.zip --repo alpha2-sh/alpha2
 ```
 
@@ -27,7 +27,7 @@ dependencies: [.package(path: "../alpha2/packages/swift")],
 
 - iOS 17 or later. The simulator slice is arm64 only.
 - Each framework slice carries `LICENSE.md`, `THIRD_PARTY_NOTICES.md` and, when the build named them with `ALPHA2_NOTICES`, the Rust crates' licences.
-- Compose is built in; extractor plugins (`Plugin`) are not unless the package is built with `scripts/build-ios.sh --plugins` (the crate's `plugins` feature). Such a package loads a plugin with `Plugin.load(manifestPath:sha256:supplied:)` and runs its wasm artifact; a plugin with no wasm artifact is refused with `PLUGIN_NATIVE_REFUSED`, as the library never runs native plugin code. `supplied` maps a resource slot of the manifest to a file or directory the app may read (a model the user picked), read in the app's process. A document-picker URL is security-scoped: call `startAccessingSecurityScopedResource()` before `extractPlugin` and `stopAccessingSecurityScopedResource()` once the extraction has ended.
+- Compose is built in; extractor plugins (`Plugin`) are not unless the package is built with `scripts/build-ios.sh --plugins` (the crate's `plugins` feature), as the release's `alpha2-swift-<version>-plugins.zip` is. Such a package loads a plugin with `Plugin.load(manifestPath:sha256:supplied:)` and runs its wasm artifact; a plugin with no wasm artifact is refused with `PLUGIN_NATIVE_REFUSED`, as the library never runs native plugin code. `supplied` maps a resource slot of the manifest to a file or directory the app may read (a model the user picked), read in the app's process. A document-picker URL is security-scoped: call `startAccessingSecurityScopedResource()` before `extractPlugin` and `stopAccessingSecurityScopedResource()` once the extraction has ended.
 
 ## Start
 

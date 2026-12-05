@@ -61,6 +61,12 @@ All notable changes to this project are documented in this file.
   and each has a build provenance attestation. They are still in no package registry.
 - `scripts/build-android.sh --plugins` and `scripts/build-ios.sh --plugins` build the mobile
   library with extractor plugins (the crate's `plugins` feature); the default build has none.
+- Each GitHub release also has the mobile library built with `--plugins`, which loads wasm
+  extractor plugins (`Plugin.load`) and runs them (`extractPlugin`):
+  `alpha2-android-<version>-plugins.aar`, `alpha2-swift-<version>-plugins.zip` and
+  `Alpha2FFI-<version>-plugins.xcframework.zip` with its SwiftPM checksum, listed in
+  `checksums.sha256` and attested like the others. The default files stay without plugins, which
+  make the library 21 to 25% larger.
 - `Player.update` on iOS and Android shows a new `PlayerRequest` on a player that is already open,
   as the browser engine's `loadProject` does: the window, the device and the decoded frames and
   open decoders of every source whose media and files are unchanged are kept, the position stays

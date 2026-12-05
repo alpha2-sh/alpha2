@@ -170,7 +170,7 @@ adb install -r -t packages/android/consumer/build/outputs/apk/androidTest/releas
 adb shell am instrument -w sh.alpha2.consumer.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-Both mobile build scripts ship the Rust crates' license notices when `ALPHA2_NOTICES` names them (`node scripts/crate-licenses.mjs --target <triple> --out <file> alpha2-mobile`): the AAR in `META-INF/alpha2/`, each XCFramework slice beside its privacy manifest. The release workflow builds both packages that way and checks their sizes and the AAR's 16 KB alignment.
+Both mobile build scripts ship the Rust crates' license notices when `ALPHA2_NOTICES` names them (`node scripts/crate-licenses.mjs --target <triple> --out <file> alpha2-mobile`, with `--features plugins` for a `--plugins` build): the AAR in `META-INF/alpha2/`, each XCFramework slice beside its privacy manifest. The release workflow builds both packages that way, without and with `--plugins`, and checks their sizes and the AAR's 16 KB alignment.
 
 #### The Swift package
 
