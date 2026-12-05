@@ -34,6 +34,8 @@ pub mod partial;
 pub mod plugins;
 #[cfg(all(feature = "engine", feature = "cpal-host"))]
 pub mod preview_audio;
+#[cfg(feature = "probe")]
+pub mod probe;
 pub mod probe_cache;
 #[cfg(feature = "providers")]
 pub mod providers;

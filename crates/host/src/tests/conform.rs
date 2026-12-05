@@ -596,6 +596,67 @@ fn a_fingerprint_records_the_evidence_every_host_records() {
     }
 }
 
+const DURATION_EXCEPTIONS: &[(&str, &str)] = &[(
+    "audio-adts-rate-change.aac",
+    "raw ADTS stores no duration: FFmpeg estimates it from the bitrate, the probe times the packets",
+)];
+
+#[test]
+fn the_mobile_probe_agrees_with_the_hosts() {
+    use crate::assets::{HardwareVideoDecode, fingerprint};
+    use alpha2_assets::{FingerprintMatch, compare};
+    use alpha2_host_core::probe::{ProbedKind, probe_file};
+    let directory = alpha2_test_support::corpus("");
+    let mut names = std::fs::read_dir(&directory)
+        .expect("corpus")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.is_file())
+        .collect::<Vec<_>>();
+    names.sort();
+    let mut compared = 0;
+    let mut disagreements = Vec::new();
+    let mut excepted = Vec::new();
+    for path in names {
+        let name = path
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        let Ok(mobile) = probe_file(&path, false, &alpha2_media::CancelToken::default()) else {
+            continue;
+        };
+        let still = mobile.kind == ProbedKind::Image;
+        let Ok(desktop) = fingerprint(&corpus(&name), false, still, &HardwareVideoDecode::None)
+        else {
+            continue;
+        };
+        compared += 1;
+        let mut probed = mobile.fingerprint;
+        if DURATION_EXCEPTIONS.iter().any(|(file, _)| *file == name) {
+            excepted.push(name.clone());
+            probed.duration_ticks = desktop.duration_ticks;
+        }
+        let verdict = compare(&desktop, &probed);
+        if verdict != FingerprintMatch::Consistent {
+            disagreements.push(format!(
+                "{name}: {verdict:?}\n  desktop {}\n  mobile  {}",
+                serde_json::to_string(&desktop).expect("JSON"),
+                serde_json::to_string(&probed).expect("JSON"),
+            ));
+        }
+    }
+    assert!(compared > 100, "{compared} files compared");
+    assert!(disagreements.is_empty(), "{}", disagreements.join("\n"));
+    assert_eq!(
+        excepted,
+        DURATION_EXCEPTIONS
+            .iter()
+            .map(|(file, _)| (*file).to_owned())
+            .collect::<Vec<_>>(),
+        "every exception names a file both hosts read"
+    );
+}
+
 /// A browser proxy keeps its original's timestamps; one starting at zero is no proxy of a stream
 /// that starts late.
 #[test]

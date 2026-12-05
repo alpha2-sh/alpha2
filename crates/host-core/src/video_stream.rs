@@ -1022,7 +1022,7 @@ fn rescale(value: i64, numerator: i64, denominator: i64, floor: bool) -> i64 {
     i64::try_from(scaled).unwrap_or(if scaled < 0 { i64::MIN } else { i64::MAX })
 }
 
-fn codec_name(codec: VideoCodec) -> String {
+pub(crate) fn codec_name(codec: VideoCodec) -> String {
     match codec {
         VideoCodec::H264 => "h264".into(),
         VideoCodec::Hevc => "hevc".into(),
