@@ -87,6 +87,14 @@ impl KeptRenderer {
     fn lost(&self) -> bool {
         self.log.device_lost() || self.drawing.gpu_lost()
     }
+
+    /// Lets go of what the job's decoders left on the renderer.
+    #[cfg(target_vendor = "apple")]
+    fn end_job(&mut self) {
+        if let Drawing::Gpu(_, Some(frames)) = &mut self.drawing {
+            frames.release_imports();
+        }
+    }
 }
 
 fn file_identity(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
@@ -221,6 +229,11 @@ impl Drop for Lease<'_> {
             .renderer
             .take()
             .filter(|renderer| !discard && !renderer.lost());
+        #[cfg(target_vendor = "apple")]
+        let renderer = renderer.map(|mut renderer| {
+            renderer.end_job();
+            renderer
+        });
         let dropped = {
             let mut slot = self.kept.lock();
             slot.busy = false;

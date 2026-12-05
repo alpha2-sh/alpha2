@@ -2462,9 +2462,10 @@ fn timeline_pictures_beside_a_player(
             );
         }
         measured(&format!(
-            "pictures kept call {call}: {:.1} ms in all, per picture {:?}",
+            "pictures kept call {call}: {:.1} ms in all, per picture {:?}; {}",
             summary.elapsed_ms,
-            times.iter().map(|ms| ms.round()).collect::<Vec<_>>()
+            times.iter().map(|ms| ms.round()).collect::<Vec<_>>(),
+            footprint_mib()
         ));
         kept.extend(times);
     }
@@ -2479,8 +2480,10 @@ fn timeline_pictures_beside_a_player(
         let session = Alpha2::new(EngineConfig::default());
         let (summary, times) = timed_pictures(&session, request());
         measured(&format!(
-            "pictures new-session call {call}: {:.1} ms in all, renderer opened in {:?} ms",
-            summary.elapsed_ms, summary.renderer_open_ms
+            "pictures new-session call {call}: {:.1} ms in all, renderer opened in {:?} ms; {}",
+            summary.elapsed_ms,
+            summary.renderer_open_ms,
+            footprint_mib()
         ));
         fresh.extend(times);
     }
