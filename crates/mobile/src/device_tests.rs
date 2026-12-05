@@ -1788,6 +1788,186 @@ fn played_timeline_events(player: &crate::Player, wait: Wait<'_>) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+fn listening(player: &crate::Player) -> Arc<Heard> {
+    let heard = Arc::new(Heard::default());
+    player.set_listener(Some(Arc::clone(&heard) as Arc<dyn crate::PlayerListener>));
+    heard
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl Heard {
+    fn events(&self) -> Vec<crate::PlayerEvent> {
+        self.0.lock().expect("events").clone()
+    }
+
+    fn frames(&self) -> Vec<i64> {
+        self.events()
+            .iter()
+            .filter_map(|event| match event {
+                crate::PlayerEvent::Frame { position_ticks, .. } => Some(*position_ticks),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn ended(&self) -> Option<i64> {
+        self.events().iter().find_map(|event| match event {
+            crate::PlayerEvent::Ended { position_ticks } => Some(*position_ticks),
+            _ => None,
+        })
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const RANGE: (i64, i64) = (30_000, 90_000);
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const LONGEST_FRAME: i64 = alpha2_time::TICKS_PER_SECOND / 23;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn range_options(rate: f64, looping: bool) -> crate::PlayOptions {
+    crate::PlayOptions {
+        start_ticks: Some(RANGE.0),
+        end_ticks: Some(RANGE.1),
+        looping,
+        rate,
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn play_a_range(player: &crate::Player, wait: Wait<'_>) {
+    let heard = listening(player);
+    player.play_with(range_options(1.0, false)).expect("play");
+    assert!(
+        wait(10, &|| heard.ended().is_some()),
+        "{:?}",
+        player.last_error()
+    );
+    let frames = heard.frames();
+    let ended = heard.ended().expect("ended");
+    eprintln!("range frames {frames:?}, ended at {ended}");
+    assert!(frames.is_sorted(), "{frames:?}");
+    assert!(
+        frames
+            .iter()
+            .all(|&position| position > RANGE.0 - LONGEST_FRAME && position <= ended)
+    );
+    assert!(
+        ended < RANGE.1 && ended > RANGE.1 - LONGEST_FRAME,
+        "{ended}"
+    );
+    assert_eq!(player.position_ticks(), ended);
+    assert!(!player.is_playing());
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn play_a_loop(player: &crate::Player, wait: Wait<'_>) {
+    let heard = listening(player);
+    player
+        .play_with(crate::PlayOptions {
+            end_ticks: Some(60_000),
+            ..range_options(1.0, true)
+        })
+        .expect("play");
+    let wraps = || {
+        heard
+            .frames()
+            .windows(2)
+            .filter(|pair| pair[1] < pair[0])
+            .count()
+    };
+    assert!(wait(10, &|| wraps() >= 3), "{:?}", heard.frames());
+    player.pause();
+    assert!(wait(10, &|| !player.is_playing()));
+    eprintln!("loop frames {:?}", heard.frames());
+    assert_eq!(heard.ended(), None);
+    assert!(heard.frames().iter().all(|&position| position < 60_000));
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn play_backwards(player: &crate::Player, wait: Wait<'_>) {
+    let heard = listening(player);
+    player.seek(RANGE.1 - 1);
+    player.play_with(range_options(-1.0, false)).expect("play");
+    assert!(
+        wait(10, &|| heard.ended().is_some()),
+        "{:?}",
+        player.last_error()
+    );
+    let frames = heard.frames();
+    let ended = heard.ended().expect("ended");
+    eprintln!("backward frames {frames:?}, ended at {ended}");
+    assert!(frames.len() > 2, "{frames:?}");
+    assert!(
+        frames.windows(2).all(|pair| pair[1] <= pair[0]),
+        "{frames:?}"
+    );
+    assert!(
+        ended <= RANGE.0 && ended > RANGE.0 - LONGEST_FRAME,
+        "{ended}"
+    );
+    assert_eq!(frames.last(), Some(&ended));
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn sound_only_at_the_projects_rate(player: &crate::Player, wait: Wait<'_>) {
+    use alpha2_test_support::{Capability, skip};
+
+    player.play();
+    if !wait(3, &|| player.is_sounding()) {
+        skip!(
+            Capability::AudioOutput,
+            "the preview did not sound: {:?}",
+            player.last_error()
+        );
+        return;
+    }
+    player.pause();
+    assert!(wait(10, &|| !player.is_playing()));
+    let heard = listening(player);
+    player
+        .play_with(crate::PlayOptions {
+            rate: 2.0,
+            ..crate::PlayOptions::default()
+        })
+        .expect("play");
+    assert!(wait(10, &|| !heard.events().is_empty()));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(
+        heard.events().first(),
+        Some(&crate::PlayerEvent::Playing { sounding: false })
+    );
+    assert!(player.is_playing());
+    assert!(!player.is_sounding());
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn sounding_request() -> crate::PlayerRequest {
+    let tests = tests_dir();
+    crate::PlayerRequest {
+        project_json: std::fs::read_to_string(tests.join("cases/host-audio-export-project.json"))
+            .expect("project"),
+        assets: HashMap::from([
+            (
+                "image-source".to_owned(),
+                tests
+                    .join("corpus/cross_topology_parity.png")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            (
+                "audio-source".to_owned(),
+                tests
+                    .join("corpus/audio-only-aac-priming.m4a")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        ]),
+        ..crate::PlayerRequest::default()
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn runtime_effect_request(body: &str) -> crate::PlayerRequest {
     let second = alpha2_time::TICKS_PER_SECOND;
     crate::PlayerRequest {
@@ -2221,6 +2401,42 @@ mod reader_window {
     }
 
     #[test]
+    fn playing_a_range_stops_on_its_last_frame() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| super::play_a_range(player, wait),
+        );
+    }
+
+    #[test]
+    fn a_loop_goes_round_and_reports_no_end() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| super::play_a_loop(player, wait),
+        );
+    }
+
+    #[test]
+    fn playing_backwards_ends_at_the_range_start() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| super::play_backwards(player, wait),
+        );
+    }
+
+    #[test]
+    fn playing_at_another_rate_is_silent() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::sounding_request(),
+            |player, wait, _| super::sound_only_at_the_projects_rate(player, wait),
+        );
+    }
+
+    #[test]
     fn a_played_timeline_reports_playing_frames_and_ended() {
         on_window(
             Alpha2::new(EngineConfig::default()),
@@ -2605,6 +2821,42 @@ mod metal_layer {
         );
         test(&player, &|seconds, done| wait_for(seconds, done), &|| None);
         player.end();
+    }
+
+    #[test]
+    fn playing_a_range_stops_on_its_last_frame() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| super::play_a_range(player, wait),
+        );
+    }
+
+    #[test]
+    fn a_loop_goes_round_and_reports_no_end() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| super::play_a_loop(player, wait),
+        );
+    }
+
+    #[test]
+    fn playing_backwards_ends_at_the_range_start() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| super::play_backwards(player, wait),
+        );
+    }
+
+    #[test]
+    fn playing_at_another_rate_is_silent() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::sounding_request(),
+            |player, wait, _| super::sound_only_at_the_projects_rate(player, wait),
+        );
     }
 
     #[test]

@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use alpha2_engine::{
-    EngineProject, FramesWithText, Player as FramePlayer, QualityProfile, StalePresentations,
-    TextTextures,
+    EngineProject, FramesWithText, PlaybackClock, PlaybackPolicy, Player as FramePlayer,
+    QualityProfile, StalePresentations, TextTextures,
 };
 use alpha2_host_core::audio_stream::AudioBackends;
 use alpha2_host_core::audio_stream::AudioStream;
@@ -30,7 +30,7 @@ use alpha2_host_core::video_stream::{DecodePreference, VideoBackends};
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{Project, ProviderSource};
 use alpha2_render::{RenderedTexture, Renderer, SurfacePresenter};
-use alpha2_time::MediaTime;
+use alpha2_time::{FrameRate, MediaTime};
 
 use crate::effects::{EffectSet, RuntimeEffects};
 use crate::error::Alpha2Error;
@@ -82,6 +82,76 @@ pub struct PlayerRequest {
     pub effects_json: Option<String>,
 }
 
+/// How [`Player::play_with`] plays.
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct PlayOptions {
+    /// The tick playing starts at, and where a loop starts again; the position, and tick 0 for a
+    /// loop, when unset.
+    #[uniffi(default = None)]
+    pub start_ticks: Option<i64>,
+    /// The tick playing stops before, and where a loop wraps; the end of what the timeline shows
+    /// when unset.
+    #[uniffi(default = None)]
+    pub end_ticks: Option<i64>,
+    /// Play the range again from its start (from its end, backwards) instead of ending.
+    #[uniffi(default = false)]
+    pub looping: bool,
+    /// Timeline seconds per second: 1 plays at the project's rate, 0.5 at half, -1 backwards.
+    /// Only 1 plays the sound; every other rate is silent.
+    #[uniffi(default = 1.0)]
+    pub rate: f64,
+}
+
+impl Default for PlayOptions {
+    fn default() -> Self {
+        Self {
+            start_ticks: None,
+            end_ticks: None,
+            looping: false,
+            rate: 1.0,
+        }
+    }
+}
+
+impl PlayOptions {
+    fn check(&self, content_end: i64) -> Result<(), Alpha2Error> {
+        if !self.rate.is_finite() || self.rate == 0.0 {
+            return Err(Alpha2Error::invalid(format!(
+                "the play rate must be a finite number other than 0, not {}",
+                self.rate
+            )));
+        }
+        let (start, end) = (
+            self.start_ticks.unwrap_or(0),
+            self.end_ticks.unwrap_or(content_end),
+        );
+        if start < 0 || end > content_end || start >= end {
+            return Err(Alpha2Error::invalid(format!(
+                "the play range {start}..{end} is not a range within the timeline's \
+                 0..{content_end}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn range(&self, content_end: MediaTime) -> (MediaTime, MediaTime) {
+        let end = self
+            .end_ticks
+            .map_or(content_end, MediaTime::from_ticks)
+            .min(content_end);
+        let start = MediaTime::from_ticks(self.start_ticks.unwrap_or(0)).min(end);
+        (start, end)
+    }
+
+    fn forward(&self) -> bool {
+        self.rate > 0.0
+    }
+
+    fn audible(&self) -> bool {
+        PlaybackPolicy::DropVideoKeepAudio.audible(self.rate)
+    }
+}
+
 fn preview_quality(request: &PlayerRequest) -> QualityProfile {
     let preview = QualityProfile::preview();
     match request.shutter_samples {
@@ -104,7 +174,7 @@ enum Command {
     /// A position, and the token the next seek cancels.
     Seek(i64, CancelToken),
     Update(Box<Showing>, CancelToken),
-    Play,
+    Play(PlayOptions),
     Pause,
 }
 
@@ -139,6 +209,7 @@ struct Shared {
     presented: AtomicU64,
     dropped: AtomicU64,
     revision: AtomicU64,
+    content_end: AtomicI64,
     #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
     shortfall: AtomicU64,
     error: Mutex<Option<String>>,
@@ -191,6 +262,9 @@ impl Player {
         };
         let (commands, receive) = mpsc::channel();
         let shared = Arc::new(Shared::default());
+        shared
+            .content_end
+            .store(showing.end.ticks(), Ordering::Release);
         let thread_shared = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("alpha2-preview".into())
@@ -229,6 +303,9 @@ impl Player {
         let commands = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(commands) = commands.as_ref() {
             showing.revision = self.revisions.fetch_add(1, Ordering::AcqRel) + 1;
+            self.shared
+                .content_end
+                .store(showing.end.ticks(), Ordering::Release);
             let token = self.shared.next_token();
             let _ = commands.send(Command::Update(Box::new(showing), token));
         }
@@ -270,9 +347,22 @@ impl Player {
         self.send(Command::Seek(ticks, token));
     }
 
-    /// Plays from the position at the project's rate.
+    /// Plays from the position at the project's rate to the end of the timeline, with its sound.
     pub fn play(&self) {
-        self.send(Command::Play);
+        self.send(Command::Play(PlayOptions::default()));
+    }
+
+    /// Plays as `options` say: a range, looped or ending on its last frame, at any rate other
+    /// than 0, backwards when negative. Frames are timed by the sound at 1x and by the wall clock
+    /// otherwise; late ones are dropped and counted.
+    ///
+    /// # Errors
+    /// [`Alpha2Error::InvalidInput`] for a rate that is 0, infinite or not a number, or a range
+    /// that is empty or outside the timeline, as the newest request given the player shows it.
+    pub fn play_with(&self, options: PlayOptions) -> Result<(), Alpha2Error> {
+        options.check(self.shared.content_end.load(Ordering::Acquire))?;
+        self.send(Command::Play(options));
+        Ok(())
     }
 
     /// Stops at the frame shown.
@@ -399,6 +489,7 @@ struct Showing {
     request: PlayerRequest,
     fonts: Vec<LoadedFont>,
     frame_length: MediaTime,
+    frame_rate: FrameRate,
     end: MediaTime,
     decoder_peak: usize,
     cursors: HashSet<DecodeCursorKey>,
@@ -448,6 +539,7 @@ impl Showing {
             request,
             fonts,
             frame_length,
+            frame_rate: rate,
             decoder_peak,
             cursors,
             effects,
@@ -690,7 +782,7 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
         // In the background nothing touches the GPU, but commands are still carried out: an end
         // or a detach must not wait for the app to return to the foreground.
         let wait = if paused {
-            (state.deferred.is_some() || state.held).then_some(PAUSED_POLL)
+            (state.deferred.is_some() || state.held.is_some()).then_some(PAUSED_POLL)
         } else {
             (state.playing() && state.output.is_some()).then_some(Duration::ZERO)
         };
@@ -724,24 +816,35 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
             continue;
         }
         state.watch_audio(shared);
-        let time = state.clock_time();
-        let (end, frame_length) = (state.showing.end, state.showing.frame_length);
-        if time >= end {
-            // Playing stops on the last frame, drawn now unless it already was. It is drawn before
-            // playing reads as stopped, so whoever sees it stop sees every frame accounted for.
-            let last = MediaTime::from_ticks(end.ticks() - frame_length.ticks().min(end.ticks()));
-            let drawn = state.played_frame == Some(last.ticks() / frame_length.ticks().max(1));
-            state.play_frame(last, frame_length, shared);
-            if !drawn {
-                state.position = last;
-                state.show(session, shared, &shared.stop);
-            }
-            state.pause_at(last, shared);
-            shared.events.post(PlayerEvent::Ended {
-                position_ticks: last.ticks(),
-            });
+        let Some(turn) = state.turn() else {
             continue;
-        }
+        };
+        let frame_length = state.showing.frame_length;
+        let time = match turn {
+            Turn::End(last) => {
+                // Playing stops on the range's last frame, drawn now unless it already was. It is
+                // drawn before playing reads as stopped, so whoever sees it stop sees every frame
+                // accounted for.
+                let drawn = state.played_frame == Some(last.ticks() / frame_length.ticks().max(1));
+                state.play_frame(last, frame_length, shared);
+                if !drawn {
+                    state.position = last;
+                    state.show(session, shared, &shared.stop);
+                }
+                state.pause_at(last, shared);
+                shared.events.post(PlayerEvent::Ended {
+                    position_ticks: last.ticks(),
+                });
+                continue;
+            }
+            Turn::Wrap(to) => {
+                if let Some(options) = state.run.as_ref().map(|run| run.options) {
+                    state.start_playing(to, options, session, shared);
+                }
+                continue;
+            }
+            Turn::Show(time) => time,
+        };
         // A frame already drawn is not drawn again: the loop waits for the next one by the clock
         // that drives playing (the heard audio, which can lag the wall clock, or the wall clock).
         let frame = time.ticks() / frame_length.ticks().max(1);
@@ -750,11 +853,7 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
             state.position = time;
             state.show(session, shared, &shared.stop);
         }
-        let next = (frame + 1) * frame_length.ticks().max(1);
-        let ahead = u64::try_from(next - state.clock_time().ticks()).unwrap_or(0);
-        std::thread::sleep(Duration::from_nanos(ahead.saturating_mul(
-            1_000_000_000 / alpha2_time::TICKS_PER_SECOND.unsigned_abs(),
-        )));
+        std::thread::sleep(state.until_next_frame(frame));
     }
 }
 
@@ -790,8 +889,7 @@ struct State {
     position: MediaTime,
     /// The sample rate of the project's audio on the output.
     rate: u32,
-    /// The wall clock and position playing started from.
-    started: Option<(Instant, MediaTime)>,
+    run: Option<Run>,
     /// The frame playing last drew, or the one before its first while it starts, counting the
     /// ones it skipped.
     played_frame: Option<i64>,
@@ -801,8 +899,8 @@ struct State {
     audio: Option<PreviewAudio<AudioWindows>>,
     /// What the session's pause held back, done when it resumes.
     deferred: Option<Deferred>,
-    /// Whether the session's pause stopped playing, which goes on when the session resumes.
-    held: bool,
+    /// How the session's pause stopped playing, which goes on when the session resumes.
+    held: Option<PlayOptions>,
     /// When the heard audio last moved.
     heard: HeardClock,
     /// Sources whose dropped layer a diagnostic line already named.
@@ -830,6 +928,88 @@ impl HeardClock {
     }
 }
 
+const TICKS_PER_SECOND_F64: f64 = 120_000.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    Show(MediaTime),
+    End(MediaTime),
+    Wrap(MediaTime),
+}
+
+struct Run {
+    epoch: Instant,
+    from: MediaTime,
+    options: PlayOptions,
+    clock: PlaybackClock,
+    frame_rate: FrameRate,
+}
+
+impl Run {
+    fn new(from: MediaTime, options: PlayOptions, frame_rate: FrameRate) -> Self {
+        Self {
+            epoch: Instant::now(),
+            from,
+            options,
+            clock: PlaybackClock::new(
+                PlaybackPolicy::DropVideoKeepAudio,
+                frame_rate,
+                options.rate,
+                from.ticks(),
+                0.0,
+            ),
+            frame_rate,
+        }
+    }
+
+    fn now_ms(&self) -> f64 {
+        self.epoch.elapsed().as_secs_f64() * 1000.0
+    }
+
+    fn wall(&self, now_ms: f64) -> MediaTime {
+        let advanced = now_ms * TICKS_PER_SECOND_F64 / 1000.0 * self.options.rate;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a timeline is far shorter than i64 ticks"
+        )]
+        MediaTime::from_ticks(self.from.ticks().saturating_add(advanced.floor() as i64))
+    }
+
+    fn turn(&mut self, now_ms: f64, heard: Option<i64>, content_end: MediaTime) -> Turn {
+        let step = self.clock.step(now_ms, heard, true);
+        let (start, end) = self.options.range(content_end);
+        let (first, last) = (
+            frame_start(self.frame_rate, start),
+            last_frame(self.frame_rate, end),
+        );
+        if self.options.forward() && step.tick >= end.ticks() {
+            return if self.options.looping {
+                Turn::Wrap(start)
+            } else {
+                Turn::End(last)
+            };
+        }
+        if !self.options.forward() && self.wall(now_ms) < start {
+            return if self.options.looping {
+                Turn::Wrap(last)
+            } else {
+                Turn::End(first)
+            };
+        }
+        Turn::Show(MediaTime::from_ticks(step.tick).clamp(first, last))
+    }
+}
+
+fn frame_start(rate: FrameRate, time: MediaTime) -> MediaTime {
+    rate.frame_at_or_before(time.max(MediaTime::ZERO))
+        .and_then(|frame| rate.frame_start(frame))
+        .unwrap_or(MediaTime::ZERO)
+}
+
+fn last_frame(rate: FrameRate, end: MediaTime) -> MediaTime {
+    frame_start(rate, MediaTime::from_ticks(end.ticks() - 1))
+}
+
 /// The window and size a paused session held back, applied with one frame drawn on resume.
 #[derive(Default)]
 struct Deferred {
@@ -850,12 +1030,12 @@ impl State {
             position: MediaTime::ZERO,
             rate: showing.project.settings.sample_rate,
             showing,
-            started: None,
+            run: None,
             played_frame: None,
             index: 0,
             audio: None,
             deferred: None,
-            held: false,
+            held: None,
             heard: HeardClock::default(),
             dropped_named: HashSet::new(),
             resources: HashMap::new(),
@@ -865,14 +1045,13 @@ impl State {
 
     /// Stops playing at the position when the session pauses; it goes on in [`Self::resume`].
     fn hold(&mut self, shared: &Shared) {
-        if self.started.is_none() {
+        let Some(run) = self.run.take() else {
             return;
-        }
-        self.position = self.clock_time().min(self.showing.end);
-        self.started = None;
+        };
+        self.position = self.clock_time_of(&run).min(self.showing.end);
         self.played_frame = None;
         self.silence(shared);
-        self.held = true;
+        self.held = Some(run.options);
     }
 
     /// Pauses the audio output, keeping its stream for the next play.
@@ -889,9 +1068,10 @@ impl State {
     /// Lets the picture keep time by the wall clock from the heard position when the audio output
     /// stopped taking samples or reported an error.
     fn watch_audio(&mut self, shared: &Shared) {
-        let (Some(audio), Some((at, _))) = (self.audio.as_ref(), self.started) else {
+        let (Some(audio), Some(run)) = (self.audio.as_ref(), self.run.as_ref()) else {
             return;
         };
+        let at = run.epoch;
         let heard = audio.heard_sample();
         #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
         shared.shortfall.store(audio.shortfall(), Ordering::Release);
@@ -917,13 +1097,13 @@ impl State {
         self.audio = None;
         shared.sounding.store(false, Ordering::Release);
         shared.events.post(PlayerEvent::Playing { sounding: false });
-        self.started = Some((Instant::now(), from));
+        self.restart_clock(from);
     }
 
     /// Restarts playing the pause held, then applies the deferred window or size and draws a frame.
     fn resume(&mut self, session: &Session, shared: &Arc<Shared>) {
-        if std::mem::take(&mut self.held) {
-            self.start_playing(self.position, session, shared);
+        if let Some(options) = self.held.take() {
+            self.start_playing(self.position, options, session, shared);
         }
         let Some(deferred) = self.deferred.take() else {
             return;
@@ -993,43 +1173,90 @@ impl State {
     }
 
     const fn playing(&self) -> bool {
-        self.started.is_some()
+        self.run.is_some()
     }
 
     fn clock_time(&self) -> MediaTime {
-        if let (Some(audio), Some((_, from))) = (self.audio.as_ref(), self.started) {
-            let heard = audio.heard_sample();
-            let ticks = i128::from(heard) * i128::from(alpha2_time::TICKS_PER_SECOND)
-                / i128::from(self.rate.max(1));
-            return MediaTime::from_ticks(i64::try_from(ticks).unwrap_or(0)).max(from);
+        self.run
+            .as_ref()
+            .map_or(self.position, |run| self.clock_time_of(run))
+    }
+
+    fn clock_time_of(&self, run: &Run) -> MediaTime {
+        self.heard_ticks(run)
+            .map_or_else(|| run.wall(run.now_ms()), MediaTime::from_ticks)
+            .max(MediaTime::ZERO)
+    }
+
+    fn heard_ticks(&self, run: &Run) -> Option<i64> {
+        let audio = self.audio.as_ref().filter(|_| run.options.audible())?;
+        let ticks = i128::from(audio.heard_sample()) * i128::from(alpha2_time::TICKS_PER_SECOND)
+            / i128::from(self.rate.max(1));
+        Some(i64::try_from(ticks).unwrap_or(0).max(run.from.ticks()))
+    }
+
+    fn turn(&mut self) -> Option<Turn> {
+        let heard = self.run.as_ref().and_then(|run| self.heard_ticks(run));
+        let end = self.showing.end;
+        let run = self.run.as_mut()?;
+        let now = run.now_ms();
+        Some(run.turn(now, heard, end))
+    }
+
+    fn until_next_frame(&self, frame: i64) -> Duration {
+        let Some(run) = self.run.as_ref() else {
+            return Duration::ZERO;
+        };
+        let length = self.showing.frame_length.ticks().max(1);
+        let now = self.clock_time_of(run).ticks();
+        let ahead = if run.options.forward() {
+            (frame + 1) * length - now
+        } else {
+            now - frame * length + 1
+        };
+        let ticks = u32::try_from(ahead.clamp(0, length)).unwrap_or(u32::MAX);
+        Duration::from_secs_f64(
+            (f64::from(ticks) / TICKS_PER_SECOND_F64 / run.options.rate.abs()).min(0.1),
+        )
+    }
+
+    fn restart_clock(&mut self, from: MediaTime) {
+        if let Some(run) = self.run.as_mut() {
+            *run = Run::new(from, run.options, self.showing.frame_rate);
         }
-        self.started.map_or(self.position, |(at, from)| {
-            let elapsed = i64::try_from(at.elapsed().as_nanos()).unwrap_or(i64::MAX);
-            MediaTime::from_ticks(
-                from.ticks()
-                    .saturating_add(elapsed / (1_000_000_000 / alpha2_time::TICKS_PER_SECOND)),
-            )
-        })
+    }
+
+    fn play_from(&self, options: &PlayOptions) -> MediaTime {
+        let (start, end) = options.range(self.showing.end);
+        let (first, last) = (
+            frame_start(self.showing.frame_rate, start),
+            last_frame(self.showing.frame_rate, end),
+        );
+        match options.start_ticks {
+            Some(_) => start,
+            None if options.forward() && self.position >= end => start,
+            None if !options.forward() && self.position <= first => last,
+            None => self.position.clamp(first, last),
+        }
     }
 
     /// Counts the frames between the last one drawn while playing and `time`'s as dropped.
     fn play_frame(&mut self, time: MediaTime, frame_length: MediaTime, shared: &Shared) {
         let frame = time.ticks() / frame_length.ticks().max(1);
         if let Some(last) = self.played_frame
-            && frame > last + 1
+            && frame.abs_diff(last) > 1
         {
-            shared.dropped.fetch_add(
-                u64::try_from(frame - last - 1).unwrap_or(0),
-                Ordering::AcqRel,
-            );
+            shared
+                .dropped
+                .fetch_add(frame.abs_diff(last) - 1, Ordering::AcqRel);
         }
         self.played_frame = Some(frame);
     }
 
     fn pause_at(&mut self, time: MediaTime, shared: &Shared) {
         self.position = time;
-        self.held = false;
-        self.started = None;
+        self.held = None;
+        self.run = None;
         self.played_frame = None;
         self.silence(shared);
         shared.playing.store(false, Ordering::Release);
@@ -1055,11 +1282,11 @@ impl State {
                 if let Some(output) = self.output.as_mut() {
                     output.surface = None;
                 }
-                if self.started.is_some() {
+                if self.run.is_some() {
                     self.position = self.clock_time();
-                    self.started = None;
+                    self.run = None;
                 }
-                self.held = false;
+                self.held = None;
                 self.silence(shared);
                 if shared.playing.swap(false, Ordering::AcqRel) {
                     shared.events.post(PlayerEvent::Paused {
@@ -1084,19 +1311,15 @@ impl State {
             Command::Seek(ticks, token) => {
                 let time = MediaTime::from_ticks(ticks.clamp(0, self.showing.end.ticks()));
                 self.position = time;
-                if self.started.is_some() || self.held {
-                    self.start_playing(time, session, shared);
+                if let Some(options) = self.run.as_ref().map(|run| run.options).or(self.held) {
+                    self.start_playing(time, options, session, shared);
                 }
                 self.show(session, shared, &token);
             }
             Command::Update(next, token) => self.update(*next, session, shared, &token),
-            Command::Play => {
-                let from = if self.position >= self.showing.end {
-                    MediaTime::ZERO
-                } else {
-                    self.position
-                };
-                self.start_playing(from, session, shared);
+            Command::Play(options) => {
+                let from = self.play_from(&options);
+                self.start_playing(from, options, session, shared);
                 shared.playing.store(true, Ordering::Release);
                 shared.events.post(PlayerEvent::Playing {
                     sounding: shared.sounding.load(Ordering::Acquire),
@@ -1117,16 +1340,28 @@ impl State {
     }
 
     /// Starts the clock, and the project's audio with it, at `from`.
-    fn start_playing(&mut self, from: MediaTime, session: &Session, shared: &Shared) {
+    fn start_playing(
+        &mut self,
+        from: MediaTime,
+        options: PlayOptions,
+        session: &Session,
+        shared: &Shared,
+    ) {
         if session.paused.is_paused() {
             self.position = from;
-            self.held = true;
+            self.held = Some(options);
             return;
         }
         // Frames from `from` on count: one the clock passes before the first draw (audio that
         // starts a little in) is dropped like any other.
-        self.played_frame = Some(from.ticks() / self.showing.frame_length.ticks().max(1) - 1);
+        let step = if options.forward() { -1 } else { 1 };
+        self.played_frame = Some(from.ticks() / self.showing.frame_length.ticks().max(1) + step);
         self.heard = HeardClock::default();
+        self.run = Some(Run::new(from, options, self.showing.frame_rate));
+        if !options.audible() {
+            self.silence(shared);
+            return;
+        }
         shared.sounding.store(false, Ordering::Release);
         let sample = i128::from(from.ticks()) * i128::from(self.rate)
             / i128::from(alpha2_time::TICKS_PER_SECOND);
@@ -1147,7 +1382,7 @@ impl State {
                 self.audio = None;
             }
         }
-        self.started = Some((Instant::now(), from));
+        self.restart_clock(from);
     }
 
     /// Renders and presents the frame at the position unless `cancel` stops it first, which is
@@ -1289,17 +1524,17 @@ impl State {
             self.texts = text_textures(&next.fonts, shared);
         }
         self.frames = FramePlayer::new(preview_quality(&next.request)).unwrap_or_default();
-        let playing = self.started.is_some();
-        let now = if playing {
+        let playing = self.run.as_ref().map(|run| run.options);
+        let now = if playing.is_some() {
             self.clock_time()
         } else {
             self.position
         };
         let rate = next.project.settings.sample_rate;
-        let previous_length = self.showing.frame_length;
+        let previous_rate = self.showing.frame_rate;
         let gains_sound = !audible(&self.showing.project) && audible(&next.project);
         self.showing = next;
-        let (end, frame_length) = (self.showing.end, self.showing.frame_length);
+        let end = self.showing.end;
         let time = now.min(end).max(MediaTime::ZERO);
         self.position = time;
         if rate == self.rate {
@@ -1308,20 +1543,26 @@ impl State {
                 self.audio = None;
                 shared.sounding.store(false, Ordering::Release);
             }
-            if playing && self.audio.is_none() && gains_sound {
-                self.start_playing(time, session, shared);
-            } else if playing && frame_length != previous_length {
-                self.played_frame = Some(time.ticks() / frame_length.ticks().max(1));
+            match playing {
+                Some(options) if options.audible() && self.audio.is_none() && gains_sound => {
+                    self.start_playing(time, options, session, shared);
+                }
+                Some(_) if self.showing.frame_rate != previous_rate => {
+                    self.played_frame =
+                        Some(time.ticks() / self.showing.frame_length.ticks().max(1));
+                    self.restart_clock(time);
+                }
+                _ => {}
             }
         } else {
             self.rate = rate;
             self.audio = None;
             shared.sounding.store(false, Ordering::Release);
-            if playing {
-                self.start_playing(time, session, shared);
+            if let Some(options) = playing {
+                self.start_playing(time, options, session, shared);
             }
         }
-        if !playing {
+        if playing.is_none() {
             self.show(session, shared, token);
         }
     }
@@ -1492,7 +1733,7 @@ mod tests {
                 Command::Resize { width, .. } => format!("resize {width}"),
                 Command::Seek(ticks, _) => format!("seek {ticks}"),
                 Command::Update(showing, _) => format!("update {}", showing.revision),
-                Command::Play => "play".into(),
+                Command::Play(_) => "play".into(),
                 Command::Pause => "pause".into(),
             })
             .collect()
@@ -1511,7 +1752,7 @@ mod tests {
         let commands = vec![
             seek(1),
             resize(10),
-            Command::Play,
+            Command::Play(PlayOptions::default()),
             seek(2),
             resize(20),
             Command::Detach,
@@ -1524,7 +1765,7 @@ mod tests {
         );
         assert_eq!(
             names(&coalesce(vec![
-                Command::Play,
+                Command::Play(PlayOptions::default()),
                 Command::Pause,
                 Command::Detach
             ])),
@@ -1668,13 +1909,124 @@ mod tests {
     }
 
     #[test]
+    fn play_options_are_validated() {
+        let second = alpha2_time::TICKS_PER_SECOND;
+        let with = |rate: f64, start: Option<i64>, end: Option<i64>| {
+            PlayOptions {
+                start_ticks: start,
+                end_ticks: end,
+                looping: false,
+                rate,
+            }
+            .check(10 * second)
+        };
+        for rate in [0.0, -0.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            assert!(
+                matches!(
+                    with(rate, None, None),
+                    Err(Alpha2Error::InvalidInput { .. })
+                ),
+                "{rate}"
+            );
+        }
+        for (start, end) in [
+            (Some(second), Some(second)),
+            (Some(2 * second), Some(second)),
+            (Some(-1), None),
+            (None, Some(11 * second)),
+            (Some(10 * second), None),
+        ] {
+            assert!(
+                matches!(with(1.0, start, end), Err(Alpha2Error::InvalidInput { .. })),
+                "{start:?}..{end:?}"
+            );
+        }
+        for rate in [0.25, 1.0, 2.0, -1.0] {
+            assert!(with(rate, Some(second), Some(2 * second)).is_ok(), "{rate}");
+        }
+        assert!(with(1.0, None, None).is_ok());
+    }
+
+    fn frames_asked(rate: f64, from: i64, range: (i64, i64)) -> (Vec<i64>, Turn) {
+        let frame_rate = FrameRate::new(30, 1).expect("rate");
+        let options = PlayOptions {
+            start_ticks: Some(range.0),
+            end_ticks: Some(range.1),
+            looping: false,
+            rate,
+        };
+        let mut run = Run::new(MediaTime::from_ticks(from), options, frame_rate);
+        let mut asked = Vec::<i64>::new();
+        for ms in 0..100_000 {
+            match run.turn(f64::from(ms), None, MediaTime::from_ticks(range.1 * 2)) {
+                Turn::Show(time) => {
+                    if asked.last() != Some(&time.ticks()) {
+                        asked.push(time.ticks());
+                    }
+                }
+                ended => return (asked, ended),
+            }
+        }
+        panic!("playing at {rate} did not end: {asked:?}");
+    }
+
+    #[test]
+    fn the_frame_asked_for_follows_the_clock_at_each_rate() {
+        let frame = alpha2_time::TICKS_PER_SECOND / 30;
+        let grid = |first: i64, last: i64| {
+            (first..=last)
+                .map(|index| index * frame)
+                .collect::<Vec<_>>()
+        };
+        for rate in [0.5, 1.0, 2.0] {
+            let (asked, ended) = frames_asked(rate, 3 * frame, (3 * frame, 20 * frame));
+            assert_eq!(asked, grid(3, 19), "{rate}");
+            assert_eq!(
+                ended,
+                Turn::End(MediaTime::from_ticks(19 * frame)),
+                "{rate}"
+            );
+        }
+        let (asked, ended) = frames_asked(-1.0, 19 * frame, (3 * frame, 20 * frame));
+        assert_eq!(asked, grid(3, 19).into_iter().rev().collect::<Vec<_>>());
+        assert_eq!(ended, Turn::End(MediaTime::from_ticks(3 * frame)));
+        let looped = PlayOptions {
+            start_ticks: Some(3 * frame),
+            end_ticks: Some(6 * frame),
+            looping: true,
+            rate: 1.0,
+        };
+        let mut run = Run::new(
+            MediaTime::from_ticks(3 * frame),
+            looped,
+            FrameRate::new(30, 1).expect("rate"),
+        );
+        assert_eq!(
+            run.turn(200.0, None, MediaTime::from_ticks(60 * frame)),
+            Turn::Wrap(MediaTime::from_ticks(3 * frame))
+        );
+        let mut backwards = Run::new(
+            MediaTime::from_ticks(3 * frame),
+            PlayOptions {
+                rate: -1.0,
+                ..looped
+            },
+            FrameRate::new(30, 1).expect("rate"),
+        );
+        assert_eq!(
+            backwards.turn(40.0, None, MediaTime::from_ticks(60 * frame)),
+            Turn::Wrap(MediaTime::from_ticks(5 * frame))
+        );
+    }
+
+    #[test]
     fn coalescing_keeps_the_last_update_and_its_place_among_seeks() {
         assert_eq!(
             names(&coalesce(vec![
                 update(1),
                 seek(1),
                 update(2),
-                Command::Play,
+                Command::Play(PlayOptions::default()),
                 seek(2),
                 update(3),
                 resize(10),

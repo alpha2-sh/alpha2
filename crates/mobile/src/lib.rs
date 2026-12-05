@@ -70,7 +70,7 @@ pub use extract::{
     ExtractAudioBlock, ExtractRequest, ExtractVideoFrame, ExtractionHandle, Extractor,
     ExtractorFailure,
 };
-pub use player::{Player, PlayerRequest};
+pub use player::{PlayOptions, Player, PlayerRequest};
 pub use player_events::{PlayerEvent, PlayerListener};
 #[cfg(feature = "plugins")]
 pub use plugin::Plugin;
