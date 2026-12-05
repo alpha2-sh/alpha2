@@ -46,7 +46,10 @@ fn a_plugin_manifest_is_diagnosed() {
     .expect("an answer");
     assert_eq!(answered["document"], "plugin_manifest");
     assert_eq!(answered["valid"], false);
-    assert_eq!(answered["diagnostics"][0]["severity"], "error", "{answered}");
+    assert_eq!(
+        answered["diagnostics"][0]["severity"], "error",
+        "{answered}"
+    );
 }
 
 #[test]
