@@ -1654,6 +1654,7 @@ fn sweep(
         / 1000;
     let seeks = seconds * 1000 / u32::try_from(SEEK_INTERVAL.as_millis()).expect("small");
     let timed = Arc::new(Timed::default());
+    let shown_before = player.position_ticks();
     player.set_listener(Some(Arc::clone(&timed) as Arc<dyn crate::PlayerListener>));
     let presented = player.frames_presented();
     let mut asked = std::collections::HashSet::new();
@@ -1683,6 +1684,7 @@ fn sweep(
             } => Some((*position_ticks, *exact)),
             _ => None,
         })
+        .skip_while(|(position, _)| *position == shown_before && !asked.contains(position))
         .collect::<Vec<_>>();
     for (position, _) in &frames {
         assert!(
