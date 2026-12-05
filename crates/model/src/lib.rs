@@ -30,6 +30,7 @@ mod layout;
 mod layout_values;
 mod lint;
 mod mask;
+mod problems;
 mod project;
 mod provider;
 mod resource;

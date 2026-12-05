@@ -133,8 +133,15 @@ enum Verdict {
 }
 
 fn verdict(text: &str) -> Verdict {
-    match Project::from_json(text) {
-        Ok(project) => Verdict::Accepted(Box::new(project)),
+    match Project::from_json_unvalidated(text) {
+        Ok(project) => {
+            let errors = project.problems(alpha2_diagnose::Collector::DEFAULT_CAPACITY);
+            if errors.is_empty() {
+                Verdict::Accepted(Box::new(project))
+            } else {
+                Verdict::Invalid(errors)
+            }
+        }
         Err(ProjectLoadError::TooLarge { bytes, .. }) => Verdict::TooLarge { bytes },
         Err(ProjectLoadError::Json(error)) => Verdict::Json(error),
         Err(ProjectLoadError::InvalidProject(error)) => Verdict::Invalid(vec![error]),

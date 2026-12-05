@@ -693,110 +693,162 @@ impl Default for TimeScale {
 
 /// Checks every composition's identity, node settings and connections, and returns the
 /// nodes each draws once inlined. `by_source` maps source IDs for media node lookups.
-pub(crate) fn validate_compositions<'a>(
+pub(crate) fn check_compositions<'a>(
     compositions: &'a [Composition],
     sources: &'a [crate::MediaSource],
     by_source: &std::collections::HashMap<&SourceId, &crate::MediaSource>,
     effect_resources: &std::collections::HashSet<&crate::EffectResourceId>,
     canvas: (u32, u32),
-) -> Result<InlinedNodes<'a>, crate::ModelError> {
+    problems: &mut crate::problems::Problems,
+) -> Result<Option<CompositionTable<'a>>, crate::problems::Full> {
     use crate::ModelError;
     use std::collections::{HashMap, HashSet};
 
     if compositions.len() > MAX_COMPOSITIONS {
-        return Err(ModelError::TooManyCompositions {
+        problems.report(ModelError::TooManyCompositions {
             found: compositions.len(),
             maximum: MAX_COMPOSITIONS,
-        });
+        })?;
+        return Ok(None);
     }
     let mut ids = HashSet::with_capacity(compositions.len());
-    for composition in compositions {
-        if !ids.insert(&composition.id) {
-            return Err(ModelError::DuplicateCompositionId(composition.id.clone()));
-        }
+    if let Some(composition) = compositions
+        .iter()
+        .find(|composition| !ids.insert(&composition.id))
+    {
+        problems.report(ModelError::DuplicateCompositionId(composition.id.clone()))?;
+        return Ok(Some(CompositionTable::broken()));
     }
     let by_id: HashMap<&CompositionId, &Composition> = compositions
         .iter()
         .map(|composition| (&composition.id, composition))
         .collect();
+    let mut whole = true;
     if let Some(source) = sources.iter().find(|source| {
         source
             .composition
             .as_ref()
             .is_some_and(|id| !by_id.contains_key(id))
     }) {
-        return Err(ModelError::InvalidCompositionSource {
+        problems.report(ModelError::InvalidCompositionSource {
             source: source.id.clone(),
-        });
+        })?;
+        whole = false;
     }
     for composition in compositions {
-        if composition.nodes.len() > MAX_COMPOSITION_NODES {
-            return Err(ModelError::TooManyCompositionNodes {
-                composition: composition.id.clone(),
-                found: composition.nodes.len(),
-                maximum: MAX_COMPOSITION_NODES,
-            });
-        }
-        let mut positions = HashMap::with_capacity(composition.nodes.len());
-        for (position, node) in composition.nodes.iter().enumerate() {
-            if node.id.as_str().contains('/') {
-                return Err(ModelError::InvalidNodeId {
-                    composition: composition.id.clone(),
-                    node: node.id.clone(),
-                });
-            }
-            if positions.insert(&node.id, position).is_some() {
-                return Err(ModelError::DuplicateNodeId {
-                    composition: composition.id.clone(),
-                    node: node.id.clone(),
-                });
-            }
-        }
-        validate_ports(composition, &positions)?;
-        for node in &composition.nodes {
-            validate_node(
-                composition,
-                node,
-                by_source,
-                &by_id,
-                effect_resources,
-                canvas,
-            )?;
-            for input in node.op.inputs() {
-                if let Some(target) = input.node()
-                    && !positions.contains_key(target)
-                {
-                    return Err(ModelError::UnknownNodeInput {
-                        composition: composition.id.clone(),
-                        node: node.id.clone(),
-                        input: input.name(),
-                        target: target.clone(),
-                    });
-                }
-            }
-        }
-        if let Some(output) = &composition.output
-            && !positions.contains_key(output)
-        {
-            return Err(ModelError::UnknownCompositionOutput {
-                composition: composition.id.clone(),
-                node: output.clone(),
-            });
-        }
-        if let Some(node) = cycle_member(composition, &positions) {
-            return Err(ModelError::CompositionCycle {
-                composition: composition.id.clone(),
-                node: node.clone(),
-            });
-        }
-        crate::time_offset::ensure_no_group_input_is_shifted(composition)?;
+        whole &= problems.unit(check_composition(
+            composition,
+            &by_id,
+            by_source,
+            effect_resources,
+            canvas,
+        ))?;
+    }
+    if !whole {
+        return Ok(Some(CompositionTable::broken()));
     }
     if let Some(composition) = reference_cycle_member(compositions, &by_id, by_source) {
-        return Err(ModelError::CompositionUsesItself {
+        problems.report(ModelError::CompositionUsesItself {
             composition: composition.clone(),
+        })?;
+        return Ok(Some(CompositionTable::broken()));
+    }
+    match validate_expansion(compositions, &by_id, sources) {
+        Ok(inlined) => Ok(Some(CompositionTable {
+            inlined: Some(inlined),
+            whole: true,
+        })),
+        Err(error) => {
+            problems.report(error)?;
+            Ok(Some(CompositionTable::broken()))
+        }
+    }
+}
+
+pub(crate) struct CompositionTable<'a> {
+    pub(crate) inlined: Option<InlinedNodes<'a>>,
+    pub(crate) whole: bool,
+}
+
+impl CompositionTable<'_> {
+    const fn broken() -> Self {
+        Self {
+            inlined: None,
+            whole: false,
+        }
+    }
+}
+
+fn check_composition(
+    composition: &Composition,
+    by_id: &std::collections::HashMap<&CompositionId, &Composition>,
+    by_source: &std::collections::HashMap<&SourceId, &crate::MediaSource>,
+    effect_resources: &std::collections::HashSet<&crate::EffectResourceId>,
+    canvas: (u32, u32),
+) -> Result<(), crate::ModelError> {
+    use crate::ModelError;
+    use std::collections::HashMap;
+
+    if composition.nodes.len() > MAX_COMPOSITION_NODES {
+        return Err(ModelError::TooManyCompositionNodes {
+            composition: composition.id.clone(),
+            found: composition.nodes.len(),
+            maximum: MAX_COMPOSITION_NODES,
         });
     }
-    validate_expansion(compositions, &by_id, sources)
+    let mut positions = HashMap::with_capacity(composition.nodes.len());
+    for (position, node) in composition.nodes.iter().enumerate() {
+        if node.id.as_str().contains('/') {
+            return Err(ModelError::InvalidNodeId {
+                composition: composition.id.clone(),
+                node: node.id.clone(),
+            });
+        }
+        if positions.insert(&node.id, position).is_some() {
+            return Err(ModelError::DuplicateNodeId {
+                composition: composition.id.clone(),
+                node: node.id.clone(),
+            });
+        }
+    }
+    validate_ports(composition, &positions)?;
+    for node in &composition.nodes {
+        validate_node(
+            composition,
+            node,
+            by_source,
+            by_id,
+            effect_resources,
+            canvas,
+        )?;
+        for input in node.op.inputs() {
+            if let Some(target) = input.node()
+                && !positions.contains_key(target)
+            {
+                return Err(ModelError::UnknownNodeInput {
+                    composition: composition.id.clone(),
+                    node: node.id.clone(),
+                    input: input.name(),
+                    target: target.clone(),
+                });
+            }
+        }
+    }
+    if let Some(output) = &composition.output
+        && !positions.contains_key(output)
+    {
+        return Err(ModelError::UnknownCompositionOutput {
+            composition: composition.id.clone(),
+            node: output.clone(),
+        });
+    }
+    if let Some(node) = cycle_member(composition, &positions) {
+        return Err(ModelError::CompositionCycle {
+            composition: composition.id.clone(),
+            node: node.clone(),
+        });
+    }
+    crate::time_offset::ensure_no_group_input_is_shifted(composition)
 }
 
 /// The nodes each composition draws once inlined, as [`MAX_INLINED_NODES`] counts them.
