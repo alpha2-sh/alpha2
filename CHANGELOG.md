@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- The Swift package and the Android library export the browser module's editor services under
+  the same names, with the same JSON in and out: the curve, time curve and geometry services,
+  caption import, font family and font checks, the loudness plan, project lint, the built-in
+  effect catalog, fingerprint comparison, `conformProject`, the color pipeline fingerprint and the
+  rate-control and quality level tables. `Alpha2` measures text and layout generators with the
+  session's fonts (`measureText`, `textLayout` with a choice of string unit, `measureLayout`),
+  answering what the browser's `TextMeasurer` answers.
+- The Rust crates hold these services as JSON functions every binding calls:
+  `alpha2_eval::services`, `alpha2_model::parse_captions_json`, `alpha2_engine::loudness`,
+  `alpha2_assets::{compare_fingerprints_json, conform_json, color_pipeline_fingerprint_json}` and
+  `alpha2_media::{resolve_rate_control_json, resolve_audio_bitrate_for, quality_levels_json}`.
+
 ## [0.9.0] - 2026-12-02
 
 ### Added

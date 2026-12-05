@@ -40,6 +40,7 @@ mod platform;
 mod player;
 #[cfg(feature = "plugins")]
 mod plugin;
+mod services;
 mod session;
 mod stills;
 mod surface;
@@ -63,6 +64,7 @@ pub use extract::{
 pub use player::{Player, PlayerRequest};
 #[cfg(feature = "plugins")]
 pub use plugin::Plugin;
+pub use services::TextUnit;
 pub use session::{
     Alpha2, ConformRequest, EngineConfig, ExportHandle, ExportOutcome, ExportProgress,
     ExportProgressEvent, ExportRequest, FontFile, ProgressFailure, RendererMode, StillEntry,
