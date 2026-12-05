@@ -10,6 +10,11 @@ All notable changes to this project are documented in this file.
   because the player never registered the project's `effect_resources`. The player now registers
   them when it attaches, and a resource it cannot read goes to `lastError` while the rest of the
   project plays.
+- iOS: a still, a seek or an export that started at a sync sample of an HEVC file with open GOPs,
+  as iPhones record, failed as corrupt input, because the leading pictures after that sync sample
+  were sent to VideoToolbox without the pictures they reference. A decode that starts at a sync
+  sample now leaves those pictures out, as H.265 specifies for a stream that starts there, on iOS
+  and Android alike.
 
 ## [0.9.0] - 2026-12-02
 

@@ -1178,6 +1178,119 @@ fn open_without_the_grade(player: &crate::Player, wait: &dyn Fn(u64, &dyn Fn() -
     assert!(error.contains("effect resource grade"), "{error}");
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const OPEN_GOP_SYNC_TICKS: [i64; 3] = [
+    alpha2_time::TICKS_PER_SECOND / 2,
+    alpha2_time::TICKS_PER_SECOND,
+    alpha2_time::TICKS_PER_SECOND * 3 / 2,
+];
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn open_gop_project(source_start: i64, length: i64) -> String {
+    serde_json::json!({
+        "schema_version": 1,
+        "id": "open-gop",
+        "name": "Open GOP",
+        "settings": {
+            "width": 320,
+            "height": 180,
+            "frame_rate": { "num": 30, "den": 1 },
+            "sample_rate": 48000,
+        },
+        "sources": [{ "id": "v", "locator": "asset://v", "kind": "video" }],
+        "timeline": { "tracks": [{
+            "id": "video",
+            "name": "Video",
+            "kind": "video",
+            "clips": [{
+                "id": "clip",
+                "source_id": "v",
+                "timeline_range": { "start": 0, "end": length },
+                "source_range": { "start": source_start, "end": source_start + length },
+            }],
+        }]},
+    })
+    .to_string()
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn open_gop_assets() -> HashMap<String, String> {
+    HashMap::from([(
+        "v".to_owned(),
+        tests_dir()
+            .join("corpus/hevc-open-gop.mp4")
+            .to_string_lossy()
+            .into_owned(),
+    )])
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn start_past_a_later_keyframe(
+    engine: &Arc<Alpha2>,
+    attach: &dyn Fn(&crate::Player) -> bool,
+    wait: &dyn Fn(u64, &dyn Fn() -> bool) -> bool,
+) {
+    let whole = open_gop_project(0, 2 * alpha2_time::TICKS_PER_SECOND);
+    for ticks in OPEN_GOP_SYNC_TICKS {
+        let output = std::env::temp_dir().join(format!("open-gop-{ticks}.png"));
+        engine
+            .stills(crate::StillsRequest {
+                project_json: whole.clone(),
+                assets: open_gop_assets(),
+                stills: vec![crate::StillEntry {
+                    time_ticks: ticks,
+                    output_path: output.to_string_lossy().into_owned(),
+                }],
+                overwrite: true,
+                ..crate::StillsRequest::default()
+            })
+            .unwrap_or_else(|error| panic!("still at {ticks}: {error}"));
+        let _ = std::fs::remove_file(output);
+    }
+
+    let player = crate::Player::new(
+        Arc::clone(engine),
+        crate::PlayerRequest {
+            project_json: whole,
+            assets: open_gop_assets(),
+            ..crate::PlayerRequest::default()
+        },
+    )
+    .expect("player");
+    if attach(&player) {
+        for ticks in OPEN_GOP_SYNC_TICKS.into_iter().rev() {
+            let before = player.frames_presented();
+            player.seek(ticks);
+            assert!(
+                wait(10, &|| player.position_ticks() == ticks
+                    && player.frames_presented() > before),
+                "seek {ticks}: {:?}",
+                player.last_error()
+            );
+        }
+        assert_eq!(player.last_error(), None);
+    }
+    player.end();
+
+    let tenth = alpha2_time::TICKS_PER_SECOND / 10;
+    let trimmed = std::env::temp_dir().join("open-gop-trimmed-project.json");
+    std::fs::write(
+        &trimmed,
+        open_gop_project(OPEN_GOP_SYNC_TICKS[2] + tenth, 4 * tenth),
+    )
+    .expect("project file");
+    let (path, report) = export(
+        &trimmed.to_string_lossy(),
+        &[("v", "hevc-open-gop.mp4")],
+        &[],
+        "open-gop-trimmed.mp4",
+    );
+    check(&path, &report, false);
+    assert_eq!(report["frames"], 12);
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(trimmed);
+}
+
 /// Writes `seconds` of 16-bit mono silence at `rate` as a WAV file.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn write_silence(path: &std::path::Path, rate: u32, seconds: u32) {
@@ -1539,6 +1652,17 @@ mod reader_window {
     }
 
     #[test]
+    fn a_still_a_seek_and_a_trimmed_export_start_past_a_later_keyframe() {
+        let engine = Alpha2::new(EngineConfig::default());
+        let reader = WindowReader::new(320, 180);
+        super::start_past_a_later_keyframe(
+            &engine,
+            &|player| attached(player, &reader, 320, 180),
+            &|seconds, done| wait_for(Some(&reader), seconds, done),
+        );
+    }
+
+    #[test]
     fn a_preview_whose_lut_file_is_missing_opens_and_reports_it() {
         use alpha2_test_support::{Capability, skip};
 
@@ -1831,6 +1955,26 @@ mod metal_layer {
             .expect("attach");
         super::seek_into_the_grade(&player, &|seconds, done| wait_for(seconds, done));
         player.end();
+    }
+
+    #[test]
+    fn a_still_a_seek_and_a_trimmed_export_start_past_a_later_keyframe() {
+        let layer = objc2_quartz_core::CAMetalLayer::new();
+        super::start_past_a_later_keyframe(
+            &Alpha2::new(EngineConfig::default()),
+            &|player| {
+                player
+                    .attach_window(objc2::rc::Retained::as_ptr(&layer) as u64, 320, 180)
+                    .expect("attach");
+                assert!(
+                    wait_for(10, || player.frames_presented() >= 1),
+                    "{:?}",
+                    player.last_error()
+                );
+                true
+            },
+            &|seconds, done| wait_for(seconds, done),
+        );
     }
 
     #[test]

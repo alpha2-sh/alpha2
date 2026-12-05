@@ -120,6 +120,7 @@ pub fn video_seek_matches_a_linear_decode(backend: &dyn Backend) -> Outcome {
         "long-gop.mp4",
         "odd-dimensions.avi",
         "vfr.mp4",
+        "hevc-open-gop.mp4",
     ] {
         let Some(presented) = presented_ticks(backend, name)? else {
             continue;
@@ -169,6 +170,121 @@ pub fn video_seek_matches_a_linear_decode(backend: &dyn Backend) -> Outcome {
                 targets.len()
             )
         });
+    }
+    failures.outcome()
+}
+
+fn picture_digest(frame: &DecodedVideoFrame) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let (sample_bytes, interleaved) = match frame.pixel_format {
+        PixelFormat::Yuv(yuv) => (
+            if yuv.bit_depth > 8 { 2 } else { 1 },
+            yuv.interleaved_chroma,
+        ),
+        PixelFormat::Rgba8 | PixelFormat::Rgba8Premultiplied => (4, false),
+        _ => (8, false),
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for (index, plane) in frame.planes.iter().enumerate() {
+        let positions = if interleaved && index > 0 { 2 } else { 1 };
+        let used = plane.width as usize * positions * sample_bytes;
+        let rows = plane.bytes.chunks(plane.stride.max(1) as usize);
+        for row in rows.take(plane.height as usize) {
+            row[..used.min(row.len())].hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn sync_sample_ticks(path: &Path) -> Result<Vec<i64>, String> {
+    use alpha2_container::{TrackKind, default_track};
+    let mut reader = alpha2_container::open(path).map_err(|error| error.to_string())?;
+    let index = default_track(reader.tracks(), TrackKind::Video).ok_or("no video track")?;
+    let track = reader.tracks()[index].clone();
+    let timescale = i128::from(track.timescale.max(1));
+    let mut ticks = Vec::new();
+    while let Some(packet) = reader
+        .next_packet(track.id)
+        .map_err(|error| error.to_string())?
+    {
+        if packet.keyframe {
+            let scaled = i128::from(packet.pts) * i128::from(alpha2_time::TICKS_PER_SECOND);
+            let rounded_up = (scaled + timescale - 1).div_euclid(timescale);
+            ticks.push(i64::try_from(rounded_up).map_err(|error| error.to_string())?);
+        }
+    }
+    ticks.sort_unstable();
+    Ok(ticks)
+}
+
+/// A seek to each sync sample of the video at `path` answers with the frame a linear decode
+/// presents there, pixel for pixel, as [`video_every_sync_sample_starts_an_exact_decode`] checks
+/// on the corpus.
+///
+/// # Errors
+/// What differed, or why the file did not decode.
+pub fn sync_samples_decode_exactly(backend: &dyn Backend, path: &Path) -> Outcome {
+    let shown = path.display();
+    let open = || {
+        backend
+            .open_video(path)
+            .map_err(|error| format!("{shown}: {error}"))
+    };
+    let cancel = CancelToken::default();
+    let mut decoder = open()?;
+    let mut linear = Vec::new();
+    loop {
+        match decoder
+            .decode_next(&cancel)
+            .map_err(|error| format!("{shown}: {error}"))?
+        {
+            DecodeEvent::Video(frame) => linear.push((frame.pts.ticks(), picture_digest(&frame))),
+            DecodeEvent::EndOfStream => break,
+            DecodeEvent::Retry => {}
+            event @ DecodeEvent::Audio(_) => return Err(format!("{shown}: unexpected {event:?}")),
+        }
+    }
+    let mut decoder = open()?;
+    let slack = decoder.presentation_slack().ticks();
+    let mut failures = Failures::default();
+    let targets = sync_sample_ticks(path).map_err(|error| format!("{shown}: {error}"))?;
+    failures.check(targets.len() > 1, || {
+        format!("{shown}: sync samples at {targets:?}")
+    });
+    for (generation, &target) in (0_u64..).zip(targets.iter().rev()) {
+        let expected = linear.iter().rev().find(|(pts, _)| *pts <= target + slack);
+        let answer = match decoder.seek(request(MediaTime::from_ticks(target), generation), &cancel)
+        {
+            Ok(answer) => answer.event,
+            Err(error) => {
+                failures.check(false, || format!("{shown}: seek {target}: {error}"));
+                continue;
+            }
+        };
+        let answered = match answer {
+            DecodeEvent::Video(frame) => Some((frame.pts.ticks(), picture_digest(&frame))),
+            _ => None,
+        };
+        failures.check(answered.as_ref() == expected, || {
+            format!("{shown}: seek {target}: answered {answered:?}, a linear decode {expected:?}")
+        });
+    }
+    failures.outcome()
+}
+
+/// Every sync sample of an open GOP file starts a decode that shows the frame a linear decode
+/// shows there, pixel for pixel: the leading pictures that need the GOP before are left out.
+///
+/// # Errors
+/// What differed.
+pub fn video_every_sync_sample_starts_an_exact_decode(backend: &dyn Backend) -> Outcome {
+    let mut failures = Failures::default();
+    for name in ["hevc-open-gop.mp4"] {
+        if video_or_refusal(backend, name)?.is_none() {
+            continue;
+        }
+        let outcome = sync_samples_decode_exactly(backend, &corpus(name));
+        failures.check(outcome.is_ok(), || format!("{outcome:?}"));
     }
     failures.outcome()
 }

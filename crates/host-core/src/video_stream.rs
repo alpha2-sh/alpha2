@@ -17,7 +17,10 @@ use alpha2_media::{
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 
-use crate::parameter_sets::{CropWindow, ParameterSetCodec, Vui, sequence_facts};
+use crate::parameter_sets::{
+    CropWindow, HevcPictureClass, ParameterSetCodec, Vui, hevc_nal_length_size, hevc_picture_class,
+    sequence_facts,
+};
 use crate::recovery::{DecodeFailure, DecodePolicy, Recovery, WorkBudget};
 
 /// Whether a decoder session runs on dedicated hardware.
@@ -448,6 +451,54 @@ pub struct VideoStream {
     bitstream: Bitstream,
     info: Vec<StreamInfo>,
     dropped: Option<DroppedLayer>,
+    leading: LeadingPictures,
+}
+
+// ITU-T H.265 8.1.3: the first IRAP picture of a bitstream has NoRaslOutputFlag 1, and the RASL
+// pictures of such a picture are not output and may reference pictures that are not present.
+struct LeadingPictures {
+    hevc_nal_length_size: Option<usize>,
+    iraps_since_flush: u32,
+    skipped_since_flush: bool,
+}
+
+impl LeadingPictures {
+    fn of(video: &alpha2_container::VideoTrack) -> Self {
+        Self {
+            hevc_nal_length_size: (video.codec == VideoCodec::Hevc)
+                .then(|| hevc_nal_length_size(&video.codec_private))
+                .flatten(),
+            iraps_since_flush: 0,
+            skipped_since_flush: false,
+        }
+    }
+
+    fn flushed(&mut self) {
+        self.iraps_since_flush = 0;
+        self.skipped_since_flush = false;
+    }
+
+    fn skips_next(&mut self, packet: &Packet) -> bool {
+        let Some(length_size) = self.hevc_nal_length_size else {
+            return false;
+        };
+        match hevc_picture_class(&packet.data, length_size) {
+            Some(HevcPictureClass::Irap) => {
+                self.iraps_since_flush = self.iraps_since_flush.saturating_add(1);
+                false
+            }
+            Some(HevcPictureClass::Rasl) if self.iraps_since_flush <= 1 => {
+                if !std::mem::replace(&mut self.skipped_since_flush, true) {
+                    alpha2_os::diagnostic!(
+                        "alpha2: skipping the leading pictures of the random access point a decode starts at, from {}",
+                        packet.pts
+                    );
+                }
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Debug for VideoStream {
@@ -569,6 +620,7 @@ impl VideoStream {
             bitstream,
             info,
             dropped,
+            leading: LeadingPictures::of(&video),
             track,
         })
     }
@@ -799,6 +851,9 @@ impl VideoStream {
         let mut advanced = false;
         if self.pending.is_none() {
             if let Some(packet) = self.reader.next_packet(self.track.id)? {
+                if self.leading.skips_next(&packet) {
+                    return Ok(true);
+                }
                 self.pending = Some(packet);
                 advanced = true;
             } else {
@@ -837,6 +892,7 @@ impl VideoStream {
         self.pending = None;
         self.input = Input::Open;
         self.recovery.reset_progress();
+        self.leading.flushed();
         self.backend.flush().map_err(Interrupt::Backend)
     }
 

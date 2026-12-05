@@ -562,6 +562,32 @@ PATCH
   "${FFMPEG[@]}" -i av1.mp4 -map 0:v -c copy -bsf:v av1_metadata=chroma_sample_position=colocated av1-colocated.mp4
   # `hvc1` (parameter sets in `hvcC` only), as Apple devices write; FFmpeg defaults to `hev1`.
   "${FFMPEG[@]}" -i hevc-topleft.mp4 -map 0:v -c copy -tag:v hvc1 hevc-hvc1.mp4
+  "${ENCODE[@]}" -f lavfi -i testsrc2=size=320x180:rate=30:duration=2 \
+    -an -c:v libx265 -pix_fmt yuv420p \
+    -x265-params log-level=0:pools=1:frame-threads=1:keyint=15:min-keyint=15:open-gop=1:bframes=3:scenecut=0 \
+    -tag:v hvc1 -flags:v +bitexact hevc-open-gop.mp4
+  nal_trace() {
+    "$FFMPEG_ENCODERS" -hide_banner -loglevel trace -i "$1" -map 0:v -c copy -bsf:v trace_headers \
+      -f null - 2>&1
+  }
+  nal_types() { nal_trace "$1" | sed -nE 's/^\[trace_headers @ [^]]*\] nal_unit_type: ([0-9]+)\(.*/\1/p'; }
+  cra_with_rasl="$(nal_types hevc-open-gop.mp4 |
+    awk '$1 < 32 { if (previous == 21 && ($1 == 8 || $1 == 9)) count++; previous = $1 }
+      END { print count + 0 }')"
+  if ((cra_with_rasl < 2)); then
+    echo "error: hevc-open-gop.mp4 has $cra_with_rasl CRA pictures followed by RASL pictures" >&2
+    exit 1
+  fi
+  "${ENCODE[@]}" -f lavfi -i testsrc2=size=320x180:rate=30:duration=2 \
+    -an -c:v libx264 -profile:v high -pix_fmt yuv420p -bf 3 \
+    -x264-params threads=1:sliced-threads=0:open-gop=1:keyint=15:min-keyint=15:scenecut=0 \
+    -flags:v +bitexact h264-open-gop.mp4
+  idr="$(nal_types h264-open-gop.mp4 | grep -cx 5)"
+  recovery_points="$(nal_trace h264-open-gop.mp4 | grep -c '\] [0-9]* *recovery_frame_cnt ')"
+  if ((idr != 1 || recovery_points < 2)); then
+    echo "error: h264-open-gop.mp4 has $idr IDR pictures and $recovery_points recovery points" >&2
+    exit 1
+  fi
   # Frame times that various time bases round or hold exactly; luma encodes the frame index.
   ROUND=(-an -c:v libx264 -profile:v high -pix_fmt yuv420p -qp 4 -bf 0 -g 30
     -x264-params threads=1:sliced-threads=0 -fflags +bitexact -flags:v +bitexact)

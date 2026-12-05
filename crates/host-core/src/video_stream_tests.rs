@@ -46,6 +46,7 @@ struct FakeReader {
     by_dts: bool,
     /// Bytes of every packet.
     bytes: usize,
+    nal_units: bool,
 }
 
 fn track() -> TrackInfo {
@@ -93,7 +94,40 @@ impl FakeReader {
             next: 0,
             by_dts,
             bytes,
+            nal_units: false,
         })
+    }
+
+    fn with_nal_units(
+        track: TrackInfo,
+        packets: &[Script],
+        by_dts: bool,
+    ) -> Box<dyn ContainerReader> {
+        Box::new(Self {
+            tracks: vec![track],
+            packets: packets.to_vec(),
+            next: 0,
+            by_dts,
+            bytes: 7,
+            nal_units: true,
+        })
+    }
+}
+
+fn nal_packet(script: Script, first: bool) -> Vec<u8> {
+    let kind = match script {
+        Script { key: true, .. } if first => 19,
+        Script { key: true, .. } => 21,
+        Script { leading: true, .. } => 8,
+        Script { .. } => 1,
+    };
+    vec![0, 0, 0, 3, kind << 1, 1, 0xaa]
+}
+
+fn is_leading(data: &[u8]) -> bool {
+    match data {
+        [0, 0, 0, 3, header, _, _] => matches!((header >> 1) & 0x3f, 8 | 9),
+        _ => data.first() == Some(&1),
     }
 }
 
@@ -120,6 +154,7 @@ impl ContainerReader for FakeReader {
         let Some(script) = self.packets.get(self.next).copied() else {
             return Ok(None);
         };
+        let first = self.next == 0;
         self.next += 1;
         Ok(Some(Packet {
             track,
@@ -127,10 +162,23 @@ impl ContainerReader for FakeReader {
             dts: script.dts,
             duration: 1,
             keyframe: script.key,
-            data: Bytes::from(vec![u8::from(script.leading); self.bytes.max(1)]),
+            data: Bytes::from(if self.nal_units {
+                nal_packet(script, first)
+            } else {
+                vec![u8::from(script.leading); self.bytes.max(1)]
+            }),
             discard: (0, 0),
         }))
     }
+}
+
+#[derive(Clone, Copy, Default)]
+enum MissingReference {
+    // MediaCodec drops a picture whose references it was not given.
+    #[default]
+    Dropped,
+    // VideoToolbox fails it with kVTVideoDecoderReferenceMissingErr.
+    Fails,
 }
 
 /// What a fake session does.
@@ -151,6 +199,8 @@ struct Behavior {
     fail_once: bool,
     /// The picture with this presentation time fails to decode, as hardware sessions report it.
     picture_fails: Option<i64>,
+    missing_reference: MissingReference,
+    submitted_pts: Arc<Mutex<Vec<i64>>>,
 }
 
 struct FakeSession {
@@ -185,14 +235,25 @@ impl VideoDecodeBackend for FakeSession {
             return Ok(Submit::Busy);
         }
         self.submitted += 1;
+        self.behavior
+            .submitted_pts
+            .lock()
+            .expect("lock")
+            .push(packet.pts);
         if self.behavior.corrupt_pts == Some(packet.pts) {
             return Err(BackendError::Corrupt(format!("packet {}", packet.pts)));
         }
-        let leading = packet.data.first() == Some(&1);
+        let leading = is_leading(&packet.data);
         if packet.keyframe {
             self.has_previous_gop = self.since_flush > 0;
         }
         if leading && !self.has_previous_gop {
+            if matches!(self.behavior.missing_reference, MissingReference::Fails) {
+                return Err(BackendError::Corrupt(format!(
+                    "packet {}: a reference is missing",
+                    packet.pts
+                )));
+            }
             return Ok(Submit::Accepted);
         }
         self.since_flush += 1;
@@ -425,6 +486,132 @@ fn a_seek_steps_back_when_its_keyframe_leads_frames_that_come_later() {
     // Decoding from the second keyframe alone drops the leading pictures.
     let frame = stream.seek(ticks(12), &cancel).expect("seek");
     assert_eq!(stream.track_units(frame.facts.pts), 12);
+}
+
+fn track_of(codec: VideoCodec) -> TrackInfo {
+    let mut track = track();
+    if let Some(video) = track.video.as_mut() {
+        video.codec = codec;
+        let mut record = vec![1; 23];
+        record[21] = 0xff;
+        record[22] = 0;
+        video.codec_private = Bytes::from(record);
+    }
+    track
+}
+
+fn open_gops() -> Vec<Script> {
+    let mut packets = (0..10)
+        .map(|index| packet(index, index, index == 0))
+        .collect::<Vec<_>>();
+    packets.extend([packet(12, 10, true), leading(10, 11), leading(11, 12)]);
+    packets.extend((13..22).map(|index| packet(index, index, false)));
+    packets.extend([packet(24, 22, true), leading(22, 23), leading(23, 24)]);
+    packets.extend((25..28).map(|index| packet(index, index, false)));
+    packets
+}
+
+fn open_hevc(by_dts: bool) -> (VideoStream, Arc<Mutex<Vec<i64>>>) {
+    let submitted = Arc::new(Mutex::new(Vec::new()));
+    let (stream, _) = open_reader(
+        FakeReader::with_nal_units(track_of(VideoCodec::Hevc), &open_gops(), by_dts),
+        Behavior {
+            missing_reference: MissingReference::Fails,
+            submitted_pts: Arc::clone(&submitted),
+            ..Behavior::default()
+        },
+    );
+    (stream, submitted)
+}
+
+fn taken(submitted: &Mutex<Vec<i64>>) -> Vec<i64> {
+    std::mem::take(&mut *submitted.lock().expect("lock"))
+}
+
+#[test]
+fn a_decode_that_starts_at_a_clean_random_access_picture_leaves_its_skipped_leading_pictures_out() {
+    let (mut stream, submitted) = open_hevc(false);
+    taken(&submitted);
+    let cancel = CancelToken::default();
+    let frame = stream.seek(ticks(12), &cancel).expect("seek");
+    assert_eq!(stream.track_units(frame.facts.pts), 12);
+    assert_eq!(frames(&mut stream), (13..28).collect::<Vec<_>>());
+    let submitted = taken(&submitted);
+    assert!(
+        !submitted.contains(&10) && !submitted.contains(&11),
+        "{submitted:?}"
+    );
+    assert!(submitted.contains(&22) && submitted.contains(&23));
+}
+
+#[test]
+fn leading_pictures_are_decoded_when_the_keyframe_before_was_decoded_too() {
+    let (mut stream, submitted) = open_hevc(false);
+    assert_eq!(frames(&mut stream), (0..28).collect::<Vec<_>>());
+    let mut submitted = taken(&submitted);
+    submitted.sort_unstable();
+    assert_eq!(submitted, (0..28).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_seek_into_the_leading_pictures_steps_back_and_returns_the_exact_frame() {
+    let (mut stream, _) = open_hevc(true);
+    let cancel = CancelToken::default();
+    let frame = stream.seek(ticks(11), &cancel).expect("seek");
+    assert_eq!(stream.track_units(frame.facts.pts), 11);
+    assert_eq!(
+        stream
+            .peek_pts(&cancel)
+            .expect("peek")
+            .map(|pts| stream.track_units(pts)),
+        Some(12)
+    );
+    let frame = stream.seek(ticks(23), &cancel).expect("seek");
+    assert_eq!(stream.track_units(frame.facts.pts), 23);
+    assert_eq!(frames(&mut stream), [24, 25, 26, 27]);
+}
+
+#[test]
+fn a_flush_starts_the_count_again() {
+    let (mut stream, submitted) = open_hevc(false);
+    let cancel = CancelToken::default();
+    let frame = stream.seek(ticks(0), &cancel).expect("seek");
+    assert_eq!(stream.track_units(frame.facts.pts), 0);
+    while let Some(frame) = stream.next(&cancel).expect("next") {
+        if stream.track_units(frame.facts.pts) >= 13 {
+            break;
+        }
+    }
+    assert!(taken(&submitted).contains(&11));
+    let frame = stream.seek(ticks(24), &cancel).expect("seek");
+    assert_eq!(stream.track_units(frame.facts.pts), 24);
+    let submitted = taken(&submitted);
+    assert!(
+        !submitted.contains(&22) && !submitted.contains(&23),
+        "{submitted:?}"
+    );
+}
+
+#[test]
+fn other_codecs_are_not_classed() {
+    for codec in [VideoCodec::H264, VideoCodec::Vp9, VideoCodec::Av1] {
+        let submitted = Arc::new(Mutex::new(Vec::new()));
+        let (mut stream, _) = open_reader(
+            FakeReader::with_nal_units(track_of(codec), &open_gops(), false),
+            Behavior {
+                submitted_pts: Arc::clone(&submitted),
+                ..Behavior::default()
+            },
+        );
+        let cancel = CancelToken::default();
+        stream.seek(ticks(12), &cancel).expect("seek");
+        frames(&mut stream);
+        let submitted = taken(&submitted);
+        assert!(
+            [10, 11, 22, 23].iter().all(|pts| submitted.contains(pts)),
+            "{codec:?}: {submitted:?}"
+        );
+    }
 }
 
 #[test]
