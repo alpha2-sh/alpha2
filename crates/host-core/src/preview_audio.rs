@@ -235,7 +235,12 @@ struct MixThread<S> {
 }
 
 impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
-    fn spawn(ring: Arc<Ring>, mixer: Mixer<S>, start_sample: i64) -> std::io::Result<Self> {
+    fn spawn(
+        ring: Arc<Ring>,
+        mixer: Mixer<S>,
+        start_sample: i64,
+        looped: Option<(i64, i64)>,
+    ) -> std::io::Result<Self> {
         let control = Arc::new((
             Mutex::new(Control {
                 next: start_sample,
@@ -244,7 +249,7 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
                 cancel: CancelToken::default(),
                 ended: false,
                 replacement: None,
-                looped: None,
+                looped,
                 levels: None,
                 measured: VecDeque::new(),
             }),
@@ -377,7 +382,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     /// Starts `snapshot`'s mix of `sources` at project sample `start_sample` on the default
-    /// output. No source is decoded here: the mix thread decodes what each block reads.
+    /// output, looped as [`Self::set_loop`] says and measuring levels as [`Self::set_levels`]
+    /// says. No source is decoded here: the mix thread decodes what each block reads.
     ///
     /// # Errors
     /// No output device, none at the project rate, or a platform without audio output for this
@@ -386,17 +392,21 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
         snapshot: EngineProject,
         sources: S,
         start_sample: i64,
+        looped: Option<(i64, i64)>,
+        levels: bool,
     ) -> Result<Self, CpalHostError> {
         let rate = snapshot.project().settings.sample_rate;
         let ring = Arc::new(Ring::new());
         let host = open_output(RingSource(Arc::clone(&ring)), rate)?;
-        let mixer = Mixer::new(snapshot, sources).map_err(CpalHostError::Device)?;
-        let mix = MixThread::spawn(ring, mixer, start_sample)
+        let mut mixer = Mixer::new(snapshot, sources).map_err(CpalHostError::Device)?;
+        mixer.set_levels(levels);
+        let looped = looped.filter(|(start, end)| start < end);
+        let mix = MixThread::spawn(ring, mixer, start_sample, looped)
             .map_err(|error| CpalHostError::Device(error.to_string()))?;
         let audio = Self {
             mix,
             host,
-            looped: None,
+            looped,
             start_sample,
             origin: 0,
         };

@@ -85,8 +85,9 @@ pub struct PlayerRequest {
 /// How [`Player::play_with`] plays.
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct PlayOptions {
-    /// The tick playing starts at, and where a loop starts again; the position, and tick 0 for a
-    /// loop, when unset.
+    /// Where the range starts: playing forwards starts here and a loop starts here again;
+    /// playing backwards starts on the range's last frame. The position, and tick 0 for a loop,
+    /// when unset.
     #[uniffi(default = None)]
     pub start_ticks: Option<i64>,
     /// The tick playing stops before, and where a loop wraps; the end of what the timeline shows
@@ -1282,7 +1283,8 @@ impl State {
             last_frame(self.showing.frame_rate, end),
         );
         match options.start_ticks {
-            Some(_) => start,
+            Some(_) if options.forward() => start,
+            Some(_) => last,
             None if options.forward() && self.position >= end => start,
             None if !options.forward() && self.position <= first => last,
             None => self.position.clamp(first, last),
@@ -1423,25 +1425,14 @@ impl State {
             let (start, end) = options.range(self.showing.end);
             (self.sample_at(start), self.sample_at(end))
         });
-        if self.audio.is_none() {
-            match open_audio(session, &self.showing, sample) {
-                Ok(audio) => {
-                    if let Some(audio) = audio.as_ref() {
-                        audio.set_levels(self.levels);
-                    }
-                    self.audio = audio;
-                }
-                Err(error) => {
-                    alpha2_os::diagnostic!("alpha2 preview: no audio: {error}");
-                }
-            }
-        }
         let sounding = match self.audio.as_mut() {
             Some(audio) => {
                 audio.set_loop(looped);
                 audio.reposition(sample).map_err(|error| error.to_string())
             }
-            None => Ok(()),
+            None => open_audio(session, &self.showing, sample, looped, self.levels).map(|audio| {
+                self.audio = audio;
+            }),
         };
         match sounding {
             Ok(()) => shared
@@ -1738,6 +1729,8 @@ fn open_audio(
     session: &Session,
     showing: &Showing,
     sample: i64,
+    looped: Option<(i64, i64)>,
+    levels: bool,
 ) -> Result<Option<PreviewAudio<AudioWindows>>, String> {
     let Some(decoders) = session.audio.as_ref() else {
         return Ok(None);
@@ -1753,7 +1746,7 @@ fn open_audio(
         (showing.project.settings.sample_rate, PREVIEW_AUDIO_BYTES),
     )
     .map_err(|error| error.to_string())?;
-    PreviewAudio::start(showing.snapshot.clone(), sources, sample)
+    PreviewAudio::start(showing.snapshot.clone(), sources, sample, looped, levels)
         .map(Some)
         .map_err(|error| error.to_string())
 }

@@ -1937,11 +1937,17 @@ fn sound_only_at_the_projects_rate(player: &crate::Player, wait: Wait<'_>) {
             ..crate::PlayOptions::default()
         })
         .expect("play");
-    assert!(wait(10, &|| !heard.events().is_empty()));
+    let playing = || {
+        heard
+            .events()
+            .into_iter()
+            .find(|event| matches!(event, crate::PlayerEvent::Playing { .. }))
+    };
+    assert!(wait(10, &|| playing().is_some()));
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert_eq!(
-        heard.events().first(),
-        Some(&crate::PlayerEvent::Playing { sounding: false })
+        playing(),
+        Some(crate::PlayerEvent::Playing { sounding: false })
     );
     assert!(player.is_playing());
     assert!(!player.is_sounding());

@@ -274,6 +274,7 @@ fn a_replaced_mix_goes_on_from_the_same_sample() {
         Arc::clone(&ring),
         Mixer::new(hour_project(), windowed(&wav, 4 << 20)).expect("mix"),
         0,
+        None,
     )
     .expect("mix thread");
     let full = RING_FRAMES as u64;
@@ -312,6 +313,7 @@ fn a_replacement_while_paused_plays_the_new_project_on_the_next_play() {
         Arc::clone(&ring),
         Mixer::new(hour_project(), windowed(&wav, 4 << 20)).expect("mix"),
         0,
+        None,
     )
     .expect("mix thread");
     let full = RING_FRAMES as u64;
@@ -360,6 +362,7 @@ fn a_looped_mix_is_the_range_repeated_sample_for_sample() {
         Arc::clone(&ring),
         Mixer::new(hour_project(), windowed(&wav, 4 << 20)).expect("mix"),
         0,
+        None,
     )
     .expect("mix thread");
     mix.pause();
@@ -415,6 +418,7 @@ fn metered(
         Arc::clone(&ring),
         Mixer::new(hour_project(), windowed(&wav, 4 << 20)).expect("mix"),
         0,
+        None,
     )
     .expect("mix thread");
     mix.pause();
