@@ -268,6 +268,7 @@ impl Alpha2 {
             paused: Arc::new(PauseGate::default()),
             budgets: Mutex::new(Vec::new()),
             measurer: crate::services::Measurer::default(),
+            kept: Arc::default(),
         })
     }
 
@@ -290,6 +291,11 @@ impl Alpha2 {
 
     pub(crate) fn platform(&self) -> Arc<dyn Platform> {
         Arc::clone(&self.platform)
+    }
+
+    /// The renderer stills and timeline extraction draw on.
+    pub(crate) fn kept(&self) -> Arc<crate::kept::KeptSlot> {
+        Arc::clone(&self.kept)
     }
 
     /// The platform's video decoders, when it has any.
@@ -347,6 +353,7 @@ pub struct Alpha2 {
     /// The frame budgets of running exports, still runs and previews.
     budgets: Mutex<Vec<FrameBudget>>,
     measurer: crate::services::Measurer,
+    kept: Arc<crate::kept::KeptSlot>,
 }
 
 #[uniffi::export]
@@ -363,6 +370,7 @@ impl Alpha2 {
             paused: Arc::new(PauseGate::default()),
             budgets: Mutex::new(Vec::new()),
             measurer: crate::services::Measurer::default(),
+            kept: Arc::default(),
         })
     }
 
@@ -402,8 +410,9 @@ impl Alpha2 {
     }
 
     /// Renders frames to 8-bit sRGB RGBA PNG files, as an export draws them before encoding,
-    /// and returns the stills result JSON. Runs on the calling thread, and blocks there while the
-    /// session is paused: call it off the main one.
+    /// and returns the stills result JSON. Draws on the renderer the session keeps between calls,
+    /// after any other call or extraction that holds it. Runs on the calling thread, and blocks
+    /// there while the session is paused: call it off the main one.
     ///
     /// # Errors
     /// [`Alpha2Error::InvalidInput`] for an invalid project or request, else what rendering or
@@ -419,8 +428,7 @@ impl Alpha2 {
         crate::stills::render(
             &request,
             &self.paused,
-            &self.config,
-            &self.fonts(),
+            (&self.kept, &self.config, &self.fonts()),
             self.video_backends(),
             self.decode_preference(),
             &self.frame_budget(DEFAULT_VIDEO_FRAME_BYTES),
@@ -471,9 +479,11 @@ impl Alpha2 {
     }
 
     /// Holds exports, stills, extractions and previews before their next GPU work until
-    /// [`Self::resume`]. Call it when the app leaves the foreground, where iOS runs no GPU work.
+    /// [`Self::resume`], and lets go of the renderer stills keep between calls. Call it
+    /// when the app leaves the foreground, where iOS runs no GPU work.
     pub fn pause(&self) {
         self.paused.set(true);
+        self.kept.discard();
     }
 
     /// Lets paused work continue; call when the app returns to the foreground.
@@ -481,10 +491,12 @@ impl Alpha2 {
         self.paused.set(false);
     }
 
-    /// Halves the decoded frames running work keeps, evicting at its next frame; call on a
-    /// system memory warning (`didReceiveMemoryWarning` on iOS, `onTrimMemory` on Android).
-    /// Work started later sizes itself from the memory free then.
+    /// Halves the decoded frames running work keeps, evicting at its next frame, and lets go of
+    /// the renderer stills keep between calls; call on a system memory warning
+    /// (`didReceiveMemoryWarning` on iOS, `onTrimMemory` on Android). Work started later sizes
+    /// itself from the memory free then.
     pub fn memory_warning(&self) {
+        self.kept.discard();
         let mut budgets = self
             .budgets
             .lock()

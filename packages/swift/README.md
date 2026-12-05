@@ -82,7 +82,7 @@ let report = try JSONSerialization.jsonObject(with: Data(outcome.reportJson.utf8
 
 ## Stills, conform and capabilities
 
-- `try engine.stills(request: StillsRequest(...))` renders frames to 8-bit sRGB RGBA PNG files, as an export draws them before encoding. Each `StillEntry(timeTicks:outputPath:)` renders the frame of the project's grid that holds the time; `alpha` keeps the project's transparency. It runs on the calling thread and blocks there while the session is paused, so call it off the main thread.
+- `try engine.stills(request: StillsRequest(...))` renders frames to 8-bit sRGB RGBA PNG files, as an export draws them before encoding. Each `StillEntry(timeTicks:outputPath:)` renders the frame of the project's grid that holds the time; `alpha` keeps the project's transparency. It draws on a renderer the session opens on first use and keeps between calls (after another call or extraction that holds it), so later calls open no GPU device. It runs on the calling thread and blocks there while the session is paused, so call it off the main thread.
 - `try engine.conform(request: ConformRequest(...))` checks the media of every source the project renders as the desktop host's `conform` does and returns a `ConformHandle` at once; `await handle.outcome()` is `{catalog, report}`: the asset catalog of what the device finds (each file probed, hashed only where the project records a hash, and opened by a decoder here) and the conform report for `purpose` (`export_original` when unset). Image sequences name their frame files in `frames`.
 - `try engine.probe(request: ProbeRequest(paths:hash:))` returns a `ProbeHandle` whose outcome lists each file's fingerprint, kind, tracks and audio streams, read from its container and parameter sets without a decoder.
 - `engine.capabilities()` reports the device: the renderer and GPU, the extension formats and what the encoders take.
@@ -136,8 +136,8 @@ player.end() // or release the player
 
 ## App lifecycle
 
-- `engine.pause()` holds exports, stills, extractions and previews before their next GPU work (a playing preview goes silent and keeps its position), and `engine.resume()` lets them continue. iOS runs no GPU work in the background, so an app pauses when it leaves the foreground and resumes when it returns.
-- `engine.memoryWarning()` halves the decoded frames running work keeps; call it from `didReceiveMemoryWarning`. Work sizes its budget from the memory free when it starts.
+- `engine.pause()` holds exports, stills, extractions and previews before their next GPU work (a playing preview goes silent and keeps its position) and lets go of the renderer stills keep, and `engine.resume()` lets them continue. iOS runs no GPU work in the background, so an app pauses when it leaves the foreground and resumes when it returns.
+- `engine.memoryWarning()` halves the decoded frames running work keeps; call it from `didReceiveMemoryWarning`, and lets go of the renderer stills keep. Work sizes its budget from the memory free when it starts.
 
 ## Errors
 

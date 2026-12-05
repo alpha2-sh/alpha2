@@ -237,8 +237,8 @@ impl Engine for Foreign {
 type FrameSink<'a> =
     &'a mut dyn FnMut(usize, MediaTime, RenderSize, Vec<u8>) -> Result<(), Alpha2Error>;
 
-/// Renders timeline frames on the still path on a thread of its own, which keeps the renderer,
-/// fonts and decoders between frames.
+/// Renders timeline frames on the still path on a thread of its own, which holds the session's
+/// kept renderer and keeps fonts and decoders between frames.
 struct TimelineFrames {
     times: Option<SyncSender<(usize, i64)>>,
     frames: Receiver<Result<SuppliedFrame, Alpha2Error>>,
@@ -268,6 +268,7 @@ impl TimelineFrames {
             overwrite: false,
             effects_json,
         };
+        let kept = session.kept();
         let config = session.engine_config().clone();
         let fonts = session.fonts();
         let video = session.video_backends();
@@ -278,7 +279,7 @@ impl TimelineFrames {
             crate::stills::render_each(
                 &request,
                 (&gate, &cancel),
-                (&config, &fonts),
+                (&kept, &config, &fonts),
                 (video, preference),
                 &budget,
                 times,

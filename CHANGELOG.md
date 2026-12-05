@@ -129,6 +129,10 @@ All notable changes to this project are documented in this file.
 - **Breaking (Rust):** `alpha2_host_core::preview_audio`'s `Mixer` and `PreviewAudio` are generic
   over their audio sources instead of boxing them, `Mixer::block` takes the number of frames to
   mix, and `PreviewAudio::start` takes the loop range and whether to measure levels.
+- Mobile `stills` and timeline extraction draw on a renderer the session keeps: it opens with its
+  device and built-in shaders on the first call and serves later calls one at a time, registering
+  each call's runtime effects and effect resources by difference. `memoryWarning` and `pause` let
+  go of it (when the call holding it ends), and a renderer whose device was lost is replaced.
 - The MCP server's `compose_reference` answers sections of the reference (Markdown, with the names
   each refers to) instead of slices of the JSON Schema. With no argument it lists the reference's
   groups, the node types with their summaries, the effects by group, the templates and the themes;

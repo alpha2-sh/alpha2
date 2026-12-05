@@ -39,6 +39,7 @@ mod extract;
 #[cfg(test)]
 mod extract_cases;
 mod job;
+mod kept;
 mod platform;
 mod player;
 mod player_events;
