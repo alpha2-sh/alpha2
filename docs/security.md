@@ -103,4 +103,4 @@ Error messages, `failure.diagnostics`, a response's `details`, the `capabilities
 
 ## Mobile apps
 
-The mobile library (a preview in this release) runs everything in the app's process: decoders, document parsers, fonts, effects and plugins. An abort there ends the app, and there is no containment to offer. Every path is one the app passes, inside its sandbox. Plugins, in a library built with the `plugins` feature, are bundled with the app: a bundled manifest's `https:` URLs are refused, and a native artifact runs, with the app's rights, only when the app passes `allowNative`.
+The mobile library (a preview in this release) runs everything in the app's process: decoders, document parsers, fonts, effects and plugins. An abort there ends the app, and there is no containment to offer. Every path is one the app passes, inside its sandbox. Plugins, in a library built with the `plugins` feature, are bundled with the app: a bundled manifest's `https:` URLs are refused, and only the sandboxed wasm artifact runs; a plugin with only native code is refused.

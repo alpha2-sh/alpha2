@@ -1010,7 +1010,6 @@ mod tests {
         let plugin = crate::Plugin::load(
             manifest.to_string_lossy().into_owned(),
             sha256,
-            false,
             HashMap::new(),
         )
         .expect("the plugin loads");
@@ -1051,7 +1050,6 @@ mod tests {
         let plugin = crate::Plugin::load(
             manifest.to_string_lossy().into_owned(),
             sha256,
-            false,
             supplied
                 .iter()
                 .map(|(slot, path)| ((*slot).to_owned(), path.to_string_lossy().into_owned()))

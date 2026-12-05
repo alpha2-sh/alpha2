@@ -11,6 +11,8 @@ All notable changes to this project are documented in this file.
   catalog of what the device finds and the conform report for the request's `purpose`, which is
   now read. The `{sources: [{id, path, readable, reason}]}` result is gone. `ConformRequest` gains
   `frames` for image sequences.
+- Mobile `Plugin.load` has no `allowNative` parameter: the mobile library runs only a plugin's
+  wasm artifact, and refuses a plugin that has none with `PLUGIN_NATIVE_REFUSED` when it loads.
 
 ### Added
 
@@ -59,6 +61,12 @@ All notable changes to this project are documented in this file.
   masks, corrections or a shutter.
 - `alpha2/layers`: `evaluateLayers(binding, project, time)` answers the same layers in the browser,
   through the wasm module's `evaluateLayers`, with the corners as `[x, y]` canvas pixels.
+- The Android library and the Swift package are release assets: each GitHub release has
+  `alpha2-android-<version>.aar`, `alpha2-swift-<version>.zip`, and the XCFramework alone as
+  `Alpha2FFI-<version>.xcframework.zip` with its SwiftPM checksum. `checksums.sha256` lists them,
+  and each has a build provenance attestation. They are still in no package registry.
+- `scripts/build-android.sh --plugins` and `scripts/build-ios.sh --plugins` build the mobile
+  library with extractor plugins (the crate's `plugins` feature); the default build has none.
 
 ### Changed
 

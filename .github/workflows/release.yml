@@ -102,6 +102,10 @@ jobs:
       (inputs.skip-validate && needs.validate.result == 'skipped' && needs.observe.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
       # Over budget: raise the number.
@@ -153,6 +157,9 @@ jobs:
           done
           (cd "$library/build/native" && zip -qr "$OLDPWD/$out/alpha2-android-$VERSION-symbols.zip" .)
           ls -la "$out"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: target/alpha2-mobile/alpha2-android-*.aar
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alpha2-android
@@ -168,6 +175,10 @@ jobs:
       (inputs.skip-validate && needs.validate.result == 'skipped' && needs.observe.result == 'skipped')) }}
     runs-on: macos-26
     timeout-minutes: 60
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
       # Over budget: raise the number.
@@ -209,6 +220,11 @@ jobs:
           zip -qry "$out/alpha2-swift-$VERSION.zip" Package.swift Sources Alpha2FFI.xcframework \
             LICENSE.md THIRD_PARTY_NOTICES.md
           ls -la "$out"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            target/alpha2-mobile/Alpha2FFI-*.xcframework.zip
+            target/alpha2-mobile/alpha2-swift-*.zip
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: alpha2-swift
@@ -485,7 +501,7 @@ jobs:
     name: Publish GitHub release
     # The release is the one channel that can be corrected, so it goes before every registry.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [version, distribute, pin-node, journeys-pinned]
+    needs: [version, distribute, pin-node, journeys-pinned, android, swift]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -523,10 +539,29 @@ jobs:
             --mode=u+rwX,go=rX --transform "s,^schema,alpha2-$VERSION-schema," -cf - schema |
             gzip -9n > "artifacts/alpha2-$VERSION-schema.tar.gz"
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-android
+          path: mobile
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-swift
+          path: mobile
+
+      - name: Add the Android library and the Swift package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          for name in "alpha2-android-$VERSION.aar" "Alpha2FFI-$VERSION.xcframework.zip" \
+            "Alpha2FFI-$VERSION.xcframework.zip.checksum" "alpha2-swift-$VERSION.zip"; do
+            mv "mobile/$name" artifacts/
+          done
+
       - name: Generate checksums
         working-directory: artifacts
         run: |
-          sha256sum -- *.zip *.tar.gz > checksums.sha256
+          sha256sum -- *.zip *.tar.gz *.aar > checksums.sha256
           echo "$GITHUB_SHA" > commit.txt
 
       - name: Compare with a release of this tag that exists
@@ -588,5 +623,7 @@ jobs:
           files: |
             artifacts/*.zip
             artifacts/*.tar.gz
+            artifacts/*.aar
+            artifacts/*.xcframework.zip.checksum
             artifacts/commit.txt
             artifacts/checksums.sha256
