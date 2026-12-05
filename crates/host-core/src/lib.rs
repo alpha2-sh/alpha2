@@ -10,6 +10,7 @@
 #![cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local))]
 
 pub mod aac;
+pub mod audio_file;
 pub mod audio_frames;
 mod audio_host;
 pub mod audio_stream;
@@ -55,12 +56,13 @@ pub mod vt_sei;
 #[cfg(feature = "cpal-host")]
 pub use audio_host::{CpalHostError, CpalOutputHost, RealtimeAudioSource};
 pub use audio_host::{
-    DecodedAudioSources, HostAudioConfig, HostSampleFormat, OfflineAudioError,
-    negotiate_output_config, render_offline,
+    DEFAULT_TRUE_PEAK_CEILING_DBTP, DecodedAudioSources, HostAudioConfig, HostSampleFormat,
+    LoudnessOutcome, LoudnessTarget, OfflineAudioError, negotiate_output_config, render_offline,
 };
 #[cfg(feature = "engine")]
 pub use audio_host::{
-    ProjectAudioRequest, ProjectAudioSources, render_project_audio, render_project_audio_with_taps,
+    ProjectAudioRequest, ProjectAudioSources, render_project_audio,
+    render_project_audio_normalized, render_project_audio_with_taps,
 };
 pub use encode_watch::{EncodeCallWatch, watch_encode_calls};
 pub use partial::{

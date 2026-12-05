@@ -26,7 +26,7 @@ mod error;
 mod matroska;
 mod mp4;
 
-pub use audio::vorbis_order;
+pub use audio::{WavWriter, vorbis_order, wave_channel_layout};
 pub use error::{DemuxError, MuxError};
 pub use matroska::{MatroskaFlavor, MatroskaReader, MatroskaWriter};
 pub use mp4::{Mp4Flavor, Mp4Reader, Mp4Writer};

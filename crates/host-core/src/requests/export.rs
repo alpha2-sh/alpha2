@@ -433,22 +433,7 @@ fn resolve(request: &ExportFormatRequest<'_>) -> Result<ExportFormat, RequestErr
 }
 
 fn container_message(error: &ContainerError) -> String {
-    match error {
-        ContainerError::Unknown(_) => format!("container: {error}"),
-        ContainerError::UnknownExtension { .. }
-        | ContainerError::ExtensionMismatch { .. }
-        | ContainerError::AudioOnlyExtension { .. } => {
-            format!("output: {error}")
-        }
-        ContainerError::NoStreams | ContainerError::VideoNotOffered { .. } => {
-            format!("includeVideo: {error}")
-        }
-        ContainerError::VideoCodecWithoutVideo { .. }
-        | ContainerError::VideoCodecNotOffered { .. } => format!("videoCodec: {error}"),
-        ContainerError::UnknownAudioCodec(_) | ContainerError::AudioCodecNotOffered { .. } => {
-            format!("audioCodec: {error}")
-        }
-    }
+    format!("{}: {error}", error.field())
 }
 
 /// Checked before the typed parse so a bad value is reported as `INVALID_INPUT` naming the field,

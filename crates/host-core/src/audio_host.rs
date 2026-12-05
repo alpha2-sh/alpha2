@@ -195,6 +195,215 @@ pub fn render_project_audio_with_taps(
     tap_sinks: &mut [&mut dyn AudioBlockSink],
     cancel: &CancelToken,
 ) -> Result<(), OfflineAudioError> {
+    let mut renderer = project_audio_renderer(snapshot, request, tap_sinks.len())?;
+    write_project_audio(
+        &mut renderer,
+        snapshot,
+        request,
+        sources,
+        (sink, tap_sinks),
+        cancel,
+    )
+}
+
+/// The true-peak ceiling a loudness target takes when it names none, in dBTP (EBU R128).
+pub const DEFAULT_TRUE_PEAK_CEILING_DBTP: f64 = -1.0;
+
+/// A loudness target (EBU R128, ITU-R BS.1770-4).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct LoudnessTarget {
+    /// Integrated loudness, in `-60..=0` LUFS.
+    pub target_lufs: f64,
+    /// The true-peak ceiling, in `-20..=0` dBTP. When the target would pass it, the gain is
+    /// lowered and the render left quieter than the target.
+    pub true_peak_ceiling_dbtp: f64,
+}
+
+impl LoudnessTarget {
+    /// # Errors
+    /// A message naming the field for a value out of range.
+    pub fn new(target_lufs: f64, true_peak_ceiling_dbtp: f64) -> Result<Self, String> {
+        if !(target_lufs.is_finite() && (-60.0..=0.0).contains(&target_lufs)) {
+            return Err(format!(
+                "loudness.targetLufs must be within -60..=0, received {target_lufs}"
+            ));
+        }
+        if !(true_peak_ceiling_dbtp.is_finite() && (-20.0..=0.0).contains(&true_peak_ceiling_dbtp))
+        {
+            return Err(format!(
+                "loudness.truePeakCeilingDbtp must be within -20..=0, received {true_peak_ceiling_dbtp}"
+            ));
+        }
+        Ok(Self {
+            target_lufs,
+            true_peak_ceiling_dbtp,
+        })
+    }
+}
+
+/// What a normalized render measured, planned and wrote.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct LoudnessOutcome {
+    /// The target it was asked for.
+    pub target: LoudnessTarget,
+    /// The master limiter's linear threshold, when the project has one.
+    pub limiter_threshold: Option<f64>,
+    /// The mix as it reached the limiter before any gain.
+    pub measured: alpha2_audio::LoudnessReport,
+    /// The gain planned from `measured`; `None` when the mix is silent below the absolute gate.
+    pub applied: Option<alpha2_audio::LoudnessNormalization>,
+    /// The mix as written, after the master limiter.
+    pub output: Option<alpha2_audio::LoudnessReport>,
+}
+
+impl LoudnessOutcome {
+    /// The export result's `loudness`, as every host reports it.
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        let report = |report: &alpha2_audio::LoudnessReport| {
+            serde_json::json!({
+                "integratedLufs": report.integrated_lufs,
+                "loudnessRangeLu": report.loudness_range_lu,
+                "truePeakDbtp": report.true_peak_dbtp,
+                "samplePeakDbfs": report.sample_peak_dbfs,
+            })
+        };
+        serde_json::json!({
+            "targetLufs": self.target.target_lufs,
+            "truePeakCeilingDbtp": self.target.true_peak_ceiling_dbtp,
+            "limiterThreshold": self.limiter_threshold,
+            "measured": report(&self.measured),
+            "applied": self.applied.map(|plan| serde_json::json!({
+                "gainDb": plan.gain_db,
+                "integratedLufs": plan.integrated_lufs,
+                "truePeakDbtp": plan.true_peak_dbtp,
+                "peakLimited": plan.peak_limited,
+                "limiterLimited": plan.limiter_limited,
+            })),
+            "output": self.output.as_ref().map(report),
+        })
+    }
+}
+
+/// [`render_project_audio_with_taps`] normalized to `target`: a first pass meters the range as it
+/// reaches the master limiter and writes nothing, [`alpha2_audio::LoudnessNormalization::plan`]
+/// sets the gain from it, and a second pass writes the range with that gain, metering what it
+/// writes. Taps are read before the master, so the gain does not reach them.
+///
+/// # Errors
+/// As [`render_project_audio_with_taps`]; [`OfflineAudioError::MissingSources`] after the first
+/// pass, before anything is written. Every sink is aborted when the render fails.
+#[cfg(feature = "engine")]
+pub fn render_project_audio_normalized(
+    snapshot: &EngineProject,
+    request: &ProjectAudioRequest<'_>,
+    target: LoudnessTarget,
+    sources: &mut dyn ProjectAudioSources,
+    (sink, tap_sinks): (&mut dyn AudioBlockSink, &mut [&mut dyn AudioBlockSink]),
+    cancel: &CancelToken,
+) -> Result<LoudnessOutcome, OfflineAudioError> {
+    let mut renderer = project_audio_renderer(snapshot, request, tap_sinks.len())?;
+    let measured = match meter_project_audio(&mut renderer, snapshot, request, sources, cancel) {
+        Ok(measured) => measured,
+        Err(error) => {
+            abort_all(sink, tap_sinks)?;
+            return Err(error);
+        }
+    };
+    renderer.reset();
+    let limiter_threshold = renderer.limiter_threshold();
+    let applied = alpha2_audio::LoudnessNormalization::plan(
+        &measured,
+        target.target_lufs,
+        target.true_peak_ceiling_dbtp,
+        limiter_threshold,
+    );
+    if let Some(plan) = applied {
+        renderer
+            .set_normalization_gain_db(plan.gain_db)
+            .map_err(OfflineAudioError::Engine)?;
+    }
+    renderer
+        .set_output_loudness_metering(true)
+        .map_err(OfflineAudioError::Engine)?;
+    write_project_audio(
+        &mut renderer,
+        snapshot,
+        request,
+        sources,
+        (sink, tap_sinks),
+        cancel,
+    )?;
+    Ok(LoudnessOutcome {
+        target,
+        limiter_threshold,
+        measured,
+        applied,
+        output: renderer.output_loudness_report(),
+    })
+}
+
+#[cfg(feature = "engine")]
+fn meter_project_audio(
+    renderer: &mut AudioRenderer,
+    snapshot: &EngineProject,
+    request: &ProjectAudioRequest<'_>,
+    sources: &mut dyn ProjectAudioSources,
+    cancel: &CancelToken,
+) -> Result<alpha2_audio::LoudnessReport, OfflineAudioError> {
+    let ProjectAudioRequest {
+        start_sample,
+        total_frames,
+        block_sizes,
+        ..
+    } = *request;
+    renderer
+        .set_loudness_metering(true)
+        .map_err(OfflineAudioError::Engine)?;
+    let mut produced = 0;
+    let mut sequence = 0;
+    let mut missing: Vec<SourceId> = Vec::new();
+    while produced < total_frames {
+        if cancel.is_cancelled() {
+            return Err(OfflineAudioError::Sink(EncodeError::Cancelled));
+        }
+        let count = block_sizes[sequence % block_sizes.len()].min(total_frames - produced);
+        let at = start_sample.saturating_add(i64::try_from(produced).unwrap_or(i64::MAX));
+        let needs = renderer
+            .audio_needs(snapshot, at, count)
+            .map_err(OfflineAudioError::Engine)?;
+        sources
+            .prepare(&needs, cancel)
+            .map_err(OfflineAudioError::Sources)?;
+        let status = renderer
+            .render(snapshot, at, count, &*sources, TransportState::Playing)
+            .map_err(OfflineAudioError::Engine)?;
+        for source in status.missing_sources {
+            if !missing.contains(&source) {
+                missing.push(source);
+            }
+        }
+        produced += count;
+        sequence += 1;
+    }
+    if !missing.is_empty() {
+        return Err(OfflineAudioError::MissingSources(missing));
+    }
+    let report = renderer
+        .loudness_report()
+        .ok_or(OfflineAudioError::InvalidInput)?;
+    renderer
+        .set_loudness_metering(false)
+        .map_err(OfflineAudioError::Engine)?;
+    Ok(report)
+}
+
+#[cfg(feature = "engine")]
+fn project_audio_renderer(
+    snapshot: &EngineProject,
+    request: &ProjectAudioRequest<'_>,
+    tap_sinks: usize,
+) -> Result<AudioRenderer, OfflineAudioError> {
     let ProjectAudioRequest {
         channels,
         start_sample,
@@ -206,14 +415,29 @@ pub fn render_project_audio_with_taps(
         || block_sizes.is_empty()
         || block_sizes.contains(&0)
         || start_sample < 0
-        || tap_sinks.len() != taps.len()
+        || tap_sinks != taps.len()
     {
         return Err(OfflineAudioError::InvalidInput);
     }
     let max_block = block_sizes.iter().copied().max().unwrap_or(1);
-    let mut renderer = AudioRenderer::with_taps(snapshot, channels, max_block, taps)
-        .map_err(OfflineAudioError::Engine)?;
+    AudioRenderer::with_taps(snapshot, channels, max_block, taps).map_err(OfflineAudioError::Engine)
+}
 
+#[cfg(feature = "engine")]
+fn write_project_audio(
+    renderer: &mut AudioRenderer,
+    snapshot: &EngineProject,
+    request: &ProjectAudioRequest<'_>,
+    sources: &mut dyn ProjectAudioSources,
+    (sink, tap_sinks): (&mut dyn AudioBlockSink, &mut [&mut dyn AudioBlockSink]),
+    cancel: &CancelToken,
+) -> Result<(), OfflineAudioError> {
+    let ProjectAudioRequest {
+        start_sample,
+        total_frames,
+        block_sizes,
+        ..
+    } = *request;
     let mut produced = 0;
     let mut sequence = 0;
     let mut missing: Vec<SourceId> = Vec::new();

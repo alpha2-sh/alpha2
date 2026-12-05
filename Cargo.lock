@@ -571,6 +571,7 @@ dependencies = [
  "alpha2-audio",
  "alpha2-backend-conformance",
  "alpha2-build-support",
+ "alpha2-container",
  "alpha2-engine",
  "alpha2-ffmpeg-bridge",
  "alpha2-gpu",

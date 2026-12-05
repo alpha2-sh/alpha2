@@ -42,6 +42,25 @@ All notable changes to this project are documented in this file.
   were sent to VideoToolbox without the pictures they reference. A decode that starts at a sync
   sample now leaves those pictures out, as H.265 specifies for a stream that starts there, on iOS
   and Android alike.
+- Mobile exports take the desktop host's rate settings: `ExportRequest.frame_rate` (the project's
+  when unset), `video_quality` (a quality level, or an explicit bitrate with a mode and an optional
+  quantizer) and `audio_quality` (a level or bits per second), resolved and refused as the desktop's
+  `frameRate`, `videoQuality` and `audioQuality` are. The report adds `frameRate`,
+  `videoRateControl`, whose `applied` names the form the encoder ran, and `audioRateControl`.
+- Mobile exports write 10-bit HEVC: `ExportRequest.bit_depth` takes 8 or 10 with the desktop's
+  refusals, and 10 bits reach `VideoToolbox` and `MediaCodec` as P010 (Android 13 and later). A GPU
+  whose intermediate stores 8 bits refuses 10-bit output, as on the desktop. The report adds
+  `bitDepth`.
+- Mobile exports normalize loudness: `ExportRequest.loudness` takes a target in LUFS and a true-peak
+  ceiling with the desktop's ranges, defaults and refusals, and the report's `loudness` has the
+  desktop's shape. The two passes are `alpha2_host_core::render_project_audio_normalized`, which
+  answers a `LoudnessOutcome`; the desktop host keeps its own driver.
+- Mobile exports write audio without video and stems: `ExportRequest.include_video` false writes
+  the mix alone to MP4, Matroska or WebM, or to WAV as `pcm-f32`, `pcm-s24` or `pcm-s16`, and
+  `stems` writes up to 32 tracks or buses as their own files beside any export, read before the
+  master, with the desktop's checks. `alpha2_container::WavWriter` writes the desktop's WAVE
+  header bytes, and `alpha2_host_core::audio_file::AudioFileSink` writes a file without video.
+  `ContainerError::field` names the request field an error is about.
 
 ## [0.9.0] - 2026-12-02
 

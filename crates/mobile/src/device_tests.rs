@@ -75,9 +75,27 @@ fn export_configured(
 fn try_export(
     config: EngineConfig,
     project: &str,
+    assets: Assets<'_>,
+    fonts: &[&str],
+    output: &str,
+) -> (PathBuf, Result<Value, crate::Alpha2Error>) {
+    try_export_request(
+        config,
+        project,
+        assets,
+        fonts,
+        output,
+        ExportRequest::default(),
+    )
+}
+
+fn try_export_request(
+    config: EngineConfig,
+    project: &str,
     (assets, frames): Assets<'_>,
     fonts: &[&str],
     output: &str,
+    settings: ExportRequest,
 ) -> (PathBuf, Result<Value, crate::Alpha2Error>) {
     let tests = tests_dir();
     let engine = Alpha2::new(config);
@@ -120,12 +138,8 @@ fn try_export(
         resources: HashMap::new(),
         output_path: path.to_string_lossy().into_owned(),
         overwrite: true,
-        container: None,
-        video_codec: None,
-        audio_codec: None,
         include_audio: true,
-        start_ticks: None,
-        end_ticks: None,
+        ..settings
     };
     let handle = engine
         .export(request, Arc::new(Quiet))
@@ -722,6 +736,210 @@ fn a_project_with_audio_exports_to_mkv_and_webm() {
     check_interleaving(&path);
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(&long);
+}
+
+#[test]
+fn an_export_takes_its_frame_rate_and_quality() {
+    let project = "host-audio-export-project.json";
+    let assets = [
+        ("image-source", "cross_topology_parity.png"),
+        ("audio-source", "audio-only-aac-priming.m4a"),
+    ];
+    let (path, report) = try_export_request(
+        EngineConfig::default(),
+        project,
+        (&assets, &[]),
+        &[],
+        "rate-and-quality.mp4",
+        ExportRequest {
+            frame_rate: Some(crate::FrameRateValue { num: 15, den: 1 }),
+            video_quality: Some(crate::VideoQuality::Explicit {
+                bitrate: 400_000,
+                mode: Some("constant".into()),
+                quantizer: None,
+            }),
+            audio_quality: Some(crate::AudioQuality::Level {
+                level: "low".into(),
+            }),
+            ..ExportRequest::default()
+        },
+    );
+    let report = report.expect("export");
+    check(&path, &report, true);
+    let range = alpha2_model::Project::from_json(
+        &std::fs::read_to_string(tests_dir().join("cases").join(project)).expect("project"),
+    )
+    .expect("project")
+    .default_export_range()
+    .expect("range");
+    let ticks = u64::try_from(range.end().ticks() - range.start().ticks()).expect("ticks");
+    let second = u64::try_from(alpha2_time::TICKS_PER_SECOND).expect("ticks");
+    assert_eq!(
+        report["frames"].as_u64(),
+        Some((ticks * 15).div_ceil(second))
+    );
+    assert_eq!(
+        report["frameRate"],
+        serde_json::json!({"num": 15, "den": 1})
+    );
+    assert_eq!(report["videoRateControl"]["bitrate"], 400_000);
+    assert_eq!(report["videoRateControl"]["mode"], "constant");
+    assert_eq!(report["videoRateControl"]["applied"], "bitrate");
+    assert_eq!(report["audioRateControl"]["bitrate"], 96_000);
+    assert_eq!(report["audioRateControl"]["level"], "low");
+    check_sound(&path);
+    let _ = std::fs::remove_file(path);
+}
+
+fn hevc_depth_and_color(path: &std::path::Path) -> (u32, Option<alpha2_media::ColorMetadata>) {
+    let reader = alpha2_container::open(path).expect("the output reads back");
+    let video = reader
+        .tracks()
+        .iter()
+        .find_map(|track| track.video.clone())
+        .expect("video");
+    assert_eq!(video.codec, alpha2_container::VideoCodec::Hevc);
+    let facts = alpha2_host_core::parameter_sets::sequence_facts(
+        alpha2_host_core::parameter_sets::ParameterSetCodec::Hevc,
+        &video.codec_private,
+    )
+    .expect("an HEVC sequence parameter set");
+    assert_eq!(facts.bit_depth_luma, facts.bit_depth_chroma);
+    (facts.bit_depth_luma, video.color)
+}
+
+#[test]
+fn an_hlg_project_exports_to_ten_bit_hevc_and_eight_bits_stay_eight() {
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "hlg-ten-bit", "name": "HLG at 10 bits",
+        "settings": {"width": 320, "height": 180, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000, "color": {"hdr": "tone_map", "hdr_peak_nits": 1000}},
+        "sources": [{"id": "hlg", "locator": "fixture://hevc-main10-hlg", "kind": "video"}],
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+            {"id": "clip", "source_id": "hlg",
+                "timeline_range": {"start": 0, "end": second / 5},
+                "source_range": {"start": 0, "end": second / 5}}
+        ]}]}
+    });
+    let file = std::env::temp_dir().join("hlg-ten-bit-project.json");
+    std::fs::write(&file, project.to_string()).expect("project file");
+    let file = file.to_string_lossy().into_owned();
+    let assets = [("hlg", "hevc-main10-hlg.mp4")];
+    for bits in [10, 8] {
+        let (path, report) = try_export_request(
+            EngineConfig::default(),
+            &file,
+            (&assets, &[]),
+            &[],
+            &format!("hlg-{bits}-bit.mp4"),
+            ExportRequest {
+                video_codec: Some("hevc".into()),
+                bit_depth: (bits == 10).then_some(10),
+                ..ExportRequest::default()
+            },
+        );
+        let report = report.unwrap_or_else(|error| panic!("{bits} bits: {error:?}"));
+        check(&path, &report, false);
+        assert_eq!(report["bitDepth"], bits);
+        let (depth, color) = hevc_depth_and_color(&path);
+        assert_eq!(depth, bits, "the stream's bit depth");
+        assert_eq!(color, Some(alpha2_media::ColorMetadata::EXPORT));
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_file(&file);
+}
+
+#[test]
+fn an_export_normalizes_its_mix_to_a_loudness_target() {
+    let assets = [
+        ("image-source", "cross_topology_parity.png"),
+        ("audio-source", "audio-only-aac-priming.m4a"),
+    ];
+    let (path, report) = try_export_request(
+        EngineConfig::default(),
+        "host-audio-export-project.json",
+        (&assets, &[]),
+        &[],
+        "loudness.mp4",
+        ExportRequest {
+            loudness: Some(crate::LoudnessTarget {
+                target_lufs: -20.0,
+                true_peak_ceiling_dbtp: Some(-2.0),
+            }),
+            ..ExportRequest::default()
+        },
+    );
+    let report = report.expect("export");
+    check(&path, &report, true);
+    check_sound(&path);
+    let loudness = &report["loudness"];
+    assert_eq!(loudness["targetLufs"], -20.0);
+    assert_eq!(loudness["truePeakCeilingDbtp"], -2.0);
+    let output = &loudness["output"];
+    let peak = output["truePeakDbtp"].as_f64().expect("a peak");
+    assert!(peak <= -2.0 + 0.1, "{loudness}");
+    let integrated = output["integratedLufs"].as_f64().expect("loudness");
+    let limited = loudness["applied"]["peakLimited"] == true;
+    assert!(
+        (integrated - -20.0).abs() < 0.5 || (limited && integrated < -20.0),
+        "{loudness}"
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn an_export_without_video_writes_an_m4a_and_a_stem_pair() {
+    let assets = [
+        ("image-source", "cross_topology_parity.png"),
+        ("audio-source", "audio-only-aac-priming.m4a"),
+    ];
+    let stem = |name: &str, tap, codec: &str| {
+        let path = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_file(&path);
+        crate::StemRequest {
+            node: crate::AudioNode::Track { id: "audio".into() },
+            tap: Some(tap),
+            output_path: path.to_string_lossy().into_owned(),
+            audio_codec: Some(codec.into()),
+            audio_quality: None,
+        }
+    };
+    let stems = vec![
+        stem("stem-post.wav", crate::StemTap::PostFader, "pcm-s16"),
+        stem("stem-pre.m4a", crate::StemTap::PreFader, "aac"),
+    ];
+    let (path, report) = try_export_request(
+        EngineConfig::default(),
+        "host-audio-export-project.json",
+        (&assets, &[]),
+        &[],
+        "sound-only.m4a",
+        ExportRequest {
+            include_video: Some(false),
+            stems: stems.clone(),
+            ..ExportRequest::default()
+        },
+    );
+    let report = report.expect("export");
+    assert_eq!(report["frames"], 0);
+    assert_eq!(report["container"], "mp4");
+    let reader = alpha2_container::open(&path).expect("the output reads back");
+    assert_eq!(reader.tracks().len(), 1);
+    assert_eq!(reader.tracks()[0].kind, TrackKind::Audio);
+    check_sound(&path);
+    for (entry, stem) in report["stems"]
+        .as_array()
+        .expect("stems")
+        .iter()
+        .zip(&stems)
+    {
+        let stem_path = std::path::Path::new(&stem.output_path);
+        assert_eq!(entry["output"], stem.output_path.as_str());
+        check_sound(stem_path);
+        let _ = std::fs::remove_file(stem_path);
+    }
+    let _ = std::fs::remove_file(path);
 }
 
 /// Counts the frames an export reports.

@@ -119,7 +119,7 @@ pub struct ConformRequest {
 }
 
 /// What [`Alpha2::export`] renders.
-#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, Default, PartialEq, uniffi::Record)]
 pub struct ExportRequest {
     /// The project, as project JSON.
     pub project_json: String,
@@ -149,6 +149,28 @@ pub struct ExportRequest {
     pub start_ticks: Option<i64>,
     /// The tick the export stops before; the end of what the timeline shows when unset.
     pub end_ticks: Option<i64>,
+    /// The output's frame rate; the project's when unset.
+    #[uniffi(default = None)]
+    pub frame_rate: Option<crate::export_options::FrameRateValue>,
+    /// The video rate; the `high` level when unset.
+    #[uniffi(default = None)]
+    pub video_quality: Option<crate::export_options::VideoQuality>,
+    /// The audio rate; the `high` level when unset.
+    #[uniffi(default = None)]
+    pub audio_quality: Option<crate::export_options::AudioQuality>,
+    /// 8 or 10 bits per sample; 8 when unset. 10 is written as HEVC Main 10.
+    #[uniffi(default = None)]
+    pub bit_depth: Option<u8>,
+    /// A loudness the mix is normalized to; without one it keeps its own loudness.
+    #[uniffi(default = None)]
+    pub loudness: Option<crate::export_options::LoudnessTarget>,
+    /// Whether the output has video; true when unset. Without video the output holds the mix
+    /// alone, in an audio container such as `m4a` or `wav`, and needs `include_audio`.
+    #[uniffi(default = None)]
+    pub include_video: Option<bool>,
+    /// Tracks and buses written as their own audio files beside the output, at most 32.
+    #[uniffi(default)]
+    pub stems: Vec<crate::export_audio::StemRequest>,
 }
 
 /// One progress report of an export.
