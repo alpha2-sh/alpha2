@@ -2,6 +2,15 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- Mobile `Player`: a clip under an effect that reads a resource, such as a 3D LUT, drew nothing,
+  because the player never registered the project's `effect_resources`. The player now registers
+  them when it attaches, and a resource it cannot read goes to `lastError` while the rest of the
+  project plays.
+
 ## [0.9.0] - 2026-12-02
 
 ### Added
