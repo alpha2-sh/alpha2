@@ -1,5 +1,7 @@
 //! The walker: every shape problem of a tree against a schema, at most one per value.
 
+use std::cmp::Reverse;
+
 use crate::codes::{
     SHAPE_MISSING_FIELD, SHAPE_MISSING_TAG, SHAPE_NO_FORM, SHAPE_NOT_INTEGER, SHAPE_NOT_ONE_OF,
     SHAPE_OUT_OF_RANGE, SHAPE_REPEATED_FIELD, SHAPE_TOO_DEEP, SHAPE_TOO_FEW, SHAPE_TOO_LONG,
@@ -186,7 +188,7 @@ impl<'s> Walker<'s, '_> {
 
     fn push(out: &mut Vec<Finding>, context: &Context<'s>, problem: Problem<'_>) {
         let mut diagnostic =
-            Diagnostic::new(problem.code, problem.path, problem.message).at(problem.span);
+            Diagnostic::new(problem.code, problem.path, sentence(problem.message)).at(problem.span);
         if !problem.data.is_empty() {
             diagnostic = diagnostic.data(Node::map(problem.data));
         }
@@ -436,6 +438,15 @@ impl<'s> Walker<'s, '_> {
                 return self.partly_tagged(id, tag, &candidates, node, path, context, out, cap);
             }
             candidates.retain(|form| !has_tag(form));
+            if candidates.is_empty() {
+                let allowed: Vec<Node> = rule
+                    .forms
+                    .iter()
+                    .filter_map(|form| schema.tag_value(*form, tag).cloned())
+                    .collect();
+                self.missing_tag(id, tag, allowed, node, path, &context, out);
+                return true;
+            }
         }
         match candidates.as_slice() {
             [] => {
@@ -519,26 +530,44 @@ impl<'s> Walker<'s, '_> {
             );
             return true;
         }
-        let name = Self::name(&context);
-        if !self.is_incomplete(path) {
-            Self::push(
-                out,
-                &context,
-                Problem {
-                    code: &SHAPE_MISSING_TAG,
-                    id,
-                    path: path.clone(),
-                    span: node.span,
-                    message: format!(
-                        "{name} needs the field {} naming its kind: {}.",
-                        quote(tag),
-                        list_values(&allowed)
-                    ),
-                    data: vec![("tag", Node::text(tag)), ("allowed", Node::list(allowed))],
-                },
-            );
-        }
+        self.missing_tag(id, tag, allowed, node, path, &context, out);
         true
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the walk's state, passed down unchanged"
+    )]
+    fn missing_tag(
+        &self,
+        id: SchemaId,
+        tag: &str,
+        allowed: Vec<Node>,
+        node: &Node,
+        path: &Path,
+        context: &Context<'s>,
+        out: &mut Vec<Finding>,
+    ) {
+        if self.is_incomplete(path) {
+            return;
+        }
+        let name = Self::name(context);
+        Self::push(
+            out,
+            context,
+            Problem {
+                code: &SHAPE_MISSING_TAG,
+                id,
+                path: path.clone(),
+                span: node.span,
+                message: format!(
+                    "{name} needs the field {} naming its kind: {}.",
+                    quote(tag),
+                    list_values(&allowed)
+                ),
+                data: vec![("tag", Node::text(tag)), ("allowed", Node::list(allowed))],
+            },
+        );
     }
 
     #[expect(
@@ -735,9 +764,10 @@ impl<'s> Walker<'s, '_> {
                 self.trials -= 1;
                 return false;
             }
+            let fit = |found: &[Finding]| (Reverse(found.len()), deepest(found));
             match &best {
-                Some(known) if tried.len() > known.len() => {}
-                Some(known) if tried.len() == known.len() => tie = true,
+                Some(known) if fit(&tried) < fit(known) => {}
+                Some(known) if fit(&tried) == fit(known) => tie = true,
                 _ => {
                     best = Some(tried);
                     tie = false;
@@ -1162,6 +1192,22 @@ impl<'s> Walker<'s, '_> {
             }
         }
     }
+}
+
+fn sentence(message: String) -> String {
+    let mut chars = message.chars();
+    match chars.next() {
+        Some(first) if first.is_lowercase() => first.to_uppercase().chain(chars).collect(),
+        _ => message,
+    }
+}
+
+fn deepest(found: &[Finding]) -> usize {
+    found
+        .iter()
+        .map(|finding| finding.diagnostic.path.segments().len())
+        .max()
+        .unwrap_or(0)
 }
 
 fn integer_bounds(rule: &crate::schema::SchemaNode) -> (i128, i128) {

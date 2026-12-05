@@ -691,6 +691,194 @@ pub fn smallest(schema: &Schema, id: SchemaId, depth: usize) -> Option<Node> {
     None
 }
 
+/// Serde's opening words for a field a type does not take.
+const SERDE_UNKNOWN_FIELD: &str = "unknown field `";
+
+/// Serde's opening words for a kind or value a type does not take.
+const SERDE_UNKNOWN_VARIANT: &str = "unknown variant `";
+
+/// A refusal in serde's words for an unknown field or value, moved to that key or value below
+/// its path and advised as the walker would; kept as it is when that is not found exactly once.
+#[must_use]
+pub fn serde_refusal(diagnostic: Diagnostic, tree: &Node) -> Diagnostic {
+    if let Some((field, expected)) = quoted_after(&diagnostic.message, SERDE_UNKNOWN_FIELD) {
+        return unknown_field_refusal(diagnostic, tree, &field, &expected);
+    }
+    if let Some((value, expected)) = quoted_after(&diagnostic.message, SERDE_UNKNOWN_VARIANT) {
+        return unknown_variant_refusal(diagnostic, tree, &value, &expected);
+    }
+    diagnostic
+}
+
+fn unknown_field_refusal(
+    mut diagnostic: Diagnostic,
+    tree: &Node,
+    field: &str,
+    expected: &[String],
+) -> Diagnostic {
+    let Some((path, key_span)) = tree
+        .at(&diagnostic.path)
+        .and_then(|object| below(object, &diagnostic.path, |key, _| key == Some(field)))
+    else {
+        return diagnostic;
+    };
+    let present: Vec<&str> = path
+        .parent()
+        .and_then(|object| tree.at(&object))
+        .and_then(Node::as_map)
+        .map(|entries| entries.iter().map(|entry| entry.key.as_str()).collect())
+        .unwrap_or_default();
+    diagnostic.path = path;
+    diagnostic.span = key_span.or(diagnostic.span);
+    let free: Vec<&str> = expected
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !present.contains(name))
+        .collect();
+    let same: Vec<&str> = free
+        .iter()
+        .copied()
+        .filter(|name| suggest::same_name(name, field))
+        .collect();
+    let at = diagnostic.path.clone();
+    let rename = |to: &str| Edit::RenameKey {
+        path: at.clone(),
+        to: to.to_owned(),
+    };
+    if let [name] = same.as_slice() {
+        let fix = Fix::certain(
+            format!("rename {} to {}", quote(field), quote(name)),
+            vec![rename(name)],
+        );
+        diagnostic
+            .help
+            .push(format!("the field is spelt {}", quote(name)));
+        diagnostic.fixes.push(fix);
+        return diagnostic;
+    }
+    let fix = |name: &str| {
+        Fix::likely(
+            format!("rename {} to {}", quote(field), quote(name)),
+            vec![rename(name)],
+        )
+    };
+    suggest_close(&mut diagnostic, field, &free, fix);
+    diagnostic
+}
+
+fn unknown_variant_refusal(
+    mut diagnostic: Diagnostic,
+    tree: &Node,
+    value: &str,
+    expected: &[String],
+) -> Diagnostic {
+    let Some((path, _)) = tree.at(&diagnostic.path).and_then(|object| {
+        below(object, &diagnostic.path, |_, node| {
+            node.as_str() == Some(value)
+        })
+    }) else {
+        return diagnostic;
+    };
+    diagnostic.span = tree
+        .at(&path)
+        .and_then(|node| node.span)
+        .or(diagnostic.span);
+    diagnostic.path = path;
+    let names: Vec<&str> = expected.iter().map(String::as_str).collect();
+    let at = diagnostic.path.clone();
+    let fix = |name: &str| {
+        Fix::likely(
+            format!("write {}", quote(name)),
+            vec![Edit::Replace {
+                path: at.clone(),
+                value: Node::text(name),
+            }],
+        )
+    };
+    suggest_close(&mut diagnostic, value, &names, fix);
+    diagnostic
+}
+
+fn suggest_close(
+    diagnostic: &mut Diagnostic,
+    written: &str,
+    names: &[&str],
+    fix: impl Fn(&str) -> Fix,
+) {
+    match suggest::closest(written, names.iter().copied()) {
+        Suggestion::One(name) => {
+            diagnostic
+                .help
+                .push(format!("did you mean {}?", quote(name)));
+            diagnostic.fixes.push(fix(name));
+        }
+        Suggestion::Several(list) => diagnostic.help.push(format!(
+            "did you mean one of {}?",
+            suggest::listed(list, suggest::MAX_CANDIDATES)
+        )),
+        Suggestion::None => {}
+    }
+}
+
+fn quoted_after(message: &str, opening: &str) -> Option<(String, Vec<String>)> {
+    let start = message.find(opening)? + opening.len();
+    let (name, rest) = message[start..].split_once('`')?;
+    let expected = rest
+        .split_once("expected")
+        .map(|(_, list)| {
+            list.split('`')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((name.to_owned(), expected))
+}
+
+/// The one key or value below `object` (at `at`) that `wanted` takes, nearest level first, with
+/// the place of its key or value; none when the nearest level that has one has several.
+pub fn below(
+    object: &Node,
+    at: &Path,
+    wanted: impl Fn(Option<&str>, &Node) -> bool,
+) -> Option<(Path, Option<crate::Span>)> {
+    let mut level = vec![(object, at.clone())];
+    while !level.is_empty() {
+        let mut found = Vec::new();
+        let mut next = Vec::new();
+        for (node, path) in level {
+            match &node.value {
+                Value::Map(entries) => {
+                    for entry in entries {
+                        let inner = path.key(entry.key.clone());
+                        if wanted(Some(&entry.key), &entry.value) {
+                            found.push((inner.clone(), entry.key_span));
+                        }
+                        next.push((&entry.value, inner));
+                    }
+                }
+                Value::List(items) => {
+                    for (index, item) in items.iter().enumerate() {
+                        let inner = path.index(index);
+                        if wanted(None, item) {
+                            found.push((inner.clone(), item.span));
+                        }
+                        next.push((item, inner));
+                    }
+                }
+                _ => {}
+            }
+        }
+        match found.len() {
+            0 => level = next,
+            1 => return found.pop(),
+            _ => return None,
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 #[path = "advise_tests.rs"]
 mod tests;

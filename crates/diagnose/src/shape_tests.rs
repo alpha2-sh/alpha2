@@ -122,7 +122,7 @@ fn an_unknown_field_is_placed_at_its_key() {
     assert_eq!((span.line, span.column, span.length), (2, 3, 6));
     assert_eq!(
         found[0].diagnostic.message,
-        "this object has no field \"nmae\"."
+        "This object has no field \"nmae\"."
     );
     let found = check(
         &schema(),

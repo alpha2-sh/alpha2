@@ -332,3 +332,89 @@ fn a_report_without_fix_is_of_the_text_as_given() {
     assert_eq!(report.diagnostics[0].code, "syntax.trailing_comma");
     assert_eq!(report.fixed, None);
 }
+
+#[test]
+fn a_refusal_for_an_unknown_field_moves_to_the_key_and_gets_a_rename() {
+    let tree = read::json(
+        r#"{"shapes": [{"cornerRadius": 0.1, "shape": "rect"}]}"#,
+        &Path::root("spec"),
+    )
+    .tree
+    .unwrap();
+    let refusal = Diagnostic::new(
+        &crate::codes::SHAPE_NO_FORM,
+        Path::parse("spec.shapes[0]").unwrap(),
+        "unknown field `cornerRadius`, expected one of `center`, `corner_radius`, `shape`",
+    );
+    let moved = serde_refusal(refusal, &tree);
+    assert_eq!(moved.path.to_string(), "spec.shapes[0].cornerRadius");
+    assert!(moved.span.is_some());
+    assert_eq!(moved.fixes.len(), 1);
+    assert_eq!(moved.fixes[0].applicability, Applicability::Certain);
+    let fixed = fix::apply(&tree, &moved.fixes).tree;
+    assert!(
+        fixed
+            .at(&Path::parse("spec.shapes[0].corner_radius").unwrap())
+            .is_some()
+    );
+}
+
+#[test]
+fn a_refusal_for_a_key_written_twice_below_stays_where_it_was() {
+    let tree = read::json(
+        r#"{"a": {"colr": 1}, "b": {"colr": 2}}"#,
+        &Path::root("spec"),
+    )
+    .tree
+    .unwrap();
+    let refusal = Diagnostic::new(
+        &crate::codes::SHAPE_NO_FORM,
+        Path::root("spec"),
+        "unknown field `colr`, expected `color`",
+    );
+    let kept = serde_refusal(refusal, &tree);
+    assert_eq!(kept.path.to_string(), "spec");
+    assert_eq!(kept.fixes, []);
+}
+
+#[test]
+fn a_misspelt_refused_field_gets_a_likely_rename() {
+    let tree = read::json(r#"{"box": {"widht": 4}}"#, &Path::root("spec"))
+        .tree
+        .unwrap();
+    let refusal = Diagnostic::new(
+        &crate::codes::SHAPE_NO_FORM,
+        Path::root("spec"),
+        "a box field is invalid: unknown field `widht`, expected one of `width`, `height`",
+    );
+    let moved = serde_refusal(refusal, &tree);
+    assert_eq!(moved.path.to_string(), "spec.box.widht");
+    assert_eq!(moved.fixes[0].applicability, Applicability::Likely);
+}
+
+#[test]
+fn a_refusal_for_an_unknown_value_moves_to_the_value_and_gets_a_replacement() {
+    let tree = read::json(
+        r#"{"box": {"flex_direction": "coulmn"}}"#,
+        &Path::root("spec"),
+    )
+    .tree
+    .unwrap();
+    let refusal = Diagnostic::new(
+        &crate::codes::SHAPE_NO_FORM,
+        Path::root("spec"),
+        "a box field is invalid: unknown variant `coulmn`, expected one of `row`, `column`",
+    );
+    let moved = serde_refusal(refusal, &tree);
+    assert_eq!(moved.path.to_string(), "spec.box.flex_direction");
+    assert_eq!(moved.fixes[0].applicability, Applicability::Likely);
+    let mut chosen = moved.fixes[0].clone();
+    chosen.applicability = Applicability::Certain;
+    let fixed = fix::apply(&tree, &[chosen]).tree;
+    assert_eq!(
+        fixed
+            .at(&Path::parse("spec.box.flex_direction").unwrap())
+            .and_then(Node::as_str),
+        Some("column")
+    );
+}

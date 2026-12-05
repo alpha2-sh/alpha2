@@ -11,7 +11,7 @@ pub mod times;
 
 use std::sync::OnceLock;
 
-use alpha2_diagnose::advise::Advisor;
+use alpha2_diagnose::advise::{self, Advisor};
 use alpha2_diagnose::run::{self, Judged, Pack};
 use alpha2_diagnose::schema::Schema;
 use alpha2_diagnose::shape::Finding;
@@ -186,7 +186,10 @@ fn refused(tree: &Node, path: Path, error: &serde_json::Error) -> Diagnostic {
         .unwrap_or(&sentence)
         .to_owned();
     let span = span_of(tree, &path);
-    Diagnostic::new(&codes::LOAD_REFUSED, path, message).at(span)
+    advise::serde_refusal(
+        Diagnostic::new(&codes::LOAD_REFUSED, path, message).at(span),
+        tree,
+    )
 }
 
 fn with_locus(mut diagnostic: Diagnostic, locator: &Locator<'_>, locus: Locus) -> Diagnostic {
