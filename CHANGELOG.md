@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Mobile `waveform`: `Alpha2::waveform(WaveformRequest { path, stream, base_bucket, levels })`
+  decodes one audio stream of a file at its own rate on a library thread and returns a
+  `WaveformHandle` whose outcome is the summary the browser module's `WaveformBuilder` makes: the
+  frame count, the sample rate and, per level, the bucket size and each channel's `[min, max, rms]`
+  triples.
+
 ## [0.9.0] - 2026-12-02
 
 ### Added

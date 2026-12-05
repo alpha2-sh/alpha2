@@ -43,6 +43,7 @@ mod plugin;
 mod session;
 mod stills;
 mod surface;
+mod waveform;
 mod zero_copy;
 
 #[cfg(target_os = "android")]
@@ -68,6 +69,7 @@ pub use session::{
     ExportProgressEvent, ExportRequest, FontFile, ProgressFailure, RendererMode, StillEntry,
     StillsRequest, VideoDecodeMode, VideoFrameMode,
 };
+pub use waveform::{Waveform, WaveformHandle, WaveformLevel, WaveformRequest};
 
 /// The library's version.
 #[uniffi::export]

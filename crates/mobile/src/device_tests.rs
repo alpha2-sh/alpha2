@@ -2254,3 +2254,39 @@ mod gpu_frames {
         }
     }
 }
+
+#[test]
+fn an_aac_streams_waveform_holds_each_channels_tone() {
+    let request = crate::WaveformRequest {
+        path: tests_dir()
+            .join("corpus/audio-aac-quad.mp4")
+            .to_string_lossy()
+            .into_owned(),
+        stream: None,
+        base_bucket: 4_800,
+        levels: 2,
+    };
+    let handle = Alpha2::new(EngineConfig::default())
+        .waveform(request)
+        .expect("started");
+    let waveform = pollster::block_on(handle.outcome()).expect("waveform");
+    assert_eq!(waveform.sample_rate, 48_000);
+    assert!(
+        waveform.frames.abs_diff(24_000) <= 1_024,
+        "{}",
+        waveform.frames
+    );
+    let finest = &waveform.levels[0];
+    assert_eq!(finest.bucket_samples, 4_800);
+    assert_eq!(finest.channels.len(), 4);
+    for (channel, buckets) in finest.channels.iter().enumerate() {
+        let middle = &buckets[3 * 2..3 * 3];
+        let (min, max, rms) = (middle[0], middle[1], middle[2]);
+        assert!((0.25..0.35).contains(&max), "channel {channel}: max {max}");
+        assert!(
+            (-0.35..-0.25).contains(&min),
+            "channel {channel}: min {min}"
+        );
+        assert!((0.18..0.25).contains(&rms), "channel {channel}: rms {rms}");
+    }
+}
