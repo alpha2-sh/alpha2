@@ -1,0 +1,1403 @@
+{
+  "engine": "0.9.0",
+  "topics": [
+    {
+      "topic": "project",
+      "groups": [
+        {
+          "id": "document",
+          "title": "Document and settings",
+          "summary": "The project document, its settings and the sources its clips read.",
+          "file": "project/document.md",
+          "definitions": [
+            {
+              "name": "Project",
+              "summary": "The deserialized shape of a `Project` before its invariants are checked.",
+              "refers_to": [
+                "MasterAudio",
+                "Composition",
+                "DataSet",
+                "EffectResource",
+                "ProjectId",
+                "ProjectSettings",
+                "MediaSource",
+                "Timeline"
+              ]
+            },
+            {
+              "name": "ProjectId",
+              "summary": "A stable project identifier.",
+              "refers_to": []
+            },
+            {
+              "name": "ProjectSettings",
+              "summary": "Output-wide settings independent of a renderer or encoder.",
+              "refers_to": [
+                "Rgb",
+                "BlendSpace",
+                "ColorPipeline",
+                "FrameRate",
+                "Shutter"
+              ]
+            },
+            {
+              "name": "FrameRate",
+              "summary": "A positive rational frame rate in reduced form, at most one frame per tick (120 000 fps).",
+              "refers_to": []
+            },
+            {
+              "name": "Shutter",
+              "summary": "A rotary shutter: the part of each frame during which motion is recorded.",
+              "refers_to": []
+            },
+            {
+              "name": "HdrSources",
+              "summary": "What a project does with HDR sources.",
+              "refers_to": []
+            },
+            {
+              "name": "MediaSource",
+              "summary": "A host-resolved media resource.",
+              "refers_to": [
+                "ColorMetadata",
+                "CompositionId",
+                "MediaFingerprint",
+                "Generator",
+                "SourceId",
+                "MediaKind",
+                "ProviderSource"
+              ]
+            },
+            {
+              "name": "SourceId",
+              "summary": "A stable media-source identifier.",
+              "refers_to": []
+            },
+            {
+              "name": "MediaKind",
+              "summary": "The payload domain of a source.",
+              "refers_to": []
+            },
+            {
+              "name": "MediaFingerprint",
+              "summary": "Evidence of a source's media, each part recorded only when known.",
+              "refers_to": [
+                "ColorMetadata",
+                "StreamTopology"
+              ]
+            },
+            {
+              "name": "StreamTopology",
+              "summary": "The streams a media file carries.",
+              "refers_to": [
+                "AudioStreamShape",
+                "VideoStreamShape"
+              ]
+            },
+            {
+              "name": "VideoStreamShape",
+              "summary": "A video stream's displayed size and frame rate.",
+              "refers_to": [
+                "FrameRate"
+              ]
+            },
+            {
+              "name": "AudioStreamShape",
+              "summary": "An audio stream's channel count and sample rate.",
+              "refers_to": []
+            },
+            {
+              "name": "MissingFrames",
+              "summary": "How an image sequence shows a frame missing from its numbering.",
+              "refers_to": []
+            },
+            {
+              "name": "ProviderSource",
+              "summary": "A source whose media an extension provider supplies, not the host's video and image decoders.",
+              "refers_to": [
+                "FrameRate",
+                "MissingFrames",
+                "LinearPrimaries",
+                "Rgba"
+              ]
+            },
+            {
+              "name": "LoopMode",
+              "summary": "How each pass of a `TimeMap::Loop` follows the one before.",
+              "refers_to": []
+            },
+            {
+              "name": "EffectResource",
+              "summary": "Host-resolved, non-media data consumed by one or more visual effects.",
+              "refers_to": [
+                "EffectResourceId",
+                "EffectResourceKind"
+              ]
+            },
+            {
+              "name": "EffectResourceId",
+              "summary": "A stable effect-resource identifier.",
+              "refers_to": []
+            },
+            {
+              "name": "EffectResourceKind",
+              "summary": "Portable effect-resource categories supported by the render ABI.",
+              "refers_to": []
+            }
+          ]
+        },
+        {
+          "id": "timeline",
+          "title": "Timeline, tracks and clips",
+          "summary": "The timeline, its tracks and their clips, with time ranges, time maps and placement.",
+          "file": "project/timeline.md",
+          "definitions": [
+            {
+              "name": "Timeline",
+              "summary": "Timeline tracks ordered from back to front for visual tracks.",
+              "refers_to": [
+                "Track"
+              ]
+            },
+            {
+              "name": "Track",
+              "summary": "A homogeneous visual or audio timeline lane.",
+              "refers_to": [
+                "TrackAudio",
+                "Captions",
+                "Clip",
+                "TrackId",
+                "TrackKind",
+                "ClipTransition"
+              ]
+            },
+            {
+              "name": "TrackId",
+              "summary": "A stable timeline-track identifier.",
+              "refers_to": []
+            },
+            {
+              "name": "TrackKind",
+              "summary": "The media domain accepted by a track.",
+              "refers_to": []
+            },
+            {
+              "name": "Clip",
+              "summary": "A reference to a source over independent timeline and source ranges.",
+              "refers_to": [
+                "AudioProperties",
+                "ClipBlendMode",
+                "CacheIntent",
+                "ClipComposition",
+                "FrameInterpolation",
+                "ClipId",
+                "ShapeMask",
+                "Matte",
+                "SourceId",
+                "TimeRange",
+                "TimeMap",
+                "VisualProperties"
+              ]
+            },
+            {
+              "name": "ClipId",
+              "summary": "A stable timeline-clip identifier.",
+              "refers_to": []
+            },
+            {
+              "name": "TimeRange",
+              "summary": "A half-open timeline interval `[start, end)`.",
+              "refers_to": [
+                "MediaTime"
+              ]
+            },
+            {
+              "name": "MediaTime",
+              "summary": "A signed position or duration in timeline ticks (120 000 per second), at most the largest integer a JavaScript number holds exactly either way.",
+              "refers_to": []
+            },
+            {
+              "name": "TimeScale",
+              "summary": "A positive rational rate of one time against another.",
+              "refers_to": []
+            },
+            {
+              "name": "TimeMap",
+              "summary": "How a clip plays its source range over its timeline range.",
+              "refers_to": [
+                "MediaTime",
+                "LoopMode",
+                "Extrapolation",
+                "TimeKeyframe"
+              ]
+            },
+            {
+              "name": "TimeKeyframe",
+              "summary": "One keyframe of a `TimeMap::Curve`.",
+              "refers_to": [
+                "Interpolation",
+                "MediaTime"
+              ]
+            },
+            {
+              "name": "VisualProperties",
+              "summary": "Resolution-independent visual presentation controls for a clip.",
+              "refers_to": [
+                "Vec2",
+                "CorrectionRef",
+                "Animated",
+                "Orient",
+                "AnimatedPoint"
+              ]
+            },
+            {
+              "name": "Orient",
+              "summary": "How a transform turns with its position.",
+              "refers_to": []
+            },
+            {
+              "name": "ClipBlendMode",
+              "summary": "Blend mode, from W3C Compositing and Blending Level 1 (CSS `mix-blend-mode`) with the specification's formulas, plus `plus-lighter` from Level 2.",
+              "refers_to": []
+            },
+            {
+              "name": "ClipTransition",
+              "summary": "A two-input transition over the overlap of two visual clips.",
+              "refers_to": [
+                "Easing",
+                "ClipEffect",
+                "ClipId",
+                "TimeRange"
+              ]
+            },
+            {
+              "name": "ShapeMask",
+              "summary": "A shape that limits where a clip is visible.",
+              "refers_to": [
+                "Animated",
+                "FillRule",
+                "MaskMode",
+                "ShapeGeometry"
+              ]
+            },
+            {
+              "name": "MaskMode",
+              "summary": "How a mask combines with the coverage of the masks before it.",
+              "refers_to": []
+            },
+            {
+              "name": "Matte",
+              "summary": "Another visual clip whose picture sets where this clip is visible.",
+              "refers_to": [
+                "MatteMode",
+                "ClipId"
+              ]
+            },
+            {
+              "name": "MatteMode",
+              "summary": "Which property of the matte clip's picture is coverage.",
+              "refers_to": []
+            },
+            {
+              "name": "CacheIntent",
+              "summary": "Whether a runtime may keep and reuse a clip's rendered picture.",
+              "refers_to": []
+            },
+            {
+              "name": "FrameInterpolation",
+              "summary": "What is shown at a source time between two frames of a video source.",
+              "refers_to": []
+            }
+          ]
+        },
+        {
+          "id": "animation",
+          "title": "Animation and values",
+          "summary": "Animated values, keyframes, interpolation and easing, and the value types they hold.",
+          "file": "project/animation.md",
+          "definitions": [
+            {
+              "name": "Animated",
+              "summary": "A value that is constant, controlled by sorted keyframes, split into one animated number per component, or following a data set.",
+              "refers_to": [
+                "Extrapolation",
+                "Keyframe",
+                "DataSetId",
+                "DataRemap",
+                "DataSpace",
+                "DataVia",
+                "EffectValue",
+                "Vec2"
+              ]
+            },
+            {
+              "name": "Keyframed",
+              "summary": "A value that is constant or controlled by sorted keyframes.",
+              "refers_to": [
+                "ExtrapolationWithoutOffset",
+                "HoldExtrapolation",
+                "Keyframe",
+                "Insets",
+                "LayoutLength",
+                "LayoutOffset",
+                "LayoutSize",
+                "Paint",
+                "Path",
+                "Rgba",
+                "TextContent"
+              ]
+            },
+            {
+              "name": "Keyframe",
+              "summary": "One timestamped control value.",
+              "refers_to": [
+                "Interpolation",
+                "TimingInterpolation",
+                "MediaTime",
+                "EffectValue",
+                "Insets",
+                "LayoutLength",
+                "LayoutOffset",
+                "LayoutSize",
+                "Paint",
+                "Path",
+                "Rgba",
+                "TextContent",
+                "Vec2"
+              ]
+            },
+            {
+              "name": "AnimatedPoint",
+              "summary": "A position that can move along curves between its keyframes.",
+              "refers_to": [
+                "Vec2",
+                "Extrapolation",
+                "PointKeyframe",
+                "Animated",
+                "PathVertex",
+                "DataSetId",
+                "DataRemap",
+                "DataSpace",
+                "DataVia"
+              ]
+            },
+            {
+              "name": "PointKeyframe",
+              "summary": "One keyframe of an `AnimatedPoint`.",
+              "refers_to": [
+                "Vec2",
+                "TimingInterpolation",
+                "MediaTime"
+              ]
+            },
+            {
+              "name": "Interpolation",
+              "summary": "Interpolation from one keyframe to the next.",
+              "refers_to": [
+                "StepPosition",
+                "EasingPoint"
+              ]
+            },
+            {
+              "name": "TimingInterpolation",
+              "summary": "Interpolation from one keyframe to the next for a value that is not a number: every kind but the value curve.",
+              "refers_to": [
+                "StepPosition",
+                "EasingPoint"
+              ]
+            },
+            {
+              "name": "Easing",
+              "summary": "A timing curve from linear progress to eased progress, without a hold.",
+              "refers_to": [
+                "StepPosition",
+                "EasingPoint"
+              ]
+            },
+            {
+              "name": "EasingPoint",
+              "summary": "One point of a `points` curve.",
+              "refers_to": []
+            },
+            {
+              "name": "StepPosition",
+              "summary": "Where a `steps` curve rises, as the CSS `steps()` positions.",
+              "refers_to": []
+            },
+            {
+              "name": "Extrapolation",
+              "summary": "What a keyframed value does before its first keyframe or after its last.",
+              "refers_to": []
+            },
+            {
+              "name": "ExtrapolationWithoutOffset",
+              "summary": "What a keyframed value that has no difference to add does before its first keyframe or after its last: every choice but `repeat_offset`.",
+              "refers_to": []
+            },
+            {
+              "name": "HoldExtrapolation",
+              "summary": "What a keyframed value that only holds does before its first keyframe or after its last: `hold`, `repeat` or `ping_pong`.",
+              "refers_to": []
+            },
+            {
+              "name": "Vec2",
+              "summary": "A two-dimensional value in normalized output coordinates.",
+              "refers_to": []
+            },
+            {
+              "name": "Rgba",
+              "summary": "A straight (not premultiplied), sRGB-encoded color with alpha, each component in `0..=1`.",
+              "refers_to": []
+            },
+            {
+              "name": "Rgb",
+              "summary": "An opaque color as a color picker shows it: straight, sRGB-encoded components in `0..=1`.",
+              "refers_to": []
+            }
+          ]
+        },
+        {
+          "id": "effects",
+          "title": "Effects and compositions",
+          "summary": "Effect invocations and the composition graphs that build a clip's picture.",
+          "file": "project/effects.md",
+          "definitions": [
+            {
+              "name": "ClipEffect",
+              "summary": "One versioned effect invocation: a composition's effect or transition node, a timeline transition, or an effect generator.",
+              "refers_to": [
+                "Animated",
+                "EffectValue",
+                "EffectResourceId"
+              ]
+            },
+            {
+              "name": "EffectValue",
+              "summary": "Serializable value supplied to one runtime effect parameter.",
+              "refers_to": []
+            },
+            {
+              "name": "ClipComposition",
+              "summary": "A clip's use of a `Composition`, and how its time maps onto it.",
+              "refers_to": [
+                "CompositionId",
+                "MediaTime",
+                "TimeScale"
+              ]
+            },
+            {
+              "name": "Composition",
+              "summary": "An acyclic graph of image operations with one selected output.",
+              "refers_to": [
+                "CompositionControl",
+                "CompositionId",
+                "CompositionNode",
+                "NodeId"
+              ]
+            },
+            {
+              "name": "CompositionId",
+              "summary": "A stable composition-graph identifier.",
+              "refers_to": []
+            },
+            {
+              "name": "CompositionControl",
+              "summary": "A node setting a composition exposes to group nodes: an effect or transition parameter of one of its nodes.",
+              "refers_to": [
+                "NodeId"
+              ]
+            },
+            {
+              "name": "CompositionNode",
+              "summary": "One image operation in a `Composition`.",
+              "refers_to": [
+                "NodeId",
+                "NodeOp"
+              ]
+            },
+            {
+              "name": "NodeId",
+              "summary": "A stable identifier of a node within one composition graph.",
+              "refers_to": []
+            },
+            {
+              "name": "NodeOp",
+              "summary": "The operation of a `CompositionNode`.",
+              "refers_to": [
+                "FrameInterpolation",
+                "SourceId",
+                "MediaTime",
+                "Generator",
+                "ClipEffect",
+                "NodeId",
+                "Animated",
+                "VisualProperties",
+                "MergeLayer",
+                "MatteMode",
+                "ShapeMask",
+                "CompositionId",
+                "EffectValue"
+              ]
+            },
+            {
+              "name": "MergeLayer",
+              "summary": "One layer of a `NodeOp::Merge`.",
+              "refers_to": [
+                "ClipBlendMode",
+                "NodeId",
+                "Animated"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "generators",
+          "title": "Generators, shapes and paths",
+          "summary": "Generated sources, vector shapes and paths, and the paints that fill them.",
+          "file": "project/generators.md",
+          "definitions": [
+            {
+              "name": "Generator",
+              "summary": "The picture of a generated source.",
+              "refers_to": [
+                "Paint",
+                "ShapeItem",
+                "TextStyle",
+                "TextContent",
+                "LayoutNode",
+                "ClipEffect"
+              ]
+            },
+            {
+              "name": "Paint",
+              "summary": "A color or gradient.",
+              "refers_to": [
+                "Rgba",
+                "Vec2",
+                "Spread",
+                "GradientStop"
+              ]
+            },
+            {
+              "name": "GradientStop",
+              "summary": "One color of a gradient.",
+              "refers_to": [
+                "Rgba"
+              ]
+            },
+            {
+              "name": "Spread",
+              "summary": "What a linear or radial gradient shows outside its first and last stops.",
+              "refers_to": []
+            },
+            {
+              "name": "ShapeItem",
+              "summary": "One entry of a shapes generator's content tree.",
+              "refers_to": [
+                "ShapeTransform",
+                "AnimatedPoint",
+                "Animated",
+                "Vec2",
+                "PolystarKind",
+                "Keyframed",
+                "Path",
+                "Paint",
+                "FillRule",
+                "LineCap",
+                "Dash",
+                "LineJoin",
+                "TrimMode"
+              ]
+            },
+            {
+              "name": "ShapeGeometry",
+              "summary": "A geometry alone, as a mask's outline is.",
+              "refers_to": [
+                "AnimatedPoint",
+                "Animated",
+                "Vec2",
+                "PolystarKind",
+                "Keyframed",
+                "Path"
+              ]
+            },
+            {
+              "name": "ShapeTransform",
+              "summary": "A group's placement.",
+              "refers_to": [
+                "Animated",
+                "Vec2",
+                "AnimatedPoint"
+              ]
+            },
+            {
+              "name": "PolystarKind",
+              "summary": "What kind of figure a polystar is.",
+              "refers_to": []
+            },
+            {
+              "name": "Path",
+              "summary": "One or more subpaths.",
+              "refers_to": [
+                "Subpath"
+              ]
+            },
+            {
+              "name": "Subpath",
+              "summary": "A run of vertices joined by cubic Bezier segments.",
+              "refers_to": [
+                "PathVertex"
+              ]
+            },
+            {
+              "name": "PathVertex",
+              "summary": "A path vertex and its tangents.",
+              "refers_to": [
+                "Vec2"
+              ]
+            },
+            {
+              "name": "FillRule",
+              "summary": "Which regions of a path are inside it.",
+              "refers_to": []
+            },
+            {
+              "name": "LineCap",
+              "summary": "How an open stroke ends.",
+              "refers_to": []
+            },
+            {
+              "name": "LineJoin",
+              "summary": "How stroke segments meet at a vertex.",
+              "refers_to": []
+            },
+            {
+              "name": "Dash",
+              "summary": "A dash pattern.",
+              "refers_to": [
+                "Animated"
+              ]
+            },
+            {
+              "name": "TrimMode",
+              "summary": "What a trim measures.",
+              "refers_to": []
+            }
+          ]
+        },
+        {
+          "id": "text",
+          "title": "Text",
+          "summary": "Text content, its style, its boxes and the animators that move it by unit.",
+          "file": "project/text.md",
+          "definitions": [
+            {
+              "name": "TextContent",
+              "summary": "A text: one string, or runs whose texts joined are the text.",
+              "refers_to": [
+                "TextRun"
+              ]
+            },
+            {
+              "name": "TextRun",
+              "summary": "A piece of a text with its own style, that animators' Class and Timing selectors can pick.",
+              "refers_to": [
+                "TextRunStyle",
+                "RunTime"
+              ]
+            },
+            {
+              "name": "TextRunStyle",
+              "summary": "A run's changes to its holder's text style, as an inline box's own CSS properties.",
+              "refers_to": [
+                "Rgba",
+                "Paint",
+                "Animated",
+                "FontStyle",
+                "TextStroke"
+              ]
+            },
+            {
+              "name": "TextStyle",
+              "summary": "How text looks and where it lies, for caption cues or a text `Generator`.",
+              "refers_to": [
+                "TextAlign",
+                "Vec2",
+                "AnimatorGrouping",
+                "TextAnimator",
+                "TextBackground",
+                "Paint",
+                "FontSizeFit",
+                "FontStyle",
+                "TextHighlight",
+                "LineClamp",
+                "TextShadow",
+                "TextStroke"
+              ]
+            },
+            {
+              "name": "TextStylePatch",
+              "summary": "Changes to a `TextStyle`.",
+              "refers_to": [
+                "TextAlign",
+                "Vec2",
+                "AnimatorGrouping",
+                "TextAnimator",
+                "TextBackground",
+                "Paint",
+                "FontSizeFit",
+                "FontStyle",
+                "TextHighlight",
+                "LineClamp",
+                "TextShadow",
+                "TextStroke"
+              ]
+            },
+            {
+              "name": "TextAlign",
+              "summary": "How lines of text align within it.",
+              "refers_to": []
+            },
+            {
+              "name": "FontStyle",
+              "summary": "Which faces of a family text prefers, as CSS `font-style`.",
+              "refers_to": []
+            },
+            {
+              "name": "FontSizeFit",
+              "summary": "The font sizes a text is fitted between, as fractions of the canvas's shorter side.",
+              "refers_to": []
+            },
+            {
+              "name": "LineClamp",
+              "summary": "Lines past a clamp point are discarded, as CSS Overflow 4 `line-clamp` discards them.",
+              "refers_to": [
+                "BlockEllipsis"
+              ]
+            },
+            {
+              "name": "BlockEllipsis",
+              "summary": "What ends a line that a clamp cuts, as CSS `block-ellipsis`.",
+              "refers_to": []
+            },
+            {
+              "name": "TextStroke",
+              "summary": "A band around the glyphs and the strokes listed before it, drawn behind them.",
+              "refers_to": [
+                "Rgba"
+              ]
+            },
+            {
+              "name": "TextDash",
+              "summary": "Dashes along a box border, as SVG `stroke-dasharray` and `stroke-dashoffset`: they start at the end of the top-left corner and run clockwise.",
+              "refers_to": []
+            },
+            {
+              "name": "TextShadow",
+              "summary": "A shadow of a text's glyphs and strokes, behind them.",
+              "refers_to": [
+                "Rgba",
+                "Vec2"
+              ]
+            },
+            {
+              "name": "TextBackground",
+              "summary": "A box behind each line of text, as CSS draws an inline box's background with `box-decoration-break: clone`: each line's box has its own padding, radius and border.",
+              "refers_to": [
+                "TextBoxBorder",
+                "Rgba",
+                "TextBoxExtent",
+                "TextInsets"
+              ]
+            },
+            {
+              "name": "TextBoxBorder",
+              "summary": "The border of a text box, drawn inside the box's edge.",
+              "refers_to": [
+                "Rgba",
+                "TextDash"
+              ]
+            },
+            {
+              "name": "TextBoxExtent",
+              "summary": "Which part of each line a text's background box spans, where tracking and pushing place its characters.",
+              "refers_to": []
+            },
+            {
+              "name": "TextInsets",
+              "summary": "A length on each side of a text box, as fractions of the font size: one number for every side, the CSS shorthand of one to four numbers (\"0.1 0.3\": top first, clockwise), or the sides object, missing sides 0.",
+              "refers_to": []
+            },
+            {
+              "name": "TextHighlight",
+              "summary": "A box over the timed run being said, sliding from run to run, drawn over the background boxes and under the glyphs.",
+              "refers_to": [
+                "TextBoxBorder",
+                "Rgba",
+                "Easing",
+                "HighlightGap",
+                "TextInsets",
+                "MediaTime"
+              ]
+            },
+            {
+              "name": "HighlightGap",
+              "summary": "What a highlight does after its run ends, before the next starts.",
+              "refers_to": []
+            },
+            {
+              "name": "TextReveal",
+              "summary": "A straight edge that shows a unit up to it, as a linear wipe: across the unit's box (its advances by its em boxes, outset by its strokes) in the direction `angle_degrees`.",
+              "refers_to": [
+                "Animated"
+              ]
+            },
+            {
+              "name": "TextUnit",
+              "summary": "The units a Range selector counts.",
+              "refers_to": []
+            },
+            {
+              "name": "TextAnimator",
+              "summary": "One animator: what it selects, and what it does to what it selects.",
+              "refers_to": [
+                "TextAnimatorProperties",
+                "TextSelector"
+              ]
+            },
+            {
+              "name": "AnimatorGrouping",
+              "summary": "The units whose clusters scale and turn about one pivot, as After Effects' Anchor Point Grouping.",
+              "refers_to": []
+            },
+            {
+              "name": "TextAnimatorProperties",
+              "summary": "What an animator does to each character, in proportion to its selection.",
+              "refers_to": [
+                "Keyframed",
+                "Rgba",
+                "Animated",
+                "Vec2",
+                "TextReveal"
+              ]
+            },
+            {
+              "name": "TextSelector",
+              "summary": "How an animator selects characters.",
+              "refers_to": [
+                "Animated",
+                "TextUnit",
+                "RangeShape",
+                "RangeUnits",
+                "MediaTime",
+                "RunState"
+              ]
+            },
+            {
+              "name": "RangeShape",
+              "summary": "How selection rises and falls across a Range selector's range.",
+              "refers_to": []
+            },
+            {
+              "name": "RangeUnits",
+              "summary": "What a Range selector's start, end and offset count in.",
+              "refers_to": []
+            },
+            {
+              "name": "RunState",
+              "summary": "Which runs a Timing selector selects.",
+              "refers_to": []
+            },
+            {
+              "name": "RunTime",
+              "summary": "A run's time span.",
+              "refers_to": [
+                "MediaTime"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "layout",
+          "title": "Layout",
+          "summary": "Boxes laid out by CSS flexbox and grid rules, and the lengths they take.",
+          "file": "project/layout.md",
+          "definitions": [
+            {
+              "name": "LayoutNode",
+              "summary": "One box of a layout tree.",
+              "refers_to": [
+                "AlignContent",
+                "AlignItems",
+                "Keyframed",
+                "Paint",
+                "LayoutBorder",
+                "LayoutSize",
+                "Display",
+                "LayoutLength",
+                "FlexDirection",
+                "Animated",
+                "FlexWrap",
+                "LayoutFontSizeFit",
+                "TrackList",
+                "GridAutoFlow",
+                "GridPlacement",
+                "LayoutInset",
+                "JustifyContent",
+                "LineClamp",
+                "Insets",
+                "Overflow",
+                "Position",
+                "Vec2",
+                "TextShadow",
+                "LayoutShape",
+                "TextStroke",
+                "TextContent",
+                "TextAlign",
+                "AnimatorGrouping",
+                "TextAnimator",
+                "LayoutOffset"
+              ]
+            },
+            {
+              "name": "LayoutShape",
+              "summary": "A box's shapes, drawn as a shapes generator draws its items on a picture the size of the box's content box.",
+              "refers_to": [
+                "ShapeItem"
+              ]
+            },
+            {
+              "name": "Display",
+              "summary": "How a box lays its children out.",
+              "refers_to": []
+            },
+            {
+              "name": "Position",
+              "summary": "Whether a box is in its parent's flow.",
+              "refers_to": []
+            },
+            {
+              "name": "FlexDirection",
+              "summary": "The main axis of a flex container.",
+              "refers_to": []
+            },
+            {
+              "name": "FlexWrap",
+              "summary": "Whether a flex container's children wrap.",
+              "refers_to": []
+            },
+            {
+              "name": "JustifyContent",
+              "summary": "Where children lie along a container's main axis, or a grid's columns in it.",
+              "refers_to": []
+            },
+            {
+              "name": "AlignItems",
+              "summary": "Where children lie across a flex container's main axis, or in their grid areas.",
+              "refers_to": []
+            },
+            {
+              "name": "AlignContent",
+              "summary": "Where the lines of a wrapping flex container, or a grid's rows, lie across the container.",
+              "refers_to": []
+            },
+            {
+              "name": "GridAutoFlow",
+              "summary": "How a grid places items that have no placement of their own.",
+              "refers_to": []
+            },
+            {
+              "name": "GridPlacement",
+              "summary": "Where a grid item lies on one axis, as CSS writes it: 2, \"1 / 3\", \"span 2\", \"2 / span 3\", \"auto\".",
+              "refers_to": []
+            },
+            {
+              "name": "TrackList",
+              "summary": "A grid track list as CSS writes it: \"1fr 2fr 120px\", \"repeat(3, minmax(100px, 1fr))\", \"repeat(auto-fill, 160px)\", \"auto min-content max-content\", \"fit-content(200px)\".",
+              "refers_to": []
+            },
+            {
+              "name": "Overflow",
+              "summary": "Whether content past a box's padding box is drawn.",
+              "refers_to": []
+            },
+            {
+              "name": "LayoutBorder",
+              "summary": "A border inside the border box, as wide on every side.",
+              "refers_to": [
+                "Keyframed",
+                "Paint",
+                "LayoutSize"
+              ]
+            },
+            {
+              "name": "LayoutInset",
+              "summary": "Where an absolute box lies in its parent's padding box.",
+              "refers_to": [
+                "Keyframed",
+                "LayoutLength"
+              ]
+            },
+            {
+              "name": "LayoutFontSizeFit",
+              "summary": "The font sizes a layout text is fitted between, as a text style's `FontSizeFit`, in layout sizes.",
+              "refers_to": [
+                "LayoutSize"
+              ]
+            },
+            {
+              "name": "LayoutLength",
+              "summary": "A length: a number is a fraction of the layout picture's shorter side, \"<n>px\" pixels of the project canvas, \"<n>%\" a percent of the parent's content box along the field's axis.",
+              "refers_to": []
+            },
+            {
+              "name": "LayoutSize",
+              "summary": "A length that may not be a percent: a number is a fraction of the layout picture's shorter side, \"<n>px\" pixels of the project canvas.",
+              "refers_to": []
+            },
+            {
+              "name": "LayoutOffset",
+              "summary": "An offset, x right and y down: one or two lengths as CSS translate writes them (y 0 when missing), or {x, y}.",
+              "refers_to": [
+                "LayoutSize"
+              ]
+            },
+            {
+              "name": "Insets",
+              "summary": "A length on each side of a box: one length for every side, the CSS shorthand of one to four lengths (\"8px 16px\": top first, clockwise), or the sides object, missing sides 0.",
+              "refers_to": [
+                "LayoutSize"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "audio",
+          "title": "Audio",
+          "summary": "Clip, track and master audio, buses and sends, and the audio effects.",
+          "file": "project/audio.md",
+          "definitions": [
+            {
+              "name": "AudioProperties",
+              "summary": "Per-clip audio presentation controls.",
+              "refers_to": [
+                "ChannelMap",
+                "AudioEffect",
+                "MediaTime",
+                "FadeShape",
+                "Animated"
+              ]
+            },
+            {
+              "name": "TrackAudio",
+              "summary": "Per-track audio bus controls.",
+              "refers_to": [
+                "AudioEffect",
+                "Animated",
+                "BusId",
+                "AudioSend"
+              ]
+            },
+            {
+              "name": "MasterAudio",
+              "summary": "Project-wide master bus settings.",
+              "refers_to": [
+                "AudioBus",
+                "AudioEffect",
+                "Animated",
+                "Limiter"
+              ]
+            },
+            {
+              "name": "AudioBus",
+              "summary": "A named bus: it sums what tracks and other buses route into it, runs its effects, and outputs through its fader to another bus or the master.",
+              "refers_to": [
+                "AudioEffect",
+                "Animated",
+                "BusId",
+                "AudioSend"
+              ]
+            },
+            {
+              "name": "BusId",
+              "summary": "A stable audio-bus identifier.",
+              "refers_to": []
+            },
+            {
+              "name": "AudioSend",
+              "summary": "A copy of a track's or bus's signal added into a bus.",
+              "refers_to": [
+                "Animated",
+                "SendTap",
+                "BusId"
+              ]
+            },
+            {
+              "name": "AudioNodeRef",
+              "summary": "A track or a bus, named by its id.",
+              "refers_to": [
+                "TrackId",
+                "BusId"
+              ]
+            },
+            {
+              "name": "SendTap",
+              "summary": "Where a send takes its copy of the signal.",
+              "refers_to": []
+            },
+            {
+              "name": "ChannelMap",
+              "summary": "What the left and right channels play of a stream's channels: each a sum of weighted channels, where terms naming one channel add.",
+              "refers_to": [
+                "ChannelTerm"
+              ]
+            },
+            {
+              "name": "ChannelTerm",
+              "summary": "One channel of a stream and its weight in a row of a `ChannelMap`.",
+              "refers_to": []
+            },
+            {
+              "name": "AudioEffect",
+              "summary": "A serializable audio effect applied to a clip, a track, a bus or the master.",
+              "refers_to": [
+                "EqBand",
+                "Detector",
+                "DetectorFilter",
+                "Animated",
+                "AudioNodeRef"
+              ]
+            },
+            {
+              "name": "EqBand",
+              "summary": "A single equalizer section stored independently from its DSP implementation.",
+              "refers_to": [
+                "Animated",
+                "EqBandKind"
+              ]
+            },
+            {
+              "name": "EqBandKind",
+              "summary": "The filter shape of one equalizer band, by the Audio EQ Cookbook's second-order forms.",
+              "refers_to": []
+            },
+            {
+              "name": "Limiter",
+              "summary": "Final peak limiter placed at the end of the master bus.",
+              "refers_to": []
+            },
+            {
+              "name": "Detector",
+              "summary": "How a compressor measures the level it compresses by.",
+              "refers_to": []
+            },
+            {
+              "name": "DetectorFilter",
+              "summary": "One static filter before a compressor's or expander's level detector, so that only a band of the detected signal drives the gain.",
+              "refers_to": [
+                "EqBandKind"
+              ]
+            },
+            {
+              "name": "FadeShape",
+              "summary": "Curve applied by a clip's fade in and fade out.",
+              "refers_to": []
+            }
+          ]
+        },
+        {
+          "id": "captions",
+          "title": "Captions",
+          "summary": "Caption cues and captions made from word times.",
+          "file": "project/captions.md",
+          "definitions": [
+            {
+              "name": "Captions",
+              "summary": "What a caption track shows: its cues, in its style.",
+              "refers_to": [
+                "CaptionCue",
+                "CaptionsFromWords",
+                "TextStyle",
+                "TextStylePatch"
+              ]
+            },
+            {
+              "name": "CaptionCue",
+              "summary": "Text shown over one timeline interval.",
+              "refers_to": [
+                "TextContent",
+                "TimeRange"
+              ]
+            },
+            {
+              "name": "CaptionsFromWords",
+              "summary": "Caption cues built from a `words` data set.",
+              "refers_to": [
+                "DataSetId",
+                "TrackId"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "data",
+          "title": "Data sets",
+          "summary": "Data sets that values follow, how they are anchored, and who made them.",
+          "file": "project/data.md",
+          "definitions": [
+            {
+              "name": "DataSet",
+              "summary": "Values derived from media, anchored to a source's clock or the timeline's.",
+              "refers_to": [
+                "DataAnchor",
+                "DataSetId",
+                "DataInterpolation",
+                "MadeBy",
+                "MediaFingerprint",
+                "MediaTime",
+                "DataWord",
+                "DataInterval"
+              ]
+            },
+            {
+              "name": "DataSetId",
+              "summary": "A stable data-set identifier.",
+              "refers_to": []
+            },
+            {
+              "name": "DataAnchor",
+              "summary": "",
+              "refers_to": [
+                "SourceId"
+              ]
+            },
+            {
+              "name": "DataVia",
+              "summary": "The reader whose clock maps time onto a source-anchored data set.",
+              "refers_to": [
+                "ClipId",
+                "NodeId"
+              ]
+            },
+            {
+              "name": "DataSpace",
+              "summary": "Where a bound point is read.",
+              "refers_to": []
+            },
+            {
+              "name": "DataRemap",
+              "summary": "A linear map from `input` to `output`, clamped to `output`.",
+              "refers_to": []
+            },
+            {
+              "name": "DataInterpolation",
+              "summary": "How a sampled data set reads between its samples.",
+              "refers_to": []
+            },
+            {
+              "name": "DataInterval",
+              "summary": "One timed range; `start == end` is an instant.",
+              "refers_to": [
+                "MediaTime"
+              ]
+            },
+            {
+              "name": "DataWord",
+              "summary": "One timed word.",
+              "refers_to": [
+                "MediaTime"
+              ]
+            },
+            {
+              "name": "CorrectionRef",
+              "summary": "A `similarity` data set applied to a clip's own picture before its transform.",
+              "refers_to": [
+                "DataSetId"
+              ]
+            },
+            {
+              "name": "MadeBy",
+              "summary": "Which extractor made a data set.",
+              "refers_to": [
+                "MadeByPlugin"
+              ]
+            },
+            {
+              "name": "MadeByPlugin",
+              "summary": "The plugin build that made a data set.",
+              "refers_to": [
+                "SuppliedFile"
+              ]
+            },
+            {
+              "name": "SuppliedFile",
+              "summary": "A file of a resource slot that a plugin run read, by name and content, never by path.",
+              "refers_to": []
+            }
+          ]
+        },
+        {
+          "id": "color",
+          "title": "Color",
+          "summary": "Color metadata of sources, the working color pipeline and the blend space.",
+          "file": "project/color.md",
+          "definitions": [
+            {
+              "name": "ColorPipeline",
+              "summary": "How sources' colors come into the working space.",
+              "refers_to": [
+                "HdrSources"
+              ]
+            },
+            {
+              "name": "ColorMetadata",
+              "summary": "Host-independent video color description.",
+              "refers_to": [
+                "DynamicRange",
+                "ColorMatrix",
+                "ColorPrimaries",
+                "ColorRange",
+                "TransferFunction"
+              ]
+            },
+            {
+              "name": "ColorPrimaries",
+              "summary": "RGB primary chromaticities a source or export declares.",
+              "refers_to": []
+            },
+            {
+              "name": "TransferFunction",
+              "summary": "Encoded transfer curve.",
+              "refers_to": []
+            },
+            {
+              "name": "ColorMatrix",
+              "summary": "Coefficients used to decode source components.",
+              "refers_to": []
+            },
+            {
+              "name": "ColorRange",
+              "summary": "Nominal encoded component range.",
+              "refers_to": []
+            },
+            {
+              "name": "DynamicRange",
+              "summary": "Standard or high dynamic range; must agree with the transfer.",
+              "refers_to": []
+            },
+            {
+              "name": "LinearPrimaries",
+              "summary": "Named RGB primaries linear-light media may be in, each with its own white point.",
+              "refers_to": []
+            },
+            {
+              "name": "BlendSpace",
+              "summary": "The color space in which blend modes are evaluated.",
+              "refers_to": []
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

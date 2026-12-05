@@ -26,4 +26,5 @@ if ! diff -u "$root/crates/model/src/builtin-effects.json" "$fresh/builtin-effec
   status=1
 fi
 node "$root/scripts/generate-project-types.mjs" --check || status=1
+node "$root/scripts/generate-schema-reference.mjs" --check || status=1
 exit "$status"

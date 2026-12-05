@@ -118,7 +118,7 @@ export function firstSentence(text) {
     .trim()
     .split(/\n\s*\n/)[0]
     .replace(/\s*\n\s*/g, " ");
-  const match = /^(.*?[.:;!?])(\s|$)/.exec(paragraph);
+  const match = /^(.*?[.!?])(\s|$)/.exec(paragraph);
   return (match === null ? paragraph : match[1]).trim();
 }
 
