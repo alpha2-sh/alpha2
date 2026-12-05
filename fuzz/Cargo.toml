@@ -11,6 +11,7 @@ cargo-fuzz = true
 alpha2-audio = { path = "../crates/audio" }
 alpha2-compose = { path = "../crates/compose" }
 alpha2-container = { path = "../crates/container" }
+alpha2-diagnose = { path = "../crates/diagnose" }
 alpha2-engine = { path = "../crates/engine" }
 alpha2-eval = { path = "../crates/eval" }
 alpha2-extensions = { path = "../crates/extensions" }
@@ -273,3 +274,10 @@ overflow-checks = false
 
 [profile.dev.package.exr]
 overflow-checks = false
+
+[[bin]]
+name = "diagnose_read"
+path = "fuzz_targets/diagnose_read.rs"
+test = false
+doc = false
+bench = false

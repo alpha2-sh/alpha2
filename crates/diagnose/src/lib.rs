@@ -8,10 +8,13 @@
 
 pub mod codes;
 mod diagnostic;
+pub mod fix;
 mod path;
+pub mod read;
 pub mod render;
 mod report;
 mod tree;
+pub mod write;
 
 pub use diagnostic::{
     Applicability, Code, Collector, Diagnostic, Edit, Fix, REVIEW_PREFIX, Reference, Severity,

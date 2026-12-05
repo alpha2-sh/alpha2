@@ -102,6 +102,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "alpha2-diagnose"
+version = "0.9.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "alpha2-engine"
 version = "0.9.0"
 dependencies = [
@@ -180,6 +187,7 @@ dependencies = [
  "alpha2-audio",
  "alpha2-compose",
  "alpha2-container",
+ "alpha2-diagnose",
  "alpha2-engine",
  "alpha2-eval",
  "alpha2-extensions",
