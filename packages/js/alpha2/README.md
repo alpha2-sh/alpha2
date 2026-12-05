@@ -221,6 +221,8 @@ const visual = {
 | `alpha2/audio-timeline`, `alpha2/audio-worklet`, `alpha2/audio-worklet-processor` | Real-time audio: the shared ring, its pump, and the AudioWorklet and its processor module. |
 | `alpha2/loudness`, `alpha2/waveform` | Loudness measurement and normalization; waveform summaries. |
 | `alpha2/robustness` | Browser capability detection. |
+| `alpha2/schema/*` | The engine's JSON Schemas and catalogs (`project.v1.schema.json`, `compose-core.v1.schema.json`, `compose.v1.schema.json`, `effects.v1.json`, `project-limits.v1.json`, `easing-presets.v1.json`, `plugin-manifest.v1.json`) and the schema reference (`schema/reference/`: `index.json`, `index.md` and one Markdown file per group, written to be read by a person or a model; its README says how to look a name up). Files, not modules: read one with `fs` at `fileURLToPath(import.meta.resolve("alpha2/schema/reference/index.json"))` in Node, or as a bundler's asset import. |
+| `alpha2/schema/project.v1.d.ts` | The project document's types as one TypeScript declaration file, the text of `alpha2/project`'s generated types. |
 | `alpha2` | `alpha2/assets`, `audio`, `audio-timeline`, `audio-worker`, `audio-worklet`, `compose`, `containers`, `effects`, `exporter`, `export-metrics`, `extensions`, `frame-supply`, `gpu-recovery`, `hdr-frames`, `loudness`, `media`, `player`, `project`, `rate-control`, `renderer-choice`, `robustness`, `text`, `waveform` and `worker` in one import. |
 
 Each module's declarations document its API.

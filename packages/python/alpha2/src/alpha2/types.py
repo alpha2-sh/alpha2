@@ -731,6 +731,7 @@ class AnimatedPointPathPath(TypedDict):
     """
 
     subpaths: list[AnimatedPointPathPathSubpathsItem]
+    """The one subpath."""
 
 
 class AnimatedPointPath(TypedDict):
@@ -1125,6 +1126,7 @@ class BlockEllipsisVariant3(TypedDict):
     """
 
     string: str
+    """The text drawn at the end of a cut line."""
 
 
 BlockEllipsis: TypeAlias = "Literal[\"no_ellipsis\", \"ellipsis\"] | BlockEllipsisVariant3"
@@ -1804,6 +1806,7 @@ class EffectValueFloat(TypedDict):
 
     type: Literal["float"]
     value: float
+    """The scalar."""
 
 
 class EffectValueVec2(TypedDict):
@@ -1811,6 +1814,7 @@ class EffectValueVec2(TypedDict):
 
     type: Literal["vec2"]
     value: list[float]
+    """The components, `[x, y]`."""
 
 
 class EffectValueVec4(TypedDict):
@@ -1820,6 +1824,7 @@ class EffectValueVec4(TypedDict):
 
     type: Literal["vec4"]
     value: list[float]
+    """The four components."""
 
 
 class EffectValueColor(TypedDict):
@@ -1827,6 +1832,7 @@ class EffectValueColor(TypedDict):
 
     type: Literal["color"]
     value: list[float]
+    """Red, green, blue and alpha."""
 
 
 class EffectValueEnum(TypedDict):
@@ -1834,6 +1840,7 @@ class EffectValueEnum(TypedDict):
 
     type: Literal["enum"]
     value: int
+    """The choice's index, from 0."""
 
 
 class EffectValueBool(TypedDict):
@@ -1841,6 +1848,7 @@ class EffectValueBool(TypedDict):
 
     type: Literal["bool"]
     value: bool
+    """Whether the toggle is on."""
 
 
 EffectValue: TypeAlias = "EffectValueFloat | EffectValueVec2 | EffectValueVec4 | EffectValueColor | EffectValueEnum | EffectValueBool"
@@ -3737,9 +3745,13 @@ class TextHighlight(TypedDict):
 
 class TextInsetsVariant3(TypedDict):
     bottom: NotRequired[float]
+    """The bottom side, as a fraction of the font size."""
     left: NotRequired[float]
+    """The left side, as a fraction of the font size."""
     right: NotRequired[float]
+    """The right side, as a fraction of the font size."""
     top: NotRequired[float]
+    """The top side, as a fraction of the font size."""
 
 
 TextInsets: TypeAlias = "float | str | TextInsetsVariant3"

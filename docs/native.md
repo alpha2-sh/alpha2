@@ -4,7 +4,7 @@ alpha2's native programs come as archives on the [GitHub Releases page](https://
 
 ## Archives
 
-Each release has one archive per target, `alpha2-<version>-<target>-bundled.tar.gz` (`.zip` on Windows), and `checksums.sha256` with the SHA-256 of every archive. The targets are `linux-x64` and `linux-arm64` (glibc 2.35 or later; not musl), `macos-arm64` (macOS 11 or later; an x64 process under Rosetta uses it too) and `win-x64`.
+Each release has one archive per target, `alpha2-<version>-<target>-bundled.tar.gz` (`.zip` on Windows), `alpha2-<version>-schema.tar.gz` with the engine's JSON Schemas and the schema reference (the tree an archive holds in `share/alpha2/schema/`), and `checksums.sha256` with the SHA-256 of every archive. The targets are `linux-x64` and `linux-arm64` (glibc 2.35 or later; not musl), `macos-arm64` (macOS 11 or later; an x64 process under Rosetta uses it too) and `win-x64`.
 
 An archive carries the LGPL FFmpeg shared libraries (`libavcodec`, `libavdevice`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`) and loads them from the archive: from `lib/` on Linux and macOS, from `bin/` beside the programs on Windows. To use a system FFmpeg 8 instead, build the host from source (`cargo install alpha2-host` with FFmpeg 8 development files).
 
@@ -20,6 +20,7 @@ alpha2-<version>-<target>-bundled/
   compliance/         FFmpeg runtime lock, build configuration, source location, notices
   licenses/           license texts of FFmpeg, the libraries it is built with, the Rust crates,
                       and on Windows the DirectX Shader Compiler
+  share/alpha2/schema/  the engine's JSON Schemas and the schema reference (see schema/README.md)
   LICENSE.md
 ```
 

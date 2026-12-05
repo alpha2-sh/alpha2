@@ -102,3 +102,10 @@ execFileSync(
   ],
   { cwd: root, stdio: "inherit", shell: process.platform === "win32" },
 );
+
+execFileSync(
+  process.execPath,
+  [join(root, "scripts", "generate-schema-reference.mjs")],
+  { cwd: root, stdio: "inherit" },
+);
+console.log(`schema/reference/index.json names engine ${version}`);

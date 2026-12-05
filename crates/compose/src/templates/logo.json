@@ -55,7 +55,8 @@
       "type": "number",
       "min": 0,
       "max": 1,
-      "default": 1
+      "default": 1,
+      "title": "How opaque it is, from 0 (invisible) to 1"
     }
   ],
   "node": {

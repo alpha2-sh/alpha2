@@ -493,7 +493,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: release/ffmpeg-lgpl/manifest.toml
+          sparse-checkout: |
+            release/ffmpeg-lgpl/manifest.toml
+            schema/
           sparse-checkout-cone-mode: false
 
       - name: Read the FFmpeg source location from the lock file
@@ -512,6 +514,14 @@ jobs:
           pattern: alpha2-dist-*
           path: artifacts
           merge-multiple: true
+
+      - name: Archive the schemas and the schema reference
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          tar --sort=name --format=gnu --owner=0 --group=0 --numeric-owner --mtime=@315532800 \
+            --mode=u+rwX,go=rX --transform "s,^schema,alpha2-$VERSION-schema," -cf - schema |
+            gzip -9n > "artifacts/alpha2-$VERSION-schema.tar.gz"
 
       - name: Generate checksums
         working-directory: artifacts

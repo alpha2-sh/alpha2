@@ -332,7 +332,10 @@ pub enum BlockEllipsis {
     Ellipsis,
     /// This text, 1 to [`MAX_BLOCK_ELLIPSIS_BYTES`] bytes with no control characters or line
     /// and paragraph separators.
-    String(String),
+    String(
+        /// The text drawn at the end of a cut line.
+        String,
+    ),
 }
 
 impl BlockEllipsis {
@@ -756,7 +759,13 @@ impl schemars::JsonSchema for TextInsets {
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         let number = r"-?(\d+\.?\d*|\.\d+)";
-        let side = schemars::json_schema!({ "type": "number", "format": "float" });
+        let side = |name: &str| {
+            schemars::json_schema!({
+                "description": format!("The {name} side, as a fraction of the font size."),
+                "type": "number",
+                "format": "float",
+            })
+        };
         schemars::json_schema!({
             "description": "A length on each side of a text box, as fractions of the font size: one number for every side, the CSS shorthand of one to four numbers (\"0.1 0.3\": top first, clockwise), or the sides object, missing sides 0.",
             "anyOf": [
@@ -764,7 +773,12 @@ impl schemars::JsonSchema for TextInsets {
                 { "type": "string", "pattern": format!("^ *{number}( +{number}){{0,3}} *$") },
                 {
                     "type": "object",
-                    "properties": { "top": side, "right": side, "bottom": side, "left": side },
+                    "properties": {
+                        "top": side("top"),
+                        "right": side("right"),
+                        "bottom": side("bottom"),
+                        "left": side("left"),
+                    },
                     "additionalProperties": false,
                 },
             ],

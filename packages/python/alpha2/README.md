@@ -425,11 +425,31 @@ spec = c.bind(promo, {"headline": "Summer sale", "photo": "beach.jpg"})
 alpha2.export(c.compile(spec, fonts=["Inter.ttf"]), "promo.mp4")
 ```
 
+## Schemas and the schema reference
+
+`alpha2.schemas` has the engine's JSON Schemas and catalogs as the package was built with them:
+`project()`, `compose()`, `compose_core()` (the compose schema to write specs against),
+`effects()`, `limits()`, `easing_presets()` and `plugin_manifest()`, each parsed once and the same
+object on every call (do not mutate it). `alpha2.reference` has the schema reference, the same
+schemas written as Markdown to be read by a person or a model: `index()` lists the topics
+(`project`, `compose`, `effects`), their groups and every definition with its one-line summary and
+the names it refers to, and `definition(topic, name)` is one definition's section.
+
+```python
+print(alpha2.reference.definition("project", "Clip"))
+print(alpha2.reference.definition("effects", "gaussian-blur"))
+```
+
+The reference is documentation, generated from the schemas: its wording and file split may change
+in any release, while the schemas are the contract.
+
 ## MCP server
 
 `python -m alpha2 mcp` serves compose, templates and rendering as MCP tools on standard input and
 output, for an agent to list templates, fill in their data, check, look at a frame and render the
-video, or write a spec from the compose schema one node type at a time.
+video, or write a spec from the compose reference one node type at a time. `compose_reference` and
+`project_reference` answer sections of the [schema reference](#schemas-and-the-schema-reference)
+and the names each refers to.
 
 ```sh
 claude mcp add alpha2 -- python -m alpha2 mcp --font Inter.ttf --templates ./templates
@@ -518,5 +538,6 @@ uv pip install --no-deps -e .         # rebuild after changing the Rust crate
 `--no-deps` because the pinned `alpha2-host` wheel exists only once a release is published; the
 tests find a host through `ALPHA2_HOST_BINARY`, `ALPHA2_HOST_PATH` or the cache instead.
 `src/alpha2/types.py` and `src/alpha2/compose_types.py` are generated from the project and compose
-schemas by `npm run generate:schema`.
+schemas by `npm run generate:schema`. The extension module builds in the workspace's `schema/`
+directory, which `alpha2.schemas` and `alpha2.reference` read, so reinstall after regenerating it.
 `packages/python/host` builds the `alpha2-host` wheel from a release archive.

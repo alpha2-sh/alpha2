@@ -1160,9 +1160,20 @@ pub(crate) fn node_schemas() -> Vec<Value> {
         properties.insert("id".to_owned(), json!({"type": "string", "description": "The node's name, for other nodes to refer to."}));
         properties.insert("at".to_owned(), json!({"type": "number", "description": "Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence."}));
         properties.insert("duration".to_owned(), json!({"type": "number", "description": "Length in seconds. Default: the template's own, else what its parent gives it."}));
-        properties.insert("inset".to_owned(), Refs::Local.to("Inset"));
-        properties.insert("enter".to_owned(), Refs::Local.to("Motion"));
-        properties.insert("exit".to_owned(), Refs::Local.to("Motion"));
+        let described = |name: &str, description: &str| {
+            let mut schema = Refs::Local.to(name);
+            schema["description"] = json!(description);
+            schema
+        };
+        properties.insert("inset".to_owned(), described("Inset", "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."));
+        properties.insert(
+            "enter".to_owned(),
+            described("Motion", "How it comes in at its start."),
+        );
+        properties.insert(
+            "exit".to_owned(),
+            described("Motion", "How it goes out, ending at its end."),
+        );
     };
     let mut variants = Vec::new();
     for template in crate::library::TEMPLATES.iter() {
@@ -1190,8 +1201,13 @@ pub(crate) fn node_schemas() -> Vec<Value> {
         }
         let mut properties = Map::new();
         properties.insert("type".to_owned(), json!({"const": header.id}));
-        properties.insert("version".to_owned(), json!({"const": header.version}));
-        properties.insert("with".to_owned(), data.clone());
+        properties.insert(
+            "version".to_owned(),
+            json!({"const": header.version, "description": "The template's version."}),
+        );
+        let mut with = data.clone();
+        with["description"] = json!("The template's data.");
+        properties.insert("with".to_owned(), with);
         placement(&mut properties);
         let required = if data["required"]
             .as_array()
@@ -1221,7 +1237,7 @@ pub(crate) fn node_schemas() -> Vec<Value> {
     );
     properties.insert(
         "version".to_owned(),
-        json!({"type": "integer", "minimum": 1}),
+        json!({"type": "integer", "minimum": 1, "description": "The template's version; when given, it must be the given template's."}),
     );
     properties.insert(
         "with".to_owned(),

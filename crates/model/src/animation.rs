@@ -622,6 +622,7 @@ fn motion_path_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Sc
         "type": "object",
         "properties": {
             "subpaths": {
+                "description": "The one subpath.",
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 1,

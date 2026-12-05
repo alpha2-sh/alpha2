@@ -55,18 +55,36 @@ pub enum ClipBlendMode {
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum EffectValue {
     /// One finite scalar.
-    Float(f32),
+    Float(
+        /// The scalar.
+        f32,
+    ),
     /// Two finite components, normally in normalized coordinates.
-    Vec2([f32; 2]),
+    Vec2(
+        /// The components, `[x, y]`.
+        [f32; 2],
+    ),
     /// Four finite components that are not a color, such as per-channel thresholds; they
     /// keyframe component by component.
-    Vec4([f32; 4]),
+    Vec4(
+        /// The four components.
+        [f32; 4],
+    ),
     /// Straight (not premultiplied), sRGB-encoded RGBA in `0..=1`, as a color picker shows it.
-    Color([f32; 4]),
+    Color(
+        /// Red, green, blue and alpha.
+        [f32; 4],
+    ),
     /// Index into an effect definition's enum choices.
-    Enum(u32),
+    Enum(
+        /// The choice's index, from 0.
+        u32,
+    ),
     /// Boolean toggle.
-    Bool(bool),
+    Bool(
+        /// Whether the toggle is on.
+        bool,
+    ),
 }
 
 impl EffectValue {

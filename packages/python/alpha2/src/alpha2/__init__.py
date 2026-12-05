@@ -29,7 +29,7 @@ except ImportError as _refused:
         ) from _refused
     raise
 
-from . import compose, edit, layout, shapes
+from . import compose, edit, layout, reference, schemas, shapes
 from . import effect_values as fx
 from ._native import __version__
 from .builder import (
@@ -175,7 +175,9 @@ __all__ = [
     "point_key",
     "point_keyframes",
     "radial_gradient",
+    "reference",
     "resolve_host_binary",
+    "schemas",
     "seconds_to_ticks",
     "sequential_ids",
     "shapes",

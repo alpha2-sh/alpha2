@@ -85,6 +85,7 @@ def test_the_tools_are_listed_with_their_input_schemas() -> None:
         "bind_template",
         "lint_template",
         "compose_reference",
+        "project_reference",
         "check",
         "describe_project",
         "render_frame",
@@ -133,20 +134,52 @@ def test_templates_load_from_directories(tmp_path: Path) -> None:
     assert load_templates([str(tmp_path)]) == [CARD]
 
 
-def test_the_reference_gives_the_schema_a_slice_at_a_time() -> None:
-    server = Server()
-    overview = answer(server, "compose_reference", {})["structuredContent"]
+def test_the_compose_reference_lists_nodes_templates_and_themes() -> None:
+    overview = answer(Server(templates=[CARD]), "compose_reference", {})["structuredContent"]
     types = [node["type"] for node in overview["nodes"]]
-    assert "box" in types and "raw" not in types
-    assert "Canvas" in overview["spec"]["$defs"]
-    assert "Node" not in overview["spec"]["$defs"]
-    assert "gaussian-blur" in overview["effects"]
+    assert "box" in types and "alpha2/title" in types and "raw" not in types
+    assert all(node["summary"] for node in overview["nodes"])
+    assert "acme/card" in overview["templates"] and overview["themes"]
+    assert "gaussian-blur" in overview["effects"]["Effects"]
+    assert "Canvas" in next(g for g in overview["groups"] if g["id"] == "spec")["definitions"]
+
+
+def test_the_compose_reference_answers_a_node_as_text_with_its_references() -> None:
+    server = Server()
     box = answer(server, "compose_reference", {"node": "box"})["structuredContent"]
-    assert "BoxNode" in box["$defs"] and "Node" not in box["$defs"]
+    assert box["text"].startswith("## box\n") and box["refers_to"]
+    for name in box["refers_to"]:
+        section = answer(server, "compose_reference", {"definition": name})["structuredContent"]
+        assert section["text"].startswith(f"## {name}")
     blur = answer(server, "compose_reference", {"effect": "gaussian-blur"})["structuredContent"]
-    assert blur["schema"]["properties"]["effect"]["const"] == "gaussian-blur"
-    unknown = answer(server, "compose_reference", {"node": "nope"})
-    assert unknown["isError"] is True and "box" in unknown["content"][0]["text"]
+    assert blur["text"].startswith("## alpha2.effect.gaussian-blur\n")
+    animated = answer(server, "compose_reference", {"definition": "Animated"})
+    assert animated["structuredContent"]["text"].startswith("## Animated")
+
+
+def test_the_project_reference_answers_a_definition_and_a_group() -> None:
+    server = Server()
+    overview = answer(server, "project_reference", {})["structuredContent"]
+    assert overview["groups"][0]["id"] == "document"
+    clip = answer(server, "project_reference", {"definition": "Clip"})["structuredContent"]
+    assert clip["text"].startswith("## Clip\n") and "TimeRange" in clip["refers_to"]
+    text = answer(server, "project_reference", {"group": "text"})["structuredContent"]
+    assert text["text"].startswith("# Text\n") and "\n## TextStyle\n" in text["text"]
+
+
+def test_an_unknown_reference_name_is_a_tool_error_listing_the_names() -> None:
+    server = Server()
+    node = answer(server, "compose_reference", {"node": "nope"})
+    assert node["isError"] is True and "box" in node["content"][0]["text"]
+    definition = answer(server, "compose_reference", {"definition": "Nope"})
+    assert definition["isError"] is True and "VideoSpec" in definition["content"][0]["text"]
+    shared = answer(server, "compose_reference", {"effect": "kaleidoscope"})
+    assert shared["isError"] is True
+    assert "alpha2.transition.kaleidoscope" in shared["content"][0]["text"]
+    project = answer(server, "project_reference", {"definition": "Nope"})
+    assert project["isError"] is True and "Clip" in project["content"][0]["text"]
+    group = answer(server, "project_reference", {"group": "nope"})
+    assert group["isError"] is True and "timeline" in group["content"][0]["text"]
 
 
 def test_a_project_is_described_with_its_problems() -> None:

@@ -377,86 +377,122 @@ EasingChoice: TypeAlias = "str | SpringChoice | Easing"
 
 class EffectKeys_boolKeysItem(TypedDict):
     ease: NotRequired[EasingChoice]
+    """The timing curve to the next key. Default linear."""
     t: float
+    """Seconds from the node's start."""
     v: bool
+    """The value."""
 
 
 class EffectKeys_bool(TypedDict):
     """Values at seconds from the node's start."""
 
     after: NotRequired[Extrapolation]
+    """What the value does after the last key. Default `hold`."""
     before: NotRequired[Extrapolation]
+    """What the value does before the first key. Default `hold`."""
     keys: list[EffectKeys_boolKeysItem]
+    """The keys, in increasing time; at least one."""
 
 
 class EffectKeys_choiceKeysItem(TypedDict):
     ease: NotRequired[EasingChoice]
+    """The timing curve to the next key. Default linear."""
     t: float
+    """Seconds from the node's start."""
     v: str
+    """The value."""
 
 
 class EffectKeys_choice(TypedDict):
     """Values at seconds from the node's start."""
 
     after: NotRequired[Extrapolation]
+    """What the value does after the last key. Default `hold`."""
     before: NotRequired[Extrapolation]
+    """What the value does before the first key. Default `hold`."""
     keys: list[EffectKeys_choiceKeysItem]
+    """The keys, in increasing time; at least one."""
 
 
 class EffectKeys_colorKeysItem(TypedDict):
     ease: NotRequired[EasingChoice]
+    """The timing curve to the next key. Default linear."""
     t: float
+    """Seconds from the node's start."""
     v: Rgba
+    """The value."""
 
 
 class EffectKeys_color(TypedDict):
     """Values at seconds from the node's start."""
 
     after: NotRequired[Extrapolation]
+    """What the value does after the last key. Default `hold`."""
     before: NotRequired[Extrapolation]
+    """What the value does before the first key. Default `hold`."""
     keys: list[EffectKeys_colorKeysItem]
+    """The keys, in increasing time; at least one."""
 
 
 class EffectKeys_numberKeysItem(TypedDict):
     ease: NotRequired[EasingChoice]
+    """The timing curve to the next key. Default linear."""
     t: float
+    """Seconds from the node's start."""
     v: float
+    """The value."""
 
 
 class EffectKeys_number(TypedDict):
     """Values at seconds from the node's start."""
 
     after: NotRequired[Extrapolation]
+    """What the value does after the last key. Default `hold`."""
     before: NotRequired[Extrapolation]
+    """What the value does before the first key. Default `hold`."""
     keys: list[EffectKeys_numberKeysItem]
+    """The keys, in increasing time; at least one."""
 
 
 class EffectKeys_vec2KeysItem(TypedDict):
     ease: NotRequired[EasingChoice]
+    """The timing curve to the next key. Default linear."""
     t: float
+    """Seconds from the node's start."""
     v: list[float]
+    """The value."""
 
 
 class EffectKeys_vec2(TypedDict):
     """Values at seconds from the node's start."""
 
     after: NotRequired[Extrapolation]
+    """What the value does after the last key. Default `hold`."""
     before: NotRequired[Extrapolation]
+    """What the value does before the first key. Default `hold`."""
     keys: list[EffectKeys_vec2KeysItem]
+    """The keys, in increasing time; at least one."""
 
 
 class EffectKeys_vec4KeysItem(TypedDict):
     ease: NotRequired[EasingChoice]
+    """The timing curve to the next key. Default linear."""
     t: float
+    """Seconds from the node's start."""
     v: list[float]
+    """The value."""
 
 
 class EffectKeys_vec4(TypedDict):
     """Values at seconds from the node's start."""
 
     after: NotRequired[Extrapolation]
+    """What the value does after the last key. Default `hold`."""
     before: NotRequired[Extrapolation]
+    """What the value does before the first key. Default `hold`."""
     keys: list[EffectKeys_vec4KeysItem]
+    """The keys, in increasing time; at least one."""
 
 
 EffectRamp_bool = TypedDict(
@@ -2063,6 +2099,8 @@ class NodeMask(TypedDict):
 
 
 class NodeAlpha2CircleRevealWith(TypedDict):
+    """The template's data."""
+
     content: Node
     ease: NotRequired[Literal["linear", "ease", "ease-in", "ease-out", "ease-in-out"]]
     """Default: `"ease-out"`."""
@@ -2096,6 +2134,7 @@ NodeAlpha2WipeRevealWith = TypedDict(
         "seconds": "NotRequired[float]",
     },
 )
+NodeAlpha2WipeRevealWith.__doc__ = "The template's data."
 
 
 NodeAlpha2WipeReveal = TypedDict(
@@ -2125,17 +2164,22 @@ class NodeTitle(TypedDict):
     duration: NotRequired[float]
     """Length in seconds. Default: the template's own, else what its parent gives it."""
     enter: NotRequired[Motion]
+    """How it comes in at its start."""
     exit: NotRequired[Motion]
+    """How it goes out, ending at its end."""
     fade: NotRequired[float]
     id: NotRequired[str]
     """The node's name, for other nodes to refer to."""
     inset: NotRequired[Inset]
+    """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
     subtitle: NotRequired[str]
     text: str
     type: Literal["title"]
 
 
 class NodeAlpha2TitleWith(TypedDict):
+    """The template's data."""
+
     align: NotRequired[Literal["center", "top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right"]]
     """Default: `"center"`."""
     fade: NotRequired[float]
@@ -2171,17 +2215,22 @@ class NodeTitleCard(TypedDict):
     duration: NotRequired[float]
     """Length in seconds. Default: the template's own, else what its parent gives it."""
     enter: NotRequired[Motion]
+    """How it comes in at its start."""
     exit: NotRequired[Motion]
+    """How it goes out, ending at its end."""
     fade: NotRequired[float]
     id: NotRequired[str]
     """The node's name, for other nodes to refer to."""
     inset: NotRequired[Inset]
+    """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
     subtitle: NotRequired[str]
     text: str
     type: Literal["title_card"]
 
 
 class NodeAlpha2TitleCardWith(TypedDict):
+    """The template's data."""
+
     align: NotRequired[Literal["center", "top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right"]]
     """Default: `"center"`."""
     background: NotRequired[SolidColor]
@@ -2215,17 +2264,22 @@ class NodeLowerThird(TypedDict):
     duration: NotRequired[float]
     """Length in seconds. Default: the template's own, else what its parent gives it."""
     enter: NotRequired[Motion]
+    """How it comes in at its start."""
     exit: NotRequired[Motion]
+    """How it goes out, ending at its end."""
     fade: NotRequired[float]
     id: NotRequired[str]
     """The node's name, for other nodes to refer to."""
     inset: NotRequired[Inset]
+    """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
     subtitle: NotRequired[str]
     text: str
     type: Literal["lower_third"]
 
 
 class NodeAlpha2LowerThirdWith(TypedDict):
+    """The template's data."""
+
     fade: NotRequired[float]
     subtitle: NotRequired[str]
     text: str
@@ -2257,11 +2311,14 @@ class NodeEndCard(TypedDict):
     duration: NotRequired[float]
     """Length in seconds. Default: the template's own, else what its parent gives it."""
     enter: NotRequired[Motion]
+    """How it comes in at its start."""
     exit: NotRequired[Motion]
+    """How it goes out, ending at its end."""
     fade: NotRequired[float]
     id: NotRequired[str]
     """The node's name, for other nodes to refer to."""
     inset: NotRequired[Inset]
+    """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
     logo: NotRequired[str]
     subtitle: NotRequired[str]
     text: str
@@ -2269,6 +2326,8 @@ class NodeEndCard(TypedDict):
 
 
 class NodeAlpha2EndCardWith(TypedDict):
+    """The template's data."""
+
     background: NotRequired[SolidColor]
     fade: NotRequired[float]
     logo: NotRequired[str]
@@ -2303,10 +2362,13 @@ class NodeLogo(TypedDict):
     duration: NotRequired[float]
     """Length in seconds. Default: the template's own, else what its parent gives it."""
     enter: NotRequired[Motion]
+    """How it comes in at its start."""
     exit: NotRequired[Motion]
+    """How it goes out, ending at its end."""
     id: NotRequired[str]
     """The node's name, for other nodes to refer to."""
     inset: NotRequired[Inset]
+    """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
     margin: NotRequired[float]
     opacity: NotRequired[float]
     """Default: `1`."""
@@ -2317,6 +2379,8 @@ class NodeLogo(TypedDict):
 
 
 class NodeAlpha2LogoWith(TypedDict):
+    """The template's data."""
+
     corner: NotRequired[Literal["center", "top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right"]]
     """Default: `"top-right"`."""
     margin: NotRequired[float]
@@ -2354,15 +2418,20 @@ class NodeReframe(TypedDict):
     duration: NotRequired[float]
     """Length in seconds. Default: the template's own, else what its parent gives it."""
     enter: NotRequired[Motion]
+    """How it comes in at its start."""
     exit: NotRequired[Motion]
+    """How it goes out, ending at its end."""
     id: NotRequired[str]
     """The node's name, for other nodes to refer to."""
     inset: NotRequired[Inset]
+    """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
     type: Literal["reframe"]
     video: str
 
 
 class NodeAlpha2ReframeWith(TypedDict):
+    """The template's data."""
+
     blur: NotRequired[float]
     """Default: `0.05`."""
     video: str
@@ -2401,12 +2470,15 @@ class NodeComparisonGrid(TypedDict):
     duration: NotRequired[float]
     """Length in seconds. Default: the template's own, else what its parent gives it."""
     enter: NotRequired[Motion]
+    """How it comes in at its start."""
     exit: NotRequired[Motion]
+    """How it goes out, ending at its end."""
     gap: NotRequired[float]
     """Default: `0`."""
     id: NotRequired[str]
     """The node's name, for other nodes to refer to."""
     inset: NotRequired[Inset]
+    """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
     items: list[NodeComparisonGridItemsItem]
     length: NotRequired[Literal["shortest", "longest_freeze", "longest_loop"]]
     """Default: `"shortest"`."""
@@ -2421,6 +2493,8 @@ class NodeAlpha2ComparisonGridWithItemsItem(TypedDict):
 
 
 class NodeAlpha2ComparisonGridWith(TypedDict):
+    """The template's data."""
+
     columns: NotRequired[float]
     gap: NotRequired[float]
     """Default: `0`."""

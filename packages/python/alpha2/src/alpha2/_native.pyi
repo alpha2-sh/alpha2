@@ -86,6 +86,16 @@ COMPOSE_TEMPLATES: str
 def compose_core_schema() -> str:
     """The compose schema without engine nodes, as JSON."""
 
+def schema_file(path: str) -> str:
+    """A file of the engine's ``schema/`` directory by its path there, such as
+    ``reference/index.json``.
+
+    Raises KeyError for a path the directory does not have.
+    """
+
+def schema_files() -> list[str]:
+    """The paths of every file of the engine's ``schema/`` directory, in order."""
+
 def compose_bind(document: str, data: str, options: str) -> str:
     """A template (JSON text) bound to its data, or a spec with its template nodes expanded, as
     JSON text. ``options`` is ``{"theme"?, "templates"?}``.

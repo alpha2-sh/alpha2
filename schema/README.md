@@ -10,6 +10,10 @@ Generated files; do not edit them by hand.
 - `compose-core.v1.schema.json`: the compose spec without its engine-level nodes (`raw`, `layout`), self-contained, for whoever writes specs (a person or a model) rather than a program that needs every node.
 - `effects.v1.json`: the catalog of built-in effects, transitions and generators, in the lists `effects`, `transitions` and `generators` (id, version, kind, inputs, resources, and each parameter's type, range, step and default), from `alpha2-render`'s `builtin_catalog`. `alpha2-model` validates effect invocations against a copy of it (`crates/model/src/builtin-effects.json`), and `packages/js/alpha2/src/generated/builtin-effects.ts` is generated from it.
 
+- `reference/`: the schema reference, the project schema, the compose core schema with its engine-level nodes and the effects catalog written as Markdown to be read by a person or a model, one file per group, with `index.md` and `index.json` listing every definition. It is documentation and not a contract: the JSON Schemas are. [`reference/README.md`](reference/README.md) says how to look a name up. `scripts/generate-schema-reference.mjs` writes it, and stops on a definition or catalog entry its group table (`scripts/lib/reference-groups.mjs`) does not place.
+
+Every release carries this directory as it is here: the npm package `alpha2` as `alpha2/schema/*`, the Python package `alpha2` through `alpha2.schemas` and `alpha2.reference` (built into its native module), each native archive in `share/alpha2/schema/`, and the GitHub release as `alpha2-<version>-schema.tar.gz`.
+
 Regenerate them, `packages/js/alpha2/src/generated/`, and the Python package's generated types with
 
 ```sh
