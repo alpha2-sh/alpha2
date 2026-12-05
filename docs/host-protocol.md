@@ -246,7 +246,7 @@ Compiles compose specs and binds templates, without a GPU and without reading me
 | `compile` | `spec`, `facts` (`{}`), `fonts` (font file paths, `[]`), `templates` (`[]`), `theme` (read with `templates`) | `{project, assets, loudness, warnings}`; `loudness` is `null` or `{targetLufs, truePeakCeilingDbtp}`, as `export` takes it |
 | `bind` | `template`, `data` (`{}`), `theme`, `templates` (`[]`) | `{spec}`: the template bound to its data, or a spec with its template nodes expanded |
 | `dataSchema` | `template` | `{schema}`: the JSON Schema of the template's data |
-| `lint` | `template`, `data`, `templates` (`[]`) | `{issues}`: `{path, code, message, severity}` each |
+| `lint` | `template`, `data`, `templates` (`[]`) | `{issues}`: diagnostics, `{code, severity, level, path, message, help, fixes, ...}` each, codes `template.*` |
 | `requirements` | `spec` | `{media, texts}`: the files to gather `facts` about with `conform` |
 | `templates` | none | `{templates}`: the built-in `alpha2/` templates |
 

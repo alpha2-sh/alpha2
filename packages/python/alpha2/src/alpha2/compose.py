@@ -1386,9 +1386,10 @@ def lint(
     *,
     templates: abc.Sequence[Mapping[str, Any]] = (),
 ) -> list[dict[str, Any]]:
-    """``template``'s problems as ``{path, code, message, severity}``. It flags unknown or unused
-    parameters, and literal files, colors and words a template takes from its data and theme. It
-    also checks that it binds (to ``data``, or to sample data) into a spec that parses."""
+    """``template``'s problems as diagnostics (``{code, severity, level, path, message, help,
+    fixes, ...}``, codes ``template.*``). It flags unknown or unused parameters, and literal files,
+    colors and words a template takes from its data and theme. It also checks that it binds (to
+    ``data``, or to sample data) into a spec that parses."""
     issues = _native.compose_lint(
         json.dumps(_plain(template), ensure_ascii=False),
         "" if data is None else json.dumps(_plain(data), ensure_ascii=False),

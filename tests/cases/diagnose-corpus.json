@@ -235,5 +235,185 @@
     "valid": false,
     "errors": 1,
     "expect": [{ "code": "model.zero_canvas_dimension", "path": "project.settings.width" }]
+  },
+  {
+    "name": "spec-unknown-node-type",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"stak\",\n    \"children\": []\n  }\n}",
+    "valid": false,
+    "expect": [
+      {
+        "code": "shape.unknown_tag",
+        "path": "spec.body.type",
+        "help_has": "\"stack\"",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "spec-misspelt-field",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"slideshow\",\n    \"items\": [\n      \"slides/01.jpg\"\n    ],\n    \"secnds\": 6\n  }\n}",
+    "valid": false,
+    "expect": [
+      {
+        "code": "shape.unknown_field",
+        "path": "spec.body.secnds",
+        "help_has": "\"seconds\"",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "spec-unknown-theme",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"text\",\n    \"text\": \"Hi\",\n    \"duration\": 2\n  },\n  \"theme\": \"clean-drak\"\n}",
+    "valid": false,
+    "expect": [
+      {
+        "code": "compose.refused",
+        "path": "spec.theme",
+        "help_has": "\"clean-dark\"",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "spec-unknown-transition",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"slideshow\",\n    \"items\": [\n      \"slides/01.jpg\",\n      \"slides/01.jpg\"\n    ],\n    \"seconds\": 3,\n    \"transition\": {\n      \"type\": \"crossfad\",\n      \"duration\": 1\n    }\n  }\n}",
+    "options": {
+      "facts": {
+        "media": {
+          "slides/01.jpg": { "width": 1920, "height": 1080 },
+          "clip.mp4": {
+            "width": 1920,
+            "height": 1080,
+            "frame_rate": { "num": 30, "den": 1 },
+            "duration_ticks": 1200000,
+            "has_audio": true
+          }
+        }
+      }
+    },
+    "valid": false,
+    "expect": [
+      {
+        "code": "compose.refused",
+        "path": "spec.body.transition",
+        "help_has": "\"crossfade\"",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "spec-file-missing-from-facts",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"media\",\n    \"path\": \"other.mp4\"\n  }\n}",
+    "options": {
+      "facts": {
+        "media": {
+          "slides/01.jpg": { "width": 1920, "height": 1080 },
+          "clip.mp4": {
+            "width": 1920,
+            "height": 1080,
+            "frame_rate": { "num": 30, "den": 1 },
+            "duration_ticks": 1200000,
+            "has_audio": true
+          }
+        }
+      }
+    },
+    "valid": false,
+    "expect": [{ "code": "compose.refused", "path": "spec.body.path" }]
+  },
+  {
+    "name": "spec-without-facts-is-parsed",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"media\",\n    \"path\": \"clip.mp4\"\n  }\n}",
+    "valid": true,
+    "expect": [{ "code": "compose.not_compiled", "path": "spec" }]
+  },
+  {
+    "name": "spec-overlay-after-the-end",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"text\",\n    \"text\": \"Hi\",\n    \"duration\": 2\n  },\n  \"overlays\": [\n    {\n      \"type\": \"title\",\n      \"text\": \"Late\",\n      \"at\": 50\n    }\n  ]\n}",
+    "valid": true,
+    "expect": [{ "code": "lint.starts_after_end", "path": "spec.overlays[0]" }]
+  },
+  {
+    "name": "spec-captions-pop-without-word-times",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"captions\",\n    \"style\": \"pop\",\n    \"cues\": [\n      {\n        \"text\": \"No times\",\n        \"start\": 0,\n        \"end\": 1\n      }\n    ]\n  }\n}",
+    "valid": true,
+    "expect": [{ "code": "lint.captions_without_word_times", "path": "spec.body.style" }]
+  },
+  {
+    "name": "spec-negative-seconds",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"slideshow\",\n    \"items\": [\n      \"slides/01.jpg\"\n    ],\n    \"seconds\": -6\n  }\n}",
+    "options": {
+      "facts": {
+        "media": {
+          "slides/01.jpg": { "width": 1920, "height": 1080 },
+          "clip.mp4": {
+            "width": 1920,
+            "height": 1080,
+            "frame_rate": { "num": 30, "den": 1 },
+            "duration_ticks": 1200000,
+            "has_audio": true
+          }
+        }
+      }
+    },
+    "valid": false,
+    "expect": [{ "code": "compose.refused", "path": "spec.body.seconds" }]
+  },
+  {
+    "name": "spec-trailing-comma",
+    "document": "spec",
+    "text": "{\"body\": {\"type\": \"text\", \"text\": \"Hi\", \"duration\": 2,}}",
+    "valid": false,
+    "expect": [{ "code": "syntax.trailing_comma", "path": "spec.body", "fix": "certain" }]
+  },
+  {
+    "name": "spec-in-a-code-fence",
+    "document": "spec",
+    "text": "```json\n{\"body\": {\"type\": \"text\", \"text\": \"Hi\", \"duration\": 2}}\n```",
+    "valid": false,
+    "expect": [{ "code": "syntax.code_fence", "path": "spec", "fix": "certain" }]
+  },
+  {
+    "name": "spec-near-miss-valid",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"stack\",\n    \"children\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"Hi\"\n      }\n    ],\n    \"duration\": 2\n  },\n  \"theme\": \"clean-dark\"\n}",
+    "valid": true,
+    "expect": []
+  },
+  {
+    "name": "template-literal-and-unknown-names",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/bad\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    },\n    {\n      \"name\": \"unused\",\n      \"type\": \"bool\",\n      \"default\": true\n    }\n  ],\n  \"node\": {\n    \"type\": \"stack\",\n    \"children\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"{{title}} {{subtitle}}\"\n      },\n      {\n        \"type\": \"media\",\n        \"path\": \"logo.png\"\n      }\n    ]\n  }\n}",
+    "valid": false,
+    "expect": [
+      { "code": "template.unused_param", "path": "template.params[1]" },
+      { "code": "template.unknown_param", "path": "template.node.children[0].text" },
+      { "code": "template.literal_media", "path": "template.node.children[1].path" }
+    ]
+  },
+  {
+    "name": "template-data-of-the-wrong-type",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/x\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"text\",\n    \"text\": {\n      \"$param\": \"title\"\n    }\n  }\n}",
+    "options": { "data": { "title": 3 } },
+    "valid": false,
+    "expect": [{ "code": "template.bind", "path": "data.title" }]
+  },
+  {
+    "name": "template-near-miss-valid",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/x\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"text\",\n    \"text\": {\n      \"$param\": \"title\"\n    }\n  }\n}",
+    "valid": true,
+    "expect": []
   }
 ]

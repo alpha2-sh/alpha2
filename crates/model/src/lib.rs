@@ -142,7 +142,7 @@ pub use resource::{EffectResource, EffectResourceKind};
 #[cfg(feature = "schema")]
 pub use schema::{
     PROJECT_SCHEMA_ID, easing_presets_json, finish_json_schema, project_json_schema,
-    project_limits_json, project_shape_json,
+    project_limits_json, project_shape_json, strip_json_schema_prose,
 };
 pub use shapes::{
     Dash, EllipseGeometry, FillRule, LineCap, LineJoin, MAX_DASH_ENTRIES, MAX_PATH_SUBPATHS,

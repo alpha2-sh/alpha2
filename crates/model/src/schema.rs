@@ -39,11 +39,13 @@ pub fn project_json_schema() -> Value {
 #[must_use]
 pub fn project_shape_json() -> Value {
     let mut value = project_json_schema();
-    strip_prose(&mut value);
+    strip_json_schema_prose(&mut value);
     value
 }
 
-fn strip_prose(schema: &mut Value) {
+/// Removes `description`, `title`, `examples`, `$schema` and `$comment` from every schema in
+/// `schema`; data keywords and property names stay.
+pub fn strip_json_schema_prose(schema: &mut Value) {
     let Value::Object(map) = schema else {
         return;
     };
@@ -54,7 +56,7 @@ fn strip_prose(schema: &mut Value) {
         match keyword.as_str() {
             "properties" | "$defs" => {
                 if let Value::Object(named) = child {
-                    named.values_mut().for_each(strip_prose);
+                    named.values_mut().for_each(strip_json_schema_prose);
                 }
             }
             "enum" | "const" | "default" => {}
@@ -65,7 +67,7 @@ fn strip_prose(schema: &mut Value) {
 
 fn strip_nested(value: &mut Value) {
     match value {
-        Value::Object(_) => strip_prose(value),
+        Value::Object(_) => strip_json_schema_prose(value),
         Value::Array(items) => items.iter_mut().for_each(strip_nested),
         _ => {}
     }

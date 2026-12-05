@@ -13,6 +13,7 @@
 
 mod compile;
 mod de;
+pub mod diagnose;
 mod facts;
 mod library;
 mod lower;
@@ -32,10 +33,12 @@ use std::sync::Arc;
 use alpha2_model::Project;
 use serde::{Deserialize, Serialize};
 
+pub use diagnose::{diagnose_json, diagnose_spec, diagnose_template};
 pub use facts::{Facts, MediaFacts, RequiredMedia, Requirements, kind_of_path, requirements};
 #[cfg(feature = "schema")]
 pub use schema::{
     COMPOSE_CORE_SCHEMA_ID, COMPOSE_SCHEMA_ID, compose_core_json_schema, compose_json_schema,
+    compose_shape_json,
 };
 pub use spec::{COMPOSE_VERSION, VideoSpec};
 pub use theme::THEMES;
@@ -95,7 +98,30 @@ pub struct Compiled {
     /// The loudness the spec asks an export to normalize to.
     pub loudness: Option<LoudnessTarget>,
     /// What the compiler did not do as asked, and why.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
+}
+
+/// Something the compiler did not do as asked, and where. Serialized as `path: message`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    /// The diagnostic code of its kind.
+    pub code: &'static alpha2_diagnose::Code,
+    /// Where in the spec, as `spec.body.children[2]`.
+    pub path: String,
+    /// What was not done, and why.
+    pub message: String,
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.path, self.message)
+    }
+}
+
+impl Serialize for Warning {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
 }
 
 /// Compiles `spec` with `facts` about its files.
@@ -262,7 +288,7 @@ pub fn data_schema_json(template: &str) -> Result<String, ComposeError> {
 }
 
 /// [`template::lint`] across a JSON boundary: `data` may be empty for none, and `options` is
-/// `{templates?}`. Returns the issues as a JSON list.
+/// `{templates?}`. Returns the diagnostics as a JSON list.
 ///
 /// # Errors
 /// Returns where the template, data or options are not JSON.

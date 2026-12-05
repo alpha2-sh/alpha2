@@ -18,6 +18,7 @@ include = [
 ]
 
 [dependencies]
+alpha2-diagnose.workspace = true
 alpha2-eval.workspace = true
 alpha2-layout.workspace = true
 alpha2-media.workspace = true
@@ -38,7 +39,7 @@ alpha2-scaling-support.workspace = true
 workspace = true
 
 [features]
-schema = ["dep:schemars", "alpha2-model/schema", "alpha2-media/schema", "alpha2-time/schema"]
+schema = ["dep:schemars", "alpha2-diagnose/schema", "alpha2-model/schema", "alpha2-media/schema", "alpha2-time/schema"]
 
 [[example]]
 name = "emit-compose-schema"

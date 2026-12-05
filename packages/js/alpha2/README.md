@@ -146,7 +146,7 @@ const { project, assets, loudness, warnings } = compileCompose(compose, spec, { 
 - Fonts are font file bytes; text needs at least one font.
 - `compileCompose` takes no templates: bind a spec's own templates with `bindTemplate` first (its `templates` option names node templates; `theme` replaces a video template's theme). Built-in `alpha2/` template nodes expand at compile time; `builtinTemplates` lists them.
 - The result's `project` is a project document; `assets` maps each source id to the path it reads, `loudness` is `null` or the spec's target (`{ target_lufs, true_peak_ceiling_dbtp }`), and `warnings` are notes for the author.
-- `templateDataSchema` gives the JSON Schema of a template's data, for a form, an API or a model to fill in, and `lintTemplate` lists a template's problems (`{ path, code, message, severity }`).
+- `templateDataSchema` gives the JSON Schema of a template's data, for a form, an API or a model to fill in, and `lintTemplate` lists a template's problems as diagnostics (`{ code, severity, level, path, message, help, fixes }`, codes `template.*`).
 - A spec, template or data that does not compile or bind throws an `Error` whose message is `path: problem`, with `path` and `problem` as properties.
 
 ## Keyframes and curves

@@ -220,7 +220,8 @@ fn cut_text_closes_what_is_open() {
     let tree = read.tree.unwrap();
     assert_eq!(tree.get("a").unwrap().as_list().unwrap().len(), 2);
     assert_eq!(tree.get("b").unwrap().as_map().unwrap().len(), 0);
-    assert_eq!(read.diagnostics[0].path.to_string(), "doc.b.c");
+    assert_eq!(read.diagnostics[0].path.to_string(), "doc.b");
+    assert!(read.diagnostics[0].message.contains("doc.b.c"));
     let open: Vec<String> = read.incomplete.iter().map(ToString::to_string).collect();
     assert_eq!(open, ["doc.b", "doc"]);
     let span = read.diagnostics[0].span.unwrap();
@@ -238,7 +239,7 @@ fn cut_text_closes_what_is_open() {
 fn unreadable_text_stops_with_one_diagnostic() {
     let read = recovers_unfixed("{\"a\": 1, \"b\": @}", &["syntax.unreadable"]);
     assert_eq!(read.tree.unwrap().as_map().unwrap().len(), 1);
-    assert_eq!(read.diagnostics[0].path.to_string(), "doc.b");
+    assert_eq!(read.diagnostics[0].path.to_string(), "doc");
     recovers_unfixed("{\"a\" 1}", &["syntax.unreadable"]);
     recovers_unfixed("{\"a\": 12px}", &["syntax.unreadable"]);
     recovers_unfixed("[1] [2]", &["syntax.surrounding_text"]);

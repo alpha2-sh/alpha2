@@ -134,7 +134,7 @@ fn if_takes_then_for_a_true_bool_or_a_value_that_is_given_and_not_empty() {
     assert!(
         lint(&template, None, &[])
             .iter()
-            .all(|issue| issue.code != "param-type")
+            .all(|issue| issue.code != "template.param_type")
     );
 }
 
@@ -176,7 +176,7 @@ fn the_built_in_reveals_wrap_any_node() {
         assert!(
             issues
                 .iter()
-                .all(|issue| issue.severity == Severity::Warning),
+                .all(|issue| issue.severity == alpha2_diagnose::Severity::Warning),
             "{issues:?}"
         );
     }
@@ -223,16 +223,19 @@ fn lint_finds_unknown_names_unused_parameters_and_literal_content() {
         ]},
     });
     let issues = lint(&template, None, &[]);
-    let codes = issues.iter().map(|issue| issue.code).collect::<Vec<_>>();
-    assert!(codes.contains(&"unknown-param"), "{issues:?}");
-    assert!(codes.contains(&"unused-param"), "{issues:?}");
-    assert!(codes.contains(&"literal-text"), "{issues:?}");
-    assert!(codes.contains(&"literal-media"), "{issues:?}");
-    assert!(codes.contains(&"param-type"), "{issues:?}");
+    let codes = issues
+        .iter()
+        .map(|issue| issue.code.as_str())
+        .collect::<Vec<_>>();
+    assert!(codes.contains(&"template.unknown_param"), "{issues:?}");
+    assert!(codes.contains(&"template.unused_param"), "{issues:?}");
+    assert!(codes.contains(&"template.literal_text"), "{issues:?}");
+    assert!(codes.contains(&"template.literal_media"), "{issues:?}");
+    assert!(codes.contains(&"template.param_type"), "{issues:?}");
     assert_eq!(
         codes
             .iter()
-            .filter(|code| **code == "literal-color")
+            .filter(|code| **code == "template.literal_color")
             .count(),
         1,
         "{issues:?}"
@@ -356,7 +359,7 @@ fn lint_answers_at_once_for_minimums_no_binding_meets() {
     assert!(
         issues
             .iter()
-            .any(|issue| issue.path == "template.params[0].min_items"),
+            .any(|issue| issue.path.to_string() == "template.params[0].min_items"),
         "{issues:?}"
     );
     // Each level is allowed alone; nested they ask for 10^9 values.
@@ -367,14 +370,11 @@ fn lint_answers_at_once_for_minimums_no_binding_meets() {
     assert!(
         issues
             .iter()
-            .any(|issue| issue.code == "bind" && issue.message.contains("100000 values")),
+            .any(|issue| issue.code == "template.bind" && issue.message.contains("100000 values")),
         "{issues:?}"
     );
     // A minimum within the budget is sampled as declared.
     let text = template(json!({"name": "label", "type": "text", "min_chars": 100}));
     let issues = lint(&text, None, &[]);
-    assert!(
-        issues.iter().all(|issue| issue.severity != Severity::Error),
-        "{issues:?}"
-    );
+    assert!(issues.iter().all(|issue| !issue.is_error()), "{issues:?}");
 }

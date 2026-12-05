@@ -270,7 +270,7 @@ pub(crate) struct Context<'a> {
     next_source: u32,
     next_clip: u32,
     next_composition: u32,
-    warnings: Vec<String>,
+    warnings: Vec<crate::Warning>,
     /// The paths of the nodes being emitted, innermost last.
     here: Vec<String>,
     /// The path of the node that made each generated or raw id.
@@ -448,8 +448,17 @@ impl<'a> Context<'a> {
         self.height > self.width
     }
 
-    pub(crate) fn warn(&mut self, warning: String) {
-        self.warnings.push(warning);
+    pub(crate) fn warn(
+        &mut self,
+        code: &'static alpha2_diagnose::Code,
+        path: &str,
+        message: impl Into<String>,
+    ) {
+        self.warnings.push(crate::Warning {
+            code,
+            path: path.to_owned(),
+            message: message.into(),
+        });
     }
 
     fn canvas_rect(&self) -> Rect {
@@ -734,10 +743,11 @@ impl<'a> Context<'a> {
         }
         slot.delay = 0;
         if trimmed {
-            self.warn(format!(
-                "{}: it is shorter than its entrance and exit, so they overlap or are cut short",
-                head.path
-            ));
+            self.warn(
+                &crate::diagnose::LINT_OVERLAPPING_MOTIONS,
+                &head.path,
+                "it is shorter than its entrance and exit, so they overlap or are cut short",
+            );
         }
     }
 
@@ -977,10 +987,11 @@ impl<'a> Context<'a> {
         for (index, child) in stack.children.iter().enumerate() {
             let at = child.head().at.unwrap_or(0);
             if at >= slot.len {
-                self.warn(format!(
-                    "{}: it starts after its parent ends, so it is not shown",
-                    child.head().path
-                ));
+                self.warn(
+                    &crate::diagnose::LINT_STARTS_AFTER_END,
+                    &child.head().path,
+                    "it starts after its parent ends, so it is not shown",
+                );
                 continue;
             }
             let remaining = slot.len - at;
@@ -4581,10 +4592,11 @@ pub(crate) fn compile(
         }
         let at = prim.head().at.unwrap_or(0);
         if at >= total {
-            context.warn(format!(
-                "{}: it starts after the video ends, so it is not shown",
-                prim.head().path
-            ));
+            context.warn(
+                &crate::diagnose::LINT_STARTS_AFTER_END,
+                &prim.head().path,
+                "it starts after the video ends, so it is not shown",
+            );
             continue;
         }
         let remaining = total - at;

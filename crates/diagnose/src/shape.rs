@@ -433,7 +433,7 @@ impl<'s> Walker<'s, '_> {
                 |form: &SchemaId| schema.node(schema.resolve(*form)).property(tag).is_some();
             if node.get(tag).is_some() {
                 candidates.retain(has_tag);
-                return self.tagged_among(id, tag, &candidates, node, path, context, out, cap);
+                return self.partly_tagged(id, tag, &candidates, node, path, context, out, cap);
             }
             candidates.retain(|form| !has_tag(form));
         }
@@ -578,6 +578,103 @@ impl<'s> Walker<'s, '_> {
             self.walk(*form, node, path, inner, out, cap);
             return out.len() > before;
         }
+        Self::push(
+            out,
+            &context,
+            Problem {
+                code: &SHAPE_UNKNOWN_TAG,
+                id,
+                path: path.key(tag),
+                span: value.span,
+                message: format!(
+                    "{} is not a kind of {name}; its {} is one of {}.",
+                    written(value),
+                    quote(tag),
+                    list_values(&allowed)
+                ),
+                data: vec![
+                    ("tag", Node::text(tag)),
+                    ("allowed", Node::list(allowed)),
+                    ("found", value.clone().without_spans()),
+                ],
+            },
+        );
+        true
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the walk's state, passed down unchanged"
+    )]
+    fn partly_tagged(
+        &mut self,
+        id: SchemaId,
+        tag: &str,
+        forms: &[SchemaId],
+        node: &Node,
+        path: &mut Path,
+        context: Context<'s>,
+        out: &mut Vec<Finding>,
+        cap: usize,
+    ) -> bool {
+        let schema = self.schema;
+        let (closed, open): (Vec<SchemaId>, Vec<SchemaId>) = forms
+            .iter()
+            .partition(|form| schema.tag_value(**form, tag).is_some());
+        if open.is_empty() {
+            return self.tagged_among(id, tag, forms, node, path, context, out, cap);
+        }
+        let Some(value) = node.get(tag) else {
+            return false;
+        };
+        let matching = closed.iter().find(|form| {
+            schema
+                .tag_value(**form, tag)
+                .is_some_and(|known| known.same_value(value))
+        });
+        let mut found = None;
+        if let Some(form) = matching {
+            let inner = Context {
+                definition: schema.definition_of(*form).or(context.definition),
+                parent: context.parent,
+            };
+            let mut tried = Vec::new();
+            self.walk(
+                *form,
+                node,
+                path,
+                inner,
+                &mut tried,
+                cap.saturating_sub(out.len()).max(1),
+            );
+            if tried.is_empty() {
+                return false;
+            }
+            found = Some(tried);
+        }
+        self.trials += 1;
+        for form in &open {
+            let inner = Context {
+                definition: schema.definition_of(*form).or(context.definition),
+                parent: context.parent,
+            };
+            let mut tried = Vec::new();
+            self.walk(*form, node, path, inner, &mut tried, 1);
+            if tried.is_empty() && self.trial_budget > 0 {
+                self.trials -= 1;
+                return false;
+            }
+        }
+        self.trials -= 1;
+        if let Some(found) = found {
+            out.extend(found);
+            return true;
+        }
+        let allowed: Vec<Node> = closed
+            .iter()
+            .filter_map(|form| schema.tag_value(*form, tag).cloned())
+            .collect();
+        let name = Self::name(&context);
         Self::push(
             out,
             &context,

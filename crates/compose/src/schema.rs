@@ -313,6 +313,30 @@ pub fn compose_core_json_schema() -> Value {
     schema
 }
 
+/// The compose spec's shape for the diagnostics walker: self-contained, without prose, each
+/// definition the project schema shares marked `x-topic: project` for its reference.
+#[must_use]
+pub fn compose_shape_json() -> Value {
+    let mut schema = generated();
+    prune(&mut schema);
+    let project = alpha2_model::project_json_schema();
+    let project_defs = project["$defs"].as_object().cloned().unwrap_or_default();
+    if let Some(defs) = schema["$defs"].as_object_mut() {
+        for (name, def) in defs.iter_mut() {
+            if project_defs.get(name) == Some(def)
+                && let Some(object) = def.as_object_mut()
+            {
+                object.insert("x-topic".to_owned(), Value::String("project".to_owned()));
+            }
+        }
+    }
+    alpha2_model::strip_json_schema_prose(&mut schema);
+    insert_front(&mut schema, "$id", COMPOSE_SCHEMA_ID);
+    schema
+}
+
+/// Removes `title`, `description`, `examples` and `$schema` from every schema in `value`,
+/// leaving data keywords (`const`, `enum`, `default`) and property names alone.
 fn insert_front(schema: &mut Value, key: &str, value: &str) {
     if let Some(object) = schema.as_object_mut() {
         let rest = std::mem::take(object);

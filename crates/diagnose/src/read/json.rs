@@ -47,9 +47,20 @@ pub fn json(text: &str, root: &Path) -> Read {
         incomplete: Vec::new(),
     };
     let tree = reader.document(root);
+    let mut diagnostics = reader.diagnostics;
+    if let Some(tree) = &tree {
+        for diagnostic in &mut diagnostics {
+            while tree.at(&diagnostic.path).is_none() {
+                let Some(parent) = diagnostic.path.parent() else {
+                    break;
+                };
+                diagnostic.path = parent;
+            }
+        }
+    }
     Read {
         tree,
-        diagnostics: reader.diagnostics,
+        diagnostics,
         incomplete: reader.incomplete,
     }
 }

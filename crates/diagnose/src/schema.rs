@@ -635,7 +635,8 @@ impl Schema {
                         Some(value) if !seen.iter().any(|known| known.same_value(value)) => {
                             seen.push(value);
                         }
-                        _ => return false,
+                        Some(_) => return false,
+                        None => {}
                     }
                 }
                 seen.len() >= 2

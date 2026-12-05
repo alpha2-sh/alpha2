@@ -67,12 +67,19 @@ export interface CompiledCompose {
   readonly warnings: readonly string[];
 }
 
-/** A problem `lintTemplate` finds. */
+/**
+ * A problem `lintTemplate` finds: a diagnostic whose `code` is `template.*`, at a path into the
+ * template (`template.params[0]`) or the data (`data.title`).
+ */
 export interface TemplateIssue {
-  readonly path: string;
   readonly code: string;
+  readonly severity: "error" | "warning" | "hint";
+  readonly level: number;
+  readonly path: string;
   readonly message: string;
-  readonly severity: "error" | "warning";
+  readonly help: readonly string[];
+  readonly fixes: readonly unknown[];
+  readonly count: number;
 }
 
 /** What binding takes besides the template and its data. */
