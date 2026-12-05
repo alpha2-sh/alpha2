@@ -19,7 +19,7 @@ Every target runs the same rendering code, so a project renders the same in a br
 
 ## Quick start
 
-Each example renders the same project, one second of one image at 1280x720 and 30 fps. Times are in ticks, 120,000 to the second; the format is [`schema/project.v1.schema.json`](schema/project.v1.schema.json), and [`schema/reference/`](schema/reference/README.md) is the same document, the compose spec and the built-in effects written to be read, by a person or a model, a definition at a time.
+Each example renders the same project, one second of one image at 1280x720 and 30 fps. Times are in ticks, 120,000 to the second; the format is [`schema/project.v1.schema.json`](schema/project.v1.schema.json), and [`schema/reference/`](schema/reference/README.md) is the same document, the compose spec and the built-in effects written to be read, by a person or a model, a definition at a time. [`docs/diagnostics.md`](docs/diagnostics.md) describes `diagnose`, which answers every problem of a project or a compose spec at once, with its place and what to write instead.
 
 ```json
 {
