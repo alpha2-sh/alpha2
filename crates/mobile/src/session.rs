@@ -149,6 +149,15 @@ pub struct ExportRequest {
     pub start_ticks: Option<i64>,
     /// The tick the export stops before; the end of what the timeline shows when unset.
     pub end_ticks: Option<i64>,
+    /// The output's frame rate; the project's when unset.
+    #[uniffi(default = None)]
+    pub frame_rate: Option<crate::export_options::FrameRateValue>,
+    /// The video rate; the `high` level when unset.
+    #[uniffi(default = None)]
+    pub video_quality: Option<crate::export_options::VideoQuality>,
+    /// The audio rate; the `high` level when unset.
+    #[uniffi(default = None)]
+    pub audio_quality: Option<crate::export_options::AudioQuality>,
 }
 
 /// One progress report of an export.

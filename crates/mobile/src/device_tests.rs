@@ -75,9 +75,27 @@ fn export_configured(
 fn try_export(
     config: EngineConfig,
     project: &str,
+    assets: Assets<'_>,
+    fonts: &[&str],
+    output: &str,
+) -> (PathBuf, Result<Value, crate::Alpha2Error>) {
+    try_export_request(
+        config,
+        project,
+        assets,
+        fonts,
+        output,
+        ExportRequest::default(),
+    )
+}
+
+fn try_export_request(
+    config: EngineConfig,
+    project: &str,
     (assets, frames): Assets<'_>,
     fonts: &[&str],
     output: &str,
+    settings: ExportRequest,
 ) -> (PathBuf, Result<Value, crate::Alpha2Error>) {
     let tests = tests_dir();
     let engine = Alpha2::new(config);
@@ -120,12 +138,8 @@ fn try_export(
         resources: HashMap::new(),
         output_path: path.to_string_lossy().into_owned(),
         overwrite: true,
-        container: None,
-        video_codec: None,
-        audio_codec: None,
         include_audio: true,
-        start_ticks: None,
-        end_ticks: None,
+        ..settings
     };
     let handle = engine
         .export(request, Arc::new(Quiet))
@@ -722,6 +736,59 @@ fn a_project_with_audio_exports_to_mkv_and_webm() {
     check_interleaving(&path);
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(&long);
+}
+
+#[test]
+fn an_export_takes_its_frame_rate_and_quality() {
+    let project = "host-audio-export-project.json";
+    let assets = [
+        ("image-source", "cross_topology_parity.png"),
+        ("audio-source", "audio-only-aac-priming.m4a"),
+    ];
+    let (path, report) = try_export_request(
+        EngineConfig::default(),
+        project,
+        (&assets, &[]),
+        &[],
+        "rate-and-quality.mp4",
+        ExportRequest {
+            frame_rate: Some(crate::FrameRateValue { num: 15, den: 1 }),
+            video_quality: Some(crate::VideoQuality::Explicit {
+                bitrate: 400_000,
+                mode: Some("constant".into()),
+                quantizer: None,
+            }),
+            audio_quality: Some(crate::AudioQuality::Level {
+                level: "low".into(),
+            }),
+            ..ExportRequest::default()
+        },
+    );
+    let report = report.expect("export");
+    check(&path, &report, true);
+    let range = alpha2_model::Project::from_json(
+        &std::fs::read_to_string(tests_dir().join("cases").join(project)).expect("project"),
+    )
+    .expect("project")
+    .default_export_range()
+    .expect("range");
+    let ticks = u64::try_from(range.end().ticks() - range.start().ticks()).expect("ticks");
+    let second = u64::try_from(alpha2_time::TICKS_PER_SECOND).expect("ticks");
+    assert_eq!(
+        report["frames"].as_u64(),
+        Some((ticks * 15).div_ceil(second))
+    );
+    assert_eq!(
+        report["frameRate"],
+        serde_json::json!({"num": 15, "den": 1})
+    );
+    assert_eq!(report["videoRateControl"]["bitrate"], 400_000);
+    assert_eq!(report["videoRateControl"]["mode"], "constant");
+    assert_eq!(report["videoRateControl"]["applied"], "bitrate");
+    assert_eq!(report["audioRateControl"]["bitrate"], 96_000);
+    assert_eq!(report["audioRateControl"]["level"], "low");
+    check_sound(&path);
+    let _ = std::fs::remove_file(path);
 }
 
 /// Counts the frames an export reports.

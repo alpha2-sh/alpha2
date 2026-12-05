@@ -6,6 +6,8 @@ use alpha2_media::{BitrateMode, QualityLevel, VideoRateControl};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+pub use crate::rate_control::MAX_QUANTIZER;
+
 /// A frame rate as a fraction.
 #[derive(Copy, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,10 +17,6 @@ pub struct RateRequest {
     /// Denominator.
     pub den: u32,
 }
-
-/// The largest quantizer a request may name, the top of AV1's scale on NVENC and Vulkan. A value
-/// past the chosen codec's scale is the encoder's to refuse, and the bitrate fallback runs.
-pub const MAX_QUANTIZER: u32 = 255;
 
 /// One of the engine's five levels or an explicit rate. A level is resolved into a
 /// [`VideoRateControl`] before any sink opens.

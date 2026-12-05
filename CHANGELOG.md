@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Mobile exports take the desktop host's rate settings: `ExportRequest.frame_rate` (the project's
+  when unset), `video_quality` (a quality level, or an explicit bitrate with a mode and an optional
+  quantizer) and `audio_quality` (a level or bits per second), resolved and refused as the desktop's
+  `frameRate`, `videoQuality` and `audioQuality` are. The report adds `frameRate`,
+  `videoRateControl`, whose `applied` names the form the encoder ran, and `audioRateControl`.
+
 ## [0.9.0] - 2026-12-02
 
 ### Added

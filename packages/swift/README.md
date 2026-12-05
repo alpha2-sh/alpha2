@@ -61,7 +61,8 @@ let report = try JSONSerialization.jsonObject(with: Data(outcome.reportJson.utf8
 - `export` checks the project and the request and returns an `ExportHandle` at once; the export runs on a library thread. `outcome()` waits until it ends and can be awaited once; a second call throws `InvalidInput`. `handle.cancel()` stops it, leaves no file behind, and `outcome()` then throws `Alpha2Error.Aborted`. `isFinished()` and `isHeld()` (held by `pause`) report its state.
 - `onProgress` runs on a library thread: keep it short. If it throws, the export stops with nothing written and `outcome()` throws `Failed` with code `PROGRESS_CALLBACK_FAILED`.
 - When the hardware video encoder fails, the export runs once more on the software encoder; the report's `softwareRetry` says so.
-- Mobile export does not take what the desktop host's `export` takes beyond these fields: no video or audio quality or bitrate, no output frame rate (the project's is used), no alpha, no 10-bit output, no loudness normalization and no runtime WGSL effects.
+- `frameRate` (`FrameRateValue(num:den:)`) sets the output's frame rate, the project's when unset. `videoQuality` is `.level(level:)` with `very-low`, `low`, `medium`, `high` (the default) or `very-high`, or `.explicit(bitrate:mode:quantizer:)`; `audioQuality` is `.level(level:)` or `.explicit(bitrate:)`. They mean and refuse what the desktop host's `frameRate`, `videoQuality` and `audioQuality` do. Android encoders always run the bitrate; VideoToolbox maps a quantizer to its quality scale. The report's `videoRateControl.applied` says which ran.
+- Mobile export does not take what the desktop host's `export` takes beyond these fields: no alpha, no 10-bit output, no loudness normalization and no runtime WGSL effects.
 
 ## Stills, conform and capabilities
 
@@ -76,7 +77,7 @@ Results are JSON strings in the library's own shapes, which are not the desktop 
 | --- | --- |
 | `capabilities()` | `hostVersion`, `os`, `osVersion`, `arch`, `renderer` (`gpu` or `cpu`), `gpu` (`adapter`, `backend`, `driver`, `softwareRasterizer`, or `unavailable` with the reason, or `null` under `.cpu`), `features` (`extensions.svg`, `extensions.animated-image`, `extensions.lottie`, `extensions.exr`, `extensions.pdf`, `extensions.image-sequence`, `extensions.latex`, each `{available}`), `media` (`platform`: `ios`, `containers`, `videoEncoders`, `audioEncoders`) |
 | `conform()` | `sources`: `{id, path, readable, reason}` each |
-| `outcome().reportJson` | `container`, `videoCodec`, `videoEncoder`, `hardwareEncoder`, `softwareRetry`, `audioCodec`, `audioEncoder`, `audioBitrate`, `renderer`, `gpuUnavailable` (why no GPU drew, when one was allowed), `surfaceFrames` (decoded frames sampled in place), `surfaceFallbacks` (pixel buffers the GPU refused, copied instead), `framesRenderedInPlace` (frames rendered into the encoder's pixel buffers), `decodeDiagnostics`, `frames`, `width`, `height` |
+| `outcome().reportJson` | `container`, `videoCodec`, `videoEncoder`, `hardwareEncoder`, `softwareRetry`, `audioCodec`, `audioEncoder`, `audioBitrate` (as the encoder took it), `frameRate`, `videoRateControl` (`bitrate`, `mode`, `quantizer`, `level`, `applied`: `bitrate`, `quantizer` or `quality`), `audioRateControl` (`bitrate`, `level`), `renderer`, `gpuUnavailable` (why no GPU drew, when one was allowed), `surfaceFrames` (decoded frames sampled in place), `surfaceFallbacks` (pixel buffers the GPU refused, copied instead), `framesRenderedInPlace` (frames rendered into the encoder's pixel buffers), `decodeDiagnostics`, `frames`, `width`, `height` |
 | `stills()` | `stills`: `{output, frameTime, width, height}` each, `renderer`, `gpuUnavailable` |
 
 ## Preview

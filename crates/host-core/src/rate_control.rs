@@ -1,5 +1,9 @@
 //! Rate-control vocabulary shared by every encoder backend.
 
+/// The largest quantizer a request may name, the top of AV1's scale on NVENC and Vulkan. A value
+/// past the chosen codec's scale is the encoder's to refuse, and the bitrate fallback runs.
+pub const MAX_QUANTIZER: u32 = 255;
+
 /// A way of controlling an encoder's rate, independent of family spelling.
 #[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
 pub enum RateControlMechanism {

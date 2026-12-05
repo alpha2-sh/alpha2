@@ -23,14 +23,15 @@ use alpha2_host_core::stills::{decode_still, still_format};
 use alpha2_host_core::video_stream::{DecodePreference, StreamOptions, VideoBackends, VideoStream};
 use alpha2_host_core::{DecodePolicy, ProjectAudioRequest};
 use alpha2_media::{
-    AudioBlock, AudioBlockSink, CancelToken, Container, EncodeError, OutputPixels, QualityLevel,
-    SourceId, SpeakerLayout,
+    AudioBlock, AudioBlockSink, CancelToken, Container, EncodeError, OutputPixels, SourceId,
+    SpeakerLayout,
 };
 use alpha2_model::{MediaKind, MediaSource, Project};
 use alpha2_render::{CpuRenderer, Renderer};
 use serde_json::json;
 
 use crate::error::Alpha2Error;
+use crate::export_options;
 use crate::platform::ExportJob;
 use crate::session::{ExportOutcome, ExportProgressEvent, RendererMode, VideoFrameMode};
 use crate::zero_copy::GpuFrames;
@@ -275,7 +276,8 @@ fn attempt(
     let pixels = alpha2_media::resolve_pixels(video_codec, container, OutputPixels::default())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let settings = &project.settings;
-    let rate = settings.frame_rate;
+    let rate = export_options::frame_rate(request.frame_rate, settings.frame_rate)?;
+    export_options::check_audio_quality(request.audio_quality.as_ref())?;
     let range = export_range(&snapshot, request.start_ticks, request.end_ticks)?;
     let mut exporter = Exporter::new(
         &snapshot,
@@ -296,6 +298,12 @@ fn attempt(
     let size = exporter
         .render_size(&snapshot)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+    let video_rate = export_options::video_rate(
+        request.video_quality.as_ref(),
+        video_codec,
+        (size.width, size.height),
+        rate,
+    )?;
     let assets = request
         .assets
         .iter()
@@ -342,14 +350,7 @@ fn attempt(
         height: size.height,
         frame_rate: rate,
         layout: exporter.pixels(),
-        rate: alpha2_media::resolve_video_rate_control(
-            video_codec,
-            size.width,
-            size.height,
-            rate,
-            QualityLevel::default(),
-        )
-        .map_err(|error| Alpha2Error::invalid(error.to_string()))?,
+        rate: video_rate.control,
         color: exporter.encoding().color,
         keyframe_interval: u32::try_from(alpha2_host_core::encode_policy::keyframe_interval(rate))
             .unwrap_or(1),
@@ -362,16 +363,20 @@ fn attempt(
         EncodeError::EncoderRejected { .. } if hardware => Failure::HardwareEncoder(error),
         error => Failure::Other(error.into()),
     };
-    let audio = if has_audio {
-        let config = AudioEncodeConfig {
-            codec: audio_codec,
-            project_rate: settings.sample_rate,
-            speakers: SpeakerLayout::STEREO,
-            bitrate: alpha2_media::resolve_audio_bitrate(audio_codec, QualityLevel::default()),
-        };
-        Some((media.audio_encoders.open(&config).map_err(encode)?, config))
-    } else {
-        None
+    let audio_rate = has_audio
+        .then(|| export_options::audio_rate(request.audio_quality.as_ref(), audio_codec))
+        .transpose()?;
+    let audio = match audio_rate {
+        Some(audio_rate) => {
+            let config = AudioEncodeConfig {
+                codec: audio_codec,
+                project_rate: settings.sample_rate,
+                speakers: SpeakerLayout::STEREO,
+                bitrate: audio_rate.bitrate,
+            };
+            Some((media.audio_encoders.open(&config).map_err(encode)?, config))
+        }
+        None => None,
     };
     let audio_encoder_name = audio.as_ref().map(|(encoder, _)| encoder.name().to_owned());
     let audio_bitrate = audio.as_ref().map(|(encoder, _)| encoder.bitrate());
@@ -490,6 +495,7 @@ fn attempt(
     let surface_frames = drawing.gpu_frames().map_or(0, GpuFrames::imported);
     let surface_fallbacks = drawing.gpu_frames().map_or(0, GpuFrames::fallbacks);
     let in_place = drawing.gpu_frames().map_or(0, GpuFrames::rendered_in_place);
+    let applied_rate_control = sink.video_encoder().2;
     sink.finish().map_err(encode)?;
     partial.finish(&job.cancel).map_err(encode)?;
     let report = json!({
@@ -501,6 +507,9 @@ fn attempt(
         "audioCodec": audio_encoder_name.as_ref().map(|_| audio_codec.as_str()),
         "audioEncoder": audio_encoder_name,
         "audioBitrate": audio_bitrate,
+        "videoRateControl": video_rate.to_json(applied_rate_control.as_str()),
+        "audioRateControl": audio_rate.map(export_options::ResolvedAudioRate::to_json),
+        "frameRate": {"num": rate.numerator(), "den": rate.denominator()},
         "renderer": drawing.name(),
         "gpuUnavailable": drawing.gpu_unavailable(),
         "surfaceFrames": surface_frames,
@@ -894,6 +903,8 @@ mod tests {
         /// Whether each video encoder opened was asked for software.
         video_opened: std::sync::Mutex<Vec<bool>>,
         audio_opened: std::sync::atomic::AtomicUsize,
+        video_configs: std::sync::Mutex<Vec<VideoEncodeConfig>>,
+        audio_configs: std::sync::Mutex<Vec<AudioEncodeConfig>>,
     }
 
     struct FakeVideo {
@@ -1033,6 +1044,7 @@ mod tests {
                 .lock()
                 .expect("lock")
                 .push(config.software);
+            self.video_configs.lock().expect("lock").push(*config);
             Ok(Box::new(FakeVideo {
                 hardware: !config.software,
                 fails_at: self.hardware_fails_at,
@@ -1047,10 +1059,11 @@ mod tests {
     impl AudioEncoders for Encoders {
         fn open(
             &self,
-            _config: &AudioEncodeConfig,
+            config: &AudioEncodeConfig,
         ) -> Result<Box<dyn AudioEncodeBackend>, EncodeError> {
             self.audio_opened
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.audio_configs.lock().expect("lock").push(*config);
             Ok(Box::new(FakeAudio {
                 fails: self.audio_fails,
                 queued: std::collections::VecDeque::new(),
@@ -1091,6 +1104,15 @@ mod tests {
         name: &str,
         audio: &Path,
     ) -> (PathBuf, Result<ExportOutcome, Alpha2Error>) {
+        export_with_request(encoders, name, audio, crate::ExportRequest::default())
+    }
+
+    fn export_with_request(
+        encoders: &Arc<Encoders>,
+        name: &str,
+        audio: &Path,
+        request: crate::ExportRequest,
+    ) -> (PathBuf, Result<ExportOutcome, Alpha2Error>) {
         let tests = std::env::var_os("ALPHA2_TESTS_DIR").map_or_else(
             || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests"),
             PathBuf::from,
@@ -1115,7 +1137,7 @@ mod tests {
             video_codec: Some("vp9".into()),
             audio_codec: Some("aac".into()),
             include_audio: true,
-            ..crate::ExportRequest::default()
+            ..request
         };
         (output, run(encoders, request))
     }
@@ -1317,5 +1339,184 @@ mod tests {
         assert_eq!(opened(&encoders), (vec![false], 1));
         let _ = std::fs::remove_file(kept);
         let _ = std::fs::remove_file(wav);
+    }
+
+    fn grid_project(width: u32, height: u32) -> String {
+        let second = alpha2_time::TICKS_PER_SECOND;
+        json!({
+            "schema_version": 1, "id": "grid", "name": "Grid",
+            "settings": {"width": width, "height": height, "frame_rate": {"num": 30, "den": 1},
+                "sample_rate": 48000},
+            "sources": [{"id": "made", "kind": "generated", "generator": {"type": "effect",
+                "effect": {"id": "alpha2.generator.grid", "version": 1}}}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+                {"id": "clip", "source_id": "made",
+                    "timeline_range": {"start": 0, "end": second},
+                    "source_range": {"start": 0, "end": second}}
+            ]}]}
+        })
+        .to_string()
+    }
+
+    fn export_grid(
+        name: &str,
+        request: crate::ExportRequest,
+    ) -> (Arc<Encoders>, Result<serde_json::Value, Alpha2Error>) {
+        let output =
+            std::env::temp_dir().join(format!("alpha2-mobile-{}-{name}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&output);
+        let encoders = Arc::new(Encoders::default());
+        let outcome = run(
+            &encoders,
+            crate::ExportRequest {
+                project_json: grid_project(64, 48),
+                output_path: output.to_string_lossy().into_owned(),
+                video_codec: Some("h264".into()),
+                include_audio: false,
+                ..request
+            },
+        );
+        let _ = std::fs::remove_file(&output);
+        let report = outcome.map(|outcome| {
+            serde_json::from_str::<serde_json::Value>(&outcome.report_json).expect("report")
+        });
+        (encoders, report)
+    }
+
+    #[test]
+    fn an_export_at_another_rate_has_that_many_frames() {
+        let (encoders, report) = export_grid(
+            "rate",
+            crate::ExportRequest {
+                frame_rate: Some(crate::FrameRateValue { num: 24, den: 1 }),
+                ..crate::ExportRequest::default()
+            },
+        );
+        let report = report.expect("exported");
+        assert_eq!(report["frames"], 24);
+        assert_eq!(report["frameRate"], json!({"num": 24, "den": 1}));
+        let configs = encoders.video_configs.lock().expect("lock");
+        assert_eq!(
+            configs[0].frame_rate,
+            alpha2_time::FrameRate::new(24, 1).expect("rate")
+        );
+        let (_, report) = export_grid("project-rate", crate::ExportRequest::default());
+        assert_eq!(report.expect("exported")["frames"], 30);
+        let (encoders, refused) = export_grid(
+            "zero-rate",
+            crate::ExportRequest {
+                frame_rate: Some(crate::FrameRateValue { num: 30, den: 0 }),
+                ..crate::ExportRequest::default()
+            },
+        );
+        assert!(
+            matches!(&refused, Err(Alpha2Error::InvalidInput { problems })
+                if problems[0].starts_with("frameRate: ")),
+            "{refused:?}"
+        );
+        assert_eq!(opened(&encoders), (vec![], 0));
+    }
+
+    #[test]
+    fn an_explicit_bitrate_is_applied_or_reported_as_applied() {
+        let (encoders, report) = export_grid(
+            "explicit",
+            crate::ExportRequest {
+                video_quality: Some(crate::VideoQuality::Explicit {
+                    bitrate: 2_000_000,
+                    mode: Some("constant".into()),
+                    quantizer: None,
+                }),
+                ..crate::ExportRequest::default()
+            },
+        );
+        let report = report.expect("exported");
+        let rate = encoders.video_configs.lock().expect("lock")[0].rate;
+        assert_eq!(
+            rate,
+            alpha2_media::VideoRateControl {
+                bitrate: 2_000_000,
+                mode: alpha2_media::BitrateMode::Constant,
+                quantizer: None,
+            }
+        );
+        assert_eq!(
+            report["videoRateControl"],
+            json!({"bitrate": 2_000_000, "mode": "constant", "quantizer": null, "level": null,
+                "applied": "bitrate"})
+        );
+        assert_eq!(report["audioRateControl"], serde_json::Value::Null);
+
+        let (encoders, report) = export_grid(
+            "level",
+            crate::ExportRequest {
+                video_quality: Some(crate::VideoQuality::Level {
+                    level: "low".into(),
+                }),
+                ..crate::ExportRequest::default()
+            },
+        );
+        let expected = alpha2_media::resolve_video_rate_control(
+            alpha2_media::VideoCodec::H264,
+            64,
+            48,
+            alpha2_time::FrameRate::new(30, 1).expect("rate"),
+            alpha2_media::QualityLevel::Low,
+        )
+        .expect("resolves");
+        assert_eq!(
+            encoders.video_configs.lock().expect("lock")[0].rate,
+            expected
+        );
+        assert_eq!(
+            report.expect("exported")["videoRateControl"]["level"],
+            "low"
+        );
+
+        let wav =
+            std::env::temp_dir().join(format!("alpha2-mobile-bitrate-{}.wav", std::process::id()));
+        silence(&wav);
+        let encoders = Arc::new(Encoders::default());
+        let (output, outcome) = export_with_request(
+            &encoders,
+            "audio-bitrate",
+            &wav,
+            crate::ExportRequest {
+                audio_quality: Some(crate::AudioQuality::Explicit { bitrate: 96_000 }),
+                ..crate::ExportRequest::default()
+            },
+        );
+        let report: serde_json::Value =
+            serde_json::from_str(&outcome.expect("exported").report_json).expect("report");
+        assert_eq!(
+            encoders.audio_configs.lock().expect("lock")[0].bitrate,
+            96_000
+        );
+        assert_eq!(
+            report["audioRateControl"],
+            json!({"bitrate": 96_000, "level": null})
+        );
+        assert_eq!(report["audioBitrate"], 128_000, "the encoder's own rate");
+        let _ = std::fs::remove_file(output);
+        let _ = std::fs::remove_file(wav);
+    }
+
+    #[test]
+    fn a_bad_quality_is_refused_before_an_encoder_opens() {
+        let (encoders, refused) = export_grid(
+            "bad-audio-quality",
+            crate::ExportRequest {
+                audio_quality: Some(crate::AudioQuality::Level {
+                    level: "loud".into(),
+                }),
+                ..crate::ExportRequest::default()
+            },
+        );
+        assert!(
+            matches!(&refused, Err(Alpha2Error::InvalidInput { problems })
+                if problems[0].starts_with("audioQuality: ")),
+            "{refused:?}"
+        );
+        assert_eq!(opened(&encoders), (vec![], 0));
     }
 }

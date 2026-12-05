@@ -1,0 +1,355 @@
+//! The output settings of an export request, with the desktop host's meaning and refusals.
+
+use alpha2_host_core::rate_control::MAX_QUANTIZER;
+use alpha2_media::{AudioCodec, BitrateMode, QualityLevel, VideoCodec, VideoRateControl};
+use alpha2_time::FrameRate;
+use serde_json::{Value, json};
+
+use crate::error::Alpha2Error;
+
+/// A frame rate of `num / den` frames per second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FrameRateValue {
+    /// Frames.
+    pub num: u32,
+    /// Per this many seconds.
+    pub den: u32,
+}
+
+/// An export's video rate: one of the engine's quality levels, or an explicit rate.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum VideoQuality {
+    /// `very-low`, `low`, `medium`, `high` or `very-high`, resolved for the codec, picture size
+    /// and frame rate as on every surface.
+    Level {
+        /// The level's name.
+        level: String,
+    },
+    /// Bits per second, held `variable` (the default) or `constant`. With a `quantizer` on the
+    /// codec's own scale (0 to 255) the bitrate is the fallback for an encoder without one.
+    Explicit {
+        /// Bits per second, above zero.
+        bitrate: u64,
+        /// `variable` or `constant`.
+        mode: Option<String>,
+        /// A constant quantizer.
+        quantizer: Option<u32>,
+    },
+}
+
+/// An export's audio rate: one of the engine's quality levels, or bits per second.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AudioQuality {
+    /// `very-low`, `low`, `medium`, `high` or `very-high`, resolved for the codec.
+    Level {
+        /// The level's name.
+        level: String,
+    },
+    /// Bits per second, above zero.
+    Explicit {
+        /// Bits per second.
+        bitrate: u32,
+    },
+}
+
+/// The output frame rate: `requested`, or the project's when absent.
+pub(crate) fn frame_rate(
+    requested: Option<FrameRateValue>,
+    project: FrameRate,
+) -> Result<FrameRate, Alpha2Error> {
+    requested.map_or(Ok(project), |rate| {
+        FrameRate::new(rate.num, rate.den)
+            .map_err(|error| Alpha2Error::invalid(format!("frameRate: {error}")))
+    })
+}
+
+fn level(field: &str, name: &str) -> Result<QualityLevel, Alpha2Error> {
+    name.parse()
+        .map_err(|error| Alpha2Error::invalid(format!("{field}: {error}")))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedVideoRate {
+    pub control: VideoRateControl,
+    pub level: Option<QualityLevel>,
+}
+
+impl ResolvedVideoRate {
+    pub(crate) fn to_json(self, applied: &str) -> Value {
+        json!({
+            "bitrate": self.control.bitrate,
+            "mode": self.control.mode.as_str(),
+            "quantizer": self.control.quantizer,
+            "level": self.level.map(QualityLevel::as_str),
+            "applied": applied,
+        })
+    }
+}
+
+/// The rate control `quality` asks of `codec` at `width` by `height` and `rate`; the default
+/// level when absent.
+pub(crate) fn video_rate(
+    quality: Option<&VideoQuality>,
+    codec: VideoCodec,
+    (width, height): (u32, u32),
+    rate: FrameRate,
+) -> Result<ResolvedVideoRate, Alpha2Error> {
+    const FIELD: &str = "videoQuality";
+    let level = match quality {
+        None => QualityLevel::default(),
+        Some(VideoQuality::Level { level: name }) => level(FIELD, name)?,
+        Some(VideoQuality::Explicit {
+            bitrate,
+            mode,
+            quantizer,
+        }) => {
+            if *bitrate == 0 {
+                return Err(Alpha2Error::invalid(format!(
+                    "{FIELD}.bitrate must be a positive integer number of bits per second, received {bitrate}"
+                )));
+            }
+            let mode = mode
+                .as_deref()
+                .map_or(Ok(BitrateMode::default()), str::parse)
+                .map_err(|error| Alpha2Error::invalid(format!("{FIELD}.mode: {error}")))?;
+            if let Some(quantizer) = quantizer.filter(|quantizer| *quantizer > MAX_QUANTIZER) {
+                return Err(Alpha2Error::invalid(format!(
+                    "{FIELD}.quantizer must be an integer from 0 to {MAX_QUANTIZER}, received {quantizer}"
+                )));
+            }
+            let control = VideoRateControl::bitrate(*bitrate, mode)
+                .map_err(|error| Alpha2Error::invalid(format!("{FIELD}.bitrate: {error}")))?;
+            return Ok(ResolvedVideoRate {
+                control: VideoRateControl {
+                    quantizer: *quantizer,
+                    ..control
+                },
+                level: None,
+            });
+        }
+    };
+    let control = alpha2_media::resolve_video_rate_control(codec, width, height, rate, level)
+        .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+    Ok(ResolvedVideoRate {
+        control,
+        level: Some(level),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ResolvedAudioRate {
+    pub bitrate: u32,
+    pub level: Option<QualityLevel>,
+}
+
+impl ResolvedAudioRate {
+    pub(crate) fn to_json(self) -> Value {
+        json!({
+            "bitrate": self.bitrate,
+            "level": self.level.map(QualityLevel::as_str),
+        })
+    }
+}
+
+pub(crate) fn check_audio_quality(quality: Option<&AudioQuality>) -> Result<(), Alpha2Error> {
+    match quality {
+        Some(AudioQuality::Level { level: name }) => level("audioQuality", name).map(|_| ()),
+        Some(AudioQuality::Explicit { bitrate: 0 }) => Err(Alpha2Error::invalid(
+            "audioQuality.bitrate must be a positive integer number of bits per second, received 0",
+        )),
+        Some(AudioQuality::Explicit { .. }) | None => Ok(()),
+    }
+}
+
+/// The bitrate `quality` asks of `codec`; the default level when absent.
+pub(crate) fn audio_rate(
+    quality: Option<&AudioQuality>,
+    codec: AudioCodec,
+) -> Result<ResolvedAudioRate, Alpha2Error> {
+    check_audio_quality(quality)?;
+    Ok(match quality {
+        Some(AudioQuality::Explicit { bitrate }) => ResolvedAudioRate {
+            bitrate: *bitrate,
+            level: None,
+        },
+        Some(AudioQuality::Level { level: name }) => {
+            let level = level("audioQuality", name)?;
+            ResolvedAudioRate {
+                bitrate: alpha2_media::resolve_audio_bitrate(codec, level),
+                level: Some(level),
+            }
+        }
+        None => ResolvedAudioRate {
+            bitrate: alpha2_media::resolve_audio_bitrate(codec, QualityLevel::default()),
+            level: Some(QualityLevel::default()),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use alpha2_host_core::requests::{AudioQualityRequest, VideoQualityRequest};
+
+    use super::*;
+
+    fn refusal(error: Alpha2Error) -> String {
+        match error {
+            Alpha2Error::InvalidInput { problems } => problems.join("; "),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_quality_level_resolves_as_on_the_desktop() {
+        let tests = std::env::var_os("ALPHA2_TESTS_DIR").map_or_else(
+            || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests"),
+            std::path::PathBuf::from,
+        );
+        let table: Value = serde_json::from_str(
+            &std::fs::read_to_string(tests.join("cases/video-rate-table.json")).expect("table"),
+        )
+        .expect("json");
+        let cases = table["cases"].as_array().expect("cases");
+        assert_ne!(cases.len(), 0);
+        for case in cases {
+            let codec: VideoCodec = serde_json::from_value(case["codec"].clone()).expect("codec");
+            let size = |key: &str| u32::try_from(case[key].as_u64().expect("size")).expect("u32");
+            let rate = |key: &str| {
+                u32::try_from(case["frameRate"][key].as_u64().expect("rate")).expect("u32")
+            };
+            let resolved = video_rate(
+                Some(&VideoQuality::Level {
+                    level: case["level"].as_str().expect("level").to_owned(),
+                }),
+                codec,
+                (size("width"), size("height")),
+                FrameRate::new(rate("num"), rate("den")).expect("rate"),
+            )
+            .expect("resolves");
+            let expected = &case["expected"];
+            assert_eq!(
+                resolved.control.bitrate,
+                expected["bitrate"].as_u64().expect("bitrate"),
+                "{case}"
+            );
+            assert_eq!(resolved.control.mode.as_str(), expected["mode"], "{case}");
+            assert_eq!(
+                resolved.control.quantizer.map(u64::from),
+                expected["quantizer"].as_u64(),
+                "{case}"
+            );
+        }
+        for codec in [AudioCodec::Aac, AudioCodec::Opus] {
+            for level in QualityLevel::ALL {
+                let desktop = match AudioQualityRequest::from_json(&json!(level.as_str())) {
+                    Ok(AudioQualityRequest::Level(level)) => {
+                        alpha2_media::resolve_audio_bitrate(codec, level)
+                    }
+                    other => panic!("{other:?}"),
+                };
+                let mobile = audio_rate(
+                    Some(&AudioQuality::Level {
+                        level: level.as_str().to_owned(),
+                    }),
+                    codec,
+                )
+                .expect("resolves");
+                assert_eq!(mobile.bitrate, desktop);
+            }
+        }
+    }
+
+    #[test]
+    fn an_explicit_rate_is_taken_as_the_desktop_takes_it() {
+        let rate = FrameRate::new(30, 1).expect("rate");
+        let explicit = VideoQuality::Explicit {
+            bitrate: 4_000_000,
+            mode: Some("constant".into()),
+            quantizer: Some(30),
+        };
+        let desktop = VideoQualityRequest::from_json(
+            &json!({"bitrate": 4_000_000, "mode": "constant", "quantizer": 30}),
+        )
+        .expect("desktop");
+        let mobile =
+            video_rate(Some(&explicit), VideoCodec::Hevc, (1280, 720), rate).expect("mobile");
+        assert_eq!(desktop, VideoQualityRequest::Explicit(mobile.control));
+        assert_eq!(mobile.level, None);
+        let audio = audio_rate(
+            Some(&AudioQuality::Explicit { bitrate: 96_000 }),
+            AudioCodec::Aac,
+        )
+        .expect("audio");
+        assert_eq!(audio.bitrate, 96_000);
+    }
+
+    #[test]
+    fn a_bad_quality_is_refused_with_the_desktops_message() {
+        let rate = FrameRate::new(30, 1).expect("rate");
+        let video_cases = [
+            (
+                VideoQuality::Level {
+                    level: "best".into(),
+                },
+                json!("best"),
+            ),
+            (
+                VideoQuality::Explicit {
+                    bitrate: 0,
+                    mode: None,
+                    quantizer: None,
+                },
+                json!({"bitrate": 0}),
+            ),
+            (
+                VideoQuality::Explicit {
+                    bitrate: 1_000_000,
+                    mode: Some("average".into()),
+                    quantizer: None,
+                },
+                json!({"bitrate": 1_000_000, "mode": "average"}),
+            ),
+            (
+                VideoQuality::Explicit {
+                    bitrate: 1_000_000,
+                    mode: None,
+                    quantizer: Some(MAX_QUANTIZER + 1),
+                },
+                json!({"bitrate": 1_000_000, "quantizer": MAX_QUANTIZER + 1}),
+            ),
+        ];
+        for (mobile, desktop) in video_cases {
+            let desktop = VideoQualityRequest::from_json(&desktop).expect_err("desktop refuses");
+            let mobile = video_rate(Some(&mobile), VideoCodec::H264, (640, 360), rate)
+                .expect_err("mobile refuses");
+            assert_eq!(refusal(mobile), desktop);
+        }
+        let audio_cases = [
+            (
+                AudioQuality::Level {
+                    level: "loud".into(),
+                },
+                json!("loud"),
+            ),
+            (AudioQuality::Explicit { bitrate: 0 }, json!({"bitrate": 0})),
+        ];
+        for (mobile, desktop) in audio_cases {
+            let desktop = AudioQualityRequest::from_json(&desktop).expect_err("desktop refuses");
+            let mobile = audio_rate(Some(&mobile), AudioCodec::Aac).expect_err("mobile refuses");
+            assert_eq!(refusal(mobile), desktop);
+        }
+    }
+
+    #[test]
+    fn an_absent_rate_is_the_projects_and_a_zero_one_is_refused() {
+        let project = FrameRate::new(25, 1).expect("rate");
+        assert_eq!(frame_rate(None, project).expect("project's"), project);
+        assert_eq!(
+            frame_rate(Some(FrameRateValue { num: 24, den: 1 }), project).expect("asked"),
+            FrameRate::new(24, 1).expect("rate")
+        );
+        let refused =
+            frame_rate(Some(FrameRateValue { num: 0, den: 1 }), project).expect_err("refused");
+        assert!(refusal(refused).starts_with("frameRate: "));
+    }
+}
