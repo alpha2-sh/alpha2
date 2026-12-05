@@ -646,10 +646,15 @@ pub(crate) fn check_still_size(size: Option<StillSize>) -> Result<(), Alpha2Erro
 
 /// Why `project_json` does not load as a project; empty when it does.
 pub(crate) fn project_problems(project_json: &str) -> Vec<String> {
-    match alpha2_model::Project::from_json(project_json) {
-        Ok(_) => Vec::new(),
-        Err(error) => vec![error.to_string()],
+    if alpha2_model::Project::from_json(project_json).is_ok() {
+        return Vec::new();
     }
+    alpha2_model::diagnose_project(project_json, &alpha2_model::DiagnoseOptions::default())
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == alpha2_diagnose::Severity::Error)
+        .map(|diagnostic| format!("{}: {}", diagnostic.path, diagnostic.message))
+        .collect()
 }
 
 fn capabilities_json(config: &EngineConfig, platform: &dyn Platform) -> Value {

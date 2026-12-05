@@ -523,3 +523,52 @@ fn layers_refuse_with_the_engines_codes() {
     assert!(player.layers_at(0).is_ok());
     player.end();
 }
+
+#[test]
+fn every_surface_case_is_answered_with_the_engines_report() {
+    let text = std::fs::read_to_string(tests_file("cases/diagnose-surface-cases.json"))
+        .expect("surface cases");
+    let cases: Vec<serde_json::Value> = serde_json::from_str(&text).expect("JSON");
+    for case in cases {
+        let document = case["text"].as_str().expect("text").to_owned();
+        let options = case["options"].to_string();
+        let answer = match case["document"].as_str().expect("document") {
+            "project" => diagnose_project(document, options),
+            #[cfg(feature = "compose")]
+            "spec" => crate::compose::diagnose_spec(document, options, Vec::new()),
+            #[cfg(feature = "compose")]
+            "template" => crate::compose::diagnose_template(document, options),
+            _ => continue,
+        }
+        .expect("a report");
+        assert_eq!(answers(&answer), case["report"], "{}", case["name"]);
+    }
+}
+
+#[test]
+fn a_refused_project_lists_one_path_and_message_per_error() {
+    let project = std::fs::read_to_string(tests_file("cases/builder-tutorial-project.json"))
+        .expect("project");
+    assert_eq!(
+        crate::validate_project(project.clone()),
+        Vec::<String>::new()
+    );
+    let broken = project
+        .replacen("\"width\": 1280", "\"width\": \"wide\"", 1)
+        .replacen("\"height\": 720", "\"height\": 0.5", 1);
+    assert_ne!(broken, project);
+    let problems = crate::validate_project(broken);
+    let paths: Vec<&str> = problems
+        .iter()
+        .map(|problem| problem.split(':').next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        paths,
+        ["project.settings.width", "project.settings.height"],
+        "{problems:?}"
+    );
+    assert!(matches!(
+        diagnose_project("{}".to_owned(), "{\"fixx\": true}".to_owned()),
+        Err(Alpha2Error::InvalidInput { .. })
+    ));
+}

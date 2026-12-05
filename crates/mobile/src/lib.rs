@@ -97,7 +97,8 @@ pub fn alpha2_version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
 
-/// Why `project_json` is not a valid alpha2 project, one line per problem; empty when it is.
+/// Why `project_json` is not a valid alpha2 project, one `path: message` line per error; empty
+/// when it is. `diagnose_project` answers the same errors with codes, help and fixes.
 #[uniffi::export]
 #[must_use]
 pub fn validate_project(project_json: String) -> Vec<String> {
