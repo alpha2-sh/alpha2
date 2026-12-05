@@ -331,17 +331,21 @@ fn a_request_that_cannot_run_is_refused_before_it_starts() {
     );
 }
 
+fn source_project(kind: &str) -> String {
+    serde_json::json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": {"width": 320, "height": 180, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000},
+        "sources": [{"id": "s", "locator": "s", "kind": kind},
+            {"id": "made", "kind": "adjustment"}],
+        "timeline": {"tracks": []}
+    })
+    .to_string()
+}
+
 fn source_request(kind: &str, file: &str, size: u32, entries: Vec<FrameEntry>) -> FramesRequest {
     FramesRequest {
-        project_json: serde_json::json!({
-            "schema_version": 1, "id": "p", "name": "P",
-            "settings": {"width": 320, "height": 180, "frame_rate": {"num": 30, "den": 1},
-                "sample_rate": 48000},
-            "sources": [{"id": "s", "locator": "s", "kind": kind},
-                {"id": "made", "kind": "adjustment"}],
-            "timeline": {"tracks": []}
-        })
-        .to_string(),
+        project_json: source_project(kind),
         assets: HashMap::from([(
             "s".to_owned(),
             tests_file(file).to_string_lossy().into_owned(),
@@ -379,7 +383,6 @@ fn a_still_source_answers_its_picture_at_every_time() {
     );
     let summary = outcome.expect("frames");
     assert_eq!((summary.made, summary.failed), (3, 0));
-    assert_eq!(summary.renderer_open_ms, None);
     let pictures = pictures(heard);
     for picture in &pictures {
         assert_eq!(
@@ -433,4 +436,87 @@ fn a_source_without_a_picture_is_refused_before_it_starts() {
         source_id: "gone".into(),
     };
     assert_eq!(refused(missing), "the project has no source gone");
+}
+
+#[test]
+fn source_pictures_are_drawn_on_the_kept_renderer() {
+    let engine = session();
+    let request = || {
+        source_request(
+            "image",
+            "corpus/exif-orientation-6.jpg",
+            32,
+            vec![at(0), at(120_000)],
+        )
+    };
+    let (outcome, _) = run(&engine, request());
+    let first = outcome.expect("frames");
+    assert!(first.renderer_open_ms.is_some(), "{first:?}");
+    let (outcome, _) = run(&engine, request());
+    let second = outcome.expect("frames");
+    assert_eq!(second.renderer_open_ms, None);
+    assert_eq!(engine.kept().opened(), 1);
+}
+
+#[test]
+fn a_source_picture_is_close_to_the_picture_an_extractor_is_given() {
+    let file = tests_file("corpus/exif-orientation-6.jpg");
+    let still = alpha2_host_core::stills::decode_still(&std::fs::read(&file).expect("jpeg"))
+        .expect("decodes");
+    let given = alpha2_host_core::extract::present_for_extraction(
+        &alpha2_render::CpuRenderer::new(1),
+        Arc::new(still.into_video_frame()),
+        32,
+    )
+    .expect("presented");
+    for renderer in [RendererMode::Cpu, RendererMode::Auto] {
+        let engine = Alpha2::new(EngineConfig {
+            renderer,
+            ..EngineConfig::default()
+        });
+        let (outcome, heard) = run(
+            &engine,
+            source_request("image", "corpus/exif-orientation-6.jpg", 32, vec![at(0)]),
+        );
+        outcome.expect("frames");
+        let picture = pictures(heard).remove(0);
+        assert_eq!((picture.width, picture.height), (given.width, given.height));
+        let difference = picture
+            .pixels
+            .iter()
+            .zip(&given.rgba)
+            .map(|(a, b)| f64::from(a.abs_diff(*b)))
+            .sum::<f64>()
+            / f64::from(u32::try_from(picture.pixels.len()).expect("small"));
+        assert!(
+            difference < 2.0,
+            "{renderer:?}: mean difference {difference}"
+        );
+    }
+}
+
+#[test]
+fn a_source_is_one_clip_filling_a_canvas_of_its_displayed_shape() {
+    let cancel = CancelToken::default();
+    let probe = |name: &str| shown(&tests_file(&format!("corpus/{name}")), &cancel).expect("probe");
+    let wide = probe("h264-bt709-vui-sar.mp4");
+    assert_eq!(wide.size, (171, 96));
+    assert_eq!(probe("h264-bt709-transverse.mp4").size, (96, 128));
+    assert_eq!(probe("exif-orientation-6.jpg").size, (64, 48));
+    let project = Project::from_json(&source_project("video")).expect("project");
+    let id = SourceId::new("s").expect("id");
+    let clip = clip_project(&project, (&id, MediaKind::Video), wide, 100).expect("clip");
+    assert_eq!((clip.settings.width, clip.settings.height), (100, 56));
+    assert_eq!(clip.settings.frame_rate.numerator(), 120_000);
+    assert_eq!(
+        project_problems(&clip.to_json().expect("json")),
+        Vec::<String>::new()
+    );
+    let duration = wide.duration_ticks.expect("duration");
+    assert_eq!(clip_time(MediaKind::Video, wide, 4_000), 4_000);
+    assert_eq!(
+        clip_time(MediaKind::Video, wide, duration + 9),
+        duration - 1
+    );
+    assert_eq!(clip_time(MediaKind::Image, wide, 4_000), 0);
 }

@@ -1,17 +1,16 @@
-//! Pictures of a project's timeline or one source at listed times, as extraction delivers them.
+//! Pictures of a project's timeline or one source at listed times, as extraction delivers them,
+//! drawn on the renderer the session keeps.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use alpha2_engine::extract::{Direction, FrameFrom, delivered_size};
-use alpha2_host_core::extract::{VideoReader, present_for_extraction};
+use alpha2_engine::extract::delivered_size;
 use alpha2_host_core::partial::{ExistingOutput, OutputTarget};
-use alpha2_host_core::video_stream::{DecodePreference, StreamOptions, VideoStream};
-use alpha2_media::{CancelToken, DecodedVideoFrame, Decoder, SourceId};
+use alpha2_host_core::probe::ProbeError;
+use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{MediaKind, Project};
-use alpha2_render::CpuRenderer;
 use alpha2_time::MediaTime;
 
 use crate::diagnostics::ListenerFailure;
@@ -37,8 +36,9 @@ pub enum FramesFrom {
     /// The project's timeline, drawn as an export draws it.
     #[default]
     Timeline,
-    /// One video or image source of the project, its decoded pictures displayed as extraction
-    /// delivers them, read in software as extraction reads them.
+    /// One video or image source of the project, drawn alone at its source times as the
+    /// timeline draws a clip of it: displayed (orientation and pixel aspect ratio applied) and
+    /// scaled as extraction delivers its pictures.
     Source {
         /// The source's ID.
         source_id: String,
@@ -80,8 +80,9 @@ pub struct FrameResult {
     pub index: u32,
     /// The time its entry asked for.
     pub time_ticks: i64,
-    /// The start of the frame that holds that time: on the project's frame grid for the
-    /// timeline, the decoded picture's presentation time for a source (0 for a still image).
+    /// The time drawn: the start of the frame of the project's grid that holds the asked time for
+    /// the timeline; for a source the asked time, the source's last instant for a time past its
+    /// end, and 0 for a still image.
     pub frame_time_ticks: i64,
     /// In pixels.
     pub width: u32,
@@ -101,7 +102,7 @@ pub struct FramesSummary {
     pub made: u32,
     /// Entries that failed, each reported to the listener.
     pub failed: u32,
-    /// `gpu` or `cpu`; `cpu` for a source's pictures, which extraction's CPU presenter makes.
+    /// `gpu` or `cpu`.
     pub renderer: String,
     /// Why no GPU drew, when one was allowed and none could be used.
     pub gpu_unavailable: Option<String>,
@@ -162,8 +163,8 @@ impl FramesHandle {
 
 #[uniffi::export]
 impl Alpha2 {
-    /// Starts making pictures of the project's timeline, on the renderer the session keeps, or of
-    /// one source at the request's times on a library thread, and hands each to `listener` as it
+    /// Starts making pictures of the project's timeline or of one source at the request's times
+    /// on a library thread, on the renderer the session keeps, and hands each to `listener` as it
     /// is made.
     ///
     /// # Errors
@@ -365,7 +366,6 @@ fn timeline(
     listener: &dyn FramesListener,
     cancel: &CancelToken,
 ) -> Result<FramesSummary, Alpha2Error> {
-    let started = Instant::now();
     let (width, height) = delivered_size(canvas, request.size);
     let stills = StillsRequest {
         project_json: request.project_json.clone(),
@@ -380,7 +380,21 @@ fn timeline(
     };
     let times = time_order(request)
         .into_iter()
-        .map(|index| (index, request.entries[index].time_ticks));
+        .map(|index| (index, request.entries[index].time_ticks))
+        .collect();
+    draw(session, request, &stills, times, listener, cancel)
+}
+
+/// Draws `stills` at `times` (entry index and timeline time) and delivers each picture.
+fn draw(
+    session: &Session,
+    request: &FramesRequest,
+    stills: &StillsRequest,
+    times: Vec<(usize, i64)>,
+    listener: &dyn FramesListener,
+    cancel: &CancelToken,
+) -> Result<FramesSummary, Alpha2Error> {
+    let started = Instant::now();
     let mut delivery = Delivery {
         request,
         listener,
@@ -388,7 +402,7 @@ fn timeline(
         failed: 0,
     };
     let drawn = crate::stills::render_each(
-        &stills,
+        stills,
         (&session.gate, cancel),
         (&session.kept, &session.config, &session.fonts),
         (session.video.clone(), session.preference),
@@ -418,6 +432,97 @@ fn timeline(
     })
 }
 
+/// What a source shows, from its probe: the displayed size (after the pixel aspect ratio and
+/// orientation) and, for a video, how long its pictures last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Shown {
+    pub(crate) size: (u32, u32),
+    pub(crate) duration_ticks: Option<i64>,
+}
+
+/// Probes the source's file for what [`clip_project`] needs.
+fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Error> {
+    let probe =
+        alpha2_host_core::probe::probe_file(path, false, cancel).map_err(|error| match error {
+            ProbeError::Cancelled => Alpha2Error::Aborted,
+            ProbeError::Missing => {
+                crate::export::failed("MISSING_INPUT", format!("{}: no file", path.display()))
+            }
+            other => crate::export::failed("SOURCE_FAILED", format!("{}: {other}", path.display())),
+        })?;
+    let video = probe
+        .fingerprint
+        .streams
+        .as_ref()
+        .and_then(|streams| streams.video.as_ref())
+        .ok_or_else(|| {
+            crate::export::failed(
+                "SOURCE_FAILED",
+                format!("{}: no picture to read", path.display()),
+            )
+        })?;
+    let duration_ticks = probe
+        .tracks
+        .iter()
+        .find(|track| track.video.is_some())
+        .and_then(|track| track.duration_ticks)
+        .or(probe.fingerprint.duration_ticks);
+    Ok(Shown {
+        size: (video.width, video.height),
+        duration_ticks,
+    })
+}
+
+/// A project that shows source `id` of `project` as one clip filling a canvas of its displayed
+/// shape at most `size` on the longer side, at one frame a tick, so its timeline time is the
+/// source's time. A still image lasts one tick.
+pub(crate) fn clip_project(
+    project: &Project,
+    (id, kind): (&SourceId, MediaKind),
+    shown: Shown,
+    size: u32,
+) -> Result<Project, Alpha2Error> {
+    let source = project
+        .sources
+        .iter()
+        .find(|source| &source.id == id)
+        .ok_or_else(|| Alpha2Error::invalid(format!("the project has no source {id}")))?;
+    let (width, height) = delivered_size(shown.size, size);
+    let end = match kind {
+        MediaKind::Image => 1,
+        _ => shown.duration_ticks.unwrap_or(i64::MAX / 2).max(1),
+    };
+    let mut settings = serde_json::to_value(&project.settings).map_err(internal)?;
+    settings["width"] = width.into();
+    settings["height"] = height.into();
+    settings["frame_rate"] = serde_json::json!({"num": alpha2_time::TICKS_PER_SECOND, "den": 1});
+    let json = serde_json::json!({
+        "schema_version": project.schema_version, "id": "frames-of-a-source",
+        "name": "Frames of a source",
+        "settings": settings,
+        "sources": [source],
+        "timeline": {"tracks": [{"id": "picture", "name": "Picture", "kind": "video",
+            "clips": [{"id": "picture", "source_id": id,
+                "timeline_range": {"start": 0, "end": end},
+                "source_range": {"start": 0, "end": end}}]}]}
+    });
+    Project::from_json(&json.to_string()).map_err(|error| Alpha2Error::invalid(error.to_string()))
+}
+
+fn internal(error: impl std::fmt::Display) -> Alpha2Error {
+    crate::export::failed("INTERNAL", error.to_string())
+}
+
+/// The timeline time of [`clip_project`] that shows the source at `time`: every time for a still
+/// image, and the source's last instant for a time past its end.
+pub(crate) fn clip_time(kind: MediaKind, shown: Shown, time: i64) -> i64 {
+    match (kind, shown.duration_ticks) {
+        (MediaKind::Image, _) => 0,
+        (_, Some(duration)) => time.min(duration - 1).max(0),
+        (_, None) => time,
+    }
+}
+
 fn source(
     session: &Session,
     request: &FramesRequest,
@@ -425,7 +530,6 @@ fn source(
     listener: &dyn FramesListener,
     cancel: &CancelToken,
 ) -> Result<FramesSummary, Alpha2Error> {
-    let started = Instant::now();
     let path = request
         .assets
         .get(id.as_str())
@@ -433,145 +537,28 @@ fn source(
         .ok_or_else(|| {
             crate::export::failed("MISSING_INPUT", format!("no media for source {id}"))
         })?;
-    let renderer = CpuRenderer::new(1);
-    let mut picker = if kind == MediaKind::Image {
-        let bytes = std::fs::read(&path).map_err(|error| {
-            crate::export::failed("MISSING_INPUT", format!("{}: {error}", path.display()))
-        })?;
-        let still = alpha2_host_core::stills::decode_still(&bytes)?;
-        Picker::Still(Arc::new(still.into_video_frame()))
-    } else {
-        let backends = session
-            .video
-            .clone()
-            .ok_or_else(|| Alpha2Error::Unsupported {
-                reason: "this build has no video decoders".into(),
-            })?;
-        let options = StreamOptions {
-            preference: DecodePreference::Software,
-            ..StreamOptions::default()
-        };
-        let stream = VideoStream::open_file(&path, backends, options)?;
-        Picker::Video(Shown::new(VideoReader::new(stream, id, cancel.clone())))
+    let shown = shown(&path, cancel)?;
+    let project = Project::from_json(&request.project_json)
+        .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+    let clip = clip_project(&project, (&id, kind), shown, request.size)?;
+    let stills = StillsRequest {
+        project_json: clip.to_json().map_err(internal)?,
+        assets: HashMap::from([(id.as_str().to_owned(), path.to_string_lossy().into_owned())]),
+        stills: Vec::new(),
+        alpha: true,
+        overwrite: request.overwrite,
+        ..StillsRequest::default()
     };
-    let mut delivery = Delivery {
-        request,
-        listener,
-        made: 0,
-        failed: 0,
-    };
-    for index in time_order(request) {
-        if cancel.is_cancelled() {
-            return Err(Alpha2Error::Aborted);
-        }
-        let time = MediaTime::from_ticks(request.entries[index].time_ticks);
-        let picture = picker.at(time).and_then(|frame| {
-            let frame_time = frame.pts;
-            let shown = present_for_extraction(&renderer, frame, request.size)
-                .map_err(|reason| crate::export::failed("RENDER_FAILED", reason))?;
-            Ok((frame_time, (shown.width, shown.height), shown.rgba))
-        });
-        if picture.is_err() && cancel.is_cancelled() {
-            return Err(Alpha2Error::Aborted);
-        }
-        delivery.deliver(index, picture);
-    }
-    Ok(FramesSummary {
-        made: delivery.made,
-        failed: delivery.failed,
-        renderer: "cpu".to_owned(),
-        gpu_unavailable: None,
-        renderer_open_ms: None,
-        elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
-    })
-}
-
-enum Picker<D> {
-    Still(Arc<DecodedVideoFrame>),
-    Video(Shown<D>),
-}
-
-impl<D: Decoder> Picker<D> {
-    fn at(&mut self, time: MediaTime) -> Result<Arc<DecodedVideoFrame>, Alpha2Error> {
-        match self {
-            Self::Still(frame) => Ok(Arc::clone(frame)),
-            Self::Video(shown) => shown.at(time).map_err(|error| {
-                shown.forget();
-                Alpha2Error::from(error)
-            }),
-        }
-    }
-}
-
-/// The picture a video shows at each of a run of rising times. A time close after the last one
-/// decodes on from there; another seeks.
-struct Shown<D> {
-    reader: VideoReader<D>,
-    current: Option<Arc<DecodedVideoFrame>>,
-    ahead: Option<Arc<DecodedVideoFrame>>,
-    /// Whether no frame follows `current`.
-    ended: bool,
-}
-
-impl<D: Decoder> Shown<D> {
-    const fn new(reader: VideoReader<D>) -> Self {
-        Self {
-            reader,
-            current: None,
-            ahead: None,
-            ended: false,
-        }
-    }
-
-    fn forget(&mut self) {
-        self.current = None;
-        self.ahead = None;
-        self.ended = false;
-    }
-
-    fn at(&mut self, time: MediaTime) -> Result<Arc<DecodedVideoFrame>, alpha2_media::DecodeError> {
-        let continues = self
-            .current
-            .as_ref()
-            .is_some_and(|current| alpha2_host_core::cursor::decodes_on(current.pts, time));
-        if !continues {
-            self.forget();
-            let frame = match self
-                .reader
-                .frame(FrameFrom::Start(time), Direction::Forward)?
-            {
-                Some(frame) => Some(frame),
-                None => self.reader.frame(
-                    FrameFrom::After(MediaTime::from_ticks(time.ticks().saturating_add(1))),
-                    Direction::Backward,
-                )?,
-            };
-            self.current = frame;
-        }
-        loop {
-            let Some(current) = self.current.clone() else {
-                return Err(alpha2_media::DecodeError::OutOfRange);
-            };
-            let next = match self.ahead.take() {
-                Some(next) => Some(next),
-                None if !self.ended && current.pts < time => self
-                    .reader
-                    .frame(FrameFrom::After(current.pts), Direction::Forward)?,
-                None => return Ok(current),
-            };
-            match next {
-                Some(next) if next.pts <= time => self.current = Some(next),
-                Some(next) => {
-                    self.ahead = Some(next);
-                    return Ok(current);
-                }
-                None => {
-                    self.ended = true;
-                    return Ok(current);
-                }
-            }
-        }
-    }
+    let times = time_order(request)
+        .into_iter()
+        .map(|index| {
+            (
+                index,
+                clip_time(kind, shown, request.entries[index].time_ticks),
+            )
+        })
+        .collect();
+    draw(session, request, &stills, times, listener, cancel)
 }
 
 #[cfg(test)]
