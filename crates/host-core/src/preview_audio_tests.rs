@@ -400,3 +400,102 @@ fn the_heard_position_wraps_with_the_mix() {
     assert_eq!(looped_sample(2_250, None), 2_250);
     assert_eq!(looped_sample(2_250, Some((1_500, 1_500))), 2_250);
 }
+
+fn metered(
+    name: &str,
+    levels: bool,
+) -> (
+    std::path::PathBuf,
+    Arc<Ring>,
+    MixThread<WindowedAudioSources<AudioStream>>,
+) {
+    let wav = scratch_wav(name, 20);
+    let ring = Arc::new(Ring::new());
+    let mix = MixThread::spawn(
+        Arc::clone(&ring),
+        Mixer::new(hour_project(), windowed(&wav, 4 << 20)).expect("mix"),
+        0,
+    )
+    .expect("mix thread");
+    mix.pause();
+    mix.set_levels(levels);
+    (wav, ring, mix)
+}
+
+fn mixed(ring: &Ring, from: u64, blocks: u64) {
+    wait_for("the blocks are mixed", || {
+        ring.written.load(Ordering::Acquire) >= from + blocks * MIX_BLOCK as u64
+    });
+}
+
+#[test]
+fn levels_are_handed_out_when_the_heard_position_reaches_them() {
+    let (wav, ring, mix) = metered("levels", true);
+    let origin = mix.reposition(0);
+    mixed(&ring, origin, 4);
+    let first = mix.levels_before(origin);
+    assert_eq!(first.len(), 1);
+    assert_eq!((first[0].start_sample, first[0].frames), (0, MIX_BLOCK));
+    let next = mix.levels_before(origin + 2 * MIX_BLOCK as u64);
+    assert_eq!(
+        next.iter()
+            .map(|block| block.start_sample)
+            .collect::<Vec<_>>(),
+        [frames(MIX_BLOCK), frames(2 * MIX_BLOCK)]
+    );
+    assert_eq!(
+        mix.levels_before(origin + 2 * MIX_BLOCK as u64),
+        Vec::<BlockLevels>::new()
+    );
+    for (index, block) in first.iter().chain(&next).enumerate() {
+        let master = block.nodes.last().expect("the master");
+        assert_eq!(master.node, None);
+        assert!(block.nodes.len() >= 2, "{:?}", block.nodes);
+        let start = origin + (index * MIX_BLOCK) as u64;
+        let peak = ring_left(&ring, start..start + MIX_BLOCK as u64)
+            .into_iter()
+            .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+        assert!(peak > 0.01, "block {index} is silent");
+        assert_eq!(master.peak[0], peak, "block {index}");
+    }
+    drop(mix);
+    let _ = std::fs::remove_file(wav);
+}
+
+#[test]
+fn a_reposition_drops_the_levels_of_what_was_not_played() {
+    let (wav, ring, mix) = metered("levels-reposition", true);
+    let origin = mix.reposition(0);
+    mixed(&ring, origin, 4);
+    let moved = mix.reposition(frames(RATE as usize));
+    assert_eq!(
+        mix.levels_before(moved.saturating_sub(1)),
+        Vec::<BlockLevels>::new()
+    );
+    mixed(&ring, moved, 1);
+    let heard = mix.levels_before(moved);
+    assert_eq!(
+        heard
+            .iter()
+            .map(|block| block.start_sample)
+            .collect::<Vec<_>>(),
+        [i64::from(RATE)]
+    );
+    drop(mix);
+    let _ = std::fs::remove_file(wav);
+}
+
+#[test]
+fn levels_off_measures_nothing() {
+    let (wav, ring, mix) = metered("levels-off", false);
+    let origin = mix.reposition(0);
+    mixed(&ring, origin, 4);
+    assert_eq!(mix.levels_before(u64::MAX), Vec::<BlockLevels>::new());
+    mix.set_levels(true);
+    let origin = mix.reposition(0);
+    mixed(&ring, origin, 2);
+    mix.set_levels(false);
+    assert_eq!(mix.levels_before(u64::MAX), Vec::<BlockLevels>::new());
+    drop(mix);
+    let _ = std::fs::remove_file(wav);
+}

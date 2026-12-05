@@ -71,7 +71,7 @@ pub use extract::{
     ExtractorFailure,
 };
 pub use player::{PlayOptions, Player, PlayerRequest};
-pub use player_events::{PlayerEvent, PlayerListener};
+pub use player_events::{AudioLevels, AudioNodeLevels, PlayerEvent, PlayerListener};
 #[cfg(feature = "plugins")]
 pub use plugin::Plugin;
 pub use probe::{ProbeHandle, ProbeRequest};

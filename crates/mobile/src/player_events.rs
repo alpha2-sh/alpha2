@@ -6,9 +6,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{JoinHandle, ThreadId};
 
 use crate::diagnostics::ListenerFailure;
+use crate::export_audio::AudioNode;
 
 /// Something a player did.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+#[derive(Clone, Debug, PartialEq, uniffi::Enum)]
 pub enum PlayerEvent {
     /// A frame reached the window.
     Frame {
@@ -41,14 +42,69 @@ pub enum PlayerEvent {
         /// Why.
         message: String,
     },
+    /// The listener now hears a block of the project's sound; sent while
+    /// [`crate::Player::set_audio_levels`] is on.
+    AudioLevels {
+        /// The block's levels.
+        levels: AudioLevels,
+    },
+}
+
+/// The levels of one block of preview audio.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct AudioLevels {
+    /// The project-rate timeline sample the block starts at.
+    pub timeline_sample: i64,
+    /// How many samples the block holds.
+    pub frames: u32,
+    /// Every track and bus the mix runs (one that a solo or mute leaves out is absent), then the
+    /// master. Measured after the fader and pan; the master after its limiter.
+    pub nodes: Vec<AudioNodeLevels>,
+}
+
+/// The levels of one track, bus or the master in a block.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct AudioNodeLevels {
+    /// The track or bus measured; `None` is the master output, after its limiter.
+    pub node: Option<AudioNode>,
+    /// The largest sample magnitude of the left and right channel; the right is 0 in a mono
+    /// mix.
+    pub peak: Vec<f32>,
+    /// The root mean square of the left and right channel.
+    pub rms: Vec<f32>,
+}
+
+impl From<&alpha2_host_core::preview_audio::BlockLevels> for AudioLevels {
+    fn from(block: &alpha2_host_core::preview_audio::BlockLevels) -> Self {
+        Self {
+            timeline_sample: block.start_sample,
+            frames: u32::try_from(block.frames).unwrap_or(u32::MAX),
+            nodes: block
+                .nodes
+                .iter()
+                .map(|levels| AudioNodeLevels {
+                    node: levels.node.as_ref().map(|node| match node {
+                        alpha2_model::AudioNodeRef::Track(id) => AudioNode::Track {
+                            id: id.as_str().into(),
+                        },
+                        alpha2_model::AudioNodeRef::Bus(id) => AudioNode::Bus {
+                            id: id.as_str().into(),
+                        },
+                    }),
+                    peak: levels.peak.to_vec(),
+                    rms: levels.rms.to_vec(),
+                })
+                .collect(),
+        }
+    }
 }
 
 /// Receives a player's events.
 #[uniffi::export(with_foreign)]
 pub trait PlayerListener: Send + Sync {
     /// Called with each event in order on the player's notifier thread, never on the thread
-    /// that draws. While it runs, newer frame events replace older ones that wait, so a slow
-    /// listener gets the latest frame; every other event waits its turn.
+    /// that draws. While it runs, newer frame and level events replace older ones that wait, so
+    /// a slow listener gets the latest frame and levels; every other event waits its turn.
     ///
     /// # Errors
     /// A failure, or anything the listener throws, is a diagnostic line and drops nothing else.
@@ -77,6 +133,17 @@ pub(crate) struct Notifier {
     thread: Mutex<Option<(JoinHandle<()>, ThreadId)>>,
 }
 
+fn coalesces(event: &PlayerEvent) -> bool {
+    matches!(
+        event,
+        PlayerEvent::Frame { .. } | PlayerEvent::AudioLevels { .. }
+    )
+}
+
+fn same_kind(one: &PlayerEvent, other: &PlayerEvent) -> bool {
+    std::mem::discriminant(one) == std::mem::discriminant(other)
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -88,20 +155,22 @@ impl Notifier {
             return;
         }
         let waiting = &mut queue.waiting;
-        if matches!(event, PlayerEvent::Frame { .. })
-            && let Some(last @ PlayerEvent::Frame { .. }) = waiting.back_mut()
-        {
-            *last = event;
-        } else {
-            if waiting.len() >= MOST_WAITING {
-                let oldest = waiting
+        let replaced = coalesces(&event)
+            .then(|| {
+                waiting
                     .iter()
-                    .position(|event| matches!(event, PlayerEvent::Frame { .. }))
-                    .unwrap_or(0);
-                waiting.remove(oldest);
-            }
-            waiting.push_back(event);
+                    .rev()
+                    .take_while(|waiting| coalesces(waiting))
+                    .position(|waiting| same_kind(waiting, &event))
+            })
+            .flatten();
+        if let Some(back) = replaced {
+            waiting.remove(waiting.len() - 1 - back);
+        } else if waiting.len() >= MOST_WAITING {
+            let oldest = waiting.iter().position(coalesces).unwrap_or(0);
+            waiting.remove(oldest);
         }
+        waiting.push_back(event);
         self.shared.changed.notify_all();
     }
 
@@ -272,6 +341,16 @@ mod tests {
         }
     }
 
+    fn levels(timeline_sample: i64) -> PlayerEvent {
+        PlayerEvent::AudioLevels {
+            levels: AudioLevels {
+                timeline_sample,
+                frames: 1024,
+                nodes: Vec::new(),
+            },
+        }
+    }
+
     fn until(what: &str, done: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !done() {
@@ -310,6 +389,35 @@ mod tests {
                 PlayerEvent::Failed {
                     message: "late".into()
                 },
+            ]
+        );
+    }
+
+    #[test]
+    fn frame_and_level_events_each_coalesce_to_their_latest() {
+        let notifier = Notifier::default();
+        let listener = Arc::new(Latched::default());
+        notifier.set_listener(Some(Arc::clone(&listener) as Arc<dyn PlayerListener>));
+        notifier.post(PlayerEvent::Playing { sounding: true });
+        until("the first event is being delivered", || {
+            listener.entered.load(Ordering::Acquire)
+        });
+        for position in 1..=20 {
+            notifier.post(frame(position));
+            notifier.post(levels(position * 1024));
+        }
+        notifier.post(PlayerEvent::Paused { position_ticks: 20 });
+        notifier.post(levels(30_000));
+        listener.open();
+        until("every event arrives", || listener.heard().len() == 5);
+        assert_eq!(
+            listener.heard(),
+            [
+                PlayerEvent::Playing { sounding: true },
+                frame(20),
+                levels(20 * 1024),
+                PlayerEvent::Paused { position_ticks: 20 },
+                levels(30_000),
             ]
         );
     }

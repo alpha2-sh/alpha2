@@ -121,6 +121,7 @@ final class Alpha2Tests: XCTestCase {
             frames: [:], resources: [:]
         ))
         let events = player.events()
+        player.setAudioLevels(enabled: true)
         player.play()
         player.pause()
         var seen: [PlayerEvent] = []

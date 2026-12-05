@@ -5,13 +5,14 @@
 //! behind it plays silence and counts the shortfall. Before rendering a block the mix thread makes
 //! ready the audio it reads, so sources are decoded in windows as the mix reaches them.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use alpha2_audio::{ProcessCtx, TransportState};
-use alpha2_engine::{AudioRenderer, EngineProject};
+use alpha2_engine::{AudioRenderer, EngineProject, NodeLevels};
 use alpha2_media::{AudioBlock, CancelToken};
 
 use crate::audio_host::{CpalHostError, CpalOutputHost, ProjectAudioSources, RealtimeAudioSource};
@@ -26,6 +27,20 @@ const MIX_BLOCK: usize = 1024;
 /// Failures of one block in a row, 5 ms apart, after which the mix stops and the output plays
 /// silence.
 const MAX_CONSECUTIVE_MIX_FAILURES: u32 = 10;
+
+const MOST_WAITING_LEVELS: usize = 64;
+
+/// The levels of one mixed block.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockLevels {
+    /// The project sample the block starts at.
+    pub start_sample: i64,
+    /// How many samples the block holds.
+    pub frames: usize,
+    /// Every track and bus the mix runs, then the master, as [`AudioRenderer::levels`] gives
+    /// them.
+    pub nodes: Vec<NodeLevels>,
+}
 
 /// Why the mix failed last.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +128,7 @@ pub struct Mixer<S> {
     snapshot: EngineProject,
     renderer: AudioRenderer,
     sources: S,
+    levels: bool,
 }
 
 impl<S: ProjectAudioSources> Mixer<S> {
@@ -127,7 +143,20 @@ impl<S: ProjectAudioSources> Mixer<S> {
             snapshot,
             renderer,
             sources,
+            levels: false,
         })
+    }
+
+    /// Measures the levels of each block from the next on, or stops.
+    pub fn set_levels(&mut self, enabled: bool) {
+        self.levels = enabled;
+        self.renderer.set_levels(enabled);
+    }
+
+    /// The levels of the last block, empty while levels are off.
+    #[must_use]
+    pub fn levels(&self) -> &[NodeLevels] {
+        self.renderer.levels()
     }
 
     /// Mixes `snapshot` from the next block on, its sources the ones `rebind` leaves.
@@ -139,8 +168,10 @@ impl<S: ProjectAudioSources> Mixer<S> {
         snapshot: EngineProject,
         rebind: impl FnOnce(&mut S),
     ) -> Result<(), String> {
-        self.renderer =
+        let mut renderer =
             AudioRenderer::new(&snapshot, 2, MIX_BLOCK).map_err(|error| error.to_string())?;
+        renderer.set_levels(self.levels);
+        self.renderer = renderer;
         self.snapshot = snapshot;
         rebind(&mut self.sources);
         Ok(())
@@ -192,6 +223,8 @@ struct Control<S> {
     ended: bool,
     replacement: Option<(EngineProject, Rebind<S>)>,
     looped: Option<(i64, i64)>,
+    levels: Option<bool>,
+    measured: VecDeque<(u64, BlockLevels)>,
 }
 
 struct MixThread<S> {
@@ -212,6 +245,8 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
                 ended: false,
                 replacement: None,
                 looped: None,
+                levels: None,
+                measured: VecDeque::new(),
             }),
             Condvar::new(),
         ));
@@ -264,6 +299,7 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
         // The mix writes the ring under this lock, so `written` stands still here.
         let written = self.ring.written.load(Ordering::Acquire);
         self.ring.discard.store(written, Ordering::Release);
+        control.measured.clear();
         changed.notify_all();
         written
     }
@@ -275,6 +311,28 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
 
     fn set_loop(&self, looped: Option<(i64, i64)>) {
         lock(&self.control.0).looped = looped.filter(|(start, end)| start < end);
+    }
+
+    fn set_levels(&self, enabled: bool) {
+        let mut control = lock(&self.control.0);
+        control.levels = Some(enabled);
+        if !enabled {
+            control.measured.clear();
+        }
+    }
+
+    fn levels_before(&self, frame: u64) -> Vec<BlockLevels> {
+        let mut control = lock(&self.control.0);
+        let reached = control
+            .measured
+            .iter()
+            .take_while(|(at, _)| *at <= frame)
+            .count();
+        control
+            .measured
+            .drain(..reached)
+            .map(|(_, levels)| levels)
+            .collect()
     }
 }
 
@@ -435,6 +493,21 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     pub fn last_error(&self) -> Option<MixFailure> {
         lock(&self.mix.failure).clone()
     }
+
+    /// Measures the levels of every track, bus and the master in each block mixed from now on,
+    /// or stops and drops the levels not handed out.
+    pub fn set_levels(&self, enabled: bool) {
+        self.mix.set_levels(enabled);
+    }
+
+    /// The levels of the blocks whose first sample the listener hears now or heard, oldest first,
+    /// each handed out once. A reposition drops the levels of what was mixed and not played.
+    #[must_use]
+    pub fn levels_heard(&self) -> Vec<BlockLevels> {
+        let read = self.mix.ring.read.load(Ordering::Acquire);
+        self.mix
+            .levels_before(read.saturating_sub(u64::from(self.host.latency_samples())))
+    }
 }
 
 /// Where `sample`, counted on as if `looped` did not wrap, falls within the loop.
@@ -473,6 +546,29 @@ fn open_output(source: RingSource, rate: u32) -> Result<CpalOutputHost, CpalHost
 
 /// Mixes ahead of the callback until the audio drops, or until one block fails
 /// [`MAX_CONSECUTIVE_MIX_FAILURES`] times in a row.
+fn keep_levels(
+    measured: &mut VecDeque<(u64, BlockLevels)>,
+    nodes: &[NodeLevels],
+    written: u64,
+    start_sample: i64,
+    frames: usize,
+) {
+    if nodes.is_empty() {
+        return;
+    }
+    if measured.len() >= MOST_WAITING_LEVELS {
+        measured.pop_front();
+    }
+    measured.push_back((
+        written,
+        BlockLevels {
+            start_sample,
+            frames,
+            nodes: nodes.to_vec(),
+        },
+    ));
+}
+
 fn mix<S: ProjectAudioSources>(
     mixer: &mut Mixer<S>,
     ring: &Ring,
@@ -482,7 +578,7 @@ fn mix<S: ProjectAudioSources>(
     let (control, changed) = control;
     let mut consecutive = 0_u32;
     loop {
-        let (at, generation, cancel, replacement, looped) = {
+        let (at, generation, cancel, replacement, looped, levels) = {
             let mut state = lock(control);
             while !state.running && !state.ended {
                 state = changed.wait(state).unwrap_or_else(PoisonError::into_inner);
@@ -496,8 +592,12 @@ fn mix<S: ProjectAudioSources>(
                 state.cancel.clone(),
                 state.replacement.take(),
                 state.looped,
+                state.levels.take(),
             )
         };
+        if let Some(enabled) = levels {
+            mixer.set_levels(enabled);
+        }
         let wanted = looped
             .filter(|&(_, end)| at < end)
             .map_or(MIX_BLOCK, |(_, end)| {
@@ -552,6 +652,10 @@ fn mix<S: ProjectAudioSources>(
         }
         let written = ring.written.load(Ordering::Acquire);
         let frames = block.channels.first().map_or(0, Vec::len);
+        let mut state = state;
+        if state.levels != Some(false) {
+            keep_levels(&mut state.measured, mixer.levels(), written, at, frames);
+        }
         for index in 0..frames {
             let left = block.channels[0][index];
             let right = block.channels.get(1).map_or(left, |plane| plane[index]);
@@ -559,7 +663,6 @@ fn mix<S: ProjectAudioSources>(
         }
         ring.written
             .store(written + frames as u64, Ordering::Release);
-        let mut state = state;
         let next = at + i64::try_from(frames).unwrap_or(0);
         state.next = match looped {
             Some((start, end)) if next >= end => start,

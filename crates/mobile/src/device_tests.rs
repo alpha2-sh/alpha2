@@ -1992,6 +1992,147 @@ fn a_looped_sound_has_no_gap(player: &crate::Player, wait: Wait<'_>) {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+fn tone_and_silence_request() -> crate::PlayerRequest {
+    let rate = 48_000_u32;
+    let tone = std::env::temp_dir().join("alpha2-levels-tone.wav");
+    let silence = std::env::temp_dir().join("alpha2-levels-silence.wav");
+    write_pcm(&tone, rate, 2 * rate, |index| {
+        let phase = f64::from(index) * TONE_HZ / f64::from(rate) * std::f64::consts::TAU;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "half of full scale stays within i16"
+        )]
+        let value = (phase.sin() * 16_384.0).round() as i16;
+        value
+    });
+    write_silence(&silence, rate, 2);
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let clip = |id: &str, source: &str| {
+        serde_json::json!({"id": id, "source_id": source,
+            "timeline_range": {"start": 0, "end": 2 * second},
+            "source_range": {"start": 0, "end": 2 * second}})
+    };
+    let path = |path: &std::path::Path| path.to_string_lossy().into_owned();
+    crate::PlayerRequest {
+        project_json: serde_json::json!({
+            "schema_version": 1, "id": "levels", "name": "levels",
+            "settings": {"width": 64, "height": 48, "frame_rate": {"num": 30, "den": 1},
+                "sample_rate": rate},
+            "sources": [
+                {"id": "picture", "locator": "picture.png", "kind": "image"},
+                {"id": "tone", "locator": "tone.wav", "kind": "audio"},
+                {"id": "silence", "locator": "silence.wav", "kind": "audio"}
+            ],
+            "timeline": {"tracks": [
+                {"id": "video", "name": "Video", "kind": "video",
+                    "clips": [clip("picture-clip", "picture")]},
+                {"id": "tone", "name": "Tone", "kind": "audio",
+                    "clips": [clip("tone-clip", "tone")]},
+                {"id": "quiet", "name": "Quiet", "kind": "audio",
+                    "clips": [clip("silence-clip", "silence")]}
+            ]}
+        })
+        .to_string(),
+        assets: HashMap::from([
+            (
+                "picture".to_owned(),
+                path(&tests_dir().join("corpus/cross_topology_parity.png")),
+            ),
+            ("tone".to_owned(), path(&tone)),
+            ("silence".to_owned(), path(&silence)),
+        ]),
+        ..crate::PlayerRequest::default()
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const TONE_HZ: f64 = 937.5;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn levels_of_a_tone_and_a_silent_track(player: &crate::Player, wait: Wait<'_>) {
+    use crate::{AudioLevels, AudioNode, PlayerEvent};
+    use alpha2_test_support::{Capability, skip};
+
+    let heard = listening(player);
+    player.set_audio_levels(true);
+    player.play();
+    if !wait(3, &|| player.is_sounding()) {
+        skip!(
+            Capability::AudioOutput,
+            "the preview did not sound: {:?}",
+            player.last_error()
+        );
+        return;
+    }
+    let inside = || {
+        heard
+            .events()
+            .into_iter()
+            .filter_map(|event| match event {
+                PlayerEvent::AudioLevels { levels } => Some(levels),
+                _ => None,
+            })
+            .filter(|levels| (12_000..84_000).contains(&levels.timeline_sample))
+            .collect::<Vec<AudioLevels>>()
+    };
+    assert!(
+        wait(10, &|| inside().len() >= 20),
+        "{:?}",
+        player.last_error()
+    );
+    player.pause();
+    let blocks = inside();
+    assert!(
+        blocks
+            .windows(2)
+            .all(|pair| pair[0].timeline_sample < pair[1].timeline_sample),
+        "{:?}",
+        blocks
+            .iter()
+            .map(|block| block.timeline_sample)
+            .collect::<Vec<_>>()
+    );
+    let decibels = |value: f32, expected: f64| (20.0 * (f64::from(value) / expected).log10()).abs();
+    let mut worst = 0.0_f64;
+    for block in &blocks {
+        let node = |wanted: Option<AudioNode>| {
+            block
+                .nodes
+                .iter()
+                .find(|levels| levels.node == wanted)
+                .unwrap_or_else(|| panic!("no {wanted:?} in {:?}", block.nodes))
+        };
+        let quiet = node(Some(AudioNode::Track { id: "quiet".into() }));
+        assert_eq!(
+            (&quiet.peak, &quiet.rms),
+            (&vec![0.0, 0.0], &vec![0.0, 0.0])
+        );
+        for measured in [
+            node(Some(AudioNode::Track { id: "tone".into() })),
+            node(None),
+        ] {
+            for channel in 0..2 {
+                let off = decibels(measured.peak[channel], 0.5).max(decibels(
+                    measured.rms[channel],
+                    0.5 / std::f64::consts::SQRT_2,
+                ));
+                worst = worst.max(off);
+                assert!(
+                    off < 0.1,
+                    "{off} dB in {measured:?} at {}",
+                    block.timeline_sample
+                );
+            }
+        }
+    }
+    eprintln!(
+        "{} blocks of levels, the furthest {worst:.4} dB from the tone",
+        blocks.len()
+    );
+    player.set_listener(None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn sounding_request() -> crate::PlayerRequest {
     let tests = tests_dir();
     crate::PlayerRequest {
@@ -2083,9 +2224,14 @@ fn runtime_effect_updates(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>
 /// Writes `seconds` of 16-bit mono silence at `rate` as a WAV file.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn write_silence(path: &std::path::Path, rate: u32, seconds: u32) {
+    write_pcm(path, rate, rate * seconds, |_| 0);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn write_pcm(path: &std::path::Path, rate: u32, frames: u32, sample: impl Fn(u32) -> i16) {
     use std::io::Write;
 
-    let bytes = rate * seconds * 2;
+    let bytes = frames * 2;
     let mut file = std::io::BufWriter::new(std::fs::File::create(path).expect("wav"));
     let mut header = Vec::new();
     header.extend(b"RIFF");
@@ -2101,12 +2247,9 @@ fn write_silence(path: &std::path::Path, rate: u32, seconds: u32) {
     header.extend(b"data");
     header.extend(bytes.to_le_bytes());
     file.write_all(&header).expect("header");
-    let block = vec![0_u8; 1 << 20];
-    let mut left = bytes as usize;
-    while left > 0 {
-        let length = left.min(block.len());
-        file.write_all(&block[..length]).expect("samples");
-        left -= length;
+    for index in 0..frames {
+        file.write_all(&sample(index).to_le_bytes())
+            .expect("samples");
     }
     file.flush().expect("flush");
 }
@@ -2483,6 +2626,15 @@ mod reader_window {
             Alpha2::new(EngineConfig::default()),
             super::sounding_request(),
             |player, wait, _| super::a_looped_sound_has_no_gap(player, wait),
+        );
+    }
+
+    #[test]
+    fn the_levels_of_a_tone_and_a_silent_track_reach_the_listener() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::tone_and_silence_request(),
+            |player, wait, _| super::levels_of_a_tone_and_a_silent_track(player, wait),
         );
     }
 
@@ -2931,6 +3083,15 @@ mod metal_layer {
             Alpha2::new(EngineConfig::default()),
             super::sounding_request(),
             |player, wait, _| super::a_looped_sound_has_no_gap(player, wait),
+        );
+    }
+
+    #[test]
+    fn the_levels_of_a_tone_and_a_silent_track_reach_the_listener() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::tone_and_silence_request(),
+            |player, wait, _| super::levels_of_a_tone_and_a_silent_track(player, wait),
         );
     }
 

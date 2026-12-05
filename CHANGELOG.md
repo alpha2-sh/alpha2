@@ -85,6 +85,10 @@ All notable changes to this project are documented in this file.
   playback clock (the browser's), by the sound at 1x and by the wall clock, silently, at other
   rates; late frames are dropped and counted. A loop at 1x sounds without a gap at the wrap: the
   preview mix renders the range over and over and the picture follows the heard position round it.
+- `Player.setAudioLevels(enabled)` on iOS and Android meters the preview's sound as the
+  browser's `subscribeAudioLevels` does: each mixed block's peak and RMS per channel for every
+  track and bus and the master reach the listener as `PlayerEvent.AudioLevels` when the block is
+  heard; a seek drops the levels of what was mixed and not played.
 - Runtime WGSL effects on iOS and Android. `ExportRequest`, `StillsRequest`, `ExtractRequest` and
   `PlayerRequest` take `effectsJson`, the desktop host's `effects` as a JSON array, and register the
   definitions as the desktop host does: one id and version defined twice differently is refused, a

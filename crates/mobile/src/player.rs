@@ -34,7 +34,7 @@ use alpha2_time::{FrameRate, MediaTime};
 
 use crate::effects::{EffectSet, RuntimeEffects};
 use crate::error::Alpha2Error;
-use crate::player_events::{Notifier, PlayerEvent, PlayerListener};
+use crate::player_events::{AudioLevels, Notifier, PlayerEvent, PlayerListener};
 use crate::session::{Alpha2, LoadedFont, PauseGate};
 use crate::surface::NativeWindow;
 use crate::zero_copy::GpuFrames;
@@ -176,6 +176,7 @@ enum Command {
     Update(Box<Showing>, CancelToken),
     Play(PlayOptions),
     Pause,
+    AudioLevels(bool),
 }
 
 /// The commands that leave the same end state as `commands` applied in order: every seek, resize
@@ -187,6 +188,7 @@ fn coalesce(commands: Vec<Command>) -> Vec<Command> {
     let last_seek = last(|command| matches!(command, Command::Seek(..)));
     let last_resize = last(|command| matches!(command, Command::Resize { .. }));
     let last_update = last(|command| matches!(command, Command::Update(..)));
+    let last_levels = last(|command| matches!(command, Command::AudioLevels(..)));
     commands
         .into_iter()
         .enumerate()
@@ -194,6 +196,7 @@ fn coalesce(commands: Vec<Command>) -> Vec<Command> {
             Command::Seek(..) => Some(*index) == last_seek,
             Command::Resize { .. } => Some(*index) == last_resize,
             Command::Update(..) => Some(*index) == last_update,
+            Command::AudioLevels(..) => Some(*index) == last_levels,
             _ => true,
         })
         .map(|(_, command)| command)
@@ -368,6 +371,12 @@ impl Player {
     /// Stops at the frame shown.
     pub fn pause(&self) {
         self.send(Command::Pause);
+    }
+
+    /// Measures the sound while playing and sends the listener a
+    /// [`PlayerEvent::AudioLevels`] for each block as it is heard, or stops. Off at first.
+    pub fn set_audio_levels(&self, enabled: bool) {
+        self.send(Command::AudioLevels(enabled));
     }
 
     /// Hands the player's events to `listener` from now on, or to none. Events come on a thread
@@ -816,6 +825,7 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
             continue;
         }
         state.watch_audio(shared);
+        state.post_levels(shared);
         let Some(turn) = state.turn() else {
             continue;
         };
@@ -907,6 +917,7 @@ struct State {
     deferred: Option<Deferred>,
     /// How the session's pause stopped playing, which goes on when the session resumes.
     held: Option<PlayOptions>,
+    levels: bool,
     /// When the heard audio last moved.
     heard: HeardClock,
     /// Sources whose dropped layer a diagnostic line already named.
@@ -1049,6 +1060,7 @@ impl State {
             audio: None,
             deferred: None,
             held: None,
+            levels: false,
             heard: HeardClock::default(),
             dropped_named: HashSet::new(),
             resources: HashMap::new(),
@@ -1080,6 +1092,17 @@ impl State {
 
     /// Lets the picture keep time by the wall clock from the heard position when the audio output
     /// stopped taking samples or reported an error.
+    fn post_levels(&self, shared: &Shared) {
+        let Some(audio) = self.audio.as_ref().filter(|_| self.levels) else {
+            return;
+        };
+        for block in audio.levels_heard() {
+            shared.events.post(PlayerEvent::AudioLevels {
+                levels: AudioLevels::from(&block),
+            });
+        }
+    }
+
     fn watch_audio(&mut self, shared: &Shared) {
         let (Some(audio), Some(run)) = (self.audio.as_ref(), self.run.as_ref()) else {
             return;
@@ -1351,6 +1374,12 @@ impl State {
                     sounding: shared.sounding.load(Ordering::Acquire),
                 });
             }
+            Command::AudioLevels(enabled) => {
+                self.levels = enabled;
+                if let Some(audio) = self.audio.as_ref() {
+                    audio.set_levels(enabled);
+                }
+            }
             Command::Pause => {
                 let playing = shared.playing.load(Ordering::Acquire);
                 let time = self.clock_time().min(self.showing.end);
@@ -1396,7 +1425,12 @@ impl State {
         });
         if self.audio.is_none() {
             match open_audio(session, &self.showing, sample) {
-                Ok(audio) => self.audio = audio,
+                Ok(audio) => {
+                    if let Some(audio) = audio.as_ref() {
+                        audio.set_levels(self.levels);
+                    }
+                    self.audio = audio;
+                }
                 Err(error) => {
                     alpha2_os::diagnostic!("alpha2 preview: no audio: {error}");
                 }
@@ -1790,6 +1824,7 @@ mod tests {
                 Command::Update(showing, _) => format!("update {}", showing.revision),
                 Command::Play(_) => "play".into(),
                 Command::Pause => "pause".into(),
+                Command::AudioLevels(enabled) => format!("levels {enabled}"),
             })
             .collect()
     }
@@ -1827,6 +1862,14 @@ mod tests {
             ["play", "pause", "detach"]
         );
         assert_eq!(names(&coalesce(vec![seek(4)])), ["seek 4"]);
+        assert_eq!(
+            names(&coalesce(vec![
+                Command::AudioLevels(true),
+                Command::Pause,
+                Command::AudioLevels(false)
+            ])),
+            ["pause", "levels false"]
+        );
     }
 
     fn project_json(sources: &[(&str, &str)]) -> String {
