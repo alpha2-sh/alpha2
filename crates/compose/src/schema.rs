@@ -335,8 +335,6 @@ pub fn compose_shape_json() -> Value {
     schema
 }
 
-/// Removes `title`, `description`, `examples` and `$schema` from every schema in `value`,
-/// leaving data keywords (`const`, `enum`, `default`) and property names alone.
 fn insert_front(schema: &mut Value, key: &str, value: &str) {
     if let Some(object) = schema.as_object_mut() {
         let rest = std::mem::take(object);

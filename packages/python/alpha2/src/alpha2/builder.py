@@ -170,7 +170,6 @@ def validate_project(project: Mapping[str, Any]) -> list[str]:
 
 
 def _refusal(project: Mapping[str, Any], problems: list[str]) -> ValueError:
-    """The ``ValueError`` for an invalid ``project``: the diagnostics' text rendering."""
     try:
         report = diagnose_project(project, text=True)
     except ValueError:

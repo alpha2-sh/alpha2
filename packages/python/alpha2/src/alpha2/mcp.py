@@ -199,7 +199,6 @@ def _ticks(arguments: Mapping[str, Any], name: str) -> int | None:
 
 
 def _read_text(path: str, what: str, shown: str | None = None) -> str:
-    """The UTF-8 text of the regular file at ``path``, which messages call ``shown``."""
     shown = path if shown is None else shown
     limit = _native.MAX_PROJECT_JSON_BYTES
     try:
@@ -231,7 +230,6 @@ def _read_json(path: str, what: str, shown: str | None = None) -> Any:
 
 
 def _parsed(text: str) -> Any:
-    """``text`` as JSON, or ``None`` when it is not JSON."""
     try:
         return json.loads(text)
     except ValueError:
