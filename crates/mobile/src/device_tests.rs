@@ -2753,7 +2753,13 @@ fn measured(line: &str) {
 
 /// Exports `seconds` of evolving fractal noise at `width` by `height` to HEVC at `bits` on the
 /// device's encoder: long-GOP camera-like footage made where the test runs.
+/// Footage made once a run: a later call finds the file the first one published.
 fn noise_footage(name: &str, (width, height): (u32, u32), seconds: i32, bits: u8) -> PathBuf {
+    let made = std::env::temp_dir().join(format!("{name}.mp4"));
+    if made.exists() {
+        return made;
+    }
+    let started = std::time::Instant::now();
     let end = i64::from(seconds) * alpha2_time::TICKS_PER_SECOND;
     let float = |value: f64| serde_json::json!({"mode": "constant", "value": {"type": "float", "value": value}});
     let project = serde_json::json!({
@@ -2789,6 +2795,10 @@ fn noise_footage(name: &str, (width, height): (u32, u32), seconds: i32, bits: u8
     );
     let _ = std::fs::remove_file(file);
     report.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    measured(&format!(
+        "{name} made in {:.1} s",
+        started.elapsed().as_secs_f64()
+    ));
     path
 }
 
@@ -2902,16 +2912,10 @@ fn footprint_mib() -> String {
     )
 }
 
-/// Sixteen timeline pictures 0.5 s apart at 160 by 90, five times on the session's kept renderer
-/// beside an attached `player`, and five times on a new session each, which opens a device per
-/// call as stills did before the session kept one.
-fn timeline_pictures_beside_a_player(
-    engine: &Arc<Alpha2>,
-    assets: &HashMap<String, String>,
-    before_player: &str,
-) {
+/// Sixteen timeline pictures 0.5 s apart at 160 by 90.
+fn timeline_pictures_request(assets: &HashMap<String, String>) -> crate::FramesRequest {
     let half = alpha2_time::TICKS_PER_SECOND / 2;
-    let request = || crate::FramesRequest {
+    crate::FramesRequest {
         project_json: pictures_project(),
         assets: assets.clone(),
         size: 160,
@@ -2922,12 +2926,21 @@ fn timeline_pictures_beside_a_player(
             })
             .collect(),
         ..crate::FramesRequest::default()
-    };
+    }
+}
+
+/// Five calls of [`timeline_pictures_request`] on the session's kept renderer beside an attached
+/// player.
+fn timeline_pictures_on_the_kept_renderer(
+    engine: &Arc<Alpha2>,
+    assets: &HashMap<String, String>,
+    before_player: &str,
+) {
     let with_player = footprint_mib();
     let mut kept = Vec::new();
     let mut first = None;
     for call in 0..5 {
-        let (summary, times) = timed_pictures(engine, request());
+        let (summary, times) = timed_pictures(engine, timeline_pictures_request(assets));
         assert_eq!((summary.made, summary.failed), (16, 0));
         assert_eq!(summary.renderer, "gpu");
         if call == 0 {
@@ -2952,11 +2965,28 @@ fn timeline_pictures_beside_a_player(
         1,
         "no renderer opened after the first call"
     );
-    let with_both = footprint_mib();
+    measured(&format!(
+        "pictures median per picture on the kept renderer: {:.1} ms (warm calls {:.1} ms); \
+         opened in {:.1} ms",
+        median(&kept),
+        median(&kept[16..]),
+        first.unwrap_or_default()
+    ));
+    measured(&format!(
+        "pictures memory: before the player {before_player}; with the player {with_player}; \
+         with the player and the kept renderer {}",
+        footprint_mib()
+    ));
+}
+
+/// Five calls of [`timeline_pictures_request`] beside an attached player, on a new session each,
+/// which opens a device per call as stills did before the session kept one.
+fn timeline_pictures_on_a_new_session_each_call(assets: &HashMap<String, String>) {
     let mut fresh = Vec::new();
     for call in 0..5 {
         let session = Alpha2::new(EngineConfig::default());
-        let (summary, times) = timed_pictures(&session, request());
+        let (summary, times) = timed_pictures(&session, timeline_pictures_request(assets));
+        assert_eq!((summary.made, summary.failed), (16, 0));
         measured(&format!(
             "pictures new-session call {call}: {:.1} ms in all, renderer opened in {:?} ms; {}",
             summary.elapsed_ms,
@@ -2966,17 +2996,19 @@ fn timeline_pictures_beside_a_player(
         fresh.extend(times);
     }
     measured(&format!(
-        "pictures median per picture: kept {:.1} ms (warm calls {:.1} ms), new session each call \
-         {:.1} ms; kept renderer opened in {:.1} ms",
-        median(&kept),
-        median(&kept[16..]),
-        median(&fresh),
-        first.unwrap_or_default()
+        "pictures median per picture on a new session each call: {:.1} ms",
+        median(&fresh)
     ));
-    measured(&format!(
-        "pictures memory: before the player {before_player}; with the player {with_player}; \
-         with the player and the kept renderer {with_both}"
-    ));
+}
+
+/// The footage of the timeline pictures, made once a run before the tests that time them, so
+/// each of those stays inside the iPhone's launch limit.
+#[test]
+fn footage_for_the_timeline_pictures_is_made() {
+    let assets = pictures_assets();
+    for path in assets.values() {
+        assert!(std::path::Path::new(path).exists(), "{path}");
+    }
 }
 
 /// Each delivered frame of an extraction.
@@ -3567,7 +3599,21 @@ mod reader_window {
             ..crate::PlayerRequest::default()
         };
         on_window(Arc::clone(&engine), request, |_, _, _| {
-            super::timeline_pictures_beside_a_player(&engine, &assets, &before);
+            super::timeline_pictures_on_the_kept_renderer(&engine, &assets, &before);
+        });
+    }
+
+    /// Runs after the kept-renderer test and removes the footage they share.
+    #[test]
+    fn timeline_pictures_on_a_new_session_each_call_beside_a_player() {
+        let assets = super::pictures_assets();
+        let request = crate::PlayerRequest {
+            project_json: super::pictures_project(),
+            assets: assets.clone(),
+            ..crate::PlayerRequest::default()
+        };
+        on_window(Alpha2::new(EngineConfig::default()), request, |_, _, _| {
+            super::timeline_pictures_on_a_new_session_each_call(&assets);
         });
         super::remove_made_pictures(&assets);
     }
@@ -4060,7 +4106,21 @@ mod metal_layer {
             ..crate::PlayerRequest::default()
         };
         on_layer(Arc::clone(&engine), request, |_, _, _| {
-            super::timeline_pictures_beside_a_player(&engine, &assets, &before);
+            super::timeline_pictures_on_the_kept_renderer(&engine, &assets, &before);
+        });
+    }
+
+    /// Runs after the kept-renderer test and removes the footage they share.
+    #[test]
+    fn timeline_pictures_on_a_new_session_each_call_beside_a_player() {
+        let assets = super::pictures_assets();
+        let request = crate::PlayerRequest {
+            project_json: super::pictures_project(),
+            assets: assets.clone(),
+            ..crate::PlayerRequest::default()
+        };
+        on_layer(Alpha2::new(EngineConfig::default()), request, |_, _, _| {
+            super::timeline_pictures_on_a_new_session_each_call(&assets);
         });
         super::remove_made_pictures(&assets);
     }
