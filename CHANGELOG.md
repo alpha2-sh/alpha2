@@ -67,6 +67,12 @@ All notable changes to this project are documented in this file.
   and each has a build provenance attestation. They are still in no package registry.
 - `scripts/build-android.sh --plugins` and `scripts/build-ios.sh --plugins` build the mobile
   library with extractor plugins (the crate's `plugins` feature); the default build has none.
+- `Player.update` on iOS and Android shows a new `PlayerRequest` on a player that is already open,
+  as the browser engine's `loadProject` does: the window, the device and the decoded frames and
+  open decoders of every source whose media and files are unchanged are kept, the position stays
+  (within the new timeline), and a playing preview goes on playing. A project that does not load is
+  refused by the call and leaves the player as it was; text uses the session's fonts at the time of
+  the update, and an effect resource is read again only when its declaration or file changes.
 
 ### Changed
 

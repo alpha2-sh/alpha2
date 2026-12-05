@@ -1302,23 +1302,7 @@ fn grade_file() -> PathBuf {
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn graded_player(engine: Arc<Alpha2>, with_lut: bool) -> Arc<crate::Player> {
-    let assets = if with_lut {
-        HashMap::from([(
-            "grade".to_owned(),
-            grade_file().to_string_lossy().into_owned(),
-        )])
-    } else {
-        HashMap::new()
-    };
-    crate::Player::new(
-        engine,
-        crate::PlayerRequest {
-            project_json: graded_project(),
-            assets,
-            ..crate::PlayerRequest::default()
-        },
-    )
-    .expect("player")
+    crate::Player::new(engine, graded_request(with_lut)).expect("player")
 }
 
 #[cfg(target_os = "android")]
@@ -1394,6 +1378,37 @@ fn open_without_the_grade(player: &crate::Player, wait: &dyn Fn(u64, &dyn Fn() -
         .last_error()
         .expect("the missing resource is reported");
     assert!(error.contains("effect resource grade"), "{error}");
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn graded_request(with_lut: bool) -> crate::PlayerRequest {
+    crate::PlayerRequest {
+        project_json: graded_project(),
+        assets: if with_lut {
+            HashMap::from([(
+                "grade".to_owned(),
+                grade_file().to_string_lossy().into_owned(),
+            )])
+        } else {
+            HashMap::new()
+        },
+        ..crate::PlayerRequest::default()
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn an_update_supplies_the_missing_grade(player: &crate::Player, wait: Wait<'_>) {
+    open_without_the_grade(player, wait);
+    player.update(graded_request(true)).expect("update");
+    assert!(wait(10, &|| player.shown_revision() == 1));
+    let before = player.frames_presented();
+    player.seek(GRADED_TICKS);
+    assert!(
+        wait(10, &|| player.position_ticks() == GRADED_TICKS
+            && player.frames_presented() > before),
+        "the graded frame did not draw: {:?}",
+        player.last_error()
+    );
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1507,6 +1522,207 @@ fn start_past_a_later_keyframe(
     assert_eq!(report["frames"], 12);
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(trimmed);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+type Wait<'a> = &'a dyn Fn(u64, &dyn Fn() -> bool) -> bool;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+type Mean<'a> = &'a dyn Fn() -> Option<[f64; 3]>;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn video_request(end: i64, fill: Option<[f64; 3]>) -> crate::PlayerRequest {
+    let tests = tests_dir();
+    let mut project: Value = serde_json::from_str(
+        &std::fs::read_to_string(tests.join("cases/host-video-export-project.json"))
+            .expect("project"),
+    )
+    .expect("JSON");
+    let clip = &mut project["timeline"]["tracks"][0]["clips"][0];
+    clip["timeline_range"]["end"] = end.into();
+    clip["source_range"]["end"] = end.into();
+    if let Some([red, green, blue]) = fill {
+        project["sources"]
+            .as_array_mut()
+            .expect("sources")
+            .push(serde_json::json!({
+                "id": "fill",
+                "kind": "generated",
+                "generator": {"type": "fill", "paint": {"type": "solid", "color":
+                    {"red": red, "green": green, "blue": blue, "alpha": 1}}}
+            }));
+        project["timeline"]["tracks"]
+            .as_array_mut()
+            .expect("tracks")
+            .push(serde_json::json!({
+                "id": "over", "name": "Over", "kind": "video",
+                "clips": [{
+                    "id": "fill-clip", "source_id": "fill",
+                    "timeline_range": {"start": 0, "end": end},
+                    "source_range": {"start": 0, "end": end}
+                }]
+            }));
+    }
+    crate::PlayerRequest {
+        project_json: project.to_string(),
+        assets: HashMap::from([(
+            "video-source".to_owned(),
+            tests
+                .join("corpus/h264-bt709-copy.mp4")
+                .to_string_lossy()
+                .into_owned(),
+        )]),
+        ..crate::PlayerRequest::default()
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const RED: [f64; 3] = [1.0, 0.0, 0.0];
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn update_while_paused(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>) {
+    use std::sync::atomic::Ordering;
+
+    use crate::export::VIDEOS_OPENED;
+
+    player.seek(30_000);
+    assert!(wait(10, &|| player.position_ticks() == 30_000));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let before = mean();
+    let (shown, opened) = (
+        player.frames_presented() + player.frames_dropped(),
+        VIDEOS_OPENED.load(Ordering::Relaxed),
+    );
+    player
+        .update(video_request(120_000, Some(RED)))
+        .expect("update");
+    assert!(
+        wait(10, &|| player.shown_revision() == 1),
+        "{:?}",
+        player.last_error()
+    );
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(
+        player.frames_presented() + player.frames_dropped(),
+        shown + 1,
+        "frames drawn by the update"
+    );
+    assert_eq!(player.position_ticks(), 30_000);
+    assert_eq!(
+        VIDEOS_OPENED.load(Ordering::Relaxed),
+        opened,
+        "decoders opened by the update"
+    );
+    let after = mean();
+    eprintln!("mean before the update {before:?}, after {after:?}");
+    if let Some([red, green, blue]) = after {
+        assert!(red > 200.0 && green + blue < 60.0, "{after:?}");
+    }
+    assert_eq!(player.last_error(), None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn update_while_playing(player: &Arc<crate::Player>, wait: Wait<'_>) {
+    use std::time::{Duration, Instant};
+
+    let updater = {
+        let player = Arc::clone(player);
+        std::thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(5);
+            while !player.is_playing() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let started = Instant::now();
+            let mut sent = 0_u32;
+            while started.elapsed() < Duration::from_millis(600) {
+                let fill = sent.is_multiple_of(2).then_some(RED);
+                player.update(video_request(30_000, fill)).expect("update");
+                sent += 1;
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            sent
+        })
+    };
+    play_through(player, wait, 30, 1.0);
+    let sent = updater.join().expect("updater");
+    eprintln!(
+        "{sent} updates while playing; frame shown last from update {}",
+        player.shown_revision()
+    );
+    assert!(sent >= 20, "{sent} updates");
+    assert!(player.shown_revision() > 0);
+    assert_eq!(player.last_error(), None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn update_shortening_the_timeline(player: &crate::Player, wait: Wait<'_>) {
+    player.seek(100_000);
+    assert!(wait(10, &|| player.position_ticks() == 100_000));
+    player.update(video_request(60_000, None)).expect("update");
+    assert!(
+        wait(10, &|| player.shown_revision() == 1),
+        "{:?}",
+        player.last_error()
+    );
+    assert_eq!(player.position_ticks(), 60_000);
+    player.play();
+    assert!(wait(10, &|| !player.is_playing()
+        && player.position_ticks() < 60_000));
+    assert_eq!(player.last_error(), None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn text_request() -> crate::PlayerRequest {
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let clip = |id: &str, source: &str, start: i64| {
+        serde_json::json!({
+            "id": id, "source_id": source,
+            "timeline_range": {"start": start, "end": 2 * second},
+            "source_range": {"start": 0, "end": 2 * second - start}
+        })
+    };
+    crate::PlayerRequest {
+        project_json: serde_json::json!({
+            "schema_version": 1, "id": "text", "name": "text",
+            "settings": {"width": 64, "height": 48, "frame_rate": {"num": 30, "den": 1},
+                "sample_rate": 48_000},
+            "sources": [
+                {"id": "fill", "kind": "generated", "generator": {"type": "fill",
+                    "paint": {"type": "solid", "color": "#203040"}}},
+                {"id": "words", "kind": "generated", "generator": {"type": "text",
+                    "text": "Alpha", "style": {"font_size": 0.4}}}
+            ],
+            "timeline": {"tracks": [
+                {"id": "back", "name": "Back", "kind": "video", "clips": [clip("f", "fill", 0)]},
+                {"id": "text", "name": "Text", "kind": "video",
+                    "clips": [clip("t", "words", second)]}
+            ]}
+        })
+        .to_string(),
+        ..crate::PlayerRequest::default()
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn fonts_after_the_player(engine: &Alpha2, player: &crate::Player, wait: Wait<'_>) {
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let shown = player.frames_presented();
+    player.seek(second + second / 2);
+    assert!(wait(10, &|| player.last_error().is_some()), "the text drew");
+    assert_eq!(player.frames_presented(), shown);
+    engine
+        .set_fonts(vec![FontFile {
+            bytes: std::fs::read(tests_dir().join("fonts/Alpha2Fixture.ttf")).expect("font"),
+            face_index: 0,
+        }])
+        .expect("fonts");
+    player.update(text_request()).expect("update");
+    assert!(
+        wait(10, &|| player.shown_revision() == 1),
+        "{:?}",
+        player.last_error()
+    );
+    assert_eq!(player.frames_presented(), shown + 1);
 }
 
 /// Writes `seconds` of 16-bit mono silence at `rate` as a WAV file.
@@ -1768,6 +1984,61 @@ mod reader_window {
         }
     }
 
+    fn on_window(
+        engine: Arc<Alpha2>,
+        request: crate::PlayerRequest,
+        test: impl FnOnce(&Arc<crate::Player>, super::Wait<'_>, super::Mean<'_>),
+    ) {
+        let player = crate::Player::new(engine, request).expect("player");
+        let reader = WindowReader::new(64, 48);
+        if !attached(&player, &reader, 64, 48) {
+            return;
+        }
+        test(
+            &player,
+            &|seconds, done| wait_for(Some(&reader), seconds, done),
+            &|| reader.latest_mean(),
+        );
+        player.end();
+    }
+
+    #[test]
+    fn an_update_while_paused_draws_the_new_project_at_the_position() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, mean| super::update_while_paused(player, wait, mean),
+        );
+    }
+
+    #[test]
+    fn an_update_while_playing_goes_on_playing() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(30_000, None),
+            |player, wait, _| super::update_while_playing(player, wait),
+        );
+    }
+
+    #[test]
+    fn an_update_that_shortens_the_timeline_clamps_the_position() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| super::update_shortening_the_timeline(player, wait),
+        );
+    }
+
+    #[test]
+    fn a_font_set_after_the_player_was_made_draws_after_an_update() {
+        let engine = Alpha2::new(EngineConfig::default());
+        on_window(
+            Arc::clone(&engine),
+            super::text_request(),
+            |player, wait, _| super::fonts_after_the_player(&engine, player, wait),
+        );
+    }
+
     #[test]
     fn preview_presents_frames_into_a_window_and_survives_a_rebuild() {
         use crate::{Player, PlayerRequest};
@@ -1877,6 +2148,15 @@ mod reader_window {
             &engine,
             &|player| attached(player, &reader, 320, 180),
             &|seconds, done| wait_for(Some(&reader), seconds, done),
+        );
+    }
+
+    #[test]
+    fn an_update_that_supplies_a_missing_lut_file_draws_the_grade() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::graded_request(false),
+            |player, wait, _| super::an_update_supplies_the_missing_grade(player, wait),
         );
     }
 
@@ -2072,6 +2352,62 @@ mod metal_layer {
         done()
     }
 
+    fn on_layer(
+        engine: Arc<Alpha2>,
+        request: crate::PlayerRequest,
+        test: impl FnOnce(&Arc<crate::Player>, super::Wait<'_>, super::Mean<'_>),
+    ) {
+        let player = crate::Player::new(engine, request).expect("player");
+        let layer = objc2_quartz_core::CAMetalLayer::new();
+        player
+            .attach_window(objc2::rc::Retained::as_ptr(&layer) as u64, 64, 48)
+            .expect("attach");
+        assert!(
+            wait_for(10, || player.frames_presented() >= 1),
+            "{:?}",
+            player.last_error()
+        );
+        test(&player, &|seconds, done| wait_for(seconds, done), &|| None);
+        player.end();
+    }
+
+    #[test]
+    fn an_update_while_paused_draws_the_new_project_at_the_position() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, mean| super::update_while_paused(player, wait, mean),
+        );
+    }
+
+    #[test]
+    fn an_update_while_playing_goes_on_playing() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(30_000, None),
+            |player, wait, _| super::update_while_playing(player, wait),
+        );
+    }
+
+    #[test]
+    fn an_update_that_shortens_the_timeline_clamps_the_position() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, _| super::update_shortening_the_timeline(player, wait),
+        );
+    }
+
+    #[test]
+    fn a_font_set_after_the_player_was_made_draws_after_an_update() {
+        let engine = Alpha2::new(EngineConfig::default());
+        on_layer(
+            Arc::clone(&engine),
+            super::text_request(),
+            |player, wait, _| super::fonts_after_the_player(&engine, player, wait),
+        );
+    }
+
     #[test]
     fn preview_plays_into_a_metal_layer_and_survives_a_new_one() {
         use crate::{Player, PlayerRequest};
@@ -2192,6 +2528,15 @@ mod metal_layer {
                 true
             },
             &|seconds, done| wait_for(seconds, done),
+        );
+    }
+
+    #[test]
+    fn an_update_that_supplies_a_missing_lut_file_draws_the_grade() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::graded_request(false),
+            |player, wait, _| super::an_update_supplies_the_missing_grade(player, wait),
         );
     }
 

@@ -1598,3 +1598,169 @@ fn a_stream_cursor_answers_the_frame_after_the_one_it_shows() {
     assert_eq!(shown_at(&mut sources, 12_000), 12_000);
     assert_eq!(pair_at(&mut sources, 24_000), (24_000, Some(40_000)));
 }
+
+struct SeekCounted(Frames, Arc<std::sync::atomic::AtomicUsize>);
+
+impl ContainerReader for SeekCounted {
+    fn tracks(&self) -> &[TrackInfo] {
+        self.0.tracks()
+    }
+
+    fn seek(&mut self, track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.seek(track, pts)
+    }
+
+    fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {
+        self.0.next_packet(track)
+    }
+}
+
+type BoxedOpener = Box<dyn FnMut(&SourceId) -> Result<SourceStream, String>>;
+
+fn noting_opener(
+    name: &'static str,
+    opened: &std::rc::Rc<std::cell::RefCell<Vec<(&'static str, String)>>>,
+    seeks: &Arc<std::sync::atomic::AtomicUsize>,
+) -> BoxedOpener {
+    let (opened, seeks) = (std::rc::Rc::clone(opened), Arc::clone(seeks));
+    Box::new(move |source: &SourceId| {
+        opened.borrow_mut().push((name, source.as_str().to_owned()));
+        VideoStream::open(
+            Box::new(SeekCounted(frames(30, 0, 60), Arc::clone(&seeks))),
+            0,
+            Arc::new(Sessions(false)),
+            StreamOptions::default(),
+        )
+        .map(|stream| SourceStream::Video(Box::new(stream)))
+        .map_err(|error| error.to_string())
+    })
+}
+
+fn need_of(source: &str, frame: i64) -> FrameNeed {
+    FrameNeed {
+        reader: None,
+        clip_id: ClipId::new(format!("clip-{source}")).expect("id"),
+        source_id: SourceId::new(source).expect("id"),
+        media_time: MediaTime::from_ticks(frame * alpha2_time::TICKS_PER_SECOND / 30),
+        following: false,
+    }
+}
+
+fn shown_frame(sources: &mut StreamSources<BoxedOpener>, source: &str, frame: i64) -> MediaTime {
+    match sources
+        .frame(
+            &need_of(source, frame),
+            u64::try_from(frame).expect("frame"),
+            &CancelToken::default(),
+        )
+        .expect("decodes")
+    {
+        Some(shown) => shown.pts(),
+        None => panic!("no frame"),
+    }
+}
+
+fn source_set(ids: &[&str]) -> HashSet<SourceId> {
+    ids.iter()
+        .map(|id| SourceId::new(*id).expect("id"))
+        .collect()
+}
+
+#[test]
+fn forgetting_a_source_closes_its_cursors_and_keeps_the_others() {
+    let opened = std::rc::Rc::default();
+    let seeks = Arc::default();
+    let mut sources = StreamSources::new(noting_opener("first", &opened, &seeks));
+    for frame in 0..2 {
+        shown_frame(&mut sources, "a", frame);
+        shown_frame(&mut sources, "b", frame);
+    }
+    assert_eq!(sources.open_streams(), 2);
+    let seeks_before = seeks.load(std::sync::atomic::Ordering::Relaxed);
+
+    sources.forget(&source_set(&["a"]));
+    assert_eq!(sources.open_streams(), 1);
+    assert_eq!(
+        shown_frame(&mut sources, "b", 2),
+        MediaTime::from_ticks(2 * alpha2_time::TICKS_PER_SECOND / 30)
+    );
+    assert_eq!(
+        seeks.load(std::sync::atomic::Ordering::Relaxed),
+        seeks_before,
+        "the kept cursor went on without a seek"
+    );
+    assert_eq!(opened.borrow().len(), 2);
+    assert_eq!(
+        shown_frame(&mut sources, "a", 2),
+        MediaTime::from_ticks(2 * alpha2_time::TICKS_PER_SECOND / 30)
+    );
+    assert_eq!(
+        opened.borrow().last(),
+        Some(&("first", "a".to_owned())),
+        "the forgotten source opened again"
+    );
+}
+
+#[test]
+fn a_new_opener_serves_the_sources_opened_after_it() {
+    let opened = std::rc::Rc::default();
+    let seeks = Arc::default();
+    let mut sources = StreamSources::new(noting_opener("first", &opened, &seeks));
+    shown_frame(&mut sources, "a", 0);
+    shown_frame(&mut sources, "b", 0);
+    sources.set_opener(noting_opener("second", &opened, &seeks));
+    sources.forget(&source_set(&["a"]));
+    shown_frame(&mut sources, "a", 1);
+    shown_frame(&mut sources, "b", 1);
+    shown_frame(&mut sources, "c", 1);
+    assert_eq!(
+        *opened.borrow(),
+        [
+            ("first", "a".to_owned()),
+            ("first", "b".to_owned()),
+            ("second", "a".to_owned()),
+            ("second", "c".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn cursors_of_reads_that_are_gone_close() {
+    let opened = std::rc::Rc::default();
+    let seeks = Arc::default();
+    let mut sources = StreamSources::new(noting_opener("first", &opened, &seeks));
+    shown_frame(&mut sources, "a", 0);
+    shown_frame(&mut sources, "b", 0);
+    sources.retain_cursors(|(source, ..)| source.as_str() == "b");
+    assert_eq!(sources.open_streams(), 1);
+    shown_frame(&mut sources, "b", 1);
+    assert_eq!(opened.borrow().len(), 2);
+}
+
+#[test]
+fn releasing_sources_drops_their_frames_and_keeps_the_others() {
+    let renderer = CpuRenderer::new(1);
+    let opened = std::rc::Rc::default();
+    let seeks = Arc::default();
+    let mut sources = StreamSources::new(noting_opener("first", &opened, &seeks));
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    let needs = [need_of("a", 0), need_of("b", 0)];
+    cache
+        .fill(
+            ExportRenderer::Cpu(&renderer),
+            RenderSize::new(SIZE, SIZE).expect("size"),
+            alpha2_engine::color_policy(&alpha2_model::ColorPipeline::default()),
+            (0, &needs),
+            &mut sources,
+            &CancelToken::default(),
+        )
+        .expect("fill");
+    cache.unpin();
+    assert!(cache.holds("a", 0) && cache.holds("b", 0));
+    cache.release_sources(&source_set(&["a"]));
+    assert!(!cache.holds("a", 0));
+    assert!(cache.holds("b", 0));
+    cache.clear();
+    assert!(!cache.holds("b", 0));
+}

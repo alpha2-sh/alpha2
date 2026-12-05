@@ -116,10 +116,10 @@ fn writer(
 }
 
 pub(crate) fn read_resources<'a>(
-    project: &'a Project,
+    resources: impl IntoIterator<Item = &'a alpha2_model::EffectResource> + 'a,
     assets: &'a HashMap<String, PathBuf>,
 ) -> impl Iterator<Item = Result<(&'a str, alpha2_render::Lut3dData), String>> + 'a {
-    project.effect_resources.iter().map(|resource| {
+    resources.into_iter().map(|resource| {
         let id = resource.id.as_str();
         let path = assets
             .get(id)
@@ -138,7 +138,7 @@ pub(crate) fn register_resources(
     assets: &HashMap<String, PathBuf>,
     drawing: &mut Drawing,
 ) -> Result<(), Alpha2Error> {
-    for resource in read_resources(project, assets) {
+    for resource in read_resources(&project.effect_resources, assets) {
         let (id, data) = resource.map_err(Alpha2Error::invalid)?;
         drawing
             .register_lut3d(id, &data)
@@ -733,6 +733,10 @@ pub(crate) fn open_still(path: &Path) -> Result<Option<SourceStream>, String> {
     ))))
 }
 
+#[cfg(test)]
+pub(crate) static VIDEOS_OPENED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 /// A source file as frames: a still picture, or the default video track of a container.
 pub(crate) fn open_source(
     path: &Path,
@@ -742,6 +746,8 @@ pub(crate) fn open_source(
     if let Some(still) = open_still(path)? {
         return Ok(still);
     }
+    #[cfg(test)]
+    VIDEOS_OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     VideoStream::open_file(path, decoders, options)
         .map(|stream| SourceStream::Video(Box::new(stream)))
         .map_err(|error| error.to_string())
@@ -944,7 +950,7 @@ mod tests {
             ("absent".to_owned(), tests.join("corpus/no-such-grade.cube")),
             ("garbled".to_owned(), garbled.clone()),
         ]);
-        let read = read_resources(&project, &assets)
+        let read = read_resources(&project.effect_resources, &assets)
             .map(|resource| resource.map(|(id, data)| (id.to_owned(), data.edge_length)))
             .collect::<Vec<_>>();
         let _ = std::fs::remove_file(garbled);
