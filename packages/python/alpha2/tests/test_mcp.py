@@ -112,8 +112,13 @@ def test_templates_are_listed_described_bound_and_linted() -> None:
     bound = answer(server, "bind_template", {"template": "acme/card", "data": {"color": "#ff0000"}})
     assert bound["structuredContent"]["spec"]["body"]["color"] == "#ff0000"
     assert json.loads(bound["content"][0]["text"]) == bound["structuredContent"]
-    issues = answer(server, "lint_template", {"template": CARD})["structuredContent"]["issues"]
-    assert issues == []
+    linted = answer(server, "lint_template", {"template": CARD})
+    assert linted["structuredContent"]["diagnostics"] == []
+    assert linted["content"][0]["text"].startswith("template: valid")
+    literal = {**CARD, "body": {"type": "color", "color": "#ff0000"}}
+    linted = answer(server, "lint_template", {"template": literal})["structuredContent"]
+    codes = {diagnostic["code"] for diagnostic in linted["diagnostics"]}
+    assert codes == {"template.unused_param", "template.literal_color"}, linted
 
 
 def test_a_refusal_is_a_tool_error_naming_where() -> None:
@@ -187,11 +192,17 @@ def test_a_project_is_described_with_its_problems() -> None:
     described = answer(Server(), "describe_project", {"project": project})
     summary = described["structuredContent"]["summary"]
     assert summary["width"] == project["settings"]["width"]
-    assert described["structuredContent"]["problems"] == []
+    assert described["structuredContent"]["valid"] is True
+    assert described["content"][0]["text"].startswith("project: valid")
+    assert json.loads(described["content"][1]["text"])["summary"] == summary
     broken = answer(Server(), "describe_project", {"project": {"schema_version": 1}})
-    assert broken["structuredContent"]["problems"]
+    assert broken["structuredContent"]["valid"] is False
+    missing = [d["code"] for d in broken["structuredContent"]["diagnostics"]]
+    assert "shape.missing_field" in missing
+    assert broken["content"][0]["text"] == broken["structuredContent"]["text"]
+    assert "error[shape.missing_field]" in broken["content"][0]["text"]
     odd = answer(Server(), "describe_project", {"project": {"settings": {"frame_rate": 30}}})
-    assert odd["isError"] is False and odd["structuredContent"]["problems"]
+    assert odd["isError"] is False and odd["structuredContent"]["diagnostics"]
     assert odd["structuredContent"]["summary"] == {
         "name": None,
         "width": None,
@@ -202,6 +213,43 @@ def test_a_project_is_described_with_its_problems() -> None:
         "tracks": [],
         "compositions": 0,
     }
+
+
+def test_a_project_file_that_is_not_quite_json_is_diagnosed_and_fixed(tmp_path: Path) -> None:
+    text = json.dumps(project_document(), indent=2)
+    path = tmp_path / "project.json"
+    path.write_text(f"```json\n{text[:-2]},\n}}\n```\n", encoding="utf-8")
+    server = Server(roots=[str(tmp_path)])
+    described = answer(server, "describe_project", {"project": str(path)})["structuredContent"]
+    codes = [diagnostic["code"] for diagnostic in described["diagnostics"]]
+    assert described["valid"] is False and codes == ["syntax.code_fence", "syntax.trailing_comma"]
+    assert described["diagnostics"][1]["span"]["line"] == text.count("\n") + 1
+    fixed = answer(server, "describe_project", {"project": str(path), "fix": True})
+    assert fixed["structuredContent"]["valid"] is True
+    assert fixed["structuredContent"]["fixed"] == project_document()
+    assert fixed["structuredContent"]["summary"]["width"] == project_document()["settings"]["width"]
+    refused = answer(server, "describe_project", {"project": str(path), "fix": "yes"})
+    assert "fix is true or false" in refusal(refused)
+
+
+def test_a_spec_that_does_not_compile_is_answered_with_its_diagnostics(tmp_path: Path) -> None:
+    server = Server(roots=[str(tmp_path)])
+    body = {"type": "stak", "children": []}
+    refused = answer(server, "check", {"spec": {"duration": 1, "body": body}})
+    text = refusal(refused)
+    assert text.startswith("spec: invalid") and 'did you mean "stack"' in text
+    [diagnostic] = refused["structuredContent"]["diagnostics"]
+    assert diagnostic["code"] == "shape.unknown_tag" and diagnostic["path"] == "spec.body.type"
+    assert refused["structuredContent"]["path"] == "spec.body.type"
+    path = tmp_path / "spec.json"
+    path.write_text('{"duration": 1, "body": {"type": "color", "color": "#336699",}}', "utf-8")
+    cut = answer(server, "check", {"spec": str(path)})
+    assert "syntax.trailing_comma" in refusal(cut)
+    unbound = answer(
+        Server(templates=[CARD]), "check", {"template": "acme/card", "data": {"colour": "#fff"}}
+    )
+    assert "template: invalid" in refusal(unbound)
+    assert unbound["structuredContent"]["path"] == "data.colour"
 
 
 def raw_call(name: Any, arguments: Any) -> str:
@@ -267,15 +315,15 @@ class _Unknown(BaseException):
     pass
 
 
-def _native_panic(_text: str) -> list[str]:
+def _native_panic(*_arguments: str) -> str:
     panic = getattr(mcp._native, "_panic", None)
     if panic is None:
         raise mcp._native.InternalError("alpha2 internal error: attempt to negate with overflow")
     panic("attempt to negate with overflow")
-    return []
+    return ""
 
 
-def _unknown(_text: str) -> list[str]:
+def _unknown(*_arguments: str) -> str:
     raise _Unknown("attempt to negate with overflow")
 
 
@@ -286,7 +334,7 @@ def test_every_malformed_request_is_answered_and_the_server_keeps_serving(
     line, request_id, outcome = MALFORMED[case]
     if outcome in ("INTERNAL", "UNKNOWN"):
         failing = _native_panic if outcome == "INTERNAL" else _unknown
-        monkeypatch.setattr(mcp._native, "validate_project_json", failing)
+        monkeypatch.setattr(mcp._native, "diagnose_project_json", failing)
     monkeypatch.chdir(tmp_path)
     reader = io.BytesIO(f"{line}\n".encode() + b'{"jsonrpc":"2.0","id":99,"method":"ping"}\n')
     writer = io.BytesIO()

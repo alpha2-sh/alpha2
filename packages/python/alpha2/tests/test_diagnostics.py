@@ -1,0 +1,141 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import corpus
+
+import alpha2
+from alpha2 import ProjectBuilder, _native, compose, validate_project
+from alpha2.diagnostics import document_kind
+
+
+def surface_answer(case: dict[str, Any]) -> Any:
+    options = json.dumps(case["options"])
+    if case["document"] == "project":
+        return json.loads(_native.diagnose_project_json(case["text"], options))
+    return json.loads(_native.compose_diagnose(case["document"], case["text"], options, []))
+
+
+@pytest.mark.parametrize(
+    "case", corpus("diagnose-surface-cases.json"), ids=lambda case: str(case["name"])
+)
+def test_the_native_module_answers_the_engines_report(case: dict[str, Any]) -> None:
+    assert surface_answer(case) == case["report"]
+
+
+def test_a_project_is_diagnosed_from_a_mapping_or_its_text() -> None:
+    project = corpus("builder-tutorial-project.json")
+    report = alpha2.diagnose_project(project)
+    assert report["valid"] is True and report["diagnostics"] == [] and "text" not in report
+    clip = project["timeline"]["tracks"][0]["clips"][0]
+    broken = {**project, "schema_version": 1}
+    broken["timeline"] = {
+        "tracks": [
+            {**project["timeline"]["tracks"][0], "clips": [{**clip, "sourceId": clip["source_id"]}]}
+        ]
+    }
+    del broken["timeline"]["tracks"][0]["clips"][0]["source_id"]
+    report = alpha2.diagnose_project(broken, text=True)
+    [diagnostic] = report["diagnostics"]
+    assert diagnostic["code"] == "shape.unknown_field"
+    assert diagnostic["path"] == "project.timeline.tracks[0].clips[0].sourceId"
+    assert report["text"].startswith("project: invalid, 1 error")
+    fixed = alpha2.diagnose_project(broken, fix=True)
+    assert fixed["valid"] is True and json.loads(fixed["fixed"]) == project
+    text = json.dumps(project, indent=2)[:-2]
+    cut = alpha2.diagnose_project(text, limit=1)
+    assert cut["valid"] is False and cut["diagnostics"][0]["code"] == "syntax.cut"
+    with pytest.raises(ValueError, match="cannot be written as JSON"):
+        alpha2.diagnose_project({"name": float("nan")})
+
+
+def test_validation_answers_one_path_and_message_per_error() -> None:
+    project = corpus("builder-tutorial-project.json")
+    settings = {**project["settings"], "width": "wide", "height": 0.5}
+    problems = validate_project({**project, "settings": settings})
+    assert [problem.split(":")[0] for problem in problems] == [
+        "project.settings.width",
+        "project.settings.height",
+    ], problems
+
+
+def test_a_project_that_does_not_build_raises_the_diagnostics_text() -> None:
+    project = ProjectBuilder("Intro", width=1280, height=720, frame_rate=30)
+    image = project.source("image", "title.png")
+    project.video_track().clip(image, at=0, duration=3, visual={"opactiy": 0.5})
+    with pytest.raises(ValueError) as refused:
+        project.build()
+    message = str(refused.value)
+    assert message.startswith("project: invalid, 1 error")
+    assert 'did you mean "opacity"?' in message
+
+
+def test_specs_and_templates_are_diagnosed() -> None:
+    spec = {"duration": 1, "body": {"type": "stak", "children": []}}
+    report = compose.diagnose(spec)
+    assert report["document"] == "spec"
+    assert [d["code"] for d in report["diagnostics"]] == ["shape.unknown_tag"]
+    video = compose.Video(duration=1, body=compose.Color("#336699"))
+    assert compose.diagnose(video)["valid"] is True
+    template = {
+        "template": {"id": "acme/t", "version": 1},
+        "params": [{"name": "t", "type": "text"}],
+        "duration": 1,
+        "body": {"type": "text", "text": {"$param": "t"}},
+    }
+    linted = compose.diagnose(json.dumps(template), text=True)
+    assert linted["document"] == "template" and linted["valid"] is True, linted
+    bound = compose.diagnose(template, data={"t": 3})
+    assert any(d["severity"] == "error" for d in bound["diagnostics"]), bound
+    with pytest.raises(ValueError, match="data binds a template"):
+        compose.diagnose(spec, data={})
+    with pytest.raises(ValueError, match="a template takes data"):
+        compose.diagnose(template, theme="dark")
+
+
+def test_the_kind_is_read_from_the_document() -> None:
+    assert document_kind(json.dumps(corpus("builder-tutorial-project.json"))) == "project"
+    assert document_kind('{"schema_version": 1, "timeline": {') == "project"
+    assert document_kind('```json\n{"template": {"id": "a/b"}, ') == "template"
+    assert document_kind('{"duration": 1, "body": {}}') == "spec"
+
+
+def run_cli(*arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "alpha2", "diagnose", *arguments],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+
+def test_the_command_line_prints_the_text_and_exits_one_on_an_error(tmp_path: Path) -> None:
+    text = json.dumps(corpus("builder-tutorial-project.json"), indent=2)
+    valid = tmp_path / "valid.json"
+    valid.write_text(text, encoding="utf-8")
+    passed = run_cli(str(valid))
+    assert passed.returncode == 0 and passed.stdout.startswith("project: valid"), passed
+    broken = tmp_path / "broken.json"
+    broken.write_text(f"{text[:-2]},\n}}\n", encoding="utf-8")
+    failed = run_cli(str(broken))
+    assert failed.returncode == 1 and "error[syntax.trailing_comma]" in failed.stdout, failed
+    reported = run_cli(str(broken), "--json")
+    assert json.loads(reported.stdout)["diagnostics"][0]["code"] == "syntax.trailing_comma"
+    output = tmp_path / "fixed.json"
+    fixed = run_cli(str(broken), "--fix", "--output", str(output))
+    assert fixed.returncode == 0, fixed
+    assert json.loads(output.read_text(encoding="utf-8")) == json.loads(text)
+    spec = tmp_path / "spec.json"
+    spec.write_text('{"duration": 1, "body": {"type": "stak", "children": []}}', "utf-8")
+    assert "shape.unknown_tag" in run_cli(str(spec)).stdout
+    as_template = run_cli(str(spec), "--kind", "template")
+    assert as_template.stdout.startswith("template: invalid"), as_template
+    assert run_cli(str(valid), "--output", str(output)).returncode == 2
+    missing = run_cli(str(tmp_path / "none.json"))
+    assert missing.returncode == 2 and "IO_ERROR" in missing.stderr

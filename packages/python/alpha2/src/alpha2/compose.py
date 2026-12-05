@@ -27,11 +27,12 @@ from collections import abc
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from . import _native
 from . import client as _client
 from ._text import UserTextError, read_user_text
+from .diagnostics import Report, document_kind, document_text, options_json
 from .errors import Alpha2ComposeError
 
 if TYPE_CHECKING:
@@ -102,6 +103,7 @@ __all__ = [
     "bind",
     "compile",
     "data_schema",
+    "diagnose",
     "gather_facts",
     "lint",
     "requirements",
@@ -1396,6 +1398,61 @@ def lint(
         json.dumps({"templates": [_plain(entry) for entry in templates]}, ensure_ascii=False),
     )
     return cast("list[dict[str, Any]]", json.loads(issues))
+
+
+def diagnose(
+    document: Mapping[str, Any] | Video | str,
+    *,
+    kind: Literal["spec", "template"] | None = None,
+    fix: bool = False,
+    text: bool = False,
+    excerpt: bool = False,
+    limit: int | None = None,
+    facts: Mapping[str, Any] | None = None,
+    fonts: abc.Sequence[PathLike] | None = None,
+    templates: abc.Sequence[Mapping[str, Any]] = (),
+    theme: str | Mapping[str, Any] | None = None,
+    data: Mapping[str, Any] | None = None,
+) -> Report:
+    """Every problem in a spec or a template: syntax, shape, and what parsing, binding and
+    compiling refuse, each with a code, a path and, where it can be known, help and fixes.
+
+    ``document`` is a mapping, a :class:`Video` or the document's JSON text; text that is not
+    quite JSON is read as far as it can be and reported. ``kind`` defaults to ``template`` for a
+    document with a ``template`` header, else ``spec``. A spec is compiled with ``facts`` (see
+    :func:`gather_facts`; without them only a spec that names no files is compiled), ``fonts``,
+    ``templates`` and ``theme``; a template is linted and bound to ``data`` (sample data when
+    absent). The other options are :func:`alpha2.diagnose_project`'s.
+
+    Raises ``ValueError`` for an option the kind does not take, and
+    :class:`~alpha2.Alpha2ComposeError` for options the engine refuses.
+    """
+    source = document_text(document.spec if isinstance(document, Video) else _plain(document))
+    if kind is None:
+        kind = "template" if document_kind(source) == "template" else "spec"
+    plain_templates = [_plain(entry) for entry in templates]
+    if kind == "spec":
+        if data is not None:
+            raise ValueError("data binds a template; a spec takes facts, fonts and theme")
+        extra: dict[str, Any] = {
+            "facts": None if facts is None else _plain(facts),
+            "templates": plain_templates or None,
+            "theme": None if theme is None else _plain(theme),
+        }
+    else:
+        if facts is not None or fonts or theme is not None:
+            raise ValueError("facts, fonts and theme are a spec's; a template takes data")
+        extra = {
+            "data": None if data is None else _plain(data),
+            "templates": plain_templates or None,
+        }
+    options = options_json(fix=fix, text=text, excerpt=excerpt, limit=limit, **extra)
+    font_bytes = [Path(os.fspath(font)).read_bytes() for font in fonts or ()]
+    try:
+        report = _native.compose_diagnose(kind, source, options, font_bytes)
+    except ValueError as error:
+        raise _compose_error(error) from None
+    return cast("Report", json.loads(report))
 
 
 def compile(  # noqa: A001 - the module's verb, as `re.compile`
