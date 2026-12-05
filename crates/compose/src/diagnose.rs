@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use alpha2_diagnose::advise::{Advisor, Context};
+use alpha2_diagnose::advise::{self, Advisor, Context};
 use alpha2_diagnose::codes::SHAPE_UNKNOWN_TAG;
 use alpha2_diagnose::run::{self, Judged, Pack};
 use alpha2_diagnose::schema::Schema;
@@ -340,14 +340,31 @@ fn located(tree: &Node, text: &str, root: &Path) -> (Path, Option<String>) {
 }
 
 fn placed(code: &'static Code, tree: &Node, root: &Path, text: &str, message: &str) -> Diagnostic {
-    let (path, cut) = located(tree, text, root);
+    let (mut path, cut) = located(tree, text, root);
+    if cut.is_some()
+        && let Some(found) = quoted_value_below(tree, &path, message)
+    {
+        path = found;
+    }
     let span = tree.at(&path).and_then(|node| node.span);
     let diagnostic = match &cut {
         Some(at) => Diagnostic::new(code, path, format!("{message} (at {at})"))
             .data(Node::map([("at", Node::text(at.clone()))])),
         None => Diagnostic::new(code, path, message),
     };
-    diagnostic.at(span)
+    advise::serde_refusal(diagnostic.at(span), tree)
+}
+
+fn quoted_value_below(tree: &Node, at: &Path, message: &str) -> Option<Path> {
+    let object = tree.at(at)?;
+    message
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .filter(|quoted| !quoted.is_empty())
+        .find_map(|quoted| {
+            advise::below(object, at, |_, node| node.as_str() == Some(quoted)).map(|(path, _)| path)
+        })
 }
 
 fn written_value(judged: &Judged<'_>) -> Result<Value, Box<Diagnostic>> {
@@ -356,7 +373,8 @@ fn written_value(judged: &Judged<'_>) -> Result<Value, Box<Diagnostic>> {
             .placement
             .path_at_line_column(error.line(), error.column());
         let span = judged.tree.at(&path).and_then(|node| node.span);
-        Box::new(Diagnostic::new(&COMPOSE_REFUSED, path, error.to_string()).at(span))
+        let diagnostic = Diagnostic::new(&COMPOSE_REFUSED, path, error.to_string()).at(span);
+        Box::new(advise::serde_refusal(diagnostic, judged.tree))
     })
 }
 
@@ -376,6 +394,24 @@ impl SpecPack<'_> {
         );
         if !judged.covered(&diagnostic.path) {
             let mut diagnostic = diagnostic;
+            let written = judged
+                .tree
+                .at(&diagnostic.path)
+                .and_then(Node::as_str)
+                .filter(|written| error.message.contains(&quote(written)))
+                .map(str::to_owned);
+            if let Some(written) = &written {
+                if error.message.starts_with("unknown easing") {
+                    let names = alpha2_model::easing_presets::easing_names();
+                    close_value(&mut diagnostic, written, names.iter().map(String::as_str));
+                } else if let Some(facts) = &self.options.facts
+                    && !facts.media.contains_key(written)
+                    && !facts.texts.contains_key(written)
+                {
+                    let files = facts.media.keys().chain(facts.texts.keys());
+                    close_value(&mut diagnostic, written, files.map(String::as_str));
+                }
+            }
             if let Some(facts) = &self.options.facts
                 && let Some(spec) = self.parsed(judged)
             {
@@ -496,6 +532,32 @@ impl Pack for SpecPack<'_> {
             )));
         }
         true
+    }
+}
+
+fn close_value<'a>(
+    diagnostic: &mut Diagnostic,
+    written: &str,
+    known: impl IntoIterator<Item = &'a str>,
+) {
+    match suggest::closest(written, known) {
+        Suggestion::One(name) => {
+            diagnostic
+                .help
+                .push(format!("did you mean {}?", quote(name)));
+            diagnostic.fixes.push(Fix::likely(
+                format!("write {}", quote(name)),
+                vec![Edit::Replace {
+                    path: diagnostic.path.clone(),
+                    value: Node::text(name),
+                }],
+            ));
+        }
+        Suggestion::Several(list) => diagnostic.help.push(format!(
+            "did you mean one of {}?",
+            suggest::listed(list, suggest::MAX_CANDIDATES)
+        )),
+        Suggestion::None => {}
     }
 }
 

@@ -1,0 +1,462 @@
+//! Seeded mistakes in the golden specs, found where they were made and repaired by their fixes.
+
+use alpha2_compose::diagnose::{SpecOptions, diagnose_spec};
+use alpha2_diagnose::{Applicability, Diagnostic, Fix, Path, Report, fix, read, write};
+use serde_json::{Value, json};
+
+const SEED: u64 = 0x5eed_c0de_5bec_0001;
+
+const RUNS_PER_SPEC: usize = 3;
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, count: usize) -> usize {
+        usize::try_from(self.next() % u64::try_from(count).expect("count")).expect("index")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    MisspeltField,
+    OtherCaseField,
+    WrongEnumValue,
+    UnknownMedia,
+    RemovedField,
+    TrailingComma,
+    CutText,
+    CodeFence,
+}
+
+impl Class {
+    const ALL: [Self; 8] = [
+        Self::MisspeltField,
+        Self::OtherCaseField,
+        Self::WrongEnumValue,
+        Self::UnknownMedia,
+        Self::RemovedField,
+        Self::TrailingComma,
+        Self::CutText,
+        Self::CodeFence,
+    ];
+
+    const fn fix(self) -> Option<Applicability> {
+        match self {
+            Self::OtherCaseField | Self::TrailingComma | Self::CodeFence => {
+                Some(Applicability::Certain)
+            }
+            Self::MisspeltField | Self::WrongEnumValue | Self::UnknownMedia => {
+                Some(Applicability::Likely)
+            }
+            Self::RemovedField | Self::CutText => None,
+        }
+    }
+
+    const fn edits_text(self) -> bool {
+        matches!(self, Self::TrailingComma | Self::CutText | Self::CodeFence)
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Step {
+    Key(String),
+    Index(usize),
+}
+
+fn to_path(steps: &[Step]) -> Path {
+    steps
+        .iter()
+        .fold(Path::root("spec"), |path, step| match step {
+            Step::Key(key) => path.key(key.clone()),
+            Step::Index(index) => path.index(*index),
+        })
+}
+
+fn places(value: &Value, at: &mut Vec<Step>, out: &mut Vec<(Vec<Step>, Value)>) {
+    out.push((at.clone(), value.clone()));
+    match value {
+        Value::Object(object) => {
+            for (key, field) in object {
+                at.push(Step::Key(key.clone()));
+                places(field, at, out);
+                at.pop();
+            }
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                at.push(Step::Index(index));
+                places(item, at, out);
+                at.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn at_mut<'a>(value: &'a mut Value, steps: &[Step]) -> &'a mut Value {
+    steps.iter().fold(value, |value, step| match step {
+        Step::Key(key) => &mut value[key.as_str()],
+        Step::Index(index) => &mut value[*index],
+    })
+}
+
+fn misspelt(name: &str) -> Option<String> {
+    let mut chars: Vec<char> = name.chars().collect();
+    if chars.len() < 4 {
+        return None;
+    }
+    let middle = chars.len() / 2;
+    if chars[middle] == chars[middle - 1] {
+        chars.remove(middle);
+    } else {
+        chars.swap(middle, middle - 1);
+    }
+    Some(chars.into_iter().collect())
+}
+
+fn camel(name: &str) -> Option<String> {
+    if !name.contains('_') {
+        return None;
+    }
+    let mut out = String::new();
+    let mut upper = false;
+    for char in name.chars() {
+        if char == '_' {
+            upper = true;
+        } else if upper {
+            out.extend(char.to_uppercase());
+            upper = false;
+        } else {
+            out.push(char);
+        }
+    }
+    Some(out)
+}
+
+fn respelt(class: Class, key: &str) -> Option<String> {
+    if class == Class::MisspeltField {
+        misspelt(key)
+    } else {
+        camel(key)
+    }
+}
+
+fn shape() -> Value {
+    serde_json::from_str(include_str!("../src/compose-shape.json")).expect("shape JSON")
+}
+
+fn enum_values(shape: &Value) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut stack = vec![shape];
+    while let Some(node) = stack.pop() {
+        match node {
+            Value::Object(object) => {
+                if let Some(Value::String(constant)) = object.get("const") {
+                    values.push(constant.clone());
+                }
+                if let Some(Value::Array(choices)) = object.get("enum") {
+                    values.extend(choices.iter().filter_map(Value::as_str).map(str::to_owned));
+                }
+                stack.extend(object.values());
+            }
+            Value::Array(items) => stack.extend(items),
+            _ => {}
+        }
+    }
+    values
+}
+
+fn rename(value: &mut Value, steps: &[Step], to: &str) {
+    let (Some(Step::Key(key)), parent) = (steps.last(), &steps[..steps.len() - 1]) else {
+        return;
+    };
+    let Value::Object(object) = at_mut(value, parent) else {
+        return;
+    };
+    let renamed: serde_json::Map<String, Value> = std::mem::take(object)
+        .into_iter()
+        .map(|(name, field)| (if name == *key { to.to_owned() } else { name }, field))
+        .collect();
+    *object = renamed;
+}
+
+fn key_of(steps: &[Step]) -> Option<&str> {
+    match steps.last() {
+        Some(Step::Key(key)) => Some(key),
+        _ => None,
+    }
+}
+
+fn eligible(class: Class, steps: &[Step], value: &Value, enums: &[String]) -> bool {
+    match class {
+        Class::MisspeltField | Class::OtherCaseField => {
+            key_of(steps).is_some_and(|key| respelt(class, key).is_some())
+        }
+        Class::WrongEnumValue => {
+            key_of(steps).is_some_and(|key| key != "path")
+                && value.as_str().is_some_and(|text| {
+                    enums.iter().any(|choice| choice == text)
+                        && misspelt(text).is_some_and(|wrong| !enums.contains(&wrong))
+                })
+        }
+        Class::UnknownMedia => key_of(steps) == Some("path") && value.is_string(),
+        Class::RemovedField => key_of(steps).is_some(),
+        Class::TrailingComma | Class::CutText | Class::CodeFence => false,
+    }
+}
+
+struct Mistake {
+    text: String,
+    place: Option<Path>,
+}
+
+fn text_mistake(class: Class, text: &str, random: &mut Random) -> Option<Mistake> {
+    let text = match class {
+        Class::TrailingComma => {
+            let closes: Vec<usize> = text
+                .match_indices('\n')
+                .map(|(at, _)| at)
+                .filter(|&at| {
+                    let rest = text[at..].trim_start();
+                    (rest.starts_with('}') || rest.starts_with(']'))
+                        && !text[..at].trim_end().ends_with(['{', '[', ','])
+                })
+                .collect();
+            if closes.is_empty() {
+                return None;
+            }
+            let mut broken = text.to_owned();
+            broken.insert(closes[random.below(closes.len())], ',');
+            broken
+        }
+        Class::CutText => {
+            let mut at = text.len() / 10 + random.below(text.len() * 8 / 10);
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            text[..at].to_owned()
+        }
+        _ => format!("Here is the spec:\n```json\n{text}\n```\n"),
+    };
+    Some(Mistake { text, place: None })
+}
+
+fn make(class: Class, spec: &Value, random: &mut Random, enums: &[String]) -> Option<Mistake> {
+    if class.edits_text() {
+        let text = serde_json::to_string_pretty(spec).expect("writes");
+        return text_mistake(class, &text, random);
+    }
+    let mut all = Vec::new();
+    places(spec, &mut Vec::new(), &mut all);
+    let candidates: Vec<&(Vec<Step>, Value)> = all
+        .iter()
+        .filter(|(steps, value)| eligible(class, steps, value, enums))
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    let (steps, value) = candidates[random.below(candidates.len())];
+    let mut changed = spec.clone();
+    let place = match class {
+        Class::MisspeltField | Class::OtherCaseField => {
+            let to = respelt(class, key_of(steps)?)?;
+            rename(&mut changed, steps, &to);
+            let mut place = steps[..steps.len() - 1].to_vec();
+            place.push(Step::Key(to));
+            to_path(&place)
+        }
+        Class::WrongEnumValue => {
+            *at_mut(&mut changed, steps) = Value::from(misspelt(value.as_str()?)?);
+            to_path(steps)
+        }
+        Class::UnknownMedia => {
+            *at_mut(&mut changed, steps) = Value::from(format!("x{}", value.as_str()?));
+            to_path(steps)
+        }
+        _ => {
+            let parent = &steps[..steps.len() - 1];
+            at_mut(&mut changed, parent)
+                .as_object_mut()?
+                .remove(key_of(steps)?);
+            to_path(parent)
+        }
+    };
+    Some(Mistake {
+        text: serde_json::to_string_pretty(&changed).expect("writes"),
+        place: Some(place),
+    })
+}
+
+fn engine_accepts(text: &str, facts: &Value) -> bool {
+    alpha2_compose::bind_json(text, "null", "{}")
+        .is_ok_and(|bound| alpha2_compose::compile_json(&bound, &facts.to_string(), &[]).is_ok())
+}
+
+fn at_place(diagnostic: &Diagnostic, place: &Path) -> bool {
+    diagnostic.is_error()
+        && (diagnostic.path.starts_with(place)
+            || place
+                .parent()
+                .is_some_and(|parent| diagnostic.path == parent))
+}
+
+fn around_place(diagnostic: &Diagnostic, place: &Path) -> bool {
+    diagnostic.is_error()
+        && !diagnostic.path.segments().is_empty()
+        && place.starts_with(&diagnostic.path)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Found {
+    At,
+    Around,
+    Missed,
+}
+
+fn located(report: &Report, mistake: &Mistake) -> Found {
+    let Some(place) = &mistake.place else {
+        let syntax = report
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.is_error() && diagnostic.code.starts_with("syntax."));
+        return if syntax { Found::At } else { Found::Missed };
+    };
+    if report.diagnostics.iter().any(|d| at_place(d, place)) {
+        Found::At
+    } else if report.diagnostics.iter().any(|d| around_place(d, place)) {
+        Found::Around
+    } else {
+        Found::Missed
+    }
+}
+
+fn first_fix_repairs(report: &Report, mistake: &Mistake, facts: &Value) -> (bool, bool) {
+    let Some(place) = &mistake.place else {
+        return (false, false);
+    };
+    let tree = read::json(&mistake.text, &Path::root("spec"))
+        .tree
+        .expect("reads");
+    let first: Option<Fix> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| at_place(diagnostic, place))
+        .flat_map(|diagnostic| &diagnostic.fixes)
+        .next()
+        .cloned()
+        .map(|mut fix| {
+            fix.applicability = Applicability::Certain;
+            fix
+        });
+    let Some(first) = first else {
+        return (false, false);
+    };
+    let applied = fix::apply(&tree, std::slice::from_ref(&first));
+    let text = write::json(&applied.tree, &Path::root("spec")).0;
+    (true, engine_accepts(&text, facts))
+}
+
+fn certain_repairs(mistake: &Mistake, original: &Value, options: &SpecOptions) -> bool {
+    let mut fixing = options.clone();
+    fixing.base.fix = true;
+    let fixed = diagnose_spec(&mistake.text, &fixing);
+    let (Some(text), true) = (fixed.fixed.as_deref(), fixed.valid) else {
+        return false;
+    };
+    let root = Path::root("spec");
+    let base = serde_json::to_string(original).expect("writes");
+    match (read::json(text, &root).tree, read::json(&base, &root).tree) {
+        (Some(fixed), Some(base)) => fixed.same_value(&base),
+        _ => false,
+    }
+}
+
+#[derive(Default, Debug)]
+struct Tally {
+    runs: usize,
+    accepted: usize,
+    located: usize,
+    around: usize,
+    with_fix: usize,
+    repaired: usize,
+}
+
+#[test]
+fn seeded_mistakes_in_specs_are_found_where_they_were_made() {
+    let golden: Value =
+        serde_json::from_str(include_str!("old-specs.golden.json")).expect("golden");
+    let facts = golden["facts"].clone();
+    let options: SpecOptions = serde_json::from_value(json!({"facts": facts})).expect("options");
+    let enums = enum_values(&shape());
+    let mut random = Random(SEED);
+    let mut misses = Vec::new();
+    let mut tallies: Vec<(Class, Tally)> = Class::ALL
+        .iter()
+        .map(|&class| (class, Tally::default()))
+        .collect();
+    for (index, case) in golden["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .enumerate()
+    {
+        let spec = &case["spec"];
+        for _ in 0..RUNS_PER_SPEC {
+            for (class, tally) in &mut tallies {
+                let Some(mistake) = make(*class, spec, &mut random, &enums) else {
+                    continue;
+                };
+                if !class.edits_text() && engine_accepts(&mistake.text, &facts) {
+                    tally.accepted += 1;
+                    continue;
+                }
+                tally.runs += 1;
+                let report = diagnose_spec(&mistake.text, &options);
+                match located(&report, &mistake) {
+                    Found::At => tally.located += 1,
+                    Found::Around => tally.around += 1,
+                    Found::Missed => misses.push(format!(
+                        "{class:?} in case {index} at {:?}: {report:#?}",
+                        mistake.place.as_ref().map(ToString::to_string)
+                    )),
+                }
+                match class.fix() {
+                    Some(Applicability::Certain) => {
+                        tally.with_fix += 1;
+                        if certain_repairs(&mistake, spec, &options) {
+                            tally.repaired += 1;
+                        } else {
+                            misses.push(format!("{class:?} in case {index}: no certain repair"));
+                        }
+                    }
+                    Some(Applicability::Likely) => {
+                        let (with_fix, repaired) = first_fix_repairs(&report, &mistake, &facts);
+                        tally.with_fix += usize::from(with_fix);
+                        tally.repaired += usize::from(repaired);
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+    for (class, tally) in &tallies {
+        println!(
+            "{class:?}: {} runs ({} accepted, not mistakes), {} at the place, {} around it, {} \
+             with a fix, {} repaired",
+            tally.runs, tally.accepted, tally.located, tally.around, tally.with_fix, tally.repaired
+        );
+    }
+    assert!(
+        misses.is_empty(),
+        "{} misses:\n{}",
+        misses.len(),
+        misses.join("\n")
+    );
+}
