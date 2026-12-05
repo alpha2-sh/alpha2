@@ -1191,10 +1191,11 @@ export interface OpenH264Capability {
 }
 
 /**
- * The GPU-resident output path. Its encoder may be absent from `capabilities.encode.video` (on
- * Linux, `h264_vulkan` takes hardware frames only). An export uses this path when the codec
- * matches, no other encoder is pinned, and the size is even and within the extents. Otherwise
- * `auto` falls back to readback and `gpu-required` fails with `GPU_OUTPUT_UNAVAILABLE`.
+ * The GPU-resident output path. Its encoder may be absent from `capabilities.encode.video`
+ * (`h264_vulkan` on Linux and `h264_d3d12va` on Windows take hardware frames only). An export
+ * uses this path when the codec matches, no other encoder is pinned, and the size is even and
+ * within the extents. Otherwise `auto` falls back to readback and `gpu-required` fails with
+ * `GPU_OUTPUT_UNAVAILABLE`.
  */
 export interface GpuOutputPathCapability {
   readonly available: boolean;
