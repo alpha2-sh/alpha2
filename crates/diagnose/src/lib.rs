@@ -6,6 +6,7 @@
 //! renders them as text. Nothing here knows an alpha2 document type: the project and compose
 //! packs in `alpha2-model` and `alpha2-compose` bring their schemas, rules and judges.
 
+pub mod advise;
 pub mod codes;
 mod diagnostic;
 pub mod fix;
@@ -13,8 +14,10 @@ mod path;
 pub mod read;
 pub mod render;
 mod report;
+pub mod run;
 pub mod schema;
 pub mod shape;
+pub mod suggest;
 mod tree;
 pub mod write;
 

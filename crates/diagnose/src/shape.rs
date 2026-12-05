@@ -55,7 +55,6 @@ impl Default for CheckOptions<'_> {
 
 const SHOWN_VALUES: usize = 16;
 
-/// Visits of values allowed per value of the tree when trying the forms of untagged unions.
 const TRIAL_VISITS_PER_NODE: usize = 16;
 
 /// Checks `tree` against `schema` and answers every shape problem found, in walk order.
