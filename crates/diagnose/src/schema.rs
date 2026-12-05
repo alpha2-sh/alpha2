@@ -545,6 +545,28 @@ impl Schema {
         Some(all)
     }
 
+    /// Whether `node` is one of the constants of `id`, when `id` takes only constants; the
+    /// same answer as [`constants`](Self::constants) without collecting them.
+    #[must_use]
+    pub fn constant_match(&self, id: SchemaId, node: &Node) -> Option<bool> {
+        let id = self.resolve(id);
+        let rule = self.node(id);
+        if let Some(constant) = &rule.constant {
+            return Some(constant.same_value(node));
+        }
+        if let Some(choices) = &rule.choices {
+            return Some(choices.iter().any(|choice| choice.same_value(node)));
+        }
+        if rule.forms.is_empty() {
+            return None;
+        }
+        let mut found = false;
+        for form in &rule.forms {
+            found |= self.constant_match(*form, node)?;
+        }
+        Some(found)
+    }
+
     /// The constant of the tag property in one form of a tagged union.
     #[must_use]
     pub fn tag_value(&self, form: SchemaId, tag: &str) -> Option<&Node> {

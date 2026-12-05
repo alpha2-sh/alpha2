@@ -6,7 +6,7 @@ use crate::codes::{
     SHAPE_TOO_MANY, SHAPE_TOO_SHORT, SHAPE_UNKNOWN_FIELD, SHAPE_UNKNOWN_TAG, SHAPE_WRONG_TYPE,
 };
 use crate::diagnostic::{Code, Diagnostic};
-use crate::path::Path;
+use crate::path::{Path, Segment};
 use crate::read::MAX_DEPTH;
 use crate::schema::{Additional, Definition, Format, Schema, SchemaId, Types};
 use crate::tree::{Node, NumberKind, Span, Value};
@@ -77,7 +77,14 @@ pub fn check(
         definition: schema.definition_of(schema.root()),
         parent: None,
     };
-    walker.walk(schema.root(), tree, root, context, &mut out, options.limit);
+    walker.walk(
+        schema.root(),
+        tree,
+        &mut root.clone(),
+        context,
+        &mut out,
+        options.limit,
+    );
     out
 }
 
@@ -212,7 +219,7 @@ impl<'s> Walker<'s, '_> {
         &mut self,
         id: SchemaId,
         node: &Node,
-        path: &Path,
+        path: &mut Path,
         context: Context<'s>,
         out: &mut Vec<Finding>,
         cap: usize,
@@ -385,30 +392,40 @@ impl<'s> Walker<'s, '_> {
         &mut self,
         id: SchemaId,
         node: &Node,
-        path: &Path,
+        path: &mut Path,
         context: Context<'s>,
         out: &mut Vec<Finding>,
         cap: usize,
     ) -> bool {
         let schema = self.schema;
         let rule = schema.node(id);
-        if let Some(constants) = schema.constants(id) {
-            if constants.iter().any(|constant| constant.same_value(node)) {
-                return false;
+        match schema.constant_match(id, node) {
+            Some(true) => return false,
+            Some(false) => {
+                let constants: Vec<Node> = schema
+                    .constants(id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                Self::not_one_of(out, &context, id, node, path, constants.iter());
+                return true;
             }
-            let constants: Vec<Node> = constants.into_iter().cloned().collect();
-            Self::not_one_of(out, &context, id, node, path, constants.iter());
-            return true;
+            None => {}
         }
         if let Some(tag) = &rule.tag {
             return self.tagged(id, tag, node, path, context, out, cap);
         }
-        let mut candidates: Vec<SchemaId> = rule
-            .forms
-            .iter()
-            .copied()
-            .filter(|form| schema.types(*form).admits(node))
-            .collect();
+        let admits = |form: &SchemaId| schema.types(*form).admits(node);
+        if rule.partial_tag.is_none() {
+            let mut admitted = rule.forms.iter().filter(|form| admits(form));
+            if let (Some(only), None) = (admitted.next(), admitted.next()) {
+                let before = out.len();
+                self.walk(*only, node, path, context, out, cap);
+                return out.len() > before;
+            }
+        }
+        let mut candidates: Vec<SchemaId> = rule.forms.iter().copied().filter(admits).collect();
         if let Some(tag) = &rule.partial_tag
             && matches!(node.value, Value::Map(_))
         {
@@ -462,7 +479,7 @@ impl<'s> Walker<'s, '_> {
         id: SchemaId,
         tag: &str,
         node: &Node,
-        path: &Path,
+        path: &mut Path,
         context: Context<'s>,
         out: &mut Vec<Finding>,
         cap: usize,
@@ -534,7 +551,7 @@ impl<'s> Walker<'s, '_> {
         tag: &str,
         forms: &[SchemaId],
         node: &Node,
-        path: &Path,
+        path: &mut Path,
         context: Context<'s>,
         out: &mut Vec<Finding>,
         cap: usize,
@@ -594,7 +611,7 @@ impl<'s> Walker<'s, '_> {
         id: SchemaId,
         forms: &[SchemaId],
         node: &Node,
-        path: &Path,
+        path: &mut Path,
         context: Context<'s>,
         out: &mut Vec<Finding>,
         cap: usize,
@@ -824,7 +841,7 @@ impl<'s> Walker<'s, '_> {
         id: SchemaId,
         items: &[Node],
         node: &Node,
-        path: &Path,
+        path: &mut Path,
         context: Context<'s>,
         out: &mut Vec<Finding>,
         cap: usize,
@@ -880,14 +897,15 @@ impl<'s> Walker<'s, '_> {
                 .copied()
                 .map(Additional::Schema)
                 .or(rule.items);
-            let item_path = path.index(index);
             match item_rule {
                 Some(Additional::Schema(item_id)) => {
                     let inner = Context {
                         definition: context.definition,
                         parent: Some(id),
                     };
-                    self.walk(item_id, item, &item_path, inner, out, cap);
+                    path.push(Segment::Index(index));
+                    self.walk(item_id, item, path, inner, out, cap);
+                    path.pop();
                 }
                 Some(Additional::Denied) => {
                     Self::push(
@@ -896,7 +914,7 @@ impl<'s> Walker<'s, '_> {
                         Problem {
                             code: &SHAPE_TOO_MANY,
                             id,
-                            path: item_path,
+                            path: path.index(index),
                             span: item.span,
                             message: format!(
                                 "{} items where at most {} are allowed.",
@@ -920,7 +938,7 @@ impl<'s> Walker<'s, '_> {
         &mut self,
         id: SchemaId,
         node: &Node,
-        path: &Path,
+        path: &mut Path,
         context: Context<'s>,
         out: &mut Vec<Finding>,
         cap: usize,
@@ -957,7 +975,6 @@ impl<'s> Walker<'s, '_> {
             if out.len() >= cap {
                 return;
             }
-            let entry_path = path.key(entry.key.clone());
             let property = rule.property(&entry.key);
             if property.is_some()
                 && entries[..index]
@@ -970,7 +987,7 @@ impl<'s> Walker<'s, '_> {
                     Problem {
                         code: &SHAPE_REPEATED_FIELD,
                         id,
-                        path: entry_path.clone(),
+                        path: path.key(entry.key.clone()),
                         span: entry.key_span.or(entry.value.span),
                         message: format!(
                             "The field {} is given more than once.",
@@ -988,7 +1005,9 @@ impl<'s> Walker<'s, '_> {
                         definition: context.definition,
                         parent: Some(id),
                     };
-                    self.walk(value_id, &entry.value, &entry_path, inner, out, cap);
+                    path.push(Segment::Key(entry.key.clone()));
+                    self.walk(value_id, &entry.value, path, inner, out, cap);
+                    path.pop();
                 }
                 Some(Additional::Denied) => {
                     Self::push(
@@ -997,7 +1016,7 @@ impl<'s> Walker<'s, '_> {
                         Problem {
                             code: &SHAPE_UNKNOWN_FIELD,
                             id,
-                            path: entry_path,
+                            path: path.key(entry.key.clone()),
                             span: entry.key_span.or(entry.value.span),
                             message: format!("{name} has no field {}.", quote(&entry.key)),
                             data: vec![("field", Node::text(entry.key.clone()))],

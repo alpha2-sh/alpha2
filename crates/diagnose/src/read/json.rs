@@ -11,7 +11,7 @@ use crate::codes::{
     SYNTAX_UNREADABLE,
 };
 use crate::diagnostic::{Diagnostic, Edit, Fix};
-use crate::path::Path;
+use crate::path::{Path, Segment};
 use crate::tree::{Entry, Node, Number, Span, Value};
 use crate::write::quote;
 
@@ -206,7 +206,7 @@ impl Reader<'_> {
             );
             return None;
         }
-        let parsed = self.value(root, 0);
+        let parsed = self.value(&mut root.clone(), 0);
         let tree = match parsed {
             Parsed::Done(node) => Some(node),
             Parsed::Stopped(node) => return node,
@@ -427,7 +427,7 @@ impl Reader<'_> {
         );
     }
 
-    fn value(&mut self, path: &Path, depth: usize) -> Parsed {
+    fn value(&mut self, path: &mut Path, depth: usize) -> Parsed {
         let mark = self.mark();
         match self.peek() {
             None => {
@@ -458,7 +458,7 @@ impl Reader<'_> {
         }
     }
 
-    fn object(&mut self, path: &Path, depth: usize) -> Parsed {
+    fn object(&mut self, path: &mut Path, depth: usize) -> Parsed {
         let mark = self.mark();
         if depth > MAX_DEPTH {
             self.too_deep(path);
@@ -513,8 +513,10 @@ impl Reader<'_> {
             if !self.space(path) {
                 break true;
             }
-            let child = path.key(key.clone());
-            match self.value(&child, depth) {
+            path.push(Segment::Key(key.clone()));
+            let parsed = self.value(path, depth);
+            path.pop();
+            match parsed {
                 Parsed::Done(value) => {
                     previous_end = value.span.map(|span| span.end());
                     entries.push(Entry {
@@ -550,7 +552,7 @@ impl Reader<'_> {
         }
     }
 
-    fn array(&mut self, path: &Path, depth: usize) -> Parsed {
+    fn array(&mut self, path: &mut Path, depth: usize) -> Parsed {
         let mark = self.mark();
         if depth > MAX_DEPTH {
             self.too_deep(path);
@@ -581,8 +583,10 @@ impl Reader<'_> {
             if let Some(end) = previous_end.take() {
                 self.missing_comma(path, end);
             }
-            let child = path.index(items.len());
-            match self.value(&child, depth) {
+            path.push(Segment::Index(items.len()));
+            let parsed = self.value(path, depth);
+            path.pop();
+            match parsed {
                 Parsed::Done(value) => {
                     previous_end = value.span.map(|span| span.end());
                     items.push(value);
