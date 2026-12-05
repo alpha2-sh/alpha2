@@ -2,6 +2,35 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- A schema reference: the project document, the compose spec and the built-in effects,
+  transitions and generators written as Markdown for a person or a model to read, in
+  `schema/reference/`. One file per group holds a section per definition (its description, a
+  table of its fields with their types, defaults and limits, one table per variant of a tagged
+  union), and `index.md` and `index.json` list every definition with a one-line summary and the
+  names it refers to. Its wording and file split are not a contract; the JSON Schemas are.
+- The npm package `alpha2` carries the schemas and the reference as files: `alpha2/schema/*`
+  (`alpha2/schema/project.v1.schema.json`, `alpha2/schema/reference/index.json`, ...) and
+  `alpha2/schema/project.v1.d.ts`, the project document's types as one declaration file.
+- The Python package: `alpha2.schemas` (`project()`, `compose()`, `compose_core()`, `effects()`,
+  `limits()`, `easing_presets()`, `plugin_manifest()`) and `alpha2.reference` (`index()`,
+  `page(path)`, `definition(topic, name)`), read from the package itself.
+- The MCP server's `project_reference` tool: the project document's reference, by group or by
+  definition, for an agent that reads or fixes a project.
+- Each native archive holds the schemas and the reference in `share/alpha2/schema/`, and a release
+  carries them as `alpha2-<version>-schema.tar.gz`, listed in `checksums.sha256`.
+- Every field of the project, compose and effect schemas has a description.
+
+### Changed
+
+- The MCP server's `compose_reference` answers sections of the reference (Markdown, with the names
+  each refers to) instead of slices of the JSON Schema. With no argument it lists the reference's
+  groups, the node types with their summaries, the effects by group, the templates and the themes;
+  `definition` also answers the project types a compose section refers to.
+
 ## [0.9.0] - 2026-12-02
 
 ### Added
