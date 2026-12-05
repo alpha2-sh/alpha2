@@ -16,8 +16,12 @@ use alpha2_media::{Container, ExportAudioCodec, ExportFormatRequest, VideoCodec}
 use alpha2_model::{CURRENT_SCHEMA_VERSION, MAX_PROJECT_JSON_BYTES, Project};
 use alpha2_text::TextRasterizer;
 use alpha2_time::MediaTime;
-use pyo3::exceptions::{PyFileNotFoundError, PyOSError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyFileNotFoundError, PyKeyError, PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+
+mod embedded_schema {
+    include!(concat!(env!("OUT_DIR"), "/schema_files.rs"));
+}
 
 pyo3::create_exception!(
     _native,
@@ -384,6 +388,29 @@ impl TextMeasurer {
     }
 }
 
+/// A file of the engine's `schema/` directory by its path there, such as
+/// `reference/index.json`, as the package was built with it.
+///
+/// # Errors
+/// `KeyError` when the directory has no such file.
+#[pyfunction]
+fn schema_file(path: &str) -> PyResult<&'static str> {
+    embedded_schema::SCHEMA_FILES
+        .iter()
+        .find(|(name, _)| *name == path)
+        .map(|(_, text)| *text)
+        .ok_or_else(|| PyKeyError::new_err(path.to_owned()))
+}
+
+/// The paths of every file of the engine's `schema/` directory, in order.
+#[pyfunction]
+fn schema_files() -> Vec<&'static str> {
+    embedded_schema::SCHEMA_FILES
+        .iter()
+        .map(|(name, _)| *name)
+        .collect()
+}
+
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -410,6 +437,8 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(compose_data_schema, module)?)?;
     module.add_function(wrap_pyfunction!(compose_lint, module)?)?;
     module.add_function(wrap_pyfunction!(compose_core_schema, module)?)?;
+    module.add_function(wrap_pyfunction!(schema_file, module)?)?;
+    module.add_function(wrap_pyfunction!(schema_files, module)?)?;
     module.add("COMPOSE_TEMPLATES", alpha2_compose::templates_json())?;
     module.add_class::<TextMeasurer>()?;
     Ok(())
