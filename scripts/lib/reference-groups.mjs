@@ -472,3 +472,40 @@ export const EFFECT_FILES = [
   },
   { id: "generators", title: "Generators", list: "generators" },
 ];
+
+/**
+ * The diagnostics reference, from `schema/diagnostic-codes.v1.json`: one file of every code,
+ * by layer in this order.
+ */
+export const DIAGNOSTICS_REFERENCE = {
+  topic: "diagnostics",
+  id: "codes",
+  title: "Diagnostic codes",
+  summary:
+    "Every code a diagnosis answers, with its severity, its level and what it means.",
+  layers: [
+    {
+      layer: "syntax",
+      text: "The text is not JSON as written; the reader recovered.",
+    },
+    {
+      layer: "shape",
+      text: "A value does not have the shape its schema states.",
+    },
+    {
+      layer: "load",
+      text: "The engine refuses the project before checking its meaning.",
+    },
+    { layer: "model", text: "A project breaks a rule of the model." },
+    { layer: "lint", text: "A valid document is likely not what was meant." },
+    {
+      layer: "compose",
+      text: "The compose compiler refuses a spec, or was not run on it.",
+    },
+    { layer: "template", text: "A template breaks a rule of templates." },
+    {
+      layer: "manifest",
+      text: "A plugin manifest is refused by its parser or its limits.",
+    },
+  ],
+};

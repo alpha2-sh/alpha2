@@ -1,0 +1,455 @@
+{
+  "$defs": {
+    "Applicability": {
+      "description": "Whether a fix may be applied by a program without asking.",
+      "oneOf": [
+        {
+          "const": "certain",
+          "description": "The document's meaning cannot change: a syntax recovery, an integer's spelling, a key\nspelt another way. The engine applies these when asked.",
+          "type": "string"
+        },
+        {
+          "const": "likely",
+          "description": "Probably right, never applied by the engine.",
+          "type": "string"
+        }
+      ]
+    },
+    "Diagnostic": {
+      "description": "One problem in a document.",
+      "properties": {
+        "also": {
+          "description": "Up to three other places with the same problem.",
+          "items": {
+            "$ref": "#/$defs/Path"
+          },
+          "type": "array"
+        },
+        "code": {
+          "description": "The code, `layer.name`.",
+          "type": "string"
+        },
+        "count": {
+          "default": 1,
+          "description": "How many places have this problem; the others are in `also`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "data": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Fields the code defines: what was found, a limit, the parts of a lint issue."
+        },
+        "excerpt": {
+          "description": "The text of the value it is about, when asked for; at most 400 bytes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fixes": {
+          "default": [],
+          "description": "Changes that fix it.",
+          "items": {
+            "$ref": "#/$defs/Fix"
+          },
+          "type": "array"
+        },
+        "help": {
+          "default": [],
+          "description": "What to do about it; a guess says so.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "level": {
+          "description": "1 for a fact, 2 for a heuristic, 3 for a reviewer's finding.",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "message": {
+          "description": "What is wrong, in one sentence.",
+          "type": "string"
+        },
+        "origin": {
+          "description": "Who found it, when not the engine: a host's or a reviewer's name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/Path",
+          "description": "Where in the document. It names a value that exists in the document read."
+        },
+        "reference": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Reference"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The section of the schema reference about the value."
+        },
+        "severity": {
+          "$ref": "#/$defs/Severity",
+          "description": "How serious it is."
+        },
+        "span": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Span"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where in the text; absent for a document without text."
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Value"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The object it is about, by id: `{\"type\": \"clip\", \"clip\": \"clip-1\"}`."
+        }
+      },
+      "required": [
+        "code",
+        "severity",
+        "level",
+        "path",
+        "message",
+        "help",
+        "fixes",
+        "count"
+      ],
+      "type": "object"
+    },
+    "Edit": {
+      "description": "One change to a document.",
+      "oneOf": [
+        {
+          "description": "Replaces bytes of the text the document was read from; the reader's fixes only.",
+          "properties": {
+            "length": {
+              "description": "Bytes replaced.",
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "offset": {
+              "description": "Byte offset in the text.",
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "op": {
+              "const": "text",
+              "type": "string"
+            },
+            "replacement": {
+              "description": "What goes in their place.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "offset",
+            "length",
+            "replacement"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Replaces the value at `path`.",
+          "properties": {
+            "op": {
+              "const": "replace",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/Path",
+              "description": "The value replaced."
+            },
+            "value": {
+              "$ref": "#/$defs/Value",
+              "description": "The new value."
+            }
+          },
+          "required": [
+            "op",
+            "path",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Renames the key that ends `path`, keeping its value and place.",
+          "properties": {
+            "op": {
+              "const": "rename_key",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/Path",
+              "description": "The entry renamed."
+            },
+            "to": {
+              "description": "The new key.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "path",
+            "to"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Removes the entry or item at `path`.",
+          "properties": {
+            "op": {
+              "const": "remove",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/Path",
+              "description": "What is removed."
+            }
+          },
+          "required": [
+            "op",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Adds `value` at `path`: a new key of an object, or an index of an array, the items from\nit on moved one up.",
+          "properties": {
+            "op": {
+              "const": "insert",
+              "type": "string"
+            },
+            "path": {
+              "$ref": "#/$defs/Path",
+              "description": "Where the value goes; its parent exists."
+            },
+            "value": {
+              "$ref": "#/$defs/Value",
+              "description": "The value."
+            }
+          },
+          "required": [
+            "op",
+            "path",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Moves the value at `from` to `to`, whose parent exists and which is not taken.",
+          "properties": {
+            "from": {
+              "$ref": "#/$defs/Path",
+              "description": "The value moved."
+            },
+            "op": {
+              "const": "move",
+              "type": "string"
+            },
+            "to": {
+              "$ref": "#/$defs/Path",
+              "description": "Where it goes."
+            }
+          },
+          "required": [
+            "op",
+            "from",
+            "to"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Fix": {
+      "description": "A way to fix a diagnostic: edits applied together.",
+      "properties": {
+        "applicability": {
+          "$ref": "#/$defs/Applicability",
+          "description": "Whether a program may apply it without asking."
+        },
+        "edits": {
+          "description": "The edits, applied together.",
+          "items": {
+            "$ref": "#/$defs/Edit"
+          },
+          "type": "array"
+        },
+        "title": {
+          "description": "What the fix does, in a few words.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "title",
+        "applicability",
+        "edits"
+      ],
+      "type": "object"
+    },
+    "Path": {
+      "description": "A place in the document: a root name, then `.key`, `[\"quoted key\"]` and `[index]` steps.",
+      "type": "string"
+    },
+    "Reference": {
+      "description": "A section of the schema reference: a topic and a definition, as\n`schema/reference/index.json` names them.",
+      "properties": {
+        "definition": {
+          "description": "The definition's name.",
+          "type": "string"
+        },
+        "topic": {
+          "description": "`project`, `compose`, `effects`, ...",
+          "type": "string"
+        }
+      },
+      "required": [
+        "topic",
+        "definition"
+      ],
+      "type": "object"
+    },
+    "Severity": {
+      "description": "How serious a diagnostic is. Ordered from most to least serious.",
+      "oneOf": [
+        {
+          "const": "error",
+          "description": "The engine refuses the document.",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "The engine accepts the document, but it is likely not what was meant.",
+          "type": "string"
+        },
+        {
+          "const": "hint",
+          "description": "Information that helps the next step.",
+          "type": "string"
+        }
+      ]
+    },
+    "Span": {
+      "description": "A place in the text a node was read from.",
+      "properties": {
+        "column": {
+          "description": "Column of the first byte, from 1, counted in characters (Unicode scalar values).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "length": {
+          "description": "Length in bytes.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "line": {
+          "description": "Line of the first byte, from 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "offset": {
+          "description": "Byte offset of the first byte, in UTF-8.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "offset",
+        "length",
+        "line",
+        "column"
+      ],
+      "type": "object"
+    },
+    "Value": {
+      "description": "Any JSON value."
+    }
+  },
+  "$id": "https://alpha2.sh/schema/diagnostics.v1.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The answer for one document.",
+  "properties": {
+    "applied": {
+      "description": "The fixes applied to make `fixed`.",
+      "items": {
+        "$ref": "#/$defs/Fix"
+      },
+      "type": "array"
+    },
+    "diagnostics": {
+      "description": "The problems, by place in the text, errors first at one place.",
+      "items": {
+        "$ref": "#/$defs/Diagnostic"
+      },
+      "type": "array"
+    },
+    "document": {
+      "description": "The document kind: `project`, `spec`, `template`, ...",
+      "type": "string"
+    },
+    "fixed": {
+      "description": "The document with every certain fix applied, when asked for; the report is then of it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "omitted": {
+      "description": "How many diagnostics are not answered (past the limit or the collector's capacity).",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "text": {
+      "description": "The plain-text rendering, when asked for.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "valid": {
+      "description": "The engine's verdict; false whenever the reader had to recover.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "document",
+    "valid",
+    "diagnostics",
+    "omitted"
+  ],
+  "title": "alpha2 diagnostics report",
+  "type": "object"
+}

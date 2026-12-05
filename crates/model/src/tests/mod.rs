@@ -13,6 +13,7 @@ mod bounds;
 mod captions;
 mod curves;
 mod diagnose;
+mod diagnose_codes;
 mod documents;
 mod generators;
 mod layouts;

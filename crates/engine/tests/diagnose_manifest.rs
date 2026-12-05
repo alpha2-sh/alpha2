@@ -113,12 +113,59 @@ fn an_oversized_manifest_is_refused_before_it_is_read() {
 }
 
 #[test]
-fn every_manifest_code_is_listed_once() {
-    let mut names: Vec<&str> = MANIFEST_CODES.iter().map(|code| code.name).collect();
-    let count = names.len();
-    names.sort_unstable();
-    names.dedup();
-    assert_eq!(names.len(), count);
+fn another_abi_version_is_refused_alone() {
+    let report = diagnose_manifest(
+        r#"{"id": "a.b", "abi": "alpha2-plugin/2", "kind": 1}"#,
+        &Options::default(),
+    );
+    assert!(!report.valid);
+    let codes: Vec<(&str, String)> = report
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.to_string()))
+        .collect();
+    assert_eq!(
+        codes,
+        [("manifest.unsupported_abi", "plugin_manifest.abi".to_owned())]
+    );
+    let typo = diagnose_manifest(r#"{"abi": "alpha2-plugn/1"}"#, &Options::default());
+    assert!(
+        typo.diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code != "manifest.unsupported_abi")
+    );
+}
+
+#[test]
+fn every_manifest_code_is_emitted_and_every_emitted_code_is_listed() {
+    use alpha2_diagnose::codes::{SHAPE, SYNTAX, catalog};
+    let listed: std::collections::BTreeSet<&str> = catalog(&[SYNTAX, SHAPE, MANIFEST_CODES])
+        .expect("the manifest codes make a catalog")
+        .into_iter()
+        .map(|code| code.name)
+        .collect();
+    let mut texts: Vec<String> = manifests().into_iter().map(|(_, text)| text).collect();
+    texts.push(format!(
+        "{{\"id\": \"{}\"}}",
+        "x".repeat(MAX_MANIFEST_BYTES)
+    ));
+    let mut emitted = std::collections::BTreeSet::new();
+    for text in &texts {
+        for diagnostic in diagnose_manifest(text, &Options::default()).diagnostics {
+            assert!(
+                listed.contains(diagnostic.code.as_str()),
+                "{} is in no table",
+                diagnostic.code
+            );
+            emitted.insert(diagnostic.code);
+        }
+    }
+    let unreached: Vec<&str> = MANIFEST_CODES
+        .iter()
+        .map(|code| code.name)
+        .filter(|name| !emitted.contains(*name))
+        .collect();
+    assert!(unreached.is_empty(), "never emitted: {unreached:?}");
 }
 
 #[test]

@@ -23,7 +23,7 @@ pub static MANIFEST_UNSUPPORTED_ABI: Code = Code {
     name: "manifest.unsupported_abi",
     severity: Severity::Error,
     level: 1,
-    summary: "The manifest names a plugin ABI this build does not implement.",
+    summary: "The manifest names another version of the plugin ABI than this build implements; nothing else was checked.",
 };
 
 /// The manifest parser refuses the manifest.
@@ -87,25 +87,22 @@ impl Pack for ManifestPack {
         })
     }
 
+    fn refuse_tree(&self, tree: &Node, root: &Path) -> Option<Diagnostic> {
+        let entry = tree.entry("abi")?;
+        let abi = entry.value.as_str()?;
+        let (family, _) = alpha2_plugin_abi::ABI.split_once('/')?;
+        let other_version = abi.split_once('/').is_some_and(|(name, _)| name == family);
+        (other_version && abi != alpha2_plugin_abi::ABI)
+            .then(|| unsupported_abi(root.key("abi"), abi).at(entry.value.span))
+    }
+
     fn judge(&self, judged: &Judged<'_>, out: &mut Vec<Finding>) -> bool {
         let diagnostic = match PluginManifest::from_json(judged.written) {
             Ok(_) => return true,
             Err(ManifestError::UnsupportedAbi(abi)) => {
                 let path = judged.root.key("abi");
                 let span = judged.tree.at(&path).and_then(|node| node.span);
-                Diagnostic::new(
-                    &MANIFEST_UNSUPPORTED_ABI,
-                    path,
-                    format!(
-                        "the plugin needs ABI {abi}; this build implements {}",
-                        alpha2_plugin_abi::ABI
-                    ),
-                )
-                .at(span)
-                .data(Node::map([
-                    ("found", Node::text(abi)),
-                    ("implemented", Node::text(alpha2_plugin_abi::ABI)),
-                ]))
+                unsupported_abi(path, &abi).at(span)
             }
             Err(ManifestError::Invalid(why)) => {
                 let path = serde_place(judged, &why)
@@ -119,6 +116,21 @@ impl Pack for ManifestPack {
         }
         false
     }
+}
+
+fn unsupported_abi(path: Path, abi: &str) -> Diagnostic {
+    Diagnostic::new(
+        &MANIFEST_UNSUPPORTED_ABI,
+        path,
+        format!(
+            "the plugin needs ABI {abi}; this build implements {}",
+            alpha2_plugin_abi::ABI
+        ),
+    )
+    .data(Node::map([
+        ("found", Node::text(abi)),
+        ("implemented", Node::text(alpha2_plugin_abi::ABI)),
+    ]))
 }
 
 fn serde_place(judged: &Judged<'_>, why: &str) -> Option<Path> {

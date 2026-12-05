@@ -63,6 +63,22 @@ pub struct Report {
     pub applied: Vec<Fix>,
 }
 
+/// Where the JSON Schema of a [`Report`] is published.
+pub const REPORT_SCHEMA_ID: &str = "https://alpha2.sh/schema/diagnostics.v1.json";
+
+/// The JSON Schema (draft 2020-12) of a [`Report`] as every surface answers it.
+#[cfg(feature = "schema")]
+#[must_use]
+pub fn report_json_schema() -> schemars::Schema {
+    let mut schema = schemars::generate::SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<Report>();
+    schema.insert("$id".to_owned(), REPORT_SCHEMA_ID.into());
+    schema.insert("title".to_owned(), "alpha2 diagnostics report".into());
+    schema
+}
+
 /// Counts by severity, grouped diagnostics counted by their places.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {

@@ -219,23 +219,7 @@ pub fn lint_diagnostic(locator: &Locator<'_>, issue: &LintIssue) -> Diagnostic {
 /// The code of a lint issue, `lint.` and its kind.
 #[must_use]
 pub const fn lint_code(issue: &LintIssue) -> &'static alpha2_diagnose::Code {
-    use LintIssue as L;
-    match issue {
-        L::UnreachedKeyframe { .. } => &codes::LINT_UNREACHED_KEYFRAME,
-        L::HiddenClip { .. } => &codes::LINT_HIDDEN_CLIP,
-        L::ShortTransition { .. } => &codes::LINT_SHORT_TRANSITION,
-        L::OffFrameBoundary { .. } => &codes::LINT_OFF_FRAME_BOUNDARY,
-        L::UnusedSource { .. } => &codes::LINT_UNUSED_SOURCE,
-        L::HdrSource { .. } => &codes::LINT_HDR_SOURCE,
-        L::EmptySubpath { .. } => &codes::LINT_EMPTY_SUBPATH,
-        L::PaintWithoutGeometry { .. } => &codes::LINT_PAINT_WITHOUT_GEOMETRY,
-        L::UnusedCaptionStyle { .. } => &codes::LINT_UNUSED_CAPTION_STYLE,
-        L::StaleData { .. } => &codes::LINT_STALE_DATA,
-        L::ManyShiftedReads { .. } => &codes::LINT_MANY_SHIFTED_READS,
-        L::EmptyTextAnimator { .. } => &codes::LINT_EMPTY_TEXT_ANIMATOR,
-        L::MotionBlurWithoutMotion { .. } => &codes::LINT_MOTION_BLUR_WITHOUT_MOTION,
-        L::HighlightWithoutTimedRuns { .. } => &codes::LINT_HIGHLIGHT_WITHOUT_TIMED_RUNS,
-    }
+    codes::lint_issue_code(issue)
 }
 
 fn lint_message(issue: &LintIssue) -> String {

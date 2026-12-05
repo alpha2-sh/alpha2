@@ -330,3 +330,151 @@ fn a_shared_definition_names_the_project_reference() {
         "{report:#?}"
     );
 }
+
+fn compose_cases() -> Vec<(String, String, Value)> {
+    let corpus: Vec<Value> =
+        serde_json::from_str(&repository_file("tests/cases/diagnose-corpus.json")).expect("corpus");
+    corpus
+        .into_iter()
+        .filter(|case| matches!(case["document"].as_str(), Some("spec" | "template")))
+        .map(|case| {
+            let options = if case["options"].is_null() {
+                json!({})
+            } else {
+                case["options"].clone()
+            };
+            (
+                case["document"].as_str().expect("document").to_owned(),
+                case["text"].as_str().expect("text").to_owned(),
+                options,
+            )
+        })
+        .collect()
+}
+
+fn emitted_codes() -> std::collections::BTreeSet<String> {
+    let mut reports = Vec::new();
+    let golden = golden();
+    let parsed = spec_options(&json!({"facts": golden["facts"]}));
+    for case in golden["cases"].as_array().expect("cases") {
+        reports.push(diagnose_spec(&case["spec"].to_string(), &parsed));
+        for (_, text) in mutations(&case["spec"]) {
+            reports.push(diagnose_spec(&text, &parsed));
+        }
+    }
+    let templates: Vec<Value> =
+        serde_json::from_str(&alpha2_compose::templates_json()).expect("templates");
+    for template in &templates {
+        reports.push(diagnose_template(
+            &template.to_string(),
+            &TemplateOptions::default(),
+        ));
+    }
+    for (document, text, options) in compose_cases() {
+        reports.push(if document == "spec" {
+            diagnose_spec(&text, &spec_options(&options))
+        } else {
+            diagnose_template(
+                &text,
+                &serde_json::from_value(options).expect("template options"),
+            )
+        });
+    }
+    reports
+        .into_iter()
+        .flat_map(|report| report.diagnostics)
+        .map(|diagnostic| diagnostic.code)
+        .collect()
+}
+
+#[test]
+fn every_compose_code_is_emitted_and_every_emitted_code_is_listed() {
+    use alpha2_diagnose::codes::{SHAPE, SYNTAX, catalog};
+    let emitted = emitted_codes();
+    let listed: std::collections::BTreeSet<&str> =
+        catalog(&[SYNTAX, SHAPE, alpha2_compose::diagnose::CODES])
+            .expect("the compose codes make a catalog")
+            .into_iter()
+            .map(|code| code.name)
+            .collect();
+    for code in &emitted {
+        assert!(listed.contains(code.as_str()), "{code} is in no table");
+    }
+    let unreached: Vec<&str> = alpha2_compose::diagnose::CODES
+        .iter()
+        .map(|code| code.name)
+        .filter(|name| !emitted.contains(*name))
+        .collect();
+    assert!(unreached.is_empty(), "never emitted: {unreached:?}");
+}
+
+#[test]
+fn every_reference_names_a_definition_of_the_reference_set() {
+    let index: Value =
+        serde_json::from_str(&repository_file("schema/reference/index.json")).expect("index");
+    let mut known = std::collections::BTreeSet::new();
+    for topic in index["topics"].as_array().expect("topics") {
+        for group in topic["groups"].as_array().expect("groups") {
+            for definition in group["definitions"].as_array().expect("definitions") {
+                let names = std::iter::once(&definition["name"])
+                    .chain(definition["also"].as_array().into_iter().flatten());
+                for name in names {
+                    known.insert((
+                        topic["topic"].as_str().expect("topic").to_owned(),
+                        name.as_str().expect("name").to_owned(),
+                    ));
+                }
+            }
+        }
+    }
+    let corpus: Vec<Value> =
+        serde_json::from_str(&repository_file("tests/cases/diagnose-corpus.json")).expect("corpus");
+    let options = alpha2_model::diagnose::DiagnoseOptions {
+        limit: usize::MAX,
+        ..Default::default()
+    };
+    let mut reports: Vec<Report> = corpus
+        .iter()
+        .filter(|case| case["document"] == "project")
+        .filter_map(|case| case["text"].as_str())
+        .map(|text| alpha2_model::diagnose_project(text, &options))
+        .collect();
+    for (document, text, options) in compose_cases() {
+        reports.push(if document == "spec" {
+            diagnose_spec(&text, &spec_options(&options))
+        } else {
+            diagnose_template(
+                &text,
+                &serde_json::from_value(options).expect("template options"),
+            )
+        });
+    }
+    let golden = golden();
+    let parsed = spec_options(&json!({"facts": golden["facts"]}));
+    for case in golden["cases"].as_array().expect("cases") {
+        for (_, text) in mutations(&case["spec"]) {
+            reports.push(diagnose_spec(&text, &parsed));
+        }
+    }
+    let mut checked = 0;
+    for report in &reports {
+        for diagnostic in &report.diagnostics {
+            assert!(
+                known.contains(&("diagnostics".to_owned(), diagnostic.code.clone())),
+                "{} is not in the reference set",
+                diagnostic.code
+            );
+            if let Some(reference) = &diagnostic.reference {
+                checked += 1;
+                assert!(
+                    known.contains(&(reference.topic.clone(), reference.definition.clone())),
+                    "{}: {}/{} is not in the reference set",
+                    diagnostic.code,
+                    reference.topic,
+                    reference.definition
+                );
+            }
+        }
+    }
+    assert!(checked > 0);
+}

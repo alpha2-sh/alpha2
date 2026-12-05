@@ -417,6 +417,62 @@
     "expect": []
   },
   {
+    "name": "template-without-a-header",
+    "document": "template",
+    "text": "{\n  \"params\": [],\n  \"node\": {\n    \"type\": \"text\",\n    \"text\": \"{{a}}\"\n  }\n}",
+    "valid": false,
+    "expect": [{"code": "template.header", "path": "template"}]
+  },
+  {
+    "name": "template-unknown-param-type",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/p\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"a\",\n      \"type\": \"nope\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"text\",\n    \"text\": \"{{a}}\"\n  }\n}",
+    "valid": false,
+    "expect": [{"code": "template.params", "path": "template.params[0].type"}]
+  },
+  {
+    "name": "template-each-over-a-text-param",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/p\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"stack\",\n    \"children\": {\n      \"$each\": \"title\",\n      \"as\": \"item\",\n      \"do\": {\n        \"type\": \"text\",\n        \"text\": \"{{item}}\"\n      }\n    }\n  }\n}",
+    "valid": false,
+    "expect": [{"code": "template.param_type", "path": "template.node.children"}]
+  },
+  {
+    "name": "template-literal-color",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/p\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"text\",\n    \"text\": \"{{title}}\",\n    \"color\": \"#ff3300\"\n  }\n}",
+    "valid": false,
+    "expect": [{"code": "template.literal_color", "path": "template.node.color"}]
+  },
+  {
+    "name": "template-literal-copy",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/p\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"stack\",\n    \"children\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"{{title}}\"\n      },\n      {\n        \"type\": \"text\",\n        \"text\": \"Hello world\"\n      }\n    ]\n  }\n}",
+    "valid": false,
+    "expect": [{"code": "template.literal_text", "path": "template.node.children[1].text"}]
+  },
+  {
+    "name": "template-bound-node-does-not-parse",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/p\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"stak\",\n    \"text\": \"{{title}}\"\n  }\n}",
+    "valid": false,
+    "expect": [{"code": "template.spec", "path": "template.node.type"}]
+  },
+  {
+    "name": "spec-motions-longer-than-the-node",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"text\",\n    \"text\": \"Hi\",\n    \"duration\": 0.6,\n    \"enter\": {\n      \"type\": \"fade\",\n      \"duration\": 0.5\n    },\n    \"exit\": {\n      \"type\": \"fade\",\n      \"duration\": 0.5\n    }\n  }\n}",
+    "valid": true,
+    "expect": [{"code": "lint.overlapping_motions", "path": "spec.body"}]
+  },
+  {
+    "name": "spec-srt-with-a-block-that-is-not-a-cue",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"captions\",\n    \"srt\": \"1\\n00:00:00,000 --> 00:00:01,000\\nHi\\n\\nnot a cue\\n\\n2\\n00:00:01,000 --> 00:00:02,000\\nYo\\n\"\n  }\n}",
+    "valid": true,
+    "expect": [{"code": "lint.skipped_caption_blocks", "path": "spec.body.srt"}]
+  },
+  {
     "name": "manifest-misspelt-field",
     "document": "plugin_manifest",
     "text": "{\n  \"id\": \"com.example.silence\",\n  \"version\": \"1.0.0\",\n  \"abi\": \"alpha2-plugin/1\",\n  \"kind\": \"extractor\",\n  \"resources\": [\n    {\n      \"name\": \"vad.onnx\",\n      \"url\": \"https://example.com/vad.onnx\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    }\n  ],\n  \"descriptor\": {\n    \"id\": \"com.example.silence\",\n    \"version\": 1,\n    \"input\": {\n      \"media\": \"audio\",\n      \"from\": [\n        \"source\"\n      ],\n      \"format\": \"f32\",\n      \"sample_rate\": 16000,\n      \"channels\": \"mono\",\n      \"block_frames\": 512\n    },\n    \"params_schema\": {\n      \"type\": \"object\"\n    },\n    \"outputs\": [\n      {\n        \"name\": \"silence\",\n        \"kind\": \"intervals\",\n        \"suggest\": \"remove_ranges\"\n      }\n    ]\n  },\n  \"artifcts\": [\n    {\n      \"target\": \"wasm32\",\n      \"type\": \"wasm\",\n      \"url\": \"silence.wasm\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    },\n    {\n      \"target\": \"x86_64-unknown-linux-gnu\",\n      \"type\": \"cdylib\",\n      \"url\": \"libsilence.so\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    }\n  ]\n}",

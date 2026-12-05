@@ -25,7 +25,10 @@ pub use diagnostic::{
     Applicability, Code, Collector, Diagnostic, Edit, Fix, REVIEW_PREFIX, Reference, Severity,
 };
 pub use path::{Path, PathError, Segment};
+#[cfg(feature = "schema")]
+pub use report::report_json_schema;
 pub use report::{
-    Counts, DEFAULT_LIMIT, MAX_ALSO, MAX_EXCERPT_BYTES, Options, Report, excerpt, group, order,
+    Counts, DEFAULT_LIMIT, MAX_ALSO, MAX_EXCERPT_BYTES, Options, REPORT_SCHEMA_ID, Report, excerpt,
+    group, order,
 };
 pub use tree::{Entry, Node, Number, NumberKind, Span, Value};

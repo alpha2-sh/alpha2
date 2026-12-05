@@ -14,8 +14,10 @@ cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-compose \
   --features schema --example emit-compose-schema -- "$fresh" "$fresh/compose-shape.json"
 cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-engine \
   --features schema --example emit-plugin-manifest-schema -- "$fresh" "$fresh/plugin-manifest-shape.json"
+cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-engine \
+  --features schema --example emit-diagnostics-schema -- "$fresh"
 status=0
-for name in project.v1.schema.json project-limits.v1.json easing-presets.v1.json compose.v1.schema.json compose-core.v1.schema.json effects.v1.json plugin-manifest.v1.json; do
+for name in project.v1.schema.json project-limits.v1.json easing-presets.v1.json compose.v1.schema.json compose-core.v1.schema.json effects.v1.json plugin-manifest.v1.json diagnostic-codes.v1.json diagnostics.v1.schema.json; do
   if ! diff -u "$root/schema/$name" "$fresh/$name"; then
     echo "schema/$name is stale; run \`npm run generate:schema\` and commit the result" >&2
     status=1

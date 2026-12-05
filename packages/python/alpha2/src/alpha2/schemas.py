@@ -52,3 +52,13 @@ def easing_presets() -> dict[str, Any]:
 def plugin_manifest() -> dict[str, Any]:
     """The JSON Schema of a plugin manifest, ``plugin-manifest.v1.json``."""
     return _parsed("plugin-manifest.v1.json")
+
+
+def diagnostics() -> dict[str, Any]:
+    """The JSON Schema of a diagnostics report, ``diagnostics.v1.schema.json``."""
+    return _parsed("diagnostics.v1.schema.json")
+
+
+def diagnostic_codes() -> dict[str, Any]:
+    """Every diagnostic code with its severity, level and summary, ``diagnostic-codes.v1.json``."""
+    return _parsed("diagnostic-codes.v1.json")

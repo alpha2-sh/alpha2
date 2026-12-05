@@ -297,3 +297,79 @@ pub static SHAPE: &[&Code] = &[
     &SHAPE_TOO_LONG,
     &SHAPE_TOO_DEEP,
 ];
+
+/// Why [`catalog`] refuses a set of code tables.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CatalogError {
+    /// Two entries share this name.
+    Repeated(&'static str),
+    /// This name is not `layer.name` in lower-case ASCII words joined by `_`.
+    Malformed(&'static str),
+    /// The summary of this code is not ASCII text ending in `.`.
+    Summary(&'static str),
+    /// The level of this code is not 1, 2 or 3.
+    Level(&'static str),
+}
+
+impl std::fmt::Display for CatalogError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Repeated(name) => write!(formatter, "the code {name} is listed twice"),
+            Self::Malformed(name) => write!(formatter, "the code name {name} is malformed"),
+            Self::Summary(name) => write!(formatter, "the summary of {name} is malformed"),
+            Self::Level(name) => write!(formatter, "the level of {name} is not 1, 2 or 3"),
+        }
+    }
+}
+
+impl std::error::Error for CatalogError {}
+
+/// Every code of `tables`, sorted by name: the list a code file is written from.
+///
+/// # Errors
+///
+/// [`CatalogError`] for a name listed twice, a malformed name, a summary that is not ASCII
+/// text ending in `.`, or a level outside 1 to 3.
+pub fn catalog(tables: &[&[&'static Code]]) -> Result<Vec<&'static Code>, CatalogError> {
+    let mut codes: Vec<&'static Code> = tables
+        .iter()
+        .flat_map(|table| table.iter())
+        .copied()
+        .collect();
+    codes.sort_unstable_by_key(|code| code.name);
+    for pair in codes.windows(2) {
+        if pair[0].name == pair[1].name {
+            return Err(CatalogError::Repeated(pair[0].name));
+        }
+    }
+    for code in &codes {
+        if !well_formed(code.name) {
+            return Err(CatalogError::Malformed(code.name));
+        }
+        if !code.summary.is_ascii() || !code.summary.ends_with('.') {
+            return Err(CatalogError::Summary(code.name));
+        }
+        if !(1..=3).contains(&code.level) {
+            return Err(CatalogError::Level(code.name));
+        }
+    }
+    Ok(codes)
+}
+
+fn well_formed(name: &str) -> bool {
+    let word = |part: &str| {
+        !part.is_empty()
+            && part.split('_').all(|piece| {
+                !piece.is_empty()
+                    && piece
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            })
+    };
+    name.split_once('.')
+        .is_some_and(|(layer, rest)| word(layer) && word(rest))
+}
+
+#[cfg(test)]
+#[path = "codes_tests.rs"]
+mod tests;
