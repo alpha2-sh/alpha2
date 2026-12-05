@@ -83,6 +83,10 @@
     "description": "The OpenH264 runtime.",
     "probe": "alpha2_native::openh264_status() is Available"
   },
+  "hardware-gpu": {
+    "description": "A GPU that is not a software rasterizer.",
+    "probe": "the session's capabilities report gpu.softwareRasterizer false"
+  },
   "window-present": {
     "description": "A GPU that presents to the platform's native windows (an app's surface or layer).",
     "probe": "a Player attached to a native window presents its first frame instead of refusing the window"
@@ -236,8 +240,8 @@
     "probe": "reopen_for_ahb_import accepts the product GPU and a hardware decoder renders the fixture into a GPU-sampled image reader"
   },
   "mediacodec-encode-hevc": {
-    "description": "A MediaCodec HEVC encoder.",
-    "probe": "AndroidVideoEncoders::available_codecs() lists hevc"
+    "description": "A MediaCodec HEVC encoder that takes 8-bit 3840x2160 and 10-bit input.",
+    "probe": "AndroidVideoEncoders::available_codecs() lists hevc and an HEVC export at 3840x2160 or 10 bits finds an encoder"
   },
   "mediacodec-encode-vp9": {
     "description": "A MediaCodec VP9 encoder.",

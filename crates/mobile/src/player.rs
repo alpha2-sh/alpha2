@@ -2195,9 +2195,13 @@ mod tests {
 
     #[test]
     fn an_update_reads_only_the_effect_resources_it_changed_and_drops_the_gone() {
-        let renderer = Renderer::new(
-            pollster::block_on(alpha2_gpu::GpuContext::request_product()).expect("a GPU"),
-        );
+        let Some(gpu) = alpha2_test_support::available!(
+            alpha2_test_support::Capability::GpuRenderer,
+            pollster::block_on(alpha2_gpu::GpuContext::request_product())
+        ) else {
+            return;
+        };
+        let renderer = Renderer::new(gpu);
         let tests = std::env::var_os("ALPHA2_TESTS_DIR")
             .map_or_else(
                 || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests"),
