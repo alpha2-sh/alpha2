@@ -2275,6 +2275,422 @@ fn runtime_effect_updates(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>
     assert_eq!(player.frames_presented(), shown);
 }
 
+/// Writes a measurement line where the device runner's log shows it.
+fn measured(line: &str) {
+    use std::io::Write;
+
+    // Rust's test harness captures the print macros only, not writes to the stderr handle.
+    let _ = writeln!(std::io::stderr().lock(), "measured: {line}");
+}
+
+/// Exports `seconds` of evolving fractal noise at `width` by `height` to HEVC at `bits` on the
+/// device's encoder: long-GOP camera-like footage made where the test runs.
+fn noise_footage(name: &str, (width, height): (u32, u32), seconds: i32, bits: u8) -> PathBuf {
+    let end = i64::from(seconds) * alpha2_time::TICKS_PER_SECOND;
+    let float = |value: f64| serde_json::json!({"mode": "constant", "value": {"type": "float", "value": value}});
+    let project = serde_json::json!({
+        "schema_version": 1, "id": name, "name": name,
+        "settings": {"width": width, "height": height, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000},
+        "sources": [{"id": "noise", "kind": "generated", "generator": {"type": "effect",
+            "effect": {"id": "alpha2.generator.fractal-noise", "version": 1, "params": {
+                "scale": float(3.0), "complexity": float(2.5),
+                "evolution": {"mode": "keyframes", "keyframes": [
+                    {"time": 0, "value": {"type": "float", "value": 0.0},
+                        "interpolation": {"type": "linear"}},
+                    {"time": end, "value": {"type": "float", "value": 90.0 * f64::from(seconds)},
+                        "interpolation": {"type": "hold"}}]}}}}}],
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+            {"id": "c", "source_id": "noise", "timeline_range": {"start": 0, "end": end},
+                "source_range": {"start": 0, "end": end}}]}]}
+    });
+    let file = std::env::temp_dir().join(format!("{name}-project.json"));
+    std::fs::write(&file, project.to_string()).expect("project file");
+    let (path, report) = try_export_request(
+        EngineConfig::default(),
+        &file.to_string_lossy(),
+        (&[], &[]),
+        &[],
+        &format!("{name}.mp4"),
+        ExportRequest {
+            video_codec: Some("hevc".into()),
+            bit_depth: (bits == 10).then_some(10),
+            include_audio: false,
+            ..ExportRequest::default()
+        },
+    );
+    let _ = std::fs::remove_file(file);
+    report.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    path
+}
+
+/// A 160 by 90 timeline of a 4K clip from 1 s for 4 s, then 4 s of a portrait 10-bit clip.
+fn pictures_project() -> String {
+    let second = alpha2_time::TICKS_PER_SECOND;
+    serde_json::json!({
+        "schema_version": 1, "id": "pictures", "name": "Pictures",
+        "settings": {"width": 160, "height": 90, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000},
+        "sources": [{"id": "wide", "locator": "asset://wide", "kind": "video"},
+            {"id": "phone", "locator": "asset://phone", "kind": "video"}],
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+            {"id": "a", "source_id": "wide", "timeline_range": {"start": 0, "end": 4 * second},
+                "source_range": {"start": second, "end": 5 * second}},
+            {"id": "b", "source_id": "phone",
+                "timeline_range": {"start": 4 * second, "end": 8 * second},
+                "source_range": {"start": 0, "end": 4 * second}}]}]}
+    })
+    .to_string()
+}
+
+/// The phone clip is the lab's phone footage when it is given, else made here.
+fn pictures_assets() -> HashMap<String, String> {
+    let wide = noise_footage("pictures-wide", (3840, 2160), 6, 8);
+    let phone = std::env::var_os("ALPHA2_PHONE_FOOTAGE").map_or_else(
+        || noise_footage("pictures-phone", (1080, 1920), 5, 10),
+        PathBuf::from,
+    );
+    measured(&format!("pictures phone clip: {}", phone.display()));
+    HashMap::from([
+        ("wide".to_owned(), wide.to_string_lossy().into_owned()),
+        ("phone".to_owned(), phone.to_string_lossy().into_owned()),
+    ])
+}
+
+/// Each picture's arrival on the listener.
+#[derive(Default)]
+struct Arrivals(std::sync::Mutex<Vec<(std::time::Instant, crate::FrameResult)>>);
+
+impl crate::FramesListener for Arrivals {
+    fn on_frame(&self, frame: crate::FrameResult) -> Result<(), crate::ListenerFailure> {
+        self.0
+            .lock()
+            .expect("arrivals")
+            .push((std::time::Instant::now(), frame));
+        Ok(())
+    }
+
+    fn on_failed(
+        &self,
+        index: u32,
+        code: String,
+        reason: String,
+    ) -> Result<(), crate::ListenerFailure> {
+        panic!("picture {index} failed: {code}: {reason}");
+    }
+}
+
+/// Runs `request` and answers its summary and each picture's time in milliseconds, from the call
+/// or the picture before.
+fn timed_pictures(
+    engine: &Alpha2,
+    request: crate::FramesRequest,
+) -> (crate::FramesSummary, Vec<f64>) {
+    let arrivals = Arc::new(Arrivals::default());
+    let started = std::time::Instant::now();
+    let handle = engine
+        .frames(
+            request,
+            Arc::clone(&arrivals) as Arc<dyn crate::FramesListener>,
+        )
+        .expect("frames start");
+    let summary = pollster::block_on(handle.outcome()).expect("frames");
+    let arrivals = arrivals.0.lock().expect("arrivals");
+    let mut last = started;
+    let times = arrivals
+        .iter()
+        .map(|(at, _)| {
+            let took = at.duration_since(last).as_secs_f64() * 1000.0;
+            last = *at;
+            took
+        })
+        .collect();
+    (summary, times)
+}
+
+fn median(values: &[f64]) -> f64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted[sorted.len() / 2]
+}
+
+fn footprint_mib() -> String {
+    let memory = alpha2_os::process_memory();
+    let mib = |bytes: Option<u64>| bytes.map_or("-".to_owned(), |bytes| (bytes >> 20).to_string());
+    format!(
+        "footprint {} MiB, resident {} MiB",
+        mib(memory.footprint_bytes),
+        mib(memory.resident_bytes)
+    )
+}
+
+/// Sixteen timeline pictures 0.5 s apart at 160 by 90, five times on the session's kept renderer
+/// beside an attached `player`, and five times on a new session each, which opens a device per
+/// call as stills did before the session kept one.
+fn timeline_pictures_beside_a_player(
+    engine: &Arc<Alpha2>,
+    assets: &HashMap<String, String>,
+    before_player: &str,
+) {
+    let half = alpha2_time::TICKS_PER_SECOND / 2;
+    let request = || crate::FramesRequest {
+        project_json: pictures_project(),
+        assets: assets.clone(),
+        size: 160,
+        entries: (0..16)
+            .map(|index| crate::FrameEntry {
+                time_ticks: index * half,
+                path: None,
+            })
+            .collect(),
+        ..crate::FramesRequest::default()
+    };
+    let with_player = footprint_mib();
+    let mut kept = Vec::new();
+    let mut first = None;
+    for call in 0..5 {
+        let (summary, times) = timed_pictures(engine, request());
+        assert_eq!((summary.made, summary.failed), (16, 0));
+        assert_eq!(summary.renderer, "gpu");
+        if call == 0 {
+            first = summary.renderer_open_ms;
+            assert!(first.is_some(), "the first call opens the renderer");
+        } else {
+            assert_eq!(
+                summary.renderer_open_ms, None,
+                "call {call} opened a renderer"
+            );
+        }
+        measured(&format!(
+            "pictures kept call {call}: {:.1} ms in all, per picture {:?}; {}",
+            summary.elapsed_ms,
+            times.iter().map(|ms| ms.round()).collect::<Vec<_>>(),
+            footprint_mib()
+        ));
+        kept.extend(times);
+    }
+    assert_eq!(
+        engine.kept().opened(),
+        1,
+        "no renderer opened after the first call"
+    );
+    let with_both = footprint_mib();
+    let mut fresh = Vec::new();
+    for call in 0..5 {
+        let session = Alpha2::new(EngineConfig::default());
+        let (summary, times) = timed_pictures(&session, request());
+        measured(&format!(
+            "pictures new-session call {call}: {:.1} ms in all, renderer opened in {:?} ms; {}",
+            summary.elapsed_ms,
+            summary.renderer_open_ms,
+            footprint_mib()
+        ));
+        fresh.extend(times);
+    }
+    measured(&format!(
+        "pictures median per picture: kept {:.1} ms (warm calls {:.1} ms), new session each call \
+         {:.1} ms; kept renderer opened in {:.1} ms",
+        median(&kept),
+        median(&kept[16..]),
+        median(&fresh),
+        first.unwrap_or_default()
+    ));
+    measured(&format!(
+        "pictures memory: before the player {before_player}; with the player {with_player}; \
+         with the player and the kept renderer {with_both}"
+    ));
+}
+
+/// Each delivered frame of an extraction.
+struct Delivered {
+    descriptor: String,
+    frames: std::sync::Mutex<Vec<crate::ExtractVideoFrame>>,
+}
+
+impl crate::Extractor for Delivered {
+    fn describe(&self) -> String {
+        self.descriptor.clone()
+    }
+
+    fn begin(&self, _context_json: String) -> Result<(), crate::ExtractorFailure> {
+        Ok(())
+    }
+
+    fn pass(&self, _pass: u32, _backward: bool) -> Result<(), crate::ExtractorFailure> {
+        Ok(())
+    }
+
+    fn video(&self, frame: crate::ExtractVideoFrame) -> Result<String, crate::ExtractorFailure> {
+        self.frames.lock().expect("frames").push(frame);
+        Ok("[]".into())
+    }
+
+    fn audio(&self, _block: crate::ExtractAudioBlock) -> Result<String, crate::ExtractorFailure> {
+        Ok("[]".into())
+    }
+
+    fn end(&self) -> Result<String, crate::ExtractorFailure> {
+        Ok("[]".into())
+    }
+}
+
+fn source_project(kind: &str) -> String {
+    serde_json::json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": {"width": 320, "height": 180, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000},
+        "sources": [{"id": "v", "locator": "v", "kind": kind}],
+        "timeline": {"tracks": []}
+    })
+    .to_string()
+}
+
+/// The pictures of source `v` at `file` at `times`, at most `size` on the longer side.
+fn source_pictures(file: &std::path::Path, size: u32, times: &[i64]) -> Vec<crate::FrameResult> {
+    let arrivals = Arc::new(Arrivals::default());
+    let handle = cpu_engine()
+        .frames(
+            crate::FramesRequest {
+                project_json: source_project("video"),
+                assets: HashMap::from([("v".to_owned(), file.to_string_lossy().into_owned())]),
+                from: crate::FramesFrom::Source {
+                    source_id: "v".into(),
+                },
+                size,
+                entries: times
+                    .iter()
+                    .map(|&time_ticks| crate::FrameEntry {
+                        time_ticks,
+                        path: None,
+                    })
+                    .collect(),
+                ..crate::FramesRequest::default()
+            },
+            Arc::clone(&arrivals) as Arc<dyn crate::FramesListener>,
+        )
+        .expect("frames start");
+    let summary = pollster::block_on(handle.outcome()).expect("frames");
+    assert_eq!(summary.renderer, "cpu");
+    let mut pictures = arrivals
+        .0
+        .lock()
+        .expect("arrivals")
+        .drain(..)
+        .map(|(_, frame)| frame)
+        .collect::<Vec<_>>();
+    pictures.sort_by_key(|frame| frame.index);
+    pictures
+}
+
+#[test]
+fn a_source_frame_is_the_picture_an_extractor_is_given() {
+    use crate::extract_cases::{case, request, settled, table};
+    let table = table();
+    let case = case(&table, "digest-source-h264-bt709-copy");
+    let extractor = Arc::new(Delivered {
+        descriptor: case["extractor"]["client"].to_string(),
+        frames: std::sync::Mutex::new(Vec::new()),
+    });
+    let handle = cpu_engine()
+        .extract(
+            request(&table, &case),
+            Arc::clone(&extractor) as Arc<dyn crate::Extractor>,
+        )
+        .expect("started");
+    settled(handle, 60).expect("extraction");
+    let given = extractor.frames.lock().expect("frames");
+    assert!(given.len() >= 2, "{} frames", given.len());
+    let times = given.iter().map(|frame| frame.time).collect::<Vec<_>>();
+    let pictures = source_pictures(&tests_dir().join("corpus/h264-bt709-copy.mp4"), 96, &times);
+    assert_eq!(pictures.len(), given.len());
+    for (frame, picture) in given.iter().zip(&pictures) {
+        assert_eq!(
+            (picture.frame_time_ticks, picture.width, picture.height),
+            (frame.time, frame.width, frame.height)
+        );
+        assert_eq!(frame.format, "rgba8");
+        assert_eq!(
+            picture.pixels, frame.data,
+            "the picture at {} differs",
+            frame.time
+        );
+    }
+}
+
+#[test]
+fn rotated_and_anamorphic_sources_come_displayed() {
+    let corpus = tests_dir().join("corpus");
+    let size = |name: &str| {
+        let picture = &source_pictures(&corpus.join(name), 1000, &[0])[0];
+        (picture.width, picture.height)
+    };
+    assert_eq!(size("h264-bt709-copy.mp4"), (128, 96));
+    assert_eq!(size("h264-bt709-transverse.mp4"), (96, 128));
+    assert_eq!(size("h264-bt709-vui-sar.mp4"), (171, 96));
+}
+
+#[test]
+fn times_past_the_end_answer_the_last_frame() {
+    let file = tests_dir().join("corpus/h264-bt709-copy.mp4");
+    let frame = 4_000;
+    let pictures = source_pictures(
+        &file,
+        96,
+        &[3 * frame + 100, 100_000_000, 1_000_000, 0, 236_000],
+    );
+    let shown = pictures
+        .iter()
+        .map(|picture| picture.frame_time_ticks)
+        .collect::<Vec<_>>();
+    assert_eq!(shown, [3 * frame, 236_000, 236_000, 0, 236_000]);
+    assert_eq!(pictures[1].pixels, pictures[4].pixels);
+    assert_eq!(pictures[2].pixels, pictures[4].pixels);
+}
+
+/// Sixteen pictures of the phone footage 0.5 s apart at 160 pixels, timed.
+#[test]
+fn sixteen_pictures_of_the_phone_footage() {
+    let Some(path) = std::env::var_os("ALPHA2_PHONE_FOOTAGE") else {
+        eprintln!("skipped: ALPHA2_PHONE_FOOTAGE is not set");
+        return;
+    };
+    let half = alpha2_time::TICKS_PER_SECOND / 2;
+    let engine = cpu_engine();
+    let mut times = Vec::new();
+    for call in 0..3 {
+        let (summary, took) = timed_pictures(
+            &engine,
+            crate::FramesRequest {
+                project_json: source_project("video"),
+                assets: HashMap::from([("v".to_owned(), path.to_string_lossy().into_owned())]),
+                from: crate::FramesFrom::Source {
+                    source_id: "v".into(),
+                },
+                size: 160,
+                entries: (0..16)
+                    .map(|index| crate::FrameEntry {
+                        time_ticks: index * half,
+                        path: None,
+                    })
+                    .collect(),
+                ..crate::FramesRequest::default()
+            },
+        );
+        assert_eq!((summary.made, summary.failed), (16, 0));
+        measured(&format!(
+            "source pictures call {call}: {:.1} ms in all, per picture {:?}",
+            summary.elapsed_ms,
+            took.iter().map(|ms| ms.round()).collect::<Vec<_>>()
+        ));
+        times.extend(took);
+    }
+    measured(&format!(
+        "source pictures median per picture: {:.1} ms; {}",
+        median(&times),
+        footprint_mib()
+    ));
+}
+
 /// Writes `seconds` of 16-bit mono silence at `rate` as a WAV file.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn write_silence(path: &std::path::Path, rate: u32, seconds: u32) {
@@ -2645,6 +3061,24 @@ mod reader_window {
             &|| reader.latest_mean(),
         );
         player.end();
+    }
+
+    #[test]
+    fn timeline_pictures_are_made_on_the_kept_renderer_beside_a_player() {
+        let engine = Alpha2::new(EngineConfig::default());
+        let assets = super::pictures_assets();
+        let before = super::footprint_mib();
+        let request = crate::PlayerRequest {
+            project_json: super::pictures_project(),
+            assets: assets.clone(),
+            ..crate::PlayerRequest::default()
+        };
+        on_window(Arc::clone(&engine), request, |_, _, _| {
+            super::timeline_pictures_beside_a_player(&engine, &assets, &before);
+        });
+        for path in assets.values() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     #[test]
@@ -3111,6 +3545,24 @@ mod metal_layer {
         );
         test(&player, &|seconds, done| wait_for(seconds, done), &|| None);
         player.end();
+    }
+
+    #[test]
+    fn timeline_pictures_are_made_on_the_kept_renderer_beside_a_player() {
+        let engine = Alpha2::new(EngineConfig::default());
+        let assets = super::pictures_assets();
+        let before = super::footprint_mib();
+        let request = crate::PlayerRequest {
+            project_json: super::pictures_project(),
+            assets: assets.clone(),
+            ..crate::PlayerRequest::default()
+        };
+        on_layer(Arc::clone(&engine), request, |_, _, _| {
+            super::timeline_pictures_beside_a_player(&engine, &assets, &before);
+        });
+        for path in assets.values() {
+            let _ = std::fs::remove_file(path);
+        }
     }
 
     #[test]

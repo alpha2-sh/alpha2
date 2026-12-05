@@ -102,6 +102,19 @@ pub struct StillsRequest {
     /// definition that does not compile fails the request when the project draws it.
     #[uniffi(default = None)]
     pub effects_json: Option<String>,
+    /// The canvas size the project is drawn at, as the desktop host's still `size`; the
+    /// project's when unset. 1 to 16384 pixels each way, odd sizes too.
+    #[uniffi(default = None)]
+    pub size: Option<StillSize>,
+}
+
+/// A still's size in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct StillSize {
+    /// Pixels across.
+    pub width: u32,
+    /// Pixels down.
+    pub height: u32,
 }
 
 /// A font set with [`Alpha2::set_fonts`], with the family names text finds it by.
@@ -268,6 +281,7 @@ impl Alpha2 {
             paused: Arc::new(PauseGate::default()),
             budgets: Mutex::new(Vec::new()),
             measurer: crate::services::Measurer::default(),
+            kept: Arc::default(),
         })
     }
 
@@ -290,6 +304,11 @@ impl Alpha2 {
 
     pub(crate) fn platform(&self) -> Arc<dyn Platform> {
         Arc::clone(&self.platform)
+    }
+
+    /// The renderer stills, frames and timeline extraction draw on.
+    pub(crate) fn kept(&self) -> Arc<crate::kept::KeptSlot> {
+        Arc::clone(&self.kept)
     }
 
     /// The platform's video decoders, when it has any.
@@ -347,6 +366,7 @@ pub struct Alpha2 {
     /// The frame budgets of running exports, still runs and previews.
     budgets: Mutex<Vec<FrameBudget>>,
     measurer: crate::services::Measurer,
+    kept: Arc<crate::kept::KeptSlot>,
 }
 
 #[uniffi::export]
@@ -363,6 +383,7 @@ impl Alpha2 {
             paused: Arc::new(PauseGate::default()),
             budgets: Mutex::new(Vec::new()),
             measurer: crate::services::Measurer::default(),
+            kept: Arc::default(),
         })
     }
 
@@ -402,8 +423,9 @@ impl Alpha2 {
     }
 
     /// Renders frames to 8-bit sRGB RGBA PNG files, as an export draws them before encoding,
-    /// and returns the stills result JSON. Runs on the calling thread, and blocks there while the
-    /// session is paused: call it off the main one.
+    /// and returns the stills result JSON. Draws on the renderer the session keeps between calls,
+    /// after any other call or extraction that holds it. Runs on the calling thread, and blocks
+    /// there while the session is paused: call it off the main one.
     ///
     /// # Errors
     /// [`Alpha2Error::InvalidInput`] for an invalid project or request, else what rendering or
@@ -416,11 +438,11 @@ impl Alpha2 {
         if request.stills.is_empty() {
             return Err(Alpha2Error::invalid("stills names no frame"));
         }
+        check_still_size(request.size)?;
         crate::stills::render(
             &request,
             &self.paused,
-            &self.config,
-            &self.fonts(),
+            (&self.kept, &self.config, &self.fonts()),
             self.video_backends(),
             self.decode_preference(),
             &self.frame_budget(DEFAULT_VIDEO_FRAME_BYTES),
@@ -471,9 +493,11 @@ impl Alpha2 {
     }
 
     /// Holds exports, stills, extractions and previews before their next GPU work until
-    /// [`Self::resume`]. Call it when the app leaves the foreground, where iOS runs no GPU work.
+    /// [`Self::resume`], and lets go of the renderer stills and frames keep between calls. Call it
+    /// when the app leaves the foreground, where iOS runs no GPU work.
     pub fn pause(&self) {
         self.paused.set(true);
+        self.kept.discard();
     }
 
     /// Lets paused work continue; call when the app returns to the foreground.
@@ -481,10 +505,12 @@ impl Alpha2 {
         self.paused.set(false);
     }
 
-    /// Halves the decoded frames running work keeps, evicting at its next frame; call on a
-    /// system memory warning (`didReceiveMemoryWarning` on iOS, `onTrimMemory` on Android).
-    /// Work started later sizes itself from the memory free then.
+    /// Halves the decoded frames running work keeps, evicting at its next frame, and lets go of
+    /// the renderer stills and frames keep between calls; call on a system memory warning
+    /// (`didReceiveMemoryWarning` on iOS, `onTrimMemory` on Android). Work started later sizes
+    /// itself from the memory free then.
     pub fn memory_warning(&self) {
+        self.kept.discard();
         let mut budgets = self
             .budgets
             .lock()
@@ -604,6 +630,18 @@ pub(crate) const fn decode_preference(
         VideoDecodeMode::Hardware => DecodePreference::Hardware,
         VideoDecodeMode::Software => DecodePreference::Software,
     }
+}
+
+/// Refuses a still size outside the desktop host's bounds, with its text.
+pub(crate) fn check_still_size(size: Option<StillSize>) -> Result<(), Alpha2Error> {
+    let fits = |pixels: u32| (1..=alpha2_model::MAX_CANVAS_DIMENSION).contains(&pixels);
+    if size.is_some_and(|size| !fits(size.width) || !fits(size.height)) {
+        return Err(Alpha2Error::invalid(format!(
+            "a still's size is 1 to {} pixels each way",
+            alpha2_model::MAX_CANVAS_DIMENSION
+        )));
+    }
+    Ok(())
 }
 
 /// Why `project_json` does not load as a project; empty when it does.

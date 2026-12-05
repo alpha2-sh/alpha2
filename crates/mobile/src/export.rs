@@ -170,7 +170,12 @@ pub(crate) enum Drawing {
 }
 
 impl Drawing {
-    pub(crate) fn open(mode: RendererMode, frames: VideoFrameMode) -> Result<Self, Alpha2Error> {
+    /// Opens the renderer `mode` asks for; a GPU device's diagnostics also go to `log`.
+    pub(crate) fn open(
+        mode: RendererMode,
+        frames: VideoFrameMode,
+        log: Option<&Arc<alpha2_gpu::GpuDiagnosticLog>>,
+    ) -> Result<Self, Alpha2Error> {
         let cpu = |unavailable| {
             let threads = std::thread::available_parallelism().map_or(2, usize::from);
             Self::Cpu(Box::new(CpuRenderer::new(threads)), unavailable)
@@ -181,8 +186,12 @@ impl Drawing {
         match pollster::block_on(alpha2_gpu::GpuContext::request_product()) {
             Ok(gpu) => {
                 let (gpu, frames) = crate::zero_copy::open(gpu, frames == VideoFrameMode::Auto);
-                gpu.set_diagnostic_handler(|diagnostic| {
+                let log = log.cloned();
+                gpu.set_diagnostic_handler(move |diagnostic| {
                     alpha2_os::diagnostic!("alpha2 export: GPU: {diagnostic}");
+                    if let Some(log) = &log {
+                        log.push(diagnostic);
+                    }
                 });
                 let mut renderer = Renderer::new(gpu);
                 // The CPU renderer has the built-in effects; the GPU one compiles them here.
@@ -247,12 +256,31 @@ impl Drawing {
         }
     }
 
-    fn register_lut3d(&mut self, id: &str, data: &alpha2_render::Lut3dData) -> Result<(), String> {
+    pub(crate) fn register_lut3d(
+        &mut self,
+        id: &str,
+        data: &alpha2_render::Lut3dData,
+    ) -> Result<(), String> {
         match self {
             Self::Gpu(renderer, _) => renderer.register_lut3d(id, data),
             Self::Cpu(renderer, _) => renderer.register_lut3d(id, data),
         }
         .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn unregister_resource(&self, id: &str) {
+        match self {
+            Self::Gpu(renderer, _) => renderer.unregister_effect_resource(id),
+            Self::Cpu(renderer, _) => renderer.unregister_effect_resource(id),
+        };
+    }
+
+    /// Whether the GPU device can no longer run work.
+    pub(crate) fn gpu_lost(&self) -> bool {
+        match self {
+            Self::Gpu(renderer, _) => renderer.gpu_lost().is_some(),
+            Self::Cpu(..) => false,
+        }
     }
 }
 
@@ -351,7 +379,7 @@ fn attempt(
         .collect::<HashMap<_, _>>();
 
     hold(job)?;
-    let mut drawing = Drawing::open(job.config.renderer, job.config.video_frames)?;
+    let mut drawing = Drawing::open(job.config.renderer, job.config.video_frames, None)?;
     export_options::check_intermediate(pixels, drawing.intermediate_format())?;
     register_resources(&project, &assets, &mut drawing)?;
     let mut runtime = crate::effects::RuntimeEffects::default();
@@ -1944,7 +1972,7 @@ mod tests {
         output: &Path,
         request: crate::ExportRequest,
     ) -> Result<serde_json::Value, Alpha2Error> {
-        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
+        let tests = crate::extract_cases::tests_dir();
         let wav = output.with_extension("tone.wav");
         tone_wav(&wav);
         let path = |path: &Path| path.to_string_lossy().into_owned();
