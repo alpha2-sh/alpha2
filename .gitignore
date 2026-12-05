@@ -3,6 +3,7 @@
 /node_modules/
 /packages/js/*/dist/
 /packages/js/*/wasm/
+/packages/js/*/schema/
 *.wasm
 *.wasm.map
 .DS_Store
