@@ -325,6 +325,7 @@ class Alpha2Test {
                 val events = async { player.events().takeWhile { it !is PlayerEvent.Paused }.toList() }
                 yield()
                 player.setAudioLevels(true)
+                player.setPreviewScale(1.0f)
                 player.play()
                 player.pause()
                 val seen = withTimeout(20_000) { events.await() }

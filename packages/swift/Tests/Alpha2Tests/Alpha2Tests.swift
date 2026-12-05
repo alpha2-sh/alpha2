@@ -122,6 +122,7 @@ final class Alpha2Tests: XCTestCase {
         ))
         let events = player.events()
         player.setAudioLevels(enabled: true)
+        try player.setPreviewScale(scale: 1.0)
         player.play()
         player.pause()
         var seen: [PlayerEvent] = []

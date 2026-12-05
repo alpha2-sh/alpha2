@@ -89,6 +89,9 @@ All notable changes to this project are documented in this file.
   browser's `subscribeAudioLevels` does: each mixed block's peak and RMS per channel for every
   track and bus and the master reach the listener as `PlayerEvent.AudioLevels` when the block is
   heard; a seek drops the levels of what was mixed and not played.
+- `PlayerRequest.previewScale` and `Player.setPreviewScale(scale)` on iOS and Android set the
+  size the preview renders at relative to the project's, with the browser preview's range
+  (0, 8] and default 0.5; a change drops the frames prepared at the old size and draws again.
 - Runtime WGSL effects on iOS and Android. `ExportRequest`, `StillsRequest`, `ExtractRequest` and
   `PlayerRequest` take `effectsJson`, the desktop host's `effects` as a JSON array, and register the
   definitions as the desktop host does: one id and version defined twice differently is refused, a

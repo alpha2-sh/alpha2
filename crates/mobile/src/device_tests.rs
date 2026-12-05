@@ -2191,6 +2191,54 @@ fn runtime_effect_request(body: &str) -> crate::PlayerRequest {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+fn a_preview_scale_keeps_the_picture(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>) {
+    let project: Value =
+        serde_json::from_str(&video_request(120_000, None).project_json).expect("project");
+    let settings = &project["settings"];
+    let size = |scale: f64| {
+        let side = |name: &str| {
+            let pixels = settings[name].as_f64().expect("size") * scale;
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                reason = "a scaled test project side is a small positive number"
+            )]
+            let pixels = pixels.round().max(1.0) as u32;
+            pixels
+        };
+        Some((side("width"), side("height")))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(player.rendered_size(), size(0.5));
+    let half = mean();
+    for scale in [0.25_f32, 1.0] {
+        let shown = player.frames_presented();
+        player.set_preview_scale(scale).expect("scale");
+        assert!(
+            wait(10, &|| player.frames_presented() > shown),
+            "{:?}",
+            player.last_error()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(player.rendered_size(), size(f64::from(scale)));
+        let seen = mean();
+        eprintln!("preview scale {scale}: mean {seen:?}, at 0.5 {half:?}");
+        if let (Some(half), Some(seen)) = (half, seen) {
+            for channel in 0..3 {
+                assert!(
+                    (half[channel] - seen[channel]).abs() < 8.0,
+                    "{seen:?} at {scale} against {half:?}"
+                );
+            }
+        }
+    }
+    for scale in [0.0, 8.5, f32::NAN] {
+        assert!(player.set_preview_scale(scale).is_err(), "{scale}");
+    }
+    assert_eq!(player.last_error(), None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 fn runtime_effect_updates(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>) {
     std::thread::sleep(std::time::Duration::from_millis(200));
     let red = mean();
@@ -2641,6 +2689,15 @@ mod reader_window {
             Alpha2::new(EngineConfig::default()),
             super::tone_and_silence_request(),
             |player, wait, _| super::levels_of_a_tone_and_a_silent_track(player, wait),
+        );
+    }
+
+    #[test]
+    fn a_preview_scale_changes_the_render_size_and_keeps_the_picture() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, mean| super::a_preview_scale_keeps_the_picture(player, wait, mean),
         );
     }
 
@@ -3098,6 +3155,15 @@ mod metal_layer {
             Alpha2::new(EngineConfig::default()),
             super::tone_and_silence_request(),
             |player, wait, _| super::levels_of_a_tone_and_a_silent_track(player, wait),
+        );
+    }
+
+    #[test]
+    fn a_preview_scale_changes_the_render_size_and_keeps_the_picture() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::video_request(120_000, None),
+            |player, wait, mean| super::a_preview_scale_keeps_the_picture(player, wait, mean),
         );
     }
 

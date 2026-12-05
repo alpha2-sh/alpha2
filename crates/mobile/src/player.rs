@@ -59,7 +59,7 @@ const PREVIEW_FRAME_BYTES: u64 = 256 << 20;
 const PREVIEW_PROVIDER_BYTES: u64 = 256 << 20;
 
 /// What [`Player::new`] previews.
-#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, Default, PartialEq, uniffi::Record)]
 pub struct PlayerRequest {
     /// The project, as project JSON.
     pub project_json: String,
@@ -80,6 +80,11 @@ pub struct PlayerRequest {
     /// frames that draw it; an update that repeats one unchanged keeps its compiled pipelines.
     #[uniffi(default = None)]
     pub effects_json: Option<String>,
+    /// The size the preview renders at relative to the project's, in `(0, 8]`: 0.5 when absent.
+    /// An update that leaves it out keeps the scale in use, which [`Player::set_preview_scale`]
+    /// also changes.
+    #[uniffi(default = None)]
+    pub preview_scale: Option<f32>,
 }
 
 /// How [`Player::play_with`] plays.
@@ -153,8 +158,13 @@ impl PlayOptions {
     }
 }
 
-fn preview_quality(request: &PlayerRequest) -> QualityProfile {
+fn preview_quality(request: &PlayerRequest, in_use: Option<f32>) -> QualityProfile {
     let preview = QualityProfile::preview();
+    let scale = request
+        .preview_scale
+        .or(in_use)
+        .unwrap_or(preview.resolution_scale);
+    let preview = preview.with_resolution_scale(scale);
     match request.shutter_samples {
         Some(samples) => preview.with_shutter_samples(Some(samples)),
         None => preview,
@@ -178,18 +188,32 @@ enum Command {
     Play(PlayOptions),
     Pause,
     AudioLevels(bool),
+    PreviewScale(f32),
 }
 
 /// The commands that leave the same end state as `commands` applied in order: every seek, resize
 /// and update but the last of its kind is dropped, the rest keep their order. A seek only sets the
 /// position and draws, a resize only sets the size and draws, and an update replaces the whole
 /// project shown.
+fn check_scale(scale: f32) -> Result<(), Alpha2Error> {
+    QualityProfile::preview()
+        .with_resolution_scale(scale)
+        .validate()
+        .map_err(|_| {
+            Alpha2Error::invalid(format!(
+                "the preview scale {scale} is not in (0, {}]",
+                QualityProfile::MAX_RESOLUTION_SCALE
+            ))
+        })
+}
+
 fn coalesce(commands: Vec<Command>) -> Vec<Command> {
     let last = |kind: fn(&Command) -> bool| commands.iter().rposition(kind);
     let last_seek = last(|command| matches!(command, Command::Seek(..)));
     let last_resize = last(|command| matches!(command, Command::Resize { .. }));
     let last_update = last(|command| matches!(command, Command::Update(..)));
     let last_levels = last(|command| matches!(command, Command::AudioLevels(..)));
+    let last_scale = last(|command| matches!(command, Command::PreviewScale(..)));
     commands
         .into_iter()
         .enumerate()
@@ -198,6 +222,7 @@ fn coalesce(commands: Vec<Command>) -> Vec<Command> {
             Command::Resize { .. } => Some(*index) == last_resize,
             Command::Update(..) => Some(*index) == last_update,
             Command::AudioLevels(..) => Some(*index) == last_levels,
+            Command::PreviewScale(..) => Some(*index) == last_scale,
             _ => true,
         })
         .map(|(_, command)| command)
@@ -216,6 +241,8 @@ struct Shared {
     content_end: AtomicI64,
     #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
     shortfall: AtomicU64,
+    #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
+    rendered: Mutex<Option<(u32, u32)>>,
     error: Mutex<Option<String>>,
     events: Notifier,
     /// Set when the player ends: work stops at its next check and no further command runs.
@@ -374,6 +401,17 @@ impl Player {
         self.send(Command::Pause);
     }
 
+    /// Renders the preview at `scale` times the project's size from the next frame on, as
+    /// [`PlayerRequest::preview_scale`]; the frames prepared at the old size are dropped.
+    ///
+    /// # Errors
+    /// [`Alpha2Error::InvalidInput`] for a scale that is not in `(0, 8]`.
+    pub fn set_preview_scale(&self, scale: f32) -> Result<(), Alpha2Error> {
+        check_scale(scale)?;
+        self.send(Command::PreviewScale(scale));
+        Ok(())
+    }
+
     /// Measures the sound while playing and sends the listener a
     /// [`PlayerEvent::AudioLevels`] for each block as it is heard, or stops. Off at first.
     pub fn set_audio_levels(&self, enabled: bool) {
@@ -464,6 +502,15 @@ impl Player {
         self.shared.shortfall.load(Ordering::Acquire)
     }
 
+    #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
+    pub(crate) fn rendered_size(&self) -> Option<(u32, u32)> {
+        *self
+            .shared
+            .rendered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn send(&self, command: Command) {
         if let Some(commands) = self
             .commands
@@ -518,7 +565,10 @@ impl Showing {
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         let snapshot = EngineProject::new(project.clone())
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
-        preview_quality(&request)
+        if let Some(scale) = request.preview_scale {
+            check_scale(scale)?;
+        }
+        preview_quality(&request, None)
             .validate()
             .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
         let rate = project.settings.frame_rate;
@@ -899,6 +949,7 @@ struct State {
     showing: Showing,
     output: Option<Output>,
     frames: FramePlayer<RenderedTexture>,
+    quality: QualityProfile,
     cache: Option<SourceFrameCache>,
     sources: StreamSources<OpenSource>,
     providers: Arc<ProviderMedia>,
@@ -1047,7 +1098,8 @@ impl State {
         let providers = Arc::new(showing.providers());
         Self {
             output: None,
-            frames: FramePlayer::new(preview_quality(&showing.request)).unwrap_or_default(),
+            frames: FramePlayer::new(preview_quality(&showing.request, None)).unwrap_or_default(),
+            quality: preview_quality(&showing.request, None),
             cache: None,
             sources: sources(session, &showing, Arc::clone(&providers), None),
             providers,
@@ -1376,6 +1428,16 @@ impl State {
                     sounding: shared.sounding.load(Ordering::Acquire),
                 });
             }
+            Command::PreviewScale(scale) => {
+                self.quality = self.quality.with_resolution_scale(scale);
+                if let Some(cache) = self.cache.as_mut() {
+                    cache.clear();
+                }
+                self.frames = FramePlayer::new(self.quality).unwrap_or_default();
+                if !self.playing() {
+                    self.show(session, shared, &shared.stop);
+                }
+            }
             Command::AudioLevels(enabled) => {
                 self.levels = enabled;
                 if let Some(audio) = self.audio.as_ref() {
@@ -1497,9 +1559,17 @@ impl State {
         let time = self.position;
         let showing = &self.showing;
         let snapshot = &showing.snapshot;
-        let size = QualityProfile::preview()
+        let size = self
+            .quality
             .render_size(&showing.project.settings)
             .map_err(|error| error.to_string())?;
+        #[cfg(all(test, any(target_os = "android", target_os = "ios")))]
+        {
+            *shared
+                .rendered
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some((size.width, size.height));
+        }
         let color = alpha2_engine::color_policy(&showing.project.settings.color);
         let needs = snapshot
             .frame_needs(time)
@@ -1594,7 +1664,14 @@ impl State {
         if !same_fonts(&self.showing.fonts, &next.fonts) {
             self.texts = text_textures(&next.fonts, shared);
         }
-        self.frames = FramePlayer::new(preview_quality(&next.request)).unwrap_or_default();
+        let quality = preview_quality(&next.request, Some(self.quality.resolution_scale));
+        if quality.resolution_scale.to_bits() != self.quality.resolution_scale.to_bits()
+            && let Some(cache) = self.cache.as_mut()
+        {
+            cache.clear();
+        }
+        self.quality = quality;
+        self.frames = FramePlayer::new(quality).unwrap_or_default();
         let playing = self.run.as_ref().map(|run| run.options);
         let now = if playing.is_some() {
             self.clock_time()
@@ -1818,6 +1895,7 @@ mod tests {
                 Command::Play(_) => "play".into(),
                 Command::Pause => "pause".into(),
                 Command::AudioLevels(enabled) => format!("levels {enabled}"),
+                Command::PreviewScale(scale) => format!("scale {scale}"),
             })
             .collect()
     }
@@ -2272,15 +2350,47 @@ mod tests {
     #[test]
     fn a_request_caps_the_previews_shutter_samples() {
         let quality = |shutter_samples| {
-            preview_quality(&PlayerRequest {
-                shutter_samples,
-                ..PlayerRequest::default()
-            })
+            preview_quality(
+                &PlayerRequest {
+                    shutter_samples,
+                    ..PlayerRequest::default()
+                },
+                None,
+            )
         };
         assert_eq!(quality(None), QualityProfile::preview());
         assert_eq!(quality(None).shutter_samples, Some(8));
         assert_eq!(quality(Some(0)).shutter_samples, Some(0));
         assert_eq!(quality(Some(64)).validate(), Ok(()));
         assert!(quality(Some(65)).validate().is_err());
+    }
+
+    #[test]
+    fn a_scale_outside_its_range_is_refused() {
+        for scale in [0.0, -0.5, 8.01, f32::NAN, f32::INFINITY] {
+            assert!(
+                matches!(check_scale(scale), Err(Alpha2Error::InvalidInput { .. })),
+                "{scale}"
+            );
+            let request = PlayerRequest {
+                project_json: project_json(&[]),
+                preview_scale: Some(scale),
+                ..PlayerRequest::default()
+            };
+            assert!(Showing::new(request, Vec::new(), 0).is_err(), "{scale}");
+        }
+        for scale in [0.01, 0.25, 1.0, 8.0] {
+            assert!(check_scale(scale).is_ok(), "{scale}");
+        }
+        let scaled = |request: Option<f32>, in_use| {
+            let request = PlayerRequest {
+                preview_scale: request,
+                ..PlayerRequest::default()
+            };
+            preview_quality(&request, in_use).resolution_scale
+        };
+        assert_eq!(scaled(None, None), 0.5);
+        assert_eq!(scaled(None, Some(2.0)), 2.0);
+        assert_eq!(scaled(Some(0.25), Some(2.0)), 0.25);
     }
 }
