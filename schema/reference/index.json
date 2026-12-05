@@ -1398,6 +1398,2431 @@
           ]
         }
       ]
+    },
+    {
+      "topic": "compose",
+      "groups": [
+        {
+          "id": "spec",
+          "title": "The spec and its settings",
+          "summary": "The spec's root, its canvas, loudness and theme, and the list of node types.",
+          "file": "compose/spec.md",
+          "definitions": [
+            {
+              "name": "VideoSpec",
+              "summary": "A whole video: a body, what is drawn over it, and what plays under it.",
+              "refers_to": [
+                "Node",
+                "Canvas",
+                "Loudness",
+                "Shutter",
+                "ThemeChoice"
+              ]
+            },
+            {
+              "name": "Node",
+              "summary": "One part of a video.",
+              "refers_to": [
+                "sequence",
+                "stack",
+                "grid",
+                "media",
+                "text",
+                "color",
+                "generator",
+                "captions",
+                "audio",
+                "slideshow",
+                "captioned_video",
+                "music_bed",
+                "counter",
+                "group",
+                "adjustment",
+                "shape",
+                "matte",
+                "mask",
+                "box",
+                "alpha2/circle-reveal",
+                "alpha2/wipe-reveal",
+                "title",
+                "title_card",
+                "lower_third",
+                "end_card",
+                "logo",
+                "reframe",
+                "comparison_grid",
+                "owner/name"
+              ]
+            },
+            {
+              "name": "Canvas",
+              "summary": "The canvas: a preset name, or its parts.",
+              "refers_to": [
+                "CustomCanvas"
+              ]
+            },
+            {
+              "name": "CustomCanvas",
+              "summary": "A canvas by its parts.",
+              "refers_to": [
+                "Rgba",
+                "FrameRateChoice"
+              ]
+            },
+            {
+              "name": "FrameRateChoice",
+              "summary": "A frame rate, as a number or exactly.",
+              "refers_to": [
+                "FrameRate"
+              ]
+            },
+            {
+              "name": "Loudness",
+              "summary": "The loudness an export normalizes to: a target, or a target and a ceiling.",
+              "refers_to": [
+                "LoudnessTarget"
+              ]
+            },
+            {
+              "name": "LoudnessTarget",
+              "summary": "The loudness an export normalizes to.",
+              "refers_to": []
+            },
+            {
+              "name": "ThemeChoice",
+              "summary": "A theme by name, or one built on a named theme.",
+              "refers_to": [
+                "Theme"
+              ]
+            },
+            {
+              "name": "Theme",
+              "summary": "How text, panels and timings look.",
+              "refers_to": [
+                "Rgba",
+                "Transition"
+              ]
+            },
+            {
+              "name": "ThemeColor",
+              "summary": "A theme color, so a design follows whatever theme it is drawn with.",
+              "refers_to": [
+                "ThemeToken"
+              ]
+            },
+            {
+              "name": "ThemeToken",
+              "summary": "A theme's named colors.",
+              "refers_to": []
+            },
+            {
+              "name": "ThemeLength",
+              "summary": "One of the theme's lengths times `scale`, as a fraction of the picture's shorter side.",
+              "refers_to": [
+                "LengthToken"
+              ]
+            },
+            {
+              "name": "LengthToken",
+              "summary": "A theme's named lengths.",
+              "refers_to": []
+            },
+            {
+              "name": "Size",
+              "summary": "A size in pixels, or one of the theme's lengths.",
+              "refers_to": [
+                "ThemeLength"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "containers",
+          "title": "Containers",
+          "summary": "Nodes that arrange other nodes: in turn, over each other, in a grid, as one layer or in boxes.",
+          "file": "compose/containers.md",
+          "definitions": [
+            {
+              "name": "sequence",
+              "summary": "Children one after another, with transitions between them.",
+              "refers_to": [
+                "Node",
+                "Motion",
+                "TransitionChoice"
+              ]
+            },
+            {
+              "name": "stack",
+              "summary": "Children over each other, each over the ones before.",
+              "refers_to": [
+                "Node",
+                "Motion",
+                "Inset"
+              ]
+            },
+            {
+              "name": "grid",
+              "summary": "Children in the cells of a grid, row by row.",
+              "refers_to": [
+                "Node",
+                "Motion",
+                "Inset",
+                "GridLength"
+              ]
+            },
+            {
+              "name": "group",
+              "summary": "Children drawn together into one picture, which then takes an opacity, a blend mode, effects and a transform as one layer.",
+              "refers_to": [
+                "ClipBlendMode",
+                "Node",
+                "EffectUse",
+                "Motion",
+                "Inset",
+                "Anim",
+                "GroupTransform"
+              ]
+            },
+            {
+              "name": "adjustment",
+              "summary": "No picture of its own: its effects apply to everything under it.",
+              "refers_to": [
+                "ClipBlendMode",
+                "EffectUse",
+                "Anim"
+              ]
+            },
+            {
+              "name": "box",
+              "also": [
+                "BoxNode"
+              ],
+              "summary": "Boxes laid out by CSS flexbox or grid around text, shapes and any other node.",
+              "refers_to": [
+                "PaintChoice",
+                "BoxBorder",
+                "BoxChild",
+                "Inset"
+              ]
+            },
+            {
+              "name": "TransitionChoice",
+              "summary": "A sequence's transitions: none, the theme's, or one given.",
+              "refers_to": [
+                "Transition"
+              ]
+            },
+            {
+              "name": "Transition",
+              "summary": "The transition between two neighbours of a sequence.",
+              "refers_to": [
+                "Easing",
+                "Animated",
+                "EffectValue"
+              ]
+            },
+            {
+              "name": "GridLength",
+              "summary": "How long a grid of clips of different lengths lasts.",
+              "refers_to": []
+            },
+            {
+              "name": "GroupTransform",
+              "summary": "A group's movement, about `anchor`.",
+              "refers_to": [
+                "Anim"
+              ]
+            },
+            {
+              "name": "BoxChild",
+              "summary": "A box's child: a node, or `{\"box\": item fields, \"node\": node}` when it has item fields (size, flex or grid placement, `aspect_ratio`, `border_radius`, `margin`).",
+              "refers_to": [
+                "PlacedChild",
+                "Node"
+              ]
+            },
+            {
+              "name": "PlacedChild",
+              "summary": "A box child with item fields.",
+              "refers_to": [
+                "Node"
+              ]
+            },
+            {
+              "name": "BoxBorder",
+              "summary": "A box border.",
+              "refers_to": [
+                "PaintChoice",
+                "LayoutSize2"
+              ]
+            },
+            {
+              "name": "LayoutSize2",
+              "summary": "A layout size: a number is a fraction of the picture's shorter side, `\"<n>px\"` canvas pixels.",
+              "refers_to": []
+            }
+          ]
+        },
+        {
+          "id": "media",
+          "title": "Media and sound",
+          "summary": "Video, still and sound files, slideshows and music beds, and how a picture fills its area.",
+          "file": "compose/media.md",
+          "definitions": [
+            {
+              "name": "media",
+              "summary": "A video or still file.",
+              "refers_to": [
+                "Align",
+                "Motion",
+                "Fit",
+                "FrameInterpolation",
+                "Inset",
+                "FileKind",
+                "SpeedPoint",
+                "WhenLong",
+                "WhenShort",
+                "Anim"
+              ]
+            },
+            {
+              "name": "audio",
+              "summary": "A sound file.",
+              "refers_to": []
+            },
+            {
+              "name": "music_bed",
+              "summary": "Music under the video, faded in and out and ducked under speech.",
+              "refers_to": []
+            },
+            {
+              "name": "slideshow",
+              "summary": "Stills or clips in turn, with transitions and slow zooms.",
+              "refers_to": [
+                "Fit",
+                "MediaItem",
+                "TransitionChoice"
+              ]
+            },
+            {
+              "name": "captioned_video",
+              "summary": "A video under its captions.",
+              "refers_to": [
+                "CaptionsNode",
+                "Fit",
+                "MediaItem"
+              ]
+            },
+            {
+              "name": "MediaItem",
+              "summary": "A file given by its path alone, or a media node.",
+              "refers_to": [
+                "Node"
+              ]
+            },
+            {
+              "name": "FileKind",
+              "summary": "What a media file holds, when its extension does not say.",
+              "refers_to": []
+            },
+            {
+              "name": "Fit",
+              "summary": "How a picture fills its area.",
+              "refers_to": []
+            },
+            {
+              "name": "Align",
+              "summary": "A point of an area: its center, an edge's middle or a corner.",
+              "refers_to": []
+            },
+            {
+              "name": "SpeedPoint",
+              "summary": "The speed of a video at one time of its node.",
+              "refers_to": []
+            },
+            {
+              "name": "WhenLong",
+              "summary": "What a video longer than its node does.",
+              "refers_to": []
+            },
+            {
+              "name": "WhenShort",
+              "summary": "What a video shorter than its node does once it ends.",
+              "refers_to": []
+            }
+          ]
+        },
+        {
+          "id": "text",
+          "title": "Text and captions",
+          "summary": "Text, counters and captions, and how they look and appear.",
+          "file": "compose/text.md",
+          "definitions": [
+            {
+              "name": "text",
+              "summary": "Text.",
+              "refers_to": [
+                "Align",
+                "SolidColor",
+                "Ellipsis",
+                "Motion",
+                "TextFit",
+                "Size",
+                "Inset",
+                "Reveal",
+                "TextShadow",
+                "TextStroke",
+                "TextRole"
+              ]
+            },
+            {
+              "name": "counter",
+              "summary": "A number counting from one value to another, as text.",
+              "refers_to": [
+                "Align",
+                "SolidColor",
+                "EasingChoice",
+                "Motion",
+                "Size",
+                "NumberFormat",
+                "Inset",
+                "TextShadow",
+                "TextStroke",
+                "TextRole"
+              ]
+            },
+            {
+              "name": "captions",
+              "summary": "Timed text from cues, a SubRip or WebVTT file, or word timestamps.",
+              "refers_to": [
+                "SolidColor",
+                "Cue",
+                "Size",
+                "SpeakerLook",
+                "CaptionStyle"
+              ]
+            },
+            {
+              "name": "CaptionsNode",
+              "summary": "Timed text.",
+              "refers_to": [
+                "SolidColor",
+                "Cue",
+                "Size",
+                "SpeakerLook",
+                "CaptionStyle"
+              ]
+            },
+            {
+              "name": "Cue",
+              "summary": "Text over an interval.",
+              "refers_to": []
+            },
+            {
+              "name": "CaptionStyle",
+              "summary": "How captions look.",
+              "refers_to": []
+            },
+            {
+              "name": "SpeakerLook",
+              "summary": "How one speaker's captions look.",
+              "refers_to": [
+                "SolidColor",
+                "Vec2"
+              ]
+            },
+            {
+              "name": "TextRole",
+              "summary": "A theme text style.",
+              "refers_to": []
+            },
+            {
+              "name": "TextFit",
+              "summary": "The font sizes a text is fitted between, in pixels.",
+              "refers_to": []
+            },
+            {
+              "name": "Ellipsis",
+              "summary": "What ends a cut line: an ellipsis or nothing (`true`, `false`), or a text.",
+              "refers_to": []
+            },
+            {
+              "name": "NumberFormat",
+              "summary": "How a counter writes its number.",
+              "refers_to": []
+            },
+            {
+              "name": "Reveal",
+              "summary": "A text revealed a unit at a time.",
+              "refers_to": [
+                "RevealUnit",
+                "RevealKind"
+              ]
+            },
+            {
+              "name": "RevealKind",
+              "summary": "How a revealed unit appears.",
+              "refers_to": []
+            },
+            {
+              "name": "RevealUnit",
+              "summary": "The unit a text is revealed by.",
+              "refers_to": []
+            }
+          ]
+        },
+        {
+          "id": "shapes",
+          "title": "Shapes, mattes and masks",
+          "summary": "Colors, generators and shapes, the paints that fill them, and mattes and masks.",
+          "file": "compose/shapes.md",
+          "definitions": [
+            {
+              "name": "color",
+              "summary": "An area painted one color.",
+              "refers_to": [
+                "SolidColor",
+                "Motion",
+                "Inset"
+              ]
+            },
+            {
+              "name": "generator",
+              "summary": "An area drawn by a generator: noise, a pattern, or a generator the host registers.",
+              "refers_to": [
+                "Motion",
+                "GeneratorUse",
+                "Inset"
+              ]
+            },
+            {
+              "name": "shape",
+              "summary": "Shapes drawn with one fill and one stroke: bars, frames, dividers, badges, icons.",
+              "refers_to": [
+                "Motion",
+                "PaintChoice",
+                "Inset",
+                "Geometry",
+                "Stroke",
+                "Trim"
+              ]
+            },
+            {
+              "name": "matte",
+              "summary": "A node shown only where another node's picture is.",
+              "refers_to": [
+                "Node",
+                "Inset",
+                "MatteUse"
+              ]
+            },
+            {
+              "name": "mask",
+              "summary": "A node shown only inside outlines.",
+              "refers_to": [
+                "Node",
+                "Inset",
+                "MaskShape"
+              ]
+            },
+            {
+              "name": "Geometry",
+              "summary": "One outline, in its area's unit square.",
+              "refers_to": [
+                "Anim"
+              ]
+            },
+            {
+              "name": "Stroke",
+              "summary": "A line along outlines.",
+              "refers_to": [
+                "LineCap",
+                "LineJoin",
+                "PaintChoice",
+                "Anim"
+              ]
+            },
+            {
+              "name": "Trim",
+              "summary": "The part of outlines' length that is kept, from `start` to `end`, shifted by `offset` turns.",
+              "refers_to": [
+                "Anim"
+              ]
+            },
+            {
+              "name": "MaskShape",
+              "summary": "One mask outline and how it combines with those before it.",
+              "refers_to": [
+                "Anim"
+              ]
+            },
+            {
+              "name": "MatteUse",
+              "summary": "What of a matte's picture is coverage.",
+              "refers_to": []
+            },
+            {
+              "name": "PaintChoice",
+              "summary": "A color, a theme color, or a gradient.",
+              "refers_to": [
+                "ThemeColor",
+                "LinearPaint",
+                "RadialPaint",
+                "ConicPaint",
+                "Rgba"
+              ]
+            },
+            {
+              "name": "SolidColor",
+              "summary": "One color: a theme color, CSS hex, or the project's color object.",
+              "refers_to": [
+                "ThemeColor",
+                "Rgba"
+              ]
+            },
+            {
+              "name": "LinearPaint",
+              "summary": "`{\"linear\": gradient}`.",
+              "refers_to": [
+                "Gradient"
+              ]
+            },
+            {
+              "name": "RadialPaint",
+              "summary": "`{\"radial\": gradient}`.",
+              "refers_to": [
+                "Gradient"
+              ]
+            },
+            {
+              "name": "ConicPaint",
+              "summary": "`{\"conic\": gradient}`.",
+              "refers_to": [
+                "Gradient"
+              ]
+            },
+            {
+              "name": "Gradient",
+              "summary": "Colors spread over a gradient.",
+              "refers_to": [
+                "Stop"
+              ]
+            },
+            {
+              "name": "Stop",
+              "summary": "One gradient color.",
+              "refers_to": [
+                "OffsetStop",
+                "SolidColor"
+              ]
+            },
+            {
+              "name": "OffsetStop",
+              "summary": "A gradient color at a set position.",
+              "refers_to": [
+                "SolidColor"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "templates",
+          "title": "Components and templates",
+          "summary": "The built-in template nodes, by their bare names and their `alpha2/` ids, and any other template.",
+          "file": "compose/templates.md",
+          "definitions": [
+            {
+              "name": "title",
+              "also": [
+                "alpha2/title"
+              ],
+              "summary": "A title and an optional subtitle over what is under it, fading in and out.",
+              "refers_to": [
+                "Motion",
+                "Inset"
+              ]
+            },
+            {
+              "name": "title_card",
+              "also": [
+                "alpha2/title-card"
+              ],
+              "summary": "A title and an optional subtitle on a background of their own, fading in and out as one picture.",
+              "refers_to": [
+                "SolidColor",
+                "Motion",
+                "Inset"
+              ]
+            },
+            {
+              "name": "lower_third",
+              "also": [
+                "alpha2/lower-third"
+              ],
+              "summary": "A name and an optional role in the lower left, on panels beside an accent bar.",
+              "refers_to": [
+                "Motion",
+                "Inset"
+              ]
+            },
+            {
+              "name": "end_card",
+              "also": [
+                "alpha2/end-card"
+              ],
+              "summary": "A closing title, an optional subtitle and an optional logo on a background, fading in and out as one picture.",
+              "refers_to": [
+                "SolidColor",
+                "Motion",
+                "Inset"
+              ]
+            },
+            {
+              "name": "logo",
+              "also": [
+                "alpha2/logo"
+              ],
+              "summary": "An image or video in a corner, inside a margin, at a size relative to the canvas.",
+              "refers_to": [
+                "Motion",
+                "Inset"
+              ]
+            },
+            {
+              "name": "reframe",
+              "also": [
+                "alpha2/reframe"
+              ],
+              "summary": "A video whole in the area, over a blurred copy of itself that covers it: a clip of another shape on this canvas.",
+              "refers_to": [
+                "Motion",
+                "Inset"
+              ]
+            },
+            {
+              "name": "comparison_grid",
+              "also": [
+                "alpha2/comparison-grid"
+              ],
+              "summary": "Clips side by side in a grid, each with an optional label; one of them may be heard.",
+              "refers_to": [
+                "Motion",
+                "Inset"
+              ]
+            },
+            {
+              "name": "alpha2/circle-reveal",
+              "summary": "Shows a node through a circle that grows from the middle of its area until it covers it.",
+              "refers_to": [
+                "Motion",
+                "Inset",
+                "Node"
+              ]
+            },
+            {
+              "name": "alpha2/wipe-reveal",
+              "summary": "Shows a node as an edge sweeps across its area.",
+              "refers_to": [
+                "Motion",
+                "Inset",
+                "Node"
+              ]
+            },
+            {
+              "name": "owner/name",
+              "summary": "A node template by its id, bound to `with`.",
+              "refers_to": [
+                "Motion",
+                "Inset"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "motion",
+          "title": "Motion and parameter forms",
+          "summary": "Entrances and exits, values that change over a node's time, timing curves, and effect uses.",
+          "file": "compose/motion.md",
+          "definitions": [
+            {
+              "name": "Motion",
+              "summary": "An entrance or exit, timed from the node's own start or back from its own end.",
+              "refers_to": [
+                "Direction",
+                "EasingChoice",
+                "MotionKind"
+              ]
+            },
+            {
+              "name": "MotionKind",
+              "summary": "What an entrance or exit moves.",
+              "refers_to": []
+            },
+            {
+              "name": "Direction",
+              "summary": "A direction of travel on the canvas.",
+              "refers_to": []
+            },
+            {
+              "name": "Inset",
+              "summary": "Space kept clear inside an area.",
+              "refers_to": []
+            },
+            {
+              "name": "Anim",
+              "summary": "A value over a node's time: a constant, a ramp from one value to another, or keys.",
+              "refers_to": [
+                "Ramp",
+                "Keys"
+              ]
+            },
+            {
+              "name": "Ramp",
+              "summary": "A change from one value to another; before it the value is `from`, after it `to`.",
+              "refers_to": [
+                "EasingChoice"
+              ]
+            },
+            {
+              "name": "Keys",
+              "summary": "Values at times; the value holds before the first and after the last.",
+              "refers_to": [
+                "Extrapolation",
+                "Key"
+              ]
+            },
+            {
+              "name": "Key",
+              "summary": "One keyed value.",
+              "refers_to": [
+                "EasingChoice"
+              ]
+            },
+            {
+              "name": "EasingChoice",
+              "summary": "A timing curve: a name, a CSS easing function, a spring or a project easing object.",
+              "refers_to": [
+                "SpringChoice",
+                "Easing"
+              ]
+            },
+            {
+              "name": "SpringChoice",
+              "summary": "A mass on a damped spring, released toward its target.",
+              "refers_to": [
+                "SpringKind"
+              ]
+            },
+            {
+              "name": "SpringKind",
+              "summary": "The tag of a `SpringChoice`.",
+              "refers_to": []
+            },
+            {
+              "name": "EffectUse",
+              "summary": "One effect: a built-in by its short name, or any effect by its full id, with its parameters by name.",
+              "refers_to": [
+                "EffectRamp",
+                "EffectKeys",
+                "Node"
+              ]
+            },
+            {
+              "name": "GeneratorUse",
+              "summary": "One generator: a built-in by its short name, or any generator by its full id, with its parameters by name.",
+              "refers_to": [
+                "EffectRamp",
+                "EffectKeys"
+              ]
+            },
+            {
+              "name": "EffectRamp",
+              "summary": "A change from `from` to `to` over the node's time.",
+              "refers_to": [
+                "EasingChoice",
+                "Rgba"
+              ]
+            },
+            {
+              "name": "EffectKeys",
+              "summary": "Values at seconds from the node's start.",
+              "refers_to": [
+                "Extrapolation",
+                "EasingChoice",
+                "Rgba"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "engine",
+          "title": "Engine-level nodes",
+          "summary": "Nodes that take project types as they are; the core schema leaves them out.",
+          "file": "compose/engine.md",
+          "definitions": [
+            {
+              "name": "raw",
+              "summary": "Part of a project (sources, tracks, compositions) at its own times.",
+              "refers_to": [
+                "Composition",
+                "MediaSource",
+                "Track"
+              ]
+            },
+            {
+              "name": "layout",
+              "summary": "A layout generator: boxes, text and shapes laid out by CSS flexbox and grid.",
+              "refers_to": [
+                "Align",
+                "Motion",
+                "Inset",
+                "LayoutNode"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "topic": "effects",
+      "groups": [
+        {
+          "id": "effects",
+          "title": "Effects",
+          "summary": "The built-in effects of the groups Color, Keying, Blur & Sharpen, Stylize, Distort, with their parameters.",
+          "file": "effects/effects.md",
+          "definitions": [
+            {
+              "name": "alpha2.effect.color-controls",
+              "also": [
+                "color-controls"
+              ],
+              "summary": "Color Controls (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.lut-3d",
+              "also": [
+                "lut-3d"
+              ],
+              "summary": "3D LUT (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.invert",
+              "also": [
+                "invert"
+              ],
+              "summary": "Invert (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.black-and-white",
+              "also": [
+                "black-and-white"
+              ],
+              "summary": "Black & White (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.sepia",
+              "also": [
+                "sepia"
+              ],
+              "summary": "Sepia (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.duotone",
+              "also": [
+                "duotone"
+              ],
+              "summary": "Duotone (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.gradient-map",
+              "also": [
+                "gradient-map"
+              ],
+              "summary": "Gradient Map (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.posterize",
+              "also": [
+                "posterize"
+              ],
+              "summary": "Posterize (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.threshold",
+              "also": [
+                "threshold"
+              ],
+              "summary": "Threshold (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.levels",
+              "also": [
+                "levels"
+              ],
+              "summary": "Levels (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.hue-saturation",
+              "also": [
+                "hue-saturation"
+              ],
+              "summary": "Hue/Saturation (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.vibrance",
+              "also": [
+                "vibrance"
+              ],
+              "summary": "Vibrance (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.channel-mixer",
+              "also": [
+                "channel-mixer"
+              ],
+              "summary": "Channel Mixer (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.lift-gamma-gain",
+              "also": [
+                "lift-gamma-gain"
+              ],
+              "summary": "Lift Gamma Gain (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.color-isolate",
+              "also": [
+                "color-isolate"
+              ],
+              "summary": "Color Isolate (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.solarize",
+              "also": [
+                "solarize"
+              ],
+              "summary": "Solarize (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.fill",
+              "also": [
+                "fill"
+              ],
+              "summary": "Fill (Color).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.chroma-key",
+              "also": [
+                "chroma-key"
+              ],
+              "summary": "Chroma Key (Keying).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.luma-key",
+              "also": [
+                "luma-key"
+              ],
+              "summary": "Luma Key (Keying).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.spill-suppress",
+              "also": [
+                "spill-suppress"
+              ],
+              "summary": "Spill Suppress (Keying).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.alpha-adjust",
+              "also": [
+                "alpha-adjust"
+              ],
+              "summary": "Alpha Adjust (Keying).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.matte-choker",
+              "also": [
+                "matte-choker"
+              ],
+              "summary": "Matte Choker (Keying).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.set-matte",
+              "also": [
+                "set-matte"
+              ],
+              "summary": "Set Matte (Keying).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.gaussian-blur",
+              "also": [
+                "gaussian-blur"
+              ],
+              "summary": "Gaussian Blur (Blur & Sharpen).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.sharpen",
+              "also": [
+                "sharpen"
+              ],
+              "summary": "Sharpen (Blur & Sharpen).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.directional-blur",
+              "also": [
+                "directional-blur"
+              ],
+              "summary": "Directional Blur (Blur & Sharpen).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.radial-blur",
+              "also": [
+                "radial-blur"
+              ],
+              "summary": "Radial Blur (Blur & Sharpen).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.unsharp-mask",
+              "also": [
+                "unsharp-mask"
+              ],
+              "summary": "Unsharp Mask (Blur & Sharpen).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.tilt-shift",
+              "also": [
+                "tilt-shift"
+              ],
+              "summary": "Tilt Shift (Blur & Sharpen).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.lens-blur",
+              "also": [
+                "lens-blur"
+              ],
+              "summary": "Lens Blur (Blur & Sharpen).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.surface-blur",
+              "also": [
+                "surface-blur"
+              ],
+              "summary": "Surface Blur (Blur & Sharpen).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.vignette",
+              "also": [
+                "vignette"
+              ],
+              "summary": "Vignette (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.glow",
+              "also": [
+                "glow"
+              ],
+              "summary": "Glow (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.film-grain",
+              "also": [
+                "film-grain"
+              ],
+              "summary": "Film Grain (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.rgb-split",
+              "also": [
+                "rgb-split"
+              ],
+              "summary": "RGB Split (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.glitch",
+              "also": [
+                "glitch"
+              ],
+              "summary": "Glitch (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.crt",
+              "also": [
+                "crt"
+              ],
+              "summary": "CRT (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.vhs",
+              "also": [
+                "vhs"
+              ],
+              "summary": "VHS (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.halftone",
+              "also": [
+                "halftone"
+              ],
+              "summary": "Halftone (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.emboss",
+              "also": [
+                "emboss"
+              ],
+              "summary": "Emboss (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.edge-detect",
+              "also": [
+                "edge-detect"
+              ],
+              "summary": "Edge Detect (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.drop-shadow",
+              "also": [
+                "drop-shadow"
+              ],
+              "summary": "Drop Shadow (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.outline",
+              "also": [
+                "outline"
+              ],
+              "summary": "Outline (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.light-leak",
+              "also": [
+                "light-leak"
+              ],
+              "summary": "Light Leak (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.letterbox",
+              "also": [
+                "letterbox"
+              ],
+              "summary": "Letterbox (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.oil-paint",
+              "also": [
+                "oil-paint"
+              ],
+              "summary": "Oil Paint (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.pixelate",
+              "also": [
+                "pixelate"
+              ],
+              "summary": "Pixelate (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.crop",
+              "also": [
+                "crop"
+              ],
+              "summary": "Crop (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.mirror",
+              "also": [
+                "mirror"
+              ],
+              "summary": "Mirror (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.swirl",
+              "also": [
+                "swirl"
+              ],
+              "summary": "Swirl (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.bulge",
+              "also": [
+                "bulge"
+              ],
+              "summary": "Bulge (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.wave-warp",
+              "also": [
+                "wave-warp"
+              ],
+              "summary": "Wave Warp (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.ripple",
+              "also": [
+                "ripple"
+              ],
+              "summary": "Ripple (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.lens-distortion",
+              "also": [
+                "lens-distortion"
+              ],
+              "summary": "Lens Distortion (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.polar-coordinates",
+              "also": [
+                "polar-coordinates"
+              ],
+              "summary": "Polar Coordinates (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.offset",
+              "also": [
+                "offset"
+              ],
+              "summary": "Offset (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.corner-pin",
+              "also": [
+                "corner-pin"
+              ],
+              "summary": "Corner Pin (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.shake",
+              "also": [
+                "shake"
+              ],
+              "summary": "Shake (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.turbulent-displace",
+              "also": [
+                "turbulent-displace"
+              ],
+              "summary": "Turbulent Displace (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.displacement-map",
+              "also": [
+                "displacement-map"
+              ],
+              "summary": "Displacement Map (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.kaleidoscope",
+              "also": [
+                "kaleidoscope"
+              ],
+              "summary": "Kaleidoscope (Distort).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.tile",
+              "also": [
+                "tile"
+              ],
+              "summary": "Tile (Distort).",
+              "refers_to": []
+            }
+          ]
+        },
+        {
+          "id": "transitions",
+          "title": "Transitions",
+          "summary": "The built-in transitions of the groups Classic, Wipes, Shapes, Zoom & Blur, with their parameters.",
+          "file": "effects/transitions.md",
+          "definitions": [
+            {
+              "name": "alpha2.transition.fade",
+              "also": [
+                "fade"
+              ],
+              "summary": "Fade (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.directional",
+              "also": [
+                "directional"
+              ],
+              "summary": "Directional (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.circle-open",
+              "also": [
+                "circle-open"
+              ],
+              "summary": "Circle Open (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.angular",
+              "also": [
+                "angular"
+              ],
+              "summary": "Angular (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.pixelize",
+              "also": [
+                "pixelize"
+              ],
+              "summary": "Pixelize (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.directional-wipe",
+              "also": [
+                "directional-wipe"
+              ],
+              "summary": "Directional Wipe (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.circle",
+              "also": [
+                "circle"
+              ],
+              "summary": "Circle (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.cross-warp",
+              "also": [
+                "cross-warp"
+              ],
+              "summary": "Cross Warp (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.dreamy",
+              "also": [
+                "dreamy"
+              ],
+              "summary": "Dreamy (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.radial",
+              "also": [
+                "radial"
+              ],
+              "summary": "Radial (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.bounce",
+              "also": [
+                "bounce"
+              ],
+              "summary": "Bounce (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.directional-scaled",
+              "also": [
+                "directional-scaled"
+              ],
+              "summary": "Directional Scaled (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.slides",
+              "also": [
+                "slides"
+              ],
+              "summary": "Slides (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.fold",
+              "also": [
+                "fold"
+              ],
+              "summary": "Fold (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.directional-easing",
+              "also": [
+                "directional-easing"
+              ],
+              "summary": "Directional Easing (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.hsv-fade",
+              "also": [
+                "hsv-fade"
+              ],
+              "summary": "HSV Fade (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.left-right",
+              "also": [
+                "left-right"
+              ],
+              "summary": "Left Right (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.top-bottom",
+              "also": [
+                "top-bottom"
+              ],
+              "summary": "Top Bottom (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.multiply-blend",
+              "also": [
+                "multiply-blend"
+              ],
+              "summary": "Multiply Blend (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.rolls",
+              "also": [
+                "rolls"
+              ],
+              "summary": "Rolls (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.split-slide-in-horizontal",
+              "also": [
+                "split-slide-in-horizontal"
+              ],
+              "summary": "Split Slide In Horizontal (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.split-slide-in-vertical",
+              "also": [
+                "split-slide-in-vertical"
+              ],
+              "summary": "Split Slide In Vertical (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.split-slide-out-horizontal",
+              "also": [
+                "split-slide-out-horizontal"
+              ],
+              "summary": "Split Slide Out Horizontal (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.split-slide-out-vertical",
+              "also": [
+                "split-slide-out-vertical"
+              ],
+              "summary": "Split Slide Out Vertical (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.split-slide-in-out-horizontal",
+              "also": [
+                "split-slide-in-out-horizontal"
+              ],
+              "summary": "Split Slide In Out Horizontal (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.split-slide-in-out-vertical",
+              "also": [
+                "split-slide-in-out-vertical"
+              ],
+              "summary": "Split Slide In Out Vertical (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.rotate",
+              "also": [
+                "rotate"
+              ],
+              "summary": "Rotate (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.x-axis-translation",
+              "also": [
+                "x-axis-translation"
+              ],
+              "summary": "X Axis Translation (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.cover",
+              "also": [
+                "cover"
+              ],
+              "summary": "Cover (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.uncover",
+              "also": [
+                "uncover"
+              ],
+              "summary": "Uncover (Classic).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.wipe-up",
+              "also": [
+                "wipe-up"
+              ],
+              "summary": "Wipe Up (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.wipe-down",
+              "also": [
+                "wipe-down"
+              ],
+              "summary": "Wipe Down (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.wipe-left",
+              "also": [
+                "wipe-left"
+              ],
+              "summary": "Wipe Left (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.wipe-right",
+              "also": [
+                "wipe-right"
+              ],
+              "summary": "Wipe Right (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.window-blinds",
+              "also": [
+                "window-blinds"
+              ],
+              "summary": "Window Blinds (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.window-slice",
+              "also": [
+                "window-slice"
+              ],
+              "summary": "Window Slice (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.wind",
+              "also": [
+                "wind"
+              ],
+              "summary": "Wind (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.pinwheel",
+              "also": [
+                "pinwheel"
+              ],
+              "summary": "Pinwheel (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.heart",
+              "also": [
+                "heart"
+              ],
+              "summary": "Heart (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.horizontal-open",
+              "also": [
+                "horizontal-open"
+              ],
+              "summary": "Horizontal Open (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.horizontal-close",
+              "also": [
+                "horizontal-close"
+              ],
+              "summary": "Horizontal Close (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.vertical-open",
+              "also": [
+                "vertical-open"
+              ],
+              "summary": "Vertical Open (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.vertical-close",
+              "also": [
+                "vertical-close"
+              ],
+              "summary": "Vertical Close (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.screen-melt",
+              "also": [
+                "screen-melt"
+              ],
+              "summary": "Screen Melt (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.squares-wire",
+              "also": [
+                "squares-wire"
+              ],
+              "summary": "Squares Wire (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.static-wipe",
+              "also": [
+                "static-wipe"
+              ],
+              "summary": "Static Wipe (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.zoom-left-wipe",
+              "also": [
+                "zoom-left-wipe"
+              ],
+              "summary": "Zoom Left Wipe (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.zoom-right-wipe",
+              "also": [
+                "zoom-right-wipe"
+              ],
+              "summary": "Zoom Right Wipe (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.gradient-wipe",
+              "also": [
+                "gradient-wipe"
+              ],
+              "summary": "Gradient Wipe (Wipes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.box",
+              "also": [
+                "box"
+              ],
+              "summary": "Box (Shapes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.chessboard",
+              "also": [
+                "chessboard"
+              ],
+              "summary": "Chessboard (Shapes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.bow-tie",
+              "also": [
+                "bow-tie"
+              ],
+              "summary": "Bow Tie (Shapes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.bow-tie-horizontal",
+              "also": [
+                "bow-tie-horizontal"
+              ],
+              "summary": "Bow Tie Horizontal (Shapes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.bow-tie-vertical",
+              "also": [
+                "bow-tie-vertical"
+              ],
+              "summary": "Bow Tie Vertical (Shapes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.fragment",
+              "also": [
+                "fragment"
+              ],
+              "summary": "Fragment (Shapes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.polar-function",
+              "also": [
+                "polar-function"
+              ],
+              "summary": "Polar Function (Shapes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.rectangle",
+              "also": [
+                "rectangle"
+              ],
+              "summary": "Rectangle (Shapes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.rectangle-crop",
+              "also": [
+                "rectangle-crop"
+              ],
+              "summary": "Rectangle Crop (Shapes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.star-wipe",
+              "also": [
+                "star-wipe"
+              ],
+              "summary": "Star Wipe (Shapes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.shape-wipe",
+              "also": [
+                "shape-wipe"
+              ],
+              "summary": "Shape Wipe (Shapes).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.defocus-blur",
+              "also": [
+                "defocus-blur"
+              ],
+              "summary": "Defocus Blur (Zoom & Blur).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.dreamy-zoom",
+              "also": [
+                "dreamy-zoom"
+              ],
+              "summary": "Dreamy Zoom (Zoom & Blur).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.revolve",
+              "also": [
+                "revolve"
+              ],
+              "summary": "Revolve (Zoom & Blur).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.linear-blur",
+              "also": [
+                "linear-blur"
+              ],
+              "summary": "Linear Blur (Zoom & Blur).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.mosaic-tiles",
+              "also": [
+                "mosaic-tiles"
+              ],
+              "summary": "Mosaic Tiles (Zoom & Blur).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.rotate-scale-fade",
+              "also": [
+                "rotate-scale-fade"
+              ],
+              "summary": "Rotate Scale Fade (Zoom & Blur).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.rotate-scale-vanish",
+              "also": [
+                "rotate-scale-vanish"
+              ],
+              "summary": "Rotate Scale Vanish (Zoom & Blur).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.scale-in",
+              "also": [
+                "scale-in"
+              ],
+              "summary": "Scale In (Zoom & Blur).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.simple-zoom-out",
+              "also": [
+                "simple-zoom-out"
+              ],
+              "summary": "Simple Zoom Out (Zoom & Blur).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.zoom-in-circles",
+              "also": [
+                "zoom-in-circles"
+              ],
+              "summary": "Zoom In Circles (Zoom & Blur).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.zoom-in-out",
+              "also": [
+                "zoom-in-out"
+              ],
+              "summary": "Zoom In Out (Zoom & Blur).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.zoom-blur",
+              "also": [
+                "zoom-blur"
+              ],
+              "summary": "Zoom Blur (Zoom & Blur).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.whip-pan",
+              "also": [
+                "whip-pan"
+              ],
+              "summary": "Whip Pan (Zoom & Blur).",
+              "refers_to": []
+            }
+          ]
+        },
+        {
+          "id": "transitions-stylized",
+          "title": "Stylized transitions",
+          "summary": "The built-in transitions of the groups Stylized, 3D, Glitch, with their parameters.",
+          "file": "effects/transitions-stylized.md",
+          "definitions": [
+            {
+              "name": "alpha2.transition.color-phase",
+              "also": [
+                "color-phase"
+              ],
+              "summary": "Color Phase (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.fade-color",
+              "also": [
+                "fade-color"
+              ],
+              "summary": "Fade Color (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.fade-grayscale",
+              "also": [
+                "fade-grayscale"
+              ],
+              "summary": "Fade Grayscale (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.morph",
+              "also": [
+                "morph"
+              ],
+              "summary": "Morph (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.ripple",
+              "also": [
+                "ripple"
+              ],
+              "summary": "Ripple (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.squeeze",
+              "also": [
+                "squeeze"
+              ],
+              "summary": "Squeeze (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.simple-zoom",
+              "also": [
+                "simple-zoom"
+              ],
+              "summary": "Simple Zoom (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.circle-crop",
+              "also": [
+                "circle-crop"
+              ],
+              "summary": "Circle Crop (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.colour-distance",
+              "also": [
+                "colour-distance"
+              ],
+              "summary": "Colour Distance (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.polka-dots-curtain",
+              "also": [
+                "polka-dots-curtain"
+              ],
+              "summary": "Polka Dots Curtain (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.directional-warp",
+              "also": [
+                "directional-warp"
+              ],
+              "summary": "Directional Warp (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.block-dissolve",
+              "also": [
+                "block-dissolve"
+              ],
+              "summary": "Block Dissolve (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.random-squares",
+              "also": [
+                "random-squares"
+              ],
+              "summary": "Random Squares (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.burn-noise",
+              "also": [
+                "burn-noise"
+              ],
+              "summary": "Burn Noise (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.perlin",
+              "also": [
+                "perlin"
+              ],
+              "summary": "Perlin (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.film-burn",
+              "also": [
+                "film-burn"
+              ],
+              "summary": "Film Burn (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.overexposure",
+              "also": [
+                "overexposure"
+              ],
+              "summary": "Overexposure (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.advanced-mosaic",
+              "also": [
+                "advanced-mosaic"
+              ],
+              "summary": "Advanced Mosaic (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.burn",
+              "also": [
+                "burn"
+              ],
+              "summary": "Burn (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.crosshatch",
+              "also": [
+                "crosshatch"
+              ],
+              "summary": "Crosshatch (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.butterfly-wave-scrawler",
+              "also": [
+                "butterfly-wave-scrawler"
+              ],
+              "summary": "Butterfly Wave Scrawler (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.crazy-parametric-fun",
+              "also": [
+                "crazy-parametric-fun"
+              ],
+              "summary": "Crazy Parametric Fun (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.edge",
+              "also": [
+                "edge"
+              ],
+              "summary": "Edge (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.fly-eye",
+              "also": [
+                "fly-eye"
+              ],
+              "summary": "Fly Eye (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.hexagonalize",
+              "also": [
+                "hexagonalize"
+              ],
+              "summary": "Hexagonalize (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.kaleidoscope",
+              "also": [
+                "kaleidoscope"
+              ],
+              "summary": "Kaleidoscope (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.luma-burn",
+              "also": [
+                "luma-burn"
+              ],
+              "summary": "Luma Burn (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.luminance-melt",
+              "also": [
+                "luminance-melt"
+              ],
+              "summary": "Luminance Melt (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.power-kaleido",
+              "also": [
+                "power-kaleido"
+              ],
+              "summary": "Power Kaleido (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.random-noise",
+              "also": [
+                "random-noise"
+              ],
+              "summary": "Random Noise (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.swirl",
+              "also": [
+                "swirl"
+              ],
+              "summary": "Swirl (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.undulating-burn-out",
+              "also": [
+                "undulating-burn-out"
+              ],
+              "summary": "Undulating Burn Out (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.water-drop",
+              "also": [
+                "water-drop"
+              ],
+              "summary": "Water Drop (Stylized).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.cube",
+              "also": [
+                "cube"
+              ],
+              "summary": "Cube (3D).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.doorway",
+              "also": [
+                "doorway"
+              ],
+              "summary": "Doorway (3D).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.swap",
+              "also": [
+                "swap"
+              ],
+              "summary": "Swap (3D).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.grid-flip",
+              "also": [
+                "grid-flip"
+              ],
+              "summary": "Grid Flip (3D).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.tiles-wave",
+              "also": [
+                "tiles-wave"
+              ],
+              "summary": "Tiles Wave (3D).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.book-flip",
+              "also": [
+                "book-flip"
+              ],
+              "summary": "Book Flip (3D).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.simple-flip",
+              "also": [
+                "simple-flip"
+              ],
+              "summary": "Simple Flip (3D).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.page-peel",
+              "also": [
+                "page-peel"
+              ],
+              "summary": "Page Peel (3D).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.strip-datamosh-glitch",
+              "also": [
+                "strip-datamosh-glitch"
+              ],
+              "summary": "Strip Datamosh Glitch (Glitch).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.drop-zone-flicker",
+              "also": [
+                "drop-zone-flicker"
+              ],
+              "summary": "Drop Zone Flicker (Glitch).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.glitch-displace",
+              "also": [
+                "glitch-displace"
+              ],
+              "summary": "Glitch Displace (Glitch).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.old-tv-lost-signal",
+              "also": [
+                "old-tv-lost-signal"
+              ],
+              "summary": "Old TV Lost Signal (Glitch).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.static-fade",
+              "also": [
+                "static-fade"
+              ],
+              "summary": "Static Fade (Glitch).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.tv-static",
+              "also": [
+                "tv-static"
+              ],
+              "summary": "TV Static (Glitch).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.parametric-glitch",
+              "also": [
+                "parametric-glitch"
+              ],
+              "summary": "Parametric Glitch (Glitch).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.transition.glitch",
+              "also": [
+                "glitch"
+              ],
+              "summary": "Glitch (Glitch).",
+              "refers_to": []
+            }
+          ]
+        },
+        {
+          "id": "generators",
+          "title": "Generators",
+          "summary": "The built-in generators of the groups Noise, Patterns, with their parameters.",
+          "file": "effects/generators.md",
+          "definitions": [
+            {
+              "name": "alpha2.generator.fractal-noise",
+              "also": [
+                "fractal-noise"
+              ],
+              "summary": "Fractal Noise (Noise).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.generator.cellular-noise",
+              "also": [
+                "cellular-noise"
+              ],
+              "summary": "Cellular Noise (Noise).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.generator.checkerboard",
+              "also": [
+                "checkerboard"
+              ],
+              "summary": "Checkerboard (Patterns).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.generator.grid",
+              "also": [
+                "grid"
+              ],
+              "summary": "Grid (Patterns).",
+              "refers_to": []
+            }
+          ]
+        }
+      ]
     }
   ]
 }

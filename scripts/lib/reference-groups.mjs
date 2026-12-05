@@ -271,3 +271,204 @@ export const PROJECT_REFERENCE = {
     },
   ],
 };
+
+/**
+ * The compose spec's reference, from `schema/compose-core.v1.schema.json`, and its engine-level
+ * nodes from `schema/compose.v1.schema.json`. A node type is listed by its `type` value.
+ */
+export const COMPOSE_REFERENCE = {
+  topic: "compose",
+  root: "VideoSpec",
+  families: [
+    { name: "EffectRamp" },
+    { name: "EffectKeys" },
+    { name: "Anim", instances: ["Anim", "Anim2"] },
+    { name: "Ramp", instances: ["Ramp", "Ramp2"] },
+    { name: "Keys", instances: ["Keys", "Keys2"] },
+    { name: "Key", instances: ["Key", "Key2"] },
+  ],
+  /** @type {ReferenceGroup[]} */
+  groups: [
+    {
+      id: "spec",
+      title: "The spec and its settings",
+      summary:
+        "The spec's root, its canvas, loudness and theme, and the list of node types.",
+      names: [
+        "VideoSpec",
+        "Node",
+        "Canvas",
+        "CustomCanvas",
+        "FrameRateChoice",
+        "Loudness",
+        "LoudnessTarget",
+        "ThemeChoice",
+        "Theme",
+        "ThemeColor",
+        "ThemeToken",
+        "ThemeLength",
+        "LengthToken",
+        "Size",
+      ],
+    },
+    {
+      id: "containers",
+      title: "Containers",
+      summary:
+        "Nodes that arrange other nodes: in turn, over each other, in a grid, as one layer or in boxes.",
+      names: [
+        "sequence",
+        "stack",
+        "grid",
+        "group",
+        "adjustment",
+        "box",
+        "TransitionChoice",
+        "Transition",
+        "GridLength",
+        "GroupTransform",
+        "BoxChild",
+        "PlacedChild",
+        "BoxBorder",
+        "LayoutSize2",
+      ],
+    },
+    {
+      id: "media",
+      title: "Media and sound",
+      summary:
+        "Video, still and sound files, slideshows and music beds, and how a picture fills its area.",
+      names: [
+        "media",
+        "audio",
+        "music_bed",
+        "slideshow",
+        "captioned_video",
+        "MediaItem",
+        "FileKind",
+        "Fit",
+        "Align",
+        "SpeedPoint",
+        "WhenLong",
+        "WhenShort",
+      ],
+    },
+    {
+      id: "text",
+      title: "Text and captions",
+      summary: "Text, counters and captions, and how they look and appear.",
+      names: [
+        "text",
+        "counter",
+        "captions",
+        "CaptionsNode",
+        "Cue",
+        "CaptionStyle",
+        "SpeakerLook",
+        "TextRole",
+        "TextFit",
+        "Ellipsis",
+        "NumberFormat",
+        "Reveal",
+        "RevealKind",
+        "RevealUnit",
+      ],
+    },
+    {
+      id: "shapes",
+      title: "Shapes, mattes and masks",
+      summary:
+        "Colors, generators and shapes, the paints that fill them, and mattes and masks.",
+      names: [
+        "color",
+        "generator",
+        "shape",
+        "matte",
+        "mask",
+        "Geometry",
+        "Stroke",
+        "Trim",
+        "MaskShape",
+        "MatteUse",
+        "PaintChoice",
+        "SolidColor",
+        "LinearPaint",
+        "RadialPaint",
+        "ConicPaint",
+        "Gradient",
+        "Stop",
+        "OffsetStop",
+      ],
+    },
+    {
+      id: "templates",
+      title: "Components and templates",
+      summary:
+        "The built-in template nodes, by their bare names and their `alpha2/` ids, and any other template.",
+      names: [
+        "title",
+        "title_card",
+        "lower_third",
+        "end_card",
+        "logo",
+        "reframe",
+        "comparison_grid",
+        "alpha2/circle-reveal",
+        "alpha2/wipe-reveal",
+        "owner/name",
+      ],
+    },
+    {
+      id: "motion",
+      title: "Motion and parameter forms",
+      summary:
+        "Entrances and exits, values that change over a node's time, timing curves, and effect uses.",
+      names: [
+        "Motion",
+        "MotionKind",
+        "Direction",
+        "Inset",
+        "Anim",
+        "Ramp",
+        "Keys",
+        "Key",
+        "EasingChoice",
+        "SpringChoice",
+        "SpringKind",
+        "EffectUse",
+        "GeneratorUse",
+        "EffectRamp",
+        "EffectKeys",
+      ],
+    },
+  ],
+  /** @type {ReferenceGroup} */
+  engine: {
+    id: "engine",
+    title: "Engine-level nodes",
+    summary:
+      "Nodes that take project types as they are; the core schema leaves them out.",
+    names: ["raw", "layout"],
+  },
+};
+
+/**
+ * The files of the built-in effects reference, from `schema/effects.v1.json`: each catalog list,
+ * split by catalog group where one file would be too long.
+ */
+export const EFFECT_FILES = [
+  { id: "effects", title: "Effects", list: "effects" },
+  {
+    id: "transitions",
+    title: "Transitions",
+    list: "transitions",
+    groups: ["Classic", "Wipes", "Shapes", "Zoom & Blur"],
+  },
+  {
+    id: "transitions-stylized",
+    title: "Stylized transitions",
+    list: "transitions",
+    groups: ["Stylized", "3D", "Glitch"],
+  },
+  { id: "generators", title: "Generators", list: "generators" },
+];

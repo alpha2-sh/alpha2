@@ -18,8 +18,9 @@ it is split into files may change in any release. The lookup rule below does not
 - `project/<group>.md`: the project document, one file per group.
 - `compose/<group>.md`: the compose spec, one file per group; `compose/engine.md` holds the
   engine-level nodes, which take project types as they are.
-- `effects/effects.md`, `effects/transitions.md`, `effects/generators.md`: the built-in effects,
-  transitions and generators with their parameters.
+- `effects/<file>.md`: the built-in effects, transitions and generators with their parameters,
+  by catalog group; each entry is headed by its full id, and the index also lists it under the
+  short name a compose spec writes.
 
 ## Looking up a name
 

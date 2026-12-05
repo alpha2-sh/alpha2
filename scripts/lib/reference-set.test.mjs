@@ -5,6 +5,8 @@ import test from "node:test";
 
 import {
   Placements,
+  renderComposeTopic,
+  renderEffectsTopic,
   renderSchemaTopic,
   sectionOf,
   topicFiles,
@@ -170,5 +172,292 @@ test("a section is found by its heading", () => {
   assert.match(
     sectionOf(text, "Fit") ?? "",
     /\| `"cover"` \| All of the area\. \|$/,
+  );
+});
+
+const rgba = {
+  description: "A color.",
+  type: "object",
+  additionalProperties: false,
+  properties: { red: { type: "number" } },
+};
+
+function composeSchemas(coreRgba = rgba) {
+  const node = (type, properties, extra = {}) => ({
+    type: "object",
+    additionalProperties: false,
+    required: ["type"],
+    properties: { type: { const: type, type: "string" }, ...properties },
+    ...extra,
+  });
+  const placement = {
+    at: { type: "number", description: "Seconds." },
+  };
+  const titleData = {
+    text: { type: "string", title: "The title" },
+  };
+  const core = {
+    description: "A spec.",
+    type: "object",
+    additionalProperties: false,
+    required: ["body"],
+    properties: { body: { $ref: "#/$defs/Node", description: "The body." } },
+    $defs: {
+      Rgba: coreRgba,
+      Node: {
+        description: "One part of a video.",
+        oneOf: [
+          node(
+            "color",
+            { color: { $ref: "#/$defs/Rgba", description: "Its color." } },
+            { description: "A color." },
+          ),
+          node(
+            "title",
+            { ...titleData, ...placement },
+            { description: "A title." },
+          ),
+          node(
+            "alpha2/title",
+            {
+              version: { const: 1, description: "The template's version." },
+              with: {
+                type: "object",
+                additionalProperties: false,
+                properties: titleData,
+                description: "The data.",
+              },
+              ...placement,
+            },
+            { description: "A title." },
+          ),
+          {
+            type: "object",
+            additionalProperties: false,
+            required: ["type"],
+            description: "A node template by its id.",
+            properties: {
+              type: {
+                type: "string",
+                pattern: "^[a-z]+/[a-z]+$",
+                not: { pattern: "^alpha2/" },
+              },
+              with: { type: "object", description: "The data." },
+            },
+          },
+        ],
+      },
+    },
+  };
+  const full = structuredClone(core);
+  full.$defs.Node.oneOf.push(
+    node(
+      "raw",
+      {
+        tracks: {
+          type: "array",
+          items: { type: "string" },
+          description: "Tracks.",
+        },
+      },
+      { description: "Raw." },
+    ),
+  );
+  return {
+    core,
+    full,
+    project: { $defs: { Rgba: rgba } },
+    projectFamilies: [],
+  };
+}
+
+const composeSpec = {
+  topic: "compose",
+  root: "VideoSpec",
+  families: [],
+  groups: [
+    {
+      id: "spec",
+      title: "Spec",
+      summary: "The spec.",
+      names: ["VideoSpec", "Node", "color"],
+    },
+    {
+      id: "templates",
+      title: "Templates",
+      summary: "Templates.",
+      names: ["title", "owner/name"],
+    },
+  ],
+  engine: { id: "engine", title: "Engine", summary: "Engine.", names: ["raw"] },
+};
+
+function renderCompose(schemas) {
+  const placements = new Placements();
+  placements.add("Rgba", "project/animation.md");
+  const groups = renderComposeTopic(composeSpec, schemas, {
+    limits: {},
+    placements,
+  });
+  return { groups, files: topicFiles("compose", "core.json", groups) };
+}
+
+test("a template node is one entry under both its names", () => {
+  const { groups, files } = renderCompose(composeSchemas());
+  const templates = files.get("compose/templates.md") ?? "";
+  assert.equal(templates.match(/^## title$/gm)?.length, 1);
+  assert.doesNotMatch(templates, /^## alpha2\/title$/m);
+  assert.match(
+    sectionOf(templates, "title") ?? "",
+    /Also written `\{"type": "alpha2\/title", "version": 1, "with": \{\.\.\.\}\}`/,
+  );
+  const index = topicIndex("compose", groups);
+  const title = index.groups[1].definitions[0];
+  assert.equal(title.name, "title");
+  assert.deepEqual(title.also, ["alpha2/title"]);
+  assert.match(
+    files.get("compose/spec.md") ?? "",
+    /\| \[`title`, `alpha2\/title`\]\(templates\.md#title\) \| A title\. \|/,
+  );
+  assert.match(
+    sectionOf(templates, "owner/name") ?? "",
+    /\| `with` \| `Record<string, unknown>` \|/,
+  );
+  assert.match(
+    files.get("compose/engine.md") ?? "",
+    /Generated from `schema\/compose\.v1\.schema\.json`[\s\S]*## raw/,
+  );
+});
+
+test("a model type in the core schema links to the project reference", () => {
+  const { files } = renderCompose(composeSchemas());
+  const spec = files.get("compose/spec.md") ?? "";
+  assert.match(
+    sectionOf(spec, "color") ?? "",
+    /\| `color` \| \[`Rgba`\]\(\.\.\/project\/animation\.md#rgba\) \| optional \|/,
+  );
+  for (const text of files.values()) assert.doesNotMatch(text, /^## Rgba$/m);
+  const changed = { ...rgba, description: "A different color." };
+  assert.throws(
+    () => renderCompose(composeSchemas(changed)),
+    /compose: the core schema's Rgba differs from the project schema's/,
+  );
+});
+
+const param = (name, extra) => ({
+  animatable: true,
+  default: 0,
+  enumValues: [],
+  label: name.toUpperCase(),
+  max: null,
+  min: null,
+  name,
+  step: null,
+  type: "float",
+  unit: "normalized",
+  ...extra,
+});
+
+const catalog = {
+  effects: [
+    {
+      group: "Blur",
+      id: "alpha2.effect.blur",
+      inputs: [],
+      kind: "effect",
+      label: "Blur",
+      params: [
+        param("radius", {
+          min: 0,
+          max: 0.10000000149011612,
+          step: 0.0010000000474974513,
+          default: 0.019999999552965164,
+        }),
+      ],
+      resources: [],
+      version: 2,
+    },
+    {
+      group: "Color",
+      id: "alpha2.effect.levels",
+      inputs: [{ name: "matte" }],
+      kind: "effect",
+      label: "Levels",
+      params: [
+        param("channel", {
+          type: "enum",
+          unit: "enum",
+          animatable: false,
+          enumValues: ["all", "red"],
+        }),
+      ],
+      resources: [{ kind: "lut3d", name: "lut" }],
+      version: 1,
+    },
+  ],
+  transitions: [],
+  generators: [],
+};
+
+function renderCatalog(files) {
+  const placements = new Placements();
+  for (const name of ["EffectUse", "Transition", "GeneratorUse"])
+    placements.add(name, "compose/motion.md");
+  const groups = renderEffectsTopic(catalog, files, placements);
+  return {
+    groups,
+    text:
+      topicFiles("effects", "effects.json", groups).get("effects/effects.md") ??
+      "",
+  };
+}
+
+const effectFiles = [
+  { id: "effects", title: "Effects", list: "effects" },
+  { id: "transitions", title: "Transitions", list: "transitions" },
+  { id: "generators", title: "Generators", list: "generators" },
+];
+
+test("an effect entry lists each parameter with its range and unit", () => {
+  const { text } = renderCatalog(effectFiles);
+  const blur = sectionOf(text, "alpha2.effect.blur") ?? "";
+  assert.match(blur, /^Blur, in the group Blur, version 2\./m);
+  assert.match(
+    blur,
+    /^\| `radius` \| RADIUS \| `float` \| 0 to 0\.1 \| 0\.001 \| `0\.02` \| normalized \| yes \| {2}\|$/m,
+  );
+  const levels = sectionOf(text, "alpha2.effect.levels") ?? "";
+  assert.match(levels, /^Image inputs: `matte`\.$/m);
+  assert.match(levels, /^Resources: `lut` \(lut3d\)\.$/m);
+  assert.match(
+    levels,
+    /\| `channel` \| CHANNEL \| `enum` \| {2}\| {2}\| `0` \| enum \| no \| `all` \(0\), `red` \(1\) \|$/m,
+  );
+  assert.throws(
+    () =>
+      renderCatalog([
+        ...effectFiles.slice(0, 2),
+        { id: "blurs", title: "Blurs", list: "effects", groups: ["Blur"] },
+      ]),
+    /effects: alpha2\.effect\.blur \(group Blur\) is in 2 files of the table, not one/,
+  );
+});
+
+test("an effect is listed under its compose name and its full id", () => {
+  const { groups, text } = renderCatalog(effectFiles);
+  assert.match(text, /^## alpha2\.effect\.blur$/m);
+  assert.match(
+    sectionOf(text, "alpha2.effect.blur") ?? "",
+    /Compose name: `blur`\./,
+  );
+  assert.match(text, /\[`EffectUse`\]\(\.\.\/compose\/motion\.md#effectuse\)/);
+  const [effects] = topicIndex("effects", groups).groups;
+  assert.equal(effects.file, "effects/effects.md");
+  assert.deepEqual(
+    effects.definitions.map((definition) => [definition.name, definition.also]),
+    [
+      ["alpha2.effect.blur", ["blur"]],
+      ["alpha2.effect.levels", ["levels"]],
+    ],
   );
 });

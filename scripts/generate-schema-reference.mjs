@@ -10,11 +10,17 @@ import {
 } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
-import { PROJECT_REFERENCE } from "./lib/reference-groups.mjs";
+import {
+  COMPOSE_REFERENCE,
+  EFFECT_FILES,
+  PROJECT_REFERENCE,
+} from "./lib/reference-groups.mjs";
 import {
   Placements,
   README,
   indexMarkdown,
+  renderComposeTopic,
+  renderEffectsTopic,
   renderSchemaTopic,
   topicFiles,
   topicIndex,
@@ -33,11 +39,32 @@ const project = renderSchemaTopic(
   read("project.v1.schema.json"),
   { limits, placements },
 );
-const topics = [topicIndex("project", project)];
+const compose = renderComposeTopic(
+  COMPOSE_REFERENCE,
+  {
+    core: read("compose-core.v1.schema.json"),
+    full: read("compose.v1.schema.json"),
+    project: read("project.v1.schema.json"),
+    projectFamilies: PROJECT_REFERENCE.families,
+  },
+  { limits, placements },
+);
+const effects = renderEffectsTopic(
+  read("effects.v1.json"),
+  EFFECT_FILES,
+  placements,
+);
+const topics = [
+  topicIndex("project", project),
+  topicIndex("compose", compose),
+  topicIndex("effects", effects),
+];
 
 const files = new Map([
   ["README.md", README],
   ...topicFiles("project", "schema/project.v1.schema.json", project),
+  ...topicFiles("compose", "schema/compose-core.v1.schema.json", compose),
+  ...topicFiles("effects", "schema/effects.v1.json", effects),
   ["index.md", indexMarkdown(topics, placements)],
   [
     "index.json",
