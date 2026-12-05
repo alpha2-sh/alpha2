@@ -147,6 +147,8 @@ pub enum Capability {
     MediacodecEncodeAv1,
     /// A media file outside the corpus that an environment variable names.
     SampleMedia,
+    /// The first-party wasm plugins packed in the directory `ALPHA2_PLUGINS_DIR` names.
+    PackedPlugins,
 }
 
 impl Capability {
@@ -215,6 +217,7 @@ impl Capability {
         Self::MediacodecEncodeVp9,
         Self::MediacodecEncodeAv1,
         Self::SampleMedia,
+        Self::PackedPlugins,
     ];
 
     /// The capability's name in `ALPHA2_REQUIRE` and the skip log.
@@ -284,6 +287,7 @@ impl Capability {
             Self::MediacodecEncodeVp9 => "mediacodec-encode-vp9",
             Self::MediacodecEncodeAv1 => "mediacodec-encode-av1",
             Self::SampleMedia => "sample-media",
+            Self::PackedPlugins => "packed-plugins",
         }
     }
 

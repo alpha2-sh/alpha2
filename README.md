@@ -15,7 +15,7 @@ Every target runs the same rendering code, so a project renders the same in a br
 | MP4, MOV, MKV, WebM or WAV export from any other language | `alpha2-host serve` and its [stdio protocol](docs/host-protocol.md) |
 | Building, validating and exporting projects from Python | [`alpha2`](packages/python/alpha2/README.md) (PyPI) and `alpha2-host` |
 | A Rust program | [`alpha2`](crates/alpha2/README.md) (crate) |
-| An iOS or Android app (preview) | the mobile library, from the GitHub release or built from source: [Android](packages/android/README.md) (AAR), [Swift](packages/swift/README.md) (Swift package); not in a registry |
+| An iOS or Android app (preview) | the mobile library, from the GitHub release or built from source: [Android](packages/android/README.md) (AAR), [Swift](packages/swift/README.md) (Swift package), each also built with extractor plugins; not in a registry |
 
 ## Quick start
 
@@ -126,8 +126,8 @@ Each `--asset` gives the file of the project source with that id. [`docs/native.
 | macOS (Apple silicon; x64 under Rosetta uses the arm64 host) | Metal | VideoToolbox | `macos-arm64` |
 | Windows x64 | Direct3D 12 | D3D12VA | `win-x64` |
 | Windows on ARM | not supported | | none |
-| iOS 17 or later (preview) | Metal | VideoToolbox | `alpha2-swift-<version>.zip`, `Alpha2FFI-<version>.xcframework.zip` |
-| Android API 29 or later (preview) | Vulkan | MediaCodec | `alpha2-android-<version>.aar` |
+| iOS 17 or later (preview) | Metal | VideoToolbox | `alpha2-swift-<version>.zip`, `Alpha2FFI-<version>.xcframework.zip`; with plugins `alpha2-swift-<version>-plugins.zip`, `Alpha2FFI-<version>-plugins.xcframework.zip` |
+| Android API 29 or later (preview) | Vulkan | MediaCodec | `alpha2-android-<version>.aar`; with plugins `alpha2-android-<version>-plugins.aar` |
 
 Native exports encode on the GPU wherever the device and codec allow it. Hardware decoding is on by default (`--video-decode software` on `alpha2-host export`, `videoDecode: "software"` in `@alpha2-sh/node` turn it off).
 
