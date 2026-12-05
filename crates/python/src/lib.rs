@@ -10,7 +10,6 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 
-use alpha2_compose::diagnose::SpecOptions;
 use alpha2_diagnose::Severity;
 use alpha2_layout::FontFileError;
 use alpha2_layout::json::{MeasureError, measure_layout_json, measure_text_json};
@@ -292,15 +291,9 @@ fn compose_diagnose(
     fonts: Vec<Vec<u8>>,
 ) -> PyResult<String> {
     guarded(py, || {
-        if document != "spec" || fonts.is_empty() {
-            return alpha2_compose::diagnose_json(document, text, options)
-                .map_err(|error| compose_error(&error));
-        }
-        let mut options: SpecOptions = serde_json::from_str(options).map_err(|error| {
-            PyValueError::new_err((format!("options: {error}"), "options", error.to_string()))
-        })?;
-        options.fonts = fonts.into_iter().map(Arc::from).collect();
-        report_json(&alpha2_compose::diagnose_spec(text, &options))
+        let fonts: Vec<Arc<[u8]>> = fonts.into_iter().map(Arc::from).collect();
+        alpha2_compose::diagnose_json_with_fonts(document, text, options, &fonts)
+            .map_err(|error| compose_error(&error))
     })
 }
 
