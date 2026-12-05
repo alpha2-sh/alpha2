@@ -1636,7 +1636,7 @@ fn update_while_playing(player: &Arc<crate::Player>, wait: Wait<'_>) {
             let mut sent = 0_u32;
             while started.elapsed() < Duration::from_millis(600) {
                 let fill = sent.is_multiple_of(2).then_some(RED);
-                player.update(video_request(30_000, fill)).expect("update");
+                player.update(video_request(120_000, fill)).expect("update");
                 sent += 1;
                 std::thread::sleep(Duration::from_millis(16));
             }
@@ -2458,7 +2458,7 @@ mod reader_window {
     fn an_update_while_playing_goes_on_playing() {
         on_window(
             Alpha2::new(EngineConfig::default()),
-            super::video_request(30_000, None),
+            super::video_request(120_000, None),
             |player, wait, _| super::update_while_playing(player, wait),
         );
     }
@@ -2605,11 +2605,27 @@ mod reader_window {
 
     #[test]
     fn an_update_that_supplies_a_missing_lut_file_draws_the_grade() {
-        on_window(
-            Alpha2::new(EngineConfig::default()),
-            super::graded_request(false),
-            |player, wait, _| super::an_update_supplies_the_missing_grade(player, wait),
-        );
+        use alpha2_test_support::{Capability, skip};
+
+        let player = super::graded_player(Alpha2::new(EngineConfig::default()), false);
+        let reader = WindowReader::new(64, 48);
+        player
+            .attach_window(reader.window(), 64, 48)
+            .expect("attach");
+        wait_for(Some(&reader), 10, || {
+            player.frames_presented() >= 1 || player.last_error().is_some()
+        });
+        if let Some(error) = player
+            .last_error()
+            .filter(|error| error.starts_with(crate::player::PRESENT_REFUSED))
+        {
+            skip!(Capability::WindowPresent, "{error}");
+            return;
+        }
+        super::an_update_supplies_the_missing_grade(&player, &|seconds, done| {
+            wait_for(Some(&reader), seconds, done)
+        });
+        player.end();
     }
 
     #[test]
@@ -2881,7 +2897,7 @@ mod metal_layer {
     fn an_update_while_playing_goes_on_playing() {
         on_layer(
             Alpha2::new(EngineConfig::default()),
-            super::video_request(30_000, None),
+            super::video_request(120_000, None),
             |player, wait, _| super::update_while_playing(player, wait),
         );
     }

@@ -1861,7 +1861,12 @@ mod tests {
         let renderer = Renderer::new(
             pollster::block_on(alpha2_gpu::GpuContext::request_product()).expect("a GPU"),
         );
-        let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
+        let tests = std::env::var_os("ALPHA2_TESTS_DIR")
+            .map_or_else(
+                || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests"),
+                std::path::PathBuf::from,
+            )
+            .join("corpus");
         let copy =
             std::env::temp_dir().join(format!("alpha2-mobile-grade-{}.cube", std::process::id()));
         std::fs::copy(tests.join("parity-grade.cube"), &copy).expect("copy");
