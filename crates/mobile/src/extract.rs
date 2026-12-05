@@ -38,7 +38,7 @@ use alpha2_host_core::timeline_audio::TimelineAudioSupplier;
 use alpha2_host_core::video_stream::{DecodePreference, StreamOptions, VideoStream};
 use alpha2_media::{CancelToken, SourceId};
 use alpha2_model::{MediaFingerprint, Project};
-use alpha2_render::{CpuRenderer, RenderSize};
+use alpha2_render::CpuRenderer;
 use alpha2_time::MediaTime;
 
 use crate::error::Alpha2Error;
@@ -98,7 +98,8 @@ pub struct ExtractAudioBlock {
 
 /// An extractor the app writes. Emits are a JSON array in the host protocol's form:
 /// `{ output, time, values }`, `{ output, start, end, text, speaker? }` or
-/// `{ output, start, end, label?, score? }`.
+/// `{ output, start, end, label?, score? }`. A run over the timeline holds the session's renderer
+/// until it ends, so its methods must not wait on the session's `stills` or `frames`.
 #[uniffi::export(with_foreign)]
 pub trait Extractor: Send + Sync {
     /// The descriptor, as JSON.
@@ -233,9 +234,8 @@ impl Engine for Foreign {
     }
 }
 
-/// Receives each rendered frame's key, time, size and premultiplied RGBA8 pixels.
-type FrameSink<'a> =
-    &'a mut dyn FnMut(usize, MediaTime, RenderSize, Vec<u8>) -> Result<(), Alpha2Error>;
+/// Receives each rendered frame's key and the frame or why it failed.
+type FrameSink<'a> = &'a mut dyn FnMut(usize, crate::stills::Frame) -> Result<(), Alpha2Error>;
 
 /// Renders timeline frames on the still path on a thread of its own, which holds the session's
 /// kept renderer and keeps fonts and decoders between frames.
@@ -253,11 +253,8 @@ impl TimelineFrames {
         (width, height): (u32, u32),
         cancel: CancelToken,
     ) -> Result<Self, Alpha2Error> {
-        let mut resized = project.clone();
-        resized.settings.width = width;
-        resized.settings.height = height;
         let request = StillsRequest {
-            project_json: resized
+            project_json: project
                 .to_json()
                 .map_err(|error| Alpha2Error::invalid(error.to_string()))?,
             assets,
@@ -267,6 +264,7 @@ impl TimelineFrames {
             alpha: false,
             overwrite: false,
             effects_json,
+            size: Some(crate::StillSize { width, height }),
         };
         let kept = session.kept();
         let config = session.engine_config().clone();
@@ -307,7 +305,8 @@ impl TimelineFrames {
             .spawn(move || {
                 let failed = deliver.clone();
                 let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    render(wanted.into_iter(), &mut |_, time, size, pixels| {
+                    render(wanted.into_iter(), &mut |_, frame| {
+                        let (time, size, pixels) = frame?;
                         let frame = SuppliedFrame {
                             pts: time,
                             width: size.width,
@@ -721,6 +720,8 @@ mod tests {
     use std::sync::OnceLock;
     use std::time::Duration;
 
+    use alpha2_render::RenderSize;
+
     use super::*;
     use crate::session::{EngineConfig, RendererMode};
 
@@ -755,9 +756,11 @@ mod tests {
                 let width = u32::try_from(index).expect("small") + 1;
                 sink(
                     key,
-                    MediaTime::from_ticks(time),
-                    RenderSize { width, height: 1 },
-                    vec![255; width as usize * 4],
+                    Ok((
+                        MediaTime::from_ticks(time),
+                        RenderSize { width, height: 1 },
+                        vec![255; width as usize * 4],
+                    )),
                 )?;
             }
             Ok(())

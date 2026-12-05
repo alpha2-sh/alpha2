@@ -51,7 +51,8 @@ pub(crate) fn render(
         (video, preference),
         budget,
         times,
-        |index, frame_time, size, pixels| {
+        |index, frame| {
+            let (frame_time, size, pixels) = frame?;
             let still = &request.stills[index];
             alpha2_host_core::write_png(
                 OutputTarget {
@@ -84,13 +85,19 @@ pub(crate) struct Drawn {
     pub renderer: &'static str,
     /// Why no GPU drew, when one was allowed and none could be used.
     pub gpu_unavailable: Option<String>,
+    /// How long opening the kept renderer took, when this run opened it.
+    pub opened_in: Option<std::time::Duration>,
 }
 
+/// A drawn frame's time, size and premultiplied RGBA8 pixels, or why it could not be drawn.
+pub(crate) type Frame = Result<(MediaTime, alpha2_render::RenderSize, Vec<u8>), Alpha2Error>;
+
 /// Renders the project's frame at each `(key, time)` of `times`, in that order, through the steps
-/// an export takes on the session's kept renderer, and hands `sink` the key, the frame's time, its
-/// size and its premultiplied RGBA8 pixels. `request.stills` is not read. Waits for another job
-/// that holds the renderer, while `gate` is closed before it opens the GPU and before each still,
-/// and stops with [`Alpha2Error::Aborted`] once `cancel` is set.
+/// an export takes on the session's kept renderer, at `request.size` when set, and hands `sink`
+/// each key with its [`Frame`]; a frame that fails goes to `sink` too, and the run stops only when
+/// `sink` returns an error. `request.stills` is not read. Waits for another job that holds the
+/// renderer, while `gate` is closed before it opens the GPU and before each still, and stops with
+/// [`Alpha2Error::Aborted`] once `cancel` is set.
 pub(crate) fn render_each(
     request: &StillsRequest,
     (gate, cancel): (&PauseGate, &CancelToken),
@@ -98,16 +105,15 @@ pub(crate) fn render_each(
     (video, preference): (Option<Arc<dyn VideoBackends>>, DecodePreference),
     budget: &FrameBudget,
     times: impl IntoIterator<Item = (usize, i64)>,
-    mut sink: impl FnMut(
-        usize,
-        MediaTime,
-        alpha2_render::RenderSize,
-        Vec<u8>,
-    ) -> Result<(), Alpha2Error>,
+    mut sink: impl FnMut(usize, Frame) -> Result<(), Alpha2Error>,
 ) -> Result<Drawn, Alpha2Error> {
     let effects = crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
-    let project = Project::from_json(&request.project_json)
+    let mut project = Project::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+    if let Some(size) = request.size {
+        project.settings.width = size.width;
+        project.settings.height = size.height;
+    }
     let snapshot = EngineProject::new(project.clone())
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let settings = &project.settings;
@@ -130,6 +136,7 @@ pub(crate) fn render_each(
     };
     kept.with((gate, cancel), config, |kept| {
         kept.prepare((&project, &snapshot), &assets, effects)?;
+        let opened_in = kept.opened_for_this_job();
         let drawing = &kept.drawing;
         let mut texts = crate::export::text_textures(fonts)?;
         let providers = Arc::new(ProviderMedia::new(
@@ -149,51 +156,76 @@ pub(crate) fn render_each(
         let mut cache = SourceFrameCache::for_renderer(drawing.as_export(), budget.bytes());
         for (step, (key, time)) in times.into_iter().enumerate() {
             held()?;
-            let mut exporter = Exporter::still(
-                &snapshot,
-                MediaTime::from_ticks(time),
-                settings.frame_rate,
-                QualityProfile::export(),
-            )
-            .map_err(|error| Alpha2Error::invalid(error.to_string()))?
-            .with_background(!request.alpha);
-            let frame_time = exporter
-                .pending_time()
-                .ok_or_else(|| failed("RENDER_FAILED", "a still has no frame"))?;
-            let needs = exporter
-                .prefetch_needs(&snapshot, 1)
-                .map_err(|error| failed("RENDER_FAILED", error.to_string()))?;
-            let needs = needs.first().map_or(&[][..], |frame| &frame.needs[..]);
-            cache.follow(
-                budget,
-                alpha2_host_core::export::SourceFrames::held_bytes(&sources),
-            );
-            cache
-                .fill(
-                    drawing.as_export(),
-                    size,
-                    color,
-                    (step as u64, needs),
-                    &mut sources,
-                    cancel,
-                )
-                .map_err(|error| failed("SOURCE_FAILED", error.to_string()))?;
-            let pixels = draw(
+            let frame = frame_at(
+                (&snapshot, request.alpha),
                 drawing,
-                &mut exporter,
-                &snapshot,
-                &mut texts,
-                &cache,
-                (frame_time, size),
-            )?;
+                (size, color),
+                (&mut cache, &mut sources, &mut texts),
+                budget,
+                (step as u64, time, cancel),
+            );
             cache.unpin();
-            sink(key, frame_time, size, pixels)?;
+            if frame.is_err() && cancel.is_cancelled() {
+                return Err(Alpha2Error::Aborted);
+            }
+            sink(key, frame)?;
         }
         Ok(Drawn {
             renderer: drawing.name(),
             gpu_unavailable: drawing.gpu_unavailable().map(str::to_owned),
+            opened_in,
         })
     })
+}
+
+/// The frame at `time` drawn through the steps an export takes, as the `step`th of a run.
+fn frame_at(
+    (snapshot, alpha): (&EngineProject, bool),
+    drawing: &Drawing,
+    (size, color): (alpha2_render::RenderSize, alpha2_render::ColorPolicy),
+    (cache, sources, texts): (
+        &mut SourceFrameCache,
+        &mut dyn alpha2_host_core::export::SourceFrames,
+        &mut alpha2_engine::TextTextures,
+    ),
+    budget: &FrameBudget,
+    (step, time, cancel): (u64, i64, &CancelToken),
+) -> Frame {
+    let mut exporter = Exporter::still(
+        snapshot,
+        MediaTime::from_ticks(time),
+        snapshot.project().settings.frame_rate,
+        QualityProfile::export(),
+    )
+    .map_err(|error| Alpha2Error::invalid(error.to_string()))?
+    .with_background(!alpha);
+    let frame_time = exporter
+        .pending_time()
+        .ok_or_else(|| failed("RENDER_FAILED", "a still has no frame"))?;
+    let needs = exporter
+        .prefetch_needs(snapshot, 1)
+        .map_err(|error| failed("RENDER_FAILED", error.to_string()))?;
+    let needs = needs.first().map_or(&[][..], |frame| &frame.needs[..]);
+    cache.follow(budget, sources.held_bytes());
+    cache
+        .fill(
+            drawing.as_export(),
+            size,
+            color,
+            (step, needs),
+            sources,
+            cancel,
+        )
+        .map_err(|error| failed("SOURCE_FAILED", error.to_string()))?;
+    let pixels = draw(
+        drawing,
+        &mut exporter,
+        snapshot,
+        texts,
+        cache,
+        (frame_time, size),
+    )?;
+    Ok((frame_time, size, pixels))
 }
 
 /// The still `exporter` stands at, drawn and read back as premultiplied RGBA8.

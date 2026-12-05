@@ -1,10 +1,10 @@
-//! The renderer a session keeps for stills and timeline extraction.
+//! The renderer a session keeps for stills, frames and timeline extraction.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alpha2_engine::EngineProject;
 use alpha2_gpu::GpuDiagnosticLog;
@@ -24,6 +24,8 @@ pub(crate) struct KeptRenderer {
     effects: RuntimeEffects,
     resources: HashMap<String, String>,
     log: Arc<GpuDiagnosticLog>,
+    opened_in: Duration,
+    jobs: u64,
 }
 
 impl KeptRenderer {
@@ -71,6 +73,15 @@ impl KeptRenderer {
         }
         self.effects.apply(self.drawing.effect_registry(), effects);
         self.effects.check(snapshot)
+    }
+
+    /// How long opening it took, when the job holding it is the first it serves.
+    pub(crate) const fn opened_for_this_job(&self) -> Option<Duration> {
+        if self.jobs == 0 {
+            Some(self.opened_in)
+        } else {
+            None
+        }
     }
 
     fn lost(&self) -> bool {
@@ -122,7 +133,9 @@ impl KeptSlot {
             Some(renderer) => renderer,
             empty => empty.insert(self.open(config)?),
         };
-        body(renderer)
+        let outcome = body(renderer);
+        renderer.jobs += 1;
+        outcome
     }
 
     /// Drops the renderer now when no job holds it, else when the job that holds it ends.
@@ -178,6 +191,7 @@ impl KeptSlot {
 
     fn open(&self, config: &EngineConfig) -> Result<KeptRenderer, Alpha2Error> {
         let log = Arc::new(GpuDiagnosticLog::default());
+        let started = Instant::now();
         let drawing = Drawing::open(config.renderer, config.video_frames, Some(&log))?;
         self.opened.fetch_add(1, Ordering::AcqRel);
         Ok(KeptRenderer {
@@ -185,6 +199,8 @@ impl KeptSlot {
             effects: RuntimeEffects::default(),
             resources: HashMap::new(),
             log,
+            opened_in: started.elapsed(),
+            jobs: 0,
         })
     }
 

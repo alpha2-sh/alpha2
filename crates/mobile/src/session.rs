@@ -102,6 +102,19 @@ pub struct StillsRequest {
     /// definition that does not compile fails the request when the project draws it.
     #[uniffi(default = None)]
     pub effects_json: Option<String>,
+    /// The canvas size the project is drawn at, as the desktop host's still `size`; the
+    /// project's when unset. 1 to 16384 pixels each way, odd sizes too.
+    #[uniffi(default = None)]
+    pub size: Option<StillSize>,
+}
+
+/// A still's size in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct StillSize {
+    /// Pixels across.
+    pub width: u32,
+    /// Pixels down.
+    pub height: u32,
 }
 
 /// A font set with [`Alpha2::set_fonts`], with the family names text finds it by.
@@ -293,7 +306,7 @@ impl Alpha2 {
         Arc::clone(&self.platform)
     }
 
-    /// The renderer stills and timeline extraction draw on.
+    /// The renderer stills, frames and timeline extraction draw on.
     pub(crate) fn kept(&self) -> Arc<crate::kept::KeptSlot> {
         Arc::clone(&self.kept)
     }
@@ -425,6 +438,7 @@ impl Alpha2 {
         if request.stills.is_empty() {
             return Err(Alpha2Error::invalid("stills names no frame"));
         }
+        check_still_size(request.size)?;
         crate::stills::render(
             &request,
             &self.paused,
@@ -479,7 +493,7 @@ impl Alpha2 {
     }
 
     /// Holds exports, stills, extractions and previews before their next GPU work until
-    /// [`Self::resume`], and lets go of the renderer stills keep between calls. Call it
+    /// [`Self::resume`], and lets go of the renderer stills and frames keep between calls. Call it
     /// when the app leaves the foreground, where iOS runs no GPU work.
     pub fn pause(&self) {
         self.paused.set(true);
@@ -492,7 +506,7 @@ impl Alpha2 {
     }
 
     /// Halves the decoded frames running work keeps, evicting at its next frame, and lets go of
-    /// the renderer stills keep between calls; call on a system memory warning
+    /// the renderer stills and frames keep between calls; call on a system memory warning
     /// (`didReceiveMemoryWarning` on iOS, `onTrimMemory` on Android). Work started later sizes
     /// itself from the memory free then.
     pub fn memory_warning(&self) {
@@ -616,6 +630,18 @@ pub(crate) const fn decode_preference(
         VideoDecodeMode::Hardware => DecodePreference::Hardware,
         VideoDecodeMode::Software => DecodePreference::Software,
     }
+}
+
+/// Refuses a still size outside the desktop host's bounds, with its text.
+pub(crate) fn check_still_size(size: Option<StillSize>) -> Result<(), Alpha2Error> {
+    let fits = |pixels: u32| (1..=alpha2_model::MAX_CANVAS_DIMENSION).contains(&pixels);
+    if size.is_some_and(|size| !fits(size.width) || !fits(size.height)) {
+        return Err(Alpha2Error::invalid(format!(
+            "a still's size is 1 to {} pixels each way",
+            alpha2_model::MAX_CANVAS_DIMENSION
+        )));
+    }
+    Ok(())
 }
 
 /// Why `project_json` does not load as a project; empty when it does.

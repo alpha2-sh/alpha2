@@ -38,6 +38,7 @@ mod export_options;
 mod extract;
 #[cfg(test)]
 mod extract_cases;
+mod frames;
 mod job;
 mod kept;
 mod platform;
@@ -71,6 +72,9 @@ pub use extract::{
     ExtractAudioBlock, ExtractRequest, ExtractVideoFrame, ExtractionHandle, Extractor,
     ExtractorFailure,
 };
+pub use frames::{
+    FrameEntry, FrameResult, FramesHandle, FramesListener, FramesRequest, FramesSummary,
+};
 pub use player::{PlayOptions, Player, PlayerRequest};
 pub use player_events::{AudioLevels, AudioNodeLevels, PlayerEvent, PlayerListener};
 #[cfg(feature = "plugins")]
@@ -79,7 +83,7 @@ pub use probe::{ProbeHandle, ProbeRequest};
 pub use services::TextUnit;
 pub use session::{
     Alpha2, EngineConfig, ExportHandle, ExportOutcome, ExportProgress, ExportProgressEvent,
-    ExportRequest, FontFile, ProgressFailure, RendererMode, StillEntry, StillsRequest,
+    ExportRequest, FontFile, ProgressFailure, RendererMode, StillEntry, StillSize, StillsRequest,
     VideoDecodeMode, VideoFrameMode,
 };
 pub use waveform::{Waveform, WaveformHandle, WaveformLevel, WaveformRequest};
