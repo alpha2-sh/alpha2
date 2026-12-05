@@ -1,0 +1,566 @@
+{
+  "schema_version": 1,
+  "id": "evaluated-layers",
+  "name": "Evaluated layers: letterboxed and pillarboxed sources, moved, scaled, rotated and anchored clips, a keyframed transform, zero opacity, a track matte, an adjustment clip, a generator and a clip with a composition",
+  "settings": {
+    "width": 160,
+    "height": 90,
+    "frame_rate": {
+      "num": 24,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "compositions": [
+    {
+      "id": "invert-look",
+      "nodes": [
+        {
+          "id": "clip",
+          "op": {
+            "type": "clip"
+          }
+        },
+        {
+          "id": "invert",
+          "op": {
+            "type": "effect",
+            "input": "clip",
+            "effect": {
+              "id": "alpha2.effect.invert",
+              "version": 1
+            }
+          }
+        }
+      ],
+      "output": "invert"
+    },
+    {
+      "id": "blur-look",
+      "nodes": [
+        {
+          "id": "clip",
+          "op": {
+            "type": "clip"
+          }
+        },
+        {
+          "id": "blur",
+          "op": {
+            "type": "effect",
+            "input": "clip",
+            "effect": {
+              "id": "alpha2.effect.gaussian-blur",
+              "version": 1,
+              "params": {
+                "radius": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.05
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "output": "blur"
+    }
+  ],
+  "sources": [
+    {
+      "id": "wide",
+      "kind": "video",
+      "locator": "fixture://wide",
+      "fingerprint": {
+        "streams": {
+          "video": {
+            "width": 400,
+            "height": 100
+          }
+        }
+      }
+    },
+    {
+      "id": "tall",
+      "kind": "image",
+      "locator": "fixture://tall",
+      "fingerprint": {
+        "streams": {
+          "video": {
+            "width": 90,
+            "height": 160
+          }
+        }
+      }
+    },
+    {
+      "id": "unknown",
+      "kind": "image",
+      "locator": "fixture://unknown"
+    },
+    {
+      "id": "solid",
+      "kind": "generated",
+      "generator": {
+        "type": "fill",
+        "paint": {
+          "type": "solid",
+          "color": {
+            "red": 1,
+            "green": 0,
+            "blue": 0,
+            "alpha": 1
+          }
+        }
+      }
+    },
+    {
+      "id": "disc",
+      "kind": "generated",
+      "generator": {
+        "type": "shapes",
+        "items": [
+          {
+            "type": "ellipse",
+            "center": {
+              "mode": "constant",
+              "value": {
+                "x": 0.5,
+                "y": 0.5
+              }
+            },
+            "size": {
+              "mode": "constant",
+              "value": {
+                "x": 0.5,
+                "y": 0.5
+              }
+            }
+          },
+          {
+            "type": "fill",
+            "paint": {
+              "mode": "constant",
+              "value": {
+                "type": "solid",
+                "color": {
+                  "red": 1,
+                  "green": 1,
+                  "blue": 1,
+                  "alpha": 1
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "adjust",
+      "kind": "adjustment"
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "base",
+        "name": "Base",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "wide-clip",
+            "source_id": "wide",
+            "timeline_range": {
+              "start": 0,
+              "end": 48000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 48000
+            },
+            "visual": {
+              "position": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.4,
+                  "y": 0.55
+                }
+              },
+              "anchor": {
+                "x": 0.5,
+                "y": 0.5
+              },
+              "scale": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": {
+                      "x": 1,
+                      "y": 1
+                    },
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 48000,
+                    "value": {
+                      "x": 0.5,
+                      "y": 0.75
+                    },
+                    "interpolation": {
+                      "type": "hold"
+                    }
+                  }
+                ]
+              },
+              "rotation_degrees": {
+                "mode": "constant",
+                "value": 15
+              },
+              "opacity": {
+                "mode": "constant",
+                "value": 1
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "side",
+        "name": "Side",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "tall-clip",
+            "source_id": "tall",
+            "timeline_range": {
+              "start": 0,
+              "end": 48000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 48000
+            },
+            "visual": {
+              "position": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.1,
+                  "y": 0.1
+                }
+              },
+              "anchor": {
+                "x": 0,
+                "y": 0
+              },
+              "scale": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.5,
+                  "y": 0.5
+                }
+              },
+              "rotation_degrees": {
+                "mode": "constant",
+                "value": -20
+              },
+              "opacity": {
+                "mode": "constant",
+                "value": 1
+              }
+            }
+          },
+          {
+            "id": "unknown-clip",
+            "source_id": "unknown",
+            "timeline_range": {
+              "start": 48000,
+              "end": 96000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 48000
+            },
+            "visual": {
+              "position": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.5,
+                  "y": 0.5
+                }
+              },
+              "anchor": {
+                "x": 0.5,
+                "y": 0.5
+              },
+              "scale": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.5,
+                  "y": 0.5
+                }
+              },
+              "rotation_degrees": {
+                "mode": "constant",
+                "value": 0
+              },
+              "opacity": {
+                "mode": "constant",
+                "value": 1
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "mattes",
+        "name": "Mattes",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "disc-clip",
+            "source_id": "disc",
+            "timeline_range": {
+              "start": 0,
+              "end": 96000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 96000
+            },
+            "visual": {
+              "position": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.7,
+                  "y": 0.4
+                }
+              },
+              "anchor": {
+                "x": 0.5,
+                "y": 0.5
+              },
+              "scale": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.6,
+                  "y": 0.6
+                }
+              },
+              "rotation_degrees": {
+                "mode": "constant",
+                "value": 0
+              },
+              "opacity": {
+                "mode": "constant",
+                "value": 1
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "matted",
+        "name": "Matted",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "solid-clip",
+            "source_id": "solid",
+            "timeline_range": {
+              "start": 0,
+              "end": 96000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 96000
+            },
+            "visual": {
+              "position": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.75,
+                  "y": 0.3
+                }
+              },
+              "anchor": {
+                "x": 0.5,
+                "y": 0.5
+              },
+              "scale": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.3,
+                  "y": 0.2
+                }
+              },
+              "rotation_degrees": {
+                "mode": "constant",
+                "value": 30
+              },
+              "opacity": {
+                "mode": "constant",
+                "value": 0.6
+              }
+            },
+            "matte": {
+              "source": "disc-clip",
+              "mode": "alpha"
+            }
+          }
+        ]
+      },
+      {
+        "id": "faded",
+        "name": "Faded",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "faded-clip",
+            "source_id": "solid",
+            "timeline_range": {
+              "start": 0,
+              "end": 96000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 96000
+            },
+            "visual": {
+              "position": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.5,
+                  "y": 0.5
+                }
+              },
+              "anchor": {
+                "x": 0.5,
+                "y": 0.5
+              },
+              "scale": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.2,
+                  "y": 0.2
+                }
+              },
+              "rotation_degrees": {
+                "mode": "constant",
+                "value": 0
+              },
+              "opacity": {
+                "mode": "constant",
+                "value": 0
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "look",
+        "name": "Look",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "look-clip",
+            "source_id": "wide",
+            "timeline_range": {
+              "start": 24000,
+              "end": 96000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 72000
+            },
+            "composition": {
+              "id": "invert-look"
+            },
+            "visual": {
+              "position": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.5,
+                  "y": 0.8
+                }
+              },
+              "anchor": {
+                "x": 0.5,
+                "y": 0.5
+              },
+              "scale": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.4,
+                  "y": 0.4
+                }
+              },
+              "rotation_degrees": {
+                "mode": "constant",
+                "value": 0
+              },
+              "opacity": {
+                "mode": "constant",
+                "value": 1
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "adjust",
+        "name": "Adjust",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "adjust-clip",
+            "source_id": "adjust",
+            "timeline_range": {
+              "start": 0,
+              "end": 96000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 96000
+            },
+            "composition": {
+              "id": "blur-look"
+            },
+            "visual": {
+              "position": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.5,
+                  "y": 0.5
+                }
+              },
+              "anchor": {
+                "x": 0.5,
+                "y": 0.5
+              },
+              "scale": {
+                "mode": "constant",
+                "value": {
+                  "x": 0.8,
+                  "y": 0.8
+                }
+              },
+              "rotation_degrees": {
+                "mode": "constant",
+                "value": 0
+              },
+              "opacity": {
+                "mode": "constant",
+                "value": 0.5
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

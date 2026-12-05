@@ -17,6 +17,12 @@ All notable changes to this project are documented in this file.
   `alpha2_eval::services`, `alpha2_model::parse_captions_json`, `alpha2_engine::loudness`,
   `alpha2_assets::{compare_fingerprints_json, conform_json, color_pipeline_fingerprint_json}` and
   `alpha2_media::{resolve_rate_control_json, resolve_audio_bitrate_for, quality_levels_json}`.
+- `EngineProject::layers_at` and `layers_json` list the clips a frame places, in composition
+  order, without rendering: clip, track and source, whether the frame draws it, its opacity and
+  transform, the corners of its layer on the canvas in pixels (from the transform the compositor
+  draws with) and, for a media source of known displayed size, the corners of its contained
+  picture, plus the adjustment and matte flags. They do not look inside a composition or apply
+  masks, corrections or a shutter.
 
 ## [0.9.0] - 2026-12-02
 
