@@ -57,6 +57,7 @@ pub(crate) fn request(table: &Value, case: &Value) -> ExtractRequest {
         request_json: case["request"].to_string(),
         assets,
         made_from_json: None,
+        effects_json: None,
     }
 }
 

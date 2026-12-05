@@ -410,6 +410,14 @@ impl<D: WindowedAudioDecoder> WindowedAudioSources<D> {
         })
     }
 
+    /// Opens source streams with `open` from now on and keeps the windows and decoders of the
+    /// sources `keep` names; the others are dropped and open again when the mix reads them.
+    pub fn rebind(&mut self, open: OpenAudio<D>, keep: impl Fn(&SourceId) -> bool) {
+        self.open = open;
+        self.sources.retain(|(source, _), _| keep(source));
+        self.retained_bytes = window_bytes(self.sources.values().flatten());
+    }
+
     /// The most decoded audio the windows held at once.
     #[must_use]
     pub const fn peak_bytes(&self) -> u64 {

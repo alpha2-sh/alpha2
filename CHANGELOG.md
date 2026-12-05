@@ -67,6 +67,37 @@ All notable changes to this project are documented in this file.
   and each has a build provenance attestation. They are still in no package registry.
 - `scripts/build-android.sh --plugins` and `scripts/build-ios.sh --plugins` build the mobile
   library with extractor plugins (the crate's `plugins` feature); the default build has none.
+- `Player.update` on iOS and Android shows a new `PlayerRequest` on a player that is already open,
+  as the browser engine's `loadProject` does: the window, the device and the decoded frames and
+  open decoders of every source whose media and files are unchanged are kept, the position stays
+  (within the new timeline), and a playing preview goes on playing. A project that does not load is
+  refused by the call and leaves the player as it was; text uses the session's fonts at the time of
+  the update, and an effect resource is read again only when its declaration or file changes. The
+  sound follows without a gap: the mix takes the new project at its next block, keeping the decoded
+  audio of unchanged sources, and the output plays on.
+- A mobile `Player` reports what it does to a `PlayerListener` (`setListener`), or as Swift
+  `events()` (an `AsyncStream`) and Kotlin `events()` (a `Flow`): each frame that reached the
+  window with its position, the count of updates its project had taken and whether it is exact,
+  playing with or without sound, paused, ended on the timeline's last frame, and failures. Events
+  come on a thread of the player's own; frame events coalesce to the latest for a slow listener.
+- `Player.playWith(PlayOptions)` on iOS and Android plays a range, looped or ending on its last
+  frame, at any rate other than 0, backwards when negative. Frames are timed by the engine's
+  playback clock (the browser's), by the sound at 1x and by the wall clock, silently, at other
+  rates; late frames are dropped and counted. A loop at 1x sounds without a gap at the wrap: the
+  preview mix renders the range over and over and the picture follows the heard position round it.
+- `Player.setAudioLevels(enabled)` on iOS and Android meters the preview's sound as the
+  browser's `subscribeAudioLevels` does: each mixed block's peak and RMS per channel for every
+  track and bus and the master reach the listener as `PlayerEvent.AudioLevels` when the block is
+  heard; a seek drops the levels of what was mixed and not played.
+- `PlayerRequest.previewScale` and `Player.setPreviewScale(scale)` on iOS and Android set the
+  size the preview renders at relative to the project's, with the browser preview's range
+  (0, 8] and default 0.5; a change drops the frames prepared at the old size and draws again.
+- Runtime WGSL effects on iOS and Android. `ExportRequest`, `StillsRequest`, `ExtractRequest` and
+  `PlayerRequest` take `effectsJson`, the desktop host's `effects` as a JSON array, and register the
+  definitions as the desktop host does: one id and version defined twice differently is refused, a
+  definition that does not compile fails with `EFFECT_ERROR` only a request or frame that draws it,
+  and the CPU renderer refuses them. A player update that repeats a definition unchanged keeps its
+  compiled shader and drops the ones it no longer lists.
 
 ### Changed
 

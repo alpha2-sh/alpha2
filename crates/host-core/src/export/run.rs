@@ -310,6 +310,23 @@ impl SourceFrameCache {
         }
     }
 
+    /// Drops the frames of the sources in `sources`, whose media changed.
+    pub fn release_sources(&mut self, sources: &HashSet<SourceId>) {
+        let stale = sources.iter().map(SourceId::as_str).collect::<HashSet<_>>();
+        match self {
+            Self::Gpu(store) => store.retain_sources(|source| !stale.contains(source)),
+            Self::Cpu(store) => store.retain_sources(|source| !stale.contains(source)),
+        }
+    }
+
+    /// Drops every frame.
+    pub fn clear(&mut self) {
+        match self {
+            Self::Gpu(store) => store.clear(),
+            Self::Cpu(store) => store.clear(),
+        }
+    }
+
     fn pin(&mut self, keys: Vec<(String, i64)>) {
         match self {
             Self::Gpu(store) => store.pin(keys),
@@ -773,6 +790,40 @@ where
         self
     }
 
+    /// From now on, before opening a video stream while `limit` are open, closes the one read
+    /// longest ago that the current output frame does not read.
+    pub fn set_session_limit(&mut self, limit: usize) {
+        self.session_limit = Some(limit.max(1));
+    }
+
+    /// Opens the sources read from now on with `open`; open cursors stay.
+    pub fn set_opener(&mut self, open: F) {
+        self.open = open;
+    }
+
+    /// Closes every cursor of the sources in `stale` and forgets what their opening noted, so
+    /// their next read opens them again; the other cursors go on where they are.
+    pub fn forget(&mut self, stale: &HashSet<SourceId>) {
+        let open = self.streams.len();
+        self.streams
+            .retain(|(source, ..), _| !stale.contains(source));
+        self.stills.retain(|source, _| !stale.contains(source));
+        self.not_video.retain(|source| !stale.contains(source));
+        self.dropped.retain(|source, _| !stale.contains(source));
+        if self.streams.len() < open {
+            self.collect_surfaces();
+        }
+    }
+
+    /// Closes every cursor `keep` refuses.
+    pub fn retain_cursors(&mut self, keep: impl Fn(&DecodeCursorKey) -> bool) {
+        let open = self.streams.len();
+        self.streams.retain(|cursor, _| keep(cursor));
+        if self.streams.len() < open {
+            self.collect_surfaces();
+        }
+    }
+
     /// Video streams open now.
     #[must_use]
     pub fn open_streams(&self) -> usize {
@@ -859,6 +910,13 @@ where
     pub fn with_providers(mut self, providers: Arc<crate::providers::ProviderMedia>) -> Self {
         self.providers = Some(providers);
         self
+    }
+
+    /// Takes the frames of the sources `providers` supplies from it from now on, instead of the
+    /// extension sources set before.
+    #[cfg(feature = "providers")]
+    pub fn set_providers(&mut self, providers: Arc<crate::providers::ProviderMedia>) {
+        self.providers = Some(providers);
     }
 }
 

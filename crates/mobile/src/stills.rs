@@ -98,6 +98,7 @@ pub(crate) fn render_each(
         Vec<u8>,
     ) -> Result<(), Alpha2Error>,
 ) -> Result<(&'static str, Option<String>), Alpha2Error> {
+    let effects = crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
     let project = Project::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let snapshot = EngineProject::new(project.clone())
@@ -123,6 +124,9 @@ pub(crate) fn render_each(
     held()?;
     let mut drawing = Drawing::open(config.renderer, config.video_frames)?;
     register_resources(&project, &assets, &mut drawing)?;
+    let mut runtime = crate::effects::RuntimeEffects::default();
+    runtime.apply(drawing.effect_registry(), effects);
+    runtime.check(&snapshot)?;
     let mut texts = crate::export::text_textures(fonts)?;
     let providers = Arc::new(ProviderMedia::new(
         &project,

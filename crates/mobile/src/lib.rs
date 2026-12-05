@@ -24,6 +24,7 @@ mod compose;
 mod conform;
 mod diagnostics;
 mod edit;
+mod effects;
 mod error;
 // The media pipeline is built everywhere so desktop tests compile it; only platforms with a media
 // backend run it.
@@ -40,6 +41,7 @@ mod extract_cases;
 mod job;
 mod platform;
 mod player;
+mod player_events;
 #[cfg(feature = "plugins")]
 mod plugin;
 mod probe;
@@ -68,7 +70,8 @@ pub use extract::{
     ExtractAudioBlock, ExtractRequest, ExtractVideoFrame, ExtractionHandle, Extractor,
     ExtractorFailure,
 };
-pub use player::{Player, PlayerRequest};
+pub use player::{PlayOptions, Player, PlayerRequest};
+pub use player_events::{AudioLevels, AudioNodeLevels, PlayerEvent, PlayerListener};
 #[cfg(feature = "plugins")]
 pub use plugin::Plugin;
 pub use probe::{ProbeHandle, ProbeRequest};

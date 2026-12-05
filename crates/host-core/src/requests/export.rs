@@ -12,13 +12,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::RequestError;
-use super::effect::EffectRequest;
 use super::media::{ExportMedia, ProjectJson, ProxyRequest, output_key};
 use super::settings::{
     AudioQualityRequest, ExportStrategy, LoudnessRequest, MemoryRequest, RateRequest,
     RenderCacheRequest, VideoInputPolicy, VideoQualityRequest,
 };
 use crate::codecs::{NativeAudioCodec, NativeVideoCodec};
+use crate::effect_request::EffectRequest;
 
 /// An `export` request.
 #[derive(Deserialize)]

@@ -97,6 +97,11 @@ pub struct StillsRequest {
     pub alpha: bool,
     /// Replace files already at the outputs instead of refusing.
     pub overwrite: bool,
+    /// The runtime WGSL effects the project's clips name, as a JSON array of the desktop host's
+    /// `effects` definitions. One ID and version defined twice differently is refused; a
+    /// definition that does not compile fails the request when the project draws it.
+    #[uniffi(default = None)]
+    pub effects_json: Option<String>,
 }
 
 /// A font set with [`Alpha2::set_fonts`], with the family names text finds it by.
@@ -160,6 +165,9 @@ pub struct ExportRequest {
     /// Tracks and buses written as their own audio files beside the output, at most 32.
     #[uniffi(default)]
     pub stems: Vec<crate::export_audio::StemRequest>,
+    /// The runtime WGSL effects the project's clips name, as [`StillsRequest::effects_json`].
+    #[uniffi(default = None)]
+    pub effects_json: Option<String>,
 }
 
 /// One progress report of an export.
@@ -437,6 +445,7 @@ impl Alpha2 {
         if request.output_path.is_empty() {
             return Err(Alpha2Error::invalid("the output path is empty"));
         }
+        crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
         let handle = Arc::new(ExportHandle {
             job: Job::new("export"),
             held: Arc::new(AtomicBool::new(false)),

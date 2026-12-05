@@ -116,10 +116,10 @@ fn writer(
 }
 
 pub(crate) fn read_resources<'a>(
-    project: &'a Project,
+    resources: impl IntoIterator<Item = &'a alpha2_model::EffectResource> + 'a,
     assets: &'a HashMap<String, PathBuf>,
 ) -> impl Iterator<Item = Result<(&'a str, alpha2_render::Lut3dData), String>> + 'a {
-    project.effect_resources.iter().map(|resource| {
+    resources.into_iter().map(|resource| {
         let id = resource.id.as_str();
         let path = assets
             .get(id)
@@ -138,7 +138,7 @@ pub(crate) fn register_resources(
     assets: &HashMap<String, PathBuf>,
     drawing: &mut Drawing,
 ) -> Result<(), Alpha2Error> {
-    for resource in read_resources(project, assets) {
+    for resource in read_resources(&project.effect_resources, assets) {
         let (id, data) = resource.map_err(Alpha2Error::invalid)?;
         drawing
             .register_lut3d(id, &data)
@@ -233,6 +233,13 @@ impl Drawing {
         }
     }
 
+    pub(crate) fn effect_registry(&self) -> Option<&dyn crate::effects::EffectRegistry> {
+        match self {
+            Self::Gpu(renderer, _) => Some(&**renderer),
+            Self::Cpu(..) => None,
+        }
+    }
+
     pub(crate) const fn gpu_frames(&self) -> Option<&GpuFrames> {
         match self {
             Self::Gpu(_, frames) => frames.as_ref(),
@@ -257,6 +264,7 @@ fn attempt(
 ) -> Result<ExportOutcome, Failure> {
     let request = &job.request;
     export_audio::check(request)?;
+    let effects = crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
     let project = Project::from_json(&request.project_json)
         .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
     let snapshot = EngineProject::new(project.clone())
@@ -346,6 +354,9 @@ fn attempt(
     let mut drawing = Drawing::open(job.config.renderer, job.config.video_frames)?;
     export_options::check_intermediate(pixels, drawing.intermediate_format())?;
     register_resources(&project, &assets, &mut drawing)?;
+    let mut runtime = crate::effects::RuntimeEffects::default();
+    runtime.apply(drawing.effect_registry(), effects);
+    runtime.check(&snapshot)?;
     let mut texts = text_textures(&job.fonts)?;
 
     // The mix is encoded first; the sink holds its packets and writes them in step with the video.
@@ -733,6 +744,10 @@ pub(crate) fn open_still(path: &Path) -> Result<Option<SourceStream>, String> {
     ))))
 }
 
+#[cfg(test)]
+pub(crate) static VIDEOS_OPENED: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 /// A source file as frames: a still picture, or the default video track of a container.
 pub(crate) fn open_source(
     path: &Path,
@@ -742,6 +757,8 @@ pub(crate) fn open_source(
     if let Some(still) = open_still(path)? {
         return Ok(still);
     }
+    #[cfg(test)]
+    VIDEOS_OPENED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     VideoStream::open_file(path, decoders, options)
         .map(|stream| SourceStream::Video(Box::new(stream)))
         .map_err(|error| error.to_string())
@@ -832,6 +849,19 @@ pub(crate) fn audio_windows(
     decoders: Arc<dyn AudioBackends>,
     (project_rate, ceiling): (u32, u64),
 ) -> Result<WindowedAudioSources<AudioStream>, Alpha2Error> {
+    let open = audio_opener(project, assets, decoders, project_rate)?;
+    let bytes = alpha2_os::memory_capacity()
+        .headroom()
+        .map_or(ceiling, |free| (free / 4).min(ceiling));
+    Ok(WindowedAudioSources::new(project_rate, bytes, open))
+}
+
+pub(crate) fn audio_opener(
+    project: &Project,
+    assets: &HashMap<String, PathBuf>,
+    decoders: Arc<dyn AudioBackends>,
+    project_rate: u32,
+) -> Result<OpenAudio<AudioStream>, Alpha2Error> {
     let mut paths = HashMap::new();
     for source in project
         .used_sources()
@@ -846,10 +876,7 @@ pub(crate) fn audio_windows(
         })?;
         paths.insert(source.id.clone(), path.clone());
     }
-    let bytes = alpha2_os::memory_capacity()
-        .headroom()
-        .map_or(ceiling, |free| (free / 4).min(ceiling));
-    let open: OpenAudio<AudioStream> = Box::new(move |source, stream| {
+    Ok(Box::new(move |source, stream| {
         let path = paths.get(source).ok_or_else(|| {
             AudioWindowError::MissingInput(format!("audio source {source} has no asset path"))
         })?;
@@ -861,8 +888,7 @@ pub(crate) fn audio_windows(
             DecodePolicy::default(),
         )
         .map_err(AudioWindowError::Decode)
-    });
-    Ok(WindowedAudioSources::new(project_rate, bytes, open))
+    }))
 }
 
 #[cfg(test)]
@@ -944,7 +970,7 @@ mod tests {
             ("absent".to_owned(), tests.join("corpus/no-such-grade.cube")),
             ("garbled".to_owned(), garbled.clone()),
         ]);
-        let read = read_resources(&project, &assets)
+        let read = read_resources(&project.effect_resources, &assets)
             .map(|resource| resource.map(|(id, data)| (id.to_owned(), data.edge_length)))
             .collect::<Vec<_>>();
         let _ = std::fs::remove_file(garbled);
@@ -1246,10 +1272,18 @@ mod tests {
         encoders: &Arc<Encoders>,
         request: crate::ExportRequest,
     ) -> Result<ExportOutcome, Alpha2Error> {
+        run_on(encoders, request, crate::RendererMode::Cpu)
+    }
+
+    fn run_on(
+        encoders: &Arc<Encoders>,
+        request: crate::ExportRequest,
+        renderer: crate::RendererMode,
+    ) -> Result<ExportOutcome, Alpha2Error> {
         let job = ExportJob {
             request,
             config: crate::EngineConfig {
-                renderer: crate::RendererMode::Cpu,
+                renderer,
                 ..crate::EngineConfig::default()
             },
             fonts: Vec::new(),
@@ -1364,6 +1398,155 @@ mod tests {
         let (outcome, written) = export("builtin-generator", "alpha2.generator.grid");
         outcome.expect("a built-in generator exports");
         assert!(written);
+    }
+
+    fn generated_project(generator: &str) -> String {
+        let second = alpha2_time::TICKS_PER_SECOND;
+        json!({
+            "schema_version": 1, "id": "generated", "name": "Generated",
+            "settings": {"width": 64, "height": 48, "frame_rate": {"num": 30, "den": 1}, "sample_rate": 48000},
+            "sources": [{"id": "made", "kind": "generated", "generator": {"type": "effect",
+                "effect": {"id": generator, "version": 1}}}],
+            "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+                {"id": "clip", "source_id": "made",
+                    "timeline_range": {"start": 0, "end": second / 3},
+                    "source_range": {"start": 0, "end": second / 3}}
+            ]}]}
+        })
+        .to_string()
+    }
+
+    fn runtime_generator(id: &str, body: &str) -> String {
+        json!([{"id": id, "version": 1, "kind": "generator", "wgslBody": body}]).to_string()
+    }
+
+    const FLAT: &str = "fn generate(uv: vec2f) -> vec4f { return vec4f(uv.x, uv.y, 0.5, 1.0); }";
+
+    fn export_generated(
+        name: &str,
+        generator: &str,
+        effects_json: Option<String>,
+        renderer: crate::RendererMode,
+    ) -> (Result<ExportOutcome, Alpha2Error>, bool) {
+        let output =
+            std::env::temp_dir().join(format!("alpha2-mobile-{}-{name}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&output);
+        let outcome = run_on(
+            &Arc::new(Encoders::default()),
+            crate::ExportRequest {
+                project_json: generated_project(generator),
+                output_path: output.to_string_lossy().into_owned(),
+                video_codec: Some("h264".into()),
+                include_audio: false,
+                effects_json,
+                ..crate::ExportRequest::default()
+            },
+            renderer,
+        );
+        let written = output.exists();
+        let _ = std::fs::remove_file(&output);
+        (outcome, written)
+    }
+
+    #[test]
+    fn an_export_draws_a_runtime_generator_it_defines() {
+        let (outcome, written) = export_generated(
+            "runtime-generator",
+            "studio.flat",
+            Some(runtime_generator("studio.flat", FLAT)),
+            crate::RendererMode::Gpu,
+        );
+        outcome.expect("a defined runtime generator exports");
+        assert!(written);
+        let (outcome, written) = export_generated(
+            "undefined-generator",
+            "studio.flat",
+            None,
+            crate::RendererMode::Gpu,
+        );
+        assert!(
+            matches!(&outcome, Err(Alpha2Error::Failed { reason, .. })
+                if reason.contains("studio.flat@1")),
+            "{outcome:?}"
+        );
+        assert!(!written);
+    }
+
+    #[test]
+    fn a_runtime_effect_that_does_not_compile_fails_the_request_that_draws_it() {
+        let broken = || {
+            Some(runtime_generator(
+                "studio.broken",
+                "fn generate(uv: vec2f) -> vec4f { return nothing; }",
+            ))
+        };
+        let (outcome, written) = export_generated(
+            "broken-generator",
+            "studio.broken",
+            broken(),
+            crate::RendererMode::Gpu,
+        );
+        match &outcome {
+            Err(Alpha2Error::Failed { code, reason, .. }) => {
+                assert_eq!(code, "EFFECT_ERROR");
+                assert!(
+                    reason.starts_with(
+                        "project requires effect studio.broken@1, but its shader registration \
+                         failed: "
+                    ) && reason.contains("nothing"),
+                    "{reason}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!written);
+        let (outcome, written) = export_generated(
+            "broken-not-drawn",
+            "alpha2.generator.grid",
+            broken(),
+            crate::RendererMode::Gpu,
+        );
+        outcome.expect("a project that does not draw the broken effect exports");
+        assert!(written);
+    }
+
+    #[test]
+    fn the_cpu_renderer_refuses_a_runtime_effect_the_project_draws() {
+        let (outcome, written) = export_generated(
+            "cpu-runtime-generator",
+            "studio.flat",
+            Some(runtime_generator("studio.flat", FLAT)),
+            crate::RendererMode::Cpu,
+        );
+        assert!(
+            matches!(&outcome, Err(Alpha2Error::Failed { code, reason, .. })
+                if code == "EFFECT_ERROR"
+                    && reason.ends_with("the CPU renderer runs no runtime WGSL effects")),
+            "{outcome:?}"
+        );
+        assert!(!written);
+    }
+
+    #[test]
+    fn effects_defined_twice_differently_are_refused_before_anything_opens() {
+        let twice = json!([
+            {"id": "studio.flat", "version": 1, "kind": "generator", "wgslBody": FLAT},
+            {"id": "studio.flat", "version": 1, "kind": "generator",
+                "wgslBody": "fn generate(uv: vec2f) -> vec4f { return vec4f(1.0); }"}
+        ])
+        .to_string();
+        let (outcome, written) = export_generated(
+            "twice",
+            "studio.flat",
+            Some(twice),
+            crate::RendererMode::Cpu,
+        );
+        assert!(
+            matches!(&outcome, Err(Alpha2Error::InvalidInput { problems })
+                if problems == &["effects defines studio.flat@1 twice, differently"]),
+            "{outcome:?}"
+        );
+        assert!(!written);
     }
 
     #[test]

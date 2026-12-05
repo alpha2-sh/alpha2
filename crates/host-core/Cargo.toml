@@ -26,13 +26,12 @@ cpal-host = ["dep:cpal"]
 # Runs extractor plugins, wasm modules through wasmtime and native ones through the platform loader.
 plugins = ["engine", "dep:alpha2-plugin-abi", "dep:libloading", "dep:serde", "dep:sha2", "dep:wasmtime"]
 probe = ["dep:alpha2-assets", "dep:alpha2-model", "dep:serde", "dep:sha2"]
+effect-requests = ["engine", "dep:alpha2-gpu", "dep:serde"]
 # The native host's protocol request parsing, without the host's media stack.
 requests = [
-  "engine",
+  "effect-requests",
   "dep:alpha2-assets",
   "dep:alpha2-compose",
-  "dep:alpha2-gpu",
-  "dep:serde",
   "serde_json/raw_value",
 ]
 # Decode budget and delay overrides for dependents' tests. Never enable in a product build.

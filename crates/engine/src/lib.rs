@@ -26,6 +26,7 @@ mod passthrough;
 mod playback;
 mod player;
 mod policy;
+mod project_cache;
 mod quality;
 mod schedule;
 mod snapshot;
@@ -60,6 +61,7 @@ pub use passthrough::{PassthroughAudio, PassthroughPlan, PassthroughSegment, pas
 pub use playback::{ClockStep, PlaybackClock, PlaybackPolicy};
 pub use player::{PlaybackFrame, Player};
 pub use policy::{MissingFramePolicy, color_policy};
+pub use project_cache::{StalePresentations, stale_presentations, stale_sources};
 pub use quality::QualityProfile;
 pub use snapshot::EngineProject;
 pub use text::{
