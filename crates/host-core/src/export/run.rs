@@ -947,6 +947,7 @@ struct Cursor {
     stream: SourceStream,
     last: Option<(MediaTime, StreamFrame)>,
     reached: bool,
+    same_keyframe_until: Option<MediaTime>,
     following: Option<StreamFrame>,
     used: u64,
 }
@@ -1117,6 +1118,24 @@ where
     }
 }
 
+impl Cursor {
+    fn stop(&mut self, time: MediaTime, stopped: Stopped, cancelled: bool) -> String {
+        self.following = None;
+        if cancelled {
+            self.last = stopped.reached.map(|frame| (frame.facts.pts, frame));
+            self.reached = true;
+            self.same_keyframe_until = if stopped.sought {
+                Some(time)
+            } else {
+                self.same_keyframe_until.filter(|until| time <= *until)
+            };
+        } else {
+            self.same_keyframe_until = None;
+        }
+        stopped.error
+    }
+}
+
 impl<F> StreamSources<F>
 where
     F: FnMut(&SourceId) -> Result<SourceStream, String>,
@@ -1151,6 +1170,7 @@ where
                     stream,
                     last: None,
                     reached: false,
+                    same_keyframe_until: None,
                     following: None,
                     used: index,
                 },
@@ -1183,11 +1203,24 @@ where
         let hand_on = hand_on
             .as_mut()
             .map(|hand_on| hand_on as &mut dyn FnMut(StreamFrame, MediaTime));
+        let same_keyframe = entry.same_keyframe_until.is_some_and(|until| time <= until);
         let decoded = match entry.last.take() {
-            Some((previous, frame)) if crate::cursor::decodes_on(previous, time) => decode_forward(
+            Some((previous, frame))
+                if crate::cursor::decodes_on(previous, time)
+                    || (same_keyframe && previous <= time) =>
+            {
+                decode_forward(
+                    stream,
+                    time,
+                    (Some(frame), entry.reached, &mut entry.following),
+                    cancel,
+                    hand_on,
+                )
+            }
+            None if same_keyframe => decode_forward(
                 stream,
                 time,
-                (Some(frame), entry.reached, &mut entry.following),
+                (None, true, &mut entry.following),
                 cancel,
                 hand_on,
             ),
@@ -1198,19 +1231,10 @@ where
                     .map_err(|error| Stopped::seeking(stream, &error))
             }
         };
-        let frame = match decoded {
-            Ok(frame) => frame,
-            Err(stopped) => {
-                entry.following = None;
-                if cancel.is_cancelled() {
-                    entry.last = stopped.reached.map(|frame| (frame.facts.pts, frame));
-                    entry.reached = true;
-                }
-                return Err(stopped.error);
-            }
-        };
+        let frame = decoded.map_err(|stopped| entry.stop(time, stopped, cancel.is_cancelled()))?;
         entry.last = Some((time, frame.clone()));
         entry.reached = false;
+        entry.same_keyframe_until = None;
         source_frame(frame, self.surfaces.as_ref()).map(Some)
     }
 }
@@ -1348,6 +1372,7 @@ fn source_frame(
 struct Stopped {
     error: String,
     reached: Option<StreamFrame>,
+    sought: bool,
 }
 
 impl Stopped {
@@ -1355,6 +1380,7 @@ impl Stopped {
         Self {
             error: error.to_string(),
             reached: stream.take_passed(),
+            sought: true,
         }
     }
 }
@@ -1392,6 +1418,7 @@ fn decode_forward(
                 return Err(Stopped {
                     error: error.to_string(),
                     reached: shown,
+                    sought: false,
                 });
             }
         };
@@ -1407,6 +1434,7 @@ fn decode_forward(
                 return Err(Stopped {
                     error: error.to_string(),
                     reached: shown,
+                    sought: false,
                 });
             }
         }

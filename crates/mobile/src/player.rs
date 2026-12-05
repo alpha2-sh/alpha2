@@ -3,12 +3,12 @@
 //! Calls return at once and run on that thread in order. A seek or resize that a later one of its
 //! kind replaces before the thread reaches it is skipped. A newer seek stops the frame an older one
 //! draws, unless it asks for a time at or after that frame's and at most the sequential decode gap
-//! ahead: then that frame is finished and presented, and the newest seek runs next. While paused
-//! or playing backward, the frames a decode passes on its way to the frame asked for are kept,
-//! nearest that frame first, within half the preview's frame budget, so a backward drag or reverse
-//! play shows them without decoding again. Nothing is drawn without an attached window or while
-//! the session is paused for the background. A window, resize, seek or update sent while paused
-//! takes effect, with one frame drawn, when the session resumes.
+//! ahead: then that frame is finished and presented, and the newest seek runs next. After a seek
+//! back while paused, or while playing backward, the frames a decode passes on its way to the
+//! frame asked for are kept, nearest that frame first, within half the preview's frame budget, so
+//! a backward drag or reverse play shows them without decoding again. Nothing is drawn without an
+//! attached window or while the session is paused for the background. A window, resize, seek or
+//! update sent while paused takes effect, with one frame drawn, when the session resumes.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -1023,6 +1023,7 @@ struct State {
     /// The frame playing last drew, or the one before its first while it starts, counting the
     /// ones it skipped.
     played_frame: Option<i64>,
+    sought_back: bool,
     index: u64,
     /// The project's audio on the output, opened on the first play and kept while it plays: its
     /// heard position is the clock while playing.
@@ -1171,6 +1172,7 @@ impl State {
             showing,
             run: None,
             played_frame: None,
+            sought_back: false,
             index: 0,
             audio: None,
             deferred: None,
@@ -1478,6 +1480,7 @@ impl State {
                 let playing = self.run.as_ref().map(|run| run.options).or(self.held);
                 let drawing = playing.is_none().then_some(time.ticks());
                 let token = shared.seeks().token_for(number, drawing);
+                self.sought_back = time < self.position;
                 self.position = time;
                 if let Some(options) = playing {
                     self.start_playing(time, options, session, shared);
@@ -1645,8 +1648,11 @@ impl State {
             &session.budget,
             alpha2_host_core::export::SourceFrames::held_bytes(&self.sources),
         );
-        let backward_or_still = self.run.as_ref().is_none_or(|run| !run.options.forward());
-        cache.keep_passed(if backward_or_still {
+        let backward = self
+            .run
+            .as_ref()
+            .map_or(self.sought_back, |run| !run.options.forward());
+        cache.keep_passed(if backward {
             session.budget.bytes() / 2
         } else {
             0

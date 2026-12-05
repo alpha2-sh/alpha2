@@ -2271,3 +2271,41 @@ fn an_export_keeps_no_frame_passed_on_the_way() {
     assert_eq!(cache.passed_bytes(), 0);
     assert!(!cache.holds("v", frame_time(27).ticks()));
 }
+
+#[test]
+fn a_request_behind_a_cancelled_seek_in_its_keyframe_interval_decodes_on() {
+    let watched = Watched::default();
+    let mut sources = watched.sources(150, 150, true);
+    let cancel = watched.cancel_after(30);
+    answered(&mut sources, frame_time(140), &cancel).expect_err("cancelled");
+    watched.take_seen();
+    let cancel = watched.cancel_after(30);
+    answered(&mut sources, frame_time(139), &cancel).expect_err("cancelled");
+    assert_eq!(
+        answered(&mut sources, frame_time(138), &CancelToken::default()),
+        Ok(138)
+    );
+    let seen = watched.take_seen();
+    assert!(!seen.contains(&Seen::Flush), "{seen:?}");
+    assert_eq!(
+        answered(&mut sources, frame_time(100), &CancelToken::default()),
+        Ok(100)
+    );
+    assert_eq!(watched.take_seen().first(), Some(&Seen::Flush));
+}
+
+#[test]
+fn a_request_after_a_seek_cancelled_before_its_first_frame_decodes_on_in_its_interval() {
+    let watched = Watched::default();
+    let mut sources = watched.sources(90, 30, true);
+    let cancel = watched.cancel_after(1);
+    answered(&mut sources, frame_time(20), &cancel).expect_err("cancelled");
+    watched.take_seen();
+    assert_eq!(
+        answered(&mut sources, frame_time(19), &CancelToken::default()),
+        Ok(19)
+    );
+    let seen = watched.take_seen();
+    assert!(!seen.contains(&Seen::Flush), "{seen:?}");
+    assert!(!submitted(&seen).contains(&0), "{seen:?}");
+}
