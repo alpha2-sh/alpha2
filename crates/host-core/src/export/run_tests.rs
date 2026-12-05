@@ -1533,7 +1533,7 @@ fn a_slowed_mixing_clip_exports_the_weighted_sum_of_its_frames() {
     }
 }
 
-fn vfr_cursor() -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, String>> {
+fn vfr_cursor() -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, String> + use<>> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus/vfr.mp4");
     StreamSources::new(move |_: &SourceId| Ok(SourceStream::Video(Box::new(corpus_stream(&path)))))
 }
@@ -1763,4 +1763,309 @@ fn releasing_sources_drops_their_frames_and_keeps_the_others() {
     assert!(cache.holds("b", 0));
     cache.clear();
     assert!(!cache.holds("b", 0));
+}
+
+struct Gops {
+    tracks: Vec<TrackInfo>,
+    decode_order: Vec<i64>,
+    gop: i64,
+    next: usize,
+}
+
+impl Gops {
+    fn boxed(count: i64, gop: i64, b_frames: bool) -> Box<dyn ContainerReader> {
+        let mut decode_order = (0..count).collect::<Vec<_>>();
+        if b_frames {
+            for start in (0..count).step_by(usize::try_from(gop).expect("gop")) {
+                let mut pair = start + 1;
+                while pair + 1 < (start + gop).min(count) {
+                    decode_order.swap(
+                        usize::try_from(pair).expect("index"),
+                        usize::try_from(pair + 1).expect("index"),
+                    );
+                    pair += 2;
+                }
+            }
+        }
+        Box::new(Self {
+            tracks: frames(30, 0, count).tracks,
+            decode_order,
+            gop,
+            next: 0,
+        })
+    }
+}
+
+impl ContainerReader for Gops {
+    fn tracks(&self) -> &[TrackInfo] {
+        &self.tracks
+    }
+
+    fn seek(&mut self, _track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {
+        let last = i64::try_from(self.decode_order.len()).expect("count") - 1;
+        let keyframe = pts.clamp(0, last) / self.gop * self.gop;
+        self.next = usize::try_from(keyframe).expect("index");
+        Ok(Some(keyframe))
+    }
+
+    fn next_packet(&mut self, track: TrackId) -> Result<Option<Packet>, DemuxError> {
+        let Some(&pts) = self.decode_order.get(self.next) else {
+            return Ok(None);
+        };
+        let dts = i64::try_from(self.next).expect("index");
+        self.next += 1;
+        Ok(Some(Packet {
+            track,
+            pts,
+            dts,
+            duration: 1,
+            keyframe: pts % self.gop == 0,
+            data: Bytes::new(),
+            discard: (0, 0),
+        }))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Seen {
+    Submit(i64),
+    Flush,
+}
+
+#[derive(Clone, Default)]
+struct Watched {
+    seen: Arc<std::sync::Mutex<Vec<Seen>>>,
+    cancel_after: Arc<std::sync::Mutex<Option<(usize, CancelToken)>>>,
+}
+
+impl Watched {
+    fn cancel_after(&self, packets: usize) -> CancelToken {
+        let cancel = CancelToken::default();
+        *self.cancel_after.lock().expect("lock") = Some((packets, cancel.clone()));
+        cancel
+    }
+
+    fn take_seen(&self) -> Vec<Seen> {
+        std::mem::take(&mut *self.seen.lock().expect("lock"))
+    }
+
+    fn sources(
+        &self,
+        count: i64,
+        gop: i64,
+        b_frames: bool,
+    ) -> StreamSources<impl FnMut(&SourceId) -> Result<SourceStream, String> + use<>> {
+        let backends = self.clone();
+        StreamSources::new(move |_: &SourceId| {
+            VideoStream::open(
+                Gops::boxed(count, gop, b_frames),
+                0,
+                Arc::new(backends.clone()),
+                StreamOptions::default(),
+            )
+            .map(|stream| SourceStream::Video(Box::new(stream)))
+            .map_err(|error| error.to_string())
+        })
+    }
+}
+
+struct WatchedSession(Session, Watched);
+
+impl VideoDecodeBackend for WatchedSession {
+    fn kind(&self) -> BackendKind {
+        self.0.kind()
+    }
+
+    fn submit(&mut self, packet: &Packet) -> Result<Submit, BackendError> {
+        self.1
+            .seen
+            .lock()
+            .expect("lock")
+            .push(Seen::Submit(packet.pts));
+        let mut cancel_after = self.1.cancel_after.lock().expect("lock");
+        if let Some((left, cancel)) = cancel_after.as_mut() {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                cancel.cancel();
+                *cancel_after = None;
+            }
+        }
+        self.0.submit(packet)
+    }
+
+    fn receive(&mut self, wait: bool) -> Result<Poll, BackendError> {
+        self.0.receive(wait)
+    }
+
+    fn finish_input(&mut self) -> Result<(), BackendError> {
+        self.0.finish_input()
+    }
+
+    fn flush(&mut self) -> Result<(), BackendError> {
+        self.1.seen.lock().expect("lock").push(Seen::Flush);
+        self.0.flush()
+    }
+}
+
+impl VideoBackends for Watched {
+    fn open(
+        &self,
+        _track: &TrackInfo,
+        kind: BackendKind,
+    ) -> Result<Box<dyn VideoDecodeBackend>, BackendError> {
+        if kind == BackendKind::Hardware {
+            return Err(BackendError::Unsupported("software only".into()));
+        }
+        Ok(Box::new(WatchedSession(
+            Session(VecDeque::new(), false, false),
+            self.clone(),
+        )))
+    }
+}
+
+fn frame_time(frames: i64) -> MediaTime {
+    MediaTime::from_ticks(frames * alpha2_time::TICKS_PER_SECOND / 30)
+}
+
+fn answered<F>(
+    sources: &mut StreamSources<F>,
+    time: MediaTime,
+    cancel: &CancelToken,
+) -> Result<i64, String>
+where
+    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+{
+    let need = FrameNeed {
+        reader: None,
+        clip_id: ClipId::new("c").expect("id"),
+        source_id: SourceId::new("v").expect("id"),
+        media_time: time,
+        following: false,
+    };
+    match sources.frame(&need, 0, cancel)? {
+        Some(SourceFrame::Cpu(frame)) => Ok(frame.pts.ticks() * 30 / alpha2_time::TICKS_PER_SECOND),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn submitted(seen: &[Seen]) -> Vec<i64> {
+    seen.iter()
+        .filter_map(|seen| match seen {
+            Seen::Submit(pts) => Some(*pts),
+            Seen::Flush => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_request_after_a_cancelled_one_continues_when_it_is_ahead() {
+    let watched = Watched::default();
+    let mut sources = watched.sources(90, 30, false);
+    let cancel = watched.cancel_after(12);
+    answered(&mut sources, frame_time(20), &cancel).expect_err("cancelled");
+    let before = submitted(&watched.take_seen());
+    let last_before = *before.last().expect("packets");
+    assert_eq!(
+        answered(&mut sources, frame_time(25), &CancelToken::default()),
+        Ok(25)
+    );
+    let seen = watched.take_seen();
+    assert!(!seen.contains(&Seen::Flush), "{seen:?}");
+    let after = submitted(&seen);
+    assert_eq!(
+        after.first(),
+        Some(&(last_before + 1)),
+        "{before:?} then {after:?}"
+    );
+    assert!(
+        after.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "{after:?}"
+    );
+    assert!(after.last().is_some_and(|last| *last <= 27), "{after:?}");
+}
+
+#[test]
+fn a_request_behind_a_cancelled_one_seeks() {
+    let watched = Watched::default();
+    let mut sources = watched.sources(90, 30, false);
+    let cancel = watched.cancel_after(15);
+    answered(&mut sources, frame_time(20), &cancel).expect_err("cancelled");
+    watched.take_seen();
+    assert_eq!(
+        answered(&mut sources, frame_time(5), &CancelToken::default()),
+        Ok(5)
+    );
+    assert_eq!(watched.take_seen().first(), Some(&Seen::Flush));
+}
+
+#[test]
+fn a_cancel_before_any_frame_leaves_the_cursor_empty() {
+    let watched = Watched::default();
+    let mut sources = watched.sources(90, 30, false);
+    let cancel = watched.cancel_after(1);
+    answered(&mut sources, frame_time(20), &cancel).expect_err("cancelled");
+    watched.take_seen();
+    assert_eq!(
+        answered(&mut sources, frame_time(21), &CancelToken::default()),
+        Ok(21)
+    );
+    let seen = watched.take_seen();
+    assert_eq!(seen.first(), Some(&Seen::Flush), "{seen:?}");
+    assert_eq!(submitted(&seen).first(), Some(&0), "{seen:?}");
+}
+
+#[test]
+fn the_frame_answered_after_a_cancel_is_the_frame_a_fresh_seek_answers() {
+    const FRAMES: i64 = 150;
+    const GOP: i64 = 12;
+    let watched = Watched::default();
+    let mut sources = watched.sources(FRAMES, GOP, true);
+    let fresh = |time: MediaTime| {
+        let mut sources = Watched::default().sources(FRAMES, GOP, true);
+        answered(&mut sources, time, &CancelToken::default()).expect("decodes")
+    };
+    let mut state = 0x9e37_79b9_u64;
+    let mut next = |below: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        i64::try_from(state % below).expect("small")
+    };
+    let frame_ticks = alpha2_time::TICKS_PER_SECOND / 30;
+    let mut continued = 0;
+    for _ in 0..600 {
+        let first = MediaTime::from_ticks(
+            next(u64::try_from(FRAMES).expect("count")) * frame_ticks
+                + next(u64::try_from(frame_ticks).expect("ticks")),
+        );
+        let packets = usize::try_from(next(40) + 1).expect("small");
+        let cancel = watched.cancel_after(packets);
+        let cancelled = match answered(&mut sources, first, &cancel) {
+            Ok(frame) => {
+                assert_eq!(frame, fresh(first), "uncancelled at {first:?}");
+                false
+            }
+            Err(_) => true,
+        };
+        *watched.cancel_after.lock().expect("lock") = None;
+        watched.take_seen();
+        let then = MediaTime::from_ticks(
+            first.ticks()
+                + (next(90) - 30) * frame_ticks
+                + next(u64::try_from(frame_ticks).expect("ticks")),
+        );
+        let frame = answered(&mut sources, then, &CancelToken::default()).expect("decodes");
+        if cancelled && !watched.take_seen().contains(&Seen::Flush) {
+            continued += 1;
+        }
+        assert_eq!(
+            frame,
+            fresh(then),
+            "after a cancel at {first:?} by {packets} packets, at {then:?}"
+        );
+    }
+    assert!(
+        continued > 50,
+        "{continued} requests after a cancel went on without a seek"
+    );
 }

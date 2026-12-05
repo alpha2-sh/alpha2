@@ -201,6 +201,7 @@ struct Behavior {
     picture_fails: Option<i64>,
     missing_reference: MissingReference,
     submitted_pts: Arc<Mutex<Vec<i64>>>,
+    cancel_after: Option<(usize, CancelToken)>,
 }
 
 struct FakeSession {
@@ -235,6 +236,11 @@ impl VideoDecodeBackend for FakeSession {
             return Ok(Submit::Busy);
         }
         self.submitted += 1;
+        if let Some((after, cancel)) = &self.behavior.cancel_after
+            && self.submitted >= *after
+        {
+            cancel.cancel();
+        }
         self.behavior
             .submitted_pts
             .lock()
@@ -1021,4 +1027,71 @@ fn a_hardware_picture_failure_is_concealed_under_the_tolerant_policy_and_replace
         *backends.opened.lock().expect("lock"),
         [BackendKind::Hardware, BackendKind::Software]
     );
+}
+
+fn one_gop(count: i64) -> Vec<Script> {
+    (0..count)
+        .map(|index| packet(index, index, index == 0))
+        .collect()
+}
+
+#[test]
+fn a_cancelled_seek_leaves_the_frame_it_reached() {
+    let gop = one_gop(40);
+    for after in [1, 2, 6, 15] {
+        let cancel = CancelToken::default();
+        let (mut stream, _) = open(
+            &gop,
+            false,
+            Behavior {
+                cancel_after: Some((after, cancel.clone())),
+                ..Behavior::default()
+            },
+        );
+        let error = stream.seek(ticks(30), &cancel).expect_err("cancelled");
+        assert!(matches!(error, DecodeError::Cancelled), "{error:?}");
+        let reached = stream
+            .take_passed()
+            .map(|frame| stream.track_units(frame.facts.pts));
+        let decoded = i64::try_from(after).expect("small");
+        match reached {
+            Some(reached) => assert!(reached < decoded, "{reached} of {after} packets"),
+            None => assert!(after <= 2, "no frame after {after} packets"),
+        }
+        assert!(stream.take_passed().is_none(), "handed out once");
+        let after_reached = reached.map_or(0, |reached| reached + 1);
+        assert_eq!(
+            frames(&mut stream),
+            (after_reached..40).collect::<Vec<_>>(),
+            "the stream goes on after the frame it reached"
+        );
+    }
+}
+
+#[test]
+fn a_frame_reached_is_dropped_when_the_stream_is_read_or_flushed() {
+    let gop = one_gop(40);
+    let reads: [fn(&mut VideoStream); 3] = [
+        |stream| {
+            stream.peek_pts(&CancelToken::default()).expect("peek");
+        },
+        |stream| {
+            stream.next(&CancelToken::default()).expect("next");
+        },
+        |stream| Decoder::flush(stream).expect("flush"),
+    ];
+    for read in reads {
+        let cancel = CancelToken::default();
+        let (mut stream, _) = open(
+            &gop,
+            false,
+            Behavior {
+                cancel_after: Some((10, cancel.clone())),
+                ..Behavior::default()
+            },
+        );
+        stream.seek(ticks(30), &cancel).expect_err("cancelled");
+        read(&mut stream);
+        assert!(stream.take_passed().is_none());
+    }
 }
