@@ -1,0 +1,239 @@
+[
+  {
+    "name": "misspelt-field",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.timeline.tracks[0].clips[0].visual",
+        "value": { "opactiy": { "mode": "constant", "value": 0.5 } }
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "code": "shape.unknown_field",
+        "path": "project.timeline.tracks[0].clips[0].visual.opactiy",
+        "help_has": "opacity",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "bare-value-for-a-tagged-form",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.timeline.tracks[0].clips[0].visual",
+        "value": { "opacity": 0.5 }
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "path": "project.timeline.tracks[0].clips[0].visual.opacity",
+        "help_has": "constant",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "fraction-for-an-integer",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].timeline_range.end",
+        "value": 2.5
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "code": "shape.not_integer",
+        "path": "project.timeline.tracks[0].clips[0].timeline_range.end"
+      }
+    ]
+  },
+  {
+    "name": "effects-on-a-clip",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.timeline.tracks[0].clips[0].effects",
+        "value": []
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "code": "shape.unknown_field",
+        "path": "project.timeline.tracks[0].clips[0].effects"
+      }
+    ]
+  },
+  {
+    "name": "unknown-source-id",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].source_id",
+        "value": "image-2"
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "code": "model.unknown_clip_source",
+        "path": "project.timeline.tracks[0].clips[0].source_id",
+        "subject": { "type": "clip", "clip": "clip-1" }
+      }
+    ]
+  },
+  {
+    "name": "cut-in-half",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "cut_percent": 50,
+    "valid": false,
+    "expect": [{ "code": "syntax.cut" }]
+  },
+  {
+    "name": "three-mistakes-at-once",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.timeline.tracks[0].clips[0].visual",
+        "value": { "opactiy": { "mode": "constant", "value": 0.5 } }
+      },
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].timeline_range.end",
+        "value": 2.5
+      },
+      {
+        "op": "insert",
+        "path": "project.timeline.tracks[0].clips[0].effects",
+        "value": []
+      }
+    ],
+    "valid": false,
+    "errors": 3,
+    "expect": [
+      {
+        "code": "shape.unknown_field",
+        "path": "project.timeline.tracks[0].clips[0].visual.opactiy"
+      },
+      {
+        "code": "shape.not_integer",
+        "path": "project.timeline.tracks[0].clips[0].timeline_range.end"
+      },
+      {
+        "code": "shape.unknown_field",
+        "path": "project.timeline.tracks[0].clips[0].effects"
+      }
+    ]
+  },
+  {
+    "name": "valid-tutorial",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "valid": true,
+    "errors": 0,
+    "expect": []
+  },
+  {
+    "name": "repeated-source-id",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.sources[1]",
+        "value": { "id": "image-1", "locator": "asset://image-2", "kind": "image" }
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "code": "model.duplicate_source_id",
+        "path": "project.sources[1].id",
+        "help_has": "project.sources[0].id"
+      }
+    ]
+  },
+  {
+    "name": "another-schema-version",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [{ "op": "replace", "path": "project.schema_version", "value": 2 }],
+    "valid": false,
+    "errors": 1,
+    "expect": [{ "code": "load.unsupported_version", "path": "project.schema_version" }]
+  },
+  {
+    "name": "integer-spelt-as-a-float",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [{ "op": "replace", "path": "project.settings.width", "value": 1280.0 }],
+    "valid": false,
+    "errors": 1,
+    "expect": [{ "code": "shape.not_integer", "path": "project.settings.width", "fix": "certain" }]
+  },
+  {
+    "name": "unused-source-lint",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.sources[1]",
+        "value": { "id": "image-2", "locator": "asset://image-2", "kind": "image" }
+      }
+    ],
+    "valid": true,
+    "errors": 0,
+    "expect": [
+      {
+        "code": "lint.unused_source",
+        "path": "project.sources[1]",
+        "subject": { "type": "source", "source": "image-2" }
+      }
+    ]
+  },
+  {
+    "name": "code-fence-and-trailing-comma",
+    "document": "project",
+    "text": "```json\n{\"schema_version\": 1, \"id\": \"p\", \"name\": \"p\", \"settings\": {\"width\": 64, \"height\": 64, \"frame_rate\": {\"num\": 30, \"den\": 1}, \"sample_rate\": 48000,}, \"sources\": [], \"timeline\": {\"tracks\": []}}\n```\n",
+    "valid": false,
+    "expect": [
+      { "code": "syntax.code_fence", "fix": "certain" },
+      { "code": "syntax.trailing_comma", "fix": "certain" }
+    ]
+  },
+  {
+    "name": "zero-canvas-width",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [{ "op": "replace", "path": "project.settings.width", "value": 0 }],
+    "valid": false,
+    "errors": 1,
+    "expect": [{ "code": "model.zero_canvas_dimension", "path": "project.settings.width" }]
+  }
+]

@@ -1,0 +1,253 @@
+//! Project diagnostics against the validation corpus and the diagnose corpus.
+
+use alpha2_diagnose::fix;
+use alpha2_diagnose::{Applicability, Diagnostic, Edit, Fix, Path, Report, read, write};
+
+use super::shared_corpora::expand_repeats;
+use crate::diagnose::{DiagnoseOptions, diagnose_project, project_shape};
+
+fn repository() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn read_repository(relative: &str) -> String {
+    std::fs::read_to_string(repository().join(relative)).expect(relative)
+}
+
+fn all() -> DiagnoseOptions {
+    DiagnoseOptions {
+        limit: usize::MAX,
+        ..DiagnoseOptions::default()
+    }
+}
+
+fn assert_one_judge(name: &str, text: &str, report: &Report) {
+    let accepted = crate::Project::from_json(text).is_ok();
+    assert_eq!(report.valid, accepted, "{name}: verdict\n{report:#?}");
+    let errors: Vec<&Diagnostic> = report
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.is_error())
+        .collect();
+    if accepted {
+        assert!(
+            errors.is_empty(),
+            "{name}: errors on an accepted document: {errors:#?}"
+        );
+        return;
+    }
+    assert!(!errors.is_empty(), "{name}: refused without an error");
+    let tree = read::json(text, &Path::root("project")).tree;
+    for error in errors {
+        let resolves = tree
+            .as_ref()
+            .is_some_and(|tree| tree.at(&error.path).is_some());
+        assert!(
+            resolves,
+            "{name}: {} names no value: {error:#?}",
+            error.path
+        );
+    }
+}
+
+#[test]
+fn the_embedded_shape_compiles() {
+    assert!(project_shape().is_some());
+}
+
+#[test]
+fn the_validation_corpus_has_one_judge() {
+    let cases = expand_repeats(
+        serde_json::from_str(&read_repository(
+            "tests/cases/project-validation-corpus.json",
+        ))
+        .expect("corpus JSON"),
+    );
+    for case in cases.as_array().expect("case array") {
+        let name = case["name"].as_str().expect("case name");
+        let text = match case.get("json") {
+            Some(json) => json.as_str().expect("json text").to_owned(),
+            None => serde_json::to_string(&case["project"]).expect("project JSON"),
+        };
+        let report = diagnose_project(&text, &all());
+        assert_one_judge(name, &text, &report);
+    }
+}
+
+#[test]
+fn what_only_the_parser_knows_is_placed() {
+    let expected = [
+        (
+            "node-id-with-the-path-separator",
+            "project.compositions[0].nodes[0].id",
+        ),
+        ("generated-layout-length-with-a-space", ""),
+        ("generated-layout-percent-gap", ""),
+        ("generated-layout-five-sides", ""),
+        ("generated-hex-color-invalid", ""),
+        ("text-box-padding-px-refused", ""),
+    ];
+    let cases = expand_repeats(
+        serde_json::from_str(&read_repository(
+            "tests/cases/project-validation-corpus.json",
+        ))
+        .expect("corpus JSON"),
+    );
+    for (name, path) in expected {
+        let case = cases
+            .as_array()
+            .expect("case array")
+            .iter()
+            .find(|case| case["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is in the corpus"));
+        let text = serde_json::to_string(&case["project"]).expect("project JSON");
+        let report = diagnose_project(&text, &all());
+        let error = report
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.is_error())
+            .unwrap_or_else(|| panic!("{name}: an error"));
+        assert!(
+            error.path.segments().len() > 2,
+            "{name}: placed only at {}",
+            error.path
+        );
+        if !path.is_empty() {
+            assert_eq!(error.path.to_string(), path, "{name}");
+        }
+        assert!(error.span.is_some(), "{name}: a place in the text");
+    }
+}
+
+fn case_text(case: &serde_json::Value) -> String {
+    if let Some(text) = case.get("text") {
+        return text.as_str().expect("text").to_owned();
+    }
+    let base = read_repository(case["base"].as_str().expect("base or text"));
+    let mut text = base;
+    if let Some(edits) = case.get("edits") {
+        let edits: Vec<Edit> = serde_json::from_value(edits.clone()).expect("edits");
+        let tree = read::json(&text, &Path::root("project"))
+            .tree
+            .expect("base reads");
+        let applied = fix::apply(&tree, &[Fix::certain("case", edits)]);
+        assert_eq!(applied.applied.len(), 1, "{}: edits apply", case["name"]);
+        text = write::json_pretty(&applied.tree);
+    }
+    if let Some(percent) = case.get("cut_percent").and_then(serde_json::Value::as_u64) {
+        let percent = usize::try_from(percent).expect("percent");
+        let mut at = text.len() * percent / 100;
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        text.truncate(at);
+    }
+    text
+}
+
+fn matches(diagnostic: &Diagnostic, expected: &serde_json::Value) -> bool {
+    let text = |key: &str| expected.get(key).and_then(serde_json::Value::as_str);
+    text("code").is_none_or(|code| diagnostic.code == code)
+        && text("path").is_none_or(|path| diagnostic.path.to_string() == path)
+        && text("help_has").is_none_or(|part| {
+            diagnostic.help.iter().any(|line| line.contains(part))
+                || diagnostic.message.contains(part)
+        })
+        && text("fix").is_none_or(|kind| {
+            let wanted = match kind {
+                "certain" => Applicability::Certain,
+                _ => Applicability::Likely,
+            };
+            diagnostic
+                .fixes
+                .iter()
+                .any(|fix| fix.applicability == wanted)
+        })
+        && expected.get("subject").is_none_or(|subject| {
+            diagnostic
+                .subject
+                .as_ref()
+                .is_some_and(|found| serde_json::to_value(found).ok().as_ref() == Some(subject))
+        })
+}
+
+#[test]
+fn the_diagnose_corpus() {
+    let cases: serde_json::Value =
+        serde_json::from_str(&read_repository("tests/cases/diagnose-corpus.json"))
+            .expect("corpus JSON");
+    let mut ran = 0;
+    for case in cases.as_array().expect("case array") {
+        if case["document"] != "project" {
+            continue;
+        }
+        ran += 1;
+        let name = case["name"].as_str().expect("name");
+        let text = case_text(case);
+        let report = diagnose_project(&text, &all());
+        assert_one_judge(name, &text, &report);
+        assert_eq!(
+            Some(report.valid),
+            case["valid"].as_bool(),
+            "{name}: valid\n{report:#?}"
+        );
+        if let Some(count) = case.get("errors").and_then(serde_json::Value::as_u64) {
+            let errors = report
+                .diagnostics
+                .iter()
+                .filter(|diagnostic| diagnostic.is_error())
+                .count();
+            assert_eq!(errors as u64, count, "{name}: errors\n{report:#?}");
+        }
+        for expected in case["expect"].as_array().expect("expect") {
+            assert!(
+                report
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| matches(diagnostic, expected)),
+                "{name}: no diagnostic matches {expected}\n{report:#?}"
+            );
+        }
+    }
+    assert!(ran > 0);
+}
+
+#[test]
+fn certain_fixes_give_back_the_document() {
+    let base = read_repository("tests/cases/builder-tutorial-project.json");
+    let broken = base.replace("\"width\": 1280", "\"width\": 1280.0");
+    let fixed = diagnose_project(
+        &format!("```json\n{broken}\n```"),
+        &DiagnoseOptions { fix: true, ..all() },
+    );
+    assert!(fixed.valid, "{fixed:#?}");
+    let fixed_tree = read::json(
+        fixed.fixed.as_deref().expect("fixed text"),
+        &Path::root("p"),
+    )
+    .tree
+    .expect("fixed reads");
+    let base_tree = read::json(&base, &Path::root("p"))
+        .tree
+        .expect("base reads");
+    assert!(fixed_tree.same_value(&base_tree));
+    assert_ne!(fixed.applied.len(), 0);
+}
+
+#[test]
+fn a_text_report_names_the_code_and_the_path() {
+    let text = read_repository("tests/cases/builder-tutorial-project.json").replace(
+        "\"image-1\",\n      \"locator\"",
+        "\"image-1\",\n      \"locatr\"",
+    );
+    let report = diagnose_project(
+        &text,
+        &DiagnoseOptions {
+            text: true,
+            ..all()
+        },
+    );
+    let rendered = report.text.expect("text");
+    assert!(rendered.contains("shape.unknown_field"), "{rendered}");
+    assert!(rendered.contains("project.sources[0].locatr"), "{rendered}");
+}

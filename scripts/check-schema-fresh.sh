@@ -9,7 +9,7 @@ trap 'rm -rf "$fresh"' EXIT
 cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-render \
   --example emit-effect-catalog -- "$fresh" "$fresh/builtin-effects.json"
 cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-model \
-  --features schema --example emit-schema -- "$fresh"
+  --features schema --example emit-schema -- "$fresh" "$fresh/project-shape.json"
 cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-compose \
   --features schema --example emit-compose-schema -- "$fresh"
 cargo run --quiet --manifest-path "$root/Cargo.toml" -p alpha2-engine \
@@ -23,6 +23,10 @@ for name in project.v1.schema.json project-limits.v1.json easing-presets.v1.json
 done
 if ! diff -u "$root/crates/model/src/builtin-effects.json" "$fresh/builtin-effects.json"; then
   echo "crates/model/src/builtin-effects.json is stale; run \`npm run generate:schema\`" >&2
+  status=1
+fi
+if ! diff -q "$root/crates/model/src/project-shape.json" "$fresh/project-shape.json"; then
+  echo "crates/model/src/project-shape.json is stale; run \`npm run generate:schema\`" >&2
   status=1
 fi
 node "$root/scripts/generate-project-types.mjs" --check || status=1

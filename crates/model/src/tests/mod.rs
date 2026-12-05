@@ -12,6 +12,7 @@ mod audio_projects;
 mod bounds;
 mod captions;
 mod curves;
+mod diagnose;
 mod documents;
 mod generators;
 mod layouts;

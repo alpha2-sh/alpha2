@@ -16,6 +16,7 @@ mod data;
 mod data_places;
 #[cfg(test)]
 mod data_tests;
+pub mod diagnose;
 mod domain;
 mod easing;
 pub mod easing_presets;
@@ -90,6 +91,7 @@ pub use data::{
     MAX_SUPPLIED_FILES, MAX_SUPPLIED_NAME_BYTES, MadeBy, MadeByPlugin, SIMILARITY_ARITY,
     SuppliedFile, valid_interval, valid_word, value_in_bounds,
 };
+pub use diagnose::{DiagnoseOptions, diagnose_project};
 pub use domain::Domain;
 pub use easing::{
     CubicBezier, Easing, EasingPoint, MAX_EASING_POINTS, MAX_EASING_STEPS, StepPosition, Steps,
@@ -140,7 +142,7 @@ pub use resource::{EffectResource, EffectResourceKind};
 #[cfg(feature = "schema")]
 pub use schema::{
     PROJECT_SCHEMA_ID, easing_presets_json, finish_json_schema, project_json_schema,
-    project_limits_json,
+    project_limits_json, project_shape_json,
 };
 pub use shapes::{
     Dash, EllipseGeometry, FillRule, LineCap, LineJoin, MAX_DASH_ENTRIES, MAX_PATH_SUBPATHS,

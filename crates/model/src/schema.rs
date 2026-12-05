@@ -34,6 +34,43 @@ pub fn project_json_schema() -> Value {
     value
 }
 
+/// The project schema without its prose (`description`, `title`, `examples`, `$schema`), as
+/// the engine embeds it to walk documents for diagnostics.
+#[must_use]
+pub fn project_shape_json() -> Value {
+    let mut value = project_json_schema();
+    strip_prose(&mut value);
+    value
+}
+
+fn strip_prose(schema: &mut Value) {
+    let Value::Object(map) = schema else {
+        return;
+    };
+    for keyword in ["description", "title", "examples", "$schema", "$comment"] {
+        map.remove(keyword);
+    }
+    for (keyword, child) in map.iter_mut() {
+        match keyword.as_str() {
+            "properties" | "$defs" => {
+                if let Value::Object(named) = child {
+                    named.values_mut().for_each(strip_prose);
+                }
+            }
+            "enum" | "const" | "default" => {}
+            _ => strip_nested(child),
+        }
+    }
+}
+
+fn strip_nested(value: &mut Value) {
+    match value {
+        Value::Object(_) => strip_prose(value),
+        Value::Array(items) => items.iter_mut().for_each(strip_nested),
+        _ => {}
+    }
+}
+
 /// Where the project schema is published.
 pub const PROJECT_SCHEMA_ID: &str = "https://alpha2.sh/schema/project.v1.json";
 

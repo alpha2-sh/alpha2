@@ -31,6 +31,13 @@ pub trait Pack {
         None
     }
 
+    /// A refusal after the text is read, such as a version this build does not read; the walk
+    /// and the judge are then skipped.
+    fn refuse_tree(&self, tree: &Node, root: &Path) -> Option<Diagnostic> {
+        let _ = (tree, root);
+        None
+    }
+
     /// Runs the engine's own parser and checks on the written tree, adds what the engine says
     /// and the walk did not, and answers the engine's verdict.
     fn judge(&self, judged: &Judged<'_>, out: &mut Vec<Finding>) -> bool;
@@ -93,6 +100,17 @@ fn analyze(pack: &dyn Pack, text: &str) -> Pass {
         };
     };
     let recovered = !findings.is_empty();
+    if let Some(refusal) = pack.refuse_tree(&tree, &root) {
+        findings.push(Finding::bare(refusal));
+        return Pass {
+            diagnostics: findings
+                .into_iter()
+                .map(|finding| finding.diagnostic)
+                .collect(),
+            tree: Some(tree),
+            valid: false,
+        };
+    }
     let schema = pack.schema();
     if let Some(schema) = schema {
         let options = CheckOptions {
