@@ -159,7 +159,11 @@ All notable changes to this project are documented in this file.
   decodes showed nothing until the drag stopped. A newer seek lets the frame in flight finish when
   it asks for a time at or after it and at most two seconds ahead, and a frame that does stop
   keeps its decoder's place, so the next seek decodes on from there instead of from the keyframe.
-  Every frame shown is still the exact frame for its time.
+  Every frame shown is still the exact frame for its time. A seek back that lands in the keyframe
+  interval a stopped decode was in decodes on from where it stopped. After a seek back while
+  paused, or while playing backward, the frames a decode passes on its way to the one asked for
+  are kept too, nearest it first, within half the preview's frame budget, so a backward drag or
+  reverse play shows them without decoding from the keyframe again.
 
 ### Fixed
 

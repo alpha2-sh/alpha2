@@ -2069,3 +2069,243 @@ fn the_frame_answered_after_a_cancel_is_the_frame_a_fresh_seek_answers() {
         "{continued} requests after a cancel went on without a seek"
     );
 }
+
+fn v_need(time: MediaTime) -> FrameNeed {
+    FrameNeed {
+        reader: None,
+        clip_id: ClipId::new("c").expect("id"),
+        source_id: SourceId::new("v").expect("id"),
+        media_time: time,
+        following: false,
+    }
+}
+
+fn frame_number(frame: &SourceFrame) -> i64 {
+    frame.pts().ticks() * 30 / alpha2_time::TICKS_PER_SECOND
+}
+
+type Shown = (i64, Range<i64>);
+
+fn answered_passing<F>(
+    sources: &mut StreamSources<F>,
+    time: MediaTime,
+    cancel: &CancelToken,
+) -> (Result<i64, String>, Vec<Shown>)
+where
+    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+{
+    let mut passed = Vec::new();
+    let answer = sources
+        .frame_passing(&v_need(time), 0, cancel, &mut |frame| {
+            passed.push((frame_number(&frame.frame), frame.shown));
+        })
+        .map(|frame| frame.as_ref().map(frame_number).expect("a frame"));
+    (answer, passed)
+}
+
+#[test]
+fn frames_passed_are_offered_in_order_and_the_answer_is_unchanged() {
+    const FRAMES: i64 = 90;
+    const GOP: i64 = 30;
+    let fresh = |ticks: i64| {
+        let mut sources = Watched::default().sources(FRAMES, GOP, true);
+        answered(
+            &mut sources,
+            MediaTime::from_ticks(ticks),
+            &CancelToken::default(),
+        )
+        .expect("decodes")
+    };
+    let watched = Watched::default();
+    let mut sources = watched.sources(FRAMES, GOP, true);
+    let (answer, seeking) = answered_passing(&mut sources, frame_time(50), &CancelToken::default());
+    assert_eq!(answer, Ok(fresh(frame_time(50).ticks())));
+    assert_eq!(
+        seeking.iter().map(|(frame, _)| *frame).collect::<Vec<_>>(),
+        (30..50).collect::<Vec<_>>()
+    );
+    let cancel = watched.cancel_after(4);
+    let (cancelled, before_cancel) = answered_passing(&mut sources, frame_time(70), &cancel);
+    cancelled.expect_err("cancelled");
+    let (answer, going_on) =
+        answered_passing(&mut sources, frame_time(75), &CancelToken::default());
+    assert_eq!(answer, Ok(fresh(frame_time(75).ticks())));
+    let continued = before_cancel
+        .iter()
+        .chain(&going_on)
+        .map(|(frame, _)| *frame)
+        .collect::<Vec<_>>();
+    assert_eq!(continued.first(), Some(&51), "{continued:?}");
+    assert!(
+        continued.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "{continued:?}"
+    );
+    assert_eq!(continued.last(), Some(&74), "{continued:?}");
+    for (frame, shown) in seeking.iter().chain(&before_cancel).chain(&going_on) {
+        assert!(!shown.is_empty(), "{frame}: {shown:?}");
+        assert_eq!(fresh(shown.start), *frame, "{shown:?}");
+        assert_eq!(fresh(shown.end - 1), *frame, "{shown:?}");
+        assert_ne!(fresh(shown.end), *frame, "{shown:?}");
+    }
+}
+
+fn fill_at<F>(
+    cache: &mut SourceFrameCache,
+    renderer: &CpuRenderer,
+    sources: &mut StreamSources<F>,
+    time: MediaTime,
+) where
+    F: FnMut(&SourceId) -> Result<SourceStream, String>,
+{
+    cache
+        .fill(
+            ExportRenderer::Cpu(renderer),
+            RenderSize::new(SIZE, SIZE).expect("size"),
+            alpha2_engine::color_policy(&alpha2_model::ColorPipeline::default()),
+            (0, &[v_need(time)]),
+            sources,
+            &CancelToken::default(),
+        )
+        .expect("fill");
+    cache.unpin();
+}
+
+fn generation_at(cache: &SourceFrameCache, ticks: i64) -> Option<u64> {
+    match &cache.store {
+        Store::Cpu(store) => store.generation("v", ticks),
+        Store::Gpu(store) => store.generation("v", ticks),
+    }
+}
+
+#[test]
+fn the_kept_frames_stay_within_their_share() {
+    let renderer = CpuRenderer::new(1);
+    let watched = Watched::default();
+    let mut sources = watched.sources(60, 30, true);
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    cache.keep_passed(u64::MAX);
+    fill_at(&mut cache, &renderer, &mut sources, frame_time(29));
+    let frame_bytes = cache.passed_bytes() / 29;
+    assert!(frame_bytes > 0);
+
+    let mut sources = watched.sources(60, 30, true);
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    cache.keep_passed(4 * frame_bytes);
+    fill_at(&mut cache, &renderer, &mut sources, frame_time(28));
+    assert!(cache.passed_bytes() <= 4 * frame_bytes);
+    let kept = (0..28)
+        .filter(|frame| {
+            cache
+                .passed
+                .kept
+                .iter()
+                .any(|kept| kept.shown.contains(&frame_time(*frame).ticks()))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kept,
+        (24..28).collect::<Vec<_>>(),
+        "the nearest the target are kept"
+    );
+    watched.take_seen();
+    for frame in (24..28).rev() {
+        let time = MediaTime::from_ticks(frame_time(frame).ticks() + 7);
+        let kept = cache
+            .passed
+            .kept
+            .iter()
+            .find(|kept| kept.shown.contains(&time.ticks()))
+            .map(|kept| kept.shown.start)
+            .expect("kept");
+        fill_at(&mut cache, &renderer, &mut sources, time);
+        let answer = generation_at(&cache, time.ticks());
+        assert!(answer.is_some(), "frame {frame}");
+        assert_eq!(answer, generation_at(&cache, kept), "frame {frame}");
+    }
+    assert_eq!(watched.take_seen(), Vec::new());
+    fill_at(&mut cache, &renderer, &mut sources, frame_time(23));
+    assert!(cache.passed_bytes() <= 4 * frame_bytes);
+    assert_eq!(watched.take_seen().first(), Some(&Seen::Flush));
+    cache.keep_passed(0);
+    assert_eq!(cache.passed_bytes(), 0);
+    assert!(!cache.holds("v", frame_time(22).ticks()));
+}
+
+#[test]
+fn a_backward_drag_inside_one_keyframe_interval_decodes_it_once() {
+    let renderer = CpuRenderer::new(1);
+    let watched = Watched::default();
+    let mut sources = watched.sources(60, 30, true);
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    cache.keep_passed(1 << 23);
+    let half_frame = alpha2_time::TICKS_PER_SECOND / 60;
+    let mut time = frame_time(29).ticks();
+    fill_at(
+        &mut cache,
+        &renderer,
+        &mut sources,
+        MediaTime::from_ticks(time),
+    );
+    let seek = submitted(&watched.take_seen());
+    assert_eq!(seek.iter().min(), Some(&0), "{seek:?}");
+    time -= half_frame;
+    while time >= 0 {
+        fill_at(
+            &mut cache,
+            &renderer,
+            &mut sources,
+            MediaTime::from_ticks(time),
+        );
+        time -= half_frame;
+    }
+    assert_eq!(watched.take_seen(), Vec::new());
+}
+
+#[test]
+fn an_export_keeps_no_frame_passed_on_the_way() {
+    let renderer = CpuRenderer::new(1);
+    let watched = Watched::default();
+    let mut sources = watched.sources(60, 30, true);
+    let mut cache = SourceFrameCache::for_renderer(ExportRenderer::Cpu(&renderer), 1 << 24);
+    fill_at(&mut cache, &renderer, &mut sources, frame_time(28));
+    assert_eq!(cache.passed_bytes(), 0);
+    assert!(!cache.holds("v", frame_time(27).ticks()));
+}
+
+#[test]
+fn a_request_behind_a_cancelled_seek_in_its_keyframe_interval_decodes_on() {
+    let watched = Watched::default();
+    let mut sources = watched.sources(150, 150, true);
+    let cancel = watched.cancel_after(30);
+    answered(&mut sources, frame_time(140), &cancel).expect_err("cancelled");
+    watched.take_seen();
+    let cancel = watched.cancel_after(30);
+    answered(&mut sources, frame_time(139), &cancel).expect_err("cancelled");
+    assert_eq!(
+        answered(&mut sources, frame_time(138), &CancelToken::default()),
+        Ok(138)
+    );
+    let seen = watched.take_seen();
+    assert!(!seen.contains(&Seen::Flush), "{seen:?}");
+    assert_eq!(
+        answered(&mut sources, frame_time(100), &CancelToken::default()),
+        Ok(100)
+    );
+    assert_eq!(watched.take_seen().first(), Some(&Seen::Flush));
+}
+
+#[test]
+fn a_request_after_a_seek_cancelled_before_its_first_frame_decodes_on_in_its_interval() {
+    let watched = Watched::default();
+    let mut sources = watched.sources(90, 30, true);
+    let cancel = watched.cancel_after(1);
+    answered(&mut sources, frame_time(20), &cancel).expect_err("cancelled");
+    watched.take_seen();
+    assert_eq!(
+        answered(&mut sources, frame_time(19), &CancelToken::default()),
+        Ok(19)
+    );
+    let seen = watched.take_seen();
+    assert!(!seen.contains(&Seen::Flush), "{seen:?}");
+    assert!(!submitted(&seen).contains(&0), "{seen:?}");
+}
