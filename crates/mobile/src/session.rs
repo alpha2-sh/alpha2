@@ -107,17 +107,6 @@ pub(crate) struct LoadedFont {
     pub families: Vec<String>,
 }
 
-/// What [`Alpha2::conform`] reads.
-#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
-pub struct ConformRequest {
-    /// The project, as project JSON.
-    pub project_json: String,
-    /// Media file paths in the app's sandbox, by source ID.
-    pub assets: HashMap<String, String>,
-    /// Not read. Every conform reports whether each source's file opens.
-    pub purpose: Option<String>,
-}
-
 /// What [`Alpha2::export`] renders.
 #[derive(Clone, Debug, Default, PartialEq, uniffi::Record)]
 pub struct ExportRequest {
@@ -286,6 +275,10 @@ impl Alpha2 {
             .clone()
     }
 
+    pub(crate) fn platform(&self) -> Arc<dyn Platform> {
+        Arc::clone(&self.platform)
+    }
+
     /// The platform's video decoders, when it has any.
     pub(crate) fn video_backends(
         &self,
@@ -391,20 +384,6 @@ impl Alpha2 {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = kept;
         Ok(families)
-    }
-
-    /// Whether each source's file opens, as `{"sources": [{"id", "path", "readable", "reason"}]}`.
-    ///
-    /// # Errors
-    /// [`Alpha2Error::InvalidInput`] for an invalid project or request.
-    pub fn conform(&self, request: ConformRequest) -> Result<String, Alpha2Error> {
-        let problems = project_problems(&request.project_json);
-        if !problems.is_empty() {
-            return Err(Alpha2Error::InvalidInput { problems });
-        }
-        self.platform
-            .conform(&request)
-            .map(|result| result.to_string())
     }
 
     /// Renders frames to 8-bit sRGB RGBA PNG files, as an export draws them before encoding,
@@ -881,8 +860,8 @@ mod tests {
             Value::Null
         }
 
-        fn conform(&self, _request: &ConformRequest) -> Result<Value, Alpha2Error> {
-            Ok(Value::Null)
+        fn open_check(&self, _path: &std::path::Path) -> Result<Option<String>, String> {
+            Ok(None)
         }
 
         fn export(&self, _job: ExportJob) -> Result<ExportOutcome, Alpha2Error> {

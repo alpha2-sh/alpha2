@@ -240,6 +240,12 @@ pub trait ContainerReader: Send {
     /// The tracks, in container order.
     fn tracks(&self) -> &[TrackInfo];
 
+    /// The file's own duration when its header states one apart from its tracks (a Matroska
+    /// segment's `Duration`), as `FFmpeg` reports it.
+    fn file_duration(&self) -> Option<alpha2_time::MediaTime> {
+        None
+    }
+
     /// The index into [`Self::tracks`] of the default video track: the first enabled video
     /// track flagged default, else the first video track.
     fn default_video(&self) -> Option<usize> {
