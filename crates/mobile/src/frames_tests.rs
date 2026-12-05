@@ -319,7 +319,7 @@ fn a_request_that_cannot_run_is_refused_before_it_starts() {
     );
     assert_eq!(
         refused(request(64, vec![at(-1)])),
-        "a picture's time is a timeline time from 0, not -1"
+        "a picture's time is from 0, not -1"
     );
     let twice = FrameEntry {
         time_ticks: 0,
@@ -329,4 +329,108 @@ fn a_request_that_cannot_run_is_refused_before_it_starts() {
         refused(request(64, vec![twice.clone(), twice])),
         "two pictures write one file: same.png"
     );
+}
+
+fn source_request(kind: &str, file: &str, size: u32, entries: Vec<FrameEntry>) -> FramesRequest {
+    FramesRequest {
+        project_json: serde_json::json!({
+            "schema_version": 1, "id": "p", "name": "P",
+            "settings": {"width": 320, "height": 180, "frame_rate": {"num": 30, "den": 1},
+                "sample_rate": 48000},
+            "sources": [{"id": "s", "locator": "s", "kind": kind},
+                {"id": "made", "kind": "adjustment"}],
+            "timeline": {"tracks": []}
+        })
+        .to_string(),
+        assets: HashMap::from([(
+            "s".to_owned(),
+            tests_file(file).to_string_lossy().into_owned(),
+        )]),
+        from: FramesFrom::Source {
+            source_id: "s".into(),
+        },
+        size,
+        entries,
+        ..FramesRequest::default()
+    }
+}
+
+fn pictures(heard: Vec<Heard>) -> Vec<FrameResult> {
+    heard
+        .into_iter()
+        .map(|heard| match heard {
+            Heard::Frame(frame) => frame,
+            Heard::Failed(index, code) => panic!("{index}: {code}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_still_source_answers_its_picture_at_every_time() {
+    let engine = session();
+    let (outcome, heard) = run(
+        &engine,
+        source_request(
+            "image",
+            "corpus/exif-orientation-1.jpg",
+            1000,
+            vec![at(0), at(10_000_000), at(60_000)],
+        ),
+    );
+    let summary = outcome.expect("frames");
+    assert_eq!((summary.made, summary.failed), (3, 0));
+    assert_eq!(summary.renderer_open_ms, None);
+    let pictures = pictures(heard);
+    for picture in &pictures {
+        assert_eq!(
+            (picture.width, picture.height, picture.frame_time_ticks),
+            (64, 48, 0)
+        );
+        assert_eq!(picture.pixels.len(), 64 * 48 * 4);
+        assert_eq!(picture.pixels, pictures[0].pixels);
+    }
+}
+
+#[test]
+fn a_still_source_comes_displayed_and_scaled_to_the_size() {
+    let engine = session();
+    let shown = |file: &str, size: u32| {
+        let (outcome, heard) = run(&engine, source_request("image", file, size, vec![at(0)]));
+        outcome.expect("frames");
+        let picture = pictures(heard).remove(0);
+        (picture.width, picture.height)
+    };
+    assert_eq!(shown("corpus/exif-orientation-6.jpg", 1000), (64, 48));
+    assert_eq!(shown("corpus/exif-orientation-6.jpg", 32), (32, 24));
+    assert_eq!(shown("corpus/exif-orientation-1.jpg", 32), (32, 24));
+}
+
+#[test]
+fn a_source_without_a_picture_is_refused_before_it_starts() {
+    let engine = session();
+    let refused = |request: FramesRequest| match engine
+        .frames(request, Arc::new(Listener(Mutex::new(channel().0))))
+    {
+        Err(Alpha2Error::InvalidInput { problems }) => problems.join("; "),
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("started"),
+    };
+    let audio = source_request("audio", "corpus/audio-gap.mkv", 64, vec![at(0)]);
+    assert_eq!(
+        refused(audio),
+        "source s is audio and has no picture to read"
+    );
+    let mut adjustment = source_request("image", "corpus/parity-image.png", 64, vec![at(0)]);
+    adjustment.from = FramesFrom::Source {
+        source_id: "made".into(),
+    };
+    assert_eq!(
+        refused(adjustment),
+        "source made is adjustment and has no picture to read"
+    );
+    let mut missing = source_request("image", "corpus/parity-image.png", 64, vec![at(0)]);
+    missing.from = FramesFrom::Source {
+        source_id: "gone".into(),
+    };
+    assert_eq!(refused(missing), "the project has no source gone");
 }

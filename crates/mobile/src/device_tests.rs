@@ -2343,9 +2343,14 @@ fn pictures_project() -> String {
     .to_string()
 }
 
+/// The phone clip is the lab's phone footage when it is given, else made here.
 fn pictures_assets() -> HashMap<String, String> {
     let wide = noise_footage("pictures-wide", (3840, 2160), 6, 8);
-    let phone = noise_footage("pictures-phone", (1080, 1920), 5, 10);
+    let phone = std::env::var_os("ALPHA2_PHONE_FOOTAGE").map_or_else(
+        || noise_footage("pictures-phone", (1080, 1920), 5, 10),
+        PathBuf::from,
+    );
+    measured(&format!("pictures phone clip: {}", phone.display()));
     HashMap::from([
         ("wide".to_owned(), wide.to_string_lossy().into_owned()),
         ("phone".to_owned(), phone.to_string_lossy().into_owned()),
@@ -2490,6 +2495,196 @@ fn timeline_pictures_beside_a_player(
     measured(&format!(
         "pictures memory: before the player {before_player}; with the player {with_player}; \
          with the player and the kept renderer {with_both}"
+    ));
+}
+
+/// Each delivered frame of an extraction.
+struct Delivered {
+    descriptor: String,
+    frames: std::sync::Mutex<Vec<crate::ExtractVideoFrame>>,
+}
+
+impl crate::Extractor for Delivered {
+    fn describe(&self) -> String {
+        self.descriptor.clone()
+    }
+
+    fn begin(&self, _context_json: String) -> Result<(), crate::ExtractorFailure> {
+        Ok(())
+    }
+
+    fn pass(&self, _pass: u32, _backward: bool) -> Result<(), crate::ExtractorFailure> {
+        Ok(())
+    }
+
+    fn video(&self, frame: crate::ExtractVideoFrame) -> Result<String, crate::ExtractorFailure> {
+        self.frames.lock().expect("frames").push(frame);
+        Ok("[]".into())
+    }
+
+    fn audio(&self, _block: crate::ExtractAudioBlock) -> Result<String, crate::ExtractorFailure> {
+        Ok("[]".into())
+    }
+
+    fn end(&self) -> Result<String, crate::ExtractorFailure> {
+        Ok("[]".into())
+    }
+}
+
+fn source_project(kind: &str) -> String {
+    serde_json::json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": {"width": 320, "height": 180, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000},
+        "sources": [{"id": "v", "locator": "v", "kind": kind}],
+        "timeline": {"tracks": []}
+    })
+    .to_string()
+}
+
+/// The pictures of source `v` at `file` at `times`, at most `size` on the longer side.
+fn source_pictures(file: &std::path::Path, size: u32, times: &[i64]) -> Vec<crate::FrameResult> {
+    let arrivals = Arc::new(Arrivals::default());
+    let handle = cpu_engine()
+        .frames(
+            crate::FramesRequest {
+                project_json: source_project("video"),
+                assets: HashMap::from([("v".to_owned(), file.to_string_lossy().into_owned())]),
+                from: crate::FramesFrom::Source {
+                    source_id: "v".into(),
+                },
+                size,
+                entries: times
+                    .iter()
+                    .map(|&time_ticks| crate::FrameEntry {
+                        time_ticks,
+                        path: None,
+                    })
+                    .collect(),
+                ..crate::FramesRequest::default()
+            },
+            Arc::clone(&arrivals) as Arc<dyn crate::FramesListener>,
+        )
+        .expect("frames start");
+    let summary = pollster::block_on(handle.outcome()).expect("frames");
+    assert_eq!(summary.renderer, "cpu");
+    let mut pictures = arrivals
+        .0
+        .lock()
+        .expect("arrivals")
+        .drain(..)
+        .map(|(_, frame)| frame)
+        .collect::<Vec<_>>();
+    pictures.sort_by_key(|frame| frame.index);
+    pictures
+}
+
+#[test]
+fn a_source_frame_is_the_picture_an_extractor_is_given() {
+    use crate::extract_cases::{case, request, settled, table};
+    let table = table();
+    let case = case(&table, "digest-source-h264-bt709-copy");
+    let extractor = Arc::new(Delivered {
+        descriptor: case["extractor"]["client"].to_string(),
+        frames: std::sync::Mutex::new(Vec::new()),
+    });
+    let handle = cpu_engine()
+        .extract(
+            request(&table, &case),
+            Arc::clone(&extractor) as Arc<dyn crate::Extractor>,
+        )
+        .expect("started");
+    settled(handle, 60).expect("extraction");
+    let given = extractor.frames.lock().expect("frames");
+    assert!(given.len() >= 2, "{} frames", given.len());
+    let times = given.iter().map(|frame| frame.time).collect::<Vec<_>>();
+    let pictures = source_pictures(&tests_dir().join("corpus/h264-bt709-copy.mp4"), 96, &times);
+    assert_eq!(pictures.len(), given.len());
+    for (frame, picture) in given.iter().zip(&pictures) {
+        assert_eq!(
+            (picture.frame_time_ticks, picture.width, picture.height),
+            (frame.time, frame.width, frame.height)
+        );
+        assert_eq!(frame.format, "rgba8");
+        assert_eq!(
+            picture.pixels, frame.data,
+            "the picture at {} differs",
+            frame.time
+        );
+    }
+}
+
+#[test]
+fn rotated_and_anamorphic_sources_come_displayed() {
+    let corpus = tests_dir().join("corpus");
+    let size = |name: &str| {
+        let picture = &source_pictures(&corpus.join(name), 1000, &[0])[0];
+        (picture.width, picture.height)
+    };
+    assert_eq!(size("h264-bt709-copy.mp4"), (128, 96));
+    assert_eq!(size("h264-bt709-transverse.mp4"), (96, 128));
+    assert_eq!(size("h264-bt709-vui-sar.mp4"), (171, 96));
+}
+
+#[test]
+fn times_past_the_end_answer_the_last_frame() {
+    let file = tests_dir().join("corpus/h264-bt709-copy.mp4");
+    let frame = 4_000;
+    let pictures = source_pictures(
+        &file,
+        96,
+        &[3 * frame + 100, 100_000_000, 1_000_000, 0, 236_000],
+    );
+    let shown = pictures
+        .iter()
+        .map(|picture| picture.frame_time_ticks)
+        .collect::<Vec<_>>();
+    assert_eq!(shown, [3 * frame, 236_000, 236_000, 0, 236_000]);
+    assert_eq!(pictures[1].pixels, pictures[4].pixels);
+    assert_eq!(pictures[2].pixels, pictures[4].pixels);
+}
+
+/// Sixteen pictures of the phone footage 0.5 s apart at 160 pixels, timed.
+#[test]
+fn sixteen_pictures_of_the_phone_footage() {
+    let Some(path) = std::env::var_os("ALPHA2_PHONE_FOOTAGE") else {
+        eprintln!("skipped: ALPHA2_PHONE_FOOTAGE is not set");
+        return;
+    };
+    let half = alpha2_time::TICKS_PER_SECOND / 2;
+    let engine = cpu_engine();
+    let mut times = Vec::new();
+    for call in 0..3 {
+        let (summary, took) = timed_pictures(
+            &engine,
+            crate::FramesRequest {
+                project_json: source_project("video"),
+                assets: HashMap::from([("v".to_owned(), path.to_string_lossy().into_owned())]),
+                from: crate::FramesFrom::Source {
+                    source_id: "v".into(),
+                },
+                size: 160,
+                entries: (0..16)
+                    .map(|index| crate::FrameEntry {
+                        time_ticks: index * half,
+                        path: None,
+                    })
+                    .collect(),
+                ..crate::FramesRequest::default()
+            },
+        );
+        assert_eq!((summary.made, summary.failed), (16, 0));
+        measured(&format!(
+            "source pictures call {call}: {:.1} ms in all, per picture {:?}",
+            summary.elapsed_ms,
+            took.iter().map(|ms| ms.round()).collect::<Vec<_>>()
+        ));
+        times.extend(took);
+    }
+    measured(&format!(
+        "source pictures median per picture: {:.1} ms; {}",
+        median(&times),
+        footprint_mib()
     ));
 }
 

@@ -117,7 +117,10 @@ All notable changes to this project are documented in this file.
   top row first, the canvas scaled so its longer side is at most `size`), in time order on the
   session's kept renderer, and hands each to the listener as it is made, or writes it to a PNG
   file. An entry that fails is reported with its index and the rest go on; the `FramesHandle`
-  cancels and its outcome summarizes the run with its timings.
+  cancels and its outcome summarizes the run with its timings. `FramesRequest.from` names the
+  timeline or one video or image source, whose pictures at source times are the ones an extractor
+  is given (displayed, at most `size`); a still answers at every time and a time past the end the
+  last frame.
 - Mobile `StillsRequest.size` draws the project at a canvas size, as the desktop host's still
   `size` does.
 

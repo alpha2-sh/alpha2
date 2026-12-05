@@ -73,7 +73,7 @@ pub use extract::{
     ExtractorFailure,
 };
 pub use frames::{
-    FrameEntry, FrameResult, FramesHandle, FramesListener, FramesRequest, FramesSummary,
+    FrameEntry, FrameResult, FramesFrom, FramesHandle, FramesListener, FramesRequest, FramesSummary,
 };
 pub use player::{PlayOptions, Player, PlayerRequest};
 pub use player_events::{AudioLevels, AudioNodeLevels, PlayerEvent, PlayerListener};
