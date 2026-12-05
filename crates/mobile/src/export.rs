@@ -1944,7 +1944,7 @@ mod tests {
         output: &Path,
         request: crate::ExportRequest,
     ) -> Result<serde_json::Value, Alpha2Error> {
-        let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
+        let tests = crate::extract_cases::tests_dir();
         let wav = output.with_extension("tone.wav");
         tone_wav(&wav);
         let path = |path: &Path| path.to_string_lossy().into_owned();
