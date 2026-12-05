@@ -1,77 +1,10 @@
 //! Loudness measurement for the web (ITU-R BS.1770-4 / EBU R128): a standalone meter, report
 //! JSON, and normalization planning.
 
-use alpha2_audio::{LoudnessMeter, LoudnessNormalization, LoudnessReport};
+use alpha2_audio::LoudnessMeter;
 use wasm_bindgen::prelude::*;
 
 use crate::web::invalid_input;
-
-/// A report as the JSON `alpha2/loudness` reads.
-pub(crate) fn report_json(report: &LoudnessReport) -> String {
-    report_value(report).to_string()
-}
-
-fn report_value(report: &LoudnessReport) -> serde_json::Value {
-    serde_json::json!({
-        "integratedLufs": report.integrated_lufs,
-        "loudnessRangeLu": report.loudness_range_lu,
-        "truePeakDbtp": report.true_peak_dbtp,
-        "samplePeakDbfs": report.sample_peak_dbfs,
-        "momentaryMaxLufs": report.momentary_max_lufs,
-        "shortTermMaxLufs": report.short_term_max_lufs,
-        "frames": report.frames,
-    })
-}
-
-/// A report for a mix measured before its master limiter, plus `limiterThreshold` (linear,
-/// `null` without a limiter), which a plan keeps the normalized mix under.
-pub(crate) fn mix_report_json(report: &LoudnessReport, limiter_threshold: Option<f64>) -> String {
-    let mut value = report_value(report);
-    value["limiterThreshold"] = serde_json::json!(limiter_threshold);
-    value.to_string()
-}
-
-fn report_from_json(json: &str) -> Result<(LoudnessReport, Option<f64>), JsValue> {
-    let value: serde_json::Value = serde_json::from_str(json).map_err(invalid_input)?;
-    // Anything else (such as the `loudnessReport()` string or its `null` while metering is off)
-    // would read as a report with nothing measured, which plans as silence.
-    let Some(report) = value.as_object() else {
-        return Err(invalid_input(
-            "a loudness report is a JSON object; parse loudnessReport() before planning, and \
-             measure with metering on",
-        ));
-    };
-    let Some(frames) = report.get("frames").and_then(serde_json::Value::as_u64) else {
-        return Err(invalid_input(
-            "a loudness report states the frames it measured",
-        ));
-    };
-    // Absent from a standalone measurement, `null` for an unlimited mix.
-    let limiter_threshold = match report.get("limiterThreshold") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(threshold) => match threshold.as_f64() {
-            Some(threshold) if threshold.is_finite() && threshold > 0.0 => Some(threshold),
-            _ => {
-                return Err(invalid_input(
-                    "a loudness report's limiterThreshold is a positive number or null",
-                ));
-            }
-        },
-    };
-    let number = |key: &str| report.get(key).and_then(serde_json::Value::as_f64);
-    Ok((
-        LoudnessReport {
-            integrated_lufs: number("integratedLufs"),
-            loudness_range_lu: number("loudnessRangeLu"),
-            true_peak_dbtp: number("truePeakDbtp"),
-            sample_peak_dbfs: number("samplePeakDbfs"),
-            momentary_max_lufs: number("momentaryMaxLufs"),
-            short_term_max_lufs: number("shortTermMaxLufs"),
-            frames,
-        },
-        limiter_threshold,
-    ))
-}
 
 /// The gain that brings a measured mix (a `loudnessReport` JSON) to `target_lufs` without its
 /// true peak passing `ceiling_dbtp` or its sample peak reaching the report's
@@ -87,23 +20,8 @@ pub fn plan_loudness_normalization(
     target_lufs: f64,
     ceiling_dbtp: f64,
 ) -> Result<String, JsValue> {
-    let (report, limiter_threshold) = report_from_json(report_json)?;
-    Ok(
-        LoudnessNormalization::plan(&report, target_lufs, ceiling_dbtp, limiter_threshold)
-            .map_or_else(
-                || "null".to_owned(),
-                |plan| {
-                    serde_json::json!({
-                        "gainDb": plan.gain_db,
-                        "integratedLufs": plan.integrated_lufs,
-                        "truePeakDbtp": plan.true_peak_dbtp,
-                        "peakLimited": plan.peak_limited,
-                        "limiterLimited": plan.limiter_limited,
-                    })
-                    .to_string()
-                },
-            ),
-    )
+    alpha2_engine::loudness::plan_normalization_json(report_json, target_lufs, ceiling_dbtp)
+        .map_err(invalid_input)
 }
 
 /// Measures planar audio streamed in blocks.
@@ -147,7 +65,7 @@ impl WasmLoudnessMeter {
     /// Everything measured so far, as JSON.
     #[must_use]
     pub fn report(&self) -> String {
-        report_json(&self.meter.report())
+        alpha2_engine::loudness::report_json(&self.meter.report())
     }
 
     /// Momentary (400 ms) loudness in LUFS, or `undefined` before 400 ms.

@@ -963,7 +963,7 @@ mod web {
                     ));
                 }
             };
-            let time = crate::geometry::time(time).map_err(invalid_input)?;
+            let time = alpha2_eval::services::time(time).map_err(invalid_input)?;
             measure_layout_json(&self.inner, generator_json, width, height, time, canvas)
                 .map_err(measure_error)
         }

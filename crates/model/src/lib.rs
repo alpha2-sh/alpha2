@@ -73,7 +73,7 @@ pub use caption::{
 };
 pub use caption_import::{
     CaptionImportError, ImportNotes, ImportedCaptions, MAX_CAPTION_FILE_BYTES,
-    MAX_CAPTION_FILE_CUES, caption_rows, parse_srt, parse_webvtt,
+    MAX_CAPTION_FILE_CUES, caption_rows, parse_captions_json, parse_srt, parse_webvtt,
 };
 pub use composition::{
     ClipComposition, Composition, CompositionControl, CompositionNode, CompositionReads,

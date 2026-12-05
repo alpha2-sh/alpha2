@@ -20,6 +20,7 @@ mod frame;
 pub mod frame_store;
 mod generated;
 mod layout;
+pub mod loudness;
 mod passthrough;
 mod playback;
 mod player;

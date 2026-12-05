@@ -1,7 +1,7 @@
 //! Project authoring helpers for the web, shared with native: subtitle import, caption font
 //! families, and project lint.
 
-use alpha2_model::{ImportedCaptions, Project, caption_rows, parse_srt, parse_webvtt};
+use alpha2_model::Project;
 use wasm_bindgen::prelude::*;
 
 use crate::web::{internal_error, invalid_input, typed_error};
@@ -19,28 +19,7 @@ use crate::web::{internal_error, invalid_input, typed_error};
 /// caption tracks than a project holds.
 #[wasm_bindgen(js_name = parseCaptions)]
 pub fn parse_captions(text: &str, format: &str) -> Result<String, JsValue> {
-    let imported: ImportedCaptions = match format {
-        "srt" => parse_srt(text).map_err(invalid_input)?,
-        "webvtt" => parse_webvtt(text).map_err(invalid_input)?,
-        other => {
-            return Err(invalid_input(format!(
-                "caption format must be srt or webvtt, not {other}"
-            )));
-        }
-    };
-    let rows = caption_rows(&imported.cues).map_err(invalid_input)?;
-    let notes = imported.notes;
-    serde_json::to_string(&serde_json::json!({
-        "rows": rows,
-        "skipped": imported.skipped,
-        "notes": {
-            "extraVoices": notes.extra_voices,
-            "droppedTimestamps": notes.dropped_timestamps,
-            "droppedClasses": notes.dropped_classes,
-            "flattened": notes.flattened,
-        },
-    }))
-    .map_err(internal_error)
+    alpha2_model::parse_captions_json(text, format).map_err(invalid_input)
 }
 
 /// Returns the family name a caption style's `font_family` must use to select face
