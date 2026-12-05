@@ -4539,6 +4539,11 @@
               "refers_to": []
             },
             {
+              "name": "lint.sub_frame_clip",
+              "summary": "A clip on the timeline for less than one project frame.",
+              "refers_to": []
+            },
+            {
               "name": "lint.unreached_keyframe",
               "summary": "A keyframe that no shown time depends on.",
               "refers_to": []

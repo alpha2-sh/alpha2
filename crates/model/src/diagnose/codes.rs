@@ -271,6 +271,8 @@ variant_codes! {
         "A text animator that sets no property, which changes nothing.";
     MotionBlurWithoutMotion: LINT_MOTION_BLUR_WITHOUT_MOTION = "lint.motion_blur_without_motion",
         "A clip or transform node marked for motion blur that does not move.";
+    SubFrameClip: LINT_SUB_FRAME_CLIP = "lint.sub_frame_clip",
+        "A clip on the timeline for less than one project frame.";
     HighlightWithoutTimedRuns: LINT_HIGHLIGHT_WITHOUT_TIMED_RUNS = "lint.highlight_without_timed_runs",
         "A highlight over a text with no timed run, which draws nothing.";
 }

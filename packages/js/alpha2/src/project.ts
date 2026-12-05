@@ -6618,6 +6618,8 @@ export type LintIssue =
       readonly kind: "motion_blur_without_motion";
       readonly owner: LintOwner;
     }
+  /** A clip on the timeline for less than one project frame, as times written in seconds give. */
+  | { readonly kind: "sub_frame_clip"; readonly clip: string }
   /** A highlight over a text with no timed run (a caption track: none in any cue), which draws nothing. */
   | {
       readonly kind: "highlight_without_timed_runs";

@@ -69,6 +69,8 @@ pub enum Inner<'a> {
     Text(&'a str),
     /// One key, which may hold any character, below a written path relative to the anchor.
     Key(&'a str, &'a str),
+    /// A parameter of the effect inside the anchor whose `id` is the first of these.
+    Param(&'a str, &'a str),
 }
 
 /// A place found for a problem: its path and the object it is about.
@@ -204,6 +206,11 @@ impl<'a> Locator<'a> {
             Inner::Field(relative) => self.deepest(&base, relative),
             Inner::Nested(relative) => self.nested(&base, relative),
             Inner::Text(value) => find_text(self.tree, &base, value).unwrap_or(base),
+            Inner::Param(id, name) => find_text(self.tree, &base, id)
+                .and_then(|id| id.parent())
+                .map_or(base, |effect| {
+                    self.existing_prefix(&effect.key("params").key(*name))
+                }),
             Inner::Key(field, key) => {
                 let named = base.join_text(field).map(|held| held.key(*key));
                 match named {
@@ -496,10 +503,25 @@ fn field(relative: &str) -> Inner<'static> {
     Inner::Field(relative.to_owned())
 }
 
-fn effect_inner<'a>(id: &'a str, problem: &EffectProblem) -> Inner<'a> {
+fn data_set_inner(problem: &crate::DataProblem) -> Inner<'static> {
+    use crate::DataProblem as P;
+    match problem {
+        P::IdTooLong => field("id"),
+        P::UnknownSource(_) | P::SourceWithoutMedia(_) => field("anchor.source_id"),
+        P::ChannelCount | P::ChannelName => field("channels"),
+        P::TooManyValues | P::ValueCount => field("values"),
+        P::InvalidValue { index } => Inner::Field(format!("values[{index}]")),
+        P::TimesNotAscending | P::NegativeTime => field("times"),
+        P::TooManyItems | P::InvalidItem { .. } => Inner::Here,
+        P::InvalidMadeBy => field("made_by"),
+        P::InvalidMadeFrom(part) => Inner::Field(format!("made_from.{part}")),
+    }
+}
+
+fn effect_inner<'a>(id: &'a str, problem: &'a EffectProblem) -> Inner<'a> {
     match problem {
         EffectProblem::UnknownParam(name) | EffectProblem::InvalidParam(name) => {
-            Inner::Nested(format!("params.{name}"))
+            Inner::Param(id, name)
         }
         _ => Inner::Text(id),
     }
@@ -515,8 +537,9 @@ fn error_place<'a>(
     match error {
         E::UnsupportedSchemaVersion { .. } => (Anchor::Root, field("schema_version")),
         E::TooManyDataSets { .. } => (Anchor::Root, field("data")),
-        E::DuplicateDataSetId(id) | E::InvalidDataSet { data: id, .. } => {
-            (Anchor::DataSet(id.as_str()), Inner::Here)
+        E::DuplicateDataSetId(id) => (Anchor::DataSet(id.as_str()), Inner::Here),
+        E::InvalidDataSet { data, problem } => {
+            (Anchor::DataSet(data.as_str()), data_set_inner(problem))
         }
         E::InvalidDataBinding { owner, at, .. } => {
             let inner = match owner {
@@ -839,6 +862,7 @@ fn lint_place(issue: &LintIssue) -> (Anchor<'_>, Inner<'_>) {
         L::HiddenClip { clip, .. } | L::ManyShiftedReads { clip, .. } => {
             (Anchor::Clip(clip.as_str()), Inner::Here)
         }
+        L::SubFrameClip { clip } => (Anchor::Clip(clip.as_str()), field("timeline_range")),
         L::ShortTransition {
             track,
             from_clip,

@@ -861,6 +861,12 @@ A node starts after its parent or the video ends, so it is not shown.
 
 Severity `warning`, level 2.
 
+## lint.sub_frame_clip
+
+A clip on the timeline for less than one project frame.
+
+Severity `warning`, level 2.
+
 ## lint.unreached_keyframe
 
 A keyframe that no shown time depends on.

@@ -169,13 +169,26 @@ fn matches(diagnostic: &Diagnostic, expected: &serde_json::Value) -> bool {
                 .as_ref()
                 .is_some_and(|found| serde_json::to_value(found).ok().as_ref() == Some(subject))
         })
+        && expected
+            .get("data")
+            .and_then(serde_json::Value::as_object)
+            .is_none_or(|data| {
+                let found = diagnostic
+                    .data
+                    .as_ref()
+                    .and_then(|found| serde_json::to_value(found).ok());
+                data.iter().all(|(key, value)| {
+                    found.as_ref().and_then(|found| found.get(key)) == Some(value)
+                })
+            })
 }
 
 #[test]
 fn the_diagnose_corpus() {
-    let cases: serde_json::Value =
+    let cases = expand_repeats(
         serde_json::from_str(&read_repository("tests/cases/diagnose-corpus.json"))
-            .expect("corpus JSON");
+            .expect("corpus JSON"),
+    );
     let mut ran = 0;
     for case in cases.as_array().expect("case array") {
         if case["document"] != "project" {
@@ -206,6 +219,20 @@ fn the_diagnose_corpus() {
                     .iter()
                     .any(|diagnostic| matches(diagnostic, expected)),
                 "{name}: no diagnostic matches {expected}\n{report:#?}"
+            );
+        }
+        for unwanted in case
+            .get("absent")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            assert!(
+                !report
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| matches(diagnostic, unwanted)),
+                "{name}: a diagnostic matches {unwanted}\n{report:#?}"
             );
         }
     }
@@ -250,4 +277,26 @@ fn a_text_report_names_the_code_and_the_path() {
     let rendered = report.text.expect("text");
     assert!(rendered.contains("shape.unknown_field"), "{rendered}");
     assert!(rendered.contains("project.sources[0].locatr"), "{rendered}");
+}
+
+#[test]
+fn each_misplacement_names_a_field_its_type_does_not_have() {
+    let schema = project_shape().expect("shape");
+    for entry in crate::diagnose::rules::MISPLACEMENTS.0 {
+        let definition = schema
+            .definition(entry.definition)
+            .unwrap_or_else(|| panic!("{} is a definition", entry.definition));
+        let node = schema.node(schema.resolve(definition));
+        assert!(
+            !node.properties.is_empty(),
+            "{} is an object",
+            entry.definition
+        );
+        assert!(
+            node.property(entry.field).is_none(),
+            "{} has a field {}",
+            entry.definition,
+            entry.field
+        );
+    }
 }

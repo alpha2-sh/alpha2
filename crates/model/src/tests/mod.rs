@@ -21,6 +21,7 @@ mod motion_path;
 mod problems;
 mod provider_sources;
 mod scaling;
+mod seeded;
 mod shapes;
 mod shared_corpora;
 mod shutter;

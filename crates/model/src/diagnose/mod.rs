@@ -1,11 +1,17 @@
 //! Diagnostics of a project document: shape, engine and lint problems with their places.
 
+mod catalog;
 pub mod codes;
 pub mod ids;
+pub mod lint_help;
 pub mod place;
+mod references;
+pub mod rules;
+pub mod times;
 
 use std::sync::OnceLock;
 
+use alpha2_diagnose::advise::Advisor;
 use alpha2_diagnose::run::{self, Judged, Pack};
 use alpha2_diagnose::schema::Schema;
 use alpha2_diagnose::shape::Finding;
@@ -54,6 +60,10 @@ impl Pack for ProjectPack {
 
     fn schema(&self) -> Option<&Schema> {
         project_shape()
+    }
+
+    fn advisors(&self) -> Vec<&dyn Advisor> {
+        vec![&times::ticks_for_seconds, &rules::MISPLACEMENTS]
     }
 
     fn refuse(&self, text: &str) -> Option<Diagnostic> {
@@ -183,19 +193,10 @@ fn with_locus(mut diagnostic: Diagnostic, locator: &Locator<'_>, locus: Locus) -
     diagnostic.span = span_of(locator.tree(), &diagnostic.path);
     diagnostic.subject = locus.subject;
     if let Some(related) = locus.related {
-        let data = diagnostic.data.take();
-        let mut entries: Vec<(String, Node)> = data
-            .as_ref()
-            .and_then(Node::as_map)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .map(|entry| (entry.key.clone(), entry.value.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        entries.push(("related".to_owned(), Node::text(related.to_string())));
-        diagnostic.data = Some(Node::map(entries));
+        rules::merge_data(
+            &mut diagnostic,
+            vec![("related".to_owned(), Node::text(related.to_string()))],
+        );
         diagnostic
             .help
             .push(format!("the other place is {related}"));
@@ -208,7 +209,9 @@ fn with_locus(mut diagnostic: Diagnostic, locator: &Locator<'_>, locus: Locus) -
 pub fn model_diagnostic(locator: &Locator<'_>, error: &ModelError) -> Diagnostic {
     let locus = locator.error(error);
     let diagnostic = Diagnostic::new(error.code(), locus.path.clone(), error.to_string());
-    with_locus(diagnostic, locator, locus)
+    let mut diagnostic = with_locus(diagnostic, locator, locus);
+    rules::advise(&mut diagnostic, error, locator);
+    diagnostic
 }
 
 /// A lint issue as a warning at its place, the issue's own fields in `data`.
@@ -218,7 +221,8 @@ pub fn lint_diagnostic(locator: &Locator<'_>, issue: &LintIssue) -> Diagnostic {
     let data = serde_json::to_value(issue)
         .ok()
         .and_then(|value| serde_json::from_value::<Node>(value).ok());
-    let mut diagnostic = Diagnostic::new(lint_code(issue), locus.path.clone(), lint_message(issue));
+    let mut diagnostic = Diagnostic::new(lint_code(issue), locus.path.clone(), lint_message(issue))
+        .help(lint_help::help(issue));
     diagnostic.data = data;
     with_locus(diagnostic, locator, locus)
 }
@@ -272,6 +276,9 @@ fn lint_message(issue: &LintIssue) -> String {
         L::EmptyTextAnimator { at, .. } => format!("the text animator {at} sets no property"),
         L::MotionBlurWithoutMotion { .. } => {
             "motion blur is set on something that does not move".to_owned()
+        }
+        L::SubFrameClip { clip } => {
+            format!("clip {clip} is on the timeline for less than one project frame")
         }
         L::HighlightWithoutTimedRuns { at, .. } => {
             format!("the highlight {at} is over a text with no timed run")

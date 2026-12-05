@@ -129,6 +129,8 @@ All notable changes to this project are documented in this file.
   still answers at every time and a time past the end the last frame.
 - Mobile `StillsRequest.size` draws the project at a canvas size, as the desktop host's still
   `size` does.
+- Lint `sub_frame_clip` reports a clip on the timeline for less than one project frame, which is
+  what times written in seconds rather than ticks look like once the document is valid.
 
 ### Changed
 

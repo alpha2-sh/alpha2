@@ -730,6 +730,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`lint.skipped_caption_blocks`](diagnostics/codes.md#lintskipped_caption_blocks): Blocks of a caption file that are not cues were skipped.
 - [`lint.stale_data`](diagnostics/codes.md#lintstale_data): A source-anchored data set made from other media than its source holds now.
 - [`lint.starts_after_end`](diagnostics/codes.md#lintstarts_after_end): A node starts after its parent or the video ends, so it is not shown.
+- [`lint.sub_frame_clip`](diagnostics/codes.md#lintsub_frame_clip): A clip on the timeline for less than one project frame.
 - [`lint.unreached_keyframe`](diagnostics/codes.md#lintunreached_keyframe): A keyframe that no shown time depends on.
 - [`lint.unused_caption_style`](diagnostics/codes.md#lintunused_caption_style): A caption style no cue names and no cue's speaker matches.
 - [`lint.unused_source`](diagnostics/codes.md#lintunused_source): A source no render reads.

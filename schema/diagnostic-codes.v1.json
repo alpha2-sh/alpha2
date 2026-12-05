@@ -84,6 +84,11 @@
     "severity": "warning",
     "summary": "A node starts after its parent or the video ends, so it is not shown."
   },
+  "lint.sub_frame_clip": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A clip on the timeline for less than one project frame."
+  },
   "lint.unreached_keyframe": {
     "level": 2,
     "severity": "warning",
