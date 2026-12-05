@@ -9,7 +9,9 @@ use alpha2_engine::{
     EngineProject, ExportPlaneStep, Exporter, FrameProvider, FramesWithText, TextTextures,
 };
 use alpha2_eval::FrameNeed;
-use alpha2_media::{CancelToken, DecodedVideoFrame, EncodeError, PixelLayout, SourceId};
+use alpha2_media::{
+    CancelToken, DecodeError, DecodedVideoFrame, EncodeError, PixelLayout, SourceId,
+};
 use alpha2_render::{
     ColorPolicy, CpuRenderer, CpuSource, Nv12PlaneTargets, PlaneTarget, RenderSize, Renderer,
 };
@@ -968,15 +970,25 @@ where
             SourceStream::Video(stream) => stream,
         };
         let time = need.media_time;
-        let frame = match entry.last.take() {
+        let decoded = match entry.last.take() {
             Some((previous, frame)) if crate::cursor::decodes_on(previous, time) => {
-                decode_forward(stream, time, Some(frame), &mut entry.following, cancel)?
+                decode_forward(stream, time, Some(frame), &mut entry.following, cancel)
             }
             _ => {
                 entry.following = None;
                 stream
                     .seek(time, cancel)
-                    .map_err(|error| error.to_string())?
+                    .map_err(|error| Stopped::seeking(stream, &error))
+            }
+        };
+        let frame = match decoded {
+            Ok(frame) => frame,
+            Err(stopped) => {
+                entry.following = None;
+                if cancel.is_cancelled() {
+                    entry.last = stopped.reached.map(|frame| (frame.facts.pts, frame));
+                }
+                return Err(stopped.error);
             }
         };
         entry.last = Some((time, frame.clone()));
@@ -1090,6 +1102,20 @@ fn source_frame(
     }
 }
 
+struct Stopped {
+    error: String,
+    reached: Option<StreamFrame>,
+}
+
+impl Stopped {
+    fn seeking(stream: &mut crate::video_stream::VideoStream, error: &DecodeError) -> Self {
+        Self {
+            error: error.to_string(),
+            reached: stream.take_passed(),
+        }
+    }
+}
+
 /// The frame shown at `time`, decoding forward from where `stream` is; `previous` is the frame it
 /// last answered, still shown when no later frame is due. That holds for a `previous` later than
 /// `time` too: a seek before the stream's first frame answers that frame, shown until it is due.
@@ -1099,21 +1125,40 @@ fn decode_forward(
     previous: Option<StreamFrame>,
     following: &mut Option<StreamFrame>,
     cancel: &CancelToken,
-) -> Result<StreamFrame, String> {
+) -> Result<StreamFrame, Stopped> {
     let deadline = time.presentation_deadline(stream.presentation_slack());
     let mut shown = previous;
     if let Some(kept) = following.take_if(|kept| kept.facts.pts <= deadline) {
         shown = Some(kept);
     }
-    while following.is_none()
-        && let Some(pts) = stream.peek_pts(cancel).map_err(|error| error.to_string())?
-        && pts <= deadline
-    {
-        shown = stream.next(cancel).map_err(|error| error.to_string())?;
+    while following.is_none() {
+        let due = match stream.peek_pts(cancel) {
+            Ok(pts) => pts.is_some_and(|pts| pts <= deadline),
+            Err(error) => {
+                return Err(Stopped {
+                    error: error.to_string(),
+                    reached: shown,
+                });
+            }
+        };
+        if !due {
+            break;
+        }
+        match stream.next(cancel) {
+            Ok(next) => shown = next,
+            Err(error) => {
+                return Err(Stopped {
+                    error: error.to_string(),
+                    reached: shown,
+                });
+            }
+        }
     }
     match shown {
         Some(frame) => Ok(frame),
-        None => stream.seek(time, cancel).map_err(|error| error.to_string()),
+        None => stream
+            .seek(time, cancel)
+            .map_err(|error| Stopped::seeking(stream, &error)),
     }
 }
 

@@ -1577,6 +1577,431 @@ fn video_request(end: i64, fill: Option<[f64; 3]>) -> crate::PlayerRequest {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+const SWEPT_SECONDS: i64 = 10;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn footage_request(path: &std::path::Path, seconds: i64) -> crate::PlayerRequest {
+    let mut project: Value = serde_json::from_str(
+        &std::fs::read_to_string(tests_dir().join("cases/host-video-export-project.json"))
+            .expect("project"),
+    )
+    .expect("JSON");
+    project["settings"]["width"] = 1920.into();
+    project["settings"]["height"] = 1080.into();
+    let clip = &mut project["timeline"]["tracks"][0]["clips"][0];
+    let end = seconds * alpha2_time::TICKS_PER_SECOND;
+    clip["timeline_range"]["end"] = end.into();
+    clip["source_range"]["end"] = end.into();
+    crate::PlayerRequest {
+        project_json: project.to_string(),
+        assets: HashMap::from([(
+            "video-source".to_owned(),
+            path.to_string_lossy().into_owned(),
+        )]),
+        ..crate::PlayerRequest::default()
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn long_gop_request() -> crate::PlayerRequest {
+    footage_request(
+        &tests_dir().join("corpus/h264-4k-long-gop.mp4"),
+        SWEPT_SECONDS,
+    )
+}
+
+// libtest captures the print macros only, and a passing test's capture is not shown.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn uncaptured(line: &str) {
+    use std::io::Write as _;
+
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[derive(Default)]
+struct Timed(std::sync::Mutex<Vec<(std::time::Instant, crate::PlayerEvent)>>);
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl crate::PlayerListener for Timed {
+    fn on_event(&self, event: crate::PlayerEvent) -> Result<(), crate::ListenerFailure> {
+        self.0
+            .lock()
+            .expect("events")
+            .push((std::time::Instant::now(), event));
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const SEEK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+struct Sweep {
+    seeks: u32,
+    exact: usize,
+    frames: usize,
+    presented: u64,
+    last: i64,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn sweep(
+    player: &crate::Player,
+    wait: Wait<'_>,
+    start: i64,
+    rate: i64,
+    seconds: u32,
+    end: i64,
+) -> Sweep {
+    use std::time::Instant;
+
+    let step = i64::try_from(SEEK_INTERVAL.as_millis()).expect("small")
+        * rate
+        * alpha2_time::TICKS_PER_SECOND
+        / 1000;
+    let seeks = seconds * 1000 / u32::try_from(SEEK_INTERVAL.as_millis()).expect("small");
+    let timed = Arc::new(Timed::default());
+    player.set_listener(Some(Arc::clone(&timed) as Arc<dyn crate::PlayerListener>));
+    let presented = player.frames_presented();
+    let mut asked = std::collections::HashSet::new();
+    let mut last = start;
+    let started = Instant::now();
+    for index in 0..seeks {
+        last = (start + i64::from(index) * step).rem_euclid(end);
+        player.seek(last);
+        asked.insert(last);
+        let next = started + SEEK_INTERVAL * (index + 1);
+        wait(2, &|| Instant::now() >= next);
+    }
+    let ended = Instant::now();
+    let presented = player.frames_presented() - presented;
+    player.set_listener(None);
+    let frames = timed
+        .0
+        .lock()
+        .expect("events")
+        .iter()
+        .filter(|(at, _)| *at <= ended)
+        .filter_map(|(_, event)| match event {
+            crate::PlayerEvent::Frame {
+                position_ticks,
+                exact,
+                ..
+            } => Some((*position_ticks, *exact)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for (position, _) in &frames {
+        assert!(
+            asked.contains(position),
+            "a frame at {position}, never asked for"
+        );
+    }
+    Sweep {
+        seeks,
+        exact: frames.iter().filter(|(_, exact)| *exact).count(),
+        frames: frames.len(),
+        presented,
+        last,
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn forward_drag(player: &crate::Player, wait: Wait<'_>) {
+    let end = SWEPT_SECONDS * alpha2_time::TICKS_PER_SECOND;
+    let drag = sweep(player, wait, 0, 1, 3, end);
+    uncaptured(&format!(
+        "a forward drag over 3 s of 4K: {} seeks, {} frames ({} exact), {} presented",
+        drag.seeks, drag.frames, drag.exact, drag.presented
+    ));
+    assert!(
+        drag.exact >= 10,
+        "{} exact frames while dragging",
+        drag.exact
+    );
+    assert!(
+        wait(10, &|| player.position_ticks() == drag.last),
+        "{:?}",
+        player.last_error()
+    );
+    assert_eq!(player.last_error(), None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn phone_footage_request(sound: bool, opacity: f64) -> Option<crate::PlayerRequest> {
+    use alpha2_test_support::{Capability, skip};
+
+    let Some(path) = std::env::var_os("ALPHA2_PHONE_FOOTAGE") else {
+        skip!(
+            Capability::SampleMedia,
+            "ALPHA2_PHONE_FOOTAGE names no recording"
+        );
+        return None;
+    };
+    let mut request = footage_request(std::path::Path::new(&path), SWEPT_SECONDS);
+    let mut project: Value = serde_json::from_str(&request.project_json).expect("JSON");
+    let tracks = project["timeline"]["tracks"]
+        .as_array_mut()
+        .expect("tracks");
+    tracks[0]["clips"][0]["visual"] =
+        serde_json::json!({"opacity": {"mode": "constant", "value": opacity}});
+    if sound {
+        let mut audio = tracks[0].clone();
+        audio["id"] = "audio".into();
+        audio["name"] = "Audio".into();
+        audio["kind"] = "audio".into();
+        audio["clips"][0]["id"] = "audio-clip".into();
+        if let Some(clip) = audio["clips"][0].as_object_mut() {
+            clip.remove("visual");
+        }
+        tracks.push(audio);
+    }
+    request.project_json = project.to_string();
+    Some(request)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn measured_sweep(player: &crate::Player, wait: Wait<'_>, source: &str, rate: i64) {
+    let end = SWEPT_SECONDS * alpha2_time::TICKS_PER_SECOND;
+    let start = if rate < 0 { end - 1 } else { 0 };
+    let seconds = 10;
+    let swept = sweep(player, wait, start, rate, seconds, end);
+    uncaptured(&format!(
+        "measure: seeks every 16 ms for {seconds} s over {source} at {rate}x: {} seeks, {} frames \
+         shown ({} exact), {} presented",
+        swept.seeks, swept.frames, swept.exact, swept.presented
+    ));
+    assert!(
+        wait(10, &|| player.position_ticks() == swept.last),
+        "{:?}",
+        player.last_error()
+    );
+    assert_eq!(player.last_error(), None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn measured_reverse_play(player: &crate::Player, wait: Wait<'_>) {
+    let (presented, dropped) = (player.frames_presented(), player.frames_dropped());
+    player
+        .play_with(crate::PlayOptions {
+            rate: -1.0,
+            ..crate::PlayOptions::default()
+        })
+        .expect("play");
+    assert!(wait(5, &|| player.is_playing()));
+    assert!(
+        wait(15, &|| !player.is_playing()),
+        "{:?}",
+        player.last_error()
+    );
+    let drawn = player.frames_presented() - presented;
+    let skipped = player.frames_dropped() - dropped;
+    uncaptured(&format!(
+        "measure: playing the phone footage at -1x: {drawn} drawn and {skipped} dropped, {:.1}% \
+         drawn",
+        percent(drawn, drawn + skipped)
+    ));
+    assert!(drawn >= 2, "{drawn} drawn");
+    assert_eq!(player.last_error(), None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn percent(part: u64, whole: u64) -> f64 {
+    let whole = u32::try_from(whole.max(1)).unwrap_or(u32::MAX);
+    f64::from(u32::try_from(part).unwrap_or(u32::MAX)) * 100.0 / f64::from(whole)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn measured_update_while_paused(player: &crate::Player, wait: Wait<'_>) {
+    use std::time::{Duration, Instant};
+
+    const UPDATES: u64 = 40;
+
+    player.seek(5 * alpha2_time::TICKS_PER_SECOND);
+    let presented = player.frames_presented();
+    assert!(wait(10, &|| player.frames_presented() > presented));
+    wait(1, &|| false);
+    let timed = Arc::new(Timed::default());
+    player.set_listener(Some(Arc::clone(&timed) as Arc<dyn crate::PlayerListener>));
+    let mut latencies = Vec::new();
+    for revision in 1..=UPDATES {
+        let opacity = if revision % 2 == 0 { 1.0 } else { 0.5 };
+        let request = phone_footage_request(false, opacity).expect("footage");
+        let sent = Instant::now();
+        player.update(request).expect("update");
+        let shown = || {
+            timed
+                .0
+                .lock()
+                .expect("events")
+                .iter()
+                .find_map(|(at, event)| match event {
+                    crate::PlayerEvent::Frame {
+                        revision: shown, ..
+                    } if *shown == revision => Some(*at),
+                    _ => None,
+                })
+        };
+        assert!(wait(5, &|| shown().is_some()), "{:?}", player.last_error());
+        latencies.push(shown().expect("shown").duration_since(sent));
+    }
+    player.set_listener(None);
+    latencies.sort_unstable();
+    let at = |share: usize| latencies[(latencies.len() * share).div_ceil(100) - 1];
+    uncaptured(&format!(
+        "measure: {UPDATES} updates while paused, update to frame: median {:?}, 95th percentile \
+         {:?}, longest {:?}",
+        at(50),
+        at(95),
+        latencies.last().copied().unwrap_or(Duration::ZERO)
+    ));
+    assert_eq!(player.last_error(), None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn measured_play(player: &crate::Player, wait: Wait<'_>, updating: bool) {
+    use std::time::{Duration, Instant};
+
+    const UPDATES_PER_SECOND: u32 = 60;
+    const COUNTED_SECONDS: i64 = 6;
+
+    let (presented, dropped) = (player.frames_presented(), player.frames_dropped());
+    let shortfall = player.audio_shortfall();
+    player.play();
+    assert!(wait(5, &|| player.is_playing()));
+    let started = Instant::now();
+    let mut updates = 0;
+    let mut early = None;
+    let mut sounded = false;
+    while player.is_playing() && started.elapsed() < Duration::from_secs(15) {
+        sounded |= player.is_sounding();
+        if early.is_none()
+            && player.position_ticks() >= COUNTED_SECONDS * alpha2_time::TICKS_PER_SECOND
+        {
+            early = Some((
+                player.frames_presented() - presented,
+                player.frames_dropped() - dropped,
+            ));
+        }
+        let due = started + Duration::from_secs(1) * updates / UPDATES_PER_SECOND;
+        if updating && Instant::now() >= due {
+            let opacity = if updates % 2 == 0 { 1.0 } else { 0.5 };
+            player
+                .update(phone_footage_request(true, opacity).expect("footage"))
+                .expect("update");
+            updates += 1;
+        }
+        let next = Instant::now() + Duration::from_millis(2);
+        wait(1, &|| Instant::now() >= next);
+    }
+    let elapsed = started.elapsed();
+    let drawn = player.frames_presented() - presented;
+    let skipped = player.frames_dropped() - dropped;
+    let shortfall = player.audio_shortfall() - shortfall;
+    let (early_drawn, early_skipped) = early.unwrap_or_default();
+    uncaptured(&format!(
+        "measure: playing the phone footage with {updates} updates in {elapsed:?}: {drawn} drawn \
+         and {skipped} dropped ({:.1}% dropped); in its first {COUNTED_SECONDS} s {early_drawn} \
+         drawn and {early_skipped} dropped; sounded {sounded}, shortfall {shortfall} frames",
+        percent(skipped, drawn + skipped)
+    ));
+    assert!(!player.is_playing(), "still playing after {elapsed:?}");
+    assert_eq!(player.last_error(), None);
+}
+
+// iOS ends a test app that is still launching after 20 s, so each measurement is a test.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+macro_rules! measurements {
+    ($on:ident) => {
+        fn on_footage(
+            sound: bool,
+            test: impl FnOnce(&Arc<crate::Player>, super::Wait<'_>, super::Mean<'_>),
+        ) {
+            if let Some(request) = super::phone_footage_request(sound, 1.0) {
+                $on(Alpha2::new(EngineConfig::default()), request, test);
+            }
+        }
+
+        #[test]
+        fn measure_seeks_over_the_phone_footage_forward() {
+            on_footage(false, |player, wait, _| {
+                super::measured_sweep(player, wait, "the phone footage", 1);
+            });
+        }
+
+        #[test]
+        fn measure_seeks_over_the_phone_footage_forward_at_four_times() {
+            on_footage(false, |player, wait, _| {
+                super::measured_sweep(player, wait, "the phone footage", 4);
+            });
+        }
+
+        #[test]
+        fn measure_seeks_over_the_phone_footage_backward() {
+            on_footage(false, |player, wait, _| {
+                super::measured_sweep(player, wait, "the phone footage", -1);
+            });
+        }
+
+        #[test]
+        fn measure_seeks_over_a_4k_long_gop_forward() {
+            $on(
+                Alpha2::new(EngineConfig::default()),
+                super::long_gop_request(),
+                |player, wait, _| super::measured_sweep(player, wait, "4K long GOP", 1),
+            );
+        }
+
+        #[test]
+        fn measure_seeks_over_a_4k_long_gop_forward_at_four_times() {
+            $on(
+                Alpha2::new(EngineConfig::default()),
+                super::long_gop_request(),
+                |player, wait, _| super::measured_sweep(player, wait, "4K long GOP", 4),
+            );
+        }
+
+        #[test]
+        fn measure_seeks_over_a_4k_long_gop_backward() {
+            $on(
+                Alpha2::new(EngineConfig::default()),
+                super::long_gop_request(),
+                |player, wait, _| super::measured_sweep(player, wait, "4K long GOP", -1),
+            );
+        }
+
+        #[test]
+        fn measure_playing_the_phone_footage_backward() {
+            on_footage(false, |player, wait, _| {
+                super::measured_reverse_play(player, wait);
+            });
+        }
+
+        #[test]
+        fn measure_updates_while_paused() {
+            on_footage(false, |player, wait, _| {
+                super::measured_update_while_paused(player, wait);
+            });
+        }
+
+        #[test]
+        fn measure_playing_the_phone_footage() {
+            on_footage(true, |player, wait, _| {
+                super::measured_play(player, wait, false);
+            });
+        }
+
+        #[test]
+        fn measure_playing_the_phone_footage_with_updates() {
+            on_footage(true, |player, wait, _| {
+                super::measured_play(player, wait, true);
+            });
+        }
+    };
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const RED: [f64; 3] = [1.0, 0.0, 0.0];
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -3421,6 +3846,17 @@ mod reader_window {
         player.end();
     }
 
+    measurements!(on_window);
+
+    #[test]
+    fn a_forward_drag_presents_frames_while_it_moves() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::long_gop_request(),
+            |player, wait, _| super::forward_drag(player, wait),
+        );
+    }
+
     #[test]
     fn a_scrub_on_a_window_reaches_its_last_target_and_skips_stale_seeks() {
         use crate::{Player, PlayerRequest};
@@ -3725,6 +4161,17 @@ mod metal_layer {
         assert!(wait_for(10, || player.frames_presented() > before));
         assert_eq!(player.last_error(), None);
         player.end();
+    }
+
+    measurements!(on_layer);
+
+    #[test]
+    fn a_forward_drag_presents_frames_while_it_moves() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::long_gop_request(),
+            |player, wait, _| super::forward_drag(player, wait),
+        );
     }
 
     #[test]

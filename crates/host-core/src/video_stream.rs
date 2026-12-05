@@ -438,6 +438,7 @@ pub struct VideoStream {
     recovery: Recovery,
     reorder: ReorderBuffer,
     lookahead: Option<StreamFrame>,
+    passed: Option<StreamFrame>,
     pending: Option<Packet>,
     input: Input,
     /// The last frame handed out, which a replacement session decodes past.
@@ -546,22 +547,8 @@ impl VideoStream {
                 _ => sequence.and_then(|facts| facts.chroma_location()),
             },
         };
-        let first = match options.preference {
-            DecodePreference::Software => BackendKind::Software,
-            DecodePreference::Auto | DecodePreference::Hardware => BackendKind::Hardware,
-        };
-        let (backend, software_fallback_used) = match backends.open(&track, first) {
-            Ok(backend) => (backend, false),
-            Err(hardware) if options.preference == DecodePreference::Auto => {
-                let software = backends.open(&track, BackendKind::Software).map_err(|software| {
-                    DecodeError::Unsupported(format!(
-                        "no decoder here reads this stream (hardware: {hardware}; software: {software})"
-                    ))
-                })?;
-                (software, true)
-            }
-            Err(error) => return Err(error.into()),
-        };
+        let (backend, software_fallback_used) =
+            open_backend(backends.as_ref(), &track, options.preference)?;
         let first_keyframe = reader.seek(track.id, i64::MIN)?;
         let timescale = i64::from(track.timescale.max(1));
         let slack = scan_slack(reader.as_mut(), &track)?;
@@ -610,6 +597,7 @@ impl VideoStream {
             recovery,
             reorder,
             lookahead: None,
+            passed: None,
             pending: None,
             input: Input::Open,
             last_returned: None,
@@ -685,6 +673,7 @@ impl VideoStream {
     /// Cancellation, a spent work budget, damage beyond the policy, or a decoder failure no
     /// replacement session survives.
     pub fn next(&mut self, cancel: &CancelToken) -> Result<Option<StreamFrame>, DecodeError> {
+        self.passed = None;
         let frame = match self.lookahead.take() {
             Some(frame) => Some(frame),
             None => self.decode_next(cancel)?,
@@ -701,6 +690,7 @@ impl VideoStream {
     /// # Errors
     /// As [`Self::next`].
     pub fn peek_pts(&mut self, cancel: &CancelToken) -> Result<Option<MediaTime>, DecodeError> {
+        self.passed = None;
         if self.lookahead.is_none() {
             self.lookahead = self.decode_next(cancel)?;
         }
@@ -708,7 +698,8 @@ impl VideoStream {
     }
 
     /// The frame shown at `time`: the last at or before `time` plus the slack, the first for an
-    /// earlier time and the last for a later one. The frame after it becomes the lookahead.
+    /// earlier time and the last for a later one. The frame after it becomes the lookahead. A seek
+    /// that fails keeps the last frame it reached for [`Self::take_passed`].
     ///
     /// # Errors
     /// [`DecodeError::OutOfRange`] for a stream without frames; otherwise as [`Self::next`].
@@ -757,10 +748,10 @@ impl VideoStream {
                 step = step.saturating_mul(2);
             }
         };
-        let mut shown = first;
+        self.passed = Some(first);
         loop {
             match self.decode_raw(cancel)? {
-                Some(frame) if frame.facts.pts <= deadline => shown = frame,
+                Some(frame) if frame.facts.pts <= deadline => self.passed = Some(frame),
                 Some(frame) => {
                     self.lookahead = Some(frame);
                     break;
@@ -768,7 +759,17 @@ impl VideoStream {
                 None => break,
             }
         }
-        Ok(shown)
+        self.passed
+            .take()
+            .ok_or_else(|| DecodeError::OutOfRange.into())
+    }
+
+    /// The last frame the failed [`Self::seek`] before reached, after which the stream goes on
+    /// decoding; `None` when it reached none or the stream was read since.
+    pub fn take_passed(&mut self) -> Option<StreamFrame> {
+        let passed = self.passed.take()?;
+        self.last_returned = Some(self.track_units(passed.facts.pts));
+        Some(passed)
     }
 
     fn decode_next(&mut self, cancel: &CancelToken) -> Result<Option<StreamFrame>, DecodeError> {
@@ -889,6 +890,7 @@ impl VideoStream {
     fn reset(&mut self, lookahead: Option<StreamFrame>) -> Result<(), Interrupt> {
         self.reorder.clear();
         self.lookahead = lookahead;
+        self.passed = None;
         self.pending = None;
         self.input = Input::Open;
         self.recovery.reset_progress();
@@ -1004,6 +1006,29 @@ impl VideoStream {
             TICKS_PER_SECOND,
             true,
         )
+    }
+}
+
+fn open_backend(
+    backends: &dyn VideoBackends,
+    track: &TrackInfo,
+    preference: DecodePreference,
+) -> Result<(Box<dyn VideoDecodeBackend>, bool), DecodeError> {
+    let first = match preference {
+        DecodePreference::Software => BackendKind::Software,
+        DecodePreference::Auto | DecodePreference::Hardware => BackendKind::Hardware,
+    };
+    match backends.open(track, first) {
+        Ok(backend) => Ok((backend, false)),
+        Err(hardware) if preference == DecodePreference::Auto => {
+            let software = backends.open(track, BackendKind::Software).map_err(|software| {
+                DecodeError::Unsupported(format!(
+                    "no decoder here reads this stream (hardware: {hardware}; software: {software})"
+                ))
+            })?;
+            Ok((software, true))
+        }
+        Err(error) => Err(error.into()),
     }
 }
 
