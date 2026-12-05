@@ -46,7 +46,7 @@ mod playback;
 mod present;
 #[cfg(target_arch = "wasm32")]
 mod project_audio;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(target_arch = "wasm32")]
 mod project_cache;
 #[cfg(any(target_arch = "wasm32", test))]
 mod readback_wait;
