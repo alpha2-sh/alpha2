@@ -149,6 +149,18 @@ const { project, assets, loudness, warnings } = compileCompose(compose, spec, { 
 - `templateDataSchema` gives the JSON Schema of a template's data, for a form, an API or a model to fill in, and `lintTemplate` lists a template's problems as diagnostics (`{ code, severity, level, path, message, help, fixes }`, codes `template.*`).
 - A spec, template or data that does not compile or bind throws an `Error` whose message is `path: problem`, with `path` and `problem` as properties.
 
+## Diagnostics
+
+`diagnoseProject(wasm, text)` (in `alpha2/project`), `diagnoseSpec(compose, text)` and `diagnoseTemplate(compose, text)` (in `alpha2/compose`) report every problem the engine finds in a document in one call, for an editor to underline or an agent to repair from. The text need not be JSON: a cut document, a trailing comma, comments or a Markdown code fence are reported and checking goes on. Each diagnostic has a `code` (listed in `schema/diagnostic-codes.v1.json`), a `severity`, a `path` (`project.timeline.tracks[0].clips[0].visual`), a `span` in the text, a `message`, and where it can be known `help` and `fixes`. `report.valid` is the engine's own verdict; a valid project also gets its lint as warnings.
+
+```js
+const report = diagnoseProject(wasm, text, { text: true, fix: true });
+if (!report.valid) console.log(report.text); // written for a model to read, like a compiler's output
+const repaired = report.fixed; // every fix that cannot change the meaning, applied
+```
+
+Options: `fix`, `text`, `excerpt` (each diagnostic's source text) and `limit` (50 by default); a spec also takes `facts`, `fonts`, `templates` and `theme`, and is compiled when it has its facts. The report's types are in `alpha2/diagnostics`. Switch on `code`, `severity` and `path`; messages may change between releases.
+
 ## Keyframes and curves
 
 `alpha2/project` has constructors for the curve kinds of a keyframe and for what a value does outside its keyframes. A value curve states its handles in the value's own unit, so it can move between two equal keyframes; `after` repeats the keys:
@@ -187,13 +199,14 @@ const visual = {
 | Import | What it has |
 | --- | --- |
 | `alpha2/wasm` | The engine: `init`, `WebEffectRegistry` (rendering, export, audio mixing), and the engine's functions for rate control, captions, loudness and waveforms. |
-| `alpha2/project` | The project document's types and limits, tick conversions, `validateProject`; `audioRouting` (the graph of outputs, sends and effect keys the engine mixes, and what mute and solo leave heard and mixed); `dataReferences` (where a project reads data) and `bindableProperties` (where it could, with the data kinds each place reads). |
+| `alpha2/project` | The project document's types and limits, tick conversions, `validateProject`, `diagnoseProject`; `audioRouting` (the graph of outputs, sends and effect keys the engine mixes, and what mute and solo leave heard and mixed); `dataReferences` (where a project reads data) and `bindableProperties` (where it could, with the data kinds each place reads). |
 | `alpha2/builder` | `ProjectBuilder`: documents from seconds, with generated ids. |
 | `alpha2/edit` | Editing operations on a project: split, trim, ripple, roll, slip, slide, retime, insert, overwrite, append, move. A clip on a time curve keeps its curve through each of them. |
 | `alpha2/apply-edit` | `applyEdit`: the engine's edit operations that apply data to a project (`remove_ranges`, `split_at`, `bake`), the same canonical result on every surface. |
 | `alpha2/extract`, `alpha2/plugins` | `runExtractor`: extractors of your own over a source or the timeline, decoded in the browser; `loadPlugin`: [extractor plugins](https://github.com/alpha2-sh/alpha2/blob/main/docs/plugin-abi.md) run sandboxed; `parsePluginManifest` and the `MAX_PLUGIN_*` limits. |
 | `alpha2/extractor` | The extractor contract every surface shares (`Extractor`, `ExtractorDescriptor`, `ExtractRun`, `ExtractResult`), types only, without a media library. |
-| `alpha2/compose`, `alpha2/compose-wasm` | Compose specs and templates (`loadCompose`, `composeRequirements`, `compileCompose`, `bindTemplate`, `templateDataSchema`, `lintTemplate`, `builtinTemplates`), and the wasm module they load. See [Compose](#compose). |
+| `alpha2/compose`, `alpha2/compose-wasm` | Compose specs and templates (`loadCompose`, `composeRequirements`, `compileCompose`, `bindTemplate`, `templateDataSchema`, `lintTemplate`, `diagnoseSpec`, `diagnoseTemplate`, `builtinTemplates`), and the wasm module they load. See [Compose](#compose). |
+| `alpha2/diagnostics` | The diagnostics report's types (`DiagnosticReport`, `Diagnostic`, `DiagnoseOptions`). See [Diagnostics](#diagnostics). |
 | `alpha2/captions` | SRT and WebVTT import into caption tracks; `<b>`, `<i>` and `<u>` become bold, italic and underlined runs. |
 | `alpha2/geometry` | Shape geometry for editors, from the engine's own code: item bounds, hit tests, nearest points, path lengths, trims, resampling, convert to path, motion paths. |
 | `alpha2/layers` | Where each clip of a frame lies on the canvas, from the engine's own transform: the corners of its layer and of its source's picture, whether it draws, its opacity and transform. |

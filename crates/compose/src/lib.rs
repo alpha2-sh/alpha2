@@ -33,7 +33,7 @@ use std::sync::Arc;
 use alpha2_model::Project;
 use serde::{Deserialize, Serialize};
 
-pub use diagnose::{diagnose_json, diagnose_spec, diagnose_template};
+pub use diagnose::{diagnose_json, diagnose_json_with_fonts, diagnose_spec, diagnose_template};
 pub use facts::{Facts, MediaFacts, RequiredMedia, Requirements, kind_of_path, requirements};
 #[cfg(feature = "schema")]
 pub use schema::{

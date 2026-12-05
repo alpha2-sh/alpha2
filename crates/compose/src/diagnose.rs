@@ -263,17 +263,35 @@ pub fn diagnose_template(text: &str, options: &TemplateOptions) -> Report {
 ///
 /// # Errors
 /// Refuses an unknown document kind and options that do not parse, at `options`.
+pub fn diagnose_json(document: &str, text: &str, options: &str) -> Result<String, ComposeError> {
+    diagnose_json_with_fonts(document, text, options, &[])
+}
+
+/// [`diagnose_json`] with font files a spec's text is measured with when it is compiled, in
+/// fallback order, as [`crate::compile_json`] takes them. A template ignores them.
+///
+/// # Errors
+/// Refuses an unknown document kind and options that do not parse, at `options`.
 ///
 /// # Panics
 /// Never; a report always serializes.
-pub fn diagnose_json(document: &str, text: &str, options: &str) -> Result<String, ComposeError> {
+pub fn diagnose_json_with_fonts(
+    document: &str,
+    text: &str,
+    options: &str,
+    fonts: &[Arc<[u8]>],
+) -> Result<String, ComposeError> {
     let options = if options.trim().is_empty() {
         "{}"
     } else {
         options
     };
     let report = match document {
-        "spec" => diagnose_spec(text, &parse_options(options)?),
+        "spec" => {
+            let mut options: SpecOptions = parse_options(options)?;
+            options.fonts = fonts.to_vec();
+            diagnose_spec(text, &options)
+        }
         "template" => diagnose_template(text, &parse_options(options)?),
         other => {
             return Err(ComposeError::new(

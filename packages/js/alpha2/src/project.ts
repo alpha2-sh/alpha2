@@ -34,6 +34,7 @@ import type {
   Vec2,
   VisualProperties,
 } from "./generated/project-schema.js";
+import type { DiagnoseOptions, DiagnosticReport } from "./diagnostics.js";
 import { BUILTIN_EFFECT_RULES } from "./generated/builtin-effects.js";
 import { dataProblems } from "./project-data.js";
 import {
@@ -6647,4 +6648,31 @@ export function lintProject(
   return JSON.parse(
     binding.lintProject(JSON.stringify(project)),
   ) as LintIssue[];
+}
+
+export interface DiagnoseBinding {
+  diagnoseProject(text: string, options: string): string;
+}
+
+/**
+ * Every problem the engine finds in a project document, with a code, a path, a place in the
+ * text and, where it can be known, what to write instead: syntax (the text need not be JSON),
+ * shape, the engine's own checks and, for a project it accepts, lint as warnings. `report.valid`
+ * is the engine's verdict, the one `loadProject` gives. An object is written with
+ * `JSON.stringify`, so its spans are in that text. A document with problems is answered, never
+ * thrown.
+ *
+ * @throws The binding's `INVALID_INPUT` error for options it does not take.
+ */
+export function diagnoseProject(
+  binding: DiagnoseBinding,
+  project: Project | string,
+  options: DiagnoseOptions = {},
+): DiagnosticReport {
+  return JSON.parse(
+    binding.diagnoseProject(
+      typeof project === "string" ? project : JSON.stringify(project),
+      JSON.stringify(options),
+    ),
+  ) as DiagnosticReport;
 }
