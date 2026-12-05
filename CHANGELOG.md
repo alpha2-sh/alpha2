@@ -133,6 +133,11 @@ All notable changes to this project are documented in this file.
   each refers to) instead of slices of the JSON Schema. With no argument it lists the reference's
   groups, the node types with their summaries, the effects by group, the templates and the themes;
   `definition` also answers the project types a compose section refers to.
+- Mobile `Player.seek` shows frames while a drag moves, where seeks sent faster than a frame
+  decodes showed nothing until the drag stopped. A newer seek lets the frame in flight finish when
+  it asks for a time at or after it and at most two seconds ahead, and a frame that does stop
+  keeps its decoder's place, so the next seek decodes on from there instead of from the keyframe.
+  Every frame shown is still the exact frame for its time.
 
 ### Fixed
 

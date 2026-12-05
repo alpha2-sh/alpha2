@@ -1,10 +1,12 @@
 //! Real-time preview of a project on a window, decoded, rendered and presented on a library thread.
 //!
 //! Calls return at once and run on that thread in order. A seek or resize that a later one of its
-//! kind replaces before the thread reaches it is skipped, and a newer seek stops the frame an older
-//! one draws. Nothing is drawn without an attached window or while the session is paused for the
-//! background. A window, resize, seek or update sent while paused takes effect, with one frame
-//! drawn, when the session resumes.
+//! kind replaces before the thread reaches it is skipped. A newer seek stops the frame an older one
+//! draws, unless it asks for a time at or after that frame's and at most the sequential decode gap
+//! ahead: then that frame is finished and presented, and the newest seek runs next. Nothing is
+//! drawn without an attached window or while the session is paused for the background. A window,
+//! resize, seek or update sent while paused takes effect, with one frame drawn, when the session
+//! resumes.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -182,8 +184,10 @@ enum Command {
         width: u32,
         height: u32,
     },
-    /// A position, and the token the next seek cancels.
-    Seek(i64, CancelToken),
+    Seek {
+        ticks: i64,
+        number: u64,
+    },
     Update(Box<Showing>, CancelToken),
     Play(PlayOptions),
     Pause,
@@ -209,7 +213,7 @@ fn check_scale(scale: f32) -> Result<(), Alpha2Error> {
 
 fn coalesce(commands: Vec<Command>) -> Vec<Command> {
     let last = |kind: fn(&Command) -> bool| commands.iter().rposition(kind);
-    let last_seek = last(|command| matches!(command, Command::Seek(..)));
+    let last_seek = last(|command| matches!(command, Command::Seek { .. }));
     let last_resize = last(|command| matches!(command, Command::Resize { .. }));
     let last_update = last(|command| matches!(command, Command::Update(..)));
     let last_levels = last(|command| matches!(command, Command::AudioLevels(..)));
@@ -218,7 +222,7 @@ fn coalesce(commands: Vec<Command>) -> Vec<Command> {
         .into_iter()
         .enumerate()
         .filter(|(index, command)| match command {
-            Command::Seek(..) => Some(*index) == last_seek,
+            Command::Seek { .. } => Some(*index) == last_seek,
             Command::Resize { .. } => Some(*index) == last_resize,
             Command::Update(..) => Some(*index) == last_update,
             Command::AudioLevels(..) => Some(*index) == last_levels,
@@ -247,20 +251,64 @@ struct Shared {
     events: Notifier,
     /// Set when the player ends: work stops at its next check and no further command runs.
     stop: CancelToken,
-    /// The newest seek's or update's token, cancelled by the seek or update after it.
-    seek: Mutex<CancelToken>,
+    seeks: Mutex<Seeks>,
 }
 
 impl Shared {
-    fn next_token(&self) -> CancelToken {
+    fn seeks(&self) -> std::sync::MutexGuard<'_, Seeks> {
+        self.seeks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[derive(Default)]
+struct Seeks {
+    token: CancelToken,
+    in_flight: Option<i64>,
+    requested: u64,
+}
+
+impl Seeks {
+    fn request(&mut self, ticks: i64) -> u64 {
+        if !self
+            .in_flight
+            .is_some_and(|current| continues_decode(current, ticks))
+        {
+            self.stop_in_flight();
+        }
+        self.requested += 1;
+        self.requested
+    }
+
+    fn stop_for_update(&mut self) -> CancelToken {
+        self.requested += 1;
+        self.stop_in_flight()
+    }
+
+    fn stop_in_flight(&mut self) -> CancelToken {
         let token = CancelToken::default();
-        let replaced = std::mem::replace(
-            &mut *self.seek.lock().unwrap_or_else(PoisonError::into_inner),
-            token.clone(),
-        );
-        replaced.cancel();
+        std::mem::replace(&mut self.token, token.clone()).cancel();
+        self.in_flight = None;
         token
     }
+
+    fn token_for(&mut self, number: u64, drawing: Option<i64>) -> CancelToken {
+        if number == self.requested {
+            self.in_flight = drawing;
+            self.token.clone()
+        } else {
+            let superseded = CancelToken::default();
+            superseded.cancel();
+            superseded
+        }
+    }
+
+    fn finish(&mut self) {
+        self.in_flight = None;
+    }
+}
+
+fn continues_decode(current: i64, new: i64) -> bool {
+    alpha2_host_core::cursor::decodes_on(MediaTime::from_ticks(current), MediaTime::from_ticks(new))
 }
 
 /// A project's preview on an app window, drawn on a GPU device that presents to it whatever the
@@ -342,7 +390,7 @@ impl Player {
                 .store(showing.end.ticks(), Ordering::Release);
             *self.given.lock().unwrap_or_else(PoisonError::into_inner) =
                 Arc::clone(&showing.snapshot);
-            let token = self.shared.next_token();
+            let token = self.shared.seeks().stop_for_update();
             let _ = commands.send(Command::Update(Box::new(showing), token));
         }
         Ok(())
@@ -379,8 +427,8 @@ impl Player {
 
     /// Moves to timeline tick `ticks` and shows the frame there.
     pub fn seek(&self, ticks: i64) {
-        let token = self.shared.next_token();
-        self.send(Command::Seek(ticks, token));
+        let number = self.shared.seeks().request(ticks);
+        self.send(Command::Seek { ticks, number });
     }
 
     /// Plays from the position at the project's rate to the end of the timeline, with its sound.
@@ -485,11 +533,7 @@ impl Player {
     pub fn end(&self) {
         self.shared.events.end();
         self.shared.stop.cancel();
-        self.shared
-            .seek
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .cancel();
+        self.shared.seeks().stop_for_update();
         drop(
             self.commands
                 .lock()
@@ -1427,13 +1471,17 @@ impl State {
                     self.show(session, shared, &shared.stop);
                 }
             },
-            Command::Seek(ticks, token) => {
+            Command::Seek { ticks, number } => {
                 let time = MediaTime::from_ticks(ticks.clamp(0, self.showing.end.ticks()));
+                let playing = self.run.as_ref().map(|run| run.options).or(self.held);
+                let drawing = playing.is_none().then_some(time.ticks());
+                let token = shared.seeks().token_for(number, drawing);
                 self.position = time;
-                if let Some(options) = self.run.as_ref().map(|run| run.options).or(self.held) {
+                if let Some(options) = playing {
                     self.start_playing(time, options, session, shared);
                 }
                 self.show(session, shared, &token);
+                shared.seeks().finish();
             }
             Command::Update(next, token) => self.update(*next, session, shared, &token),
             Command::Play(options) => {
@@ -1906,7 +1954,7 @@ mod tests {
                 Command::Attach { width, .. } => format!("attach {width}"),
                 Command::Detach => "detach".into(),
                 Command::Resize { width, .. } => format!("resize {width}"),
-                Command::Seek(ticks, _) => format!("seek {ticks}"),
+                Command::Seek { ticks, .. } => format!("seek {ticks}"),
                 Command::Update(showing, _) => format!("update {}", showing.revision),
                 Command::Play(_) => "play".into(),
                 Command::Pause => "pause".into(),
@@ -1916,8 +1964,80 @@ mod tests {
             .collect()
     }
 
-    fn seek(ticks: i64) -> Command {
-        Command::Seek(ticks, CancelToken::default())
+    const fn seek(ticks: i64) -> Command {
+        Command::Seek { ticks, number: 0 }
+    }
+
+    const SECOND: i64 = alpha2_time::TICKS_PER_SECOND;
+
+    #[test]
+    fn a_seek_continues_one_in_flight_when_it_is_ahead_within_the_gap() {
+        assert!(continues_decode(SECOND, SECOND));
+        assert!(continues_decode(SECOND, SECOND + 1));
+        assert!(continues_decode(SECOND, 3 * SECOND));
+        assert!(!continues_decode(SECOND, 3 * SECOND + 1));
+        assert!(!continues_decode(SECOND, SECOND - 1));
+    }
+
+    #[test]
+    fn a_seek_elsewhere_cancels_the_one_in_flight() {
+        for elsewhere in [SECOND - 1, 0, 3 * SECOND + 1, 60 * SECOND] {
+            let mut seeks = Seeks::default();
+            let first = seeks.request(SECOND);
+            let drawing = seeks.token_for(first, Some(SECOND));
+            assert!(!drawing.is_cancelled());
+            let next = seeks.request(elsewhere);
+            assert!(drawing.is_cancelled(), "a seek to {elsewhere}");
+            assert!(!seeks.token_for(next, Some(elsewhere)).is_cancelled());
+        }
+        let mut seeks = Seeks::default();
+        let first = seeks.request(SECOND);
+        let drawing = seeks.token_for(first, Some(SECOND));
+        seeks.request(2 * SECOND);
+        assert!(!drawing.is_cancelled(), "ahead within the gap");
+    }
+
+    #[test]
+    fn the_token_a_queued_seek_runs_with_is_the_newest() {
+        let mut seeks = Seeks::default();
+        let first = seeks.request(SECOND);
+        let drawing = seeks.token_for(first, Some(SECOND));
+        let skipped = seeks.request(SECOND + 10);
+        let newest = seeks.request(SECOND + 20);
+        seeks.finish();
+        assert!(!drawing.is_cancelled(), "finished while newer seeks queued");
+        assert!(seeks.token_for(skipped, Some(SECOND + 10)).is_cancelled());
+        let token = seeks.token_for(newest, Some(SECOND + 20));
+        assert!(!token.is_cancelled(), "the newest goes on");
+
+        let mut seeks = Seeks::default();
+        let first = seeks.request(SECOND);
+        let queued = seeks.request(2 * SECOND);
+        let newest = seeks.request(SECOND);
+        assert!(seeks.token_for(first, Some(SECOND)).is_cancelled());
+        assert!(seeks.token_for(queued, Some(2 * SECOND)).is_cancelled());
+        assert!(!seeks.token_for(newest, Some(SECOND)).is_cancelled());
+
+        let mut seeks = Seeks::default();
+        let first = seeks.request(SECOND);
+        let drawing = seeks.token_for(first, Some(SECOND));
+        let queued = seeks.request(2 * SECOND);
+        let update = seeks.stop_for_update();
+        assert!(drawing.is_cancelled(), "an update stops the seek in flight");
+        assert!(seeks.token_for(queued, Some(2 * SECOND)).is_cancelled());
+        assert!(!update.is_cancelled());
+        let after = seeks.request(3 * SECOND);
+        assert!(update.is_cancelled(), "a seek stops the update's frame");
+        assert!(!seeks.token_for(after, Some(3 * SECOND)).is_cancelled());
+
+        let mut seeks = Seeks::default();
+        let playing = seeks.request(SECOND);
+        let drawn = seeks.token_for(playing, None);
+        seeks.request(SECOND + 10);
+        assert!(
+            drawn.is_cancelled(),
+            "a seek while playing is never in flight"
+        );
     }
 
     const fn resize(width: u32) -> Command {

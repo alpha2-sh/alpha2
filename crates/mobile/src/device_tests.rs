@@ -1577,6 +1577,158 @@ fn video_request(end: i64, fill: Option<[f64; 3]>) -> crate::PlayerRequest {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+const SWEPT_SECONDS: i64 = 10;
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn footage_request(path: &std::path::Path, seconds: i64) -> crate::PlayerRequest {
+    let mut project: Value = serde_json::from_str(
+        &std::fs::read_to_string(tests_dir().join("cases/host-video-export-project.json"))
+            .expect("project"),
+    )
+    .expect("JSON");
+    project["settings"]["width"] = 1920.into();
+    project["settings"]["height"] = 1080.into();
+    let clip = &mut project["timeline"]["tracks"][0]["clips"][0];
+    let end = seconds * alpha2_time::TICKS_PER_SECOND;
+    clip["timeline_range"]["end"] = end.into();
+    clip["source_range"]["end"] = end.into();
+    crate::PlayerRequest {
+        project_json: project.to_string(),
+        assets: HashMap::from([(
+            "video-source".to_owned(),
+            path.to_string_lossy().into_owned(),
+        )]),
+        ..crate::PlayerRequest::default()
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn long_gop_request() -> crate::PlayerRequest {
+    footage_request(
+        &tests_dir().join("corpus/h264-4k-long-gop.mp4"),
+        SWEPT_SECONDS,
+    )
+}
+
+// libtest captures the print macros only, and a passing test's capture is not shown.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn uncaptured(line: &str) {
+    use std::io::Write as _;
+
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[derive(Default)]
+struct Timed(std::sync::Mutex<Vec<(std::time::Instant, crate::PlayerEvent)>>);
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+impl crate::PlayerListener for Timed {
+    fn on_event(&self, event: crate::PlayerEvent) -> Result<(), crate::ListenerFailure> {
+        self.0
+            .lock()
+            .expect("events")
+            .push((std::time::Instant::now(), event));
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+const SEEK_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+struct Sweep {
+    seeks: u32,
+    exact: usize,
+    frames: usize,
+    presented: u64,
+    last: i64,
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn sweep(
+    player: &crate::Player,
+    wait: Wait<'_>,
+    start: i64,
+    rate: i64,
+    seconds: u32,
+    end: i64,
+) -> Sweep {
+    use std::time::Instant;
+
+    let step = i64::try_from(SEEK_INTERVAL.as_millis()).expect("small")
+        * rate
+        * alpha2_time::TICKS_PER_SECOND
+        / 1000;
+    let seeks = seconds * 1000 / u32::try_from(SEEK_INTERVAL.as_millis()).expect("small");
+    let timed = Arc::new(Timed::default());
+    player.set_listener(Some(Arc::clone(&timed) as Arc<dyn crate::PlayerListener>));
+    let presented = player.frames_presented();
+    let mut asked = std::collections::HashSet::new();
+    let mut last = start;
+    let started = Instant::now();
+    for index in 0..seeks {
+        last = (start + i64::from(index) * step).rem_euclid(end);
+        player.seek(last);
+        asked.insert(last);
+        let next = started + SEEK_INTERVAL * (index + 1);
+        wait(2, &|| Instant::now() >= next);
+    }
+    let ended = Instant::now();
+    let presented = player.frames_presented() - presented;
+    player.set_listener(None);
+    let frames = timed
+        .0
+        .lock()
+        .expect("events")
+        .iter()
+        .filter(|(at, _)| *at <= ended)
+        .filter_map(|(_, event)| match event {
+            crate::PlayerEvent::Frame {
+                position_ticks,
+                exact,
+                ..
+            } => Some((*position_ticks, *exact)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    for (position, _) in &frames {
+        assert!(
+            asked.contains(position),
+            "a frame at {position}, never asked for"
+        );
+    }
+    Sweep {
+        seeks,
+        exact: frames.iter().filter(|(_, exact)| *exact).count(),
+        frames: frames.len(),
+        presented,
+        last,
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn forward_drag(player: &crate::Player, wait: Wait<'_>) {
+    let end = SWEPT_SECONDS * alpha2_time::TICKS_PER_SECOND;
+    let drag = sweep(player, wait, 0, 1, 3, end);
+    uncaptured(&format!(
+        "a forward drag over 3 s of 4K: {} seeks, {} frames ({} exact), {} presented",
+        drag.seeks, drag.frames, drag.exact, drag.presented
+    ));
+    assert!(
+        drag.exact >= 10,
+        "{} exact frames while dragging",
+        drag.exact
+    );
+    assert!(
+        wait(10, &|| player.position_ticks() == drag.last),
+        "{:?}",
+        player.last_error()
+    );
+    assert_eq!(player.last_error(), None);
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 const RED: [f64; 3] = [1.0, 0.0, 0.0];
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -2988,6 +3140,15 @@ mod reader_window {
     }
 
     #[test]
+    fn a_forward_drag_presents_frames_while_it_moves() {
+        on_window(
+            Alpha2::new(EngineConfig::default()),
+            super::long_gop_request(),
+            |player, wait, _| super::forward_drag(player, wait),
+        );
+    }
+
+    #[test]
     fn a_scrub_on_a_window_reaches_its_last_target_and_skips_stale_seeks() {
         use crate::{Player, PlayerRequest};
 
@@ -3273,6 +3434,15 @@ mod metal_layer {
         assert!(wait_for(10, || player.frames_presented() > before));
         assert_eq!(player.last_error(), None);
         player.end();
+    }
+
+    #[test]
+    fn a_forward_drag_presents_frames_while_it_moves() {
+        on_layer(
+            Alpha2::new(EngineConfig::default()),
+            super::long_gop_request(),
+            |player, wait, _| super::forward_drag(player, wait),
+        );
     }
 
     #[test]

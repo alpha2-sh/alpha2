@@ -588,6 +588,11 @@ PATCH
     echo "error: h264-open-gop.mp4 has $idr IDR pictures and $recovery_points recovery points" >&2
     exit 1
   fi
+  "${ENCODE[@]}" -f lavfi -i "testsrc2=size=480x270:rate=1:duration=1,\
+scale=3840:2160:flags=neighbor,loop=loop=-1:size=1,fps=30,trim=duration=10,\
+drawbox=x='mod(t*600\,3600)':y=1000:w=240:h=160:color=white:t=fill" \
+    -an -c:v libx264 -profile:v high -pix_fmt yuv420p -g 150 -keyint_min 150 -sc_threshold 0 \
+    -bf 2 -crf 32 -x264-params threads=1:sliced-threads=0 -flags:v +bitexact h264-4k-long-gop.mp4
   # Frame times that various time bases round or hold exactly; luma encodes the frame index.
   ROUND=(-an -c:v libx264 -profile:v high -pix_fmt yuv420p -qp 4 -bf 0 -g 30
     -x264-params threads=1:sliced-threads=0 -fflags +bitexact -flags:v +bitexact)
