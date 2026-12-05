@@ -241,7 +241,7 @@ test("an unknown construct stops with its path", () => {
     () =>
       definitionSection(
         "Clip",
-        objectOf({ a: { type: "number", description: "café" } }),
+        objectOf({ a: { type: "number", description: "caf\u00e9" } }),
         context(defs),
       ),
     /#\/\$defs\/Clip\/properties\/a: non-ASCII/,
