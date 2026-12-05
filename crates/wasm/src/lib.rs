@@ -47,8 +47,6 @@ mod project_audio;
 #[cfg(any(target_arch = "wasm32", test))]
 mod project_cache;
 #[cfg(any(target_arch = "wasm32", test))]
-mod rate_control;
-#[cfg(any(target_arch = "wasm32", test))]
 mod readback_wait;
 #[cfg(target_arch = "wasm32")]
 mod resample;

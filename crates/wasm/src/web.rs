@@ -159,7 +159,7 @@ pub fn resolve_rate_control(
     frame_rate_den: u32,
     level: &str,
 ) -> Result<String, JsValue> {
-    crate::rate_control::resolve_rate_control_json(
+    alpha2_media::resolve_rate_control_json(
         codec,
         width,
         height,
@@ -180,15 +180,14 @@ pub fn set_gpu_watchdog_ms(milliseconds: u32) {
 /// The engine's quality level names, lowest first, as a JSON array.
 #[wasm_bindgen(js_name = qualityLevels)]
 pub fn quality_levels() -> String {
-    serde_json::to_string(&alpha2_media::QualityLevel::ALL.map(alpha2_media::QualityLevel::as_str))
-        .unwrap_or_else(|_| "[]".to_owned())
+    alpha2_media::quality_levels_json()
 }
 
 /// Resolves a quality level into a stereo audio bitrate in bits per second. `codec` is `aac`
 /// or `opus`.
 #[wasm_bindgen(js_name = resolveAudioBitrate)]
 pub fn resolve_audio_bitrate(codec: &str, level: &str) -> Result<u32, JsValue> {
-    crate::rate_control::resolve_audio_bitrate_for(codec, level).map_err(invalid_input)
+    alpha2_media::resolve_audio_bitrate_for(codec, level).map_err(invalid_input)
 }
 
 /// A runtime effect compiled by a renderer's `compileEffect`, waiting for the same renderer's

@@ -1,8 +1,7 @@
-//! The engine's level-to-rate mapping, published to JavaScript so browser and native sinks
-//! encode from the same numbers. The app calls it once per export and hands the result to its
-//! sink.
+//! Rate control as the JSON every binding publishes, so browser and native sinks encode from the
+//! same numbers.
 
-use alpha2_media::{
+use crate::{
     AudioCodec, QualityLevel, VideoCodec, resolve_audio_bitrate, resolve_video_rate_control,
 };
 use alpha2_time::FrameRate;
@@ -42,6 +41,13 @@ pub fn resolve_audio_bitrate_for(codec: &str, level: &str) -> Result<u32, String
     let codec: AudioCodec = codec.parse().map_err(|error| invalid(&error))?;
     let level: QualityLevel = level.parse().map_err(|error| invalid(&error))?;
     Ok(resolve_audio_bitrate(codec, level))
+}
+
+/// The quality level names, lowest first, as a JSON array.
+#[must_use]
+pub fn quality_levels_json() -> String {
+    serde_json::to_string(&QualityLevel::ALL.map(QualityLevel::as_str))
+        .unwrap_or_else(|_| "[]".to_owned())
 }
 
 #[cfg(test)]
