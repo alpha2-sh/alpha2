@@ -43,6 +43,7 @@ mod player;
 #[cfg(feature = "plugins")]
 mod plugin;
 mod probe;
+mod services;
 mod session;
 mod stills;
 mod surface;
@@ -71,6 +72,7 @@ pub use player::{Player, PlayerRequest};
 #[cfg(feature = "plugins")]
 pub use plugin::Plugin;
 pub use probe::{ProbeHandle, ProbeRequest};
+pub use services::TextUnit;
 pub use session::{
     Alpha2, EngineConfig, ExportHandle, ExportOutcome, ExportProgress, ExportProgressEvent,
     ExportRequest, FontFile, ProgressFailure, RendererMode, StillEntry, StillsRequest,

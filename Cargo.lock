@@ -531,6 +531,7 @@ dependencies = [
  "alpha2-extensions",
  "alpha2-gpu",
  "alpha2-host-core",
+ "alpha2-layout",
  "alpha2-media",
  "alpha2-model",
  "alpha2-native-gpu",

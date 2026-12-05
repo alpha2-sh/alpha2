@@ -306,6 +306,38 @@ pub fn caption_rows(cues: &[CaptionCue]) -> Result<Vec<Vec<CaptionCue>>, Caption
     Ok(rows)
 }
 
+/// Reads a subtitle file (`format` is `srt` or `webvtt`) into caption cues, returned as JSON
+/// `{ rows, skipped, notes }`.
+///
+/// `rows` holds one caption track's `CaptionCue`s per row ([`caption_rows`]). `skipped` counts
+/// blocks that were not cues; `notes` counts markup read but not kept (`extraVoices`,
+/// `droppedTimestamps`, `droppedClasses`, `flattened`).
+///
+/// # Errors
+/// Refuses an unknown format, a WebVTT file without its header, and cues that need more caption
+/// tracks than a project holds.
+pub fn parse_captions_json(text: &str, format: &str) -> Result<String, String> {
+    let imported = match format {
+        "srt" => parse_srt(text),
+        "webvtt" => parse_webvtt(text),
+        other => return Err(format!("caption format must be srt or webvtt, not {other}")),
+    }
+    .map_err(|error| error.to_string())?;
+    let rows = caption_rows(&imported.cues).map_err(|error| error.to_string())?;
+    let notes = imported.notes;
+    Ok(serde_json::json!({
+        "rows": rows,
+        "skipped": imported.skipped,
+        "notes": {
+            "extraVoices": notes.extra_voices,
+            "droppedTimestamps": notes.dropped_timestamps,
+            "droppedClasses": notes.dropped_classes,
+            "flattened": notes.flattened,
+        },
+    })
+    .to_string())
+}
+
 /// Blank-line-separated blocks of lines, one at a time. `None` stands for a block over
 /// [`MAX_CUE_BLOCK_BYTES`] or [`MAX_CUE_BLOCK_LINES`], whose lines are not kept.
 struct Blocks<'a> {

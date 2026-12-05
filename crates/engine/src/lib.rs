@@ -19,7 +19,9 @@ pub mod extract;
 mod frame;
 pub mod frame_store;
 mod generated;
+mod layers;
 mod layout;
+pub mod loudness;
 mod passthrough;
 mod playback;
 mod player;
@@ -52,6 +54,7 @@ pub use frame::{
     Following, FollowingFrame, FrameGraph, FrameNv12Render, FrameProvider, FrameRender,
     FrameRenderer, FrameYuv420pRender, GpuFrameRenderer, RenderReport, check_frame_effects,
 };
+pub use layers::{Corners, EvaluatedLayer};
 pub use layout::PreparedLayout;
 pub use passthrough::{PassthroughAudio, PassthroughPlan, PassthroughSegment, passthrough_plan};
 pub use playback::{ClockStep, PlaybackClock, PlaybackPolicy};

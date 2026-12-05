@@ -669,3 +669,27 @@ reporter.free();
 console.log(
   `verified ${layoutReports.cases.length} text layouts report the same in wasm and natively`,
 );
+
+const layersGolden = JSON.parse(
+  await readFile(
+    join(root, "tests", "golden", "evaluated_layers.json"),
+    "utf8",
+  ),
+);
+const { evaluateLayers } = await import("../packages/js/alpha2/dist/layers.js");
+for (const layersCase of layersGolden.cases) {
+  const projectJson = await readFile(join(root, layersCase.project), "utf8");
+  assert.equal(
+    wasm.evaluateLayers(projectJson, layersCase.time),
+    layersCase.expected,
+    layersCase.name,
+  );
+  assert.deepEqual(
+    evaluateLayers(wasm, JSON.parse(projectJson), layersCase.time),
+    JSON.parse(layersCase.expected),
+    layersCase.name,
+  );
+}
+console.log(
+  `verified ${layersGolden.cases.length} frames place the same layers in wasm and natively`,
+);

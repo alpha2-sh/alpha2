@@ -64,6 +64,7 @@ dependencies = [
  "alpha2-model",
  "alpha2-time",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -270,6 +271,7 @@ dependencies = [
  "alpha2-time",
  "bytes",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

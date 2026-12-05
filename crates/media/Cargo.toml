@@ -22,8 +22,6 @@ alpha2-time.workspace = true
 bytes.workspace = true
 schemars = { workspace = true, optional = true }
 serde.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true
 
 [lints]

@@ -125,6 +125,10 @@
       "types": "./dist/geometry.d.ts",
       "import": "./dist/geometry.js"
     },
+    "./layers": {
+      "types": "./dist/layers.d.ts",
+      "import": "./dist/layers.js"
+    },
     "./curves": {
       "types": "./dist/curves.d.ts",
       "import": "./dist/curves.js"

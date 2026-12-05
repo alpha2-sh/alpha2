@@ -11,6 +11,7 @@
 mod catalog;
 mod conform;
 mod evidence;
+mod json;
 mod rate;
 #[cfg(test)]
 mod tests;
@@ -27,4 +28,5 @@ pub use conform::{
     ConformEntry, ConformIssue, ConformReport, SourceConform, StaleData, conform, conform_sources,
 };
 pub use evidence::{FingerprintField, FingerprintMatch, compare, duration_tolerance, rates_agree};
+pub use json::{color_pipeline_fingerprint_json, compare_fingerprints_json, conform_json};
 pub use rate::{FrameRateEvidence, rational_rate};

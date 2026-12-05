@@ -29,6 +29,7 @@ alpha2-eval.workspace = true
 alpha2-extensions = { workspace = true, features = ["svg", "animated-image", "image-sequence", "lottie", "exr", "latex", "pdf"] }
 alpha2-gpu.workspace = true
 alpha2-host-core = { workspace = true, features = ["cpal-host", "engine", "probe", "providers"] }
+alpha2-layout.workspace = true
 alpha2-media.workspace = true
 alpha2-model.workspace = true
 alpha2-os.workspace = true

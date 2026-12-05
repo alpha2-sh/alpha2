@@ -40,6 +40,25 @@ All notable changes to this project are documented in this file.
   `WaveformHandle` whose outcome is the summary the browser module's `WaveformBuilder` makes: the
   frame count, the sample rate and, per level, the bucket size and each channel's `[min, max, rms]`
   triples.
+- The Swift package and the Android library export the browser module's editor services under
+  the same names, with the same JSON in and out: the curve, time curve and geometry services,
+  caption import, font family and font checks, the loudness plan, project lint, the built-in
+  effect catalog, fingerprint comparison, `conformProject`, the color pipeline fingerprint and the
+  rate-control and quality level tables. `Alpha2` measures text and layout generators with the
+  session's fonts (`measureText`, `textLayout` with a choice of string unit, `measureLayout`),
+  answering what the browser's `TextMeasurer` answers.
+- The Rust crates hold these services as JSON functions every binding calls:
+  `alpha2_eval::services`, `alpha2_model::parse_captions_json`, `alpha2_engine::loudness`,
+  `alpha2_assets::{compare_fingerprints_json, conform_json, color_pipeline_fingerprint_json}` and
+  `alpha2_media::{resolve_rate_control_json, resolve_audio_bitrate_for, quality_levels_json}`.
+- `EngineProject::layers_at` and `layers_json` list the clips a frame places, in composition
+  order, without rendering: clip, track and source, whether the frame draws it, its opacity and
+  transform, the corners of its layer on the canvas in pixels (from the transform the compositor
+  draws with) and, for a media source of known displayed size, the corners of its contained
+  picture, plus the adjustment and matte flags. They do not look inside a composition or apply
+  masks, corrections or a shutter.
+- `alpha2/layers`: `evaluateLayers(binding, project, time)` answers the same layers in the browser,
+  through the wasm module's `evaluateLayers`, with the corners as `[x, y]` canvas pixels.
 
 ### Changed
 

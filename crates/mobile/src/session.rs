@@ -259,12 +259,17 @@ impl Alpha2 {
             fonts: Mutex::new(Vec::new()),
             paused: Arc::new(PauseGate::default()),
             budgets: Mutex::new(Vec::new()),
+            measurer: crate::services::Measurer::default(),
         })
     }
 
     /// The configuration the session was made with.
     pub(crate) const fn engine_config(&self) -> &EngineConfig {
         &self.config
+    }
+
+    pub(crate) const fn measurer(&self) -> &crate::services::Measurer {
+        &self.measurer
     }
 
     /// The fonts set last.
@@ -333,6 +338,7 @@ pub struct Alpha2 {
     paused: Arc<PauseGate>,
     /// The frame budgets of running exports, still runs and previews.
     budgets: Mutex<Vec<FrameBudget>>,
+    measurer: crate::services::Measurer,
 }
 
 #[uniffi::export]
@@ -348,6 +354,7 @@ impl Alpha2 {
             fonts: Mutex::new(Vec::new()),
             paused: Arc::new(PauseGate::default()),
             budgets: Mutex::new(Vec::new()),
+            measurer: crate::services::Measurer::default(),
         })
     }
 
