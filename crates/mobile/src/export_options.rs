@@ -55,6 +55,47 @@ pub enum AudioQuality {
     },
 }
 
+/// A loudness to normalize an export's mix to (EBU R128, ITU-R BS.1770-4).
+#[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
+pub struct LoudnessTarget {
+    /// Integrated loudness, in `-60..=0` LUFS.
+    pub target_lufs: f64,
+    /// The true-peak ceiling in `-20..=0` dBTP; -1 when unset. When the target would pass it,
+    /// the gain is lowered and the export left quieter than the target.
+    #[uniffi(default = None)]
+    pub true_peak_ceiling_dbtp: Option<f64>,
+}
+
+/// The loudness target of a request, refused as the desktop refuses it: out of range, without
+/// the export's audio, or for a project that hears nothing.
+pub(crate) fn loudness(
+    requested: Option<LoudnessTarget>,
+    include_audio: bool,
+    audible: bool,
+) -> Result<Option<alpha2_host_core::LoudnessTarget>, Alpha2Error> {
+    let Some(requested) = requested else {
+        return Ok(None);
+    };
+    let target = alpha2_host_core::LoudnessTarget::new(
+        requested.target_lufs,
+        requested
+            .true_peak_ceiling_dbtp
+            .unwrap_or(alpha2_host_core::DEFAULT_TRUE_PEAK_CEILING_DBTP),
+    )
+    .map_err(Alpha2Error::invalid)?;
+    if !include_audio {
+        return Err(Alpha2Error::invalid(
+            "loudness normalizes the export's audio and needs includeAudio: true",
+        ));
+    }
+    if !audible {
+        return Err(Alpha2Error::invalid(
+            "loudness normalization needs the export's audio, and no source the project uses is audible",
+        ));
+    }
+    Ok(Some(target))
+}
+
 /// The output frame rate: `requested`, or the project's when absent.
 pub(crate) fn frame_rate(
     requested: Option<FrameRateValue>,
@@ -451,6 +492,49 @@ mod tests {
         assert!(
             refusal(check_intermediate(ten, wgpu::TextureFormat::Rgba8Unorm).expect_err("refused"))
                 .contains("rgba16float")
+        );
+    }
+
+    #[test]
+    fn a_loudness_target_is_refused_as_the_desktop_refuses_it() {
+        let target = |target_lufs, true_peak_ceiling_dbtp| LoudnessTarget {
+            target_lufs,
+            true_peak_ceiling_dbtp,
+        };
+        assert_eq!(loudness(None, false, false).expect("none"), None);
+        let resolved = loudness(Some(target(-16.0, None)), true, true)
+            .expect("resolves")
+            .expect("a target");
+        let desktop =
+            alpha2_host_core::requests::LoudnessRequest::from_json(&json!({"targetLufs": -16.0}))
+                .expect("desktop");
+        assert_eq!(
+            resolved.target_lufs.to_bits(),
+            desktop.target_lufs.to_bits()
+        );
+        assert_eq!(
+            resolved.true_peak_ceiling_dbtp.to_bits(),
+            desktop.true_peak_ceiling_dbtp.to_bits()
+        );
+        for (mobile, desktop) in [
+            (target(-70.0, None), json!({"targetLufs": -70.0})),
+            (
+                target(-16.0, Some(1.0)),
+                json!({"targetLufs": -16.0, "truePeakCeilingDbtp": 1.0}),
+            ),
+        ] {
+            let desktop = alpha2_host_core::requests::LoudnessRequest::from_json(&desktop)
+                .expect_err("desktop refuses");
+            let mobile = loudness(Some(mobile), true, true).expect_err("mobile refuses");
+            assert_eq!(refusal(mobile), desktop);
+        }
+        assert!(
+            refusal(loudness(Some(target(-16.0, None)), false, true).expect_err("no audio"))
+                .contains("includeAudio")
+        );
+        assert!(
+            refusal(loudness(Some(target(-16.0, None)), true, false).expect_err("silent"))
+                .contains("no source the project uses is audible")
         );
     }
 

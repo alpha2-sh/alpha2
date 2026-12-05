@@ -119,7 +119,7 @@ pub struct ConformRequest {
 }
 
 /// What [`Alpha2::export`] renders.
-#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, Default, PartialEq, uniffi::Record)]
 pub struct ExportRequest {
     /// The project, as project JSON.
     pub project_json: String,
@@ -161,6 +161,9 @@ pub struct ExportRequest {
     /// 8 or 10 bits per sample; 8 when unset. 10 is written as HEVC Main 10.
     #[uniffi(default = None)]
     pub bit_depth: Option<u8>,
+    /// A loudness the mix is normalized to; without one it keeps its own loudness.
+    #[uniffi(default = None)]
+    pub loudness: Option<crate::export_options::LoudnessTarget>,
 }
 
 /// One progress report of an export.

@@ -850,6 +850,44 @@ fn an_hlg_project_exports_to_ten_bit_hevc_and_eight_bits_stay_eight() {
     let _ = std::fs::remove_file(&file);
 }
 
+#[test]
+fn an_export_normalizes_its_mix_to_a_loudness_target() {
+    let assets = [
+        ("image-source", "cross_topology_parity.png"),
+        ("audio-source", "audio-only-aac-priming.m4a"),
+    ];
+    let (path, report) = try_export_request(
+        EngineConfig::default(),
+        "host-audio-export-project.json",
+        (&assets, &[]),
+        &[],
+        "loudness.mp4",
+        ExportRequest {
+            loudness: Some(crate::LoudnessTarget {
+                target_lufs: -20.0,
+                true_peak_ceiling_dbtp: Some(-2.0),
+            }),
+            ..ExportRequest::default()
+        },
+    );
+    let report = report.expect("export");
+    check(&path, &report, true);
+    check_sound(&path);
+    let loudness = &report["loudness"];
+    assert_eq!(loudness["targetLufs"], -20.0);
+    assert_eq!(loudness["truePeakCeilingDbtp"], -2.0);
+    let output = &loudness["output"];
+    let peak = output["truePeakDbtp"].as_f64().expect("a peak");
+    assert!(peak <= -2.0 + 0.1, "{loudness}");
+    let integrated = output["integratedLufs"].as_f64().expect("loudness");
+    let limited = loudness["applied"]["peakLimited"] == true;
+    assert!(
+        (integrated - -20.0).abs() < 0.5 || (limited && integrated < -20.0),
+        "{loudness}"
+    );
+    let _ = std::fs::remove_file(path);
+}
+
 /// Counts the frames an export reports.
 struct Counting(std::sync::atomic::AtomicU64);
 

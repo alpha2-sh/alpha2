@@ -137,20 +137,9 @@ impl LoudnessRequest {
     /// # Errors
     /// Returns a message naming the flag or field for a value out of range.
     pub fn new(target_lufs: f64, true_peak_ceiling_dbtp: f64) -> Result<Self, String> {
-        if !(target_lufs.is_finite() && (-60.0..=0.0).contains(&target_lufs)) {
-            return Err(format!(
-                "loudness.targetLufs must be within -60..=0, received {target_lufs}"
-            ));
-        }
-        if !(true_peak_ceiling_dbtp.is_finite() && (-20.0..=0.0).contains(&true_peak_ceiling_dbtp))
-        {
-            return Err(format!(
-                "loudness.truePeakCeilingDbtp must be within -20..=0, received {true_peak_ceiling_dbtp}"
-            ));
-        }
-        Ok(Self {
-            target_lufs,
-            true_peak_ceiling_dbtp,
+        crate::LoudnessTarget::new(target_lufs, true_peak_ceiling_dbtp).map(|target| Self {
+            target_lufs: target.target_lufs,
+            true_peak_ceiling_dbtp: target.true_peak_ceiling_dbtp,
         })
     }
 

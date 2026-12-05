@@ -283,6 +283,11 @@ fn attempt(
     let settings = &project.settings;
     let rate = export_options::frame_rate(request.frame_rate, settings.frame_rate)?;
     export_options::check_audio_quality(request.audio_quality.as_ref())?;
+    let loudness = export_options::loudness(
+        request.loudness,
+        request.include_audio,
+        project.sources.iter().any(MediaSource::is_audible),
+    )?;
     let range = export_range(&snapshot, request.start_ticks, request.end_ticks)?;
     let mut exporter = Exporter::new(
         &snapshot,
@@ -394,26 +399,40 @@ fn attempt(
         job.cancel.clone(),
     );
 
+    let mut loudness_outcome = None;
     if let Some(sources) = audio_sources.as_mut() {
         let window = exporter
             .audio_window(settings.sample_rate)
             .map_err(|error| failed("RENDER_FAILED", error.to_string()))?;
-        alpha2_host_core::render_project_audio(
-            &snapshot,
-            &ProjectAudioRequest {
-                channels: 2,
-                start_sample: window.start_sample,
-                total_frames: window.frames,
-                block_sizes: &[AUDIO_BLOCK],
-                taps: &[],
-            },
-            sources,
-            &mut Held {
-                sink: &mut sink,
-                job,
-            },
-            &job.cancel,
-        )
+        let audio_request = ProjectAudioRequest {
+            channels: 2,
+            start_sample: window.start_sample,
+            total_frames: window.frames,
+            block_sizes: &[AUDIO_BLOCK],
+            taps: &[],
+        };
+        let mut held = Held {
+            sink: &mut sink,
+            job,
+        };
+        match loudness {
+            Some(target) => alpha2_host_core::render_project_audio_normalized(
+                &snapshot,
+                &audio_request,
+                target,
+                sources,
+                (&mut held, &mut []),
+                &job.cancel,
+            )
+            .map(|outcome| loudness_outcome = Some(outcome)),
+            None => alpha2_host_core::render_project_audio(
+                &snapshot,
+                &audio_request,
+                sources,
+                &mut held,
+                &job.cancel,
+            ),
+        }
         .map_err(|error| match error {
             alpha2_host_core::OfflineAudioError::Sink(error) => encode(error),
             alpha2_host_core::OfflineAudioError::Sources(AudioWindowError::MissingInput(why)) => {
@@ -526,6 +545,7 @@ fn attempt(
         "width": size.width,
         "height": size.height,
         "bitDepth": pixels.bit_depth.bits(),
+        "loudness": loudness_outcome.as_ref().map(alpha2_host_core::LoudnessOutcome::to_json),
     });
     Ok(ExportOutcome {
         output_path: request.output_path.clone(),
@@ -1572,6 +1592,86 @@ mod tests {
         assert!(
             matches!(&refused, Err(Alpha2Error::InvalidInput { problems })
                 if problems[0].starts_with("bitDepth: ")),
+            "{refused:?}"
+        );
+        assert_eq!(opened(&encoders), (vec![], 0));
+    }
+
+    fn tone_wav(path: &Path) {
+        let frames: u32 = 48_000;
+        let bytes = frames * 4;
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF");
+        wav.extend((36 + bytes).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16_u32.to_le_bytes());
+        wav.extend([1, 0, 2, 0]);
+        wav.extend(48_000_u32.to_le_bytes());
+        wav.extend(192_000_u32.to_le_bytes());
+        wav.extend([4, 0, 16, 0]);
+        wav.extend(b"data");
+        wav.extend(bytes.to_le_bytes());
+        for index in 0..frames {
+            let phase = f64::from(index % 48) / 48.0;
+            let value = (0.1 * (phase * std::f64::consts::TAU).sin() * 32_767.0).round();
+            #[expect(clippy::cast_possible_truncation, reason = "within 16 bits")]
+            let sample = (value as i16).to_le_bytes();
+            wav.extend(sample);
+            wav.extend(sample);
+        }
+        std::fs::write(path, wav).expect("wav");
+    }
+
+    #[test]
+    fn a_normalized_export_reports_its_loudness_at_the_target() {
+        let wav =
+            std::env::temp_dir().join(format!("alpha2-mobile-tone-{}.wav", std::process::id()));
+        tone_wav(&wav);
+        let encoders = Arc::new(Encoders::default());
+        let (output, outcome) = export_with_request(
+            &encoders,
+            "loudness",
+            &wav,
+            crate::ExportRequest {
+                loudness: Some(crate::LoudnessTarget {
+                    target_lufs: -16.0,
+                    true_peak_ceiling_dbtp: None,
+                }),
+                ..crate::ExportRequest::default()
+            },
+        );
+        let report: serde_json::Value =
+            serde_json::from_str(&outcome.expect("exported").report_json).expect("report");
+        let loudness = &report["loudness"];
+        assert_eq!(loudness["targetLufs"], -16.0);
+        assert_eq!(loudness["truePeakCeilingDbtp"], -1.0);
+        assert!(loudness["applied"]["gainDb"].as_f64().expect("gain") > 0.0);
+        let output_lufs = loudness["output"]["integratedLufs"]
+            .as_f64()
+            .expect("output");
+        assert!((output_lufs - -16.0).abs() < 0.5, "{loudness}");
+        let _ = std::fs::remove_file(output);
+
+        let (output, outcome) = export_with(&Arc::new(Encoders::default()), "plain", &wav);
+        let report: serde_json::Value =
+            serde_json::from_str(&outcome.expect("exported").report_json).expect("report");
+        assert_eq!(report["loudness"], serde_json::Value::Null);
+        let _ = std::fs::remove_file(output);
+        let _ = std::fs::remove_file(wav);
+
+        let (encoders, refused) = export_grid(
+            "loudness-without-audio",
+            crate::ExportRequest {
+                loudness: Some(crate::LoudnessTarget {
+                    target_lufs: -16.0,
+                    true_peak_ceiling_dbtp: None,
+                }),
+                ..crate::ExportRequest::default()
+            },
+        );
+        assert!(
+            matches!(&refused, Err(Alpha2Error::InvalidInput { problems })
+                if problems[0].contains("includeAudio")),
             "{refused:?}"
         );
         assert_eq!(opened(&encoders), (vec![], 0));

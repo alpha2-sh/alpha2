@@ -16,3 +16,16 @@ fn a_control_request_is_a_json_object_not_its_fields_in_order() {
         assert_eq!(error, parse_request(line).err(), "{line}");
     }
 }
+
+#[test]
+fn a_loudness_target_without_a_ceiling_takes_the_one_every_host_takes() {
+    let request = LoudnessRequest::from_json(&serde_json::json!({"targetLufs": -16})).expect("ok");
+    assert_eq!(
+        request.true_peak_ceiling_dbtp.to_bits(),
+        crate::DEFAULT_TRUE_PEAK_CEILING_DBTP.to_bits()
+    );
+    assert_eq!(
+        LoudnessRequest::new(-61.0, -1.0).expect_err("out of range"),
+        crate::LoudnessTarget::new(-61.0, -1.0).expect_err("out of range")
+    );
+}

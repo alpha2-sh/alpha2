@@ -15,6 +15,10 @@ All notable changes to this project are documented in this file.
   refusals, and 10 bits reach `VideoToolbox` and `MediaCodec` as P010 (Android 13 and later). A GPU
   whose intermediate stores 8 bits refuses 10-bit output, as on the desktop. The report adds
   `bitDepth`.
+- Mobile exports normalize loudness: `ExportRequest.loudness` takes a target in LUFS and a true-peak
+  ceiling with the desktop's ranges, defaults and refusals, and the report's `loudness` has the
+  desktop's shape. The two passes are `alpha2_host_core::render_project_audio_normalized`, which
+  answers a `LoudnessOutcome`; the desktop host keeps its own driver.
 
 ## [0.9.0] - 2026-12-02
 
