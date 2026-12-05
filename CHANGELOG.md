@@ -4,16 +4,6 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
-### Breaking
-
-- Mobile `conform` checks media as the desktop host's `conform` does and runs as a job:
-  `Alpha2::conform` returns a `ConformHandle` whose outcome is `{catalog, report}`, the asset
-  catalog of what the device finds and the conform report for the request's `purpose`, which is
-  now read. The `{sources: [{id, path, readable, reason}]}` result is gone. `ConformRequest` gains
-  `frames` for image sequences.
-- Mobile `Plugin.load` has no `allowNative` parameter: the mobile library runs only a plugin's
-  wasm artifact, and refuses a plugin that has none with `PLUGIN_NATIVE_REFUSED` when it loads.
-
 ### Added
 
 - A schema reference: the project document, the compose spec and the built-in effects,
@@ -36,7 +26,8 @@ All notable changes to this project are documented in this file.
 - Mobile `probe`: `Alpha2::probe(ProbeRequest { paths, hash })` reads each file's container and
   parameter sets without a decoder and returns a `ProbeHandle` whose outcome lists per file the
   fingerprint a project records (displayed size, measured rate, duration, audio shape, color,
-  optional SHA-256), its kind and its tracks and audio streams.
+  optional SHA-256), its kind and its tracks and audio streams. The reader is
+  `alpha2_host_core::probe` (the crate's `probe` feature), which needs no FFmpeg.
 - Mobile `waveform`: `Alpha2::waveform(WaveformRequest { path, stream, base_bucket, levels })`
   decodes one audio stream of a file at its own rate on a library thread and returns a
   `WaveformHandle` whose outcome is the summary the browser module's `WaveformBuilder` makes: the
@@ -61,6 +52,9 @@ All notable changes to this project are documented in this file.
   masks, corrections or a shutter.
 - `alpha2/layers`: `evaluateLayers(binding, project, time)` answers the same layers in the browser,
   through the wasm module's `evaluateLayers`, with the corners as `[x, y]` canvas pixels.
+- Mobile `evaluateLayers(projectJson, ticks)` and `Player.layersAt(ticks)` answer the same layers
+  JSON on iOS and Android. The player's answers for the project it was last given, without
+  parsing it again, from the moment `update` returns.
 - The Android library and the Swift package are release assets: each GitHub release has
   `alpha2-android-<version>.aar`, `alpha2-swift-<version>.zip`, and the XCFramework alone as
   `Alpha2FFI-<version>.xcframework.zip` with its SwiftPM checksum. `checksums.sha256` lists them,
@@ -99,24 +93,6 @@ All notable changes to this project are documented in this file.
   and the CPU renderer refuses them. A player update that repeats a definition unchanged keeps its
   compiled shader and drops the ones it no longer lists.
 
-### Changed
-
-- The MCP server's `compose_reference` answers sections of the reference (Markdown, with the names
-  each refers to) instead of slices of the JSON Schema. With no argument it lists the reference's
-  groups, the node types with their summaries, the effects by group, the templates and the themes;
-  `definition` also answers the project types a compose section refers to.
-
-### Fixed
-
-- Mobile `Player`: a clip under an effect that reads a resource, such as a 3D LUT, drew nothing,
-  because the player never registered the project's `effect_resources`. The player now registers
-  them when it attaches, and a resource it cannot read goes to `lastError` while the rest of the
-  project plays.
-- iOS: a still, a seek or an export that started at a sync sample of an HEVC file with open GOPs,
-  as iPhones record, failed as corrupt input, because the leading pictures after that sync sample
-  were sent to VideoToolbox without the pictures they reference. A decode that starts at a sync
-  sample now leaves those pictures out, as H.265 specifies for a stream that starts there, on iOS
-  and Android alike.
 - Mobile exports take the desktop host's rate settings: `ExportRequest.frame_rate` (the project's
   when unset), `video_quality` (a quality level, or an explicit bitrate with a mode and an optional
   quantizer) and `audio_quality` (a level or bits per second), resolved and refused as the desktop's
@@ -136,6 +112,40 @@ All notable changes to this project are documented in this file.
   master, with the desktop's checks. `alpha2_container::WavWriter` writes the desktop's WAVE
   header bytes, and `alpha2_host_core::audio_file::AudioFileSink` writes a file without video.
   `ContainerError::field` names the request field an error is about.
+
+### Changed
+
+- **Breaking:** mobile `conform` checks media as the desktop host's `conform` does and runs as a
+  job: `Alpha2::conform` returns a `ConformHandle` whose outcome is `{catalog, report}`, the asset
+  catalog of what the device finds and the conform report for the request's `purpose`, which is
+  now read. The `{sources: [{id, path, readable, reason}]}` result is gone. `ConformRequest` gains
+  `frames` for image sequences.
+- **Breaking:** mobile `Plugin.load` has no `allowNative` parameter: the mobile library runs only a
+  plugin's wasm artifact, and refuses a plugin that has none with `PLUGIN_NATIVE_REFUSED` when it
+  loads.
+- **Breaking (Rust):** `alpha2-mobile`'s `PlayerRequest` and `ExportRequest` are no longer `Eq`:
+  they hold floats (the preview scale, a loudness target). The Swift structs and Kotlin data
+  classes still compare by value.
+- **Breaking (Rust):** `alpha2_host_core::preview_audio`'s `Mixer` and `PreviewAudio` are generic
+  over their audio sources instead of boxing them, `Mixer::block` takes the number of frames to
+  mix, and `PreviewAudio::start` takes the loop range and whether to measure levels.
+- The MCP server's `compose_reference` answers sections of the reference (Markdown, with the names
+  each refers to) instead of slices of the JSON Schema. With no argument it lists the reference's
+  groups, the node types with their summaries, the effects by group, the templates and the themes;
+  `definition` also answers the project types a compose section refers to.
+
+### Fixed
+
+- Mobile `Player`: a clip under an effect that reads a resource, such as a 3D LUT, drew nothing,
+  because the player never registered the project's `effect_resources`. The player now registers
+  them when it attaches, and a resource it cannot read goes to `lastError` while the rest of the
+  project plays.
+- iOS: a still, a seek or an export that started at a sync sample of an HEVC file with open GOPs,
+  as iPhones record, failed as corrupt input, because the leading pictures after that sync sample
+  were sent to VideoToolbox without the pictures they reference. A decode that starts at a sync
+  sample now leaves those pictures out, as H.265 specifies for a stream that starts there, on iOS
+  and Android alike.
+- `wasmtime` 50.0.4 for RUSTSEC-2026-0633 to RUSTSEC-2026-0648.
 
 ## [0.9.0] - 2026-12-02
 

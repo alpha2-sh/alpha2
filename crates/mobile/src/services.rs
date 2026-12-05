@@ -3,9 +3,11 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use alpha2_engine::{EngineProject, ErrorCode};
 use alpha2_eval::services::{curves, geometry, time_curves};
 use alpha2_layout::json::{MeasureError, StringUnit};
 use alpha2_text::{TextFont, TextRasterizer};
+use alpha2_time::MediaTime;
 
 use crate::error::Alpha2Error;
 use crate::session::{Alpha2, LoadedFont};
@@ -620,6 +622,39 @@ pub fn quality_levels() -> String {
 #[uniffi::export]
 pub fn resolve_audio_bitrate(codec: String, level: String) -> Result<u32, Alpha2Error> {
     alpha2_media::resolve_audio_bitrate_for(&codec, &level).map_err(Alpha2Error::invalid)
+}
+
+/// The clips the frame at `ticks` places, as JSON `{ time, canvas, layers }`: in composition
+/// order, each layer's clip, track and source ids, whether it draws, its opacity and transform,
+/// and the corners of its canvas-shaped layer and of its source's contained picture on the
+/// canvas in pixels, as the browser module's `evaluateLayers` answers.
+///
+/// # Errors
+/// `InvalidInput` for a document that does not load as a valid project;
+/// `INCOMPLETE_COMPOSITION` for a composition with an unconnected output or input.
+#[uniffi::export]
+pub fn evaluate_layers(project_json: String, ticks: i64) -> Result<String, Alpha2Error> {
+    let project =
+        alpha2_model::Project::from_json(&project_json).map_err(|error| engine_error(&error))?;
+    let snapshot = EngineProject::new(project).map_err(|error| engine_error(&error))?;
+    layers_json(&snapshot, ticks)
+}
+
+pub(crate) fn layers_json(snapshot: &EngineProject, ticks: i64) -> Result<String, Alpha2Error> {
+    snapshot
+        .layers_json(MediaTime::from_ticks(ticks))
+        .map_err(|error| engine_error(&error))
+}
+
+fn engine_error(error: &(dyn std::error::Error + 'static)) -> Alpha2Error {
+    match ErrorCode::of(error) {
+        Some(code) if code != ErrorCode::InvalidInput => Alpha2Error::Failed {
+            details: None,
+            code: code.as_str().to_owned(),
+            reason: error.to_string(),
+        },
+        _ => Alpha2Error::invalid(error.to_string()),
+    }
 }
 
 /// The unit text ranges are counted in.
