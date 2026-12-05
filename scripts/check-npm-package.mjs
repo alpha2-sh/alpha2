@@ -119,11 +119,11 @@ if (packageNotices !== workspaceNotices) {
 // Raise a budget when a feature needs it; do not contort code to fit. Keep each budget at least
 // 20% over what the pinned toolchain builds, so feature work or a compiler release does not fail.
 const wasmBudgets = {
-  // Rust 1.99.0 builds 14,119,632 bytes.
-  "alpha2_wasm_bg.wasm": 16_950_000,
+  // Rust 1.99.0 builds 14,158,936 bytes.
+  "alpha2_wasm_bg.wasm": 16_990_000,
   // Rust 1.99.0 builds 149,936 bytes.
   "alpha2_audio_worklet.wasm": 180_000,
-  // Rust 1.99.0 builds 6,416,883 bytes.
+  // Rust 1.99.0 builds 6,424,949 bytes.
   "alpha2_compose_bg.wasm": 7_710_000,
   // Rust 1.99.0 builds 5,671,743 bytes.
   "alpha2_extensions_bg.wasm": 6_810_000,
