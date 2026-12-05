@@ -791,6 +791,65 @@ fn an_export_takes_its_frame_rate_and_quality() {
     let _ = std::fs::remove_file(path);
 }
 
+fn hevc_depth_and_color(path: &std::path::Path) -> (u32, Option<alpha2_media::ColorMetadata>) {
+    let reader = alpha2_container::open(path).expect("the output reads back");
+    let video = reader
+        .tracks()
+        .iter()
+        .find_map(|track| track.video.clone())
+        .expect("video");
+    assert_eq!(video.codec, alpha2_container::VideoCodec::Hevc);
+    let facts = alpha2_host_core::parameter_sets::sequence_facts(
+        alpha2_host_core::parameter_sets::ParameterSetCodec::Hevc,
+        &video.codec_private,
+    )
+    .expect("an HEVC sequence parameter set");
+    assert_eq!(facts.bit_depth_luma, facts.bit_depth_chroma);
+    (facts.bit_depth_luma, video.color)
+}
+
+#[test]
+fn an_hlg_project_exports_to_ten_bit_hevc_and_eight_bits_stay_eight() {
+    let second = alpha2_time::TICKS_PER_SECOND;
+    let project = serde_json::json!({
+        "schema_version": 1, "id": "hlg-ten-bit", "name": "HLG at 10 bits",
+        "settings": {"width": 320, "height": 180, "frame_rate": {"num": 30, "den": 1},
+            "sample_rate": 48000, "color": {"hdr": "tone_map", "hdr_peak_nits": 1000}},
+        "sources": [{"id": "hlg", "locator": "fixture://hevc-main10-hlg", "kind": "video"}],
+        "timeline": {"tracks": [{"id": "v", "name": "V", "kind": "video", "clips": [
+            {"id": "clip", "source_id": "hlg",
+                "timeline_range": {"start": 0, "end": second / 5},
+                "source_range": {"start": 0, "end": second / 5}}
+        ]}]}
+    });
+    let file = std::env::temp_dir().join("hlg-ten-bit-project.json");
+    std::fs::write(&file, project.to_string()).expect("project file");
+    let file = file.to_string_lossy().into_owned();
+    let assets = [("hlg", "hevc-main10-hlg.mp4")];
+    for bits in [10, 8] {
+        let (path, report) = try_export_request(
+            EngineConfig::default(),
+            &file,
+            (&assets, &[]),
+            &[],
+            &format!("hlg-{bits}-bit.mp4"),
+            ExportRequest {
+                video_codec: Some("hevc".into()),
+                bit_depth: (bits == 10).then_some(10),
+                ..ExportRequest::default()
+            },
+        );
+        let report = report.unwrap_or_else(|error| panic!("{bits} bits: {error:?}"));
+        check(&path, &report, false);
+        assert_eq!(report["bitDepth"], bits);
+        let (depth, color) = hevc_depth_and_color(&path);
+        assert_eq!(depth, bits, "the stream's bit depth");
+        assert_eq!(color, Some(alpha2_media::ColorMetadata::EXPORT));
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_file(&file);
+}
+
 /// Counts the frames an export reports.
 struct Counting(std::sync::atomic::AtomicU64);
 

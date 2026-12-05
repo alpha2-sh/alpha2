@@ -83,7 +83,8 @@ val report = JSONObject(outcome.reportJson)
 - `onProgress` runs on a library thread: keep it short. If it throws, the export stops with nothing written and `outcome()` throws `Failed` with code `PROGRESS_CALLBACK_FAILED`.
 - When the hardware video encoder fails, the export runs once more on the software encoder; the report's `softwareRetry` says so.
 - `frameRate` (`FrameRateValue(num, den)`) sets the output's frame rate, the project's when unset. `videoQuality` is `VideoQuality.Level(level)` with `very-low`, `low`, `medium`, `high` (the default) or `very-high`, or `VideoQuality.Explicit(bitrate, mode, quantizer)`; `audioQuality` is `AudioQuality.Level(level)` or `AudioQuality.Explicit(bitrate)`. They mean and refuse what the desktop host's `frameRate`, `videoQuality` and `audioQuality` do. Android encoders always run the bitrate; VideoToolbox maps a quantizer to its quality scale. The report's `videoRateControl.applied` says which ran.
-- Mobile export does not take what the desktop host's `export` takes beyond these fields: no alpha, no 10-bit output, no loudness normalization and no runtime WGSL effects.
+- `bitDepth` 10 writes HEVC Main 10 (MediaCodec encodes no other codec at 10 bits here, and it needs Android 13); another codec at 10 bits is refused by the encoder, and a GPU whose intermediate stores 8 bits refuses it as the desktop host does. The picture is the same BT.709 SDR picture as at 8 bits: HDR sources are tone-mapped by the project's color pipeline.
+- Mobile export does not take what the desktop host's `export` takes beyond these fields: no alpha, no loudness normalization and no runtime WGSL effects.
 
 ## Stills, conform and capabilities
 
@@ -98,7 +99,7 @@ Results are JSON strings in the library's own shapes, which are not the desktop 
 | --- | --- |
 | `capabilities()` | `hostVersion`, `os`, `osVersion`, `arch`, `renderer` (`gpu` or `cpu`), `gpu` (`adapter`, `backend`, `driver`, `softwareRasterizer`, or `unavailable` with the reason, or `null` under `RendererMode.CPU`), `features` (`extensions.svg`, `extensions.animated-image`, `extensions.lottie`, `extensions.exr`, `extensions.pdf`, `extensions.image-sequence`, `extensions.latex`, each `{available}`), `media` (`platform`: `android`, `containers`, `videoEncoders`, `audioEncoders`) |
 | `conform()` | `sources`: `{id, path, readable, reason}` each |
-| `outcome().reportJson` | `container`, `videoCodec`, `videoEncoder`, `hardwareEncoder`, `softwareRetry`, `audioCodec`, `audioEncoder`, `audioBitrate` (as the encoder took it), `frameRate`, `videoRateControl` (`bitrate`, `mode`, `quantizer`, `level`, `applied`: `bitrate`, `quantizer` or `quality`), `audioRateControl` (`bitrate`, `level`), `renderer`, `gpuUnavailable` (why no GPU drew, when one was allowed), `surfaceFrames` (frames that stayed on the GPU), `surfaceFallbacks` and `framesRenderedInPlace` (0 on Android), `decodeDiagnostics`, `frames`, `width`, `height` |
+| `outcome().reportJson` | `container`, `videoCodec`, `videoEncoder`, `hardwareEncoder`, `softwareRetry`, `audioCodec`, `audioEncoder`, `audioBitrate` (as the encoder took it), `frameRate`, `videoRateControl` (`bitrate`, `mode`, `quantizer`, `level`, `applied`: `bitrate`, `quantizer` or `quality`), `audioRateControl` (`bitrate`, `level`), `bitDepth`, `renderer`, `gpuUnavailable` (why no GPU drew, when one was allowed), `surfaceFrames` (frames that stayed on the GPU), `surfaceFallbacks` and `framesRenderedInPlace` (0 on Android), `decodeDiagnostics`, `frames`, `width`, `height` |
 | `stills()` | `stills`: `{output, frameTime, width, height}` each, `renderer`, `gpuUnavailable` |
 
 ## Preview

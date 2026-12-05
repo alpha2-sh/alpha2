@@ -23,8 +23,7 @@ use alpha2_host_core::stills::{decode_still, still_format};
 use alpha2_host_core::video_stream::{DecodePreference, StreamOptions, VideoBackends, VideoStream};
 use alpha2_host_core::{DecodePolicy, ProjectAudioRequest};
 use alpha2_media::{
-    AudioBlock, AudioBlockSink, CancelToken, Container, EncodeError, OutputPixels, SourceId,
-    SpeakerLayout,
+    AudioBlock, AudioBlockSink, CancelToken, Container, EncodeError, SourceId, SpeakerLayout,
 };
 use alpha2_model::{MediaKind, MediaSource, Project};
 use alpha2_render::{CpuRenderer, Renderer};
@@ -217,6 +216,13 @@ impl Drawing {
         }
     }
 
+    pub(crate) fn intermediate_format(&self) -> wgpu::TextureFormat {
+        match self {
+            Self::Gpu(renderer, _) => renderer.intermediate_format(),
+            Self::Cpu(..) => wgpu::TextureFormat::Rgba16Float,
+        }
+    }
+
     pub(crate) const fn gpu_frames(&self) -> Option<&GpuFrames> {
         match self {
             Self::Gpu(_, frames) => frames.as_ref(),
@@ -273,8 +279,7 @@ fn attempt(
         )
         .into());
     };
-    let pixels = alpha2_media::resolve_pixels(video_codec, container, OutputPixels::default())
-        .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+    let pixels = export_options::pixels(video_codec, container, request.bit_depth)?;
     let settings = &project.settings;
     let rate = export_options::frame_rate(request.frame_rate, settings.frame_rate)?;
     export_options::check_audio_quality(request.audio_quality.as_ref())?;
@@ -312,6 +317,7 @@ fn attempt(
 
     hold(job)?;
     let mut drawing = Drawing::open(job.config.renderer, job.config.video_frames)?;
+    export_options::check_intermediate(pixels, drawing.intermediate_format())?;
     register_resources(&project, &assets, &mut drawing)?;
     let mut texts = text_textures(&job.fonts)?;
 
@@ -519,6 +525,7 @@ fn attempt(
         "frames": frames,
         "width": size.width,
         "height": size.height,
+        "bitDepth": pixels.bit_depth.bits(),
     });
     Ok(ExportOutcome {
         output_path: request.output_path.clone(),
@@ -1371,7 +1378,7 @@ mod tests {
             crate::ExportRequest {
                 project_json: grid_project(64, 48),
                 output_path: output.to_string_lossy().into_owned(),
-                video_codec: Some("h264".into()),
+                video_codec: request.video_codec.clone().or_else(|| Some("h264".into())),
                 include_audio: false,
                 ..request
             },
@@ -1515,6 +1522,56 @@ mod tests {
         assert!(
             matches!(&refused, Err(Alpha2Error::InvalidInput { problems })
                 if problems[0].starts_with("audioQuality: ")),
+            "{refused:?}"
+        );
+        assert_eq!(opened(&encoders), (vec![], 0));
+    }
+
+    #[test]
+    fn a_ten_bit_export_hands_p010_to_an_hevc_encoder_and_is_refused_for_h264() {
+        let (encoders, report) = export_grid(
+            "ten-bit",
+            crate::ExportRequest {
+                video_codec: Some("hevc".into()),
+                bit_depth: Some(10),
+                ..crate::ExportRequest::default()
+            },
+        );
+        let report = report.expect("exported");
+        assert_eq!(report["bitDepth"], 10);
+        let layout = encoders.video_configs.lock().expect("lock")[0].layout;
+        assert_eq!(
+            layout,
+            alpha2_media::PixelLayout {
+                bit_depth: alpha2_media::BitDepth::Ten,
+                ..alpha2_media::PixelLayout::YUV420P
+            }
+            .as_p010()
+        );
+
+        let (encoders, report) = export_grid(
+            "eight-bit",
+            crate::ExportRequest {
+                video_codec: Some("hevc".into()),
+                ..crate::ExportRequest::default()
+            },
+        );
+        assert_eq!(report.expect("exported")["bitDepth"], 8);
+        assert_eq!(
+            encoders.video_configs.lock().expect("lock")[0].layout,
+            alpha2_media::PixelLayout::YUV420P
+        );
+
+        let (encoders, refused) = export_grid(
+            "ten-bit-h264",
+            crate::ExportRequest {
+                bit_depth: Some(10),
+                ..crate::ExportRequest::default()
+            },
+        );
+        assert!(
+            matches!(&refused, Err(Alpha2Error::InvalidInput { problems })
+                if problems[0].starts_with("bitDepth: ")),
             "{refused:?}"
         );
         assert_eq!(opened(&encoders), (vec![], 0));

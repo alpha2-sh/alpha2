@@ -11,6 +11,10 @@ All notable changes to this project are documented in this file.
   quantizer) and `audio_quality` (a level or bits per second), resolved and refused as the desktop's
   `frameRate`, `videoQuality` and `audioQuality` are. The report adds `frameRate`,
   `videoRateControl`, whose `applied` names the form the encoder ran, and `audioRateControl`.
+- Mobile exports write 10-bit HEVC: `ExportRequest.bit_depth` takes 8 or 10 with the desktop's
+  refusals, and 10 bits reach `VideoToolbox` and `MediaCodec` as P010 (Android 13 and later). A GPU
+  whose intermediate stores 8 bits refuses 10-bit output, as on the desktop. The report adds
+  `bitDepth`.
 
 ## [0.9.0] - 2026-12-02
 

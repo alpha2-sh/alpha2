@@ -158,6 +158,9 @@ pub struct ExportRequest {
     /// The audio rate; the `high` level when unset.
     #[uniffi(default = None)]
     pub audio_quality: Option<crate::export_options::AudioQuality>,
+    /// 8 or 10 bits per sample; 8 when unset. 10 is written as HEVC Main 10.
+    #[uniffi(default = None)]
+    pub bit_depth: Option<u8>,
 }
 
 /// One progress report of an export.

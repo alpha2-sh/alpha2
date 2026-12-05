@@ -1,7 +1,10 @@
 //! The output settings of an export request, with the desktop host's meaning and refusals.
 
 use alpha2_host_core::rate_control::MAX_QUANTIZER;
-use alpha2_media::{AudioCodec, BitrateMode, QualityLevel, VideoCodec, VideoRateControl};
+use alpha2_media::{
+    AudioCodec, BitDepth, BitrateMode, Container, OutputPixels, OutputPixelsError, PixelLayout,
+    QualityLevel, VideoCodec, VideoRateControl,
+};
 use alpha2_time::FrameRate;
 use serde_json::{Value, json};
 
@@ -186,6 +189,48 @@ pub(crate) fn audio_rate(
     })
 }
 
+/// 10-bit 4:2:0 is P010, which `VideoToolbox` and `MediaCodec` both take.
+pub(crate) fn pixels(
+    codec: VideoCodec,
+    container: Container,
+    bit_depth: Option<u8>,
+) -> Result<PixelLayout, Alpha2Error> {
+    let bit_depth = bit_depth
+        .map(|bits| {
+            BitDepth::from_bits(bits)
+                .ok_or_else(|| Alpha2Error::invalid(format!("bitDepth: {bits} is not 8 or 10")))
+        })
+        .transpose()?;
+    alpha2_media::resolve_pixels(
+        codec,
+        container,
+        OutputPixels {
+            bit_depth,
+            alpha: false,
+        },
+    )
+    .map(PixelLayout::as_p010)
+    .map_err(|error| {
+        let field = match error {
+            OutputPixelsError::BitDepthUnsupported { .. } => "bitDepth",
+            _ => "videoCodec",
+        };
+        Alpha2Error::invalid(format!("{field}: {error}"))
+    })
+}
+
+pub(crate) fn check_intermediate(
+    pixels: PixelLayout,
+    intermediate: wgpu::TextureFormat,
+) -> Result<(), Alpha2Error> {
+    if pixels.bit_depth == BitDepth::Ten && intermediate == wgpu::TextureFormat::Rgba8Unorm {
+        return Err(Alpha2Error::invalid(
+            "10-bit output needs the rgba16float intermediate; this renderer stores 8 bits",
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use alpha2_host_core::requests::{AudioQualityRequest, VideoQualityRequest};
@@ -338,6 +383,75 @@ mod tests {
             let mobile = audio_rate(Some(&mobile), AudioCodec::Aac).expect_err("mobile refuses");
             assert_eq!(refusal(mobile), desktop);
         }
+    }
+
+    #[test]
+    fn the_pixel_corpus_resolves_through_the_mobile_request() {
+        let tests = std::env::var_os("ALPHA2_TESTS_DIR").map_or_else(
+            || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests"),
+            std::path::PathBuf::from,
+        );
+        let corpus: Value = serde_json::from_str(
+            &std::fs::read_to_string(tests.join("cases/export-container-corpus.json"))
+                .expect("corpus"),
+        )
+        .expect("json");
+        let cases = corpus["pixels"].as_array().expect("cases");
+        let mut opaque = 0;
+        for case in cases.iter().filter(|case| case["alpha"] == false) {
+            opaque += 1;
+            let codec: VideoCodec = case["codec"]
+                .as_str()
+                .expect("codec")
+                .parse()
+                .expect("codec");
+            let container: Container = case["container"]
+                .as_str()
+                .expect("container")
+                .parse()
+                .expect("container");
+            let bits = case["bitDepth"]
+                .as_u64()
+                .map(|bits| u8::try_from(bits).expect("bits"));
+            let resolved = pixels(codec, container, bits);
+            match (&case["ok"], &case["error"]) {
+                (Value::String(planar), Value::Null) => {
+                    let layout = resolved.expect("resolves");
+                    let expected = if planar == "yuv420p10le" {
+                        "p010le"
+                    } else {
+                        planar.as_str()
+                    };
+                    assert_eq!(layout.ffmpeg_name(), expected, "{case}");
+                }
+                (Value::Null, Value::String(error)) => {
+                    assert_eq!(error, "bit-depth-unsupported", "{case}");
+                    assert!(
+                        refusal(resolved.expect_err("refused")).starts_with("bitDepth: "),
+                        "{case}"
+                    );
+                }
+                _ => panic!("a case is ok or an error: {case}"),
+            }
+        }
+        assert_ne!(opaque, 0);
+        assert_eq!(
+            refusal(pixels(VideoCodec::Hevc, Container::Mp4, Some(12)).expect_err("12 bits")),
+            "bitDepth: 12 is not 8 or 10"
+        );
+    }
+
+    #[test]
+    fn ten_bits_are_refused_from_an_eight_bit_intermediate() {
+        let ten = pixels(VideoCodec::Hevc, Container::Mp4, Some(10)).expect("10-bit HEVC");
+        let eight = pixels(VideoCodec::Hevc, Container::Mp4, None).expect("8-bit HEVC");
+        assert_eq!(eight, PixelLayout::YUV420P);
+        check_intermediate(ten, wgpu::TextureFormat::Rgba16Float).expect("half float holds it");
+        check_intermediate(eight, wgpu::TextureFormat::Rgba8Unorm).expect("8 bits hold 8 bits");
+        assert!(
+            refusal(check_intermediate(ten, wgpu::TextureFormat::Rgba8Unorm).expect_err("refused"))
+                .contains("rgba16float")
+        );
     }
 
     #[test]
