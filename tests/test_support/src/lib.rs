@@ -67,6 +67,8 @@ pub enum Capability {
     FfmpegTools,
     /// An `FFmpeg` 8.0 SDK in the SDK cache beside the pinned one.
     PreviousFfmpegSdk,
+    /// A GPU that is not a software rasterizer.
+    HardwareGpu,
     /// A GPU that presents to the platform's native windows (an app's surface or layer).
     WindowPresent,
     /// An audio output device this process may open, which a preview's sound plays on.
@@ -139,7 +141,7 @@ pub enum Capability {
     YuvVideoFrames,
     /// Android hardware decoder buffers imported into the renderer's Vulkan device.
     AhbImport,
-    /// A `MediaCodec` HEVC encoder.
+    /// A `MediaCodec` HEVC encoder that takes 8-bit 3840x2160 and 10-bit input.
     MediacodecEncodeHevc,
     /// A `MediaCodec` VP9 encoder.
     MediacodecEncodeVp9,
@@ -177,6 +179,7 @@ impl Capability {
         Self::Openh264,
         Self::FfmpegTools,
         Self::PreviousFfmpegSdk,
+        Self::HardwareGpu,
         Self::WindowPresent,
         Self::AudioOutput,
         Self::WebmEncode,
@@ -247,6 +250,7 @@ impl Capability {
             Self::Openh264 => "openh264",
             Self::FfmpegTools => "ffmpeg-tools",
             Self::PreviousFfmpegSdk => "previous-ffmpeg-sdk",
+            Self::HardwareGpu => "hardware-gpu",
             Self::WindowPresent => "window-present",
             Self::AudioOutput => "audio-output",
             Self::WebmEncode => "webm-encode",

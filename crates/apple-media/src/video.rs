@@ -964,7 +964,9 @@ impl VideoToolboxVideo {
             sys::INVALID_SESSION | sys::DECODER_NOT_AVAILABLE_NOW => {
                 BackendError::SessionLost(reason)
             }
-            sys::BAD_DATA | sys::REFERENCE_MISSING => BackendError::Corrupt(reason),
+            sys::BAD_DATA | sys::CODEC_BAD_DATA | sys::REFERENCE_MISSING => {
+                BackendError::Corrupt(reason)
+            }
             sys::NO_DECODER | sys::UNSUPPORTED_DATA_FORMAT => BackendError::Unsupported(reason),
             _ if self.kind == BackendKind::Hardware => BackendError::HardwarePicture(reason),
             _ => BackendError::Failed(reason),

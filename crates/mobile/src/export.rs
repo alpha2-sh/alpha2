@@ -1476,14 +1476,26 @@ mod tests {
         (outcome, written)
     }
 
+    fn on_a_gpu(
+        drawn: (Result<ExportOutcome, Alpha2Error>, bool),
+    ) -> Option<(Result<ExportOutcome, Alpha2Error>, bool)> {
+        if let (Err(Alpha2Error::GpuInitFailed { reason }), _) = &drawn {
+            alpha2_test_support::skip!(alpha2_test_support::Capability::GpuRenderer, "{reason}");
+            return None;
+        }
+        Some(drawn)
+    }
+
     #[test]
     fn an_export_draws_a_runtime_generator_it_defines() {
-        let (outcome, written) = export_generated(
+        let Some((outcome, written)) = on_a_gpu(export_generated(
             "runtime-generator",
             "studio.flat",
             Some(runtime_generator("studio.flat", FLAT)),
             crate::RendererMode::Gpu,
-        );
+        )) else {
+            return;
+        };
         outcome.expect("a defined runtime generator exports");
         assert!(written);
         let (outcome, written) = export_generated(
@@ -1508,12 +1520,14 @@ mod tests {
                 "fn generate(uv: vec2f) -> vec4f { return nothing; }",
             ))
         };
-        let (outcome, written) = export_generated(
+        let Some((outcome, written)) = on_a_gpu(export_generated(
             "broken-generator",
             "studio.broken",
             broken(),
             crate::RendererMode::Gpu,
-        );
+        )) else {
+            return;
+        };
         match &outcome {
             Err(Alpha2Error::Failed { code, reason, .. }) => {
                 assert_eq!(code, "EFFECT_ERROR");

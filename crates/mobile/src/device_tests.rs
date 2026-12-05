@@ -791,6 +791,21 @@ fn an_export_takes_its_frame_rate_and_quality() {
     let _ = std::fs::remove_file(path);
 }
 
+const NO_DECODER: &str = "no decoder here reads this stream";
+
+fn hevc_encoded(what: &str, report: Result<Value, crate::Alpha2Error>) -> Option<Value> {
+    if let Err(crate::Alpha2Error::EncodersRefused { reason, .. }) = &report
+        && cfg!(target_os = "android")
+    {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::MediacodecEncodeHevc,
+            "{what}: {reason}"
+        );
+        return None;
+    }
+    Some(report.unwrap_or_else(|error| panic!("{what}: {error:?}")))
+}
+
 fn hevc_depth_and_color(path: &std::path::Path) -> (u32, Option<alpha2_media::ColorMetadata>) {
     let reader = alpha2_container::open(path).expect("the output reads back");
     let video = reader
@@ -839,7 +854,21 @@ fn an_hlg_project_exports_to_ten_bit_hevc_and_eight_bits_stay_eight() {
                 ..ExportRequest::default()
             },
         );
-        let report = report.unwrap_or_else(|error| panic!("{bits} bits: {error:?}"));
+        let report = match report {
+            Err(crate::Alpha2Error::Failed { code, reason, .. })
+                if code == "SOURCE_FAILED" && reason.contains(NO_DECODER) =>
+            {
+                alpha2_test_support::skip!(
+                    alpha2_test_support::Capability::HardwareVideoDecode,
+                    "{bits} bits: {reason}"
+                );
+                continue;
+            }
+            report => match hevc_encoded(&format!("{bits} bits"), report) {
+                Some(report) => report,
+                None => continue,
+            },
+        };
         check(&path, &report, false);
         assert_eq!(report["bitDepth"], bits);
         let (depth, color) = hevc_depth_and_color(&path);
@@ -1611,6 +1640,21 @@ fn long_gop_request() -> crate::PlayerRequest {
 }
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
+fn on_a_hardware_gpu(engine: &Alpha2) -> bool {
+    let capabilities: Value = serde_json::from_str(&engine.capabilities()).expect("JSON");
+    let gpu = &capabilities["gpu"];
+    if gpu["softwareRasterizer"] == true {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::HardwareGpu,
+            "the preview draws on {}, a software rasterizer",
+            gpu["adapter"]
+        );
+        return false;
+    }
+    true
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
 #[derive(Default)]
 struct Timed(std::sync::Mutex<Vec<(std::time::Instant, crate::PlayerEvent)>>);
 
@@ -1954,8 +1998,18 @@ macro_rules! measurements {
             sound: bool,
             test: impl FnOnce(&Arc<crate::Player>, super::Wait<'_>, super::Mean<'_>),
         ) {
-            if let Some(request) = super::phone_footage_request(sound, 1.0) {
-                $on(Alpha2::new(EngineConfig::default()), request, test);
+            let engine = Alpha2::new(EngineConfig::default());
+            if let Some(request) = super::phone_footage_request(sound, 1.0)
+                && super::on_a_hardware_gpu(&engine)
+            {
+                $on(engine, request, test);
+            }
+        }
+
+        fn on_long_gop(test: impl FnOnce(&Arc<crate::Player>, super::Wait<'_>, super::Mean<'_>)) {
+            let engine = Alpha2::new(EngineConfig::default());
+            if super::on_a_hardware_gpu(&engine) {
+                $on(engine, super::long_gop_request(), test);
             }
         }
 
@@ -1982,29 +2036,17 @@ macro_rules! measurements {
 
         #[test]
         fn measure_seeks_over_a_4k_long_gop_forward() {
-            $on(
-                Alpha2::new(EngineConfig::default()),
-                super::long_gop_request(),
-                |player, wait, _| super::measured_sweep(player, wait, "4K long GOP", 1),
-            );
+            on_long_gop(|player, wait, _| super::measured_sweep(player, wait, "4K long GOP", 1));
         }
 
         #[test]
         fn measure_seeks_over_a_4k_long_gop_forward_at_four_times() {
-            $on(
-                Alpha2::new(EngineConfig::default()),
-                super::long_gop_request(),
-                |player, wait, _| super::measured_sweep(player, wait, "4K long GOP", 4),
-            );
+            on_long_gop(|player, wait, _| super::measured_sweep(player, wait, "4K long GOP", 4));
         }
 
         #[test]
         fn measure_seeks_over_a_4k_long_gop_backward() {
-            $on(
-                Alpha2::new(EngineConfig::default()),
-                super::long_gop_request(),
-                |player, wait, _| super::measured_sweep(player, wait, "4K long GOP", -1),
-            );
+            on_long_gop(|player, wait, _| super::measured_sweep(player, wait, "4K long GOP", -1));
         }
 
         #[test]
@@ -2023,11 +2065,7 @@ macro_rules! measurements {
 
         #[test]
         fn measure_memory_over_reopened_sources() {
-            $on(
-                Alpha2::new(EngineConfig::default()),
-                super::long_gop_request(),
-                |player, wait, _| super::measured_reopened_sources(player, wait),
-            );
+            on_long_gop(|player, wait, _| super::measured_reopened_sources(player, wait));
         }
 
         #[test]
@@ -2754,12 +2792,18 @@ fn measured(line: &str) {
 }
 
 /// Exports `seconds` of evolving fractal noise at `width` by `height` to HEVC at `bits` on the
-/// device's encoder: long-GOP camera-like footage made where the test runs.
+/// device's encoder: long-GOP camera-like footage made where the test runs; `None`, a recorded
+/// skip, when the device's encoders refuse it.
 /// Footage made once a run: a later call finds the file the first one published.
-fn noise_footage(name: &str, (width, height): (u32, u32), seconds: i32, bits: u8) -> PathBuf {
+fn noise_footage(
+    name: &str,
+    (width, height): (u32, u32),
+    seconds: i32,
+    bits: u8,
+) -> Option<PathBuf> {
     let made = std::env::temp_dir().join(format!("{name}.mp4"));
     if made.exists() {
-        return made;
+        return Some(made);
     }
     let started = std::time::Instant::now();
     let end = i64::from(seconds) * alpha2_time::TICKS_PER_SECOND;
@@ -2796,12 +2840,12 @@ fn noise_footage(name: &str, (width, height): (u32, u32), seconds: i32, bits: u8
         },
     );
     let _ = std::fs::remove_file(file);
-    report.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+    hevc_encoded(name, report)?;
     measured(&format!(
         "{name} made in {:.1} s",
         started.elapsed().as_secs_f64()
     ));
-    path
+    Some(path)
 }
 
 /// A 160 by 90 timeline of a 4K clip from 1 s for 4 s, then 4 s of a portrait 10-bit clip.
@@ -2824,17 +2868,17 @@ fn pictures_project() -> String {
 }
 
 /// The phone clip is the lab's phone footage when it is given, else made here.
-fn pictures_assets() -> HashMap<String, String> {
-    let wide = noise_footage("pictures-wide", (3840, 2160), 6, 8);
-    let phone = std::env::var_os("ALPHA2_PHONE_FOOTAGE").map_or_else(
-        || noise_footage("pictures-phone", (1080, 1920), 5, 10),
-        PathBuf::from,
-    );
+fn pictures_assets() -> Option<HashMap<String, String>> {
+    let wide = noise_footage("pictures-wide", (3840, 2160), 6, 8)?;
+    let phone = match std::env::var_os("ALPHA2_PHONE_FOOTAGE") {
+        Some(given) => PathBuf::from(given),
+        None => noise_footage("pictures-phone", (1080, 1920), 5, 10)?,
+    };
     measured(&format!("pictures phone clip: {}", phone.display()));
-    HashMap::from([
+    Some(HashMap::from([
         ("wide".to_owned(), wide.to_string_lossy().into_owned()),
         ("phone".to_owned(), phone.to_string_lossy().into_owned()),
-    ])
+    ]))
 }
 
 /// Removes the clips `pictures_assets` made, leaving the lab's phone footage in place.
@@ -3007,7 +3051,9 @@ fn timeline_pictures_on_a_new_session_each_call(assets: &HashMap<String, String>
 /// each of those stays inside the iPhone's launch limit.
 #[test]
 fn footage_for_the_timeline_pictures_is_made() {
-    let assets = pictures_assets();
+    let Some(assets) = pictures_assets() else {
+        return;
+    };
     for path in assets.values() {
         assert!(std::path::Path::new(path).exists(), "{path}");
     }
@@ -3058,8 +3104,12 @@ fn source_project(kind: &str) -> String {
 }
 
 /// The pictures of source `v` at `file` at `times`, at most `size` on the longer side, drawn on
-/// the GPU.
-fn source_pictures(file: &std::path::Path, size: u32, times: &[i64]) -> Vec<crate::FrameResult> {
+/// the GPU; `None`, a recorded skip, when no GPU opens here.
+fn source_pictures(
+    file: &std::path::Path,
+    size: u32,
+    times: &[i64],
+) -> Option<Vec<crate::FrameResult>> {
     let arrivals = Arc::new(Arrivals::default());
     let handle = Alpha2::new(EngineConfig::default())
         .frames(
@@ -3083,6 +3133,10 @@ fn source_pictures(file: &std::path::Path, size: u32, times: &[i64]) -> Vec<crat
         )
         .expect("frames start");
     let summary = pollster::block_on(handle.outcome()).expect("frames");
+    if let Some(reason) = &summary.gpu_unavailable {
+        alpha2_test_support::skip!(alpha2_test_support::Capability::GpuRenderer, "{reason}");
+        return None;
+    }
     assert_eq!(summary.renderer, "gpu");
     let mut pictures = arrivals
         .0
@@ -3092,7 +3146,7 @@ fn source_pictures(file: &std::path::Path, size: u32, times: &[i64]) -> Vec<crat
         .map(|(_, frame)| frame)
         .collect::<Vec<_>>();
     pictures.sort_by_key(|frame| frame.index);
-    pictures
+    Some(pictures)
 }
 
 #[test]
@@ -3114,7 +3168,11 @@ fn a_source_frame_is_close_to_the_picture_an_extractor_is_given() {
     let given = extractor.frames.lock().expect("frames");
     assert!(given.len() >= 2, "{} frames", given.len());
     let times = given.iter().map(|frame| frame.time).collect::<Vec<_>>();
-    let pictures = source_pictures(&tests_dir().join("corpus/h264-bt709-copy.mp4"), 96, &times);
+    let Some(pictures) =
+        source_pictures(&tests_dir().join("corpus/h264-bt709-copy.mp4"), 96, &times)
+    else {
+        return;
+    };
     assert_eq!(pictures.len(), given.len());
     for (frame, picture) in given.iter().zip(&pictures) {
         assert_eq!(
@@ -3141,23 +3199,28 @@ fn a_source_frame_is_close_to_the_picture_an_extractor_is_given() {
 fn rotated_and_anamorphic_sources_come_displayed() {
     let corpus = tests_dir().join("corpus");
     let size = |name: &str| {
-        let picture = &source_pictures(&corpus.join(name), 1000, &[0])[0];
-        (picture.width, picture.height)
+        source_pictures(&corpus.join(name), 1000, &[0])
+            .map(|pictures| (pictures[0].width, pictures[0].height))
     };
-    assert_eq!(size("h264-bt709-copy.mp4"), (128, 96));
-    assert_eq!(size("h264-bt709-transverse.mp4"), (96, 128));
-    assert_eq!(size("h264-bt709-vui-sar.mp4"), (171, 96));
+    let Some(copy) = size("h264-bt709-copy.mp4") else {
+        return;
+    };
+    assert_eq!(copy, (128, 96));
+    assert_eq!(size("h264-bt709-transverse.mp4"), Some((96, 128)));
+    assert_eq!(size("h264-bt709-vui-sar.mp4"), Some((171, 96)));
 }
 
 #[test]
 fn times_past_the_end_answer_the_last_frame() {
     let file = tests_dir().join("corpus/h264-bt709-copy.mp4");
     let frame = 4_000;
-    let pictures = source_pictures(
+    let Some(pictures) = source_pictures(
         &file,
         96,
         &[3 * frame + 100, 100_000_000, 1_000_000, 0, 236_000],
-    );
+    ) else {
+        return;
+    };
     let drawn = pictures
         .iter()
         .map(|picture| picture.frame_time_ticks)
@@ -3593,7 +3656,9 @@ mod reader_window {
     #[test]
     fn timeline_pictures_are_made_on_the_kept_renderer_beside_a_player() {
         let engine = Alpha2::new(EngineConfig::default());
-        let assets = super::pictures_assets();
+        let Some(assets) = super::pictures_assets() else {
+            return;
+        };
         let before = super::footprint_mib();
         let request = crate::PlayerRequest {
             project_json: super::pictures_project(),
@@ -3608,7 +3673,9 @@ mod reader_window {
     /// Runs after the kept-renderer test and removes the footage they share.
     #[test]
     fn timeline_pictures_on_a_new_session_each_call_beside_a_player() {
-        let assets = super::pictures_assets();
+        let Some(assets) = super::pictures_assets() else {
+            return;
+        };
         let request = crate::PlayerRequest {
             project_json: super::pictures_project(),
             assets: assets.clone(),
@@ -3964,11 +4031,7 @@ mod reader_window {
 
     #[test]
     fn a_forward_drag_presents_frames_while_it_moves() {
-        on_window(
-            Alpha2::new(EngineConfig::default()),
-            super::long_gop_request(),
-            |player, wait, _| super::forward_drag(player, wait),
-        );
+        on_long_gop(|player, wait, _| super::forward_drag(player, wait));
     }
 
     #[test]
@@ -4100,7 +4163,9 @@ mod metal_layer {
     #[test]
     fn timeline_pictures_are_made_on_the_kept_renderer_beside_a_player() {
         let engine = Alpha2::new(EngineConfig::default());
-        let assets = super::pictures_assets();
+        let Some(assets) = super::pictures_assets() else {
+            return;
+        };
         let before = super::footprint_mib();
         let request = crate::PlayerRequest {
             project_json: super::pictures_project(),
@@ -4115,7 +4180,9 @@ mod metal_layer {
     /// Runs after the kept-renderer test and removes the footage they share.
     #[test]
     fn timeline_pictures_on_a_new_session_each_call_beside_a_player() {
-        let assets = super::pictures_assets();
+        let Some(assets) = super::pictures_assets() else {
+            return;
+        };
         let request = crate::PlayerRequest {
             project_json: super::pictures_project(),
             assets: assets.clone(),
@@ -4293,11 +4360,7 @@ mod metal_layer {
 
     #[test]
     fn a_forward_drag_presents_frames_while_it_moves() {
-        on_layer(
-            Alpha2::new(EngineConfig::default()),
-            super::long_gop_request(),
-            |player, wait, _| super::forward_drag(player, wait),
-        );
+        on_long_gop(|player, wait, _| super::forward_drag(player, wait));
     }
 
     #[test]
