@@ -98,7 +98,7 @@ test("diagnose sends the document as text with its options and absolute fonts", 
     assert.equal(request.document, "spec");
     assert.equal(request.text, spec.text);
     assert.deepEqual(request.options, { text: true, facts: {} });
-    assert.deepEqual(request.fonts, [join(host.directory, "fonts/a.ttf")]);
+    assert.deepEqual(request.fonts, [join(process.cwd(), "fonts/a.ttf")]);
   } finally {
     await client.close();
   }
