@@ -757,18 +757,21 @@ export function renderDiagnosticsTopic(codes, spec, placements) {
     spec.layers.map((entry, index) => [entry.layer, index]),
   );
   const layerOf = (name) => name.slice(0, name.indexOf("."));
-  for (const name of Object.keys(codes)) {
-    if (!order.has(layerOf(name))) {
+  const ranked = Object.keys(codes).map((name) => {
+    const rank = order.get(layerOf(name));
+    if (rank === undefined) {
       throw new Error(
         `diagnostics: the layer of ${name} is not in the layer table`,
       );
     }
-  }
-  const names = Object.keys(codes).sort(
-    (a, b) =>
-      order.get(layerOf(a)) - order.get(layerOf(b)) ||
-      (a < b ? -1 : a > b ? 1 : 0),
-  );
+    return { name, rank };
+  });
+  const names = ranked
+    .sort(
+      (a, b) =>
+        a.rank - b.rank || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+    )
+    .map((entry) => entry.name);
   for (const name of names) placements.add(name, file);
   return [
     {

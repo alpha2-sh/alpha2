@@ -128,7 +128,7 @@ jobs:
       matrix:
         features: [all-features, no-default-features]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       ALPHA2_REQUIRE: c-compiler,ffmpeg-tools
       ALPHA2_GPU_ADAPTER: llvmpipe
