@@ -1,0 +1,31 @@
+[
+  {
+    "anchor": {
+      "type": "timeline"
+    },
+    "id": "silence",
+    "intervals": [
+      {
+        "end": 1800960,
+        "score": 0.9990847,
+        "start": 1555200
+      },
+      {
+        "end": 3601920,
+        "score": 0.9974681,
+        "start": 3356160
+      },
+      {
+        "end": 5399040,
+        "score": 0.9974623,
+        "start": 5157120
+      },
+      {
+        "end": 7200000,
+        "score": 0.9960678,
+        "start": 6958080
+      }
+    ],
+    "kind": "intervals"
+  }
+]

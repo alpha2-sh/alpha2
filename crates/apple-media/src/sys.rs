@@ -15,6 +15,8 @@ pub(crate) const NO_DECODER: i32 = -12_906;
 pub(crate) const UNSUPPORTED_DATA_FORMAT: i32 = -12_910;
 /// `kVTVideoDecoderBadDataErr`.
 pub(crate) const BAD_DATA: i32 = -12_909;
+/// `codecBadDataErr`: the software decoders' status for a picture they cannot decode.
+pub(crate) const CODEC_BAD_DATA: i32 = -8_969;
 /// `kVTVideoDecoderReferenceMissingErr`.
 pub(crate) const REFERENCE_MISSING: i32 = -17_694;
 

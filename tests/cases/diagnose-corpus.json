@@ -1,0 +1,887 @@
+[
+  {
+    "name": "misspelt-field",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.timeline.tracks[0].clips[0].visual",
+        "value": { "opactiy": { "mode": "constant", "value": 0.5 } }
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "code": "shape.unknown_field",
+        "path": "project.timeline.tracks[0].clips[0].visual.opactiy",
+        "help_has": "opacity",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "bare-value-for-a-tagged-form",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.timeline.tracks[0].clips[0].visual",
+        "value": { "opacity": 0.5 }
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "path": "project.timeline.tracks[0].clips[0].visual.opacity",
+        "help_has": "constant",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "fraction-for-an-integer",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].timeline_range.end",
+        "value": 2.5
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "code": "shape.not_integer",
+        "path": "project.timeline.tracks[0].clips[0].timeline_range.end"
+      }
+    ]
+  },
+  {
+    "name": "effects-on-a-clip",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.timeline.tracks[0].clips[0].effects",
+        "value": []
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "code": "shape.unknown_field",
+        "path": "project.timeline.tracks[0].clips[0].effects",
+        "help_has": "picture effects are"
+      }
+    ]
+  },
+  {
+    "name": "unknown-source-id",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].source_id",
+        "value": "image-2"
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "code": "model.unknown_clip_source",
+        "path": "project.timeline.tracks[0].clips[0].source_id",
+        "subject": { "type": "clip", "clip": "clip-1" }
+      }
+    ]
+  },
+  {
+    "name": "cut-in-half",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "cut_percent": 50,
+    "valid": false,
+    "expect": [{ "code": "syntax.cut" }]
+  },
+  {
+    "name": "three-mistakes-at-once",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.timeline.tracks[0].clips[0].visual",
+        "value": { "opactiy": { "mode": "constant", "value": 0.5 } }
+      },
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].timeline_range.end",
+        "value": 2.5
+      },
+      {
+        "op": "insert",
+        "path": "project.timeline.tracks[0].clips[0].effects",
+        "value": []
+      }
+    ],
+    "valid": false,
+    "errors": 3,
+    "expect": [
+      {
+        "code": "shape.unknown_field",
+        "path": "project.timeline.tracks[0].clips[0].visual.opactiy"
+      },
+      {
+        "code": "shape.not_integer",
+        "path": "project.timeline.tracks[0].clips[0].timeline_range.end"
+      },
+      {
+        "code": "shape.unknown_field",
+        "path": "project.timeline.tracks[0].clips[0].effects",
+        "help_has": "picture effects are"
+      }
+    ]
+  },
+  {
+    "name": "valid-tutorial",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "valid": true,
+    "errors": 0,
+    "expect": [],
+    "absent": [{ "code": "lint.unused_source" }]
+  },
+  {
+    "name": "repeated-source-id",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.sources[1]",
+        "value": { "id": "image-1", "locator": "asset://image-2", "kind": "image" }
+      }
+    ],
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "code": "model.duplicate_source_id",
+        "path": "project.sources[1].id",
+        "help_has": "project.sources[0].id"
+      }
+    ]
+  },
+  {
+    "name": "another-schema-version",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [{ "op": "replace", "path": "project.schema_version", "value": 2 }],
+    "valid": false,
+    "errors": 1,
+    "expect": [{ "code": "load.unsupported_version", "path": "project.schema_version" }]
+  },
+  {
+    "name": "integer-spelt-as-a-float",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [{ "op": "replace", "path": "project.settings.width", "value": 1280.0 }],
+    "valid": false,
+    "errors": 1,
+    "expect": [{ "code": "shape.not_integer", "path": "project.settings.width", "fix": "certain" }]
+  },
+  {
+    "name": "unused-source-lint",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.sources[1]",
+        "value": { "id": "image-2", "locator": "asset://image-2", "kind": "image" }
+      }
+    ],
+    "valid": true,
+    "errors": 0,
+    "expect": [
+      {
+        "code": "lint.unused_source",
+        "path": "project.sources[1]",
+        "help_has": "show the source",
+        "subject": { "type": "source", "source": "image-2" }
+      }
+    ]
+  },
+  {
+    "name": "code-fence-and-trailing-comma",
+    "document": "project",
+    "text": "```json\n{\"schema_version\": 1, \"id\": \"p\", \"name\": \"p\", \"settings\": {\"width\": 64, \"height\": 64, \"frame_rate\": {\"num\": 30, \"den\": 1}, \"sample_rate\": 48000,}, \"sources\": [], \"timeline\": {\"tracks\": []}}\n```\n",
+    "valid": false,
+    "expect": [
+      { "code": "syntax.code_fence", "fix": "certain" },
+      { "code": "syntax.trailing_comma", "fix": "certain" }
+    ]
+  },
+  {
+    "name": "zero-canvas-width",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [{ "op": "replace", "path": "project.settings.width", "value": 0 }],
+    "valid": false,
+    "errors": 1,
+    "expect": [{ "code": "model.zero_canvas_dimension", "path": "project.settings.width" }]
+  },
+  {
+    "name": "spec-unknown-node-type",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"stak\",\n    \"children\": []\n  }\n}",
+    "valid": false,
+    "expect": [
+      {
+        "code": "shape.unknown_tag",
+        "path": "spec.body.type",
+        "help_has": "\"stack\"",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "spec-misspelt-field",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"slideshow\",\n    \"items\": [\n      \"slides/01.jpg\"\n    ],\n    \"secnds\": 6\n  }\n}",
+    "valid": false,
+    "expect": [
+      {
+        "code": "shape.unknown_field",
+        "path": "spec.body.secnds",
+        "help_has": "\"seconds\"",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "spec-unknown-theme",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"text\",\n    \"text\": \"Hi\",\n    \"duration\": 2\n  },\n  \"theme\": \"clean-drak\"\n}",
+    "valid": false,
+    "expect": [
+      {
+        "code": "compose.refused",
+        "path": "spec.theme",
+        "help_has": "\"clean-dark\"",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "spec-unknown-transition",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"slideshow\",\n    \"items\": [\n      \"slides/01.jpg\",\n      \"slides/01.jpg\"\n    ],\n    \"seconds\": 3,\n    \"transition\": {\n      \"type\": \"crossfad\",\n      \"duration\": 1\n    }\n  }\n}",
+    "options": {
+      "facts": {
+        "media": {
+          "slides/01.jpg": { "width": 1920, "height": 1080 },
+          "clip.mp4": {
+            "width": 1920,
+            "height": 1080,
+            "frame_rate": { "num": 30, "den": 1 },
+            "duration_ticks": 1200000,
+            "has_audio": true
+          }
+        }
+      }
+    },
+    "valid": false,
+    "expect": [
+      {
+        "code": "compose.refused",
+        "path": "spec.body.transition",
+        "help_has": "\"crossfade\"",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "spec-file-missing-from-facts",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"media\",\n    \"path\": \"other.mp4\"\n  }\n}",
+    "options": {
+      "facts": {
+        "media": {
+          "slides/01.jpg": { "width": 1920, "height": 1080 },
+          "clip.mp4": {
+            "width": 1920,
+            "height": 1080,
+            "frame_rate": { "num": 30, "den": 1 },
+            "duration_ticks": 1200000,
+            "has_audio": true
+          }
+        }
+      }
+    },
+    "valid": false,
+    "expect": [{ "code": "compose.refused", "path": "spec.body.path" }]
+  },
+  {
+    "name": "spec-without-facts-is-parsed",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"media\",\n    \"path\": \"clip.mp4\"\n  }\n}",
+    "valid": true,
+    "expect": [{ "code": "compose.not_compiled", "path": "spec" }]
+  },
+  {
+    "name": "spec-overlay-after-the-end",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"text\",\n    \"text\": \"Hi\",\n    \"duration\": 2\n  },\n  \"overlays\": [\n    {\n      \"type\": \"title\",\n      \"text\": \"Late\",\n      \"at\": 50\n    }\n  ]\n}",
+    "valid": true,
+    "expect": [{ "code": "lint.starts_after_end", "path": "spec.overlays[0]" }]
+  },
+  {
+    "name": "spec-captions-pop-without-word-times",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"captions\",\n    \"style\": \"pop\",\n    \"cues\": [\n      {\n        \"text\": \"No times\",\n        \"start\": 0,\n        \"end\": 1\n      }\n    ]\n  }\n}",
+    "valid": true,
+    "expect": [{ "code": "lint.captions_without_word_times", "path": "spec.body.style" }]
+  },
+  {
+    "name": "spec-negative-seconds",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"slideshow\",\n    \"items\": [\n      \"slides/01.jpg\"\n    ],\n    \"seconds\": -6\n  }\n}",
+    "options": {
+      "facts": {
+        "media": {
+          "slides/01.jpg": { "width": 1920, "height": 1080 },
+          "clip.mp4": {
+            "width": 1920,
+            "height": 1080,
+            "frame_rate": { "num": 30, "den": 1 },
+            "duration_ticks": 1200000,
+            "has_audio": true
+          }
+        }
+      }
+    },
+    "valid": false,
+    "expect": [{ "code": "compose.refused", "path": "spec.body.seconds" }]
+  },
+  {
+    "name": "spec-trailing-comma",
+    "document": "spec",
+    "text": "{\"body\": {\"type\": \"text\", \"text\": \"Hi\", \"duration\": 2,}}",
+    "valid": false,
+    "expect": [{ "code": "syntax.trailing_comma", "path": "spec.body", "fix": "certain" }]
+  },
+  {
+    "name": "spec-in-a-code-fence",
+    "document": "spec",
+    "text": "```json\n{\"body\": {\"type\": \"text\", \"text\": \"Hi\", \"duration\": 2}}\n```",
+    "valid": false,
+    "expect": [{ "code": "syntax.code_fence", "path": "spec", "fix": "certain" }]
+  },
+  {
+    "name": "spec-near-miss-valid",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"stack\",\n    \"children\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"Hi\"\n      }\n    ],\n    \"duration\": 2\n  },\n  \"theme\": \"clean-dark\"\n}",
+    "valid": true,
+    "expect": []
+  },
+  {
+    "name": "template-literal-and-unknown-names",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/bad\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    },\n    {\n      \"name\": \"unused\",\n      \"type\": \"bool\",\n      \"default\": true\n    }\n  ],\n  \"node\": {\n    \"type\": \"stack\",\n    \"children\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"{{title}} {{subtitle}}\"\n      },\n      {\n        \"type\": \"media\",\n        \"path\": \"logo.png\"\n      }\n    ]\n  }\n}",
+    "valid": false,
+    "expect": [
+      { "code": "template.unused_param", "path": "template.params[1]" },
+      { "code": "template.unknown_param", "path": "template.node.children[0].text" },
+      { "code": "template.literal_media", "path": "template.node.children[1].path" }
+    ]
+  },
+  {
+    "name": "template-data-of-the-wrong-type",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/x\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"text\",\n    \"text\": {\n      \"$param\": \"title\"\n    }\n  }\n}",
+    "options": { "data": { "title": 3 } },
+    "valid": false,
+    "expect": [{ "code": "template.bind", "path": "data.title" }]
+  },
+  {
+    "name": "template-near-miss-valid",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/x\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"text\",\n    \"text\": {\n      \"$param\": \"title\"\n    }\n  }\n}",
+    "valid": true,
+    "expect": []
+  },
+  {
+    "name": "template-without-a-header",
+    "document": "template",
+    "text": "{\n  \"params\": [],\n  \"node\": {\n    \"type\": \"text\",\n    \"text\": \"{{a}}\"\n  }\n}",
+    "valid": false,
+    "expect": [{"code": "template.header", "path": "template"}]
+  },
+  {
+    "name": "template-unknown-param-type",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/p\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"a\",\n      \"type\": \"nope\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"text\",\n    \"text\": \"{{a}}\"\n  }\n}",
+    "valid": false,
+    "expect": [{"code": "template.params", "path": "template.params[0].type"}]
+  },
+  {
+    "name": "template-each-over-a-text-param",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/p\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"stack\",\n    \"children\": {\n      \"$each\": \"title\",\n      \"as\": \"item\",\n      \"do\": {\n        \"type\": \"text\",\n        \"text\": \"{{item}}\"\n      }\n    }\n  }\n}",
+    "valid": false,
+    "expect": [{"code": "template.param_type", "path": "template.node.children"}]
+  },
+  {
+    "name": "template-literal-color",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/p\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"text\",\n    \"text\": \"{{title}}\",\n    \"color\": \"#ff3300\"\n  }\n}",
+    "valid": false,
+    "expect": [{"code": "template.literal_color", "path": "template.node.color"}]
+  },
+  {
+    "name": "template-literal-copy",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/p\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"stack\",\n    \"children\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"{{title}}\"\n      },\n      {\n        \"type\": \"text\",\n        \"text\": \"Hello world\"\n      }\n    ]\n  }\n}",
+    "valid": false,
+    "expect": [{"code": "template.literal_text", "path": "template.node.children[1].text"}]
+  },
+  {
+    "name": "template-bound-node-does-not-parse",
+    "document": "template",
+    "text": "{\n  \"template\": {\n    \"id\": \"acme/p\",\n    \"version\": 1,\n    \"kind\": \"node\"\n  },\n  \"params\": [\n    {\n      \"name\": \"title\",\n      \"type\": \"text\"\n    }\n  ],\n  \"node\": {\n    \"type\": \"stak\",\n    \"text\": \"{{title}}\"\n  }\n}",
+    "valid": false,
+    "expect": [{"code": "template.spec", "path": "template.node.type"}]
+  },
+  {
+    "name": "spec-motions-longer-than-the-node",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"text\",\n    \"text\": \"Hi\",\n    \"duration\": 0.6,\n    \"enter\": {\n      \"type\": \"fade\",\n      \"duration\": 0.5\n    },\n    \"exit\": {\n      \"type\": \"fade\",\n      \"duration\": 0.5\n    }\n  }\n}",
+    "valid": true,
+    "expect": [{"code": "lint.overlapping_motions", "path": "spec.body"}]
+  },
+  {
+    "name": "spec-srt-with-a-block-that-is-not-a-cue",
+    "document": "spec",
+    "text": "{\n  \"body\": {\n    \"type\": \"captions\",\n    \"srt\": \"1\\n00:00:00,000 --> 00:00:01,000\\nHi\\n\\nnot a cue\\n\\n2\\n00:00:01,000 --> 00:00:02,000\\nYo\\n\"\n  }\n}",
+    "valid": true,
+    "expect": [{"code": "lint.skipped_caption_blocks", "path": "spec.body.srt"}]
+  },
+  {
+    "name": "manifest-misspelt-field",
+    "document": "plugin_manifest",
+    "text": "{\n  \"id\": \"com.example.silence\",\n  \"version\": \"1.0.0\",\n  \"abi\": \"alpha2-plugin/1\",\n  \"kind\": \"extractor\",\n  \"resources\": [\n    {\n      \"name\": \"vad.onnx\",\n      \"url\": \"https://example.com/vad.onnx\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    }\n  ],\n  \"descriptor\": {\n    \"id\": \"com.example.silence\",\n    \"version\": 1,\n    \"input\": {\n      \"media\": \"audio\",\n      \"from\": [\n        \"source\"\n      ],\n      \"format\": \"f32\",\n      \"sample_rate\": 16000,\n      \"channels\": \"mono\",\n      \"block_frames\": 512\n    },\n    \"params_schema\": {\n      \"type\": \"object\"\n    },\n    \"outputs\": [\n      {\n        \"name\": \"silence\",\n        \"kind\": \"intervals\",\n        \"suggest\": \"remove_ranges\"\n      }\n    ]\n  },\n  \"artifcts\": [\n    {\n      \"target\": \"wasm32\",\n      \"type\": \"wasm\",\n      \"url\": \"silence.wasm\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    },\n    {\n      \"target\": \"x86_64-unknown-linux-gnu\",\n      \"type\": \"cdylib\",\n      \"url\": \"libsilence.so\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    }\n  ]\n}",
+    "valid": false,
+    "expect": [
+      {
+        "code": "shape.unknown_field",
+        "path": "plugin_manifest.artifcts",
+        "help_has": "\"artifacts\"",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "manifest-id-differs-from-the-descriptor",
+    "document": "plugin_manifest",
+    "text": "{\n  \"id\": \"com.example.other\",\n  \"version\": \"1.0.0\",\n  \"abi\": \"alpha2-plugin/1\",\n  \"kind\": \"extractor\",\n  \"artifacts\": [\n    {\n      \"target\": \"wasm32\",\n      \"type\": \"wasm\",\n      \"url\": \"silence.wasm\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    },\n    {\n      \"target\": \"x86_64-unknown-linux-gnu\",\n      \"type\": \"cdylib\",\n      \"url\": \"libsilence.so\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    }\n  ],\n  \"resources\": [\n    {\n      \"name\": \"vad.onnx\",\n      \"url\": \"https://example.com/vad.onnx\",\n      \"sha256\": \"000000000000000000000000000000000000000000000000000000000000000a\",\n      \"bytes\": 4\n    }\n  ],\n  \"descriptor\": {\n    \"id\": \"com.example.silence\",\n    \"version\": 1,\n    \"input\": {\n      \"media\": \"audio\",\n      \"from\": [\n        \"source\"\n      ],\n      \"format\": \"f32\",\n      \"sample_rate\": 16000,\n      \"channels\": \"mono\",\n      \"block_frames\": 512\n    },\n    \"params_schema\": {\n      \"type\": \"object\"\n    },\n    \"outputs\": [\n      {\n        \"name\": \"silence\",\n        \"kind\": \"intervals\",\n        \"suggest\": \"remove_ranges\"\n      }\n    ]\n  }\n}",
+    "valid": false,
+    "errors": 1,
+    "expect": [{ "code": "manifest.refused", "path": "plugin_manifest.id" }]
+  },
+  {
+    "name": "seconds-for-ticks",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].timeline_range.end",
+        "value": 2.5
+      }
+    ],
+    "valid": false,
+    "expect": [
+      {
+        "code": "shape.not_integer",
+        "path": "project.timeline.tracks[0].clips[0].timeline_range.end",
+        "help_has": "120000 per second",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "fraction-in-an-integer-that-is-not-a-time",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [{ "op": "replace", "path": "project.settings.width", "value": 1280.5 }],
+    "valid": false,
+    "expect": [{ "code": "shape.not_integer", "path": "project.settings.width" }],
+    "absent": [{ "help_has": "120000 per second" }]
+  },
+  {
+    "name": "seconds-as-text-for-ticks",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].timeline_range.end",
+        "value": "2.5s"
+      }
+    ],
+    "valid": false,
+    "expect": [{ "code": "shape.wrong_type", "help_has": "300000 ticks", "fix": "likely" }]
+  },
+  {
+    "name": "text-for-a-number-that-is-not-a-time",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [{ "op": "replace", "path": "project.settings.width", "value": "1280" }],
+    "valid": false,
+    "expect": [{ "code": "shape.wrong_type", "path": "project.settings.width" }],
+    "absent": [{ "help_has": "ticks" }]
+  },
+  {
+    "name": "clip-shorter-than-a-frame",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].timeline_range",
+        "value": { "start": 0, "end": 3 }
+      },
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].source_range",
+        "value": { "start": 0, "end": 3 }
+      }
+    ],
+    "valid": true,
+    "expect": [
+      {
+        "code": "lint.sub_frame_clip",
+        "path": "project.timeline.tracks[0].clips[0].timeline_range",
+        "help_has": "seconds"
+      }
+    ]
+  },
+  {
+    "name": "clip-of-one-frame",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].timeline_range",
+        "value": { "start": 0, "end": 4000 }
+      },
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].source_range",
+        "value": { "start": 0, "end": 4000 }
+      }
+    ],
+    "valid": true,
+    "expect": [],
+    "absent": [{ "code": "lint.sub_frame_clip" }]
+  },
+  {
+    "name": "close-source-id",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].source_id",
+        "value": "image-2"
+      }
+    ],
+    "valid": false,
+    "expect": [
+      {
+        "code": "model.unknown_clip_source",
+        "help_has": "did you mean the source \"image-1\"",
+        "fix": "likely"
+      }
+    ],
+    "absent": [{ "help_has": "is the id of a" }]
+  },
+  {
+    "name": "unrelated-source-id",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].source_id",
+        "value": "background-music"
+      }
+    ],
+    "valid": false,
+    "expect": [{ "code": "model.unknown_clip_source", "help_has": "the source ids are" }],
+    "absent": [{ "help_has": "did you mean" }]
+  },
+  {
+    "name": "id-of-another-kind",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.timeline.tracks[0].clips[0].source_id",
+        "value": "clip-1"
+      }
+    ],
+    "valid": false,
+    "expect": [
+      { "code": "model.unknown_clip_source", "help_has": "\"clip-1\" is the id of a clip" }
+    ]
+  },
+  {
+    "name": "unknown-builtin-effect",
+    "document": "project",
+    "base": "tests/cases/host-parity-effects-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.compositions[0].nodes[1].op.effect.id",
+        "value": "alpha2.effect.gausian-blur"
+      }
+    ],
+    "valid": false,
+    "expect": [
+      {
+        "code": "model.invalid_effect",
+        "path": "project.compositions[0].nodes[1].op.effect.id",
+        "help_has": "did you mean the effect \"alpha2.effect.gaussian-blur\"",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
+    "name": "unknown-builtin-far-from-any",
+    "document": "project",
+    "base": "tests/cases/host-parity-effects-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.compositions[0].nodes[1].op.effect.id",
+        "value": "alpha2.effect.zzzzzzzzzzzz"
+      }
+    ],
+    "valid": false,
+    "expect": [{ "code": "model.invalid_effect", "help_has": "the built-in effects are" }],
+    "absent": [{ "help_has": "did you mean" }]
+  },
+  {
+    "name": "unknown-effect-parameter",
+    "document": "project",
+    "base": "tests/cases/host-parity-effects-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.compositions[0].nodes[1].op.effect.params.radus",
+        "value": { "mode": "constant", "value": { "type": "float", "value": 0.1 } }
+      }
+    ],
+    "valid": false,
+    "expect": [
+      {
+        "code": "model.invalid_effect",
+        "path": "project.compositions[0].nodes[1].op.effect.params.radus",
+        "help_has": "did you mean \"radius\"",
+        "fix": "likely"
+      }
+    ],
+    "absent": [{ "help_has": "is at version" }]
+  },
+  {
+    "name": "unknown-effect-parameter-far-from-any",
+    "document": "project",
+    "base": "tests/cases/host-parity-effects-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.compositions[0].nodes[1].op.effect.params.zzzzzz",
+        "value": { "mode": "constant", "value": { "type": "float", "value": 0.1 } }
+      }
+    ],
+    "valid": false,
+    "expect": [{ "code": "model.invalid_effect", "help_has": "the parameters of" }],
+    "absent": [{ "help_has": "did you mean" }]
+  },
+  {
+    "name": "effect-parameter-in-pixels",
+    "document": "project",
+    "base": "tests/cases/host-parity-effects-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.compositions[0].nodes[1].op.effect.params.radius",
+        "value": { "mode": "constant", "value": { "type": "float", "value": 12 } }
+      }
+    ],
+    "valid": false,
+    "expect": [
+      {
+        "code": "model.invalid_effect",
+        "path": "project.compositions[0].nodes[1].op.effect.params.radius",
+        "help_has": "pixels of the shorter side"
+      }
+    ]
+  },
+  {
+    "name": "effect-parameter-below-its-range",
+    "document": "project",
+    "base": "tests/cases/host-parity-effects-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.compositions[0].nodes[1].op.effect.params.radius",
+        "value": { "mode": "constant", "value": { "type": "float", "value": -0.5 } }
+      }
+    ],
+    "valid": false,
+    "expect": [{ "code": "model.invalid_effect", "help_has": "from 0 to 1" }],
+    "absent": [{ "help_has": "pixels" }]
+  },
+  {
+    "name": "effect-of-another-version",
+    "document": "project",
+    "base": "tests/cases/host-parity-effects-project.json",
+    "edits": [
+      { "op": "replace", "path": "project.compositions[0].nodes[1].op.effect.version", "value": 3 }
+    ],
+    "valid": false,
+    "expect": [{ "code": "model.invalid_effect", "help_has": "is at version 1", "fix": "likely" }]
+  },
+  {
+    "name": "keyframes-out-of-order",
+    "document": "project",
+    "base": "tests/cases/host-parity-effects-project.json",
+    "edits": [
+      {
+        "op": "replace",
+        "path": "project.sources[2].generator.effect.params.evolution.keyframes",
+        "value": [
+          {
+            "time": 10000,
+            "value": { "type": "float", "value": 120 },
+            "interpolation": { "type": "hold" }
+          },
+          {
+            "time": 0,
+            "value": { "type": "float", "value": 0 },
+            "interpolation": { "type": "linear" }
+          }
+        ]
+      }
+    ],
+    "valid": false,
+    "expect": [{ "code": "model.invalid_generator", "help_has": "out of order" }]
+  },
+  {
+    "name": "opacity-out-of-range",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      {
+        "op": "insert",
+        "path": "project.timeline.tracks[0].clips[0].visual",
+        "value": { "opacity": { "mode": "constant", "value": 1.5 } }
+      }
+    ],
+    "valid": false,
+    "expect": [{ "code": "model.invalid_visual_properties" }],
+    "absent": [{ "help_has": "out of order" }]
+  },
+  {
+    "name": "too-many-loop-passes",
+    "document": "project",
+    "text": "{\n  \"schema_version\": 1,\n  \"id\": \"p\",\n  \"name\": \"P\",\n  \"settings\": {\n    \"width\": 1920,\n    \"height\": 1080,\n    \"frame_rate\": {\n      \"num\": 30,\n      \"den\": 1\n    },\n    \"sample_rate\": 48000\n  },\n  \"sources\": [\n    {\n      \"id\": \"v1\",\n      \"kind\": \"video\",\n      \"locator\": \"a.mp4\"\n    }\n  ],\n  \"timeline\": {\n    \"tracks\": [\n      {\n        \"id\": \"t1\",\n        \"name\": \"T1\",\n        \"kind\": \"video\",\n        \"clips\": [\n          {\n            \"id\": \"c1\",\n            \"source_id\": \"v1\",\n            \"timeline_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            },\n            \"source_range\": {\n              \"start\": 0,\n              \"end\": 1\n            },\n            \"time_map\": {\n              \"type\": \"loop\",\n              \"mode\": \"repeat\"\n            }\n          }\n        ],\n        \"transitions\": []\n      }\n    ]\n  }\n}\n",
+    "valid": false,
+    "expect": [
+      { "code": "model.too_many_loop_passes", "data": { "found": 120000, "maximum": 65536 } }
+    ]
+  },
+  {
+    "name": "loop-passes-under-the-limit",
+    "document": "project",
+    "text": "{\n  \"schema_version\": 1,\n  \"id\": \"p\",\n  \"name\": \"P\",\n  \"settings\": {\n    \"width\": 1920,\n    \"height\": 1080,\n    \"frame_rate\": {\n      \"num\": 30,\n      \"den\": 1\n    },\n    \"sample_rate\": 48000\n  },\n  \"sources\": [\n    {\n      \"id\": \"v1\",\n      \"kind\": \"video\",\n      \"locator\": \"a.mp4\"\n    }\n  ],\n  \"timeline\": {\n    \"tracks\": [\n      {\n        \"id\": \"t1\",\n        \"name\": \"T1\",\n        \"kind\": \"video\",\n        \"clips\": [\n          {\n            \"id\": \"c1\",\n            \"source_id\": \"v1\",\n            \"timeline_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            },\n            \"source_range\": {\n              \"start\": 0,\n              \"end\": 2\n            },\n            \"time_map\": {\n              \"type\": \"loop\",\n              \"mode\": \"repeat\"\n            }\n          }\n        ],\n        \"transitions\": []\n      }\n    ]\n  }\n}\n",
+    "valid": true,
+    "expect": [],
+    "absent": [{ "code": "model.too_many_loop_passes" }]
+  },
+  {
+    "name": "effects-on-a-track",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [{ "op": "insert", "path": "project.timeline.tracks[0].effects", "value": [] }],
+    "valid": false,
+    "expect": [{ "code": "shape.unknown_field", "help_has": "audio.effects" }]
+  },
+  {
+    "name": "misspelt-clip-field-not-misplaced",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [
+      { "op": "insert", "path": "project.timeline.tracks[0].clips[0].effectz", "value": [] }
+    ],
+    "valid": false,
+    "expect": [{ "code": "shape.unknown_field" }],
+    "absent": [{ "help_has": "picture effects" }]
+  },
+  {
+    "name": "close-enum-value",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [{ "op": "replace", "path": "project.timeline.tracks[0].kind", "value": "captions" }],
+    "valid": false,
+    "expect": [{ "code": "shape.not_one_of", "help_has": "\"caption\"" }]
+  },
+  {
+    "name": "far-enum-value",
+    "document": "project",
+    "base": "tests/cases/builder-tutorial-project.json",
+    "edits": [{ "op": "replace", "path": "project.timeline.tracks[0].kind", "value": "subtitles" }],
+    "valid": false,
+    "expect": [{ "code": "shape.not_one_of" }],
+    "absent": [{ "help_has": "did you mean" }]
+  },
+  {
+    "name": "each-clip-reports-its-own-problem",
+    "document": "project",
+    "valid": false,
+    "errors": 2,
+    "text": "{\n  \"schema_version\": 1,\n  \"id\": \"p\",\n  \"name\": \"P\",\n  \"settings\": {\n    \"width\": 1920,\n    \"height\": 1080,\n    \"frame_rate\": {\n      \"num\": 30,\n      \"den\": 1\n    },\n    \"sample_rate\": 48000\n  },\n  \"sources\": [\n    {\n      \"id\": \"v1\",\n      \"kind\": \"video\",\n      \"locator\": \"a.mp4\"\n    }\n  ],\n  \"timeline\": {\n    \"tracks\": [\n      {\n        \"id\": \"t1\",\n        \"name\": \"T1\",\n        \"kind\": \"video\",\n        \"clips\": [\n          {\n            \"id\": \"c1\",\n            \"source_id\": \"missing-a\",\n            \"timeline_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            },\n            \"source_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            }\n          },\n          {\n            \"id\": \"c2\",\n            \"source_id\": \"missing-b\",\n            \"timeline_range\": {\n              \"start\": 120000,\n              \"end\": 240000\n            },\n            \"source_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            }\n          }\n        ],\n        \"transitions\": []\n      }\n    ]\n  }\n}\n",
+    "expect": [
+      {
+        "code": "model.unknown_clip_source",
+        "path": "project.timeline.tracks[0].clips[0].source_id"
+      },
+      {
+        "code": "model.unknown_clip_source",
+        "path": "project.timeline.tracks[0].clips[1].source_id"
+      }
+    ]
+  },
+  {
+    "name": "a-broken-source-is-told-once",
+    "document": "project",
+    "valid": false,
+    "errors": 1,
+    "text": "{\n  \"schema_version\": 1,\n  \"id\": \"p\",\n  \"name\": \"P\",\n  \"settings\": {\n    \"width\": 1920,\n    \"height\": 1080,\n    \"frame_rate\": {\n      \"num\": 30,\n      \"den\": 1\n    },\n    \"sample_rate\": 48000\n  },\n  \"sources\": [\n    {\n      \"id\": \"v1\",\n      \"kind\": \"video\",\n      \"locator\": \"\"\n    }\n  ],\n  \"timeline\": {\n    \"tracks\": [\n      {\n        \"id\": \"t1\",\n        \"name\": \"T1\",\n        \"kind\": \"video\",\n        \"clips\": [\n          {\n            \"id\": \"c1\",\n            \"source_id\": \"v1\",\n            \"timeline_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            },\n            \"source_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            }\n          }\n        ],\n        \"transitions\": []\n      }\n    ]\n  }\n}\n",
+    "expect": [{ "code": "model.empty_locator" }]
+  }
+]

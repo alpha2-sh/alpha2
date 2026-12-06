@@ -249,6 +249,39 @@ fn apple() -> ContainerBackend {
 conformance_tests!(apple());
 alpha2_reader_conformance::reader_conformance_tests!(apple());
 
+#[test]
+fn every_keyframe_of_a_phone_recording_with_open_gops_starts_a_decode() {
+    let Some(path) = std::env::var_os("ALPHA2_OPEN_GOP_RECORDING") else {
+        alpha2_test_support::skip!(
+            alpha2_test_support::Capability::SampleMedia,
+            "ALPHA2_OPEN_GOP_RECORDING names no recording"
+        );
+        return;
+    };
+    if let Err(failures) =
+        alpha2_backend_conformance::sync_samples_decode_exactly(&apple(), Path::new(&path))
+    {
+        panic!("{failures}");
+    }
+}
+
+#[test]
+fn an_h264_decode_from_a_later_sync_sample_is_exact_or_refused_as_corrupt() {
+    let outcome = alpha2_backend_conformance::sync_samples_decode_exactly(
+        &apple(),
+        &corpus("h264-open-gop.mp4"),
+    );
+    eprintln!("h264-open-gop.mp4 from each sync sample: {outcome:?}");
+    if let Err(failures) = outcome {
+        assert!(
+            failures
+                .lines()
+                .all(|failure| failure.contains("seek") && failure.contains("corrupt input")),
+            "{failures}"
+        );
+    }
+}
+
 /// Decodes the first picture of the default video track of `path`.
 fn first_picture(path: &Path) -> Result<(), String> {
     use alpha2_backend_conformance::Backend as _;

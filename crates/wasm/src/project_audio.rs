@@ -343,7 +343,10 @@ impl ProjectAudio {
                 renderer.loudness_report().map_or_else(
                     || "null".to_owned(),
                     |report| {
-                        crate::loudness::mix_report_json(&report, renderer.limiter_threshold())
+                        alpha2_engine::loudness::mix_report_json(
+                            &report,
+                            renderer.limiter_threshold(),
+                        )
                     },
                 )
             },

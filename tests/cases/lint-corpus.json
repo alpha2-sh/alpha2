@@ -2985,5 +2985,81 @@
         "time": -48000
       }
     ]
+  },
+  {
+    "name": "a-clip-shorter-than-a-frame",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 3 },
+                "source_range": { "start": 0, "end": 3 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": [
+      {
+        "kind": "off_frame_boundary",
+        "owner": { "type": "clip", "clip": "c1" },
+        "edge": "end",
+        "time": 3
+      },
+      { "kind": "sub_frame_clip", "clip": "c1" }
+    ]
+  },
+  {
+    "name": "a-clip-of-exactly-one-frame",
+    "project": {
+      "schema_version": 1,
+      "id": "lint",
+      "name": "Lint",
+      "settings": {
+        "width": 64,
+        "height": 36,
+        "frame_rate": { "num": 30, "den": 1 },
+        "sample_rate": 48000
+      },
+      "sources": [{ "id": "v1", "kind": "video", "locator": "a.mp4" }],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "Video",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": { "start": 0, "end": 4000 },
+                "source_range": { "start": 0, "end": 4000 }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    },
+    "issues": []
   }
 ]

@@ -117,7 +117,7 @@ check_clippy_android() {
   export "AR_$var=$tc/bin/llvm-ar" "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$tc/bin/${target}29-clang"
   export "BINDGEN_EXTRA_CLANG_ARGS_$var=--sysroot=$tc/sysroot"
   cargo clippy --locked "${MOBILE_PACKAGES[@]}" --all-targets --target "$target" -- -D warnings
-  cargo clippy --locked -p alpha2 -p alpha2-compose -p alpha2-host-core --all-features \
+  cargo clippy --locked -p alpha2 -p alpha2-compose -p alpha2-host-core -p alpha2-mobile --all-features \
     --all-targets --target "$target" -- -D warnings
 }
 check_check_no_default_features() {

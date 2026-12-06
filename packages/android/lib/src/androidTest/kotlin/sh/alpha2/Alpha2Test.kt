@@ -10,8 +10,12 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -20,6 +24,7 @@ import org.junit.Assume.assumeFalse
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** The library through its Kotlin API in an app process, where audio output and windows exist. */
@@ -51,6 +56,34 @@ class Alpha2Test {
             "image-source" to asset("cross_topology_parity.png"),
             "audio-source" to asset("audio-only-aac-priming.m4a"),
         )
+
+    private fun plain(value: Any?): Any? = when (value) {
+        is JSONObject -> value.keys().asSequence().associateWith { plain(value.get(it)) }
+        is JSONArray -> (0 until value.length()).map { plain(value.get(it)) }
+        is Number -> value.toDouble()
+        JSONObject.NULL -> null
+        else -> value
+    }
+
+    @Test
+    fun eachSurfaceCaseIsAnsweredWithTheEnginesReport() {
+        val cases = JSONArray(text("diagnose-surface-cases.json"))
+        assertTrue(cases.length() > 0)
+        for (index in 0 until cases.length()) {
+            val case = cases.getJSONObject(index)
+            val document = case.getString("text")
+            val options = case.getJSONObject("options").toString()
+            val answer = when (case.getString("document")) {
+                "project" -> diagnoseProject(document, options)
+                "spec" -> diagnoseSpec(document, options, emptyList())
+                "template" -> diagnoseTemplate(document, options)
+                else -> continue
+            }
+            assertEquals(case.getString("name"), plain(case.getJSONObject("report")), plain(JSONObject(answer)))
+        }
+        assertTrue(validateProject(text("host-parity-project.json")).isEmpty())
+        assertTrue(validateProject("{}").all { it.startsWith("project") })
+    }
 
     @Test
     fun capabilitiesNameTheAndroidMediaBackend() {
@@ -305,6 +338,28 @@ class Alpha2Test {
             }
         } finally {
             setDiagnosticListener(null)
+        }
+    }
+
+    @Test
+    fun thePlayersEventsFlowReportsPlayingAndPaused(): Unit = runBlocking {
+        engine().use { engine ->
+            val request = PlayerRequest(
+                projectJson = text("host-audio-export-project.json"),
+                assets = audioAssets,
+                frames = emptyMap(),
+                resources = emptyMap(),
+            )
+            Player(engine, request).use { player ->
+                val events = async { player.events().takeWhile { it !is PlayerEvent.Paused }.toList() }
+                yield()
+                player.setAudioLevels(true)
+                player.setPreviewScale(1.0f)
+                player.play()
+                player.pause()
+                val seen = withTimeout(20_000) { events.await() }
+                assertTrue("$seen", seen.firstOrNull() is PlayerEvent.Playing)
+            }
         }
     }
 }

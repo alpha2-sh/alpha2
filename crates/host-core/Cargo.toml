@@ -25,14 +25,13 @@ providers = ["engine", "dep:alpha2-extensions", "dep:bytemuck"]
 cpal-host = ["dep:cpal"]
 # Runs extractor plugins, wasm modules through wasmtime and native ones through the platform loader.
 plugins = ["engine", "dep:alpha2-plugin-abi", "dep:libloading", "dep:serde", "dep:sha2", "dep:wasmtime"]
+probe = ["dep:alpha2-assets", "dep:alpha2-model", "dep:serde", "dep:sha2"]
+effect-requests = ["engine", "dep:alpha2-gpu", "dep:serde"]
 # The native host's protocol request parsing, without the host's media stack.
 requests = [
-  "engine",
+  "effect-requests",
   "dep:alpha2-assets",
   "dep:alpha2-compose",
-  "dep:alpha2-gpu",
-  "dep:serde",
-  "dep:unicode-normalization",
   "serde_json/raw_value",
 ]
 # Decode budget and delay overrides for dependents' tests. Never enable in a product build.
@@ -63,8 +62,8 @@ png.workspace = true
 serde = { workspace = true, optional = true }
 serde_json.workspace = true
 sha2 = { version = "0.11", optional = true }
-unicode-normalization = { version = "0.1.25", optional = true }
-wasmtime = { version = "50.0.1", optional = true, default-features = false, features = ["cranelift", "pulley", "reexport-wasmparser", "runtime", "std"] }
+unicode-normalization = "0.1.25"
+wasmtime = { version = "50.0.4", optional = true, default-features = false, features = ["cranelift", "pulley", "reexport-wasmparser", "runtime", "std"] }
 wgpu = { workspace = true, optional = true }
 zune-core = "0.5.3"
 zune-jpeg = "0.5.15"

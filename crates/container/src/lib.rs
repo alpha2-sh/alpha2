@@ -26,7 +26,7 @@ mod error;
 mod matroska;
 mod mp4;
 
-pub use audio::vorbis_order;
+pub use audio::{WavWriter, vorbis_order, wave_channel_layout};
 pub use error::{DemuxError, MuxError};
 pub use matroska::{MatroskaFlavor, MatroskaReader, MatroskaWriter};
 pub use mp4::{Mp4Flavor, Mp4Reader, Mp4Writer};
@@ -239,6 +239,12 @@ pub struct Packet {
 pub trait ContainerReader: Send {
     /// The tracks, in container order.
     fn tracks(&self) -> &[TrackInfo];
+
+    /// The file's own duration when its header states one apart from its tracks (a Matroska
+    /// segment's `Duration`), as `FFmpeg` reports it.
+    fn file_duration(&self) -> Option<alpha2_time::MediaTime> {
+        None
+    }
 
     /// The index into [`Self::tracks`] of the default video track: the first enabled video
     /// track flagged default, else the first video track.

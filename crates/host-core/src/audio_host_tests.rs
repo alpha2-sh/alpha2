@@ -752,3 +752,231 @@ fn a_tap_is_written_beside_the_mix_block_for_block() {
         Err(OfflineAudioError::Engine(_))
     ));
 }
+
+#[cfg(feature = "engine")]
+const TONE_SECONDS: usize = 3;
+
+#[cfg(feature = "engine")]
+fn tone_project() -> EngineProject {
+    audio_project_with(1.0, |project| {
+        let range = alpha2_time::TimeRange::new(
+            MediaTime::ZERO,
+            MediaTime::from_seconds(i64::try_from(TONE_SECONDS).expect("seconds")),
+        )
+        .expect("range");
+        let clip = &mut project.timeline.tracks[0].clips[0];
+        clip.timeline_range = range;
+        clip.source_range = range;
+    })
+}
+
+#[cfg(feature = "engine")]
+fn tone(amplitude: f32) -> DecodedAudioSources {
+    let frames = TONE_SECONDS * 48_000;
+    let channel = (0..frames)
+        .map(|index| {
+            let phase = f32::from(u16::try_from(index % 48).expect("phase")) / 48.0;
+            amplitude * (phase * std::f32::consts::TAU).sin()
+        })
+        .collect::<Vec<_>>();
+    let mut sources = DecodedAudioSources::new();
+    sources.insert(
+        SourceId::new(String::from("tone")).expect("id"),
+        AudioBlock {
+            start_sample: 0,
+            sample_rate: 48_000,
+            speakers: alpha2_media::SpeakerLayout::STEREO,
+            channels: vec![channel.clone(), channel],
+        },
+    );
+    sources
+}
+
+#[cfg(feature = "engine")]
+fn tone_request(taps: &[alpha2_engine::AudioTap]) -> ProjectAudioRequest<'_> {
+    ProjectAudioRequest {
+        channels: 2,
+        start_sample: 0,
+        total_frames: TONE_SECONDS * 48_000,
+        block_sizes: &[4_096],
+        taps,
+    }
+}
+
+#[cfg(feature = "engine")]
+fn normalized(
+    amplitude: f32,
+    target: LoudnessTarget,
+) -> (Result<LoudnessOutcome, OfflineAudioError>, CollectSink) {
+    let mut sink = CollectSink::default();
+    let outcome = render_project_audio_normalized(
+        &tone_project(),
+        &tone_request(&[]),
+        target,
+        &mut tone(amplitude),
+        (&mut sink, &mut []),
+        &CancelToken::default(),
+    );
+    (outcome, sink)
+}
+
+#[test]
+#[cfg(feature = "engine")]
+fn a_normalized_render_measures_at_its_target() {
+    use alpha2_engine::{AudioTap, TapPoint};
+
+    let target = LoudnessTarget::new(-23.0, DEFAULT_TRUE_PEAK_CEILING_DBTP).expect("target");
+    for amplitude in [0.02, 0.5] {
+        let (outcome, sink) = normalized(amplitude, target);
+        let outcome = outcome.expect("normalized");
+        assert!(sink.finished);
+        assert_eq!(sink.samples.len(), TONE_SECONDS * 48_000);
+        let plan = outcome.applied.expect("a plan");
+        assert!(!plan.peak_limited, "{amplitude}: {plan:?}");
+        let measured = outcome.measured.integrated_lufs.expect("measured");
+        assert!((measured - -23.0).abs() > 3.0, "{amplitude}: {measured}");
+        let output = outcome
+            .output
+            .and_then(|output| output.integrated_lufs)
+            .expect("output");
+        assert!((output - -23.0).abs() < 0.2, "{amplitude}: {output}");
+        let json = outcome.to_json();
+        assert_eq!(json["targetLufs"], -23.0);
+        assert_eq!(json["applied"]["gainDb"], plan.gain_db);
+    }
+
+    let taps = [AudioTap {
+        node: alpha2_model::AudioNodeRef::Track(
+            alpha2_model::TrackId::new(String::from("a1")).expect("id"),
+        ),
+        point: TapPoint::PostFader,
+    }];
+    let (mut mix, mut stem) = (CollectSink::default(), CollectSink::default());
+    render_project_audio_normalized(
+        &tone_project(),
+        &tone_request(&taps),
+        target,
+        &mut tone(0.5),
+        (&mut mix, &mut [&mut stem]),
+        &CancelToken::default(),
+    )
+    .expect("normalized with a tap");
+    let peak = |samples: &[f32]| {
+        samples
+            .iter()
+            .fold(0.0_f32, |peak, value| peak.max(value.abs()))
+    };
+    assert!(
+        (peak(&stem.samples) - 0.5).abs() < 1.0e-3,
+        "the tap has no gain"
+    );
+    assert!(peak(&mix.samples) < 0.2, "the mix has the gain");
+}
+
+#[test]
+#[cfg(feature = "engine")]
+fn the_ceiling_limits_a_render_that_would_pass_it() {
+    let target = LoudnessTarget::new(0.0, -1.0).expect("target");
+    let (outcome, _) = normalized(0.5, target);
+    let outcome = outcome.expect("normalized");
+    let plan = outcome.applied.expect("a plan");
+    assert!(plan.peak_limited);
+    let output = outcome.output.expect("output");
+    assert!(output.integrated_lufs.expect("loudness") < -0.5);
+    assert!(
+        output.true_peak_dbtp.expect("peak") <= -1.0 + 0.05,
+        "{output:?}"
+    );
+}
+
+#[test]
+#[cfg(feature = "engine")]
+fn the_plan_is_the_one_the_browser_module_makes() {
+    let target = LoudnessTarget::new(-16.0, -2.0).expect("target");
+    let (outcome, _) = normalized(0.1, target);
+    let outcome = outcome.expect("normalized");
+    assert_eq!(
+        outcome.applied,
+        alpha2_audio::LoudnessNormalization::plan(
+            &outcome.measured,
+            target.target_lufs,
+            target.true_peak_ceiling_dbtp,
+            outcome.limiter_threshold,
+        )
+    );
+}
+
+#[cfg(feature = "engine")]
+struct CancelOnPrepare(DecodedAudioSources, CancelToken);
+
+#[cfg(feature = "engine")]
+impl AudioBlockProvider for CancelOnPrepare {
+    fn block(
+        &self,
+        source: &SourceId,
+        stream: Option<u32>,
+        start_sample: i64,
+        frames: usize,
+    ) -> Option<alpha2_media::AudioSpan<'_>> {
+        self.0.block(source, stream, start_sample, frames)
+    }
+}
+
+#[cfg(feature = "engine")]
+impl ProjectAudioSources for CancelOnPrepare {
+    fn prepare(
+        &mut self,
+        _needs: &[alpha2_engine::AudioNeed],
+        _cancel: &CancelToken,
+    ) -> Result<(), crate::audio_windows::AudioWindowError> {
+        self.1.cancel();
+        Ok(())
+    }
+}
+
+#[test]
+#[cfg(feature = "engine")]
+fn a_cancel_in_the_first_pass_writes_nothing() {
+    let cancel = CancelToken::default();
+    let mut sources = CancelOnPrepare(tone(0.5), cancel.clone());
+    let mut sink = CollectSink::default();
+    let outcome = render_project_audio_normalized(
+        &tone_project(),
+        &tone_request(&[]),
+        LoudnessTarget::new(-23.0, -1.0).expect("target"),
+        &mut sources,
+        (&mut sink, &mut []),
+        &cancel,
+    );
+    assert_eq!(
+        outcome,
+        Err(OfflineAudioError::Sink(EncodeError::Cancelled))
+    );
+    assert!(sink.starts.is_empty() && !sink.finished);
+
+    let mut sink = CollectSink::default();
+    let outcome = render_project_audio_normalized(
+        &tone_project(),
+        &tone_request(&[]),
+        LoudnessTarget::new(-23.0, -1.0).expect("target"),
+        &mut DecodedAudioSources::new(),
+        (&mut sink, &mut []),
+        &CancelToken::default(),
+    );
+    assert!(matches!(outcome, Err(OfflineAudioError::MissingSources(_))));
+    assert!(sink.starts.is_empty() && !sink.finished);
+}
+
+#[test]
+fn a_loudness_target_out_of_range_names_its_field() {
+    assert!(
+        LoudnessTarget::new(1.0, -1.0)
+            .expect_err("loud")
+            .starts_with("loudness.targetLufs")
+    );
+    assert!(
+        LoudnessTarget::new(-14.0, -21.0)
+            .expect_err("low ceiling")
+            .starts_with("loudness.truePeakCeilingDbtp")
+    );
+}

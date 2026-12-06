@@ -61,14 +61,37 @@ pub fn compose_data_schema(template: &str) -> Result<String, JsValue> {
     alpha2_compose::data_schema_json(template).map_err(|error| refused(&error))
 }
 
-/// A template's problems as a JSON list of `{path, code, message, severity}`; `data` may be
-/// empty for none.
+/// A template's problems as a JSON list of diagnostics (`schema/diagnostics.v1.schema.json`);
+/// `data` may be empty for none.
 ///
 /// # Errors
 /// Rejects text that is not JSON.
 #[wasm_bindgen(js_name = composeLint)]
 pub fn compose_lint(template: &str, data: &str, options: &str) -> Result<String, JsValue> {
     alpha2_compose::lint_json(template, data, options).map_err(|error| refused(&error))
+}
+
+/// Every problem in a compose document given as text, as a JSON diagnostics report.
+///
+/// `document` is `spec` or `template`. `options` is JSON `{fix?, text?, excerpt?, limit?,
+/// facts?, templates?, theme?}` for a spec, `{fix?, text?, excerpt?, limit?, data?, templates?}`
+/// for a template, or empty. `fonts` measure a spec's text.
+///
+/// # Errors
+/// Rejects an unknown document kind and options that do not parse, at `options`.
+#[wasm_bindgen(js_name = composeDiagnose)]
+pub fn compose_diagnose(
+    document: &str,
+    text: &str,
+    options: &str,
+    fonts: Vec<js_sys::Uint8Array>,
+) -> Result<String, JsValue> {
+    let fonts = fonts
+        .into_iter()
+        .map(|font| Arc::<[u8]>::from(font.to_vec()))
+        .collect::<Vec<_>>();
+    alpha2_compose::diagnose_json_with_fonts(document, text, options, &fonts)
+        .map_err(|error| refused(&error))
 }
 
 /// The 1st-party `alpha2/` templates, as a JSON list.

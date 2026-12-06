@@ -34,6 +34,7 @@ import type {
   Vec2,
   VisualProperties,
 } from "./generated/project-schema.js";
+import type { DiagnoseOptions, DiagnosticReport } from "./diagnostics.js";
 import { BUILTIN_EFFECT_RULES } from "./generated/builtin-effects.js";
 import { dataProblems } from "./project-data.js";
 import {
@@ -6618,6 +6619,8 @@ export type LintIssue =
       readonly kind: "motion_blur_without_motion";
       readonly owner: LintOwner;
     }
+  /** A clip on the timeline for less than one project frame. */
+  | { readonly kind: "sub_frame_clip"; readonly clip: string }
   /** A highlight over a text with no timed run (a caption track: none in any cue), which draws nothing. */
   | {
       readonly kind: "highlight_without_timed_runs";
@@ -6645,4 +6648,28 @@ export function lintProject(
   return JSON.parse(
     binding.lintProject(JSON.stringify(project)),
   ) as LintIssue[];
+}
+
+export interface DiagnoseBinding {
+  diagnoseProject(text: string, options: string): string;
+}
+
+/**
+ * Every problem the engine finds in a project document, which need not be JSON, as a report;
+ * lint findings are warnings. `report.valid` is the verdict `loadProject` gives, and an
+ * object's spans index its `JSON.stringify` text.
+ *
+ * @throws The binding's `INVALID_INPUT` error for options it does not take.
+ */
+export function diagnoseProject(
+  binding: DiagnoseBinding,
+  project: Project | string,
+  options: DiagnoseOptions = {},
+): DiagnosticReport {
+  return JSON.parse(
+    binding.diagnoseProject(
+      typeof project === "string" ? project : JSON.stringify(project),
+      JSON.stringify(options),
+    ),
+  ) as DiagnosticReport;
 }

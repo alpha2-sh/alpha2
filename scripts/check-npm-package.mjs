@@ -1,7 +1,9 @@
 // Checks the built npm packages before they are packed.
 
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const root = resolve(import.meta.dirname, "../packages/js/alpha2");
 const manifest = JSON.parse(
@@ -9,7 +11,8 @@ const manifest = JSON.parse(
 );
 for (const [subpath, target] of Object.entries(manifest.exports)) {
   if (typeof target === "string") {
-    if (!existsSync(resolve(root, target))) {
+    const path = target.includes("*") ? dirname(target) : target;
+    if (!existsSync(resolve(root, path))) {
       throw new Error(`missing export target for ${subpath}: ${target}`);
     }
     continue;
@@ -28,6 +31,7 @@ for (const [subpath, target] of Object.entries(manifest.exports)) {
 for (const requiredPath of [
   "dist",
   "wasm",
+  "schema",
   "README.md",
   "LICENSE.md",
   "THIRD_PARTY_NOTICES.md",
@@ -36,6 +40,69 @@ for (const requiredPath of [
     throw new Error(`npm package files must include ${requiredPath}`);
   }
 }
+
+const packaged = (specifier) => fileURLToPath(import.meta.resolve(specifier));
+JSON.parse(
+  readFileSync(packaged("alpha2/schema/project.v1.schema.json"), "utf8"),
+);
+const referenceIndex = JSON.parse(
+  readFileSync(packaged("alpha2/schema/reference/index.json"), "utf8"),
+);
+if (
+  !readFileSync(packaged("alpha2/schema/project.v1.d.ts"), "utf8").includes(
+    "export interface Clip ",
+  )
+) {
+  throw new Error("alpha2/schema/project.v1.d.ts does not declare Clip");
+}
+const clipGroup = referenceIndex.topics
+  .find((topic) => topic.topic === "project")
+  ?.groups.find((group) =>
+    group.definitions.some((definition) => definition.name === "Clip"),
+  );
+if (clipGroup === undefined) {
+  throw new Error("the packaged schema reference index has no Clip");
+}
+const clipFile = readFileSync(
+  packaged(`alpha2/schema/reference/${clipGroup.file}`),
+  "utf8",
+).split("\n");
+const clipStart = clipFile.indexOf("## Clip");
+const clipEnd = clipFile.findIndex(
+  (line, index) => index > clipStart && line.startsWith("## "),
+);
+if (
+  clipStart < 0 ||
+  !clipFile
+    .slice(clipStart, clipEnd)
+    .some((line) => line.startsWith("| `id` |"))
+) {
+  throw new Error(`the Clip section of ${clipGroup.file} has no id field`);
+}
+const [packed] = JSON.parse(
+  execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {
+    cwd: root,
+    encoding: "utf8",
+  }),
+);
+const packedFiles = new Set(packed.files.map((file) => file.path));
+for (const path of [
+  "dist/generated/project-schema.d.ts",
+  "schema/README.md",
+  "schema/project.v1.schema.json",
+  "schema/reference/README.md",
+  "schema/reference/index.json",
+  ...referenceIndex.topics.flatMap((topic) =>
+    topic.groups.map((group) => `schema/reference/${group.file}`),
+  ),
+]) {
+  if (!packedFiles.has(path)) {
+    throw new Error(`the packed alpha2 package lacks ${path}`);
+  }
+}
+console.log(
+  `the packed alpha2 package is ${packed.size} bytes (${packed.unpackedSize} unpacked) and carries the schema reference`,
+);
 
 const workspaceNotices = readFileSync(
   resolve(root, "../../../THIRD_PARTY_NOTICES.md"),
@@ -52,15 +119,10 @@ if (packageNotices !== workspaceNotices) {
 // Raise a budget when a feature needs it; do not contort code to fit. Keep each budget at least
 // 20% over what the pinned toolchain builds, so feature work or a compiler release does not fail.
 const wasmBudgets = {
-  // Rust 1.99.0 builds 13,295,167 bytes.
-  "alpha2_wasm_bg.wasm": 15_960_000,
-  // Rust 1.99.0 builds 149,936 bytes.
+  "alpha2_wasm_bg.wasm": 16_990_000,
   "alpha2_audio_worklet.wasm": 180_000,
-  // Rust 1.99.0 builds 5,849,319 bytes.
-  "alpha2_compose_bg.wasm": 7_020_000,
-  // Rust 1.99.0 builds 5,671,743 bytes.
+  "alpha2_compose_bg.wasm": 7_710_000,
   "alpha2_extensions_bg.wasm": 6_810_000,
-  // Rust 1.99.0 builds 6,699,588 bytes.
   "alpha2_extensions_pdf_bg.wasm": 8_100_000,
 };
 // First Chrome, Firefox and Safari per feature (webassembly.org/features.json), so a new toolchain

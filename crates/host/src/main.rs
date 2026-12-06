@@ -50,6 +50,7 @@ mod cpu_frames;
 #[cfg(all(target_os = "windows", feature = "hwencode"))]
 mod d3d12va_probe;
 mod decode;
+mod diagnose_request;
 #[cfg(all(target_os = "windows", feature = "hwdevice"))]
 mod dx12_adapters;
 mod encode;
@@ -1718,6 +1719,7 @@ fn dispatch<'scope>(
                 crate::protocol::Request::Conform(_)
                     | crate::protocol::Request::Compose(_)
                     | crate::protocol::Request::Edit(_)
+                    | crate::protocol::Request::Diagnose(_)
             ),
             Err(_) => refused_export,
         };
@@ -1861,6 +1863,9 @@ impl RequestWork {
             Ok(crate::protocol::Request::Edit(request)) => {
                 crate::compose_request::answer_edit(&request)
             }
+            Ok(crate::protocol::Request::Diagnose(request)) => {
+                crate::diagnose_request::answer(&request)
+            }
             Ok(crate::protocol::Request::Export(request)) if !request.include_video => {
                 crate::audio_export::handle(&request, policy, &mut |progress| {
                     out.send(&progress_event(&request_id, &progress))
@@ -1964,7 +1969,7 @@ fn request_start(
 ) -> (heartbeat::RequestSide, &'static str) {
     use crate::protocol::Request;
     match request {
-        Some(Request::Compose(_) | Request::Edit(_)) => {
+        Some(Request::Compose(_) | Request::Edit(_) | Request::Diagnose(_)) => {
             (heartbeat::RequestSide::Compute, "compute")
         }
         Some(Request::Capabilities { .. }) => (heartbeat::RequestSide::Output, "capabilities"),

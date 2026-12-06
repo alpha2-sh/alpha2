@@ -146,8 +146,20 @@ const { project, assets, loudness, warnings } = compileCompose(compose, spec, { 
 - Fonts are font file bytes; text needs at least one font.
 - `compileCompose` takes no templates: bind a spec's own templates with `bindTemplate` first (its `templates` option names node templates; `theme` replaces a video template's theme). Built-in `alpha2/` template nodes expand at compile time; `builtinTemplates` lists them.
 - The result's `project` is a project document; `assets` maps each source id to the path it reads, `loudness` is `null` or the spec's target (`{ target_lufs, true_peak_ceiling_dbtp }`), and `warnings` are notes for the author.
-- `templateDataSchema` gives the JSON Schema of a template's data, for a form, an API or a model to fill in, and `lintTemplate` lists a template's problems (`{ path, code, message, severity }`).
+- `templateDataSchema` gives the JSON Schema of a template's data, for a form, an API or a model to fill in, and `lintTemplate` lists a template's problems as diagnostics (`{ code, severity, level, path, message, help, fixes }`, codes `template.*`).
 - A spec, template or data that does not compile or bind throws an `Error` whose message is `path: problem`, with `path` and `problem` as properties.
+
+## Diagnostics
+
+`diagnoseProject(wasm, text)` (in `alpha2/project`), `diagnoseSpec(compose, text)` and `diagnoseTemplate(compose, text)` (in `alpha2/compose`) report every problem the engine finds in a document in one call, for an editor to underline or an agent to repair from. The text need not be JSON: a cut document, a trailing comma, comments or a Markdown code fence are reported and checking goes on. Each diagnostic has a `code` (listed in `schema/diagnostic-codes.v1.json`), a `severity`, a `path` (`project.timeline.tracks[0].clips[0].visual`), a `span` in the text, a `message`, and where it can be known `help` and `fixes`. `report.valid` is the engine's own verdict; a valid project also gets its lint as warnings.
+
+```js
+const report = diagnoseProject(wasm, text, { text: true, fix: true });
+if (!report.valid) console.log(report.text); // written for a model to read, like a compiler's output
+const repaired = report.fixed; // every fix that cannot change the meaning, applied
+```
+
+Options: `fix`, `text`, `excerpt` (each diagnostic's source text) and `limit` (50 by default); a spec also takes `facts`, `fonts`, `templates` and `theme`, and is compiled when it has its facts. The report's types are in `alpha2/diagnostics`. Switch on `code`, `severity` and `path`; messages may change between releases.
 
 ## Keyframes and curves
 
@@ -187,15 +199,17 @@ const visual = {
 | Import | What it has |
 | --- | --- |
 | `alpha2/wasm` | The engine: `init`, `WebEffectRegistry` (rendering, export, audio mixing), and the engine's functions for rate control, captions, loudness and waveforms. |
-| `alpha2/project` | The project document's types and limits, tick conversions, `validateProject`; `audioRouting` (the graph of outputs, sends and effect keys the engine mixes, and what mute and solo leave heard and mixed); `dataReferences` (where a project reads data) and `bindableProperties` (where it could, with the data kinds each place reads). |
+| `alpha2/project` | The project document's types and limits, tick conversions, `validateProject`, `diagnoseProject`; `audioRouting` (the graph of outputs, sends and effect keys the engine mixes, and what mute and solo leave heard and mixed); `dataReferences` (where a project reads data) and `bindableProperties` (where it could, with the data kinds each place reads). |
 | `alpha2/builder` | `ProjectBuilder`: documents from seconds, with generated ids. |
 | `alpha2/edit` | Editing operations on a project: split, trim, ripple, roll, slip, slide, retime, insert, overwrite, append, move. A clip on a time curve keeps its curve through each of them. |
 | `alpha2/apply-edit` | `applyEdit`: the engine's edit operations that apply data to a project (`remove_ranges`, `split_at`, `bake`), the same canonical result on every surface. |
 | `alpha2/extract`, `alpha2/plugins` | `runExtractor`: extractors of your own over a source or the timeline, decoded in the browser; `loadPlugin`: [extractor plugins](https://github.com/alpha2-sh/alpha2/blob/main/docs/plugin-abi.md) run sandboxed; `parsePluginManifest` and the `MAX_PLUGIN_*` limits. |
 | `alpha2/extractor` | The extractor contract every surface shares (`Extractor`, `ExtractorDescriptor`, `ExtractRun`, `ExtractResult`), types only, without a media library. |
-| `alpha2/compose`, `alpha2/compose-wasm` | Compose specs and templates (`loadCompose`, `composeRequirements`, `compileCompose`, `bindTemplate`, `templateDataSchema`, `lintTemplate`, `builtinTemplates`), and the wasm module they load. See [Compose](#compose). |
+| `alpha2/compose`, `alpha2/compose-wasm` | Compose specs and templates (`loadCompose`, `composeRequirements`, `compileCompose`, `bindTemplate`, `templateDataSchema`, `lintTemplate`, `diagnoseSpec`, `diagnoseTemplate`, `builtinTemplates`), and the wasm module they load. See [Compose](#compose). |
+| `alpha2/diagnostics` | The diagnostics report's types (`DiagnosticReport`, `Diagnostic`, `DiagnoseOptions`). See [Diagnostics](#diagnostics). |
 | `alpha2/captions` | SRT and WebVTT import into caption tracks; `<b>`, `<i>` and `<u>` become bold, italic and underlined runs. |
 | `alpha2/geometry` | Shape geometry for editors, from the engine's own code: item bounds, hit tests, nearest points, path lengths, trims, resampling, convert to path, motion paths. |
+| `alpha2/layers` | Where each clip of a frame lies on the canvas, from the engine's own transform: the corners of its layer and of its source's picture, whether it draws, its opacity and transform. |
 | `alpha2/curves` | Keyframe curves for editors. Curve arithmetic bit for bit as the engine's (`cubicBezierAt`, `valueCurveAt`, `curveValueAt`, `stepsAt`, `pointsAt`, `timeHandlesValid`, `timingCurveBetween`, `valueCurveBetween`), and services from the engine's own code: control points, value and velocity, range, inserting a keyframe without changing the curve, timing curve and value curve conversions, computed tangents, handles from other tools' numbers, extrapolation written out as keyframes, the angle of a position's path, a position on a path written as keyframes, named easings and springs. For a clip's time curve: a curve from speed points, source time and speed at a time, the curve's segments, a clip's stretches, an inserted keyframe, computed tangents, and the source time of a timeline time and back for every time map. |
 | `alpha2/layout` | Layout generators: `measureLayout` (where every box lies and what overflows, laid out with the engine's fonts, pixels those of the project canvas) and a builder from CSS-like props, flexbox and grid. See [docs/layout.md](https://github.com/alpha2-sh/alpha2/blob/main/docs/layout.md). |
 | `alpha2/effects` | Effect, transition and generator definitions and the built-in catalog's types; `RuntimeEffectRegistry`, a typed wrapper for registering WGSL effects and effect resources at run time. |
@@ -221,6 +235,8 @@ const visual = {
 | `alpha2/audio-timeline`, `alpha2/audio-worklet`, `alpha2/audio-worklet-processor` | Real-time audio: the shared ring, its pump, and the AudioWorklet and its processor module. |
 | `alpha2/loudness`, `alpha2/waveform` | Loudness measurement and normalization; waveform summaries. |
 | `alpha2/robustness` | Browser capability detection. |
+| `alpha2/schema/*` | The engine's JSON Schemas and catalogs (`project.v1.schema.json`, `compose-core.v1.schema.json`, `compose.v1.schema.json`, `effects.v1.json`, `project-limits.v1.json`, `easing-presets.v1.json`, `plugin-manifest.v1.json`) and the schema reference (`schema/reference/`: `index.json`, `index.md` and one Markdown file per group, written to be read by a person or a model; its README says how to look a name up). Files, not modules: read one with `fs` at `fileURLToPath(import.meta.resolve("alpha2/schema/reference/index.json"))` in Node, or as a bundler's asset import. |
+| `alpha2/schema/project.v1.d.ts` | The project document's types as one TypeScript declaration file, the text of `alpha2/project`'s generated types. |
 | `alpha2` | `alpha2/assets`, `audio`, `audio-timeline`, `audio-worker`, `audio-worklet`, `compose`, `containers`, `effects`, `exporter`, `export-metrics`, `extensions`, `frame-supply`, `gpu-recovery`, `hdr-frames`, `loudness`, `media`, `player`, `project`, `rate-control`, `renderer-choice`, `robustness`, `text`, `waveform` and `worker` in one import. |
 
 Each module's declarations document its API.

@@ -3,6 +3,11 @@
  * so a spec compiles to the same bytes here as in Python or on a server.
  */
 
+import type {
+  Diagnostic,
+  DiagnoseOptions,
+  DiagnosticReport,
+} from "./diagnostics.js";
 import { WasmModule, type WasmBindgenGlue } from "./wasm-module.js";
 
 /** The binding functions {@link loadCompose} returns. */
@@ -12,6 +17,12 @@ export interface ComposeBinding {
   composeBind(document: string, data: string, options: string): string;
   composeDataSchema(template: string): string;
   composeLint(template: string, data: string, options: string): string;
+  composeDiagnose(
+    document: string,
+    text: string,
+    options: string,
+    fonts: Uint8Array[],
+  ): string;
   composeTemplates(): string;
 }
 
@@ -65,14 +76,6 @@ export interface CompiledCompose {
   readonly assets: Readonly<Record<string, string>>;
   readonly loudness: unknown;
   readonly warnings: readonly string[];
-}
-
-/** A problem `lintTemplate` finds. */
-export interface TemplateIssue {
-  readonly path: string;
-  readonly code: string;
-  readonly message: string;
-  readonly severity: "error" | "warning";
 }
 
 /** What binding takes besides the template and its data. */
@@ -158,23 +161,85 @@ export function templateDataSchema(
 }
 
 /**
- * Lists `template`'s problems. It flags unknown or unused parameters, and literal files, colors
- * and words a template takes from its data and theme. It also checks that it binds (to `data`,
- * or to sample data) into a spec that parses.
+ * `template`'s problems as `template.*` diagnostics, at paths into the template
+ * (`template.params[0]`) or the data (`data.title`). Without `data` it binds sample data.
  */
 export function lintTemplate(
   binding: ComposeBinding,
   template: ComposeDocument,
   data?: Readonly<Record<string, unknown>>,
   options: Pick<BindOptions, "templates"> = {},
-): TemplateIssue[] {
+): Diagnostic[] {
   return JSON.parse(
     binding.composeLint(
       JSON.stringify(template),
       data === undefined ? "" : JSON.stringify(data),
       JSON.stringify(options),
     ),
-  ) as TemplateIssue[];
+  ) as Diagnostic[];
+}
+
+/** What a spec's diagnosis takes besides {@link DiagnoseOptions}. */
+export interface SpecDiagnoseOptions extends DiagnoseOptions {
+  /** Facts about the spec's files; with them the spec is also compiled. */
+  readonly facts?: ComposeFacts;
+  /** Font files its text is measured with when it compiles, in fallback order. */
+  readonly fonts?: Uint8Array[];
+  /** Node templates the spec names, besides the built-in `alpha2/` ones. */
+  readonly templates?: readonly ComposeDocument[];
+  /** A theme replacing the one the spec names. */
+  readonly theme?: string | Readonly<Record<string, unknown>>;
+}
+
+/** What a template's diagnosis takes besides {@link DiagnoseOptions}. */
+export interface TemplateDiagnoseOptions extends DiagnoseOptions {
+  /** Data to bind the template to; sample data when absent. */
+  readonly data?: Readonly<Record<string, unknown>>;
+  /** Node templates the template names, besides the built-in `alpha2/` ones. */
+  readonly templates?: readonly ComposeDocument[];
+}
+
+/**
+ * Every problem in a compose spec, which need not be JSON, as a report. Without `facts` a spec
+ * that names files is not compiled. An object's spans index its `JSON.stringify` text.
+ *
+ * @throws The binding's `INVALID_INPUT` error for options it does not take.
+ */
+export function diagnoseSpec(
+  binding: ComposeBinding,
+  spec: ComposeDocument | string,
+  options: SpecDiagnoseOptions = {},
+): DiagnosticReport {
+  const { fonts = [], ...rest } = options;
+  return JSON.parse(
+    binding.composeDiagnose(
+      "spec",
+      typeof spec === "string" ? spec : JSON.stringify(spec),
+      JSON.stringify(rest),
+      fonts,
+    ),
+  ) as DiagnosticReport;
+}
+
+/**
+ * Every problem in a compose template, which need not be JSON, as a report. An object's spans
+ * index its `JSON.stringify` text.
+ *
+ * @throws The binding's `INVALID_INPUT` error for options it does not take.
+ */
+export function diagnoseTemplate(
+  binding: ComposeBinding,
+  template: ComposeDocument | string,
+  options: TemplateDiagnoseOptions = {},
+): DiagnosticReport {
+  return JSON.parse(
+    binding.composeDiagnose(
+      "template",
+      typeof template === "string" ? template : JSON.stringify(template),
+      JSON.stringify(options),
+      [],
+    ),
+  ) as DiagnosticReport;
 }
 
 /** The built-in `alpha2/` templates. */

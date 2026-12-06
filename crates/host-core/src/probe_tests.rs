@@ -1,0 +1,236 @@
+use alpha2_media::CancelToken;
+use alpha2_test_support::corpus;
+use serde_json::Value;
+
+use super::*;
+
+fn probe(name: &str) -> MediaProbe {
+    probe_file(&corpus(name), false, &CancelToken::default())
+        .unwrap_or_else(|error| panic!("{name}: {error}"))
+}
+
+fn shown(probe: &MediaProbe) -> Option<(u32, u32)> {
+    let video = probe.fingerprint.streams.as_ref()?.video.as_ref()?;
+    Some((video.width, video.height))
+}
+
+fn measured_rate(probe: &MediaProbe) -> Option<FrameRate> {
+    probe
+        .fingerprint
+        .streams
+        .as_ref()?
+        .video
+        .as_ref()?
+        .frame_rate
+}
+
+#[test]
+fn the_probe_records_what_the_evidence_corpus_pins() {
+    let cases: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/cases/media-evidence-corpus.json"),
+        )
+        .expect("corpus"),
+    )
+    .expect("JSON");
+    for case in cases["files"].as_array().expect("files") {
+        let name = case["file"].as_str().expect("file");
+        let probed = probe_file(&corpus(name), false, &CancelToken::default());
+        if Path::new(name)
+            .extension()
+            .is_some_and(|extension| extension == "ts")
+        {
+            assert!(
+                matches!(probed, Err(ProbeError::Unsupported(_))),
+                "{name}: {probed:?}"
+            );
+            continue;
+        }
+        let probed = probed.unwrap_or_else(|error| panic!("{name}: {error}"));
+        let pinned = case["frame_rate"].as_object().map(|rate| {
+            FrameRate::new(
+                u32::try_from(rate["num"].as_u64().expect("num")).expect("u32"),
+                u32::try_from(rate["den"].as_u64().expect("den")).expect("u32"),
+            )
+            .expect("rate")
+        });
+        assert_eq!(measured_rate(&probed), pinned, "{name}: frame rate");
+        assert_eq!(
+            probed.fingerprint.duration_ticks,
+            case["duration_ticks"].as_i64(),
+            "{name}: duration"
+        );
+        let size = case["size"].as_object().map(|size| {
+            (
+                u32::try_from(size["width"].as_u64().expect("width")).expect("u32"),
+                u32::try_from(size["height"].as_u64().expect("height")).expect("u32"),
+            )
+        });
+        assert_eq!(shown(&probed), size, "{name}: size");
+    }
+}
+
+#[test]
+fn a_rotated_anamorphic_stream_has_its_displayed_size() {
+    for (name, size) in [
+        ("sar-16-15.mp4", (64, 48)),
+        ("sar-16-15-rotation.mp4", (48, 64)),
+        ("rotation.mp4", (48, 64)),
+        ("h264-bt709-vui-sar.mp4", (171, 96)),
+    ] {
+        assert_eq!(shown(&probe(name)), Some(size), "{name}");
+    }
+    let turned = probe("sar-16-15-rotation.mp4");
+    let video = turned.tracks[0].video.as_ref().expect("video");
+    assert_eq!((video.coded_width, video.coded_height), (60, 48));
+    assert_eq!(video.rotation, 270);
+    assert_eq!(video.sample_aspect_ratio, Some(Ratio { num: 16, den: 15 }));
+}
+
+#[test]
+fn a_still_has_its_size_and_nothing_else() {
+    let mut names = (1..=8)
+        .map(|value| format!("exif-orientation-{value}.jpg"))
+        .collect::<Vec<_>>();
+    names.extend([
+        "parity-image.png".into(),
+        "webp-lossy-alpha-37x20.webp".into(),
+    ]);
+    for name in names {
+        let still = probe(&name);
+        let size = match name.as_str() {
+            "parity-image.png" => (96, 64),
+            "webp-lossy-alpha-37x20.webp" => (37, 20),
+            _ => (64, 48),
+        };
+        assert_eq!(still.kind, ProbedKind::Image, "{name}");
+        assert_eq!(
+            still.fingerprint.streams,
+            Some(StreamTopology {
+                video: Some(VideoStreamShape::new(size.0, size.1, None)),
+                audio: None,
+            }),
+            "{name}"
+        );
+        assert_eq!(still.fingerprint.duration_ticks, None, "{name}");
+        assert_eq!(still.fingerprint.color, None, "{name}");
+        assert_eq!(still.fingerprint.content_sha256, None, "{name}");
+        assert!(still.fingerprint.byte_length.is_some(), "{name}");
+        assert!(!still.has_audio && still.audio_streams.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn the_hash_is_the_files_sha256_and_a_cancel_stops_it() {
+    let path = corpus("parity-image.png");
+    let hashed = probe_file(&path, true, &CancelToken::default()).expect("probe");
+    assert_eq!(
+        hashed.fingerprint.content_sha256.as_deref(),
+        Some("d1275efe63eb27c67ad5fdfcd7b0c56d096579371c1e02708061d1764cea17fe")
+    );
+    let cancelled = CancelToken::default();
+    cancelled.cancel();
+    assert_eq!(sha256(&path, &cancelled), Err(ProbeError::Cancelled));
+    assert_eq!(
+        probe_file(&corpus("vfr.mp4"), false, &cancelled),
+        Err(ProbeError::Cancelled)
+    );
+}
+
+#[test]
+fn the_facts_list_bit_depth_color_and_the_nominal_rate() {
+    let hdr = probe("hevc-main10-hlg.mp4");
+    let video = hdr.tracks[0].video.as_ref().expect("video");
+    assert_eq!(hdr.tracks[0].codec, "hevc");
+    assert_eq!(video.bit_depth, Some(10));
+    assert_eq!(video.color, hdr.fingerprint.color);
+    assert!(video.color.is_some());
+    assert_eq!(video.nominal_frame_rate, FrameRate::new(30, 1).ok());
+    assert_eq!(
+        probe("h264-bt709-copy.mp4").tracks[0]
+            .video
+            .as_ref()
+            .expect("video")
+            .bit_depth,
+        Some(8)
+    );
+    assert_eq!(
+        probe("h264-high10.mp4").tracks[0]
+            .video
+            .as_ref()
+            .expect("video")
+            .bit_depth,
+        Some(10)
+    );
+
+    let variable = probe("vfr.mp4");
+    assert_eq!(
+        variable.tracks[0]
+            .video
+            .as_ref()
+            .expect("video")
+            .nominal_frame_rate,
+        None
+    );
+    assert_eq!(measured_rate(&variable), FrameRate::new(12, 1).ok());
+}
+
+#[test]
+fn audio_streams_are_listed_with_the_default_and_the_kind_follows_the_tracks() {
+    let two = probe("audio-two-streams.mov");
+    assert_eq!(two.kind, ProbedKind::Audio);
+    assert!(two.has_audio);
+    assert_eq!(two.audio_streams.len(), 2);
+    assert_eq!(
+        two.audio_streams
+            .iter()
+            .filter(|stream| stream.default)
+            .count(),
+        1
+    );
+    let value = serde_json::to_value(&two).expect("JSON");
+    assert_eq!(value["kind"], "audio");
+    assert_eq!(value["hasAudio"], true);
+    assert!(value["audioStreams"][0]["channels"].as_u64().is_some());
+    assert!(
+        value["fingerprint"]["streams"]["audio"]["sample_rate"]
+            .as_u64()
+            .is_some()
+    );
+    assert_eq!(probe("video-only.mp4").kind, ProbedKind::Video);
+    assert!(!probe("video-only.mp4").has_audio);
+}
+
+#[test]
+fn audio_no_host_decodes_is_listed_but_not_in_the_fingerprint() {
+    let undecodable = probe("audio-undecodable.mp4");
+    assert!(!undecodable.has_audio);
+    assert_eq!(
+        undecodable
+            .fingerprint
+            .streams
+            .as_ref()
+            .and_then(|streams| streams.audio.as_ref()),
+        None
+    );
+    assert_eq!(undecodable.audio_streams.len(), 1);
+    assert!(!undecodable.audio_streams[0].default);
+}
+
+#[test]
+fn a_missing_or_unread_file_says_why() {
+    let cancel = CancelToken::default();
+    assert_eq!(
+        probe_file(Path::new("/nonexistent/alpha2/clip.mp4"), false, &cancel),
+        Err(ProbeError::Missing)
+    );
+    assert!(matches!(
+        probe_file(&corpus("odd-dimensions.avi"), false, &cancel),
+        Err(ProbeError::Unsupported(_))
+    ));
+    assert!(matches!(
+        probe_file(&corpus("MANIFEST.md"), false, &cancel),
+        Err(ProbeError::Unsupported(_))
+    ));
+}

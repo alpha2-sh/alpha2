@@ -83,9 +83,17 @@
     "description": "The OpenH264 runtime.",
     "probe": "alpha2_native::openh264_status() is Available"
   },
+  "hardware-gpu": {
+    "description": "A GPU that is not a software rasterizer.",
+    "probe": "the session's capabilities report gpu.softwareRasterizer false"
+  },
   "window-present": {
     "description": "A GPU that presents to the platform's native windows (an app's surface or layer).",
     "probe": "a Player attached to a native window presents its first frame instead of refusing the window"
+  },
+  "audio-output": {
+    "description": "An audio output device this process may open, which a preview's sound plays on.",
+    "probe": "a playing Player of a project with sound reports is_sounding within 3 s"
   },
   "webm-encode": {
     "description": "A VP9 or AV1 video encoder, which WebM output needs.",
@@ -232,8 +240,8 @@
     "probe": "reopen_for_ahb_import accepts the product GPU and a hardware decoder renders the fixture into a GPU-sampled image reader"
   },
   "mediacodec-encode-hevc": {
-    "description": "A MediaCodec HEVC encoder.",
-    "probe": "AndroidVideoEncoders::available_codecs() lists hevc"
+    "description": "A MediaCodec HEVC encoder that takes 8-bit 3840x2160 and 10-bit input.",
+    "probe": "AndroidVideoEncoders::available_codecs() lists hevc and an HEVC export at 3840x2160 or 10 bits finds an encoder"
   },
   "mediacodec-encode-vp9": {
     "description": "A MediaCodec VP9 encoder.",
@@ -242,5 +250,13 @@
   "mediacodec-encode-av1": {
     "description": "A MediaCodec AV1 encoder.",
     "probe": "AndroidVideoEncoders::available_codecs() lists av1"
+  },
+  "sample-media": {
+    "description": "A media file outside the corpus that an environment variable names.",
+    "probe": "the variable the test names is set to a readable file"
+  },
+  "packed-plugins": {
+    "description": "The first-party wasm plugins packed in the directory ALPHA2_PLUGINS_DIR names.",
+    "probe": "ALPHA2_PLUGINS_DIR is set and holds first-party/<name>/manifest.json (scripts/pack-plugins.sh <dir> --no-native)"
   }
 }

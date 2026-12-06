@@ -4,7 +4,7 @@ alpha2's native programs come as archives on the [GitHub Releases page](https://
 
 ## Archives
 
-Each release has one archive per target, `alpha2-<version>-<target>-bundled.tar.gz` (`.zip` on Windows), and `checksums.sha256` with the SHA-256 of every archive. The targets are `linux-x64` and `linux-arm64` (glibc 2.35 or later; not musl), `macos-arm64` (macOS 11 or later; an x64 process under Rosetta uses it too) and `win-x64`.
+Each release has one archive per target, `alpha2-<version>-<target>-bundled.tar.gz` (`.zip` on Windows), `alpha2-<version>-schema.tar.gz` with the engine's JSON Schemas and the schema reference (the tree an archive holds in `share/alpha2/schema/`), and `checksums.sha256` with the SHA-256 of every archive. The targets are `linux-x64` and `linux-arm64` (glibc 2.35 or later; not musl), `macos-arm64` (macOS 11 or later; an x64 process under Rosetta uses it too) and `win-x64`.
 
 An archive carries the LGPL FFmpeg shared libraries (`libavcodec`, `libavdevice`, `libavfilter`, `libavformat`, `libavutil`, `libswresample`, `libswscale`) and loads them from the archive: from `lib/` on Linux and macOS, from `bin/` beside the programs on Windows. To use a system FFmpeg 8 instead, build the host from source (`cargo install alpha2-host` with FFmpeg 8 development files).
 
@@ -14,9 +14,13 @@ An archive unpacks into one directory:
 alpha2-<version>-<target>-bundled/
   bin/alpha2          the media command (alpha2.exe on Windows)
   bin/alpha2-host     the project renderer (alpha2-host.exe on Windows)
+  bin/*.dll           the FFmpeg libraries and dxcompiler.dll (Windows)
+  bin/*.pdb           debug symbols of both programs (Windows)
   lib/                the FFmpeg libraries (Linux and macOS)
   compliance/         FFmpeg runtime lock, build configuration, source location, notices
-  licenses/           license texts of FFmpeg, the libraries it is built with, and the Rust crates
+  licenses/           license texts of FFmpeg, the libraries it is built with, the Rust crates,
+                      and on Windows the DirectX Shader Compiler
+  share/alpha2/schema/  the engine's JSON Schemas and the schema reference (see schema/README.md)
   LICENSE.md
 ```
 
@@ -71,14 +75,14 @@ There is no macOS x64 archive: an Intel Mac has no host.
   alpha2-host export --project project.json --asset image-1=image.png --out tutorial.mp4
   ```
 
-  Each `--asset <source-id>=<path>` gives the file of one source of the project, or an `https:` URL it is read from by range when the host is started with `--media-origins` listing its origin (below). The output must not exist yet: the export writes `<stem>.a2partial.<ext>` beside it and moves that into place, without replacing a file, when it is finished; a finished file that cannot be moved there is kept beside it as `<stem>.a2kept.<ext>`. `--start-ticks` and `--end-ticks` choose the range (the whole timeline by default), `--frame-rate <num>/<den>` the output rate (the project's by default), the output's extension (`.mp4`, `.mov`, `.mkv`, `.webm`) or `--container` the container, `--video-codec` and `--audio-codec` the codecs (the container's by default: H.264 and AAC, or VP9 and Opus for WebM), `--video-quality` a level (`very-low`, `low`, `medium`, `high`, `very-high`) or a bitrate in bits per second, and `--no-audio` leaves the audio out.
+  Each `--asset <source-id>=<path>` gives the file of one source of the project, or an `https:` URL it is read from by range when the host is started with `--media-origins` listing its origin (below). The output must not exist yet unless `--overwrite` is given, which replaces a regular file there: the export writes `<stem>.a2partial.<ext>` beside it and moves that into place when it is finished, replacing a file only with `--overwrite`; a finished file that cannot be moved there is kept beside it as `<stem>.a2kept.<ext>`. `--start-ticks` and `--end-ticks` choose the range (the whole timeline by default), `--frame-rate <num>/<den>` the output rate (the project's by default), the output's extension (`.mp4`, `.mov`, `.mkv`, `.webm`) or `--container` the container, `--video-codec` and `--audio-codec` the codecs (the container's by default: H.264 and AAC, or VP9 and Opus for WebM), `--video-quality` a level (`very-low`, `low`, `medium`, `high`, `very-high`) or a bitrate in bits per second, and `--no-audio` leaves the audio out. The other flags set the [export request](host-protocol.md#export) field of the same meaning: `--proxy <source-id>=<path>` `proxies`, `--frames <source-id>=<path>,...` `frames` (an empty path for a gap), `--media` `media`, `--font` `fonts`, `--effect-asset <resource-id>=<path>` `effectAssets`, `--alpha` `alpha`, `--bit-depth` `bitDepth`, `--input-policy` `inputPolicy`, `--strategy` `strategy`, `--video-quantizer` the `quantizer` of `videoQuality` (with a bitrate as `--video-quality`), `--audio-quality` `audioQuality`, `--loudness-target` and `--true-peak-ceiling` `loudness`, `--render-cache`, `--render-cache-quota` and `--render-cache-backlog` `renderCache`, and `--remote-content-hash` `remoteContentHash`.
 - `--no-video` writes the mix alone and opens no renderer or GPU device, so it runs on a machine without a GPU. The output is then an MP4 (`.mp4`, or `.m4a`, whose major brand is `M4A`), MOV, Matroska or WebM file with one audio stream, or a WAVE file (`.wav`) of 32-bit float PCM, or with `--audio-codec pcm-s24` or `pcm-s16` of integer PCM (rounded to the nearest integer, a tie to the even one, clipped, not dithered). `--stem track:<id>=<path>` or `--stem bus:<id>=<path>`, with or without `--no-video` and up to 32 times, also writes that track's or bus's signal over the same range as an audio file of its own, in the container its extension names; `:pre` after the id (`bus:music:pre=music.wav`) reads it before its fader and pan. A stem is taken before the master: it carries no master effects, loudness normalization or limiter.
 
   ```sh
   alpha2-host export --project project.json --asset voice=voice.wav --asset music=music.flac \
     --no-video --out mix.wav --stem bus:music=music-stem.wav
   ```
-- `alpha2-host conform` checks a project's media without rendering: it prints what each source would read and what is missing or unusable, and exits with status 1 when something blocks the export.
+- `alpha2-host conform` checks a project's media without rendering: it prints what each source would read and what is missing or unusable, and exits with status 1 when something blocks the export. `--proxy`, `--purpose` and `--remote-content-hash` set the [`conform` request](host-protocol.md#conform)'s `proxies`, `purpose` and `remoteContentHash`.
 - The project (`--project`), effects (`--effects`) and `.cube` LUT files are read as UTF-8, with or without a byte order mark, or as UTF-16 when they start with its byte order mark (what Windows PowerShell 5.1's `Out-File` writes). A file in a legacy code page fails with `INVALID_INPUT` naming the file and the first byte that is not UTF-8; a project file that cannot be read fails with `IO_ERROR` naming it. `python -m alpha2` and the editor read project and caption files by the same rule.
 - `alpha2-host probe-gpu-encode [<width> [<height>]]` reports whether the GPU-resident encode path opens and encodes a test frame at that size (1920x1080 by default; on Windows, on every adapter). It is a diagnostic for support cases.
 - `alpha2-host serve` reads requests on standard input and answers on standard output in length-prefixed frames, each a JSON header and binary attachments: the [host protocol](host-protocol.md). On Linux with glibc it caps the C allocator at two arenas unless `MALLOC_ARENA_MAX` is set, since glibc's per-thread arenas grow a long-lived process that starts threads for every request. The CPU renderer keeps frame buffers between the frames of a request and frees them when the request ends.
@@ -115,7 +119,7 @@ A container sees the GPU only through the driver files its runtime mounts. With 
 
 ### Hardware decoding and encoding
 
-`alpha2-host` decodes video in one of three modes, chosen when it starts: `software` decodes every frame on the CPU; `auto` decodes on the GPU where the device and the stream allow it and on the CPU otherwise; `hardware-required` fails instead of decoding a frame on the CPU. The default is `auto`. `export` and `conform` take `--video-decode <mode>`; `@alpha2-sh/node` takes the `videoDecode` option.
+`alpha2-host` decodes video in one of three modes, chosen when it starts: `software` decodes every frame on the CPU; `auto` decodes on the GPU where the device and the stream allow it and on the CPU otherwise; `hardware-required` fails instead of decoding a frame on the CPU. The default is `auto`. `export` and `conform` take `--video-decode <mode>`, and without it, like `serve`, read `ALPHA2_VIDEO_DECODE`; `@alpha2-sh/node` takes the `videoDecode` option.
 
 A source with alpha decodes in hardware wherever that loses nothing a software decode keeps. VP9 with alpha (WebM's `alpha_mode` 1) decodes its colour like any VP9 stream, in hardware where the device decodes VP9, and the alpha stream its blocks carry on the CPU beside it with FFmpeg's own `vp9`; `hardware-required` refuses such a source, since its alpha plane decodes on the CPU. HEVC with an auxiliary alpha layer decodes its base layer opaque in hardware and in software alike, except on VideoToolbox, which returns that base layer range-converted and so leaves it to software; the export's `decodeDiagnostics` reports the alpha dropped. A format whose own planes carry alpha (ProRes 4444, QuickTime Animation, PNG) decodes in software. A source refused a hardware session for its alpha in either case is counted under `alphaChannel` in `performance.hardwareFallbackReasons`.
 
@@ -139,7 +143,7 @@ With fewer sessions than videos read at once, the videos take turns: when a sess
 
 ### Encoders
 
-The pinned FFmpeg runtime encodes on the CPU with `libvpx-vp9` (VP9), `libsvtav1` (AV1), `mpeg4` (MPEG-4 Part 2), `aac` and `libopus` (Opus), so a host without a GPU encoder still writes VP9 or AV1 in MP4, Matroska or WebM. VP9 and AV1 run at one fixed speed setting each, so the quality level chooses only the rate; software AV1 is slow at 4K.
+The pinned FFmpeg runtime encodes on the CPU with `libvpx-vp9` (VP9), `libsvtav1` (AV1), `mpeg4` (MPEG-4 Part 2), `prores_ks` (ProRes), `aac` and `libopus` (Opus), so a host without a GPU encoder still writes VP9 or AV1 in MP4, Matroska or WebM, and ProRes in MOV. VP9 and AV1 run at one fixed speed setting each, so the quality level chooses only the rate; software AV1 is slow at 4K.
 
 The runtime is LGPL and has no software H.264 encoder of its own. H.264 (the default codec of MP4, MOV and Matroska) and HEVC come from:
 
@@ -199,6 +203,7 @@ Three more commands are diagnostics for support cases: `alpha2 probe-encoders [w
 - The build finds FFmpeg with pkg-config; `FFMPEG_PKG_CONFIG_PATH` names the `lib/pkgconfig` directory of another FFmpeg. On Windows it needs `FFMPEG_LIBS_DIR` and `FFMPEG_INCLUDE_DIR`, and `FFMPEG_LINK_MODE=dynamic`: without it the build links those libraries statically.
 - The FFmpeg must be version 8 (libavutil 60, libavcodec 62).
 - The programs link FFmpeg's shared libraries. On Linux the system loader must find them, on macOS they are found where pkg-config said they were, and on Windows their DLLs must be on `PATH`.
+- On Windows `alpha2-host` compiles its DX12 shaders with DXC and refuses to start without it: `ALPHA2_DXC_PATH` names a `dxcompiler.dll`, else it loads the one beside `alpha2-host.exe`, as an archive ships it.
 
 The archives are the way to get the programs with the FFmpeg runtime alpha2 is released with.
 
@@ -211,3 +216,4 @@ Each archive's `compliance/` directory holds:
 - `SOURCE.md`: where to get the corresponding FFmpeg source and the patches applied to it.
 - `FFMPEG-RUNTIME.toml`: the lock file of the FFmpeg runtime the archive was built with (version, source checksum, build configuration, library names, checksums).
 - the FFmpeg build's configuration report, the dynamic libraries each program links (`DYNAMIC-LIBRARIES.txt`), the Rust toolchain (`TOOLCHAIN.txt`), and alpha2's third-party notices (`THIRD_PARTY_NOTICES.md`).
+- `DXC.toml` (Windows): the DirectX Shader Compiler release `dxcompiler.dll` comes from, with the checksums of the DLL and its license texts.

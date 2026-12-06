@@ -11,15 +11,15 @@ Every target runs the same rendering code, so a project renders the same in a br
 | A browser app that previews and exports, decoding and encoding the media itself | [`alpha2`](packages/js/alpha2/README.md) (npm) |
 | A browser editor: documents, commands, undo, and a preview and export bridge | [`@alpha2-sh/editor`](packages/js/editor/README.md) (npm) |
 | A React canvas over the `alpha2` browser player | [`@alpha2-sh/react`](packages/js/react/README.md) (npm) |
-| MP4, MOV, MKV or WebM export from Node.js or Electron | [`@alpha2-sh/node`](packages/js/node/README.md) (npm) and `alpha2-host` |
-| MP4, MOV, MKV or WebM export from any other language | `alpha2-host serve` and its [stdio protocol](docs/host-protocol.md) |
+| MP4, MOV, MKV, WebM or WAV export from Node.js or Electron | [`@alpha2-sh/node`](packages/js/node/README.md) (npm) and `alpha2-host` |
+| MP4, MOV, MKV, WebM or WAV export from any other language | `alpha2-host serve` and its [stdio protocol](docs/host-protocol.md) |
 | Building, validating and exporting projects from Python | [`alpha2`](packages/python/alpha2/README.md) (PyPI) and `alpha2-host` |
 | A Rust program | [`alpha2`](crates/alpha2/README.md) (crate) |
-| An iOS or Android app (preview) | the mobile library, built from source: [Android](packages/android/README.md), [Swift](packages/swift/README.md); no package is published |
+| An iOS or Android app (preview) | the mobile library, from the GitHub release or built from source: [Android](packages/android/README.md) (AAR), [Swift](packages/swift/README.md) (Swift package), each also built with extractor plugins; not in a registry |
 
 ## Quick start
 
-Each example renders the same project, one second of one image at 1280x720 and 30 fps. Times are in ticks, 120,000 to the second; the format is [`schema/project.v1.schema.json`](schema/project.v1.schema.json).
+Each example renders the same project, one second of one image at 1280x720 and 30 fps. Times are in ticks, 120,000 to the second; the format is [`schema/project.v1.schema.json`](schema/project.v1.schema.json), and [`schema/reference/`](schema/reference/README.md) is the same document, the compose spec and the built-in effects written to be read, by a person or a model, a definition at a time. [`docs/diagnostics.md`](docs/diagnostics.md) describes `diagnose`, which answers every problem of a project or a compose spec at once, with its place and what to write instead.
 
 ```json
 {
@@ -71,7 +71,7 @@ engine.renderAt(0n); // draws the frame at time 0
 
 ### Native
 
-Native export runs `alpha2-host`, which renders on the GPU, or on the CPU where there is none, and decodes and encodes with FFmpeg 8: MP4 with H.264 video and AAC audio by default, and MOV, Matroska or WebM (VP9 or AV1 with Opus) when the output's extension or `container` says so. Get it one of four ways:
+Native export runs `alpha2-host`, which renders on the GPU, or on the CPU where there is none, and decodes and encodes with FFmpeg 8: MP4 with H.264 video and AAC audio by default, and MOV, Matroska or WebM (VP9 or AV1 with Opus) when the output's extension or `container` says so, or the sound alone to one of those or to WAVE. Get it one of four ways:
 
 - **Fetch** it for Node.js with `npx @alpha2-sh/node install`, which unpacks the release archive of the package's version into a cache where `@alpha2-sh/node` finds it. It checks the archive against the SHA-256 the published package pins for it, so a mirror cannot substitute one.
 - **Download** an archive from the [Releases page](https://github.com/alpha2-sh/alpha2/releases). `alpha2-<version>-<target>-bundled` carries its FFmpeg. Each archive has a build provenance attestation: `gh attestation verify <archive> --repo alpha2-sh/alpha2` checks it. On macOS a browser download is quarantined and the clients refuse it: run `xattr -dr com.apple.quarantine <unpacked dir>`, or download with `curl -LO`. To use a system FFmpeg 8 instead, build the host from source (`cargo install alpha2-host`).
@@ -126,8 +126,8 @@ Each `--asset` gives the file of the project source with that id. [`docs/native.
 | macOS (Apple silicon; x64 under Rosetta uses the arm64 host) | Metal | VideoToolbox | `macos-arm64` |
 | Windows x64 | Direct3D 12 | D3D12VA | `win-x64` |
 | Windows on ARM | not supported | | none |
-| iOS 17 or later (preview) | Metal | VideoToolbox | none; built from source |
-| Android API 29 or later (preview) | Vulkan | MediaCodec | none; built from source |
+| iOS 17 or later (preview) | Metal | VideoToolbox | `alpha2-swift-<version>.zip`, `Alpha2FFI-<version>.xcframework.zip`; with plugins `alpha2-swift-<version>-plugins.zip`, `Alpha2FFI-<version>-plugins.xcframework.zip` |
+| Android API 29 or later (preview) | Vulkan | MediaCodec | `alpha2-android-<version>.aar`; with plugins `alpha2-android-<version>-plugins.aar` |
 
 Native exports encode on the GPU wherever the device and codec allow it. Hardware decoding is on by default (`--video-decode software` on `alpha2-host export`, `videoDecode: "software"` in `@alpha2-sh/node` turn it off).
 

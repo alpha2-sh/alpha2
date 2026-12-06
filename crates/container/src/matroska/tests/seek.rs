@@ -164,3 +164,18 @@ fn only_the_first_packet_carries_the_codec_delay_however_it_is_reached() {
         assert_eq!(second.discard.0, 0);
     }
 }
+
+#[test]
+fn the_segment_states_the_files_duration_as_ffmpeg_reports_it() {
+    let duration = |name: &str| {
+        MatroskaReader::open(&corpus_dir().join(name))
+            .expect("open")
+            .file_duration()
+            .map(alpha2_time::MediaTime::ticks)
+    };
+    assert_eq!(duration("h264-bt709-copy.mkv"), Some(240_000));
+    assert_eq!(duration("frame-rounding-late.mkv"), Some(300_240));
+    assert_eq!(duration("audio-pts-ahead.mkv"), None);
+    let mp4 = crate::open(&corpus_dir().join("h264-bt709-copy.mp4")).expect("open");
+    assert_eq!(mp4.file_duration(), None);
+}

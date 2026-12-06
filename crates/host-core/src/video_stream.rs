@@ -17,7 +17,10 @@ use alpha2_media::{
 };
 use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 
-use crate::parameter_sets::{CropWindow, ParameterSetCodec, Vui, sequence_facts};
+use crate::parameter_sets::{
+    CropWindow, HevcPictureClass, ParameterSetCodec, Vui, hevc_nal_length_size, hevc_picture_class,
+    sequence_facts,
+};
 use crate::recovery::{DecodeFailure, DecodePolicy, Recovery, WorkBudget};
 
 /// Whether a decoder session runs on dedicated hardware.
@@ -435,6 +438,7 @@ pub struct VideoStream {
     recovery: Recovery,
     reorder: ReorderBuffer,
     lookahead: Option<StreamFrame>,
+    passed: Option<StreamFrame>,
     pending: Option<Packet>,
     input: Input,
     /// The last frame handed out, which a replacement session decodes past.
@@ -448,6 +452,54 @@ pub struct VideoStream {
     bitstream: Bitstream,
     info: Vec<StreamInfo>,
     dropped: Option<DroppedLayer>,
+    leading: LeadingPictures,
+}
+
+// ITU-T H.265 8.1.3: the first IRAP picture of a bitstream has NoRaslOutputFlag 1, and the RASL
+// pictures of such a picture are not output and may reference pictures that are not present.
+struct LeadingPictures {
+    hevc_nal_length_size: Option<usize>,
+    iraps_since_flush: u32,
+    skipped_since_flush: bool,
+}
+
+impl LeadingPictures {
+    fn of(video: &alpha2_container::VideoTrack) -> Self {
+        Self {
+            hevc_nal_length_size: (video.codec == VideoCodec::Hevc)
+                .then(|| hevc_nal_length_size(&video.codec_private))
+                .flatten(),
+            iraps_since_flush: 0,
+            skipped_since_flush: false,
+        }
+    }
+
+    fn flushed(&mut self) {
+        self.iraps_since_flush = 0;
+        self.skipped_since_flush = false;
+    }
+
+    fn skips_next(&mut self, packet: &Packet) -> bool {
+        let Some(length_size) = self.hevc_nal_length_size else {
+            return false;
+        };
+        match hevc_picture_class(&packet.data, length_size) {
+            Some(HevcPictureClass::Irap) => {
+                self.iraps_since_flush = self.iraps_since_flush.saturating_add(1);
+                false
+            }
+            Some(HevcPictureClass::Rasl) if self.iraps_since_flush <= 1 => {
+                if !std::mem::replace(&mut self.skipped_since_flush, true) {
+                    alpha2_os::diagnostic!(
+                        "alpha2: skipping the leading pictures of the random access point a decode starts at, from {}",
+                        packet.pts
+                    );
+                }
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Debug for VideoStream {
@@ -495,22 +547,8 @@ impl VideoStream {
                 _ => sequence.and_then(|facts| facts.chroma_location()),
             },
         };
-        let first = match options.preference {
-            DecodePreference::Software => BackendKind::Software,
-            DecodePreference::Auto | DecodePreference::Hardware => BackendKind::Hardware,
-        };
-        let (backend, software_fallback_used) = match backends.open(&track, first) {
-            Ok(backend) => (backend, false),
-            Err(hardware) if options.preference == DecodePreference::Auto => {
-                let software = backends.open(&track, BackendKind::Software).map_err(|software| {
-                    DecodeError::Unsupported(format!(
-                        "no decoder here reads this stream (hardware: {hardware}; software: {software})"
-                    ))
-                })?;
-                (software, true)
-            }
-            Err(error) => return Err(error.into()),
-        };
+        let (backend, software_fallback_used) =
+            open_backend(backends.as_ref(), &track, options.preference)?;
         let first_keyframe = reader.seek(track.id, i64::MIN)?;
         let timescale = i64::from(track.timescale.max(1));
         let slack = scan_slack(reader.as_mut(), &track)?;
@@ -559,6 +597,7 @@ impl VideoStream {
             recovery,
             reorder,
             lookahead: None,
+            passed: None,
             pending: None,
             input: Input::Open,
             last_returned: None,
@@ -569,6 +608,7 @@ impl VideoStream {
             bitstream,
             info,
             dropped,
+            leading: LeadingPictures::of(&video),
             track,
         })
     }
@@ -633,6 +673,7 @@ impl VideoStream {
     /// Cancellation, a spent work budget, damage beyond the policy, or a decoder failure no
     /// replacement session survives.
     pub fn next(&mut self, cancel: &CancelToken) -> Result<Option<StreamFrame>, DecodeError> {
+        self.passed = None;
         let frame = match self.lookahead.take() {
             Some(frame) => Some(frame),
             None => self.decode_next(cancel)?,
@@ -649,6 +690,7 @@ impl VideoStream {
     /// # Errors
     /// As [`Self::next`].
     pub fn peek_pts(&mut self, cancel: &CancelToken) -> Result<Option<MediaTime>, DecodeError> {
+        self.passed = None;
         if self.lookahead.is_none() {
             self.lookahead = self.decode_next(cancel)?;
         }
@@ -656,7 +698,8 @@ impl VideoStream {
     }
 
     /// The frame shown at `time`: the last at or before `time` plus the slack, the first for an
-    /// earlier time and the last for a later one. The frame after it becomes the lookahead.
+    /// earlier time and the last for a later one. The frame after it becomes the lookahead. A seek
+    /// that fails keeps the last frame it reached for [`Self::take_passed`].
     ///
     /// # Errors
     /// [`DecodeError::OutOfRange`] for a stream without frames; otherwise as [`Self::next`].
@@ -665,8 +708,22 @@ impl VideoStream {
         time: MediaTime,
         cancel: &CancelToken,
     ) -> Result<StreamFrame, DecodeError> {
+        self.seek_passing(time, cancel, None)
+    }
+
+    /// As [`Self::seek`], handing `passed` each frame decoded on the way that is shown before
+    /// the answer, in presentation order, with the time the frame after it is presented.
+    ///
+    /// # Errors
+    /// As [`Self::seek`].
+    pub fn seek_passing(
+        &mut self,
+        time: MediaTime,
+        cancel: &CancelToken,
+        mut passed: Option<&mut dyn FnMut(StreamFrame, MediaTime)>,
+    ) -> Result<StreamFrame, DecodeError> {
         loop {
-            match self.seek_once(time, cancel) {
+            match self.seek_once(time, cancel, passed.as_deref_mut()) {
                 Ok(frame) => {
                     self.last_returned = Some(self.track_units(frame.facts.pts));
                     return Ok(frame);
@@ -677,10 +734,11 @@ impl VideoStream {
         }
     }
 
-    fn seek_once(
+    fn seek_once<'a>(
         &mut self,
         time: MediaTime,
         cancel: &CancelToken,
+        mut passed: Option<&mut (dyn FnMut(StreamFrame, MediaTime) + 'a)>,
     ) -> Result<StreamFrame, Interrupt> {
         self.resume_after = None;
         let deadline = time.presentation_deadline(self.slack);
@@ -705,10 +763,18 @@ impl VideoStream {
                 step = step.saturating_mul(2);
             }
         };
-        let mut shown = first;
+        self.passed = Some(first);
         loop {
             match self.decode_raw(cancel)? {
-                Some(frame) if frame.facts.pts <= deadline => shown = frame,
+                Some(frame) if frame.facts.pts <= deadline => {
+                    let next = frame.facts.pts;
+                    if let (Some(before), Some(passed)) =
+                        (self.passed.replace(frame), passed.as_deref_mut())
+                        && before.facts.pts < next
+                    {
+                        passed(before, next);
+                    }
+                }
                 Some(frame) => {
                     self.lookahead = Some(frame);
                     break;
@@ -716,7 +782,17 @@ impl VideoStream {
                 None => break,
             }
         }
-        Ok(shown)
+        self.passed
+            .take()
+            .ok_or_else(|| DecodeError::OutOfRange.into())
+    }
+
+    /// The last frame the failed [`Self::seek`] before reached, after which the stream goes on
+    /// decoding; `None` when it reached none or the stream was read since.
+    pub fn take_passed(&mut self) -> Option<StreamFrame> {
+        let passed = self.passed.take()?;
+        self.last_returned = Some(self.track_units(passed.facts.pts));
+        Some(passed)
     }
 
     fn decode_next(&mut self, cancel: &CancelToken) -> Result<Option<StreamFrame>, DecodeError> {
@@ -799,6 +875,9 @@ impl VideoStream {
         let mut advanced = false;
         if self.pending.is_none() {
             if let Some(packet) = self.reader.next_packet(self.track.id)? {
+                if self.leading.skips_next(&packet) {
+                    return Ok(true);
+                }
                 self.pending = Some(packet);
                 advanced = true;
             } else {
@@ -834,9 +913,11 @@ impl VideoStream {
     fn reset(&mut self, lookahead: Option<StreamFrame>) -> Result<(), Interrupt> {
         self.reorder.clear();
         self.lookahead = lookahead;
+        self.passed = None;
         self.pending = None;
         self.input = Input::Open;
         self.recovery.reset_progress();
+        self.leading.flushed();
         self.backend.flush().map_err(Interrupt::Backend)
     }
 
@@ -951,6 +1032,29 @@ impl VideoStream {
     }
 }
 
+fn open_backend(
+    backends: &dyn VideoBackends,
+    track: &TrackInfo,
+    preference: DecodePreference,
+) -> Result<(Box<dyn VideoDecodeBackend>, bool), DecodeError> {
+    let first = match preference {
+        DecodePreference::Software => BackendKind::Software,
+        DecodePreference::Auto | DecodePreference::Hardware => BackendKind::Hardware,
+    };
+    match backends.open(track, first) {
+        Ok(backend) => Ok((backend, false)),
+        Err(hardware) if preference == DecodePreference::Auto => {
+            let software = backends.open(track, BackendKind::Software).map_err(|software| {
+                DecodeError::Unsupported(format!(
+                    "no decoder here reads this stream (hardware: {hardware}; software: {software})"
+                ))
+            })?;
+            Ok((software, true))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// How deep `track`'s pictures arrive out of presentation order from `backend`.
 fn reorder_depth(backend: &dyn VideoDecodeBackend, track: &TrackInfo) -> Option<usize> {
     if backend.presentation_order() {
@@ -1022,7 +1126,7 @@ fn rescale(value: i64, numerator: i64, denominator: i64, floor: bool) -> i64 {
     i64::try_from(scaled).unwrap_or(if scaled < 0 { i64::MIN } else { i64::MAX })
 }
 
-fn codec_name(codec: VideoCodec) -> String {
+pub(crate) fn codec_name(codec: VideoCodec) -> String {
     match codec {
         VideoCodec::H264 => "h264".into(),
         VideoCodec::Hevc => "hevc".into(),

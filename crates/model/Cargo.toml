@@ -19,6 +19,7 @@ include = [
 
 [dependencies]
 libm = "0.2.16"
+alpha2-diagnose.workspace = true
 alpha2-media.workspace = true
 alpha2-time.workspace = true
 schemars = { workspace = true, optional = true }

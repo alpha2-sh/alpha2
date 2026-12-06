@@ -66,6 +66,10 @@ fail() {
   failed=1
 }
 
+for file in share/alpha2/schema/project.v1.schema.json share/alpha2/schema/reference/index.json; do
+  test -f "$package/$file" || fail "it has no $file"
+done
+
 if [ "$platform" = windows ]; then
   system_root=$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")
 fi

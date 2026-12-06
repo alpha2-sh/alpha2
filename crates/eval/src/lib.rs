@@ -18,6 +18,7 @@ mod keyed;
 mod knots;
 mod layout;
 mod retime;
+pub mod services;
 mod shapes;
 mod shutter;
 #[cfg(test)]

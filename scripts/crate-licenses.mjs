@@ -1,5 +1,5 @@
 // Writes third-party crate license texts for a build as Markdown (cargo-about, offline).
-//   node scripts/crate-licenses.mjs --target <triple> --out <file> <package>...
+//   node scripts/crate-licenses.mjs --target <triple> [--features <list>] --out <file> <package>...
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -10,12 +10,16 @@ const CARGO_ABOUT_VERSION = "0.9.2";
 
 const workspace = resolve(import.meta.dirname, "..");
 const { values, positionals } = parseArgs({
-  options: { target: { type: "string" }, out: { type: "string" } },
+  options: {
+    target: { type: "string" },
+    features: { type: "string" },
+    out: { type: "string" },
+  },
   allowPositionals: true,
 });
 if (!values.target || !values.out || positionals.length === 0) {
   console.error(
-    "usage: crate-licenses.mjs --target <triple> --out <file> <package>...",
+    "usage: crate-licenses.mjs --target <triple> [--features <list>] --out <file> <package>...",
   );
   process.exit(1);
 }
@@ -69,6 +73,7 @@ for (const name of positionals) {
       manifest,
       "--target",
       values.target,
+      ...(values.features ? ["--features", values.features] : []),
       "--locked",
       "--offline",
       "--fail",

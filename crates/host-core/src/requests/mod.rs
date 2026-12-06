@@ -4,7 +4,7 @@
 //! Every request type refuses fields it does not know. A refusal is a [`RequestError`] holding the
 //! protocol code and message of the answer.
 
-mod effect;
+mod diagnose;
 mod export;
 mod extract;
 mod location;
@@ -19,10 +19,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use serde_json::value::RawValue;
 
-pub use effect::{
+pub use crate::effect_request::{
     EffectKindRequest, EffectRequest, InputRequest, ParameterRequest, ParameterTypeRequest,
     ParameterUnitRequest, ResourceKindRequest, ResourceRequest, TierRequest,
 };
+pub use diagnose::{DiagnoseDocument, DiagnoseRequest};
 pub use export::{AudioFileFormat, ExportRequest, ResolvedFormat, StemRequest};
 pub use extract::{ExtractHostRequest, PluginRequest};
 pub use location::{MAX_MEDIA_URL_BYTES, MediaLocation};
@@ -107,6 +108,8 @@ pub enum Request {
     Compose(Box<ComposeRequest>),
     /// `edit`.
     Edit(Box<EditRequest>),
+    /// `diagnose`.
+    Diagnose(Box<DiagnoseRequest>),
     /// `extract`.
     Extract(Box<ExtractHostRequest>),
 }
@@ -122,6 +125,7 @@ impl Request {
             Self::Still(still) => &still.request_id,
             Self::Compose(compose) => &compose.request_id,
             Self::Edit(edit) => &edit.request_id,
+            Self::Diagnose(diagnose) => &diagnose.request_id,
             Self::Extract(extract) => &extract.request_id,
         }
     }
@@ -138,6 +142,7 @@ impl Request {
             Self::Still(still) => still.protocol_version,
             Self::Compose(compose) => compose.protocol_version,
             Self::Edit(edit) => edit.protocol_version,
+            Self::Diagnose(diagnose) => diagnose.protocol_version,
             Self::Extract(extract) => extract.protocol_version,
         }
     }
@@ -318,6 +323,11 @@ pub fn parse_request(line: &str) -> Result<Request, RequestError> {
         }
         Some("compose") => Request::Compose(Box::new(serde_json::from_str(line).map_err(invalid)?)),
         Some("edit") => Request::Edit(Box::new(serde_json::from_str(line).map_err(invalid)?)),
+        Some("diagnose") => {
+            let diagnose: DiagnoseRequest = serde_json::from_str(line).map_err(invalid)?;
+            diagnose.check()?;
+            Request::Diagnose(Box::new(diagnose))
+        }
         Some("still") => {
             let still: StillRequest = serde_json::from_str(line).map_err(invalid)?;
             still.check()?;
@@ -336,7 +346,7 @@ pub fn parse_request(line: &str) -> Result<Request, RequestError> {
         }
         Some(other) => {
             return Err(RequestError::invalid_request(format!(
-                "invalid request: unknown operation `{other}`, expected one of `capabilities`, `export`, `conform`, `still`, `compose`, `edit`, `extract`, `cancel`, `status`"
+                "invalid request: unknown operation `{other}`, expected one of `capabilities`, `export`, `conform`, `still`, `compose`, `edit`, `diagnose`, `extract`, `cancel`, `status`"
             )));
         }
         None => {

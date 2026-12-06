@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Seek};
 
+use alpha2_time::{MediaTime, TICKS_PER_SECOND};
 use bytes::{Bytes, BytesMut};
 
 use super::block::{self, Block};
@@ -54,6 +55,7 @@ struct Segment {
     end: u64,
     first_cluster: Option<u64>,
     scale: u64,
+    duration: Option<MediaTime>,
 }
 
 /// Where a scan of blocks stands.
@@ -259,6 +261,7 @@ fn open_segment(input: &mut Input) -> Result<(u64, u64), DemuxError> {
 #[derive(Default)]
 struct Headers {
     scale: Option<u64>,
+    duration: Option<f64>,
     entries: Option<Vec<Entry>>,
     /// The Tracks element holds more than [`MAX_TRACKS`] entries.
     too_many_tracks: bool,
@@ -272,8 +275,10 @@ impl Headers {
             id::INFO if self.scale.is_none() => {
                 let mut scale = 1_000_000;
                 for (child, value) in Children::new(body) {
-                    if child == id::TIMESTAMP_SCALE {
-                        scale = ebml::uint(value).unwrap_or(0);
+                    match child {
+                        id::TIMESTAMP_SCALE => scale = ebml::uint(value).unwrap_or(0),
+                        id::DURATION => self.duration = ebml::float(value),
+                        _ => {}
                     }
                 }
                 self.scale = Some(if scale == 0 { 1_000_000 } else { scale });
@@ -406,6 +411,26 @@ fn cues(body: &[u8], start: u64) -> Vec<(u64, u64)> {
     found
 }
 
+/// The `Info` `Duration` of `duration` segment ticks of `scale` nanoseconds, truncated to whole
+/// microseconds as `FFmpeg` stores a file's duration, then rounded to ticks.
+fn segment_duration(duration: f64, scale: u64) -> Option<MediaTime> {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a timestamp scale is far below 2^52"
+    )]
+    let micros = (duration * scale as f64 / 1_000.0).trunc();
+    if !micros.is_finite() || micros <= 0.0 || micros >= 9.0e15 {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "whole and within range, checked above"
+    )]
+    let micros = micros as i64;
+    let ticks = (i128::from(micros) * i128::from(TICKS_PER_SECOND) + 500_000) / 1_000_000;
+    i64::try_from(ticks).ok().map(MediaTime::from_ticks)
+}
+
 impl MatroskaReader {
     /// Opens the Matroska or `WebM` file at `path`.
     ///
@@ -424,10 +449,14 @@ impl MatroskaReader {
         let mut input = Input::new(source)?;
         let (start, end) = open_segment(&mut input)?;
         let (headers, first_cluster) = read_headers(&mut input, start, end)?;
+        let scale = headers.scale.unwrap_or(1_000_000);
         let segment = Segment {
             end,
             first_cluster,
-            scale: headers.scale.unwrap_or(1_000_000),
+            scale,
+            duration: headers
+                .duration
+                .and_then(|duration| segment_duration(duration, scale)),
         };
         let mut tracks = Vec::new();
         let mut states = Vec::new();
@@ -976,6 +1005,10 @@ impl MatroskaReader {
 impl ContainerReader for MatroskaReader {
     fn tracks(&self) -> &[TrackInfo] {
         &self.tracks
+    }
+
+    fn file_duration(&self) -> Option<MediaTime> {
+        self.segment.duration
     }
 
     fn seek(&mut self, track: TrackId, pts: i64) -> Result<Option<i64>, DemuxError> {

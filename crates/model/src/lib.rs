@@ -16,6 +16,7 @@ mod data;
 mod data_places;
 #[cfg(test)]
 mod data_tests;
+pub mod diagnose;
 mod domain;
 mod easing;
 pub mod easing_presets;
@@ -29,6 +30,7 @@ mod layout;
 mod layout_values;
 mod lint;
 mod mask;
+mod problems;
 mod project;
 mod provider;
 mod resource;
@@ -73,7 +75,7 @@ pub use caption::{
 };
 pub use caption_import::{
     CaptionImportError, ImportNotes, ImportedCaptions, MAX_CAPTION_FILE_BYTES,
-    MAX_CAPTION_FILE_CUES, caption_rows, parse_srt, parse_webvtt,
+    MAX_CAPTION_FILE_CUES, caption_rows, parse_captions_json, parse_srt, parse_webvtt,
 };
 pub use composition::{
     ClipComposition, Composition, CompositionControl, CompositionNode, CompositionReads,
@@ -90,6 +92,7 @@ pub use data::{
     MAX_SUPPLIED_FILES, MAX_SUPPLIED_NAME_BYTES, MadeBy, MadeByPlugin, SIMILARITY_ARITY,
     SuppliedFile, valid_interval, valid_word, value_in_bounds,
 };
+pub use diagnose::{DiagnoseOptions, diagnose_project};
 pub use domain::Domain;
 pub use easing::{
     CubicBezier, Easing, EasingPoint, MAX_EASING_POINTS, MAX_EASING_STEPS, StepPosition, Steps,
@@ -140,7 +143,7 @@ pub use resource::{EffectResource, EffectResourceKind};
 #[cfg(feature = "schema")]
 pub use schema::{
     PROJECT_SCHEMA_ID, easing_presets_json, finish_json_schema, project_json_schema,
-    project_limits_json,
+    project_limits_json, project_shape_json, strip_json_schema_prose,
 };
 pub use shapes::{
     Dash, EllipseGeometry, FillRule, LineCap, LineJoin, MAX_DASH_ENTRIES, MAX_PATH_SUBPATHS,

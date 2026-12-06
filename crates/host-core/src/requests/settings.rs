@@ -6,6 +6,8 @@ use alpha2_media::{BitrateMode, QualityLevel, VideoRateControl};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+pub use crate::rate_control::MAX_QUANTIZER;
+
 /// A frame rate as a fraction.
 #[derive(Copy, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,10 +17,6 @@ pub struct RateRequest {
     /// Denominator.
     pub den: u32,
 }
-
-/// The largest quantizer a request may name, the top of AV1's scale on NVENC and Vulkan. A value
-/// past the chosen codec's scale is the encoder's to refuse, and the bitrate fallback runs.
-pub const MAX_QUANTIZER: u32 = 255;
 
 /// One of the engine's five levels or an explicit rate. A level is resolved into a
 /// [`VideoRateControl`] before any sink opens.
@@ -139,20 +137,9 @@ impl LoudnessRequest {
     /// # Errors
     /// Returns a message naming the flag or field for a value out of range.
     pub fn new(target_lufs: f64, true_peak_ceiling_dbtp: f64) -> Result<Self, String> {
-        if !(target_lufs.is_finite() && (-60.0..=0.0).contains(&target_lufs)) {
-            return Err(format!(
-                "loudness.targetLufs must be within -60..=0, received {target_lufs}"
-            ));
-        }
-        if !(true_peak_ceiling_dbtp.is_finite() && (-20.0..=0.0).contains(&true_peak_ceiling_dbtp))
-        {
-            return Err(format!(
-                "loudness.truePeakCeilingDbtp must be within -20..=0, received {true_peak_ceiling_dbtp}"
-            ));
-        }
-        Ok(Self {
-            target_lufs,
-            true_peak_ceiling_dbtp,
+        crate::LoudnessTarget::new(target_lufs, true_peak_ceiling_dbtp).map(|target| Self {
+            target_lufs: target.target_lufs,
+            true_peak_ceiling_dbtp: target.true_peak_ceiling_dbtp,
         })
     }
 

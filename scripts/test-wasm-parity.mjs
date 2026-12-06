@@ -217,6 +217,36 @@ for (const fixture of lintCorpus) {
 }
 console.log(`verified ${lintCorpus.length} lint cases through the wasm engine`);
 
+const { diagnoseProject } =
+  await import("../packages/js/alpha2/dist/project.js");
+const { diagnoseSpec, diagnoseTemplate } =
+  await import("../packages/js/alpha2/dist/compose.js");
+const compose = await import("../packages/js/alpha2/wasm/alpha2_compose.js");
+compose.initSync({
+  module: await readFile(join(packageRoot, "wasm", "alpha2_compose_bg.wasm")),
+});
+const surfaceCases = JSON.parse(
+  await readFile(
+    join(root, "tests", "cases", "diagnose-surface-cases.json"),
+    "utf8",
+  ),
+);
+for (const entry of surfaceCases) {
+  const diagnose = {
+    project: (text, options) => diagnoseProject(wasm, text, options),
+    spec: (text, options) => diagnoseSpec(compose, text, options),
+    template: (text, options) => diagnoseTemplate(compose, text, options),
+  }[entry.document];
+  assert.deepEqual(
+    diagnose(entry.text, entry.options),
+    entry.report,
+    entry.name,
+  );
+}
+console.log(
+  `verified ${surfaceCases.length} diagnostics reports are identical in wasm and natively`,
+);
+
 const vectorGolden = JSON.parse(
   await readFile(join(root, "tests", "golden", "vector_coverage.json"), "utf8"),
 );
@@ -668,4 +698,28 @@ for (const reportCase of layoutReports.cases) {
 reporter.free();
 console.log(
   `verified ${layoutReports.cases.length} text layouts report the same in wasm and natively`,
+);
+
+const layersGolden = JSON.parse(
+  await readFile(
+    join(root, "tests", "golden", "evaluated_layers.json"),
+    "utf8",
+  ),
+);
+const { evaluateLayers } = await import("../packages/js/alpha2/dist/layers.js");
+for (const layersCase of layersGolden.cases) {
+  const projectJson = await readFile(join(root, layersCase.project), "utf8");
+  assert.equal(
+    wasm.evaluateLayers(projectJson, layersCase.time),
+    layersCase.expected,
+    layersCase.name,
+  );
+  assert.deepEqual(
+    evaluateLayers(wasm, JSON.parse(projectJson), layersCase.time),
+    JSON.parse(layersCase.expected),
+    layersCase.name,
+  );
+}
+console.log(
+  `verified ${layersGolden.cases.length} frames place the same layers in wasm and natively`,
 );

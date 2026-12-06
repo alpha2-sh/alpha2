@@ -27,6 +27,7 @@ import {
 } from "alpha2/containers";
 import type { ExportFailure, ExportPhase } from "alpha2/export-failure";
 import { failureForCode } from "alpha2/export-failure";
+import type { DiagnoseOptions, DiagnosticReport } from "alpha2/diagnostics";
 import type { BuiltinEffectCatalog, EffectDefinition } from "alpha2/effects";
 import type { FrameRate, MediaFingerprint, Project } from "alpha2/project";
 import { MAX_PROJECT_JSON_BYTES, validateProject } from "alpha2/project";
@@ -101,6 +102,11 @@ export type {
 } from "./install.js";
 export type { ProgressPhase } from "./protocol.js";
 export type { ExportFailure } from "alpha2/export-failure";
+export type {
+  Diagnostic,
+  DiagnoseOptions,
+  DiagnosticReport,
+} from "alpha2/diagnostics";
 export type {
   AppliedEdit,
   EditRefusal,
@@ -1191,10 +1197,11 @@ export interface OpenH264Capability {
 }
 
 /**
- * The GPU-resident output path. Its encoder may be absent from `capabilities.encode.video` (on
- * Linux, `h264_vulkan` takes hardware frames only). An export uses this path when the codec
- * matches, no other encoder is pinned, and the size is even and within the extents. Otherwise
- * `auto` falls back to readback and `gpu-required` fails with `GPU_OUTPUT_UNAVAILABLE`.
+ * The GPU-resident output path. Its encoder may be absent from `capabilities.encode.video`
+ * (`h264_vulkan` on Linux and `h264_d3d12va` on Windows take hardware frames only). An export
+ * uses this path when the codec matches, no other encoder is pinned, and the size is even and
+ * within the extents. Otherwise `auto` falls back to readback and `gpu-required` fails with
+ * `GPU_OUTPUT_UNAVAILABLE`.
  */
 export interface GpuOutputPathCapability {
   readonly available: boolean;
@@ -1912,6 +1919,34 @@ export class Alpha2NodeClient {
   }
 
   /**
+   * Every problem in `request.text`, which need not be JSON, as the report `diagnoseProject`,
+   * `diagnoseSpec` and `diagnoseTemplate` of `alpha2` give. Rejects with
+   * {@link Alpha2HostError} `INVALID_INPUT` for options the host does not take or a font file
+   * it cannot read.
+   */
+  async diagnose(
+    request: DiagnoseRequest,
+    signal?: AbortSignal,
+  ): Promise<DiagnosticReport> {
+    const { fonts, ...fields } = request;
+    return (
+      await this.#request(
+        "diagnose",
+        fonts === undefined
+          ? fields
+          : {
+              ...fields,
+              fonts: fonts.map((font) =>
+                font !== "" ? absolutePath(font) : font,
+              ),
+            },
+        { videoDecode: this.#videoDecode, renderer: this.#renderer },
+        signal,
+      )
+    ).result as DiagnosticReport;
+  }
+
+  /**
    * Renders and encodes `request.project` to `request.output` and resolves with that path.
    *
    * Rejects with {@link Alpha2ProjectValidationError} or `INVALID_INPUT` for an invalid request,
@@ -2190,6 +2225,7 @@ export class Alpha2NodeClient {
       | "still"
       | "compose"
       | "edit"
+      | "diagnose"
       | "extract",
     payload: Readonly<Record<string, unknown>>,
     modes: HostModes,
@@ -3031,6 +3067,28 @@ function validateQuality(
       rate.quantizer > 255)
   )
     invalid(".quantizer must be an integer from 0 to 255");
+}
+
+/** The document kinds {@link Alpha2NodeClient.diagnose} reads. */
+export type DiagnoseDocument =
+  "project" | "spec" | "template" | "plugin_manifest";
+
+/** What {@link Alpha2NodeClient.diagnose} reads. */
+export interface DiagnoseRequest {
+  readonly document: DiagnoseDocument;
+  readonly text: string;
+  /**
+   * What every diagnosis takes; a spec also takes `facts`, `templates` and `theme`, a template
+   * `data` and `templates`.
+   */
+  readonly options?: DiagnoseOptions & {
+    readonly facts?: unknown;
+    readonly templates?: readonly unknown[];
+    readonly theme?: unknown;
+    readonly data?: unknown;
+  };
+  /** For a spec, font files its text is measured with when it compiles; relative to the cwd. */
+  readonly fonts?: readonly string[];
 }
 
 /** What a {@link Alpha2NodeClient.compose} request does. */

@@ -2364,7 +2364,7 @@ fn correction_transform(correction: alpha2_eval::Correction) -> LayerTransform {
     }
 }
 
-const fn layer_transform(visual: EvaluatedVisual) -> LayerTransform {
+pub(crate) const fn layer_transform(visual: EvaluatedVisual) -> LayerTransform {
     LayerTransform {
         position: [visual.position.x, visual.position.y],
         anchor: [visual.anchor.x, visual.anchor.y],

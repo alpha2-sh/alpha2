@@ -18,7 +18,15 @@ class InternalError(RuntimeError):
     """Always ``INTERNAL``."""
 
 def validate_project_json(json: str) -> list[str]:
-    """The problems the engine finds in a project document, as JSON text: empty when it is valid."""
+    """Why the engine refuses a project document (JSON text), one ``path: message`` line per
+    error: empty when it is valid."""
+
+def diagnose_project_json(json: str, options: str) -> str:
+    """Every problem in a project document given as text, as the diagnostics report's JSON.
+    ``options`` is JSON ``{fix?, text?, excerpt?, limit?}``.
+
+    Raises ValueError for options that do not parse.
+    """
 
 def project_end_ticks(json: str) -> int | None:
     """Where a whole-project export ends, in ticks, or None for a timeline that shows nothing.
@@ -86,6 +94,16 @@ COMPOSE_TEMPLATES: str
 def compose_core_schema() -> str:
     """The compose schema without engine nodes, as JSON."""
 
+def schema_file(path: str) -> str:
+    """A file of the engine's ``schema/`` directory by its path there, such as
+    ``reference/index.json``.
+
+    Raises KeyError for a path the directory does not have.
+    """
+
+def schema_files() -> list[str]:
+    """The paths of every file of the engine's ``schema/`` directory, in order."""
+
 def compose_bind(document: str, data: str, options: str) -> str:
     """A template (JSON text) bound to its data, or a spec with its template nodes expanded, as
     JSON text. ``options`` is ``{"theme"?, "templates"?}``.
@@ -100,10 +118,18 @@ def compose_data_schema(template: str) -> str:
     """
 
 def compose_lint(template: str, data: str, options: str) -> str:
-    """A template's problems, with ``data`` when not empty, as a JSON list of
-    ``{path, code, message, severity}``.
+    """A template's problems, with ``data`` when not empty, as a JSON list of diagnostics (codes
+    ``template.*``).
 
     Raises ValueError for text that is not JSON.
+    """
+
+def compose_diagnose(document: str, text: str, options: str, fonts: list[bytes]) -> str:
+    """Every problem in a compose spec or template (``document``) given as text, as the
+    diagnostics report's JSON. ``options`` is the JSON of its options; ``fonts`` measure a spec's
+    text that must fit.
+
+    Raises ValueError(message, path, problem) for an unknown kind or options that do not parse.
     """
 
 class TextMeasurer:

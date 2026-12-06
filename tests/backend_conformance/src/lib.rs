@@ -203,6 +203,7 @@ macro_rules! conformance_tests {
             video_seek_shows_the_presented_frame_and_keeps_the_next,
             video_seek_to_a_frame_start_at_the_source_rate,
             video_seek_matches_a_linear_decode,
+            video_every_sync_sample_starts_an_exact_decode,
             video_corpus_decodes_with_its_metadata,
             video_still_shows_its_exif_orientation,
             video_mirroring_display_matrix,

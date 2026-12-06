@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -95,12 +96,14 @@ pub fn data_hash(sets: &Value) -> String {
 /// workspace's packer and returns its manifest's path and SHA-256.
 ///
 /// # Panics
-/// The packer does not build or run.
+/// The packer does not build or run; the message carries its exit status and standard error.
 #[must_use]
 pub fn pack_plugin(root: &Path, dir: &Path, path: &str) -> (PathBuf, String) {
+    static PACKING: Mutex<()> = Mutex::new(());
     let plugins = root.join("plugins");
     let out = dir.join(path);
-    let status =
+    let packed = {
+        let _one_at_a_time = PACKING.lock().unwrap_or_else(PoisonError::into_inner);
         std::process::Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
             .args(["run", "--release", "--manifest-path"])
             .arg(plugins.join("Cargo.toml"))
@@ -111,9 +114,15 @@ pub fn pack_plugin(root: &Path, dir: &Path, path: &str) -> (PathBuf, String) {
             .arg("--out")
             .arg(&out)
             .env_remove("CARGO_TARGET_DIR")
-            .status()
-            .expect("cargo runs");
-    assert!(status.success(), "{path} packs");
+            .output()
+            .expect("cargo runs")
+    };
+    assert!(
+        packed.status.success(),
+        "{path} does not pack ({}):\n{}",
+        packed.status,
+        String::from_utf8_lossy(&packed.stderr)
+    );
     let manifest = out.join("manifest.json");
     let sha256 = hex(&Sha256::digest(std::fs::read(&manifest).expect("manifest")));
     (manifest, sha256)

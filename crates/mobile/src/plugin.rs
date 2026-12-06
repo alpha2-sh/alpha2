@@ -1,12 +1,12 @@
 //! Runs plugins an app bundles, a manifest and its files inside the app, checked against their
 //! pinned hashes. App stores forbid downloading code, so nothing is fetched and every URL in the
-//! manifest must be relative to it.
+//! manifest must be relative to it. Only a plugin's sandboxed wasm artifact runs.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use alpha2_engine::extract::{Reference, reference};
+use alpha2_engine::extract::{ArtifactKind, Reference, WASM_TARGET, reference};
 use alpha2_host_core::plugins::{
     Fetch, Fetched, LoadRequest, PluginError, PluginExtractor, Policy, ResourceRoot, codes, load,
     parse_manifest, sha256_hex,
@@ -67,20 +67,19 @@ pub struct Plugin {
 
 #[uniffi::export]
 impl Plugin {
-    /// The plugin whose manifest is the file at `manifest_path`, which has SHA-256 `sha256`.
-    /// Its native artifact runs only when `allow_native`, in the app's process; otherwise its
-    /// sandboxed wasm one does. `supplied` maps each resource slot the app fills to the absolute
-    /// path of a file or directory the app may read; they are checked when the plugin runs.
+    /// The plugin whose manifest is the file at `manifest_path`, which has SHA-256 `sha256`. Its
+    /// sandboxed wasm artifact runs, in the app's process. `supplied` maps each resource slot the
+    /// app fills to the absolute path of a file or directory the app may read; they are checked
+    /// when the plugin runs.
     ///
     /// # Errors
     /// `INVALID_REQUEST` for a relative `supplied` path, `PLUGIN_FETCH_FAILED` for an unreadable
     /// manifest, `PLUGIN_HASH_MISMATCH`, `PLUGIN_ABI_UNSUPPORTED` or `PLUGIN_LOAD_FAILED` for a
-    /// manifest that is not one.
+    /// manifest that is not one, `PLUGIN_NATIVE_REFUSED` for a plugin with no wasm artifact.
     #[uniffi::constructor]
     pub fn load(
         manifest_path: String,
         sha256: String,
-        allow_native: bool,
         supplied: HashMap<String, String>,
     ) -> Result<Arc<Self>, Alpha2Error> {
         let mut slots = BTreeMap::new();
@@ -119,13 +118,23 @@ impl Plugin {
             ))
         })?;
         let manifest = parse_manifest(&text).map_err(plugin_error)?;
+        if manifest.artifact(WASM_TARGET, ArtifactKind::Wasm).is_none() {
+            return Err(plugin_error(PluginError::new(
+                codes::NATIVE_REFUSED,
+                format!(
+                    "{} has no wasm artifact; the mobile library runs plugins only as wasm, \
+                     never as native code",
+                    manifest.id
+                ),
+            )));
+        }
         Ok(Arc::new(Self {
             manifest,
             manifest_sha256: found,
             directory: path.parent().map(Path::to_path_buf).unwrap_or_default(),
             supplied: slots,
             policy: Policy {
-                allow_native,
+                force_wasm: true,
                 resource_root: ResourceRoot::Any,
                 ..Policy::default()
             },
@@ -216,7 +225,6 @@ mod tests {
             Plugin::load(
                 path.to_string_lossy().into_owned(),
                 sha256_hex(text.as_bytes()),
-                false,
                 HashMap::new(),
             )
             .expect("loads")
@@ -234,11 +242,44 @@ mod tests {
     }
 
     #[test]
+    fn a_native_plugin_is_refused_on_mobile() {
+        let corpus: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../../tests/cases/plugin-manifest-corpus.json"
+        ))
+        .expect("corpus");
+        let mut manifest = corpus
+            .iter()
+            .find(|case| case["name"] == "complete")
+            .expect("case")["manifest"]
+            .clone();
+        manifest["artifacts"]
+            .as_array_mut()
+            .expect("artifacts")
+            .retain(|artifact| artifact["type"] != "wasm");
+        let text = manifest.to_string();
+        let path =
+            std::env::temp_dir().join(format!("alpha2-mobile-native-{}.json", std::process::id()));
+        std::fs::write(&path, &text).expect("manifest");
+        let refused = Plugin::load(
+            path.to_string_lossy().into_owned(),
+            sha256_hex(text.as_bytes()),
+            HashMap::new(),
+        )
+        .err()
+        .expect("refused");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(refused.code(), codes::NATIVE_REFUSED);
+        assert!(
+            refused.to_string().contains("runs plugins only as wasm"),
+            "{refused}"
+        );
+    }
+
+    #[test]
     fn a_relative_supplied_path_is_refused() {
         let refused = Plugin::load(
             "/nowhere/manifest.json".to_owned(),
             String::new(),
-            false,
             HashMap::from([("model".to_owned(), "models/a.bin".to_owned())]),
         )
         .err()

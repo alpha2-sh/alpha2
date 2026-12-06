@@ -83,7 +83,8 @@ print(result["output"], result["videoPipeline"], result["frames"])
 
 The document is plain dicts, and the helpers write them: values, effects, a clip's `visual`,
 layouts and shapes. They write the document's own field names, so a helper and a hand-written dict
-mix freely, and `validate_project` checks the result with the engine's messages.
+mix freely, and `validate_project` checks the result with the engine's messages
+([diagnostics](#diagnostics) say where and what to do).
 
 ```python
 from alpha2 import effect, fx, key, keyframes, visual
@@ -425,11 +426,58 @@ spec = c.bind(promo, {"headline": "Summer sale", "photo": "beach.jpg"})
 alpha2.export(c.compile(spec, fonts=["Inter.ttf"]), "promo.mp4")
 ```
 
+## Schemas and the schema reference
+
+`alpha2.schemas` has the engine's JSON Schemas and catalogs as the package was built with them:
+`project()`, `compose()`, `compose_core()` (the compose schema to write specs against),
+`effects()`, `limits()`, `easing_presets()` and `plugin_manifest()`, each parsed once and the same
+object on every call (do not mutate it). `alpha2.reference` has the schema reference, the same
+schemas written as Markdown to be read by a person or a model: `index()` lists the topics
+(`project`, `compose`, `effects`), their groups and every definition with its one-line summary and
+the names it refers to, and `definition(topic, name)` is one definition's section.
+
+```python
+print(alpha2.reference.definition("project", "Clip"))
+print(alpha2.reference.definition("effects", "gaussian-blur"))
+```
+
+The reference is documentation, generated from the schemas: its wording and file split may change
+in any release, while the schemas are the contract.
+
+## Diagnostics
+
+`alpha2.diagnose_project(document)` reports every problem the engine finds in a project document,
+not only the first: syntax, shape, the engine's own checks and, for a valid project, likely
+mistakes (`lint.*` warnings). Each diagnostic has a `code` (`shape.unknown_field`, listed in
+`schema/diagnostic-codes.v1.json`), a `path` (`project.timeline.tracks[0].clips[0].visual`), a
+`span` in the text, a `message` and, where it can be known, `help` and `fixes`. The document may be
+a dict or its JSON text; text that is not quite JSON (a code fence, a trailing comma, a cut end) is
+read as far as it can be and reported. `text=True` adds a plain-text rendering written for a model
+to read, and `fix=True` applies every certain fix and reports on the result (in `fixed`).
+`alpha2.compose.diagnose(spec_or_template)` does the same for compose specs and templates.
+
+```python
+report = alpha2.diagnose_project(document, text=True)
+if not report["valid"]:
+    print(report["text"])
+```
+
+`validate_project` answers the same errors as one `path: message` line each, and
+`ProjectBuilder.build()` raises `ValueError` with the text rendering. From a shell,
+`python -m alpha2 diagnose FILE` prints the rendering and exits 1 when the document has an error;
+`--fix --output FIXED` writes the fixed document, `--json` prints the report, and `--kind` names
+the document when its keys do not (`project`, `spec` or `template`). Switch on `code`, `severity`
+and `path`: messages, help and the rendering may change between releases.
+
 ## MCP server
 
 `python -m alpha2 mcp` serves compose, templates and rendering as MCP tools on standard input and
 output, for an agent to list templates, fill in their data, check, look at a frame and render the
-video, or write a spec from the compose schema one node type at a time.
+video, or write a spec from the compose reference one node type at a time. `compose_reference` and
+`project_reference` answer sections of the [schema reference](#schemas-and-the-schema-reference)
+and the names each refers to. A spec, template or project with problems is answered with its
+[diagnostics](#diagnostics), the text rendering first: `check` when a spec does not compile,
+`lint_template`, and `describe_project` (with `fix` to apply the certain fixes).
 
 ```sh
 claude mcp add alpha2 -- python -m alpha2 mcp --font Inter.ttf --templates ./templates
@@ -518,5 +566,6 @@ uv pip install --no-deps -e .         # rebuild after changing the Rust crate
 `--no-deps` because the pinned `alpha2-host` wheel exists only once a release is published; the
 tests find a host through `ALPHA2_HOST_BINARY`, `ALPHA2_HOST_PATH` or the cache instead.
 `src/alpha2/types.py` and `src/alpha2/compose_types.py` are generated from the project and compose
-schemas by `npm run generate:schema`.
+schemas by `npm run generate:schema`. The extension module builds in the workspace's `schema/`
+directory, which `alpha2.schemas` and `alpha2.reference` read, so reinstall after regenerating it.
 `packages/python/host` builds the `alpha2-host` wheel from a release archive.

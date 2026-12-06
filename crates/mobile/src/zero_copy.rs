@@ -25,6 +25,8 @@ pub(crate) struct GpuFrames {
     fallbacks: Arc<AtomicU64>,
     targets: Option<TargetsFactory>,
     in_place: Arc<AtomicU64>,
+    #[cfg(target_vendor = "apple")]
+    gpu: GpuContext,
 }
 
 type TargetsFactory = Box<dyn Fn(Arc<AtomicU64>) -> Box<dyn EncoderTargets> + Send + Sync>;
@@ -47,6 +49,15 @@ impl GpuFrames {
 
     pub(crate) fn fallbacks(&self) -> u64 {
         self.fallbacks.load(Ordering::Relaxed)
+    }
+
+    /// A `CoreVideo` texture cache keeps the surface of every pixel buffer it imported until it
+    /// is flushed or released, so a new cache replaces it.
+    #[cfg(target_vendor = "apple")]
+    pub(crate) fn release_imports(&mut self) {
+        if let (_, Some(fresh)) = apple::open(self.gpu.clone()) {
+            *self = fresh;
+        }
     }
 }
 
@@ -238,6 +249,7 @@ mod apple {
                     }),
                     imported,
                     fallbacks,
+                    gpu: gpu.clone(),
                     targets: Some(Box::new(move |in_place| {
                         Box::new(MetalTargets {
                             context: targets.clone(),

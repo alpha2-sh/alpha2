@@ -1,0 +1,243 @@
+[
+  {
+    "document": "project",
+    "name": "project-syntax-trailing-comma",
+    "options": {
+      "text": true
+    },
+    "report": {
+      "diagnostics": [
+        {
+          "code": "syntax.trailing_comma",
+          "count": 1,
+          "fixes": [
+            {
+              "applicability": "certain",
+              "edits": [
+                {
+                  "length": 1,
+                  "offset": 199,
+                  "op": "text",
+                  "replacement": ""
+                }
+              ],
+              "title": "remove the comma"
+            }
+          ],
+          "help": [],
+          "level": 1,
+          "message": "A comma follows the last entry; JSON allows none there.",
+          "path": "project.settings",
+          "severity": "error",
+          "span": {
+            "column": 25,
+            "length": 1,
+            "line": 12,
+            "offset": 199
+          }
+        }
+      ],
+      "document": "project",
+      "omitted": 0,
+      "text": "project: invalid, 1 error\n\nerror[syntax.trailing_comma] project.settings (line 12, column 25)\n  A comma follows the last entry; JSON allows none there.\n  fix (certain): remove the comma\n",
+      "valid": false
+    },
+    "text": "{\n  \"schema_version\": 1,\n  \"id\": \"surface\",\n  \"name\": \"Surface\",\n  \"settings\": {\n    \"width\": 64,\n    \"height\": 36,\n    \"frame_rate\": {\n      \"num\": 30,\n      \"den\": 1\n    },\n    \"sample_rate\": 48000,\n  },\n  \"sources\": [\n    {\n      \"id\": \"image-1\",\n      \"kind\": \"image\",\n      \"locator\": \"asset://image-1\"\n    }\n  ],\n  \"timeline\": {\n    \"tracks\": [\n      {\n        \"id\": \"track-1\",\n        \"name\": \"Video\",\n        \"kind\": \"video\",\n        \"clips\": [\n          {\n            \"id\": \"clip-1\",\n            \"source_id\": \"image-1\",\n            \"source_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            },\n            \"timeline_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            }\n          }\n        ]\n      }\n    ]\n  }\n}"
+  },
+  {
+    "document": "project",
+    "name": "project-shape-misspelt-field",
+    "options": {
+      "text": true
+    },
+    "report": {
+      "diagnostics": [
+        {
+          "code": "shape.unknown_field",
+          "count": 1,
+          "data": {
+            "field": "opactiy"
+          },
+          "fixes": [
+            {
+              "applicability": "likely",
+              "edits": [
+                {
+                  "op": "rename_key",
+                  "path": "project.timeline.tracks[0].clips[0].visual.opactiy",
+                  "to": "opacity"
+                }
+              ],
+              "title": "rename \"opactiy\" to \"opacity\""
+            }
+          ],
+          "help": [
+            "did you mean \"opacity\"?"
+          ],
+          "level": 1,
+          "message": "VisualProperties has no field \"opactiy\".",
+          "path": "project.timeline.tracks[0].clips[0].visual.opactiy",
+          "reference": {
+            "definition": "VisualProperties",
+            "topic": "project"
+          },
+          "severity": "error",
+          "span": {
+            "column": 15,
+            "length": 9,
+            "line": 40,
+            "offset": 766
+          }
+        }
+      ],
+      "document": "project",
+      "omitted": 0,
+      "text": "project: invalid, 1 error\n\nerror[shape.unknown_field] project.timeline.tracks[0].clips[0].visual.opactiy (line 40, column 15)\n  VisualProperties has no field \"opactiy\".\n  help: did you mean \"opacity\"?\n  fix (likely): rename \"opactiy\" to \"opacity\"\n  see: project VisualProperties\n",
+      "valid": false
+    },
+    "text": "{\n  \"schema_version\": 1,\n  \"id\": \"surface\",\n  \"name\": \"Surface\",\n  \"settings\": {\n    \"width\": 64,\n    \"height\": 36,\n    \"frame_rate\": {\n      \"num\": 30,\n      \"den\": 1\n    },\n    \"sample_rate\": 48000\n  },\n  \"sources\": [\n    {\n      \"id\": \"image-1\",\n      \"kind\": \"image\",\n      \"locator\": \"asset://image-1\"\n    }\n  ],\n  \"timeline\": {\n    \"tracks\": [\n      {\n        \"id\": \"track-1\",\n        \"name\": \"Video\",\n        \"kind\": \"video\",\n        \"clips\": [\n          {\n            \"id\": \"clip-1\",\n            \"source_id\": \"image-1\",\n            \"source_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            },\n            \"timeline_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            },\n            \"visual\": {\n              \"opactiy\": {\n                \"mode\": \"constant\",\n                \"value\": 0.5\n              }\n            }\n          }\n        ]\n      }\n    ]\n  }\n}"
+  },
+  {
+    "document": "project",
+    "name": "project-model-unknown-source",
+    "options": {
+      "text": true
+    },
+    "report": {
+      "diagnostics": [
+        {
+          "code": "model.unknown_clip_source",
+          "count": 1,
+          "fixes": [
+            {
+              "applicability": "likely",
+              "edits": [
+                {
+                  "op": "replace",
+                  "path": "project.timeline.tracks[0].clips[0].source_id",
+                  "value": "image-1"
+                }
+              ],
+              "title": "name the source \"image-1\""
+            }
+          ],
+          "help": [
+            "did you mean the source \"image-1\"?"
+          ],
+          "level": 1,
+          "message": "clip clip-1 references unknown source image-2",
+          "path": "project.timeline.tracks[0].clips[0].source_id",
+          "severity": "error",
+          "span": {
+            "column": 26,
+            "length": 9,
+            "line": 30,
+            "offset": 517
+          },
+          "subject": {
+            "clip": "clip-1",
+            "type": "clip"
+          }
+        }
+      ],
+      "document": "project",
+      "omitted": 0,
+      "text": "project: invalid, 1 error\n\nerror[model.unknown_clip_source] project.timeline.tracks[0].clips[0].source_id (line 30, column 26)\n  clip clip-1 references unknown source image-2\n  help: did you mean the source \"image-1\"?\n  fix (likely): name the source \"image-1\"\n",
+      "valid": false
+    },
+    "text": "{\n  \"schema_version\": 1,\n  \"id\": \"surface\",\n  \"name\": \"Surface\",\n  \"settings\": {\n    \"width\": 64,\n    \"height\": 36,\n    \"frame_rate\": {\n      \"num\": 30,\n      \"den\": 1\n    },\n    \"sample_rate\": 48000\n  },\n  \"sources\": [\n    {\n      \"id\": \"image-1\",\n      \"kind\": \"image\",\n      \"locator\": \"asset://image-1\"\n    }\n  ],\n  \"timeline\": {\n    \"tracks\": [\n      {\n        \"id\": \"track-1\",\n        \"name\": \"Video\",\n        \"kind\": \"video\",\n        \"clips\": [\n          {\n            \"id\": \"clip-1\",\n            \"source_id\": \"image-2\",\n            \"source_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            },\n            \"timeline_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            }\n          }\n        ]\n      }\n    ]\n  }\n}"
+  },
+  {
+    "document": "spec",
+    "name": "spec-shape-unknown-node-type",
+    "options": {
+      "text": true
+    },
+    "report": {
+      "diagnostics": [
+        {
+          "code": "shape.unknown_tag",
+          "count": 1,
+          "data": {
+            "allowed": [
+              "sequence",
+              "stack",
+              "grid",
+              "media",
+              "text",
+              "color",
+              "generator",
+              "captions",
+              "layout",
+              "audio",
+              "raw",
+              "slideshow",
+              "captioned_video",
+              "music_bed",
+              "counter",
+              "group",
+              "adjustment",
+              "shape",
+              "matte",
+              "mask",
+              "box",
+              "alpha2/circle-reveal",
+              "alpha2/wipe-reveal",
+              "title",
+              "alpha2/title",
+              "title_card",
+              "alpha2/title-card",
+              "lower_third",
+              "alpha2/lower-third",
+              "end_card",
+              "alpha2/end-card",
+              "logo",
+              "alpha2/logo",
+              "reframe",
+              "alpha2/reframe",
+              "comparison_grid",
+              "alpha2/comparison-grid"
+            ],
+            "found": "stak",
+            "tag": "type"
+          },
+          "fixes": [
+            {
+              "applicability": "likely",
+              "edits": [
+                {
+                  "op": "replace",
+                  "path": "spec.body.type",
+                  "value": "stack"
+                }
+              ],
+              "title": "write \"stack\""
+            }
+          ],
+          "help": [
+            "did you mean \"stack\"?"
+          ],
+          "level": 1,
+          "message": "\"stak\" is not a kind of Node; its \"type\" is one of \"sequence\", \"stack\", \"grid\", \"media\", \"text\", \"color\", \"generator\", \"captions\", \"layout\", \"audio\", \"raw\", \"slideshow\", \"captioned_video\", \"music_bed\", \"counter\", \"group\", ... (37 in all).",
+          "path": "spec.body.type",
+          "reference": {
+            "definition": "Node",
+            "topic": "compose"
+          },
+          "severity": "error",
+          "span": {
+            "column": 13,
+            "length": 6,
+            "line": 3,
+            "offset": 26
+          }
+        }
+      ],
+      "document": "spec",
+      "omitted": 0,
+      "text": "spec: invalid, 1 error\n\nerror[shape.unknown_tag] spec.body.type (line 3, column 13)\n  \"stak\" is not a kind of Node; its \"type\" is one of \"sequence\", \"stack\", \"grid\", \"media\", \"text\", \"color\", \"generator\", \"captions\", \"layout\", \"audio\", \"raw\", \"slideshow\", \"captioned_video\", \"music_bed\", \"counter\", \"group\", ... (37 in all).\n  help: did you mean \"stack\"?\n  fix (likely): write \"stack\"\n  see: compose Node\n",
+      "valid": false
+    },
+    "text": "{\n  \"body\": {\n    \"type\": \"stak\",\n    \"children\": [\n      {\n        \"type\": \"text\",\n        \"text\": \"Hi\",\n        \"duration\": 2\n      }\n    ]\n  }\n}"
+  }
+]

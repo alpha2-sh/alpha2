@@ -2,6 +2,231 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.10.0] - 2026-12-06
+
+### Added
+
+- A schema reference: the project document, the compose spec and the built-in effects,
+  transitions and generators written as Markdown for a person or a model to read, in
+  `schema/reference/`. One file per group holds a section per definition (its description, a
+  table of its fields with their types, defaults and limits, one table per variant of a tagged
+  union), and `index.md` and `index.json` list every definition with a one-line summary and the
+  names it refers to. Its wording and file split are not a contract; the JSON Schemas are.
+- The npm package `alpha2` carries the schemas and the reference as files: `alpha2/schema/*`
+  (`alpha2/schema/project.v1.schema.json`, `alpha2/schema/reference/index.json`, ...) and
+  `alpha2/schema/project.v1.d.ts`, the project document's types as one declaration file.
+- The Python package: `alpha2.schemas` (`project()`, `compose()`, `compose_core()`, `effects()`,
+  `limits()`, `easing_presets()`, `plugin_manifest()`) and `alpha2.reference` (`index()`,
+  `page(path)`, `definition(topic, name)`), read from the package itself.
+- The MCP server's `project_reference` tool: the project document's reference, by group or by
+  definition, for an agent that reads or fixes a project.
+- Each native archive holds the schemas and the reference in `share/alpha2/schema/`, and a release
+  carries them as `alpha2-<version>-schema.tar.gz`, listed in `checksums.sha256`.
+- Every field of the project, compose and effect schemas has a description.
+- Mobile `probe`: `Alpha2::probe(ProbeRequest { paths, hash })` reads each file's container and
+  parameter sets without a decoder and returns a `ProbeHandle` whose outcome lists per file the
+  fingerprint a project records (displayed size, measured rate, duration, audio shape, color,
+  optional SHA-256), its kind and its tracks and audio streams. The reader is
+  `alpha2_host_core::probe` (the crate's `probe` feature), which needs no FFmpeg.
+- Mobile `waveform`: `Alpha2::waveform(WaveformRequest { path, stream, base_bucket, levels })`
+  decodes one audio stream of a file at its own rate on a library thread and returns a
+  `WaveformHandle` whose outcome is the summary the browser module's `WaveformBuilder` makes: the
+  frame count, the sample rate and, per level, the bucket size and each channel's `[min, max, rms]`
+  triples.
+- The Swift package and the Android library export the browser module's editor services under
+  the same names, with the same JSON in and out: the curve, time curve and geometry services,
+  caption import, font family and font checks, the loudness plan, project lint, the built-in
+  effect catalog, fingerprint comparison, `conformProject`, the color pipeline fingerprint and the
+  rate-control and quality level tables. `Alpha2` measures text and layout generators with the
+  session's fonts (`measureText`, `textLayout` with a choice of string unit, `measureLayout`),
+  answering what the browser's `TextMeasurer` answers.
+- The Rust crates hold these services as JSON functions every binding calls:
+  `alpha2_eval::services`, `alpha2_model::parse_captions_json`, `alpha2_engine::loudness`,
+  `alpha2_assets::{compare_fingerprints_json, conform_json, color_pipeline_fingerprint_json}` and
+  `alpha2_media::{resolve_rate_control_json, resolve_audio_bitrate_for, quality_levels_json}`.
+- `EngineProject::layers_at` and `layers_json` list the clips a frame places, in composition
+  order, without rendering: clip, track and source, whether the frame draws it, its opacity and
+  transform, the corners of its layer on the canvas in pixels (from the transform the compositor
+  draws with) and, for a media source of known displayed size, the corners of its contained
+  picture, plus the adjustment and matte flags. They do not look inside a composition or apply
+  masks, corrections or a shutter.
+- `alpha2/layers`: `evaluateLayers(binding, project, time)` answers the same layers in the browser,
+  through the wasm module's `evaluateLayers`, with the corners as `[x, y]` canvas pixels.
+- Mobile `evaluateLayers(projectJson, ticks)` and `Player.layersAt(ticks)` answer the same layers
+  JSON on iOS and Android. The player's answers for the project it was last given, without
+  parsing it again, from the moment `update` returns.
+- The Android library and the Swift package are release assets: each GitHub release has
+  `alpha2-android-<version>.aar`, `alpha2-swift-<version>.zip`, and the XCFramework alone as
+  `Alpha2FFI-<version>.xcframework.zip` with its SwiftPM checksum. `checksums.sha256` lists them,
+  and each has a build provenance attestation. They are still in no package registry.
+- `scripts/build-android.sh --plugins` and `scripts/build-ios.sh --plugins` build the mobile
+  library with extractor plugins (the crate's `plugins` feature); the default build has none.
+- Each GitHub release also has the mobile library built with `--plugins`, which loads wasm
+  extractor plugins (`Plugin.load`) and runs them (`extractPlugin`):
+  `alpha2-android-<version>-plugins.aar`, `alpha2-swift-<version>-plugins.zip` and
+  `Alpha2FFI-<version>-plugins.xcframework.zip` with its SwiftPM checksum, listed in
+  `checksums.sha256` and attested like the others. The default files stay without plugins, which
+  make the library 21 to 25% larger.
+- `Player.update` on iOS and Android shows a new `PlayerRequest` on a player that is already open,
+  as the browser engine's `loadProject` does: the window, the device and the decoded frames and
+  open decoders of every source whose media and files are unchanged are kept, the position stays
+  (within the new timeline), and a playing preview goes on playing. A project that does not load is
+  refused by the call and leaves the player as it was; text uses the session's fonts at the time of
+  the update, and an effect resource is read again only when its declaration or file changes. The
+  sound follows without a gap: the mix takes the new project at its next block, keeping the decoded
+  audio of unchanged sources, and the output plays on.
+- A mobile `Player` reports what it does to a `PlayerListener` (`setListener`), or as Swift
+  `events()` (an `AsyncStream`) and Kotlin `events()` (a `Flow`): each frame that reached the
+  window with its position, the count of updates its project had taken and whether it is exact,
+  playing with or without sound, paused, ended on the timeline's last frame, and failures. Events
+  come on a thread of the player's own; frame events coalesce to the latest for a slow listener.
+- `Player.playWith(PlayOptions)` on iOS and Android plays a range, looped or ending on its last
+  frame, at any rate other than 0, backwards when negative. Frames are timed by the engine's
+  playback clock (the browser's), by the sound at 1x and by the wall clock, silently, at other
+  rates; late frames are dropped and counted. A loop at 1x sounds without a gap at the wrap: the
+  preview mix renders the range over and over and the picture follows the heard position round it.
+- `Player.setAudioLevels(enabled)` on iOS and Android meters the preview's sound as the
+  browser's `subscribeAudioLevels` does: each mixed block's peak and RMS per channel for every
+  track and bus and the master reach the listener as `PlayerEvent.AudioLevels` when the block is
+  heard; a seek drops the levels of what was mixed and not played.
+- `PlayerRequest.previewScale` and `Player.setPreviewScale(scale)` on iOS and Android set the
+  size the preview renders at relative to the project's, with the browser preview's range
+  (0, 8] and default 0.5; a change drops the frames prepared at the old size and draws again.
+- Runtime WGSL effects on iOS and Android. `ExportRequest`, `StillsRequest`, `ExtractRequest` and
+  `PlayerRequest` take `effectsJson`, the desktop host's `effects` as a JSON array, and register the
+  definitions as the desktop host does: one id and version defined twice differently is refused, a
+  definition that does not compile fails with `EFFECT_ERROR` only a request or frame that draws it,
+  and the CPU renderer refuses them. A player update that repeats a definition unchanged keeps its
+  compiled shader and drops the ones it no longer lists.
+- Mobile exports take the desktop host's rate settings: `ExportRequest.frame_rate` (the project's
+  when unset), `video_quality` (a quality level, or an explicit bitrate with a mode and an optional
+  quantizer) and `audio_quality` (a level or bits per second), resolved and refused as the desktop's
+  `frameRate`, `videoQuality` and `audioQuality` are. The report adds `frameRate`,
+  `videoRateControl`, whose `applied` names the form the encoder ran, and `audioRateControl`.
+- Mobile exports write 10-bit HEVC: `ExportRequest.bit_depth` takes 8 or 10 with the desktop's
+  refusals, and 10 bits reach `VideoToolbox` and `MediaCodec` as P010 (Android 13 and later). A GPU
+  whose intermediate stores 8 bits refuses 10-bit output, as on the desktop. The report adds
+  `bitDepth`.
+- Mobile exports normalize loudness: `ExportRequest.loudness` takes a target in LUFS and a true-peak
+  ceiling with the desktop's ranges, defaults and refusals, and the report's `loudness` has the
+  desktop's shape. The two passes are `alpha2_host_core::render_project_audio_normalized`, which
+  answers a `LoudnessOutcome`; the desktop host keeps its own driver.
+- Mobile exports write audio without video and stems: `ExportRequest.include_video` false writes
+  the mix alone to MP4, Matroska or WebM, or to WAV as `pcm-f32`, `pcm-s24` or `pcm-s16`, and
+  `stems` writes up to 32 tracks or buses as their own files beside any export, read before the
+  master, with the desktop's checks. `alpha2_container::WavWriter` writes the desktop's WAVE
+  header bytes, and `alpha2_host_core::audio_file::AudioFileSink` writes a file without video.
+  `ContainerError::field` names the request field an error is about.
+- Mobile `frames`: `Alpha2::frames(FramesRequest, FramesListener)` makes pictures of the timeline at
+  the times an app lists, as the extract contract delivers them (RGBA8 with straight alpha, sRGB,
+  top row first, the canvas scaled so its longer side is at most `size`), in time order on the
+  session's kept renderer, and hands each to the listener as it is made, or writes it to a PNG
+  file. An entry that fails is reported with its index and the rest go on; the `FramesHandle`
+  cancels and its outcome summarizes the run with its timings. `FramesRequest.from` names the
+  timeline or one video or image source, drawn alone at its source times on the same renderer as
+  the timeline draws a clip of it, displayed and scaled as an extractor is given its pictures; a
+  still answers at every time and a time past the end the last frame.
+- Mobile `StillsRequest.size` draws the project at a canvas size, as the desktop host's still
+  `size` does.
+- Lint `sub_frame_clip` reports a clip on the timeline for less than one project frame, which is
+  what times written in seconds rather than ticks look like once the document is valid.
+- Document diagnostics: `diagnose` takes a project, a compose spec, a compose template or a
+  plugin manifest as text and answers every problem it finds in one report, each with a stable
+  `code`, the `path` of the value, its place in the text, one sentence, help lines, the section of
+  the schema reference it concerns and, where it is known, fixes as edits. Text that is not JSON
+  is recovered (code fences, prose around the document, trailing or missing commas, comments,
+  single quotes, `True`/`None`/`NaN`, cut text) and checked on; `fix: true` applies the fixes that
+  cannot change the document's meaning. `valid` is the engine's own verdict. The report is also
+  rendered as plain text for a model to read. [`docs/diagnostics.md`](docs/diagnostics.md)
+  describes it.
+- The Rust crate `alpha2-diagnose`: a document tree with places in the text, a JSON reader that
+  recovers, a walker over the JSON Schema subset the published schemas use, advice and fixes, and
+  the report with its text rendering. `alpha2_model::diagnose_project`,
+  `alpha2_compose::{diagnose_spec, diagnose_template, diagnose_json}` and
+  `alpha2_engine::extract::diagnose_manifest` are built on it.
+- `schema/diagnostics.v1.schema.json` (the report) and `schema/diagnostic-codes.v1.json` (every
+  code with its severity, level and summary); the schema reference gains `diagnostics/codes.md`,
+  and Python `alpha2.schemas` gains `diagnostics()` and `diagnostic_codes()`.
+- `alpha2` (npm): `diagnoseProject` in `alpha2/project`, `diagnoseSpec` and `diagnoseTemplate` in
+  `alpha2/compose`, and the report's types in `alpha2/diagnostics`.
+- The host protocol's `diagnose` operation (`document`, `text`, `options`, `fonts`) answers the
+  report without a GPU; `@alpha2-sh/node` has `client.diagnose(request)` and the command
+  `alpha2-node diagnose FILE`.
+- Python: `alpha2.diagnose_project`, `alpha2.compose.diagnose`, the report's types in
+  `alpha2.diagnostics`, and `python -m alpha2 diagnose FILE`, which prints the text, writes the
+  fixed document with `--fix --output`, and exits 1 when the document has an error.
+- Mobile: `diagnoseProject`, `diagnoseSpec` and `diagnoseTemplate`.
+- Compose compile warnings carry codes (`lint.overlapping_motions`, `lint.starts_after_end`,
+  `lint.skipped_caption_blocks`, `lint.captions_without_word_times`) in `diagnose_spec`;
+  `compile` answers the same `path: message` strings as before.
+
+### Changed
+
+- **Breaking:** template lint answers diagnostics: `lintTemplate` (JavaScript, now `Diagnostic[]`;
+  the `TemplateIssue` type is gone), `alpha2.compose.lint_template`, the host `compose` action
+  `lint` and the MCP server's `lint_template` answer the report's diagnostics, and the codes are
+  `template.param_type`, `template.unknown_param` and `template.unused_param` instead of
+  `param-type`, `unknown-param` and `unused-param`. Paths of unused parameters are
+  `template.params[i]`.
+- **Breaking:** Python `validate_project` and mobile `validateProject` answer one `path: message`
+  line per error, every error and not only the first; the `InvalidInput` problems of mobile
+  `export` and `stills` are written the same way. `ProjectBuilder.build()` and `lint_project`
+  raise `ValueError` with the diagnostics' text rendering.
+- **Breaking:** the MCP server's `describe_project` answers `{summary, valid, diagnostics, text}`
+  (was `{summary, problems}`) and takes `fix`, which adds the `fixed` project; a refused `check`
+  or render answers the spec's diagnostics, the text first.
+- The wasm modules grow with the diagnostics: the main module by about 516 KB, the compose module
+  by about 499 KB.
+- **Breaking:** mobile `conform` checks media as the desktop host's `conform` does and runs as a
+  job: `Alpha2::conform` returns a `ConformHandle` whose outcome is `{catalog, report}`, the asset
+  catalog of what the device finds and the conform report for the request's `purpose`, which is
+  now read. The `{sources: [{id, path, readable, reason}]}` result is gone. `ConformRequest` gains
+  `frames` for image sequences.
+- **Breaking:** mobile `Plugin.load` has no `allowNative` parameter: the mobile library runs only a
+  plugin's wasm artifact, and refuses a plugin that has none with `PLUGIN_NATIVE_REFUSED` when it
+  loads.
+- **Breaking (Rust):** `alpha2-mobile`'s `PlayerRequest` and `ExportRequest` are no longer `Eq`:
+  they hold floats (the preview scale, a loudness target). The Swift structs and Kotlin data
+  classes still compare by value.
+- **Breaking (Rust):** `alpha2_host_core::preview_audio`'s `Mixer` and `PreviewAudio` are generic
+  over their audio sources instead of boxing them, `Mixer::block` takes the number of frames to
+  mix, and `PreviewAudio::start` takes the loop range and whether to measure levels.
+- Mobile `stills`, `frames` and timeline extraction draw on a renderer the session keeps: it opens
+  with its device and built-in shaders on the first call and serves later calls one at a time,
+  registering each call's runtime effects and effect resources by difference. `memoryWarning` and
+  `pause` let go of it (when the call holding it ends), and a renderer whose device was lost is
+  replaced.
+- The MCP server's `compose_reference` answers sections of the reference (Markdown, with the names
+  each refers to) instead of slices of the JSON Schema. With no argument it lists the reference's
+  groups, the node types with their summaries, the effects by group, the templates and the themes;
+  `definition` also answers the project types a compose section refers to.
+- Mobile `Player.seek` shows frames while a drag moves, where seeks sent faster than a frame
+  decodes showed nothing until the drag stopped. A newer seek lets the frame in flight finish when
+  it asks for a time at or after it and at most two seconds ahead, and a frame that does stop
+  keeps its decoder's place, so the next seek decodes on from there instead of from the keyframe.
+  Every frame shown is still the exact frame for its time. A seek back that lands in the keyframe
+  interval a stopped decode was in decodes on from where it stopped. After a seek back while
+  paused, or while playing backward, the frames a decode passes on its way to the one asked for
+  are kept too, nearest it first, within half the preview's frame budget after a seek and all of
+  it while playing backward, so a backward drag or reverse play shows them without decoding from
+  the keyframe again.
+
+### Fixed
+
+- Mobile `Player`: a clip under an effect that reads a resource, such as a 3D LUT, drew nothing,
+  because the player never registered the project's `effect_resources`. The player now registers
+  them when it attaches, and a resource it cannot read goes to `lastError` while the rest of the
+  project plays.
+- iOS: a still, a seek or an export that started at a sync sample of an HEVC file with open GOPs,
+  as iPhones record, failed as corrupt input, because the leading pictures after that sync sample
+  were sent to VideoToolbox without the pictures they reference. A decode that starts at a sync
+  sample now leaves those pictures out, as H.265 specifies for a stream that starts there, on iOS
+  and Android alike.
+- macOS and iOS: a picture that a `VideoToolbox` software decoder could not decode failed the
+  call as an adapter error; it is now damaged input, which the `strict` decode policy reports and
+  `tolerant` skips, as for the hardware decoders.
+- `wasmtime` 50.0.4 for RUSTSEC-2026-0633 to RUSTSEC-2026-0648.
+
 ## [0.9.0] - 2026-12-02
 
 ### Added
@@ -1896,6 +2121,7 @@ All notable changes to this project are documented in this file.
 - `alpha2` Rust crate (facade over the engine crates) for programs that supply decoded frames and
   take rendered frames or YUV planes; Rust 1.88 or later.
 
+[0.10.0]: https://github.com/alpha2-sh/alpha2/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/alpha2-sh/alpha2/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/alpha2-sh/alpha2/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/alpha2-sh/alpha2/compare/v0.7.0...v0.8.0

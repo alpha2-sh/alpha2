@@ -6,9 +6,7 @@ use alpha2_media::CancelToken;
 use serde_json::{Value, json};
 
 use crate::error::Alpha2Error;
-use crate::session::{
-    ConformRequest, EngineConfig, ExportOutcome, ExportRequest, LoadedFont, PauseGate, Progress,
-};
+use crate::session::{EngineConfig, ExportOutcome, ExportRequest, LoadedFont, PauseGate, Progress};
 
 /// Everything an export thread needs.
 pub(crate) struct ExportJob {
@@ -44,8 +42,7 @@ pub(crate) trait Platform: Send + Sync {
     /// The codecs and containers discovered here, as the capabilities' `media` member.
     fn media_capabilities(&self) -> Value;
 
-    /// The conform result for `request`.
-    fn conform(&self, request: &ConformRequest) -> Result<Value, Alpha2Error>;
+    fn open_check(&self, path: &std::path::Path) -> Result<Option<String>, String>;
 
     /// Runs `job` to its end on the calling thread.
     fn export(&self, job: ExportJob) -> Result<ExportOutcome, Alpha2Error>;
@@ -140,22 +137,8 @@ impl Platform for MediaPlatform {
         })
     }
 
-    fn conform(&self, request: &ConformRequest) -> Result<Value, Alpha2Error> {
-        // Whether each source's file opens: its container is read and a decoder takes it.
-        let sources = request
-            .assets
-            .iter()
-            .map(|(id, path)| {
-                let opened = crate::export::probe_source(std::path::Path::new(path), &self.media);
-                json!({
-                    "id": id,
-                    "path": path,
-                    "readable": opened.is_ok(),
-                    "reason": opened.err(),
-                })
-            })
-            .collect::<Vec<_>>();
-        Ok(json!({ "sources": sources }))
+    fn open_check(&self, path: &std::path::Path) -> Result<Option<String>, String> {
+        crate::export::probe_source(path, &self.media)
     }
 
     fn export(&self, job: ExportJob) -> Result<ExportOutcome, Alpha2Error> {
@@ -181,8 +164,11 @@ impl Platform for NoMedia {
         json!({ "containers": [], "videoDecoders": [], "videoEncoders": [], "audioEncoders": [] })
     }
 
-    fn conform(&self, _request: &ConformRequest) -> Result<Value, Alpha2Error> {
-        Err(unsupported())
+    fn open_check(&self, path: &std::path::Path) -> Result<Option<String>, String> {
+        match crate::export::open_still(path)? {
+            Some(_) => Ok(None),
+            None => Err(unsupported().to_string()),
+        }
     }
 
     fn export(&self, job: ExportJob) -> Result<ExportOutcome, Alpha2Error> {

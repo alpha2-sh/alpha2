@@ -110,6 +110,7 @@
 //!   similarity [`alpha2_model::MAX_DATA_ROTATION_DEGREES`] and [`alpha2_model::MAX_DATA_SCALE`].
 
 mod descriptor;
+mod diagnose;
 mod drive;
 #[cfg(any(test, feature = "extract-fixtures"))]
 pub mod fixtures;
@@ -127,12 +128,14 @@ pub use descriptor::{
     MAX_EXTRACTOR_PASSES, MAX_OUTPUT_DESCRIPTION_CHARS, MAX_OUTPUT_LABEL_CHARS, OutputSpec, Pass,
     RequestInput, Suggest, VideoFormat,
 };
+pub use diagnose::{
+    MANIFEST_CODES, MANIFEST_REFUSED, MANIFEST_TOO_LARGE, MANIFEST_UNSUPPORTED_ABI,
+    diagnose_manifest,
+};
 pub use drive::{
     DriveError, Emitter, Extractor, ExtractorError, FramePlace, PassInfo, Supplier, drive,
     supply_frame,
 };
-#[cfg(feature = "schema")]
-pub use manifest::plugin_manifest_json_schema;
 pub use manifest::{
     ArtifactKind, MAX_ABOUT_AUTHOR_CHARS, MAX_ABOUT_HOMEPAGE_CHARS, MAX_ABOUT_LICENSE_CHARS,
     MAX_ABOUT_NAME_CHARS, MAX_ABOUT_SUMMARY_CHARS, MAX_MANIFEST_BYTES, MAX_PLUGIN_ARTIFACT_BYTES,
@@ -142,6 +145,8 @@ pub use manifest::{
     PluginArtifact, PluginKind, PluginManifest, PluginResource, Reference, ResourceSource,
     SlotShape, SuppliedSlot, WASM_TARGET, is_slot_name, reference,
 };
+#[cfg(feature = "schema")]
+pub use manifest::{plugin_manifest_json_schema, plugin_manifest_shape_json};
 pub use pixels::{
     delivered_size, displayed_size, luma8_from_rgba8, mono_downmix, present_for_extraction,
     present_for_extraction_into,

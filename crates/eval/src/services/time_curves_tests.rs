@@ -70,7 +70,7 @@ fn each_export_answers_as_the_evaluator_does() {
     let keyed: TimeMap =
         serde_json::from_str(&insert_time_key(LINE, 25.0).expect("a key")).expect("a time map");
     let mut expected: TimeMap = serde_json::from_str(LINE).expect("a time map");
-    alpha2_eval::insert_time_key(&mut expected, MediaTime(25)).expect("a key");
+    crate::insert_time_key(&mut expected, MediaTime(25)).expect("a key");
     assert_eq!(keyed, expected);
     assert_eq!(
         insert_time_key(LINE, 100.0),

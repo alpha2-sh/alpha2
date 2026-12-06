@@ -127,7 +127,7 @@ function succeed(command, args) {
 
 // libavdevice needs libavfilter but has no RUNPATH of its own; `direct` makes the executables need
 // libavfilter so their RUNPATH reaches it.
-function elfBundle(scratch, target, { direct }) {
+function elfBundle(scratch, target, { direct, schema = true }) {
   const name = `alpha2-${version}-${target}-bundled`;
   const package_ = join(scratch, "build", name);
   const lib = join(package_, "lib");
@@ -166,10 +166,21 @@ function elfBundle(scratch, target, { direct }) {
   ]);
   copyFileSync(join(bin, "alpha2"), join(bin, "alpha2-host"));
   chmodSync(join(bin, "alpha2-host"), 0o755);
+  if (schema) schemaTree(package_);
   const archive = join(scratch, `${name}.tar.gz`);
   const tar = run("tar", ["-czf", archive, "-C", join(scratch, "build"), name]);
   assert.equal(tar.status, 0, tar.stderr);
   return { archive, lib };
+}
+
+function schemaTree(package_) {
+  const reference = join(package_, "share/alpha2/schema/reference");
+  mkdirSync(reference, { recursive: true });
+  writeFileSync(
+    join(package_, "share/alpha2/schema/project.v1.schema.json"),
+    "{}",
+  );
+  writeFileSync(join(reference, "index.json"), "{}");
 }
 
 function withScratch(body) {
@@ -192,6 +203,25 @@ test(
       assert.match(
         result.stdout,
         /smoke-tested .* without a loader environment/,
+      );
+    });
+  },
+);
+
+test(
+  "a bundle without the engine's schemas fails the smoke run",
+  { skip: elfFixtures },
+  () => {
+    withScratch((scratch) => {
+      const { archive } = elfBundle(scratch, "linux-x64", {
+        direct: true,
+        schema: false,
+      });
+      const result = run(smokeArchive, [archive, "linux-x64", "--loader-only"]);
+      assert.notEqual(result.status, 0, result.stdout);
+      assert.match(
+        result.stderr,
+        /it has no share\/alpha2\/schema\/project\.v1\.schema\.json/,
       );
     });
   },
@@ -330,6 +360,7 @@ function machoBundle(scratch, { rpath }) {
   ]);
   copyFileSync(join(bin, "alpha2"), join(bin, "alpha2-host"));
   chmodSync(join(bin, "alpha2-host"), 0o755);
+  schemaTree(package_);
   const archive = join(scratch, `${name}.tar.gz`);
   succeed("tar", ["-czf", archive, "-C", join(scratch, "build"), name]);
   return archive;
@@ -567,6 +598,9 @@ function fakeMacRelease(scratch) {
   ])
     copyFileSync(join(root, file), join(ws, file));
   chmodSync(join(ws, "scripts/build-native-release.sh"), 0o755);
+  mkdirSync(join(ws, "schema/reference"), { recursive: true });
+  writeFileSync(join(ws, "schema/project.v1.schema.json"), "{}");
+  writeFileSync(join(ws, "schema/reference/index.json"), '{"topics":[]}');
   for (const name of ["FFmpeg", "zlib", "dav1d", "opus", "libvpx", "SVT-AV1"])
     writeFileSync(join(sdk, "licenses", name, "LICENSE"), "");
   for (const lib of ["libavcodec.62.dylib", "libswscale.9.dylib"])
@@ -711,6 +745,16 @@ test(
         assert.deepEqual(rpaths(exe), ["@executable_path/../lib"]);
       assert.equal(toolchain(), "rustc 1.99.0 (stub)\nrelease: 1.99.0\n");
       assert.equal(crateLicenses(), "alpha2-native alpha2-host");
+      assert.equal(
+        read(
+          join(
+            ws,
+            "target/alpha2-native-release",
+            `alpha2-${version}-macos-arm64-bundled/share/alpha2/schema/reference/index.json`,
+          ),
+        ),
+        '{"topics":[]}',
+      );
     });
   },
 );

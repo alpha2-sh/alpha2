@@ -105,8 +105,16 @@ fn use_schema(
         "type": "object",
         "description": host,
         "properties": {
-            "effect": {"type": "string", "pattern": "^[^.]+\\..+$"},
-            "version": {"type": "integer", "minimum": 1},
+            "effect": {
+                "type": "string",
+                "pattern": "^[^.]+\\..+$",
+                "description": "The full id, with its dots.",
+            },
+            "version": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "The version the id names. Default 1.",
+            },
         },
         "required": ["effect"],
         "additionalProperties": true,
@@ -168,7 +176,13 @@ fn animated(value: &Value, base: &str) -> Value {
 
 /// The ramp and keys of each parameter base type, shared by every effect.
 fn animation_defs() -> Vec<(String, Value)> {
+    let described = |schema: &Value, description: &str| {
+        let mut schema = schema.clone();
+        schema["description"] = json!(description);
+        schema
+    };
     let ease = json!({"$ref": "#/$defs/EasingChoice"});
+    let extrapolation = json!({"$ref": "#/$defs/Extrapolation"});
     let bases = [
         ("number", json!({"type": "number"})),
         (
@@ -193,11 +207,19 @@ fn animation_defs() -> Vec<(String, Value)> {
                         "type": "object",
                         "description": "A change from `from` to `to` over the node's time.",
                         "properties": {
-                            "from": value,
-                            "to": value,
-                            "ease": ease,
-                            "at": {"type": "number", "minimum": 0},
-                            "duration": {"type": "number", "minimum": 0},
+                            "from": described(&value, "The value at the start."),
+                            "to": described(&value, "The value at the end."),
+                            "ease": described(&ease, "The timing curve. Default linear."),
+                            "at": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "When it starts, in seconds from the node's start. Default 0.",
+                            },
+                            "duration": {
+                                "type": "number",
+                                "minimum": 0,
+                                "description": "How long it lasts, in seconds. Default: to the node's end.",
+                            },
                         },
                         "required": ["from", "to"],
                         "additionalProperties": false,
@@ -212,15 +234,24 @@ fn animation_defs() -> Vec<(String, Value)> {
                             "keys": {
                                 "type": "array",
                                 "minItems": 1,
+                                "description": "The keys, in increasing time; at least one.",
                                 "items": {
                                     "type": "object",
-                                    "properties": {"t": {"type": "number", "minimum": 0}, "v": value, "ease": ease},
+                                    "properties": {
+                                        "t": {
+                                            "type": "number",
+                                            "minimum": 0,
+                                            "description": "Seconds from the node's start.",
+                                        },
+                                        "v": described(&value, "The value."),
+                                        "ease": described(&ease, "The timing curve to the next key. Default linear."),
+                                    },
                                     "required": ["t", "v"],
                                     "additionalProperties": false,
                                 },
                             },
-                            "before": {"$ref": "#/$defs/Extrapolation"},
-                            "after": {"$ref": "#/$defs/Extrapolation"},
+                            "before": described(&extrapolation, "What the value does before the first key. Default `hold`."),
+                            "after": described(&extrapolation, "What the value does after the last key. Default `hold`."),
                         },
                         "required": ["keys"],
                         "additionalProperties": false,
@@ -279,6 +310,28 @@ pub fn compose_core_json_schema() -> Value {
             )),
         );
     }
+    schema
+}
+
+/// The self-contained compose spec schema without prose, as the diagnostics walker embeds it.
+/// Definitions shared with the project schema are marked `x-topic: project`.
+#[must_use]
+pub fn compose_shape_json() -> Value {
+    let mut schema = generated();
+    prune(&mut schema);
+    let project = alpha2_model::project_json_schema();
+    let project_defs = project["$defs"].as_object().cloned().unwrap_or_default();
+    if let Some(defs) = schema["$defs"].as_object_mut() {
+        for (name, def) in defs.iter_mut() {
+            if project_defs.get(name) == Some(def)
+                && let Some(object) = def.as_object_mut()
+            {
+                object.insert("x-topic".to_owned(), Value::String("project".to_owned()));
+            }
+        }
+    }
+    alpha2_model::strip_json_schema_prose(&mut schema);
+    insert_front(&mut schema, "$id", COMPOSE_SCHEMA_ID);
     schema
 }
 

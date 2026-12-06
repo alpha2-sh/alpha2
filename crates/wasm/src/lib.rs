@@ -20,8 +20,10 @@ mod audio_store;
 mod captions;
 #[cfg(any(target_arch = "wasm32", test))]
 mod completion;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(target_arch = "wasm32")]
 mod curves;
+#[cfg(target_arch = "wasm32")]
+mod diagnose;
 #[cfg(target_arch = "wasm32")]
 mod edit;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -30,10 +32,12 @@ mod effect;
 mod error;
 #[cfg(target_arch = "wasm32")]
 mod extract;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(target_arch = "wasm32")]
 mod geometry;
 #[cfg(target_arch = "wasm32")]
 mod interop;
+#[cfg(target_arch = "wasm32")]
+mod layers;
 #[cfg(target_arch = "wasm32")]
 mod loudness;
 #[cfg(target_arch = "wasm32")]
@@ -44,17 +48,15 @@ mod playback;
 mod present;
 #[cfg(target_arch = "wasm32")]
 mod project_audio;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(target_arch = "wasm32")]
 mod project_cache;
-#[cfg(any(target_arch = "wasm32", test))]
-mod rate_control;
 #[cfg(any(target_arch = "wasm32", test))]
 mod readback_wait;
 #[cfg(target_arch = "wasm32")]
 mod resample;
 #[cfg(any(target_arch = "wasm32", test))]
 mod text;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(target_arch = "wasm32")]
 mod time_curves;
 #[cfg(target_arch = "wasm32")]
 mod waveform;

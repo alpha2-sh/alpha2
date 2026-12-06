@@ -191,6 +191,8 @@ package_archive() {
     cp -R "$sdk_root/licenses/$library" "$package/licenses/$library"
   done
   cp "$crate_licenses" "$package/licenses/rust-crate-licenses.md"
+  mkdir -p "$package/share/alpha2"
+  cp -R "$workspace/schema" "$package/share/alpha2/schema"
 
   patch_list=$(sed -n \
     -e 's/.*file = "\([^"]*\)", upstream = "pending".*/  - \1 (not yet in upstream FFmpeg)/p' \

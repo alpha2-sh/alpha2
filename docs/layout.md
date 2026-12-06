@@ -8,7 +8,7 @@ A layout is a generator, like a fill, a text or shapes: a generated source's `ge
 { "id": "lower-third", "kind": "generated", "generator": { "type": "layout", "root": { ... } } }
 ```
 
-Every animatable value is still written in the project's animated form, `{ "mode": "constant", "value": ... }` or `{ "mode": "keyframes", ... }`, as everywhere in a project. What goes in `value` is what this page describes.
+Every animatable value is still written in the project's animated form, `{ "mode": "constant", "value": ... }` or `{ "mode": "keyframes", ... }`, as everywhere in a project; a `scale` also takes `{ "mode": "split", ... }`, one animated number per axis (see [Split values](animation.md#split-values)). What goes in `value` is what this page describes.
 
 ## Boxes
 
@@ -165,7 +165,7 @@ Numeric values are keyframed in the picture's time, as shapes are: a clip's sour
 
 ## Measuring
 
-`measureLayout` (from `alpha2/layout`, on `alpha2/wasm`'s `WasmTextMeasurer`) lays a layout out with the given fonts, at the given picture size and time, as a frame lays it out, and answers each node's border and content box as fractions of the picture, its text's line count and first and last baselines (`baselines: { first, last }`, fractions of the picture's height; `null` without text), its text's font size as drawn (`fontSize`, fitted by `font_size_fit`; `null` without text), whether `line_clamp` cut its text (`truncated`), and whether it overflows: its text, at that size and once clamped, is taller than its box or splits a word, or an in-flow child reaches past its padding box, or its text box is larger than a frame can draw (see Limits). A text with a fit that still overflows did not fit at its `min`. Rendering draws overflowing boxes anyway; measure at the size the picture is drawn at, and fix the document. Its `"<n>px"` lengths are pixels of the project canvas: pass the project's size as `canvas` when measuring at another size.
+`measureLayout` (from `alpha2/layout`, on `alpha2/wasm`'s `WasmTextMeasurer`) lays a layout out with the given fonts, at the given picture size and time, as a frame lays it out, and answers each node's border and content box as fractions of the picture, its text's line count and first and last baselines (`baselines: { first, last }`, fractions of the picture's height; `null` without text), its text's font size as drawn (`fontSize`, fitted by `font_size_fit`; `null` without text), whether `line_clamp` cut its text (`truncated`), the most its text's animators can widen its advances when they reserve some (`advanceHeadroom`, left out otherwise; its lines break at its content width over this), and whether it overflows: its text, at that size and once clamped, is taller than its box or splits a word, or an in-flow child reaches past its padding box, or its text box is larger than a frame can draw (see Limits). A text with a fit that still overflows did not fit at its `min`. Rendering draws overflowing boxes anyway; measure at the size the picture is drawn at, and fix the document. Its `"<n>px"` lengths are pixels of the project canvas: pass the project's size as `canvas` when measuring at another size.
 
 ```ts
 import init, { WasmTextMeasurer } from "alpha2/wasm";
@@ -190,9 +190,9 @@ import { box, layout, text } from "alpha2/layout";
 
 const dashboard = layout(
   box(
-    { display: "grid", grid_template_columns: "1fr 1fr", gap: "24px", padding: "48px 64px", font_family: "Inter", color: "#f5f5f0" },
+    { display: "grid", grid_template_columns: "1fr 1fr", gap: "24px", padding: "48px 64px", font_family: "Inter", fill: "#f5f5f0" },
     text("Revenue", { font_size: "32px" }),
-    text("Margin", { font_size: "32px", color: "#ffb020" }),
+    text("Margin", { font_size: "32px", fill: "#ffb020" }),
     box({ grid_column: "1 / -1", height: "50%", background: "#1e2230", border_radius: "12px" }),
   ),
 );
@@ -234,10 +234,10 @@ const titleCard = layout(
         background: { red: 0.95, green: 0.95, blue: 0.92, alpha: 1 },
         border: { width: 0.012, paint: { red: 0.9, green: 0.5, blue: 0.1, alpha: 1 } },
         border_radius: 0.06,
-        color: { red: 0.1, green: 0.1, blue: 0.15, alpha: 1 },
+        fill: { red: 0.1, green: 0.1, blue: 0.15, alpha: 1 },
       },
       box({ flex_direction: "row", align_items: "center", gap: 0.03 }, icon, text("Title", { font_size: 0.14 })),
-      text("a centred subtitle", { font_size: 0.07, color: { red: 0.3, green: 0.3, blue: 0.35, alpha: 1 } }),
+      text("a centred subtitle", { font_size: 0.07, fill: { red: 0.3, green: 0.3, blue: 0.35, alpha: 1 } }),
     ),
   ),
 );
@@ -310,7 +310,7 @@ const panel = layout(
     box(
       { width: 0.9, padding: 0.03, background: { red: 1, green: 1, blue: 1, alpha: 0.9 }, border_radius: 0.03 },
       text("Layout resolves where text is drawn, so a paragraph wraps the same in preview and export.", {
-        font_size: 0.06, color: "#000000", text_align: "end", line_height: 1.1,
+        font_size: 0.06, fill: "#000000", text_align: "end", line_height: 1.1,
       }),
     ),
     box(

@@ -13,7 +13,6 @@ the end of input, ``KeyboardInterrupt`` or ``SystemExit`` ends the server.
 from __future__ import annotations
 
 import base64
-import functools
 import json
 import math
 import os
@@ -23,12 +22,15 @@ import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, cast
+from typing import IO, Any
 
 from . import _native
 from . import compose as _compose
+from . import reference as _reference
+from . import schemas as _schemas
 from .builder import TICKS_PER_SECOND, seconds_to_ticks, ticks
 from .client import _URL_SCHEME, HostClient, _absolute
+from .diagnostics import Report, diagnose_project
 from .errors import Alpha2ComposeError, Alpha2HostError, Alpha2InternalError
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -41,7 +43,9 @@ alpha2 renders videos from JSON. To make one from a template: `templates` lists 
 `template_data_schema` says what a template's data takes, `bind_template` or `check` tries the
 data, and `render_frame` shows a frame before `render_video` writes the file. To write a spec
 yourself, read `compose_reference` (no arguments first, then one node type at a time). A spec,
-template or data that does not compile names where: fix that path and try again."""
+template or data that does not compile is answered with diagnostics: each names a code, a path and,
+where it can be known, help and a fix; fix those and try again. `describe_project` diagnoses a
+project document (the engine's format); `project_reference` explains its definitions."""
 
 
 class ToolError(Exception):
@@ -100,57 +104,36 @@ _DATA = {"description": "The template's data, as its data schema says.", "type":
 _SOURCE = {"spec": _SPEC, "template": _TEMPLATE, "data": _DATA}
 
 
-@functools.cache
-def _core_schema() -> dict[str, Any]:
-    return cast("dict[str, Any]", json.loads(_native.compose_core_schema()))
-
-
-def _refs(value: Any) -> list[str]:
-    found: list[str] = []
-    stack = [value]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, dict):
-            ref = item.get("$ref")
-            if isinstance(ref, str) and ref.startswith("#/$defs/"):
-                found.append(ref.removeprefix("#/$defs/"))
-            stack.extend(item.values())
-        elif isinstance(item, list):
-            stack.extend(item)
-    return found
-
-
-def _with_definitions(value: Any) -> dict[str, Any]:
-    """``value`` and the definitions it refers to, except ``Node`` (any node) and ``EffectUse``
-    (any effect), which ``compose_reference`` describes one type at a time."""
-    defs = _core_schema()["$defs"]
-    picked: dict[str, Any] = {}
-    stack = _refs(value)
-    while stack:
-        name = stack.pop()
-        if name in picked or name in ("Node", "EffectUse") or name not in defs:
-            continue
-        picked[name] = defs[name]
-        stack.extend(_refs(defs[name]))
-    return {"schema": value, "$defs": dict(sorted(picked.items()))}
-
-
-def _node_variants() -> dict[str, dict[str, Any]]:
-    variants = _core_schema()["$defs"]["Node"]["oneOf"]
+def _section(topic: str, name: str, fallback: str | None = None) -> dict[str, Any]:
+    """The reference section of ``name`` in ``topic`` (else in ``fallback``) and the names it
+    refers to, which answer in turn."""
+    try:
+        found = _reference.entry(topic, name)
+    except KeyError as missing:
+        if fallback is None:
+            raise ToolError(missing.args[0]) from None
+        try:
+            found = _reference.entry(fallback, name)
+        except KeyError:
+            raise ToolError(missing.args[0]) from None
+        topic = fallback
     return {
-        variant["properties"]["type"]["const"]: variant
+        "text": _reference.definition(topic, found["name"]),
+        "refers_to": found["refers_to"],
+    }
+
+
+def _topic(topic: str) -> list[dict[str, Any]]:
+    return next(item["groups"] for item in _reference.index()["topics"] if item["topic"] == topic)
+
+
+def _node_types() -> list[str]:
+    variants = _schemas.compose_core()["$defs"]["Node"]["oneOf"]
+    return [
+        variant["properties"]["type"]["const"]
         for variant in variants
         if "const" in variant["properties"]["type"]
-    }
-
-
-def _effect_variants() -> dict[str, dict[str, Any]]:
-    variants = _core_schema()["$defs"]["EffectUse"]["oneOf"]
-    return {
-        variant["properties"]["effect"]["const"]: variant
-        for variant in variants
-        if "const" in variant["properties"]["effect"]
-    }
+    ]
 
 
 def _get(value: Any, name: str, kind: type[Any]) -> Any:
@@ -215,8 +198,7 @@ def _ticks(arguments: Mapping[str, Any], name: str) -> int | None:
     return seconds_to_ticks(value)
 
 
-def _read_json(path: str, what: str, shown: str | None = None) -> Any:
-    """The JSON document in the regular file at ``path``, which messages call ``shown``."""
+def _read_text(path: str, what: str, shown: str | None = None) -> str:
     shown = path if shown is None else shown
     limit = _native.MAX_PROJECT_JSON_BYTES
     try:
@@ -232,9 +214,41 @@ def _read_json(path: str, what: str, shown: str | None = None) -> Any:
     if len(data) > limit:
         raise ToolError(f"the {what} {shown} is larger than {limit} bytes")
     try:
-        return json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as error:
         raise ToolError(f"the {what} {shown} is not JSON: {error}") from None
+
+
+def _read_json(path: str, what: str, shown: str | None = None) -> Any:
+    """The JSON document in the regular file at ``path``, which messages call ``shown``."""
+    shown = path if shown is None else shown
+    text = _read_text(path, what, shown)
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ToolError(f"the {what} {shown} is not JSON: {error}") from None
+
+
+def _parsed(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+@dataclass
+class _Diagnosed:
+    """A result whose ``text`` is a diagnostics rendering: answered first, as a model reads it."""
+
+    result: dict[str, Any]
+
+
+def _diagnosed(report: Report, **fields: Any) -> dict[str, Any]:
+    answer = {**fields, "valid": report["valid"], "diagnostics": report["diagnostics"]}
+    if report["omitted"]:
+        answer["omitted"] = report["omitted"]
+    answer["text"] = report.get("text", "")
+    return answer
 
 
 def _under(path: str, root: str) -> bool:
@@ -312,6 +326,9 @@ class Server:
     def read_json(self, path: str, what: str) -> Any:
         return _read_json(self.readable(path), what, path)
 
+    def read_text(self, path: str, what: str) -> str:
+        return _read_text(self.readable(path), what, path)
+
     def all_templates(self) -> list[dict[str, Any]]:
         return [*self.templates, *_compose.TEMPLATES]
 
@@ -333,7 +350,15 @@ class Server:
         """The spec ``arguments`` names, as ``spec`` or as ``template`` bound to ``data``."""
         if "spec" in arguments:
             value = arguments["spec"]
-            spec = self.read_json(value, "spec") if isinstance(value, str) else value
+            if isinstance(value, str):
+                text = self.read_text(value, "spec")
+                spec = _parsed(text)
+                if spec is None:
+                    raise self.diagnosed(
+                        _compose.diagnose(text, kind="spec", text=True, templates=self.templates)
+                    )
+            else:
+                spec = value
             if not isinstance(spec, dict):
                 raise ToolError("spec is an object or the path of a JSON file holding one")
             return spec
@@ -350,13 +375,58 @@ class Server:
         return _compose.bind(template, data, templates=self.templates)
 
     def compiled(self, arguments: Mapping[str, Any]) -> _compose.Compiled:
-        spec = self.spec(arguments)
-        if self.templates:
-            spec = _compose.bind(spec, templates=self.templates)
-        needed = _compose.requirements(spec)
+        try:
+            spec = self.spec(arguments)
+            if self.templates:
+                spec = _compose.bind(spec, templates=self.templates)
+        except Alpha2ComposeError as error:
+            raise self.unbound(error, arguments) from None
+        try:
+            needed = _compose.requirements(spec)
+        except Alpha2ComposeError as error:
+            raise self.refused(error, spec, None) from None
         for path in [entry["path"] for entry in needed["media"]] + list(needed["texts"]):
             self.readable(path)
-        return _compose.compile(spec, fonts=self.fonts, client=self.client())
+        facts = _compose.gather_facts(spec, client=self.client())
+        try:
+            return _compose.compile(spec, facts=facts, fonts=self.fonts, client=self.client())
+        except Alpha2ComposeError as error:
+            raise self.refused(error, spec, facts) from None
+
+    def diagnosed(self, report: Report, error: Alpha2ComposeError | None = None) -> ToolError:
+        """A refusal answered with ``report``'s diagnostics, text first; ``error`` alone when the
+        report finds no error."""
+        if error is not None and report["valid"]:
+            return ToolError(str(error), {"path": error.path, "problem": error.problem})
+        fields = {} if error is None else {"path": error.path, "problem": error.problem}
+        details = _diagnosed(report, **fields)
+        return ToolError(details["text"].rstrip("\n"), details)
+
+    def refused(
+        self, error: Alpha2ComposeError, spec: Mapping[str, Any], facts: Mapping[str, Any] | None
+    ) -> ToolError:
+        """The compiler's refusal of ``spec`` as the diagnostics of the spec."""
+        report = _compose.diagnose(
+            spec, kind="spec", text=True, facts=facts, fonts=self.fonts, templates=self.templates
+        )
+        return self.diagnosed(report, error)
+
+    def unbound(self, error: Alpha2ComposeError, arguments: Mapping[str, Any]) -> ToolError:
+        """A template or spec that does not bind, as the diagnostics of what was given."""
+        if "template" in arguments and "spec" not in arguments:
+            document: Mapping[str, Any] = self.template(arguments["template"])
+            report = _compose.diagnose(
+                document,
+                kind="template",
+                text=True,
+                data=arguments.get("data", {}),
+                templates=self.templates,
+            )
+        else:
+            report = _compose.diagnose(
+                self.spec(arguments), kind="spec", text=True, templates=self.templates
+            )
+        return self.diagnosed(report, error)
 
     def renderable(self, arguments: Mapping[str, Any]) -> _compose.Compiled:
         """The compiled spec, refused when a file it reads lies outside the roots or its canvas
@@ -426,42 +496,83 @@ class Server:
         return {"spec": _compose.bind(template, arguments.get("data", {}), **options)}
 
     def lint_template(self, arguments: dict[str, Any]) -> Any:
-        issues = _compose.lint(
-            self.template(arguments["template"]), arguments.get("data"), templates=self.templates
+        template = self.template(arguments["template"])
+        report = _compose.diagnose(
+            template,
+            kind="template",
+            text=True,
+            data=arguments.get("data"),
+            templates=self.templates,
         )
-        return {"issues": issues}
+        return _Diagnosed(_diagnosed(report))
 
     def compose_reference(self, arguments: dict[str, Any]) -> Any:
-        schema = _core_schema()
         if "node" in arguments:
-            nodes = _node_variants()
+            nodes = _node_types()
             if arguments["node"] not in nodes:
                 raise ToolError(
                     f'no node type "{arguments["node"]}"; the types are {", ".join(nodes)}'
                 )
-            return _with_definitions(nodes[arguments["node"]])
+            return _section("compose", arguments["node"])
         if "effect" in arguments:
-            effects = _effect_variants()
-            if arguments["effect"] not in effects:
-                raise ToolError(f'no built-in effect "{arguments["effect"]}"')
-            return _with_definitions(effects[arguments["effect"]])
+            return _section("effects", arguments["effect"])
         if "definition" in arguments:
-            if arguments["definition"] not in schema["$defs"]:
-                raise ToolError(f'no definition "{arguments["definition"]}"')
-            return _with_definitions(schema["$defs"][arguments["definition"]])
-        top = {key: value for key, value in schema.items() if key != "$defs"}
+            return _section("compose", arguments["definition"], fallback="project")
         return {
-            "spec": _with_definitions(top),
-            "nodes": [
-                {"type": name, "description": variant.get("description", "")}
-                for name, variant in _node_variants().items()
+            "groups": [
+                {
+                    "id": group["id"],
+                    "title": group["title"],
+                    "summary": group["summary"],
+                    "definitions": [item["name"] for item in group["definitions"]],
+                }
+                for group in _topic("compose")
             ],
-            "effects": list(_effect_variants()),
+            "nodes": [
+                {"type": name, "summary": _reference.entry("compose", name)["summary"]}
+                for name in _node_types()
+            ],
+            "effects": {
+                group["title"]: [
+                    next(iter(item.get("also", ())), item["name"]) for item in group["definitions"]
+                ]
+                for group in _topic("effects")
+            },
             "templates": [template["template"]["id"] for template in self.all_templates()],
             "themes": list(_native.COMPOSE_THEMES),
-            "note": "`#/$defs/Node` is any node: pass `node` for one type's fields. "
-            "`#/$defs/EffectUse` is any effect: pass `effect` for one. A node may also be a "
-            'template, `{"type": "<template id>", "with": {...data}}`.',
+            "note": "Pass `node` for one node type's section, `effect` for one built-in effect, "
+            "transition or generator (its compose name, or its full id where a name is shared), "
+            "and `definition` for a name a section refers to; each answers the section's "
+            "Markdown and the names it refers to. A node may also be a template, "
+            '`{"type": "<template id>", "with": {...data}}`.',
+        }
+
+    def project_reference(self, arguments: dict[str, Any]) -> Any:
+        groups = _topic("project")
+        if "definition" in arguments:
+            return _section("project", arguments["definition"])
+        if "group" in arguments:
+            files = {group["id"]: group["file"] for group in groups}
+            if arguments["group"] not in files:
+                raise ToolError(
+                    f'no group "{arguments["group"]}"; the groups are {", ".join(files)}'
+                )
+            return {"text": _reference.page(files[arguments["group"]])}
+        return {
+            "groups": [
+                {
+                    "id": group["id"],
+                    "title": group["title"],
+                    "summary": group["summary"],
+                    "definitions": [
+                        {"name": item["name"], "summary": item["summary"]}
+                        for item in group["definitions"]
+                    ],
+                }
+                for group in groups
+            ],
+            "note": "Pass `definition` for one definition's section of Markdown and the names it "
+            "refers to, or `group` for a group's whole file.",
         }
 
     def check(self, arguments: dict[str, Any]) -> Any:
@@ -474,11 +585,21 @@ class Server:
 
     def describe_project(self, arguments: dict[str, Any]) -> Any:
         value = arguments["project"]
-        project = self.read_json(value, "project") if isinstance(value, str) else value
-        if not isinstance(project, dict):
+        fix = arguments.get("fix", False)
+        if not isinstance(fix, bool):
+            raise ToolError("fix is true or false")
+        if isinstance(value, str):
+            text = self.read_text(value, "project")
+        elif isinstance(value, dict):
+            text = json.dumps(value, ensure_ascii=False)
+        else:
             raise ToolError("project is an object or the path of a JSON file holding one")
-        problems = _native.validate_project_json(json.dumps(project))
-        return {"summary": _summary(project), "problems": problems}
+        report = diagnose_project(text, fix=fix, text=True)
+        project = _parsed(report.get("fixed", text))
+        answer = _diagnosed(report, summary=_summary(project if isinstance(project, dict) else {}))
+        if "fixed" in report:
+            answer["fixed"] = project if project is not None else report["fixed"]
+        return _Diagnosed(answer)
 
     def render_frame(self, arguments: dict[str, Any]) -> Any:
         output = arguments.get("output")
@@ -578,37 +699,59 @@ class Server:
             Tool(
                 "lint_template",
                 "Lint a template",
-                "A template's problems: unknown or unused parameters, literal media, colors or "
-                "words that belong in its data, and whether it binds (to `data`, or to sample "
-                "data).",
+                "A template's problems as diagnostics, text first: unknown or unused "
+                "parameters, literal media, colors or words that belong in its data, and "
+                "whether it binds (to `data`, or to sample data).",
                 _object({"template": _TEMPLATE, "data": _DATA}, ["template"]),
                 self.lint_template,
             ),
             Tool(
                 "compose_reference",
                 "Compose reference",
-                "The compose schema, a slice at a time. No arguments: the spec's top-level "
-                "fields and the node types, effects, templates and themes. `node`: one node "
-                "type's fields. `effect`: one built-in effect's parameters. `definition`: a "
-                "named definition the others refer to.",
+                "The compose spec's reference, a section at a time. No arguments: its groups "
+                "and the node types, effects, templates and themes. `node`: one node type's "
+                "section. `effect`: one built-in effect's, transition's or generator's "
+                "parameters. `definition`: a name a section refers to.",
                 _object(
                     {
                         "node": {"type": "string", "description": "A node type, such as `box`."},
                         "effect": {
                             "type": "string",
-                            "description": "An effect id, such as `gaussian-blur`.",
+                            "description": "An effect's compose name, such as `gaussian-blur`, "
+                            "or its full id.",
                         },
-                        "definition": {"type": "string", "description": "A `$defs` name."},
+                        "definition": {
+                            "type": "string",
+                            "description": "A name a section refers to, such as `Motion`.",
+                        },
                     }
                 ),
                 self.compose_reference,
+            ),
+            Tool(
+                "project_reference",
+                "Project reference",
+                "The project document's reference (the engine's format, not a compose spec), a "
+                "section at a time. No arguments: its groups and their definitions. "
+                "`definition`: one definition's section. `group`: a group's whole file.",
+                _object(
+                    {
+                        "definition": {
+                            "type": "string",
+                            "description": "A definition name, such as `Clip`.",
+                        },
+                        "group": {"type": "string", "description": "A group id, such as `text`."},
+                    }
+                ),
+                self.project_reference,
             ),
             Tool(
                 "check",
                 "Check a spec",
                 "Compiles a spec (or a template with its data) without rendering: its size, "
                 "length, tracks and media, and what the compiler could not do as asked. Reads "
-                "the media the spec names.",
+                "the media the spec names. A spec that does not compile is answered with its "
+                "diagnostics, text first.",
                 _object(_SOURCE),
                 self.check,
             ),
@@ -616,14 +759,21 @@ class Server:
                 "describe_project",
                 "Describe a project",
                 "Summarizes an alpha2 project document (the engine's format, not a compose "
-                "spec) and lists why it is invalid, if it is.",
+                "spec) and diagnoses it: every problem, each with a code, a path and, where it "
+                "can be known, help and a fix, as text first; likely mistakes in a valid one "
+                "are warnings. A file that is not quite JSON is read as far as it can be.",
                 _object(
                     {
                         "project": {
                             "description": "A project document, or the path of a JSON file "
                             "holding one.",
                             "type": ["object", "string"],
-                        }
+                        },
+                        "fix": {
+                            "type": "boolean",
+                            "description": "Apply every certain fix and diagnose the result, "
+                            "answered as `fixed`. Default false.",
+                        },
                     },
                     ["project"],
                 ),
@@ -684,6 +834,21 @@ class _Image:
 
 
 def _content(result: Any, structured: bool) -> dict[str, Any]:
+    if isinstance(result, _Diagnosed):
+        rest = {key: value for key, value in result.result.items() if key != "text"}
+        diagnosed: dict[str, Any] = {
+            "content": [
+                {"type": "text", "text": result.result["text"]},
+                {
+                    "type": "text",
+                    "text": json.dumps(rest, ensure_ascii=False, separators=(",", ":")),
+                },
+            ],
+            "isError": False,
+        }
+        if structured:
+            diagnosed["structuredContent"] = result.result
+        return diagnosed
     if isinstance(result, _Image):
         answer: dict[str, Any] = {
             "content": [

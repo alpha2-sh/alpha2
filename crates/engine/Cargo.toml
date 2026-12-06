@@ -21,12 +21,12 @@ include = [
 wgpu-interop = ["alpha2-render/wgpu-interop"]
 # Test-only `scripted` and `digest` extractors; no release enables it.
 extract-fixtures = []
-# The JSON Schema of the plugin manifest.
-schema = ["dep:schemars", "alpha2-model/schema"]
+schema = ["dep:schemars", "alpha2-diagnose/schema", "alpha2-model/schema"]
 
 [dependencies]
 libm = "0.2.16"
 alpha2-audio.workspace = true
+alpha2-diagnose.workspace = true
 alpha2-eval.workspace = true
 alpha2-geometry.workspace = true
 alpha2-gpu.workspace = true
@@ -45,8 +45,10 @@ web-time = "1.1.0"
 wgpu.workspace = true
 
 [dev-dependencies]
+alpha2-compose.workspace = true
 alpha2-gpu = { workspace = true, features = ["serial-acquisition"] }
 alpha2-golden-support.workspace = true
+alpha2-scaling-support.workspace = true
 pollster.workspace = true
 serde_json.workspace = true
 
@@ -63,4 +65,8 @@ harness = false
 
 [[example]]
 name = "emit-plugin-manifest-schema"
+required-features = ["schema"]
+
+[[example]]
+name = "emit-diagnostics-schema"
 required-features = ["schema"]

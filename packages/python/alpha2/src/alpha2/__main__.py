@@ -1,4 +1,4 @@
-"""``python -m alpha2``: install the host, and render or inspect from the command line."""
+"""``python -m alpha2``: install the host, and render, inspect or diagnose from the command line."""
 
 from __future__ import annotations
 
@@ -219,6 +219,67 @@ def _capabilities(arguments: argparse.Namespace) -> int:
     return 0
 
 
+_DIAGNOSE_FAILED = 2
+
+
+def _diagnose(arguments: argparse.Namespace) -> int:
+    from . import compose
+    from .diagnostics import Report, diagnose_project, document_kind
+
+    command = "python -m alpha2 diagnose"
+    if arguments.output is not None and not arguments.fix:
+        print(f"{command}: --output writes the fixed document; add --fix", file=sys.stderr)
+        return _DIAGNOSE_FAILED
+    try:
+        text = read_user_text(arguments.file, "document")
+        facts = (
+            None
+            if arguments.facts is None
+            else json.loads(read_user_text(arguments.facts, "facts file"))
+        )
+    except OSError as error:
+        print(f"{command}: IO_ERROR: {error}", file=sys.stderr)
+        return _DIAGNOSE_FAILED
+    except (UserTextError, json.JSONDecodeError) as error:
+        print(f"{command}: INVALID_INPUT: {error}", file=sys.stderr)
+        return _DIAGNOSE_FAILED
+    kind = arguments.kind or document_kind(text)
+    options: dict[str, Any] = {
+        "fix": arguments.fix,
+        "text": not arguments.json,
+        "limit": arguments.limit,
+    }
+    report: Report
+    try:
+        if kind == "project":
+            if facts is not None or arguments.font:
+                print(f"{command}: --facts and --font are a spec's", file=sys.stderr)
+                return _DIAGNOSE_FAILED
+            report = diagnose_project(text, **options)
+        elif kind == "spec":
+            report = compose.diagnose(
+                text, kind="spec", facts=facts, fonts=arguments.font, **options
+            )
+        else:
+            report = compose.diagnose(text, kind="template", **options)
+    except (ValueError, OSError) as error:
+        print(f"{command}: INVALID_INPUT: {error}", file=sys.stderr)
+        return _DIAGNOSE_FAILED
+    if arguments.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(report.get("text", ""), end="")
+    if arguments.output is not None:
+        try:
+            with open(arguments.output, "w", encoding="utf-8", newline="") as file:
+                file.write(report.get("fixed", text))
+        except OSError as error:
+            print(f"{command}: IO_ERROR: cannot write {arguments.output}: {error}", file=sys.stderr)
+            return _DIAGNOSE_FAILED
+    errors = any(diagnostic["severity"] == "error" for diagnostic in report["diagnostics"])
+    return 1 if errors or not report["valid"] else 0
+
+
 def _mcp(arguments: argparse.Namespace) -> int:
     from .mcp import Server, load_templates, serve
 
@@ -305,6 +366,36 @@ def main(argv: Sequence[str] | None = None) -> int:
     still.add_argument("--json", action="store_true", help="print the host's result")
     still.add_argument("--host", help="the alpha2-host binary to run")
     still.set_defaults(run=_still)
+
+    diagnose = commands.add_parser(
+        "diagnose",
+        help="report every problem in a project, compose spec or template JSON file",
+        description="Prints every problem the engine finds in the document, each with its code, "
+        "path, line, help and fixes, and exits 1 when it has an error (2 when it cannot be "
+        "diagnosed). Text that is not quite JSON is read as far as it can be.",
+    )
+    diagnose.add_argument("file", help="the document's JSON file")
+    diagnose.add_argument(
+        "--kind",
+        choices=["project", "spec", "template"],
+        help="default: a project when it has schema_version and timeline, a template when it "
+        "has a template header, else a spec",
+    )
+    diagnose.add_argument(
+        "--fix",
+        action="store_true",
+        help="apply every certain fix and report on the result",
+    )
+    diagnose.add_argument("--output", metavar="PATH", help="with --fix, write the fixed document")
+    diagnose.add_argument("--json", action="store_true", help="print the report as JSON")
+    diagnose.add_argument(
+        "--limit", type=int, metavar="N", help="the most diagnostics printed (default 50)"
+    )
+    diagnose.add_argument(
+        "--facts", metavar="PATH", help="a spec's file facts (JSON), to compile it"
+    )
+    diagnose.add_argument("--font", action="append", default=[], metavar="PATH")
+    diagnose.set_defaults(run=_diagnose)
 
     from .mcp import DEFAULT_MAX_PIXELS, DEFAULT_MAX_SECONDS
 

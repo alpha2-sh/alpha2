@@ -9,10 +9,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use alpha2_diagnose::{Code, Diagnostic};
 use serde_json::{Map, Value, json};
 
 use crate::ComposeError;
+use crate::diagnose::{
+    TEMPLATE_BIND, TEMPLATE_HEADER, TEMPLATE_LITERAL_COLOR, TEMPLATE_LITERAL_MEDIA,
+    TEMPLATE_LITERAL_TEXT, TEMPLATE_PARAM_TYPE, TEMPLATE_PARAMS, TEMPLATE_SPEC,
+    TEMPLATE_UNKNOWN_PARAM, TEMPLATE_UNUSED_PARAM, path_of,
+};
 
 /// Template nodes nest at most this deep.
 const MAX_DEPTH: usize = 16;
@@ -41,29 +46,6 @@ pub struct BindOptions {
     pub theme: Option<Value>,
     /// Node templates the document may name, by their header ids.
     pub templates: Vec<Value>,
-}
-
-/// A problem `lint` finds.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Issue {
-    /// Where, as a dotted path into the template (`template.params[0]`) or the data (`data.title`).
-    pub path: String,
-    /// A stable code for the kind of problem.
-    pub code: &'static str,
-    /// What is wrong.
-    pub message: String,
-    /// `error` fails binding or compiling; `warning` does not.
-    pub severity: Severity,
-}
-
-/// How serious an [`Issue`] is.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Severity {
-    /// Binding or compiling fails.
-    Error,
-    /// Allowed, but likely a mistake.
-    Warning,
 }
 
 /// A template's header.
@@ -1160,9 +1142,20 @@ pub(crate) fn node_schemas() -> Vec<Value> {
         properties.insert("id".to_owned(), json!({"type": "string", "description": "The node's name, for other nodes to refer to."}));
         properties.insert("at".to_owned(), json!({"type": "number", "description": "Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence."}));
         properties.insert("duration".to_owned(), json!({"type": "number", "description": "Length in seconds. Default: the template's own, else what its parent gives it."}));
-        properties.insert("inset".to_owned(), Refs::Local.to("Inset"));
-        properties.insert("enter".to_owned(), Refs::Local.to("Motion"));
-        properties.insert("exit".to_owned(), Refs::Local.to("Motion"));
+        let described = |name: &str, description: &str| {
+            let mut schema = Refs::Local.to(name);
+            schema["description"] = json!(description);
+            schema
+        };
+        properties.insert("inset".to_owned(), described("Inset", "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."));
+        properties.insert(
+            "enter".to_owned(),
+            described("Motion", "How it comes in at its start."),
+        );
+        properties.insert(
+            "exit".to_owned(),
+            described("Motion", "How it goes out, ending at its end."),
+        );
     };
     let mut variants = Vec::new();
     for template in crate::library::TEMPLATES.iter() {
@@ -1190,8 +1183,13 @@ pub(crate) fn node_schemas() -> Vec<Value> {
         }
         let mut properties = Map::new();
         properties.insert("type".to_owned(), json!({"const": header.id}));
-        properties.insert("version".to_owned(), json!({"const": header.version}));
-        properties.insert("with".to_owned(), data.clone());
+        properties.insert(
+            "version".to_owned(),
+            json!({"const": header.version, "description": "The template's version."}),
+        );
+        let mut with = data.clone();
+        with["description"] = json!("The template's data.");
+        properties.insert("with".to_owned(), with);
         placement(&mut properties);
         let required = if data["required"]
             .as_array()
@@ -1221,7 +1219,7 @@ pub(crate) fn node_schemas() -> Vec<Value> {
     );
     properties.insert(
         "version".to_owned(),
-        json!({"type": "integer", "minimum": 1}),
+        json!({"type": "integer", "minimum": 1, "description": "The template's version; when given, it must be the given template's."}),
     );
     properties.insert(
         "with".to_owned(),
@@ -1309,46 +1307,51 @@ fn param_schema(param: &Param, refs: Refs) -> Value {
 /// Problems with a template, and with `data` for it when given: its header and parameters, the
 /// parameters its body names, literal content a template leaves to its data or theme, and
 /// whether it binds to a spec that parses. Without data it binds to sample data.
+///
+/// Paths are into the template (`template.params[0]`, `template.node.children[1]`) or the
+/// data (`data.title`); a diagnostic has no place in the text.
 #[must_use]
-pub fn lint(template: &Value, data: Option<&Value>, templates: &[Value]) -> Vec<Issue> {
+pub fn lint(template: &Value, data: Option<&Value>, templates: &[Value]) -> Vec<Diagnostic> {
     let mut issues = Vec::new();
-    let fail = |issues: &mut Vec<Issue>, code, problem: ComposeError| {
-        issues.push(Issue {
-            path: problem.path,
+    let fail = |issues: &mut Vec<Diagnostic>, code: &'static Code, problem: ComposeError| {
+        issues.push(Diagnostic::new(
             code,
-            message: problem.message,
-            severity: Severity::Error,
-        });
+            path_of(&problem.path, "template"),
+            problem.message,
+        ));
     };
     let header = match header(template) {
         Ok(Some(header)) => header,
         Ok(None) => {
             fail(
                 &mut issues,
-                "header",
+                &TEMPLATE_HEADER,
                 error("template", "a template has a `template` header"),
             );
             return issues;
         }
         Err(problem) => {
-            fail(&mut issues, "header", problem);
+            fail(&mut issues, &TEMPLATE_HEADER, problem);
             return issues;
         }
     };
     let declared = match params(template.get("params"), "template.params") {
         Ok(params) => params,
         Err(problem) => {
-            fail(&mut issues, "params", problem);
+            fail(&mut issues, &TEMPLATE_PARAMS, problem);
             return issues;
         }
     };
-    let body = match header.kind {
-        Kind::Node => template.get("node").cloned().unwrap_or(Value::Null),
+    let (body, root) = match header.kind {
+        Kind::Node => (
+            template.get("node").cloned().unwrap_or(Value::Null),
+            "template.node",
+        ),
         Kind::Video => {
             let mut body = template.as_object().cloned().unwrap_or_default();
             body.remove("template");
             body.remove("params");
-            Value::Object(body)
+            (Value::Object(body), "template")
         }
     };
     let mut used = BTreeSet::new();
@@ -1356,29 +1359,21 @@ pub fn lint(template: &Value, data: Option<&Value>, templates: &[Value]) -> Vec<
         .iter()
         .map(|param| param.name.clone())
         .collect::<BTreeSet<_>>();
-    names(
-        &body,
-        &mut scope,
-        &mut used,
-        "template",
-        &mut issues,
-        &declared,
-    );
-    for param in &declared {
+    names(&body, &mut scope, &mut used, root, &mut issues, &declared);
+    for (index, param) in declared.iter().enumerate() {
         if !used.contains(&param.name) {
-            issues.push(Issue {
-                path: format!("template.params.{}", param.name),
-                code: "unused-param",
-                message: format!("{} is declared but never used", param.name),
-                severity: Severity::Warning,
-            });
+            issues.push(Diagnostic::new(
+                &TEMPLATE_UNUSED_PARAM,
+                path_of(&format!("template.params[{index}]"), "template"),
+                format!("{} is declared but never used", param.name),
+            ));
         }
     }
-    content(&body, None, "template", &mut issues);
+    content(&body, None, root, &mut issues);
     let sample = match data.cloned().map_or_else(|| least_data(&declared), Ok) {
         Ok(sample) => sample,
         Err(problem) => {
-            fail(&mut issues, "bind", problem);
+            fail(&mut issues, &TEMPLATE_BIND, problem);
             return issues;
         }
     };
@@ -1387,22 +1382,40 @@ pub fn lint(template: &Value, data: Option<&Value>, templates: &[Value]) -> Vec<
         templates: templates.to_vec(),
     };
     match bind(template, &sample, &options) {
-        Err(problem) => fail(&mut issues, "bind", problem),
+        Err(problem) => fail(&mut issues, &TEMPLATE_BIND, problem),
         Ok(bound) => {
             let parsed = match header.kind {
-                Kind::Video => crate::parse_spec(&bound.to_string()).map(|_| ()),
+                Kind::Video => {
+                    crate::parse_spec(&bound.to_string())
+                        .map(|_| ())
+                        .map_err(|problem| {
+                            error(
+                                &rerooted(&problem.path, "spec", "template"),
+                                problem.message,
+                            )
+                        })
+                }
                 Kind::Node => crate::de::from_value::<crate::spec::Node>(bound)
                     .map(|_| ())
                     .map_err(|located| {
-                        error(&crate::de::join("node", &located.path), located.message)
+                        error(
+                            &crate::de::join("template.node", &located.path),
+                            located.message,
+                        )
                     }),
             };
             if let Err(problem) = parsed {
-                fail(&mut issues, "spec", problem);
+                fail(&mut issues, &TEMPLATE_SPEC, problem);
             }
         }
     }
     issues
+}
+
+fn rerooted(path: &str, from: &str, to: &str) -> String {
+    path.strip_prefix(from)
+        .filter(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+        .map_or_else(|| path.to_owned(), |rest| format!("{to}{rest}"))
 }
 
 /// Notes the parameters `value` names, flagging names no parameter or alias has and directives
@@ -1412,30 +1425,28 @@ fn names(
     scope: &mut BTreeSet<String>,
     used: &mut BTreeSet<String>,
     path: &str,
-    issues: &mut Vec<Issue>,
+    issues: &mut Vec<Diagnostic>,
     declared: &[Param],
 ) {
-    let mut note = |name: &str, path: &str, want: Option<&str>, issues: &mut Vec<Issue>| {
+    let mut note = |name: &str, path: &str, want: Option<&str>, issues: &mut Vec<Diagnostic>| {
         let root = name.split('.').next().unwrap_or(name);
         used.insert(root.to_owned());
         if !scope.contains(root) {
-            issues.push(Issue {
-                path: path.to_owned(),
-                code: "unknown-param",
-                message: format!("{name} is not a parameter"),
-                severity: Severity::Error,
-            });
+            issues.push(Diagnostic::new(
+                &TEMPLATE_UNKNOWN_PARAM,
+                path_of(path, "template"),
+                format!("{name} is not a parameter"),
+            ));
         } else if let Some(want) = want
             && let Some(param) = declared.iter().find(|param| param.name == root)
             && !name.contains('.')
             && param.kind.name() != want
         {
-            issues.push(Issue {
-                path: path.to_owned(),
-                code: "param-type",
-                message: format!("{name} is a {} parameter, not a {want}", param.kind.name()),
-                severity: Severity::Error,
-            });
+            issues.push(Diagnostic::new(
+                &TEMPLATE_PARAM_TYPE,
+                path_of(path, "template"),
+                format!("{name} is a {} parameter, not a {want}", param.kind.name()),
+            ));
         }
     };
     match value {
@@ -1508,14 +1519,9 @@ fn names(
 }
 
 /// Flags literal files, colors and copy, which a template takes from its data and theme.
-fn content(value: &Value, key: Option<&str>, path: &str, issues: &mut Vec<Issue>) {
-    let mut flag = |code, message: String| {
-        issues.push(Issue {
-            path: path.to_owned(),
-            code,
-            message,
-            severity: Severity::Error,
-        });
+fn content(value: &Value, key: Option<&str>, path: &str, issues: &mut Vec<Diagnostic>) {
+    let mut flag = |code: &'static Code, message: String| {
+        issues.push(Diagnostic::new(code, path_of(path, "template"), message));
     };
     match value {
         Value::Object(object) => {
@@ -1527,7 +1533,7 @@ fn content(value: &Value, key: Option<&str>, path: &str, issues: &mut Vec<Issue>
                 && !structural(color)
             {
                 flag(
-                    "literal-color",
+                    &TEMPLATE_LITERAL_COLOR,
                     "a template takes colors from its theme or data".to_owned(),
                 );
                 return;
@@ -1545,7 +1551,7 @@ fn content(value: &Value, key: Option<&str>, path: &str, issues: &mut Vec<Issue>
             let key = key.unwrap_or_default();
             if FILE_KEYS.contains(&key) {
                 flag(
-                    "literal-media",
+                    &TEMPLATE_LITERAL_MEDIA,
                     format!("a template takes files from its data, not \"{text}\""),
                 );
             } else if text.starts_with('#')
@@ -1553,12 +1559,12 @@ fn content(value: &Value, key: Option<&str>, path: &str, issues: &mut Vec<Issue>
                 && !structural(color)
             {
                 flag(
-                    "literal-color",
+                    &TEMPLATE_LITERAL_COLOR,
                     format!("a template takes colors from its theme or data, not {text}"),
                 );
             } else if TEXT_KEYS.contains(&key) && literal_copy(text) {
                 flag(
-                    "literal-text",
+                    &TEMPLATE_LITERAL_TEXT,
                     format!("a template takes its words from its data, not \"{text}\""),
                 );
             }

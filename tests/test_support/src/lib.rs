@@ -67,8 +67,12 @@ pub enum Capability {
     FfmpegTools,
     /// An `FFmpeg` 8.0 SDK in the SDK cache beside the pinned one.
     PreviousFfmpegSdk,
+    /// A GPU that is not a software rasterizer.
+    HardwareGpu,
     /// A GPU that presents to the platform's native windows (an app's surface or layer).
     WindowPresent,
+    /// An audio output device this process may open, which a preview's sound plays on.
+    AudioOutput,
     /// A VP9 or AV1 video encoder, which `WebM` output needs.
     WebmEncode,
     /// A hardware decoder for the codec of the stream under test.
@@ -137,12 +141,16 @@ pub enum Capability {
     YuvVideoFrames,
     /// Android hardware decoder buffers imported into the renderer's Vulkan device.
     AhbImport,
-    /// A `MediaCodec` HEVC encoder.
+    /// A `MediaCodec` HEVC encoder that takes 8-bit 3840x2160 and 10-bit input.
     MediacodecEncodeHevc,
     /// A `MediaCodec` VP9 encoder.
     MediacodecEncodeVp9,
     /// A `MediaCodec` AV1 encoder.
     MediacodecEncodeAv1,
+    /// A media file outside the corpus that an environment variable names.
+    SampleMedia,
+    /// The first-party wasm plugins packed in the directory `ALPHA2_PLUGINS_DIR` names.
+    PackedPlugins,
 }
 
 impl Capability {
@@ -171,7 +179,9 @@ impl Capability {
         Self::Openh264,
         Self::FfmpegTools,
         Self::PreviousFfmpegSdk,
+        Self::HardwareGpu,
         Self::WindowPresent,
+        Self::AudioOutput,
         Self::WebmEncode,
         Self::HardwareVideoDecode,
         Self::CCompiler,
@@ -209,6 +219,8 @@ impl Capability {
         Self::MediacodecEncodeHevc,
         Self::MediacodecEncodeVp9,
         Self::MediacodecEncodeAv1,
+        Self::SampleMedia,
+        Self::PackedPlugins,
     ];
 
     /// The capability's name in `ALPHA2_REQUIRE` and the skip log.
@@ -238,7 +250,9 @@ impl Capability {
             Self::Openh264 => "openh264",
             Self::FfmpegTools => "ffmpeg-tools",
             Self::PreviousFfmpegSdk => "previous-ffmpeg-sdk",
+            Self::HardwareGpu => "hardware-gpu",
             Self::WindowPresent => "window-present",
+            Self::AudioOutput => "audio-output",
             Self::WebmEncode => "webm-encode",
             Self::HardwareVideoDecode => "hardware-video-decode",
             Self::CCompiler => "c-compiler",
@@ -276,6 +290,8 @@ impl Capability {
             Self::MediacodecEncodeHevc => "mediacodec-encode-hevc",
             Self::MediacodecEncodeVp9 => "mediacodec-encode-vp9",
             Self::MediacodecEncodeAv1 => "mediacodec-encode-av1",
+            Self::SampleMedia => "sample-media",
+            Self::PackedPlugins => "packed-plugins",
         }
     }
 

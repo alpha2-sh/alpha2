@@ -6,9 +6,16 @@
 # ALPHA2_NOTICES names the Rust crate license notices (scripts/crate-licenses.mjs) each framework
 # ships beside its privacy manifest, LICENSE.md and THIRD_PARTY_NOTICES.md.
 #
-#   scripts/build-ios.sh
+#   scripts/build-ios.sh [--plugins]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+features=()
+case "${1:-}" in
+  "") ;;
+  --plugins) features=(--features plugins) ;;
+  *) echo "usage: scripts/build-ios.sh [--plugins]" >&2; exit 2 ;;
+esac
 
 profile=${PROFILE:-release}
 package=packages/swift
@@ -18,7 +25,8 @@ profile_flag=()
 [ "$profile" = release ] && profile_flag=(--release)
 slices=(aarch64-apple-ios aarch64-apple-ios-sim)
 for target in "${slices[@]}"; do
-  cargo rustc --locked "${profile_flag[@]}" -p alpha2-mobile --lib --crate-type staticlib --target "$target"
+  cargo rustc --locked "${profile_flag[@]}" -p alpha2-mobile ${features[@]+"${features[@]}"} --lib \
+    --crate-type staticlib --target "$target"
 done
 
 rm -rf "$build" "$package/$module.xcframework" "$package/Sources/Alpha2"
@@ -92,5 +100,5 @@ xcodebuild -create-xcframework "${frameworks[@]}" -output "$package/$module.xcfr
 fixtures=$package/Tests/Alpha2Tests/Fixtures
 mkdir -p "$fixtures"
 cp tests/cases/host-parity-project.json tests/cases/host-audio-export-project.json \
-  tests/corpus/cross_topology_parity.png "$fixtures/"
+  tests/cases/diagnose-surface-cases.json tests/corpus/cross_topology_parity.png "$fixtures/"
 echo "$package/$module.xcframework"

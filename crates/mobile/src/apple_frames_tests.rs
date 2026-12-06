@@ -306,16 +306,10 @@ fn an_export_samples_pixel_buffers_unless_its_session_copies_frames() {
                 "v".to_owned(),
                 corpus("h264-padded.mp4").to_string_lossy().into_owned(),
             )]),
-            frames: HashMap::new(),
-            resources: HashMap::new(),
             output_path: path.to_string_lossy().into_owned(),
             overwrite: true,
-            container: None,
-            video_codec: None,
-            audio_codec: None,
             include_audio: false,
-            start_ticks: None,
-            end_ticks: None,
+            ..ExportRequest::default()
         };
         let handle = engine
             .export(request, Arc::new(Quiet))
@@ -542,16 +536,10 @@ fn an_export_renders_into_the_encoders_buffers_unless_its_session_copies_frames(
                 "v".to_owned(),
                 corpus("h264-padded.mp4").to_string_lossy().into_owned(),
             )]),
-            frames: HashMap::new(),
-            resources: HashMap::new(),
             output_path: path.to_string_lossy().into_owned(),
             overwrite: true,
-            container: None,
-            video_codec: None,
-            audio_codec: None,
             include_audio: false,
-            start_ticks: None,
-            end_ticks: None,
+            ..ExportRequest::default()
         };
         let handle = engine
             .export(request, Arc::new(Quiet))

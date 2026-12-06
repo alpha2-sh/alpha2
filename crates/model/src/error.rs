@@ -885,6 +885,12 @@ impl ModelError {
             | Self::UnknownNodeResource { composition, .. } => Composition(composition),
         })
     }
+
+    /// The diagnostic code of this error, `model.` and the variant's name in snake case.
+    #[must_use]
+    pub const fn code(&self) -> &'static alpha2_diagnose::Code {
+        crate::diagnose::codes::model_error_code(self)
+    }
 }
 
 impl fmt::Display for ModelError {

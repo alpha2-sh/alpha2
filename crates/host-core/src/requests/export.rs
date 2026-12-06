@@ -12,13 +12,13 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::RequestError;
-use super::effect::EffectRequest;
 use super::media::{ExportMedia, ProjectJson, ProxyRequest, output_key};
 use super::settings::{
     AudioQualityRequest, ExportStrategy, LoudnessRequest, MemoryRequest, RateRequest,
     RenderCacheRequest, VideoInputPolicy, VideoQualityRequest,
 };
 use crate::codecs::{NativeAudioCodec, NativeVideoCodec};
+use crate::effect_request::EffectRequest;
 
 /// An `export` request.
 #[derive(Deserialize)]
@@ -433,22 +433,7 @@ fn resolve(request: &ExportFormatRequest<'_>) -> Result<ExportFormat, RequestErr
 }
 
 fn container_message(error: &ContainerError) -> String {
-    match error {
-        ContainerError::Unknown(_) => format!("container: {error}"),
-        ContainerError::UnknownExtension { .. }
-        | ContainerError::ExtensionMismatch { .. }
-        | ContainerError::AudioOnlyExtension { .. } => {
-            format!("output: {error}")
-        }
-        ContainerError::NoStreams | ContainerError::VideoNotOffered { .. } => {
-            format!("includeVideo: {error}")
-        }
-        ContainerError::VideoCodecWithoutVideo { .. }
-        | ContainerError::VideoCodecNotOffered { .. } => format!("videoCodec: {error}"),
-        ContainerError::UnknownAudioCodec(_) | ContainerError::AudioCodecNotOffered { .. } => {
-            format!("audioCodec: {error}")
-        }
-    }
+    format!("{}: {error}", error.field())
 }
 
 /// Checked before the typed parse so a bad value is reported as `INVALID_INPUT` naming the field,

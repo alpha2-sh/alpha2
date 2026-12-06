@@ -1,13 +1,14 @@
 //! The project and media fields several operations share, and the operations that take only those.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use alpha2_assets::MediaPurpose;
 use alpha2_model::MediaFingerprint;
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use unicode_normalization::UnicodeNormalization;
+
+pub use crate::partial::output_key;
 
 /// A request's project, kept as text so the engine checks its size before anything parses it.
 #[derive(Deserialize)]
@@ -174,16 +175,4 @@ pub struct EditRequest {
     pub project: ProjectJson,
     /// The operation: `remove_ranges`, `split_at` or `bake`.
     pub edit: Box<RawValue>,
-}
-
-/// The absolute path, NFC-composed and lower-cased. Windows and macOS file systems usually ignore
-/// case, and macOS also normalization; the clients compare by the same rule.
-#[must_use]
-pub fn output_key(path: &Path) -> String {
-    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    absolute
-        .to_string_lossy()
-        .nfc()
-        .collect::<String>()
-        .to_lowercase()
 }

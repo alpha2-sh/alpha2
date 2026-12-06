@@ -1,0 +1,491 @@
+//! Files that hold sound only: an export without video, and the stems of any export.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use alpha2_container::{MatroskaFlavor, MatroskaWriter, Mp4Flavor, Mp4Writer, WavWriter};
+use alpha2_engine::{AudioTap, EngineProject, MAX_AUDIO_TAPS, TapPoint};
+use alpha2_host_core::audio_file::{AudioFileEncoding, AudioFileSink};
+use alpha2_host_core::audio_windows::AudioWindowError;
+use alpha2_host_core::encode::AudioEncodeConfig;
+use alpha2_host_core::partial::{
+    ExistingOutput, OutputTarget, PartialOutput, SeekNeed, output_key,
+};
+use alpha2_host_core::{LoudnessOutcome, LoudnessTarget, OfflineAudioError, ProjectAudioRequest};
+use alpha2_media::{
+    AudioBlock, AudioBlockSink, CancelToken, Container, ContainerError, EncodeError,
+    ExportAudioCodec, ExportFormatRequest, SpeakerLayout,
+};
+use alpha2_model::{AudioNodeRef, MediaSource, Project};
+use serde_json::{Value, json};
+
+use crate::error::Alpha2Error;
+use crate::export::{AUDIO_BLOCK, AUDIO_WINDOW_BYTES, MediaBackends, audio_windows, failed};
+use crate::export_options::{self, AudioQuality, ResolvedAudioRate};
+use crate::platform::ExportJob;
+use crate::session::{ExportOutcome, ExportProgressEvent, ExportRequest};
+
+/// A track or a bus of the project's mix, by its id.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum AudioNode {
+    /// A track.
+    Track {
+        /// The track's id.
+        id: String,
+    },
+    /// A bus.
+    Bus {
+        /// The bus's id.
+        id: String,
+    },
+}
+
+/// Where a stem reads its track or bus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum StemTap {
+    /// After the effects, before the fader and pan.
+    PreFader,
+    /// After the fader and pan: what the track or bus puts on its output.
+    PostFader,
+}
+
+/// One stem of an export: a track's or a bus's signal written as its own audio file over the
+/// export's range, read before the master (no master effects, gain, normalization or limiter).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct StemRequest {
+    /// The track or bus.
+    pub node: AudioNode,
+    /// Where its signal is read; after the fader when unset.
+    #[uniffi(default = None)]
+    pub tap: Option<StemTap>,
+    /// The file written; its extension names the container.
+    pub output_path: String,
+    /// `aac`, `opus`, `pcm-f32`, `pcm-s24` or `pcm-s16`; the container's default when unset.
+    #[uniffi(default = None)]
+    pub audio_codec: Option<String>,
+    /// The audio rate of an encoded stem; the export's `audio_quality` when unset.
+    #[uniffi(default = None)]
+    pub audio_quality: Option<AudioQuality>,
+}
+
+pub(crate) fn parse_audio(name: &str) -> Result<ExportAudioCodec, Alpha2Error> {
+    ExportAudioCodec::ALL
+        .into_iter()
+        .find(|codec| codec.as_str() == name)
+        .ok_or_else(|| Alpha2Error::invalid(format!("audioCodec: unknown codec {name}")))
+}
+
+pub(crate) fn check(request: &ExportRequest) -> Result<(), Alpha2Error> {
+    let include_video = request.include_video.unwrap_or(true);
+    if !include_video && !request.include_audio {
+        return Err(Alpha2Error::invalid(
+            "includeVideo: false writes the export's audio alone and needs includeAudio: true",
+        ));
+    }
+    if !request.stems.is_empty() && !request.include_audio {
+        return Err(Alpha2Error::invalid(
+            "stems are written from the export's audio and need includeAudio: true",
+        ));
+    }
+    if !include_video && request.bit_depth.is_some() {
+        return Err(Alpha2Error::invalid(
+            "bitDepth describes the export's video, and includeVideo is false",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+struct AudioOutput {
+    path: PathBuf,
+    container: Container,
+    codec: ExportAudioCodec,
+    rate: Option<ResolvedAudioRate>,
+}
+
+impl AudioOutput {
+    fn resolve(
+        container: Option<Container>,
+        path: &Path,
+        codec: Option<ExportAudioCodec>,
+        quality: Option<&AudioQuality>,
+    ) -> Result<Self, Alpha2Error> {
+        let extension = path
+            .extension()
+            .map_or(Some(""), std::ffi::OsStr::to_str)
+            .ok_or_else(|| Alpha2Error::invalid("output path is not UTF-8"))?;
+        let format = alpha2_media::resolve_export_format(&ExportFormatRequest {
+            container,
+            output_extension: Some(extension),
+            video: None,
+            audio: codec,
+            include_video: false,
+            include_audio: true,
+        })
+        .map_err(|error| Alpha2Error::invalid(field_message(&error)))?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            container: format.container,
+            codec: format.audio,
+            rate: format
+                .audio
+                .encoded()
+                .map(|codec| export_options::audio_rate(quality, codec))
+                .transpose()?,
+        })
+    }
+
+    fn open(
+        &self,
+        media: &MediaBackends,
+        sample_rate: u32,
+        existing: ExistingOutput,
+        cancel: &CancelToken,
+    ) -> Result<(PartialOutput, AudioFileSink), EncodeError> {
+        let encoding = match (self.codec.pcm(), self.codec.encoded(), self.rate) {
+            (Some(samples), _, _) => AudioFileEncoding::Pcm {
+                samples,
+                sample_rate,
+                speakers: SpeakerLayout::STEREO,
+            },
+            (None, Some(codec), Some(rate)) => {
+                let config = AudioEncodeConfig {
+                    codec,
+                    project_rate: sample_rate,
+                    speakers: SpeakerLayout::STEREO,
+                    bitrate: rate.bitrate,
+                };
+                AudioFileEncoding::Encoded(media.audio_encoders.open(&config)?, config)
+            }
+            _ => {
+                return Err(EncodeError::Adapter(format!(
+                    "audio codec {} resolved without a rate",
+                    self.codec
+                )));
+            }
+        };
+        let partial = PartialOutput::claim(
+            &OutputTarget {
+                path: self.path.clone(),
+                existing,
+            },
+            SeekNeed::Required,
+        )?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(partial.write_path())
+            .map_err(|error| EncodeError::Output(error.to_string()))?;
+        let writer: Box<dyn alpha2_container::ContainerWriter> = match self.container {
+            Container::Mp4 => Box::new(Mp4Writer::create(file, Mp4Flavor::Mp4)),
+            Container::Mov => Box::new(Mp4Writer::create(file, Mp4Flavor::Mov)),
+            Container::Mkv => Box::new(MatroskaWriter::create(file, MatroskaFlavor::Matroska)),
+            Container::Webm => Box::new(MatroskaWriter::create(file, MatroskaFlavor::WebM)),
+            Container::Wav => Box::new(WavWriter::create(file)),
+        };
+        let sink = AudioFileSink::new(writer, encoding, cancel.clone())?;
+        Ok((partial, sink))
+    }
+
+    fn report(&self, sink: &AudioFileSink) -> Value {
+        json!({
+            "container": self.container.as_str(),
+            "audioCodec": self.codec.as_str(),
+            "audioEncoder": sink.encoder_name(),
+            "audioBitrate": sink.bitrate(),
+            "audioRateControl": self.rate.map(ResolvedAudioRate::to_json),
+        })
+    }
+}
+
+pub(crate) fn field_message(error: &ContainerError) -> String {
+    format!("{}: {error}", error.field())
+}
+
+pub(crate) struct Stem {
+    tap: AudioTap,
+    node: AudioNodeRef,
+    output: AudioOutput,
+}
+
+pub(crate) fn stems(request: &ExportRequest, project: &Project) -> Result<Vec<Stem>, Alpha2Error> {
+    if request.stems.len() > MAX_AUDIO_TAPS {
+        return Err(Alpha2Error::invalid(format!(
+            "stems has {} entries; an export writes at most {MAX_AUDIO_TAPS}",
+            request.stems.len()
+        )));
+    }
+    let main = PathBuf::from(&request.output_path);
+    let mut outputs = HashMap::from([(output_key(&main), main)]);
+    let mut stems = Vec::with_capacity(request.stems.len());
+    for (index, stem) in request.stems.iter().enumerate() {
+        if stem.output_path.is_empty() {
+            return Err(Alpha2Error::invalid(format!(
+                "stems[{index}].output must not be empty"
+            )));
+        }
+        let path = PathBuf::from(&stem.output_path);
+        let prefixed = |error: Alpha2Error| match error {
+            Alpha2Error::InvalidInput { problems } => Alpha2Error::InvalidInput {
+                problems: problems
+                    .into_iter()
+                    .map(|problem| format!("stems[{index}].{problem}"))
+                    .collect(),
+            },
+            error => error,
+        };
+        let codec = stem
+            .audio_codec
+            .as_deref()
+            .map(parse_audio)
+            .transpose()
+            .map_err(prefixed)?;
+        let quality = stem
+            .audio_quality
+            .as_ref()
+            .or(request.audio_quality.as_ref());
+        let output = AudioOutput::resolve(None, &path, codec, quality).map_err(prefixed)?;
+        if let Some(earlier) = outputs.insert(output_key(&path), path.clone()) {
+            return Err(Alpha2Error::invalid(format!(
+                "stems[{index}].output: two outputs of the export write one file: {} and {}",
+                earlier.display(),
+                path.display()
+            )));
+        }
+        let node = match &stem.node {
+            AudioNode::Track { id } => alpha2_model::TrackId::new(id.clone())
+                .ok()
+                .filter(|id| project.timeline.tracks.iter().any(|track| track.id == *id))
+                .map(AudioNodeRef::Track),
+            AudioNode::Bus { id } => alpha2_model::BusId::new(id.clone())
+                .ok()
+                .filter(|id| project.audio.buses.iter().any(|bus| bus.id == *id))
+                .map(AudioNodeRef::Bus),
+        }
+        .ok_or_else(|| {
+            let (kind, id) = match &stem.node {
+                AudioNode::Track { id } => ("track", id),
+                AudioNode::Bus { id } => ("bus", id),
+            };
+            Alpha2Error::invalid(format!(
+                "stems[{index}].node: the project has no {kind} {id}"
+            ))
+        })?;
+        stems.push(Stem {
+            tap: AudioTap {
+                node: node.clone(),
+                point: match stem.tap {
+                    Some(StemTap::PreFader) => TapPoint::PreFader,
+                    Some(StemTap::PostFader) | None => TapPoint::PostFader,
+                },
+            },
+            node,
+            output,
+        });
+    }
+    Ok(stems)
+}
+
+pub(crate) struct OpenStems {
+    stems: Vec<Stem>,
+    files: Vec<(PartialOutput, AudioFileSink)>,
+}
+
+impl OpenStems {
+    pub(crate) fn open(
+        stems: Vec<Stem>,
+        media: &MediaBackends,
+        sample_rate: u32,
+        existing: ExistingOutput,
+        cancel: &CancelToken,
+    ) -> Result<Self, EncodeError> {
+        let files = stems
+            .iter()
+            .map(|stem| stem.output.open(media, sample_rate, existing, cancel))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { stems, files })
+    }
+
+    pub(crate) fn taps(&self) -> Vec<AudioTap> {
+        self.stems.iter().map(|stem| stem.tap.clone()).collect()
+    }
+
+    pub(crate) fn sinks(&mut self) -> Vec<&mut dyn AudioBlockSink> {
+        self.files
+            .iter_mut()
+            .map(|(_, sink)| sink as &mut dyn AudioBlockSink)
+            .collect()
+    }
+
+    pub(crate) fn finish(self, cancel: &CancelToken) -> Result<Value, EncodeError> {
+        let mut report = Vec::with_capacity(self.stems.len());
+        let mut finished = Vec::with_capacity(self.files.len());
+        for (stem, (partial, sink)) in self.stems.iter().zip(self.files) {
+            let mut entry = stem.output.report(&sink);
+            entry["node"] = json!(stem.node);
+            entry["tap"] = json!(stem.tap.point);
+            entry["output"] = json!(stem.output.path.to_string_lossy());
+            sink.finish()?;
+            report.push(entry);
+            finished.push(partial);
+        }
+        for mut partial in finished {
+            partial.finish(cancel)?;
+        }
+        Ok(Value::Array(report))
+    }
+}
+
+pub(crate) fn mix(
+    snapshot: &EngineProject,
+    request: &ProjectAudioRequest<'_>,
+    loudness: Option<LoudnessTarget>,
+    sources: &mut dyn alpha2_host_core::ProjectAudioSources,
+    sinks: (&mut dyn AudioBlockSink, &mut [&mut dyn AudioBlockSink]),
+    cancel: &CancelToken,
+) -> Result<Option<LoudnessOutcome>, OfflineAudioError> {
+    match loudness {
+        Some(target) => alpha2_host_core::render_project_audio_normalized(
+            snapshot, request, target, sources, sinks, cancel,
+        )
+        .map(Some),
+        None => alpha2_host_core::render_project_audio_with_taps(
+            snapshot, request, sources, sinks.0, sinks.1, cancel,
+        )
+        .map(|()| None),
+    }
+}
+
+pub(crate) fn mix_error(error: OfflineAudioError) -> Alpha2Error {
+    match error {
+        OfflineAudioError::Sink(error) => error.into(),
+        OfflineAudioError::Sources(AudioWindowError::MissingInput(why)) => {
+            failed("MISSING_INPUT", why)
+        }
+        OfflineAudioError::Sources(AudioWindowError::ResourceLimit(why)) => {
+            failed("RESOURCE_LIMIT", why)
+        }
+        error => failed("AUDIO_RENDER_FAILED", error.to_string()),
+    }
+}
+
+struct Progressing<'a> {
+    sink: &'a mut AudioFileSink,
+    job: &'a ExportJob,
+    total: u64,
+}
+
+impl AudioBlockSink for Progressing<'_> {
+    fn write_audio(&mut self, block: &AudioBlock, cancel: &CancelToken) -> Result<(), EncodeError> {
+        self.job
+            .paused
+            .wait_while_paused(&self.job.cancel, &self.job.held);
+        self.sink.write_audio(block, cancel)?;
+        self.job.progress.report(
+            ExportProgressEvent {
+                frames_done: self.sink.frames_written(),
+                frames_total: self.total,
+            },
+            &self.job.cancel,
+        );
+        Ok(())
+    }
+
+    fn finish_audio(&mut self, cancel: &CancelToken) -> Result<(), EncodeError> {
+        self.sink.finish_audio(cancel)
+    }
+
+    fn abort_audio(&mut self) -> Result<(), EncodeError> {
+        self.sink.abort_audio()
+    }
+}
+
+pub(crate) fn export_without_video(
+    job: &ExportJob,
+    media: &MediaBackends,
+    (project, snapshot, range): (&Project, &EngineProject, alpha2_time::TimeRange),
+    (container, codec): (Container, ExportAudioCodec),
+) -> Result<ExportOutcome, Alpha2Error> {
+    let request = &job.request;
+    let settings = &project.settings;
+    let rate = export_options::frame_rate(request.frame_rate, settings.frame_rate)?;
+    export_options::check_audio_quality(request.audio_quality.as_ref())?;
+    let audible = project.sources.iter().any(MediaSource::is_audible);
+    let loudness = export_options::loudness(request.loudness, true, audible)?;
+    let output = AudioOutput::resolve(
+        Some(container),
+        Path::new(&request.output_path),
+        Some(codec),
+        request.audio_quality.as_ref(),
+    )?;
+    let stems = stems(request, project)?;
+    let effective = alpha2_engine::export_effective_range(range, rate)
+        .map_err(|error| Alpha2Error::invalid(error.to_string()))?;
+    let window = alpha2_engine::export_audio_window(effective, settings.sample_rate)
+        .map_err(|error| failed("RENDER_FAILED", error.to_string()))?;
+    let assets = request
+        .assets
+        .iter()
+        .map(|(id, path)| (id.clone(), PathBuf::from(path)))
+        .collect::<HashMap<_, _>>();
+    let mut sources = audio_windows(
+        project,
+        &assets,
+        Arc::clone(&media.audio_decoders),
+        (settings.sample_rate, AUDIO_WINDOW_BYTES),
+    )?;
+    let existing = if request.overwrite {
+        ExistingOutput::Replace
+    } else {
+        ExistingOutput::Refuse
+    };
+    let (mut partial, mut sink) =
+        output.open(media, settings.sample_rate, existing, &job.cancel)?;
+    let mut stems = OpenStems::open(stems, media, settings.sample_rate, existing, &job.cancel)?;
+    let taps = stems.taps();
+    let loudness = {
+        let mut tap_sinks = stems.sinks();
+        mix(
+            snapshot,
+            &ProjectAudioRequest {
+                channels: 2,
+                start_sample: window.start_sample,
+                total_frames: window.frames,
+                block_sizes: &[AUDIO_BLOCK],
+                taps: &taps,
+            },
+            loudness,
+            &mut sources,
+            (
+                &mut Progressing {
+                    sink: &mut sink,
+                    job,
+                    total: u64::try_from(window.frames).unwrap_or(u64::MAX),
+                },
+                &mut tap_sinks,
+            ),
+            &job.cancel,
+        )
+        .map_err(mix_error)?
+    };
+    let audio_frames = sink.frames_written();
+    let mut report = output.report(&sink);
+    let stems = stems.finish(&job.cancel)?;
+    sink.finish()?;
+    partial.finish(&job.cancel)?;
+    report["videoCodec"] = Value::Null;
+    report["videoEncoder"] = Value::Null;
+    report["videoRateControl"] = Value::Null;
+    report["frameRate"] = json!({"num": rate.numerator(), "den": rate.denominator()});
+    report["frames"] = json!(0);
+    report["audioFrames"] = json!(audio_frames);
+    report["loudness"] = loudness
+        .as_ref()
+        .map_or(Value::Null, LoudnessOutcome::to_json);
+    report["stems"] = stems;
+    Ok(ExportOutcome {
+        output_path: request.output_path.clone(),
+        report_json: report.to_string(),
+    })
+}

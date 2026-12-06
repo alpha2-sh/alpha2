@@ -1,0 +1,37 @@
+# Captions
+
+Caption cues and captions made from word times.
+
+Generated from `schema/project.v1.schema.json`; see [the set's README](../README.md).
+
+## Captions
+
+What a caption track shows: its cues, in its style.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `cues` | [`CaptionCue`](#captioncue)`[]` | default `[]` | items <= 4096 | Cues in timeline order, none overlapping; a track shows one cue at a time. Empty when `from_words` gives the cues. |
+| `from_words` | [`CaptionsFromWords`](#captionsfromwords)` \| null` | optional |  | Cues built at evaluation from a `words` data set, instead of `cues`. |
+| `style` | [`TextStyle`](text.md#textstyle) | default `{"align":"center","anchor":{"x":0.5,"y":1},"background":null,"fill":{"color":{"alpha":1,"blue":1,"green":1,"red":1},"type":"solid"},"font_size":0.05,"font_weight":400,"letter_spacing":0,"line_height":1.2,"max_width":0.9,"position":{"x":0.5,"y":0.92}}` |  | The style every cue starts from. |
+| `styles` | `Record<string, `[`TextStylePatch`](text.md#textstylepatch)`>` | optional |  | Named changes to `style` for cues that name one or whose speaker has one. At most `MAX_CAPTION_STYLES` (32), names 1 to 64 bytes. |
+
+## CaptionCue
+
+Text shown over one timeline interval.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `speaker` | `string \| null` | optional |  | Who says it, as the source names them (a WebVTT voice), at most 64 bytes. A track style of that name applies when the cue names no style. |
+| `style` | `string \| null` | optional |  | The name of one of the track's `styles`, applied over its style. |
+| `text` | [`TextContent`](text.md#textcontent) | required |  | The text, a string or runs; `\n` starts a line. Non-empty, at most `MAX_TEXT_CONTENT_BYTES` (4096) bytes. Run times are from the cue's start and lie within it. |
+| `timeline_range` | [`TimeRange`](timeline.md#timerange) | required |  | When the cue shows. Non-empty and not before zero. |
+
+## CaptionsFromWords
+
+Caption cues built from a `words` data set.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `data` | [`DataSetId`](data.md#datasetid) | required |  | The data set, a `words` one. |
+| `max_chars` | `integer` | required | format uint32 | Most characters of one cue, at least 1. |
+| `track` | [`TrackId`](timeline.md#trackid)` \| null` | optional |  | For a source-anchored set, the track whose clips showing the source give the words their timeline times; forbidden for a timeline-anchored set. |

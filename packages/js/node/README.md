@@ -1,6 +1,6 @@
 # @alpha2-sh/node
 
-A Node.js client for `alpha2-host`, the native alpha2 renderer: it exports alpha2 projects to MP4, MOV, Matroska or WebM files from Node.js or an Electron main process, with FFmpeg for decoding and encoding and the GPU for rendering.
+A Node.js client for `alpha2-host`, the native alpha2 renderer: it exports alpha2 projects to MP4, MOV, Matroska or WebM files, or their sound alone to one of those or to WAVE, from Node.js or an Electron main process, with FFmpeg for decoding and encoding and the GPU for rendering.
 
 ## Install
 
@@ -69,7 +69,7 @@ await client.exportProject({
 
 ## Capabilities
 
-`client.getCapabilities()` reports what the host can decode and encode, and `encode.containers` which codecs each container offers. An MP4, MOV or Matroska export without `videoCodec` gets H.264, and a host that cannot encode it refuses the export instead of writing another codec. A host encodes H.264 either with an encoder listed in `encode.video` or through its GPU-resident path, `encode.gpuOutputPath`, whose encoder takes frames on the GPU only (on Linux, `h264_vulkan`) and so is not in `encode.video`. `encode.h264` sums this up: `available` (every export can), `gpu-only` (only exports the GPU-resident path takes) or `unavailable`, with a `reason` and a `remedy`:
+`client.getCapabilities()` reports what the host can decode and encode, and `encode.containers` which codecs each container offers. An MP4, MOV or Matroska export without `videoCodec` gets H.264, and a host that cannot encode it refuses the export instead of writing another codec. A host encodes H.264 either with an encoder listed in `encode.video` or through its GPU-resident path, `encode.gpuOutputPath`, whose encoder takes frames on the GPU only (`h264_vulkan` on Linux, `h264_d3d12va` on Windows) and so is not in `encode.video`. `encode.h264` sums this up: `available` (every export can), `gpu-only` (only exports the GPU-resident path takes) or `unavailable`, with a `reason` and a `remedy`:
 
 ```js
 const { encode } = (await client.getCapabilities()).capabilities;
@@ -133,6 +133,12 @@ const { project: tight } = await client.edit(project, {
 ```
 
 Kept moments render as before for clip picture and sound, clip keyframes, captions, timeline-anchored data and track, bus and master automation, a matte or a binding read through another clip follows the part beside it or the edit is refused (`matte_source`, `read_through`), and `projectJson` is the same bytes on every surface. The host protocol lists what is not exact in this release. A refusal rejects with `INVALID_INPUT`, whose `refusal` names why (`unknown_data`, `empty_target`, ...). [The host protocol](../../../docs/host-protocol.md#edit) lists the fields.
+
+## Diagnose documents
+
+`client.diagnose({ document, text, options })` reports every problem in a project, compose spec, template or plugin manifest, in the host and without a GPU: the same report as `diagnoseProject` in `alpha2`, with a `code`, `path`, `span`, `message`, `help` and `fixes` per problem, and the engine's verdict in `valid`. `text` need not be JSON. `options` takes `fix`, `text`, `excerpt` and `limit`, and for a spec `facts`, `templates` and `theme`; `fonts` lists a spec's font files. A document with problems resolves.
+
+`alpha2-node diagnose FILE` prints the same report as text and exits 1 when the document has an error: `--kind` names the document kind (taken from the document otherwise), `--fix` applies the fixes that cannot change its meaning, `--output PATH` writes the fixed document, and `--json` prints the report as JSON.
 
 ## Software H.264 (OpenH264)
 

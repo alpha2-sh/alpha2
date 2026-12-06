@@ -605,3 +605,176 @@ fn the_read_window_returns_to_its_size_after_a_large_read() {
         input.window.capacity()
     );
 }
+
+fn pcm_track(pcm: PcmFormat, speakers: SpeakerLayout) -> TrackInfo {
+    TrackInfo {
+        id: TrackId(0),
+        kind: TrackKind::Audio,
+        timescale: 48_000,
+        duration: None,
+        language: None,
+        title: None,
+        default: true,
+        enabled: true,
+        video: None,
+        audio: Some(AudioTrack {
+            codec: AudioCodec::Pcm(pcm),
+            codec_private: Bytes::new(),
+            sample_rate: 48_000,
+            channels: u32::try_from(speakers.channels()).expect("channels"),
+            speakers: Some(speakers),
+            bits_per_sample: Some(pcm.bits),
+            priming: 0,
+            seek_preroll: None,
+        }),
+    }
+}
+
+fn written_wav(name: &str, track: &TrackInfo, chunks: &[Vec<u8>]) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("alpha2-{name}-{}.wav", std::process::id()));
+    let mut writer: Box<dyn crate::ContainerWriter> = Box::new(crate::WavWriter::create(
+        std::fs::File::create(&path).expect("file"),
+    ));
+    let id = writer.add_track(track).expect("track");
+    let block_align = usize::try_from(track.audio.as_ref().expect("audio").channels)
+        .expect("channels")
+        * usize::from(
+            track
+                .audio
+                .as_ref()
+                .expect("audio")
+                .bits_per_sample
+                .expect("bits")
+                / 8,
+        );
+    let mut pts = 0;
+    for chunk in chunks {
+        let frames = i64::try_from(chunk.len() / block_align).expect("frames");
+        writer
+            .write(Packet {
+                track: id,
+                pts,
+                dts: pts,
+                duration: frames,
+                keyframe: true,
+                data: Bytes::copy_from_slice(chunk),
+                discard: (0, 0),
+            })
+            .expect("packet");
+        pts += frames;
+    }
+    writer.finish().expect("finish");
+    path
+}
+
+#[test]
+fn a_wav_written_reads_back_sample_for_sample() {
+    use Speaker::{FrontCenter, FrontLeft, FrontRight, LowFrequency};
+    let integer = |bits| PcmFormat {
+        bits,
+        float: false,
+        big_endian: false,
+        signed: true,
+    };
+    let float = PcmFormat {
+        bits: 32,
+        float: true,
+        big_endian: false,
+        signed: true,
+    };
+    let odd = SpeakerLayout::new(&[FrontLeft, FrontRight, LowFrequency]).expect("layout");
+    let surround = SpeakerLayout::default_for(6).expect("5.1");
+    for (name, pcm, speakers) in [
+        ("s16-stereo", integer(16), SpeakerLayout::STEREO),
+        ("s24-surround", integer(24), surround),
+        (
+            "f32-mono",
+            float,
+            SpeakerLayout::new(&[FrontCenter]).expect("mono"),
+        ),
+        ("f32-masked", float, odd),
+    ] {
+        let block_align = speakers.channels() * usize::from(pcm.bits / 8);
+        let chunks = [1, 1024, 7, 333]
+            .iter()
+            .scan(0_u8, |seed, frames| {
+                let chunk = (0..frames * block_align)
+                    .map(|_| {
+                        *seed = seed.wrapping_mul(31).wrapping_add(17);
+                        *seed
+                    })
+                    .collect::<Vec<_>>();
+                Some(chunk)
+            })
+            .collect::<Vec<_>>();
+        let path = written_wav(name, &pcm_track(pcm, speakers), &chunks);
+        let mut reader = crate::open(&path).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let audio = reader.tracks()[0].audio.clone().expect("audio");
+        assert_eq!(audio.codec, AudioCodec::Pcm(pcm), "{name}");
+        assert_eq!(audio.sample_rate, 48_000, "{name}");
+        assert_eq!(
+            audio
+                .speakers
+                .or_else(|| SpeakerLayout::default_for(speakers.channels())),
+            Some(speakers),
+            "{name}"
+        );
+        let read = read_all(reader.as_mut())
+            .iter()
+            .flat_map(|packet| packet.data.to_vec())
+            .collect::<Vec<_>>();
+        assert_eq!(read, chunks.concat(), "{name}");
+        std::fs::remove_file(path).expect("cleanup");
+    }
+}
+
+#[test]
+fn a_wav_writer_refuses_what_a_wave_file_cannot_hold() {
+    use crate::ContainerWriter;
+
+    let pcm = PcmFormat {
+        bits: 16,
+        float: false,
+        big_endian: false,
+        signed: true,
+    };
+    let mut writer = crate::WavWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut aac = pcm_track(pcm, SpeakerLayout::STEREO);
+    aac.audio.as_mut().expect("audio").codec = AudioCodec::Aac;
+    assert!(matches!(
+        writer.add_track(&aac),
+        Err(crate::MuxError::Unsupported(_))
+    ));
+    let big_endian = PcmFormat {
+        big_endian: true,
+        ..pcm
+    };
+    assert!(
+        writer
+            .add_track(&pcm_track(big_endian, SpeakerLayout::STEREO))
+            .is_err()
+    );
+    let unnamed = SpeakerLayout::new(&[Speaker::Unnamed, Speaker::Unnamed]).expect("layout");
+    assert!(writer.add_track(&pcm_track(pcm, unnamed)).is_err());
+    let id = writer
+        .add_track(&pcm_track(pcm, SpeakerLayout::STEREO))
+        .expect("stereo");
+    assert!(
+        writer
+            .add_track(&pcm_track(pcm, SpeakerLayout::STEREO))
+            .is_err()
+    );
+    let packet = |pts, bytes: usize| Packet {
+        track: id,
+        pts,
+        dts: pts,
+        duration: 1,
+        keyframe: true,
+        data: Bytes::from(vec![0; bytes]),
+        discard: (0, 0),
+    };
+    assert!(writer.write(packet(0, 3)).is_err(), "part of a frame");
+    assert!(writer.write(packet(5, 4)).is_err(), "a gap");
+    writer.write(packet(0, 4)).expect("a frame");
+    assert!(writer.write(packet(0, 4)).is_err(), "a repeat");
+}

@@ -159,6 +159,7 @@
               "description": "The path, in the position's own space: one subpath of 2 to\n[`MAX_MOTION_PATH_VERTICES`] vertices.",
               "properties": {
                 "subpaths": {
+                  "description": "The one subpath.",
                   "items": {
                     "additionalProperties": false,
                     "properties": {
@@ -1324,6 +1325,7 @@
           "description": "This text, 1 to [`MAX_BLOCK_ELLIPSIS_BYTES`] bytes with no control characters or line\nand paragraph separators.",
           "properties": {
             "string": {
+              "description": "The text drawn at the end of a cut line.",
               "type": "string"
             }
           },
@@ -2944,6 +2946,7 @@
               "type": "string"
             },
             "value": {
+              "description": "The scalar.",
               "format": "float",
               "type": "number"
             }
@@ -2963,6 +2966,7 @@
               "type": "string"
             },
             "value": {
+              "description": "The components, `[x, y]`.",
               "items": {
                 "format": "float",
                 "type": "number"
@@ -2987,6 +2991,7 @@
               "type": "string"
             },
             "value": {
+              "description": "The four components.",
               "items": {
                 "format": "float",
                 "type": "number"
@@ -3011,6 +3016,7 @@
               "type": "string"
             },
             "value": {
+              "description": "Red, green, blue and alpha.",
               "items": {
                 "format": "float",
                 "type": "number"
@@ -3035,6 +3041,7 @@
               "type": "string"
             },
             "value": {
+              "description": "The choice's index, from 0.",
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0,
@@ -3056,6 +3063,7 @@
               "type": "string"
             },
             "value": {
+              "description": "Whether the toggle is on.",
               "type": "boolean"
             }
           },
@@ -8162,18 +8170,22 @@
           "additionalProperties": false,
           "properties": {
             "bottom": {
+              "description": "The bottom side, as a fraction of the font size.",
               "format": "float",
               "type": "number"
             },
             "left": {
+              "description": "The left side, as a fraction of the font size.",
               "format": "float",
               "type": "number"
             },
             "right": {
+              "description": "The right side, as a fraction of the font size.",
               "format": "float",
               "type": "number"
             },
             "top": {
+              "description": "The top side, as a fraction of the font size.",
               "format": "float",
               "type": "number"
             }

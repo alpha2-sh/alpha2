@@ -1,0 +1,802 @@
+{
+  "compose.not_compiled": {
+    "level": 1,
+    "severity": "hint",
+    "summary": "The spec names files and no facts about them were given, so it was parsed and not compiled."
+  },
+  "compose.refused": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The compose compiler refuses the spec at this place."
+  },
+  "lint.captions_without_word_times": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A caption style that highlights words was given captions without word times, so they draw as bold."
+  },
+  "lint.empty_subpath": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A path's subpath without vertices, which draws nothing."
+  },
+  "lint.empty_text_animator": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A text animator that sets no property, which changes nothing."
+  },
+  "lint.hdr_source": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A high-dynamic-range source in a project whose color pipeline refuses HDR, so rendering it fails."
+  },
+  "lint.hidden_clip": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A clip wholly covered for its whole time by an opaque full-frame clip on a later track."
+  },
+  "lint.highlight_without_timed_runs": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A highlight over a text with no timed run, which draws nothing."
+  },
+  "lint.many_shifted_reads": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A clip whose composition reads one host-supplied video at more than four other times."
+  },
+  "lint.motion_blur_without_motion": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A clip or transform node marked for motion blur that does not move."
+  },
+  "lint.off_frame_boundary": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A boundary that is not where a project frame starts, so the change shows at the next frame."
+  },
+  "lint.overlapping_motions": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A node is shorter than its entrance and exit, so they overlap or are cut short."
+  },
+  "lint.paint_without_geometry": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A fill or stroke with no geometry before it in its group, which paints nothing."
+  },
+  "lint.short_transition": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A transition no project frame shows as a mix."
+  },
+  "lint.skipped_caption_blocks": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "Blocks of a caption file that are not cues were skipped."
+  },
+  "lint.stale_data": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A source-anchored data set made from other media than its source holds now."
+  },
+  "lint.starts_after_end": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A node starts after its parent or the video ends, so it is not shown."
+  },
+  "lint.sub_frame_clip": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A clip on the timeline for less than one project frame."
+  },
+  "lint.unreached_keyframe": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A keyframe that no shown time depends on."
+  },
+  "lint.unused_caption_style": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A caption style no cue names and no cue's speaker matches."
+  },
+  "lint.unused_source": {
+    "level": 2,
+    "severity": "warning",
+    "summary": "A source no render reads."
+  },
+  "load.refused": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The engine's parser refuses the document at this place."
+  },
+  "load.too_large": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The document is larger than the engine reads."
+  },
+  "load.unsupported_version": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The document is of a schema version this build does not read."
+  },
+  "manifest.refused": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The plugin manifest parser refuses the manifest at this place."
+  },
+  "manifest.too_large": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The manifest is longer than a manifest may be; nothing else was checked."
+  },
+  "manifest.unsupported_abi": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The manifest names another version of the plugin ABI than this build implements; nothing else was checked."
+  },
+  "model.audio_on_image": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A still image source says it has audio, which no image holds."
+  },
+  "model.audio_routing_cycle": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Outputs, sends and effect keys lead from a track or bus back to itself."
+  },
+  "model.canvas_dimension_too_large": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A canvas edge exceeds the portable GPU-independent limit."
+  },
+  "model.canvas_pixel_budget_exceeded": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The canvas area exceeds the bounded pixel budget."
+  },
+  "model.composition_cycle": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A node depends on its own output."
+  },
+  "model.composition_nested_too_deep": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Compositions nest, through group nodes, composition sources or time offset nodes, more than `MAX_COMPOSITION_DEPTH` deep."
+  },
+  "model.composition_uses_itself": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A composition uses itself through group nodes or composition sources."
+  },
+  "model.contradictory_color": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A source declares a color whose dynamic range contradicts its transfer (HDR is exactly a PQ or HLG transfer)."
+  },
+  "model.duplicate_audio_bus": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Two buses share an id."
+  },
+  "model.duplicate_clip_id": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Two clips share one ID."
+  },
+  "model.duplicate_composition_id": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Two compositions share one ID."
+  },
+  "model.duplicate_data_set_id": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Two data sets share one ID."
+  },
+  "model.duplicate_effect_resource_id": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Two effect resources share one ID."
+  },
+  "model.duplicate_node_id": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Two nodes of one composition share an ID."
+  },
+  "model.duplicate_source_id": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Two sources share one ID."
+  },
+  "model.duplicate_track_id": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Two tracks share one ID."
+  },
+  "model.duplicate_transition": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Two clips have more than one transition between them, in either direction."
+  },
+  "model.empty_clip_range": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A clip has an empty source or timeline range."
+  },
+  "model.empty_effect_resource_locator": {
+    "level": 1,
+    "severity": "error",
+    "summary": "An effect resource locator was empty."
+  },
+  "model.empty_identifier": {
+    "level": 1,
+    "severity": "error",
+    "summary": "At least one ID was empty."
+  },
+  "model.empty_locator": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A source locator was empty."
+  },
+  "model.frame_draws_too_many_nodes": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The clips at one instant draw more than `MAX_FRAME_INLINED_NODES` composition nodes together."
+  },
+  "model.incompatible_clip_source": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A source cannot be placed on the selected track kind."
+  },
+  "model.invalid_adjustment_source": {
+    "level": 1,
+    "severity": "error",
+    "summary": "An adjustment source has more than an ID and its kind: a locator, generator, composition, color, fingerprint, provider or audio."
+  },
+  "model.invalid_adjustment_transition": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A transition from or to an adjustment clip is not `alpha2.transition.fade`."
+  },
+  "model.invalid_audio_bus": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A bus has an invalid gain, pan or effect parameter, or too many sends."
+  },
+  "model.invalid_audio_properties": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A clip has an invalid gain, pan, fade, or audio effect parameter."
+  },
+  "model.invalid_audio_send": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A send has an invalid gain."
+  },
+  "model.invalid_background": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A background component is non-finite or outside `0..=1`."
+  },
+  "model.invalid_caption_cue_style": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections."
+  },
+  "model.invalid_captions": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A caption track has no captions, has clips or transitions, or has invalid cues or style; or another track has captions."
+  },
+  "model.invalid_clip_composition": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A clip's composition has a non-positive scale, reaches a composition time past `MAX_SERIALIZED_TICKS` before the clip ends, or is on an audio clip."
+  },
+  "model.invalid_clip_mask": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A clip has more than `MAX_CLIP_MASKS` masks, a mask with a negative or non-finite value, or masks on an audio track."
+  },
+  "model.invalid_clip_transition": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A transition is not contained in two distinct visual clips on its track."
+  },
+  "model.invalid_color_pipeline": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The color pipeline's HDR peak is outside `HDR_PEAK_NITS_RANGE`."
+  },
+  "model.invalid_composition_ports": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A composition's group inputs are unnamed, repeated or too many, or a control names no effect setting of its nodes or repeats one."
+  },
+  "model.invalid_composition_source": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A composition source names an absent composition, or has what only a host-supplied source has."
+  },
+  "model.invalid_data_binding": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A data binding, correction or caption words reference is unusable where it sits."
+  },
+  "model.invalid_data_set": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A data set breaks a rule of its kind."
+  },
+  "model.invalid_effect": {
+    "level": 1,
+    "severity": "error",
+    "summary": "An effect, transition or generator under `BUILTIN_EFFECT_PREFIX` that does not match its built-in definition."
+  },
+  "model.invalid_fingerprint": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A source's fingerprint is malformed, or a generated source has one."
+  },
+  "model.invalid_frame_interpolation": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A clip outside a video track sets a frame interpolation."
+  },
+  "model.invalid_generator": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A generated source has no valid generator, or has a locator, color metadata or audio; or another source has a generator."
+  },
+  "model.invalid_layout": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A layout tree breaks a limit or structure rule, has a value out of range, or has keyframes that cannot interpolate."
+  },
+  "model.invalid_master_audio": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The project master bus has an invalid gain, effect, or limiter parameter."
+  },
+  "model.invalid_matte": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A clip's matte names no visual clip, itself, a clip with its own matte, an adjustment clip, or a clip in a transition; or an audio or adjustment clip has a matte."
+  },
+  "model.invalid_node": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A node has an invalid setting: effect identity, version, parameter or value; transform, progress, opacity or mask out of range; too many merge layers or masks; or a bypass on a node without inputs."
+  },
+  "model.invalid_node_id": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A node ID contains `/`, which is reserved for joining the IDs of inlined group and media nodes."
+  },
+  "model.invalid_node_source": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A media node names an absent source or one that is not visual."
+  },
+  "model.invalid_provider": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A source's provider does not fit it (wrong source kind, audio, or incoherent settings), or a generated source has one."
+  },
+  "model.invalid_shape": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A shapes content tree or mask outline breaks a limit, has a value out of range, or has keyframes that cannot interpolate."
+  },
+  "model.invalid_shutter": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A field of the project's shutter is out of range."
+  },
+  "model.invalid_text_run_style": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A text generator's run has a style out of range once applied, or the runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections from this run on."
+  },
+  "model.invalid_time_map": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A clip's time map cannot be played: a freeze outside the source range, or a curve with unusable keyframes."
+  },
+  "model.invalid_time_offset": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A time offset node reads what has no other time."
+  },
+  "model.invalid_track_audio": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A track bus has an invalid gain, pan or effect parameter, or too many sends."
+  },
+  "model.invalid_visual_properties": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A visual clip has non-finite values, invalid opacity, or unordered keyframes."
+  },
+  "model.negative_clip_range": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A clip starts before the project or source timeline origin."
+  },
+  "model.overlapping_clips": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Two clips overlap without one transition covering their intersection."
+  },
+  "model.too_many_audio_buses": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The project holds more buses than `MAX_AUDIO_BUSES`."
+  },
+  "model.too_many_audio_effects": {
+    "level": 1,
+    "severity": "error",
+    "summary": "More audio effects hold state at once than `MAX_AUDIO_EFFECTS`."
+  },
+  "model.too_many_caption_cues": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A caption track holds more than `MAX_CLIPS_PER_TRACK` cues."
+  },
+  "model.too_many_clips": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The timeline contains too many clips in total."
+  },
+  "model.too_many_clips_on_track": {
+    "level": 1,
+    "severity": "error",
+    "summary": "One track contains too many clips."
+  },
+  "model.too_many_composition_nodes": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A composition has more nodes than the renderer will schedule."
+  },
+  "model.too_many_compositions": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The project contains too many compositions."
+  },
+  "model.too_many_data_sets": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The project has more than `MAX_DATA_SETS` data sets."
+  },
+  "model.too_many_derived_cues": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A caption track derives more than `MAX_DERIVED_CUES` cues from its words, or maps more than `MAX_DATA_WORDS` words through its clips."
+  },
+  "model.too_many_effect_resources": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The project has more than `MAX_EFFECT_RESOURCES` effect resources."
+  },
+  "model.too_many_inlined_nodes": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The compositions draw more than `MAX_INLINED_NODES` nodes, counting each group node and composition-source media node as the nodes it draws and each time offset node as the nodes it draws again."
+  },
+  "model.too_many_loop_passes": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A looping clip makes more than `MAX_LOOP_PASSES` passes."
+  },
+  "model.too_many_sources": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The source table exceeds the bounded project resource budget."
+  },
+  "model.too_many_tracks": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The timeline contains too many tracks."
+  },
+  "model.too_many_transitions": {
+    "level": 1,
+    "severity": "error",
+    "summary": "One track contains too many transitions."
+  },
+  "model.too_much_audio_delay": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The audio effects hold more than `MAX_AUDIO_DELAY_MS` of delay at once."
+  },
+  "model.transition_cycle": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Transitions active at one instant lead from clip to clip in a circle, leaving no clip to show."
+  },
+  "model.unknown_audio_bus": {
+    "level": 1,
+    "severity": "error",
+    "summary": "An output or send names a bus the project does not have."
+  },
+  "model.unknown_audio_sidechain": {
+    "level": 1,
+    "severity": "error",
+    "summary": "An effect's `sidechain` names a track or bus the project does not have."
+  },
+  "model.unknown_caption_style": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A caption cue names a style its track does not have."
+  },
+  "model.unknown_clip_source": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A clip refers to an absent source."
+  },
+  "model.unknown_composition": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A clip names an absent composition."
+  },
+  "model.unknown_composition_output": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A composition's output names a node it does not have."
+  },
+  "model.unknown_effect_resource": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A clip effect references an absent effect resource."
+  },
+  "model.unknown_group_composition": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A group node names an absent composition."
+  },
+  "model.unknown_node_input": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A node input names a node its composition does not have."
+  },
+  "model.unknown_node_resource": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A node's effect references an absent effect resource."
+  },
+  "model.unknown_source_resource": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A generated source's effect generator references an absent effect resource."
+  },
+  "model.unsupported_sample_rate": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The project sample rate is outside the supported DSP interval."
+  },
+  "model.unsupported_schema_version": {
+    "level": 1,
+    "severity": "error",
+    "summary": "This build cannot interpret the document version."
+  },
+  "model.unwritable_time": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A time lies past `MAX_SERIALIZED_TICKS` either way, which no document holds."
+  },
+  "model.zero_canvas_dimension": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Width or height was zero."
+  },
+  "shape.missing_field": {
+    "level": 1,
+    "severity": "error",
+    "summary": "An object lacks a field its type requires."
+  },
+  "shape.missing_tag": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A tagged object lacks the field that names its kind."
+  },
+  "shape.no_form": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A value fits none of the forms its place takes."
+  },
+  "shape.not_integer": {
+    "level": 1,
+    "severity": "error",
+    "summary": "An integer field holds a number with a fraction or an exponent."
+  },
+  "shape.not_one_of": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A value is not one of the values its place takes."
+  },
+  "shape.out_of_range": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A number lies outside the range its place takes."
+  },
+  "shape.repeated_field": {
+    "level": 1,
+    "severity": "error",
+    "summary": "An object gives one of its fields more than once."
+  },
+  "shape.too_deep": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Arrays and objects nest deeper than the checker follows."
+  },
+  "shape.too_few": {
+    "level": 1,
+    "severity": "error",
+    "summary": "An array holds fewer items than its place takes."
+  },
+  "shape.too_long": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A string is longer than its place takes."
+  },
+  "shape.too_many": {
+    "level": 1,
+    "severity": "error",
+    "summary": "An array or object holds more items or fields than its place takes."
+  },
+  "shape.too_short": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A string is shorter than its place takes."
+  },
+  "shape.unknown_field": {
+    "level": 1,
+    "severity": "error",
+    "summary": "An object has a field its type does not define."
+  },
+  "shape.unknown_tag": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A tagged object names a kind its place does not take."
+  },
+  "shape.wrong_type": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A value is of a JSON type its place does not take."
+  },
+  "syntax.byte_order_mark": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The text starts with a byte-order mark."
+  },
+  "syntax.code_fence": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The document is wrapped in a Markdown code fence."
+  },
+  "syntax.comment": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The document holds a comment, which JSON does not allow."
+  },
+  "syntax.control_character": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A string holds a raw control character, such as a line break, that JSON writes escaped."
+  },
+  "syntax.cut": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The text ends inside the document; what was open was closed to check the rest."
+  },
+  "syntax.foreign_literal": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A literal from another language: True, False, None, undefined."
+  },
+  "syntax.invalid_escape": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A string holds an escape JSON does not define."
+  },
+  "syntax.lone_surrogate": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A string escapes half of a UTF-16 surrogate pair."
+  },
+  "syntax.missing_comma": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Two entries or items follow each other without a comma."
+  },
+  "syntax.not_finite": {
+    "level": 1,
+    "severity": "error",
+    "summary": "NaN or an infinity, which JSON cannot write."
+  },
+  "syntax.number_spelling": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A number spelt in a way JSON does not allow: a leading plus or zero, or a bare decimal point."
+  },
+  "syntax.single_quotes": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A string or key is written in single quotes."
+  },
+  "syntax.surrounding_text": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Text that is not part of the document comes before or after it."
+  },
+  "syntax.too_deep": {
+    "level": 1,
+    "severity": "error",
+    "summary": "Arrays and objects nest deeper than the reader accepts."
+  },
+  "syntax.trailing_comma": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A comma follows the last entry or item of an object or array."
+  },
+  "syntax.unquoted_key": {
+    "level": 1,
+    "severity": "error",
+    "summary": "An object key is written without quotes."
+  },
+  "syntax.unreadable": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The text cannot be read as a document from this place on."
+  },
+  "template.bind": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The template does not bind to the data given, or to sample data."
+  },
+  "template.header": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The template's `template` header is missing or malformed."
+  },
+  "template.literal_color": {
+    "level": 2,
+    "severity": "error",
+    "summary": "The template holds a literal color, which it takes from its theme or data."
+  },
+  "template.literal_media": {
+    "level": 2,
+    "severity": "error",
+    "summary": "The template holds a literal file, which it takes from its data."
+  },
+  "template.literal_text": {
+    "level": 2,
+    "severity": "error",
+    "summary": "The template holds literal words, which it takes from its data."
+  },
+  "template.param_type": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A directive names a parameter of a type it does not take."
+  },
+  "template.params": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A parameter declaration is malformed or repeated."
+  },
+  "template.spec": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The template binds to a spec or node that does not parse."
+  },
+  "template.unknown_param": {
+    "level": 1,
+    "severity": "error",
+    "summary": "The template names a parameter it does not declare."
+  },
+  "template.unused_param": {
+    "level": 1,
+    "severity": "warning",
+    "summary": "A declared parameter is never used."
+  }
+}

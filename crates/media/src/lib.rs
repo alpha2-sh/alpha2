@@ -12,6 +12,7 @@ mod io;
 mod pcm;
 mod pixels;
 mod rate_control;
+mod rate_control_json;
 
 pub use color::{
     ColorMatrix, ColorMetadata, ColorPrimaries, ColorRange, DynamicRange, TransferFunction,
@@ -41,4 +42,7 @@ pub use rate_control::{
     AudioCodec, BitrateMode, FRAME_RATE_EXPONENT, MIN_VIDEO_BITRATE, QualityLevel, REFERENCE_FPS,
     REFERENCE_PIXELS, RESOLUTION_EXPONENT, RateControlError, VideoCodec, VideoRateControl,
     codec_factor, level_quantizer, resolve_audio_bitrate, resolve_video_rate_control,
+};
+pub use rate_control_json::{
+    quality_levels_json, resolve_audio_bitrate_for, resolve_rate_control_json,
 };

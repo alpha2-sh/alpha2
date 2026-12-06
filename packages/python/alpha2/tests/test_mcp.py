@@ -85,6 +85,7 @@ def test_the_tools_are_listed_with_their_input_schemas() -> None:
         "bind_template",
         "lint_template",
         "compose_reference",
+        "project_reference",
         "check",
         "describe_project",
         "render_frame",
@@ -111,8 +112,13 @@ def test_templates_are_listed_described_bound_and_linted() -> None:
     bound = answer(server, "bind_template", {"template": "acme/card", "data": {"color": "#ff0000"}})
     assert bound["structuredContent"]["spec"]["body"]["color"] == "#ff0000"
     assert json.loads(bound["content"][0]["text"]) == bound["structuredContent"]
-    issues = answer(server, "lint_template", {"template": CARD})["structuredContent"]["issues"]
-    assert issues == []
+    linted = answer(server, "lint_template", {"template": CARD})
+    assert linted["structuredContent"]["diagnostics"] == []
+    assert linted["content"][0]["text"].startswith("template: valid")
+    literal = {**CARD, "body": {"type": "color", "color": "#ff0000"}}
+    linted = answer(server, "lint_template", {"template": literal})["structuredContent"]
+    codes = {diagnostic["code"] for diagnostic in linted["diagnostics"]}
+    assert codes == {"template.unused_param", "template.literal_color"}, linted
 
 
 def test_a_refusal_is_a_tool_error_naming_where() -> None:
@@ -133,20 +139,52 @@ def test_templates_load_from_directories(tmp_path: Path) -> None:
     assert load_templates([str(tmp_path)]) == [CARD]
 
 
-def test_the_reference_gives_the_schema_a_slice_at_a_time() -> None:
-    server = Server()
-    overview = answer(server, "compose_reference", {})["structuredContent"]
+def test_the_compose_reference_lists_nodes_templates_and_themes() -> None:
+    overview = answer(Server(templates=[CARD]), "compose_reference", {})["structuredContent"]
     types = [node["type"] for node in overview["nodes"]]
-    assert "box" in types and "raw" not in types
-    assert "Canvas" in overview["spec"]["$defs"]
-    assert "Node" not in overview["spec"]["$defs"]
-    assert "gaussian-blur" in overview["effects"]
+    assert "box" in types and "alpha2/title" in types and "raw" not in types
+    assert all(node["summary"] for node in overview["nodes"])
+    assert "acme/card" in overview["templates"] and overview["themes"]
+    assert "gaussian-blur" in overview["effects"]["Effects"]
+    assert "Canvas" in next(g for g in overview["groups"] if g["id"] == "spec")["definitions"]
+
+
+def test_the_compose_reference_answers_a_node_as_text_with_its_references() -> None:
+    server = Server()
     box = answer(server, "compose_reference", {"node": "box"})["structuredContent"]
-    assert "BoxNode" in box["$defs"] and "Node" not in box["$defs"]
+    assert box["text"].startswith("## box\n") and box["refers_to"]
+    for name in box["refers_to"]:
+        section = answer(server, "compose_reference", {"definition": name})["structuredContent"]
+        assert section["text"].startswith(f"## {name}")
     blur = answer(server, "compose_reference", {"effect": "gaussian-blur"})["structuredContent"]
-    assert blur["schema"]["properties"]["effect"]["const"] == "gaussian-blur"
-    unknown = answer(server, "compose_reference", {"node": "nope"})
-    assert unknown["isError"] is True and "box" in unknown["content"][0]["text"]
+    assert blur["text"].startswith("## alpha2.effect.gaussian-blur\n")
+    animated = answer(server, "compose_reference", {"definition": "Animated"})
+    assert animated["structuredContent"]["text"].startswith("## Animated")
+
+
+def test_the_project_reference_answers_a_definition_and_a_group() -> None:
+    server = Server()
+    overview = answer(server, "project_reference", {})["structuredContent"]
+    assert overview["groups"][0]["id"] == "document"
+    clip = answer(server, "project_reference", {"definition": "Clip"})["structuredContent"]
+    assert clip["text"].startswith("## Clip\n") and "TimeRange" in clip["refers_to"]
+    text = answer(server, "project_reference", {"group": "text"})["structuredContent"]
+    assert text["text"].startswith("# Text\n") and "\n## TextStyle\n" in text["text"]
+
+
+def test_an_unknown_reference_name_is_a_tool_error_listing_the_names() -> None:
+    server = Server()
+    node = answer(server, "compose_reference", {"node": "nope"})
+    assert node["isError"] is True and "box" in node["content"][0]["text"]
+    definition = answer(server, "compose_reference", {"definition": "Nope"})
+    assert definition["isError"] is True and "VideoSpec" in definition["content"][0]["text"]
+    shared = answer(server, "compose_reference", {"effect": "kaleidoscope"})
+    assert shared["isError"] is True
+    assert "alpha2.transition.kaleidoscope" in shared["content"][0]["text"]
+    project = answer(server, "project_reference", {"definition": "Nope"})
+    assert project["isError"] is True and "Clip" in project["content"][0]["text"]
+    group = answer(server, "project_reference", {"group": "nope"})
+    assert group["isError"] is True and "timeline" in group["content"][0]["text"]
 
 
 def test_a_project_is_described_with_its_problems() -> None:
@@ -154,11 +192,17 @@ def test_a_project_is_described_with_its_problems() -> None:
     described = answer(Server(), "describe_project", {"project": project})
     summary = described["structuredContent"]["summary"]
     assert summary["width"] == project["settings"]["width"]
-    assert described["structuredContent"]["problems"] == []
+    assert described["structuredContent"]["valid"] is True
+    assert described["content"][0]["text"].startswith("project: valid")
+    assert json.loads(described["content"][1]["text"])["summary"] == summary
     broken = answer(Server(), "describe_project", {"project": {"schema_version": 1}})
-    assert broken["structuredContent"]["problems"]
+    assert broken["structuredContent"]["valid"] is False
+    missing = [d["code"] for d in broken["structuredContent"]["diagnostics"]]
+    assert "shape.missing_field" in missing
+    assert broken["content"][0]["text"] == broken["structuredContent"]["text"]
+    assert "error[shape.missing_field]" in broken["content"][0]["text"]
     odd = answer(Server(), "describe_project", {"project": {"settings": {"frame_rate": 30}}})
-    assert odd["isError"] is False and odd["structuredContent"]["problems"]
+    assert odd["isError"] is False and odd["structuredContent"]["diagnostics"]
     assert odd["structuredContent"]["summary"] == {
         "name": None,
         "width": None,
@@ -169,6 +213,43 @@ def test_a_project_is_described_with_its_problems() -> None:
         "tracks": [],
         "compositions": 0,
     }
+
+
+def test_a_project_file_that_is_not_quite_json_is_diagnosed_and_fixed(tmp_path: Path) -> None:
+    text = json.dumps(project_document(), indent=2)
+    path = tmp_path / "project.json"
+    path.write_text(f"```json\n{text[:-2]},\n}}\n```\n", encoding="utf-8")
+    server = Server(roots=[str(tmp_path)])
+    described = answer(server, "describe_project", {"project": str(path)})["structuredContent"]
+    codes = [diagnostic["code"] for diagnostic in described["diagnostics"]]
+    assert described["valid"] is False and codes == ["syntax.code_fence", "syntax.trailing_comma"]
+    assert described["diagnostics"][1]["span"]["line"] == text.count("\n") + 1
+    fixed = answer(server, "describe_project", {"project": str(path), "fix": True})
+    assert fixed["structuredContent"]["valid"] is True
+    assert fixed["structuredContent"]["fixed"] == project_document()
+    assert fixed["structuredContent"]["summary"]["width"] == project_document()["settings"]["width"]
+    refused = answer(server, "describe_project", {"project": str(path), "fix": "yes"})
+    assert "fix is true or false" in refusal(refused)
+
+
+def test_a_spec_that_does_not_compile_is_answered_with_its_diagnostics(tmp_path: Path) -> None:
+    server = Server(roots=[str(tmp_path)])
+    body = {"type": "stak", "children": []}
+    refused = answer(server, "check", {"spec": {"duration": 1, "body": body}})
+    text = refusal(refused)
+    assert text.startswith("spec: invalid") and 'did you mean "stack"' in text
+    [diagnostic] = refused["structuredContent"]["diagnostics"]
+    assert diagnostic["code"] == "shape.unknown_tag" and diagnostic["path"] == "spec.body.type"
+    assert refused["structuredContent"]["path"] == "spec.body.type"
+    path = tmp_path / "spec.json"
+    path.write_text('{"duration": 1, "body": {"type": "color", "color": "#336699",}}', "utf-8")
+    cut = answer(server, "check", {"spec": str(path)})
+    assert "syntax.trailing_comma" in refusal(cut)
+    unbound = answer(
+        Server(templates=[CARD]), "check", {"template": "acme/card", "data": {"colour": "#fff"}}
+    )
+    assert "template: invalid" in refusal(unbound)
+    assert unbound["structuredContent"]["path"] == "data.colour"
 
 
 def raw_call(name: Any, arguments: Any) -> str:
@@ -234,15 +315,15 @@ class _Unknown(BaseException):
     pass
 
 
-def _native_panic(_text: str) -> list[str]:
+def _native_panic(*_arguments: str) -> str:
     panic = getattr(mcp._native, "_panic", None)
     if panic is None:
         raise mcp._native.InternalError("alpha2 internal error: attempt to negate with overflow")
     panic("attempt to negate with overflow")
-    return []
+    return ""
 
 
-def _unknown(_text: str) -> list[str]:
+def _unknown(*_arguments: str) -> str:
     raise _Unknown("attempt to negate with overflow")
 
 
@@ -253,7 +334,7 @@ def test_every_malformed_request_is_answered_and_the_server_keeps_serving(
     line, request_id, outcome = MALFORMED[case]
     if outcome in ("INTERNAL", "UNKNOWN"):
         failing = _native_panic if outcome == "INTERNAL" else _unknown
-        monkeypatch.setattr(mcp._native, "validate_project_json", failing)
+        monkeypatch.setattr(mcp._native, "diagnose_project_json", failing)
     monkeypatch.chdir(tmp_path)
     reader = io.BytesIO(f"{line}\n".encode() + b'{"jsonrpc":"2.0","id":99,"method":"ping"}\n')
     writer = io.BytesIO()

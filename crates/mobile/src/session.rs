@@ -97,6 +97,24 @@ pub struct StillsRequest {
     pub alpha: bool,
     /// Replace files already at the outputs instead of refusing.
     pub overwrite: bool,
+    /// The runtime WGSL effects the project's clips name, as a JSON array of the desktop host's
+    /// `effects` definitions. One ID and version defined twice differently is refused; a
+    /// definition that does not compile fails the request when the project draws it.
+    #[uniffi(default = None)]
+    pub effects_json: Option<String>,
+    /// The canvas size the project is drawn at, as the desktop host's still `size`; the
+    /// project's when unset. 1 to 16384 pixels each way, odd sizes too.
+    #[uniffi(default = None)]
+    pub size: Option<StillSize>,
+}
+
+/// A still's size in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct StillSize {
+    /// Pixels across.
+    pub width: u32,
+    /// Pixels down.
+    pub height: u32,
 }
 
 /// A font set with [`Alpha2::set_fonts`], with the family names text finds it by.
@@ -107,19 +125,8 @@ pub(crate) struct LoadedFont {
     pub families: Vec<String>,
 }
 
-/// What [`Alpha2::conform`] reads.
-#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
-pub struct ConformRequest {
-    /// The project, as project JSON.
-    pub project_json: String,
-    /// Media file paths in the app's sandbox, by source ID.
-    pub assets: HashMap<String, String>,
-    /// Not read. Every conform reports whether each source's file opens.
-    pub purpose: Option<String>,
-}
-
 /// What [`Alpha2::export`] renders.
-#[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, Debug, Default, PartialEq, uniffi::Record)]
 pub struct ExportRequest {
     /// The project, as project JSON.
     pub project_json: String,
@@ -149,6 +156,31 @@ pub struct ExportRequest {
     pub start_ticks: Option<i64>,
     /// The tick the export stops before; the end of what the timeline shows when unset.
     pub end_ticks: Option<i64>,
+    /// The output's frame rate; the project's when unset.
+    #[uniffi(default = None)]
+    pub frame_rate: Option<crate::export_options::FrameRateValue>,
+    /// The video rate; the `high` level when unset.
+    #[uniffi(default = None)]
+    pub video_quality: Option<crate::export_options::VideoQuality>,
+    /// The audio rate; the `high` level when unset.
+    #[uniffi(default = None)]
+    pub audio_quality: Option<crate::export_options::AudioQuality>,
+    /// 8 or 10 bits per sample; 8 when unset. 10 is written as HEVC Main 10.
+    #[uniffi(default = None)]
+    pub bit_depth: Option<u8>,
+    /// A loudness the mix is normalized to; without one it keeps its own loudness.
+    #[uniffi(default = None)]
+    pub loudness: Option<crate::export_options::LoudnessTarget>,
+    /// Whether the output has video; true when unset. Without video the output holds the mix
+    /// alone, in an audio container such as `m4a` or `wav`, and needs `include_audio`.
+    #[uniffi(default = None)]
+    pub include_video: Option<bool>,
+    /// Tracks and buses written as their own audio files beside the output, at most 32.
+    #[uniffi(default)]
+    pub stems: Vec<crate::export_audio::StemRequest>,
+    /// The runtime WGSL effects the project's clips name, as [`StillsRequest::effects_json`].
+    #[uniffi(default = None)]
+    pub effects_json: Option<String>,
 }
 
 /// One progress report of an export.
@@ -248,6 +280,8 @@ impl Alpha2 {
             fonts: Mutex::new(Vec::new()),
             paused: Arc::new(PauseGate::default()),
             budgets: Mutex::new(Vec::new()),
+            measurer: crate::services::Measurer::default(),
+            kept: Arc::default(),
         })
     }
 
@@ -256,12 +290,24 @@ impl Alpha2 {
         &self.config
     }
 
+    pub(crate) const fn measurer(&self) -> &crate::services::Measurer {
+        &self.measurer
+    }
+
     /// The fonts set last.
     pub(crate) fn fonts(&self) -> Vec<LoadedFont> {
         self.fonts
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    pub(crate) fn platform(&self) -> Arc<dyn Platform> {
+        Arc::clone(&self.platform)
+    }
+
+    pub(crate) fn kept(&self) -> Arc<crate::kept::KeptSlot> {
+        Arc::clone(&self.kept)
     }
 
     /// The platform's video decoders, when it has any.
@@ -318,6 +364,8 @@ pub struct Alpha2 {
     paused: Arc<PauseGate>,
     /// The frame budgets of running exports, still runs and previews.
     budgets: Mutex<Vec<FrameBudget>>,
+    measurer: crate::services::Measurer,
+    kept: Arc<crate::kept::KeptSlot>,
 }
 
 #[uniffi::export]
@@ -333,6 +381,8 @@ impl Alpha2 {
             fonts: Mutex::new(Vec::new()),
             paused: Arc::new(PauseGate::default()),
             budgets: Mutex::new(Vec::new()),
+            measurer: crate::services::Measurer::default(),
+            kept: Arc::default(),
         })
     }
 
@@ -371,23 +421,10 @@ impl Alpha2 {
         Ok(families)
     }
 
-    /// Whether each source's file opens, as `{"sources": [{"id", "path", "readable", "reason"}]}`.
-    ///
-    /// # Errors
-    /// [`Alpha2Error::InvalidInput`] for an invalid project or request.
-    pub fn conform(&self, request: ConformRequest) -> Result<String, Alpha2Error> {
-        let problems = project_problems(&request.project_json);
-        if !problems.is_empty() {
-            return Err(Alpha2Error::InvalidInput { problems });
-        }
-        self.platform
-            .conform(&request)
-            .map(|result| result.to_string())
-    }
-
     /// Renders frames to 8-bit sRGB RGBA PNG files, as an export draws them before encoding,
-    /// and returns the stills result JSON. Runs on the calling thread, and blocks there while the
-    /// session is paused: call it off the main one.
+    /// and returns the stills result JSON. Draws on the renderer the session keeps between calls,
+    /// after any other call or extraction that holds it. Runs on the calling thread, and blocks
+    /// there while the session is paused: call it off the main one.
     ///
     /// # Errors
     /// [`Alpha2Error::InvalidInput`] for an invalid project or request, else what rendering or
@@ -400,11 +437,11 @@ impl Alpha2 {
         if request.stills.is_empty() {
             return Err(Alpha2Error::invalid("stills names no frame"));
         }
+        check_still_size(request.size)?;
         crate::stills::render(
             &request,
             &self.paused,
-            &self.config,
-            &self.fonts(),
+            (&self.kept, &self.config, &self.fonts()),
             self.video_backends(),
             self.decode_preference(),
             &self.frame_budget(DEFAULT_VIDEO_FRAME_BYTES),
@@ -429,6 +466,7 @@ impl Alpha2 {
         if request.output_path.is_empty() {
             return Err(Alpha2Error::invalid("the output path is empty"));
         }
+        crate::effects::EffectSet::parse(request.effects_json.as_deref())?;
         let handle = Arc::new(ExportHandle {
             job: Job::new("export"),
             held: Arc::new(AtomicBool::new(false)),
@@ -454,9 +492,11 @@ impl Alpha2 {
     }
 
     /// Holds exports, stills, extractions and previews before their next GPU work until
-    /// [`Self::resume`]. Call it when the app leaves the foreground, where iOS runs no GPU work.
+    /// [`Self::resume`], and lets go of the renderer stills and frames keep between calls. Call it
+    /// when the app leaves the foreground, where iOS runs no GPU work.
     pub fn pause(&self) {
         self.paused.set(true);
+        self.kept.discard();
     }
 
     /// Lets paused work continue; call when the app returns to the foreground.
@@ -464,10 +504,12 @@ impl Alpha2 {
         self.paused.set(false);
     }
 
-    /// Halves the decoded frames running work keeps, evicting at its next frame; call on a
-    /// system memory warning (`didReceiveMemoryWarning` on iOS, `onTrimMemory` on Android).
-    /// Work started later sizes itself from the memory free then.
+    /// Halves the decoded frames running work keeps, evicting at its next frame, and lets go of
+    /// the renderer stills and frames keep between calls; call on a system memory warning
+    /// (`didReceiveMemoryWarning` on iOS, `onTrimMemory` on Android). Work started later sizes
+    /// itself from the memory free then.
     pub fn memory_warning(&self) {
+        self.kept.discard();
         let mut budgets = self
             .budgets
             .lock()
@@ -589,12 +631,28 @@ pub(crate) const fn decode_preference(
     }
 }
 
+pub(crate) fn check_still_size(size: Option<StillSize>) -> Result<(), Alpha2Error> {
+    let fits = |pixels: u32| (1..=alpha2_model::MAX_CANVAS_DIMENSION).contains(&pixels);
+    if size.is_some_and(|size| !fits(size.width) || !fits(size.height)) {
+        return Err(Alpha2Error::invalid(format!(
+            "a still's size is 1 to {} pixels each way",
+            alpha2_model::MAX_CANVAS_DIMENSION
+        )));
+    }
+    Ok(())
+}
+
 /// Why `project_json` does not load as a project; empty when it does.
 pub(crate) fn project_problems(project_json: &str) -> Vec<String> {
-    match alpha2_model::Project::from_json(project_json) {
-        Ok(_) => Vec::new(),
-        Err(error) => vec![error.to_string()],
+    if alpha2_model::Project::from_json(project_json).is_ok() {
+        return Vec::new();
     }
+    alpha2_model::diagnose_project(project_json, &alpha2_model::DiagnoseOptions::default())
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == alpha2_diagnose::Severity::Error)
+        .map(|diagnostic| format!("{}: {}", diagnostic.path, diagnostic.message))
+        .collect()
 }
 
 fn capabilities_json(config: &EngineConfig, platform: &dyn Platform) -> Value {
@@ -859,8 +917,8 @@ mod tests {
             Value::Null
         }
 
-        fn conform(&self, _request: &ConformRequest) -> Result<Value, Alpha2Error> {
-            Ok(Value::Null)
+        fn open_check(&self, _path: &std::path::Path) -> Result<Option<String>, String> {
+            Ok(None)
         }
 
         fn export(&self, _job: ExportJob) -> Result<ExportOutcome, Alpha2Error> {

@@ -8,9 +8,15 @@
 # ALPHA2_ANDROID_ABIS limits the ABIs built (default "arm64-v8a x86_64"), as an emulator test needs
 # only its own.
 #
-#   scripts/build-android.sh [gradle tasks...]   (default: :lib:assembleRelease)
+#   scripts/build-android.sh [--plugins] [gradle tasks...]   (default: :lib:assembleRelease)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+features=()
+if [ "${1:-}" = --plugins ]; then
+  features=(--features plugins)
+  shift
+fi
 
 profile=${PROFILE:-release}
 library=packages/android/lib
@@ -24,7 +30,8 @@ abis=(${ALPHA2_ANDROID_ABIS:-arm64-v8a x86_64})
 targets=()
 for abi in "${abis[@]}"; do targets+=(-t "$abi"); done
 RUSTFLAGS="${RUSTFLAGS:-} -C link-arg=-Wl,-z,max-page-size=16384" \
-  cargo ndk "${targets[@]}" -P 29 -o "$native" build --locked "${profile_flag[@]}" -p alpha2-mobile
+  cargo ndk "${targets[@]}" -P 29 -o "$native" build --locked "${profile_flag[@]}" -p alpha2-mobile \
+    ${features[@]+"${features[@]}"}
 
 # The bindings come from the built library's metadata, so they match it exactly.
 rm -rf "$library/build/generated/uniffi"

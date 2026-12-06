@@ -125,6 +125,11 @@ pub enum LintIssue {
         /// The clip or the node.
         owner: LintOwner,
     },
+    /// A clip on the timeline for less than one project frame, which at most one frame shows.
+    SubFrameClip {
+        /// The clip.
+        clip: ClipId,
+    },
     /// A highlight over a text with no timed run, which draws nothing.
     HighlightWithoutTimedRuns {
         /// What holds the text: a text generator, or a caption track none of whose cues has a
@@ -290,6 +295,11 @@ impl Project {
                     clip: clip.id.clone(),
                 };
                 grid.check(&owner, clip.timeline_range, &mut issues);
+                if grid.shorter_than_a_frame(clip.timeline_range) {
+                    issues.push(LintIssue::SubFrameClip {
+                        clip: clip.id.clone(),
+                    });
+                }
                 let mut keyframes = Keyframes {
                     owner: &owner,
                     shown: &[span(clip.timeline_range)],
@@ -715,6 +725,12 @@ impl FrameGrid {
             && 2 * num * elapsed
                 + i128::from(TICKS_PER_SECOND) * i128::from(self.rate.denominator())
                 < 2 * num * duration
+    }
+
+    fn shorter_than_a_frame(&self, range: TimeRange) -> bool {
+        let duration = i128::from(range.end().ticks()) - i128::from(range.start().ticks());
+        duration * i128::from(self.rate.numerator())
+            < i128::from(TICKS_PER_SECOND) * i128::from(self.rate.denominator())
     }
 
     fn check(&self, owner: &LintOwner, range: TimeRange, issues: &mut Vec<LintIssue>) {

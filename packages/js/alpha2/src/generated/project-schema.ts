@@ -988,6 +988,9 @@ export type AnimatedPoint =
        * `MAX_MOTION_PATH_VERTICES` vertices.
        */
       readonly path: {
+        /**
+         * The one subpath.
+         */
         readonly subpaths: readonly [
           {
             /**
@@ -1463,6 +1466,9 @@ export type BlockEllipsis =
   | "no_ellipsis"
   | "ellipsis"
   | {
+      /**
+       * The text drawn at the end of a cut line.
+       */
       readonly string: string;
     };
 
@@ -2382,6 +2388,9 @@ export type EffectValue =
        * One finite scalar.
        */
       readonly type: "float";
+      /**
+       * The scalar.
+       */
       readonly value: number;
     }
   | {
@@ -2389,6 +2398,9 @@ export type EffectValue =
        * Two finite components, normally in normalized coordinates.
        */
       readonly type: "vec2";
+      /**
+       * The components, `[x, y]`.
+       */
       readonly value: readonly [number, number];
     }
   | {
@@ -2397,6 +2409,9 @@ export type EffectValue =
        * keyframe component by component.
        */
       readonly type: "vec4";
+      /**
+       * The four components.
+       */
       readonly value: readonly [number, number, number, number];
     }
   | {
@@ -2404,6 +2419,9 @@ export type EffectValue =
        * Straight (not premultiplied), sRGB-encoded RGBA in `0..=1`, as a color picker shows it.
        */
       readonly type: "color";
+      /**
+       * Red, green, blue and alpha.
+       */
       readonly value: readonly [number, number, number, number];
     }
   | {
@@ -2411,6 +2429,9 @@ export type EffectValue =
        * Index into an effect definition's enum choices.
        */
       readonly type: "enum";
+      /**
+       * The choice's index, from 0.
+       */
       readonly value: number;
     }
   | {
@@ -2418,6 +2439,9 @@ export type EffectValue =
        * Boolean toggle.
        */
       readonly type: "bool";
+      /**
+       * Whether the toggle is on.
+       */
       readonly value: boolean;
     };
 
@@ -4867,9 +4891,21 @@ export type TextInsets =
   | number
   | string
   | {
+      /**
+       * The bottom side, as a fraction of the font size.
+       */
       readonly bottom?: number;
+      /**
+       * The left side, as a fraction of the font size.
+       */
       readonly left?: number;
+      /**
+       * The right side, as a fraction of the font size.
+       */
       readonly right?: number;
+      /**
+       * The top side, as a fraction of the font size.
+       */
       readonly top?: number;
     };
 

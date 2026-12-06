@@ -524,23 +524,29 @@
       "description": "Values at seconds from the node's start.",
       "properties": {
         "after": {
-          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation",
+          "description": "What the value does after the last key. Default `hold`."
         },
         "before": {
-          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation",
+          "description": "What the value does before the first key. Default `hold`."
         },
         "keys": {
+          "description": "The keys, in increasing time; at least one.",
           "items": {
             "additionalProperties": false,
             "properties": {
               "ease": {
-                "$ref": "#/$defs/EasingChoice"
+                "$ref": "#/$defs/EasingChoice",
+                "description": "The timing curve to the next key. Default linear."
               },
               "t": {
+                "description": "Seconds from the node's start.",
                 "minimum": 0,
                 "type": "number"
               },
               "v": {
+                "description": "The value.",
                 "type": "boolean"
               }
             },
@@ -564,23 +570,29 @@
       "description": "Values at seconds from the node's start.",
       "properties": {
         "after": {
-          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation",
+          "description": "What the value does after the last key. Default `hold`."
         },
         "before": {
-          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation",
+          "description": "What the value does before the first key. Default `hold`."
         },
         "keys": {
+          "description": "The keys, in increasing time; at least one.",
           "items": {
             "additionalProperties": false,
             "properties": {
               "ease": {
-                "$ref": "#/$defs/EasingChoice"
+                "$ref": "#/$defs/EasingChoice",
+                "description": "The timing curve to the next key. Default linear."
               },
               "t": {
+                "description": "Seconds from the node's start.",
                 "minimum": 0,
                 "type": "number"
               },
               "v": {
+                "description": "The value.",
                 "type": "string"
               }
             },
@@ -604,24 +616,30 @@
       "description": "Values at seconds from the node's start.",
       "properties": {
         "after": {
-          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation",
+          "description": "What the value does after the last key. Default `hold`."
         },
         "before": {
-          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation",
+          "description": "What the value does before the first key. Default `hold`."
         },
         "keys": {
+          "description": "The keys, in increasing time; at least one.",
           "items": {
             "additionalProperties": false,
             "properties": {
               "ease": {
-                "$ref": "#/$defs/EasingChoice"
+                "$ref": "#/$defs/EasingChoice",
+                "description": "The timing curve to the next key. Default linear."
               },
               "t": {
+                "description": "Seconds from the node's start.",
                 "minimum": 0,
                 "type": "number"
               },
               "v": {
-                "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba"
+                "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                "description": "The value."
               }
             },
             "required": [
@@ -644,23 +662,29 @@
       "description": "Values at seconds from the node's start.",
       "properties": {
         "after": {
-          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation",
+          "description": "What the value does after the last key. Default `hold`."
         },
         "before": {
-          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation",
+          "description": "What the value does before the first key. Default `hold`."
         },
         "keys": {
+          "description": "The keys, in increasing time; at least one.",
           "items": {
             "additionalProperties": false,
             "properties": {
               "ease": {
-                "$ref": "#/$defs/EasingChoice"
+                "$ref": "#/$defs/EasingChoice",
+                "description": "The timing curve to the next key. Default linear."
               },
               "t": {
+                "description": "Seconds from the node's start.",
                 "minimum": 0,
                 "type": "number"
               },
               "v": {
+                "description": "The value.",
                 "type": "number"
               }
             },
@@ -684,23 +708,29 @@
       "description": "Values at seconds from the node's start.",
       "properties": {
         "after": {
-          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation",
+          "description": "What the value does after the last key. Default `hold`."
         },
         "before": {
-          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation",
+          "description": "What the value does before the first key. Default `hold`."
         },
         "keys": {
+          "description": "The keys, in increasing time; at least one.",
           "items": {
             "additionalProperties": false,
             "properties": {
               "ease": {
-                "$ref": "#/$defs/EasingChoice"
+                "$ref": "#/$defs/EasingChoice",
+                "description": "The timing curve to the next key. Default linear."
               },
               "t": {
+                "description": "Seconds from the node's start.",
                 "minimum": 0,
                 "type": "number"
               },
               "v": {
+                "description": "The value.",
                 "items": {
                   "type": "number"
                 },
@@ -729,23 +759,29 @@
       "description": "Values at seconds from the node's start.",
       "properties": {
         "after": {
-          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation",
+          "description": "What the value does after the last key. Default `hold`."
         },
         "before": {
-          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation"
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Extrapolation",
+          "description": "What the value does before the first key. Default `hold`."
         },
         "keys": {
+          "description": "The keys, in increasing time; at least one.",
           "items": {
             "additionalProperties": false,
             "properties": {
               "ease": {
-                "$ref": "#/$defs/EasingChoice"
+                "$ref": "#/$defs/EasingChoice",
+                "description": "The timing curve to the next key. Default linear."
               },
               "t": {
+                "description": "Seconds from the node's start.",
                 "minimum": 0,
                 "type": "number"
               },
               "v": {
+                "description": "The value.",
                 "items": {
                   "type": "number"
                 },
@@ -774,20 +810,25 @@
       "description": "A change from `from` to `to` over the node's time.",
       "properties": {
         "at": {
+          "description": "When it starts, in seconds from the node's start. Default 0.",
           "minimum": 0,
           "type": "number"
         },
         "duration": {
+          "description": "How long it lasts, in seconds. Default: to the node's end.",
           "minimum": 0,
           "type": "number"
         },
         "ease": {
-          "$ref": "#/$defs/EasingChoice"
+          "$ref": "#/$defs/EasingChoice",
+          "description": "The timing curve. Default linear."
         },
         "from": {
+          "description": "The value at the start.",
           "type": "boolean"
         },
         "to": {
+          "description": "The value at the end.",
           "type": "boolean"
         }
       },
@@ -802,20 +843,25 @@
       "description": "A change from `from` to `to` over the node's time.",
       "properties": {
         "at": {
+          "description": "When it starts, in seconds from the node's start. Default 0.",
           "minimum": 0,
           "type": "number"
         },
         "duration": {
+          "description": "How long it lasts, in seconds. Default: to the node's end.",
           "minimum": 0,
           "type": "number"
         },
         "ease": {
-          "$ref": "#/$defs/EasingChoice"
+          "$ref": "#/$defs/EasingChoice",
+          "description": "The timing curve. Default linear."
         },
         "from": {
+          "description": "The value at the start.",
           "type": "string"
         },
         "to": {
+          "description": "The value at the end.",
           "type": "string"
         }
       },
@@ -830,21 +876,26 @@
       "description": "A change from `from` to `to` over the node's time.",
       "properties": {
         "at": {
+          "description": "When it starts, in seconds from the node's start. Default 0.",
           "minimum": 0,
           "type": "number"
         },
         "duration": {
+          "description": "How long it lasts, in seconds. Default: to the node's end.",
           "minimum": 0,
           "type": "number"
         },
         "ease": {
-          "$ref": "#/$defs/EasingChoice"
+          "$ref": "#/$defs/EasingChoice",
+          "description": "The timing curve. Default linear."
         },
         "from": {
-          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba"
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+          "description": "The value at the start."
         },
         "to": {
-          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba"
+          "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+          "description": "The value at the end."
         }
       },
       "required": [
@@ -858,20 +909,25 @@
       "description": "A change from `from` to `to` over the node's time.",
       "properties": {
         "at": {
+          "description": "When it starts, in seconds from the node's start. Default 0.",
           "minimum": 0,
           "type": "number"
         },
         "duration": {
+          "description": "How long it lasts, in seconds. Default: to the node's end.",
           "minimum": 0,
           "type": "number"
         },
         "ease": {
-          "$ref": "#/$defs/EasingChoice"
+          "$ref": "#/$defs/EasingChoice",
+          "description": "The timing curve. Default linear."
         },
         "from": {
+          "description": "The value at the start.",
           "type": "number"
         },
         "to": {
+          "description": "The value at the end.",
           "type": "number"
         }
       },
@@ -886,17 +942,21 @@
       "description": "A change from `from` to `to` over the node's time.",
       "properties": {
         "at": {
+          "description": "When it starts, in seconds from the node's start. Default 0.",
           "minimum": 0,
           "type": "number"
         },
         "duration": {
+          "description": "How long it lasts, in seconds. Default: to the node's end.",
           "minimum": 0,
           "type": "number"
         },
         "ease": {
-          "$ref": "#/$defs/EasingChoice"
+          "$ref": "#/$defs/EasingChoice",
+          "description": "The timing curve. Default linear."
         },
         "from": {
+          "description": "The value at the start.",
           "items": {
             "type": "number"
           },
@@ -905,6 +965,7 @@
           "type": "array"
         },
         "to": {
+          "description": "The value at the end.",
           "items": {
             "type": "number"
           },
@@ -924,17 +985,21 @@
       "description": "A change from `from` to `to` over the node's time.",
       "properties": {
         "at": {
+          "description": "When it starts, in seconds from the node's start. Default 0.",
           "minimum": 0,
           "type": "number"
         },
         "duration": {
+          "description": "How long it lasts, in seconds. Default: to the node's end.",
           "minimum": 0,
           "type": "number"
         },
         "ease": {
-          "$ref": "#/$defs/EasingChoice"
+          "$ref": "#/$defs/EasingChoice",
+          "description": "The timing curve. Default linear."
         },
         "from": {
+          "description": "The value at the start.",
           "items": {
             "type": "number"
           },
@@ -943,6 +1008,7 @@
           "type": "array"
         },
         "to": {
+          "description": "The value at the end.",
           "items": {
             "type": "number"
           },
@@ -5396,10 +5462,12 @@
           "description": "A host's effect by its full id, with its parameters by name.",
           "properties": {
             "effect": {
+              "description": "The full id, with its dots.",
               "pattern": "^[^.]+\\..+$",
               "type": "string"
             },
             "version": {
+              "description": "The version the id names. Default 1.",
               "minimum": 1,
               "type": "integer"
             }
@@ -6065,10 +6133,12 @@
           "description": "A host's generator by its full id, with its parameters by name.",
           "properties": {
             "effect": {
+              "description": "The full id, with its dots.",
               "pattern": "^[^.]+\\..+$",
               "type": "string"
             },
             "version": {
+              "description": "The version the id names. Default 1.",
               "minimum": 1,
               "type": "integer"
             }
@@ -9264,26 +9334,31 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "type": {
               "const": "alpha2/circle-reveal"
             },
             "version": {
-              "const": 1
+              "const": 1,
+              "description": "The template's version."
             },
             "with": {
               "additionalProperties": false,
+              "description": "The template's data.",
               "properties": {
                 "content": {
                   "$ref": "#/$defs/Node",
@@ -9333,26 +9408,31 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "type": {
               "const": "alpha2/wipe-reveal"
             },
             "version": {
-              "const": 1
+              "const": 1,
+              "description": "The template's version."
             },
             "with": {
               "additionalProperties": false,
+              "description": "The template's data.",
               "properties": {
                 "content": {
                   "$ref": "#/$defs/Node",
@@ -9427,10 +9507,12 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "fade": {
               "maximum": 60.0,
@@ -9443,7 +9525,8 @@
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "subtitle": {
               "title": "A line under it",
@@ -9477,26 +9560,31 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "type": {
               "const": "alpha2/title"
             },
             "version": {
-              "const": 1
+              "const": 1,
+              "description": "The template's version."
             },
             "with": {
               "additionalProperties": false,
+              "description": "The template's data.",
               "properties": {
                 "align": {
                   "default": "center",
@@ -9573,10 +9661,12 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "fade": {
               "maximum": 60.0,
@@ -9589,7 +9679,8 @@
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "subtitle": {
               "title": "A line under it",
@@ -9623,26 +9714,31 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "type": {
               "const": "alpha2/title-card"
             },
             "version": {
-              "const": 1
+              "const": 1,
+              "description": "The template's version."
             },
             "with": {
               "additionalProperties": false,
+              "description": "The template's data.",
               "properties": {
                 "align": {
                   "default": "center",
@@ -9704,10 +9800,12 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "fade": {
               "maximum": 60.0,
@@ -9720,7 +9818,8 @@
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "subtitle": {
               "title": "The role",
@@ -9754,26 +9853,31 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "type": {
               "const": "alpha2/lower-third"
             },
             "version": {
-              "const": 1
+              "const": 1,
+              "description": "The template's version."
             },
             "with": {
               "additionalProperties": false,
+              "description": "The template's data.",
               "properties": {
                 "fade": {
                   "maximum": 60.0,
@@ -9820,10 +9924,12 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "fade": {
               "maximum": 60.0,
@@ -9836,7 +9942,8 @@
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "logo": {
               "format": "uri-reference",
@@ -9881,26 +9988,31 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "type": {
               "const": "alpha2/end-card"
             },
             "version": {
-              "const": 1
+              "const": 1,
+              "description": "The template's version."
             },
             "with": {
               "additionalProperties": false,
+              "description": "The template's data.",
               "properties": {
                 "background": {
                   "$ref": "#/$defs/SolidColor",
@@ -9973,17 +10085,20 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "margin": {
               "maximum": 0.5,
@@ -9995,6 +10110,7 @@
               "default": 1,
               "maximum": 1.0,
               "minimum": 0.0,
+              "title": "How opaque it is, from 0 (invisible) to 1",
               "type": "number"
             },
             "path": {
@@ -10038,26 +10154,31 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "type": {
               "const": "alpha2/logo"
             },
             "version": {
-              "const": 1
+              "const": 1,
+              "description": "The template's version."
             },
             "with": {
               "additionalProperties": false,
+              "description": "The template's data.",
               "properties": {
                 "corner": {
                   "default": "top-right",
@@ -10084,6 +10205,7 @@
                   "default": 1,
                   "maximum": 1.0,
                   "minimum": 0.0,
+                  "title": "How opaque it is, from 0 (invisible) to 1",
                   "type": "number"
                 },
                 "path": {
@@ -10137,17 +10259,20 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "type": {
               "const": "reframe"
@@ -10183,26 +10308,31 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "type": {
               "const": "alpha2/reframe"
             },
             "version": {
-              "const": 1
+              "const": 1,
+              "description": "The template's version."
             },
             "with": {
               "additionalProperties": false,
+              "description": "The template's data.",
               "properties": {
                 "blur": {
                   "default": 0.05,
@@ -10254,10 +10384,12 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "gap": {
               "default": 0,
@@ -10270,7 +10402,8 @@
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "items": {
               "items": {
@@ -10338,26 +10471,31 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "type": {
               "const": "alpha2/comparison-grid"
             },
             "version": {
-              "const": 1
+              "const": 1,
+              "description": "The template's version."
             },
             "with": {
               "additionalProperties": false,
+              "description": "The template's data.",
               "properties": {
                 "columns": {
                   "maximum": 64.0,
@@ -10440,17 +10578,20 @@
               "type": "number"
             },
             "enter": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it comes in at its start."
             },
             "exit": {
-              "$ref": "#/$defs/Motion"
+              "$ref": "#/$defs/Motion",
+              "description": "How it goes out, ending at its end."
             },
             "id": {
               "description": "The node's name, for other nodes to refer to.",
               "type": "string"
             },
             "inset": {
-              "$ref": "#/$defs/Inset"
+              "$ref": "#/$defs/Inset",
+              "description": "Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."
             },
             "type": {
               "description": "A template's `owner/name` id; the spec is compiled with it.",
@@ -10461,6 +10602,7 @@
               "type": "string"
             },
             "version": {
+              "description": "The template's version; when given, it must be the given template's.",
               "minimum": 1,
               "type": "integer"
             },
