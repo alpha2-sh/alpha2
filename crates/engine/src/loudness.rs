@@ -31,8 +31,6 @@ pub fn mix_report_json(report: &LoudnessReport, limiter_threshold: Option<f64>) 
 
 fn report_from_json(json: &str) -> Result<(LoudnessReport, Option<f64>), String> {
     let value: serde_json::Value = serde_json::from_str(json).map_err(|error| error.to_string())?;
-    // Anything else (such as the `loudnessReport()` string or its `null` while metering is off)
-    // would read as a report with nothing measured, which plans as silence.
     let Some(report) = value.as_object() else {
         return Err(
             "a loudness report is a JSON object; parse loudnessReport() before planning, and \
@@ -43,7 +41,6 @@ fn report_from_json(json: &str) -> Result<(LoudnessReport, Option<f64>), String>
     let Some(frames) = report.get("frames").and_then(serde_json::Value::as_u64) else {
         return Err("a loudness report states the frames it measured".to_owned());
     };
-    // Absent from a standalone measurement, `null` for an unlimited mix.
     let limiter_threshold = match report.get("limiterThreshold") {
         None | Some(serde_json::Value::Null) => None,
         Some(threshold) => match threshold.as_f64() {

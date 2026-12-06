@@ -155,7 +155,6 @@ jobs:
             for notice in LICENSE.md THIRD_PARTY_NOTICES.md rust-crate-licenses.md; do
               unzip -l "$RUNNER_TEMP/aar/classes.jar" | grep -q "META-INF/alpha2/$notice"
             done
-            # Devices with 16 KB pages load only libraries whose segments are 16 KB aligned.
             for abi in arm64-v8a x86_64; do
               "$readelf" -lW "$RUNNER_TEMP/aar/jni/$abi/libalpha2_mobile.so" |
                 awk -v abi="$abi" '$1 == "LOAD" { seen = 1; if ($NF != "0x4000") bad = 1 }

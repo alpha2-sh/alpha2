@@ -323,9 +323,8 @@ impl SourceFrameCache {
         }
     }
 
-    /// Keeps up to `bytes` of the frames sources decode on the way to the ones [`Self::fill`]
-    /// asks for, nearest the time asked for first, and answers later needs those frames are shown
-    /// at from them; 0, the default, keeps none and lets go of those kept.
+    /// Keeps up to `bytes` of the frames decoded on the way to those [`Self::fill`] asks for, and
+    /// answers later needs from them; 0, the default, keeps none and drops those kept.
     pub fn keep_passed(&mut self, bytes: u64) {
         self.passed.share = bytes;
         self.trim_passed(None, &[]);
@@ -999,8 +998,7 @@ where
         self.open = open;
     }
 
-    /// Closes every cursor of the sources in `stale` and forgets what their opening noted, so
-    /// their next read opens them again; the other cursors go on where they are.
+    /// Closes every cursor of the sources in `stale` and forgets what their opening noted.
     pub fn forget(&mut self, stale: &HashSet<SourceId>) {
         let open = self.streams.len();
         self.streams

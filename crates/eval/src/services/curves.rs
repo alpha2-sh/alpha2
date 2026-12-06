@@ -1,7 +1,4 @@
-//! Keyframe curve services, answered by the evaluator's own code (`crate::curves`).
-//!
-//! Animated values and interpolations are JSON in the project document's form. Times are ticks;
-//! velocities are in value per second.
+//! Keyframe curve services on project-form JSON; times in ticks, velocities in value per second.
 
 use super::{time, to_text};
 use crate::curves::{self, AutoTangent, CurveError, SegmentKind};

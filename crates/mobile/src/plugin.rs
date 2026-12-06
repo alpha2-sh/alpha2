@@ -1,7 +1,6 @@
 //! Runs plugins an app bundles, a manifest and its files inside the app, checked against their
 //! pinned hashes. App stores forbid downloading code, so nothing is fetched and every URL in the
-//! manifest must be relative to it. Only a plugin's sandboxed wasm artifact runs; native code is
-//! refused.
+//! manifest must be relative to it. Only a plugin's sandboxed wasm artifact runs.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

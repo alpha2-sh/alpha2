@@ -28,8 +28,7 @@ pub struct ProbeHandle {
 
 #[uniffi::export]
 impl ProbeHandle {
-    /// Stops the probe at its next file or block; [`Self::outcome`] then fails with
-    /// [`Alpha2Error::Aborted`].
+    /// Stops at the next file or block; [`Self::outcome`] then returns [`Alpha2Error::Aborted`].
     pub fn cancel(&self) {
         self.job.cancel_token().cancel();
     }
@@ -59,8 +58,8 @@ impl Alpha2 {
     /// `unreadable` or `unsupported`, and `reason`).
     ///
     /// # Errors
-    /// [`Alpha2Error::InvalidInput`] for a request without paths. Later failures are what
-    /// [`ProbeHandle::outcome`] returns.
+    /// [`Alpha2Error::InvalidInput`] for a request without paths. Later failures are
+    /// what [`ProbeHandle::outcome`] returns.
     pub fn probe(&self, request: ProbeRequest) -> Result<Arc<ProbeHandle>, Alpha2Error> {
         if request.paths.is_empty() {
             return Err(Alpha2Error::invalid("probe names no file"));

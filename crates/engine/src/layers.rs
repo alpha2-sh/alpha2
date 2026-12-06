@@ -22,17 +22,14 @@ pub struct EvaluatedLayer<'a> {
     pub track: &'a TrackId,
     /// The clip's source.
     pub source: &'a SourceId,
-    /// Whether the frame draws the clip ([`alpha2_eval::FrameDesc::draws`]) with an opacity
-    /// above zero.
+    /// Whether the frame draws the clip ([`alpha2_eval::FrameDesc::draws`]) above zero opacity.
     pub draws: bool,
     /// The clip's transform and opacity at the frame's time.
     pub visual: EvaluatedVisual,
     /// Where the corners of the clip's canvas-shaped layer land on the canvas.
     pub corners: Corners,
-    /// Where the corners of the source's picture, contain-fitted into the layer, land on the
-    /// canvas, before a composition on the clip changes it; `None` unless the clip shows a media
-    /// source ([`alpha2_eval::ActiveClip::has_host_picture`]) whose displayed size the project
-    /// records.
+    /// Where the source's picture, contain-fitted into the layer, lands; `None` unless the clip
+    /// shows a media source whose fingerprint records its displayed size.
     pub picture: Option<Corners>,
     /// Whether the clip is an adjustment clip, which has no picture of its own.
     pub adjustment: bool,
@@ -50,10 +47,10 @@ fn on_layer(corners: &Corners, (u, v): (f64, f64)) -> [f64; 2] {
 }
 
 impl EngineProject {
-    /// Every clip the frame at `time` places, in composition order (the first is drawn first):
-    /// its identity, whether it draws, its transform, and where its layer and its source's
-    /// picture land on the project canvas. The corners are those of the clip's own transform:
-    /// they do not look inside a composition or apply masks, corrections or a shutter.
+    /// Every clip the frame at `time` places, in drawing order.
+    ///
+    /// Corners come from the clip's own transform, without compositions, masks, corrections or
+    /// a shutter.
     ///
     /// # Errors
     /// Returns an error if the immutable index and project disagree.

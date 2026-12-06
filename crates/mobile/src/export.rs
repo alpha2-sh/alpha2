@@ -170,7 +170,6 @@ pub(crate) enum Drawing {
 }
 
 impl Drawing {
-    /// Opens the renderer `mode` asks for; a GPU device's diagnostics also go to `log`.
     pub(crate) fn open(
         mode: RendererMode,
         frames: VideoFrameMode,
@@ -275,7 +274,6 @@ impl Drawing {
         };
     }
 
-    /// Whether the GPU device can no longer run work.
     pub(crate) fn gpu_lost(&self) -> bool {
         match self {
             Self::Gpu(renderer, _) => renderer.gpu_lost().is_some(),
@@ -833,8 +831,6 @@ pub(crate) fn source_opener(
     }
 }
 
-/// Whether the file at `path` opens as a still, a video or an audio source here, and why its
-/// video's alpha is dropped when it is.
 pub(crate) fn probe_source(path: &Path, media: &MediaBackends) -> Result<Option<String>, String> {
     let video = open_source(
         path,

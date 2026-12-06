@@ -6,7 +6,7 @@
 # license notices (scripts/crate-licenses.mjs) the library ships in META-INF/alpha2/ beside
 # LICENSE.md and THIRD_PARTY_NOTICES.md.
 # ALPHA2_ANDROID_ABIS limits the ABIs built (default "arm64-v8a x86_64"), as an emulator test needs
-# only its own. --plugins builds the library with extractor plugins (the crate's plugins feature).
+# only its own.
 #
 #   scripts/build-android.sh [--plugins] [gradle tasks...]   (default: :lib:assembleRelease)
 set -euo pipefail

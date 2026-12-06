@@ -45,8 +45,7 @@ pub struct ConformHandle {
 
 #[uniffi::export]
 impl ConformHandle {
-    /// Stops the conform at its next source or block; [`Self::outcome`] then fails with
-    /// [`Alpha2Error::Aborted`].
+    /// Stops at the next source or block; [`Self::outcome`] then returns [`Alpha2Error::Aborted`].
     pub fn cancel(&self) {
         self.job.cancel_token().cancel();
     }

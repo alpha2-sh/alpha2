@@ -1,15 +1,9 @@
 //! Real-time preview of a project on a window, decoded, rendered and presented on a library thread.
 //!
 //! Calls return at once and run on that thread in order. A seek or resize that a later one of its
-//! kind replaces before the thread reaches it is skipped. A newer seek stops the frame an older one
-//! draws, unless it asks for a time at or after that frame's and at most the sequential decode gap
-//! ahead: then that frame is finished and presented, and the newest seek runs next. After a seek
-//! back while paused, or while playing backward, the frames a decode passes on its way to the
-//! frame asked for are kept, nearest that frame first, within half the preview's frame budget
-//! after a seek and all of it while playing backward, so a backward drag or reverse play shows
-//! them without decoding again. Nothing is drawn without an attached window or while the session
-//! is paused for the background. A window, resize, seek or update sent while paused takes effect,
-//! with one frame drawn, when the session resumes.
+//! kind replaces before the thread reaches it is skipped. Nothing is drawn without an attached
+//! window or while the session is paused for the background. A window, resize, seek or update sent
+//! while paused takes effect, with one frame drawn, when the session resumes.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -81,13 +75,12 @@ pub struct PlayerRequest {
     #[uniffi(default = None)]
     pub shutter_samples: Option<u32>,
     /// The runtime WGSL effects the project's clips name, as
-    /// [`crate::StillsRequest::effects_json`]. A definition that does not compile fails the
-    /// frames that draw it; an update that repeats one unchanged keeps its compiled pipelines.
+    /// [`crate::StillsRequest::effects_json`]. A definition that does not compile fails the frames
+    /// that draw it.
     #[uniffi(default = None)]
     pub effects_json: Option<String>,
     /// The size the preview renders at relative to the project's, in `(0, 8]`: 0.5 when absent.
-    /// An update that leaves it out keeps the scale in use, which [`Player::set_preview_scale`]
-    /// also changes.
+    /// An update without one keeps the scale in use; [`Player::set_preview_scale`] changes it too.
     #[uniffi(default = None)]
     pub preview_scale: Option<f32>,
 }
@@ -96,12 +89,12 @@ pub struct PlayerRequest {
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct PlayOptions {
     /// Where the range starts: playing forwards starts here and a loop starts here again;
-    /// playing backwards starts on the range's last frame. The position, and tick 0 for a loop,
-    /// when unset.
+    /// playing backwards starts on the range's last frame. When unset, playing starts at the
+    /// position and a loop starts again at tick 0.
     #[uniffi(default = None)]
     pub start_ticks: Option<i64>,
-    /// The tick playing stops before, and where a loop wraps; the end of what the timeline shows
-    /// when unset.
+    /// The tick playing stops before and a loop wraps at; when unset, the end of what the
+    /// timeline shows.
     #[uniffi(default = None)]
     pub end_ticks: Option<i64>,
     /// Play the range again from its start (from its end, backwards) instead of ending.
@@ -198,10 +191,6 @@ enum Command {
     PreviewScale(f32),
 }
 
-/// The commands that leave the same end state as `commands` applied in order: every seek, resize
-/// and update but the last of its kind is dropped, the rest keep their order. A seek only sets the
-/// position and draws, a resize only sets the size and draws, and an update replaces the whole
-/// project shown.
 fn check_scale(scale: f32) -> Result<(), Alpha2Error> {
     QualityProfile::preview()
         .with_resolution_scale(scale)
@@ -373,16 +362,13 @@ impl Player {
     }
 
     /// Shows `request` instead of what the player shows now, as a browser preview's `loadProject`
-    /// does: the window, the device and the decoded frames and open decoders of every source
-    /// whose media and files are unchanged are kept, the position stays (within the new
-    /// timeline), and a playing preview goes on playing. A paused one draws the frame at the
-    /// position again, and a frame of the old project still being drawn stops. Text uses the
+    /// does: the position stays (within the new timeline), playing goes on, and sources whose
+    /// media and files are unchanged keep their decoders and decoded frames. Text uses the
     /// session's fonts as they are now. Updates sent faster than the preview takes them are
     /// skipped up to the newest.
     ///
     /// # Errors
-    /// [`Alpha2Error::InvalidInput`] for a project that does not load, which leaves the player as
-    /// it was.
+    /// [`Alpha2Error::InvalidInput`] for a project that does not load, leaving the player as is.
     pub fn update(&self, request: PlayerRequest) -> Result<(), Alpha2Error> {
         let mut showing = Showing::new(request, self.engine.fonts(), 0)?;
         let commands = self.commands.lock().unwrap_or_else(PoisonError::into_inner);
@@ -457,8 +443,7 @@ impl Player {
         self.send(Command::Pause);
     }
 
-    /// Renders the preview at `scale` times the project's size from the next frame on, as
-    /// [`PlayerRequest::preview_scale`]; the frames prepared at the old size are dropped.
+    /// Renders the preview at `scale` times the project's size from the next frame on.
     ///
     /// # Errors
     /// [`Alpha2Error::InvalidInput`] for a scale that is not in `(0, 8]`.
@@ -474,10 +459,9 @@ impl Player {
         self.send(Command::AudioLevels(enabled));
     }
 
-    /// Hands the player's events to `listener` from now on, or to none. Events come on a thread
-    /// of the player's own, in order, with frame events coalesced to the latest while the
-    /// listener is busy. Returns once no call to the listener set before is running, unless
-    /// called from that listener; no event reaches it afterwards.
+    /// Hands the player's events to `listener` from now on, or to none, as
+    /// [`PlayerListener::on_event`] describes. Returns once no call to the listener set before is
+    /// running, unless called from that listener; no event reaches it afterwards.
     pub fn set_listener(&self, listener: Option<Arc<dyn PlayerListener>>) {
         self.shared.events.set_listener(listener);
     }
@@ -592,7 +576,6 @@ impl Drop for Player {
     }
 }
 
-/// What the preview thread keeps for the player's life.
 struct Session {
     video: Option<Arc<dyn VideoBackends>>,
     audio: Option<Arc<dyn AudioBackends>>,
@@ -946,9 +929,6 @@ fn run(session: &Session, showing: Showing, commands: &Receiver<Command>, shared
         let frame_length = state.showing.frame_length;
         let time = match turn {
             Turn::End(last) => {
-                // Playing stops on the range's last frame, drawn now unless it already was. It is
-                // drawn before playing reads as stopped, so whoever sees it stop sees every frame
-                // accounted for.
                 let drawn = state.played_frame == Some(last.ticks() / frame_length.ticks().max(1));
                 state.play_frame(last, frame_length, shared);
                 if !drawn {
@@ -1018,7 +998,6 @@ struct State {
     providers: Arc<ProviderMedia>,
     texts: TextTextures,
     position: MediaTime,
-    /// The sample rate of the project's audio on the output.
     rate: u32,
     run: Option<Run>,
     /// The frame playing last drew, or the one before its first while it starts, counting the
@@ -1031,7 +1010,6 @@ struct State {
     audio: Option<PreviewAudio<AudioWindows>>,
     /// What the session's pause held back, done when it resumes.
     deferred: Option<Deferred>,
-    /// How the session's pause stopped playing, which goes on when the session resumes.
     held: Option<PlayOptions>,
     levels: bool,
     /// When the heard audio last moved.

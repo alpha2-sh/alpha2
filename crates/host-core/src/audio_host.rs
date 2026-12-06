@@ -285,10 +285,9 @@ impl LoudnessOutcome {
     }
 }
 
-/// [`render_project_audio_with_taps`] normalized to `target`: a first pass meters the range as it
-/// reaches the master limiter and writes nothing, [`alpha2_audio::LoudnessNormalization::plan`]
-/// sets the gain from it, and a second pass writes the range with that gain, metering what it
-/// writes. Taps are read before the master, so the gain does not reach them.
+/// [`render_project_audio_with_taps`] normalized to `target` by a first pass that writes nothing.
+///
+/// Taps are read before the master, so the gain does not reach them.
 ///
 /// # Errors
 /// As [`render_project_audio_with_taps`]; [`OfflineAudioError::MissingSources`] after the first

@@ -1,11 +1,6 @@
 /**
- * Where each clip a frame places lies on the canvas, computed in wasm by the engine from the
- * transform the compositor draws with, without rendering. An editor tests a point against the
- * corners from the last layer to the first to find what is under it.
- *
- * Corners are in canvas pixels, `[x, y]` from the top left of the project canvas, listed top
- * left, top right, bottom left, bottom right of the rectangle they place. They do not look inside
- * a composition or apply masks, corrections or a shutter.
+ * Where each clip a frame places lies on the canvas, without rendering. Corners come from the
+ * clip's own transform, without compositions, masks, corrections or a shutter.
  */
 
 import type { Project, Ticks, Vec2 } from "./project.js";
@@ -15,7 +10,7 @@ export interface LayersBinding {
   evaluateLayers(projectJson: string, tick: number): string;
 }
 
-/** A point on the canvas in pixels. */
+/** A point in pixels from the top left of the project canvas. */
 export type CanvasPoint = readonly [x: number, y: number];
 
 /** Where the top left, top right, bottom left and bottom right of a rectangle land. */
@@ -39,16 +34,15 @@ export interface EvaluatedLayer {
   readonly clip: string;
   readonly track: string;
   readonly source: string;
-  /** Whether the frame draws the clip: a matte only while a clip names it, and only above zero opacity. */
+  /** False at zero opacity and for a matte no clip names. */
   readonly draws: boolean;
   readonly opacity: number;
   readonly transform: LayerTransform;
   /** Where the clip's canvas-shaped layer lands. */
   readonly corners: Corners;
   /**
-   * Where the source's picture, contain-fitted into the layer, lands before a composition on the
-   * clip changes it; `null` unless the clip shows a media source whose fingerprint records its
-   * displayed size.
+   * Where the source's picture, contain-fitted into the layer, lands; `null` unless the clip
+   * shows a media source whose fingerprint records its displayed size.
    */
   readonly picture: Corners | null;
   /** An adjustment clip, which has no picture of its own. */
@@ -61,7 +55,7 @@ export interface EvaluatedLayer {
 export interface EvaluatedLayers {
   readonly time: Ticks;
   readonly canvas: { readonly width: number; readonly height: number };
-  /** In composition order: the first is drawn first. */
+  /** Listed in drawing order, the first drawn first. */
   readonly layers: readonly EvaluatedLayer[];
 }
 

@@ -1,8 +1,4 @@
-//! Shape geometry queries, answered by the renderer's own code (`alpha2-geometry`).
-//!
-//! Inputs and outputs are JSON in the project document's form (`items` content trees, `Path`,
-//! `ShapeGeometry`, `AnimatedPoint`). Positions are normalized; lengths and distances are in
-//! pixels of a `width` by `height` picture; times are ticks.
+//! Shape geometry queries on project-form JSON; positions normalized, lengths in pixels.
 
 use super::{aspect, canvas, time, to_text};
 use alpha2_geometry::kurbo::Point;
@@ -11,8 +7,7 @@ use alpha2_model::{AnimatedPoint, Path, PathVertex, ShapeGeometry, ShapeItem, Su
 use alpha2_time::MediaTime;
 use serde_json::{Value, json};
 
-/// Points sampled per segment of a drawn motion path.
-const MOTION_SAMPLES: u32 = 32;
+const MOTION_SAMPLES_PER_SEGMENT: u32 = 32;
 
 fn items(json: &str) -> Result<Vec<ShapeItem>, String> {
     let items: Vec<ShapeItem> =
@@ -183,7 +178,6 @@ pub fn resample_path(
 }
 
 /// A rectangle, ellipse, or polystar at `ticks` as a path with the same outline.
-/// A rectangle, ellipse, or polystar at `ticks` as a path with the same outline.
 ///
 /// # Errors
 /// Refuses an invalid geometry, size, or time.
@@ -267,10 +261,11 @@ pub fn motion_path(point_json: &str, width: u32, height: u32) -> Result<String, 
             .unwrap_or_default(),
         AnimatedPoint::Data(_) | AnimatedPoint::Split { .. } => Vec::new(),
     };
-    let polyline: Vec<Value> = alpha2_geometry::spatial::motion_polyline(&keys, MOTION_SAMPLES)
-        .into_iter()
-        .map(|at| json!({ "x": at.x / scale.x, "y": at.y / scale.y }))
-        .collect();
+    let polyline: Vec<Value> =
+        alpha2_geometry::spatial::motion_polyline(&keys, MOTION_SAMPLES_PER_SEGMENT)
+            .into_iter()
+            .map(|at| json!({ "x": at.x / scale.x, "y": at.y / scale.y }))
+            .collect();
     to_text(&polyline)
 }
 
@@ -292,8 +287,8 @@ fn split_motion_times(channels: &[alpha2_model::Animated<f32>]) -> Vec<MediaTime
     let mut times = Vec::new();
     for pair in keys.windows(2) {
         let span = i128::from(pair[1]) - i128::from(pair[0]);
-        for step in 0..MOTION_SAMPLES {
-            let offset = span * i128::from(step) / i128::from(MOTION_SAMPLES);
+        for step in 0..MOTION_SAMPLES_PER_SEGMENT {
+            let offset = span * i128::from(step) / i128::from(MOTION_SAMPLES_PER_SEGMENT);
             times.push(MediaTime(
                 i64::try_from(i128::from(pair[0]) + offset).unwrap_or(pair[0]),
             ));

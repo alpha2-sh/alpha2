@@ -18,7 +18,6 @@ use crate::session::{EngineConfig, PauseGate};
 
 const CANCEL_POLL: Duration = Duration::from_millis(20);
 
-/// An open renderer with what earlier jobs registered on it.
 pub(crate) struct KeptRenderer {
     pub(crate) drawing: Drawing,
     effects: RuntimeEffects,
@@ -29,10 +28,6 @@ pub(crate) struct KeptRenderer {
 }
 
 impl KeptRenderer {
-    /// Registers `effects` and the project's effect resources, dropping what an earlier job
-    /// registered that this one does not name, and refuses a project that draws an effect whose
-    /// registration failed. A resource file is read again when its path, size or modification
-    /// time changed.
     pub(crate) fn prepare(
         &mut self,
         (project, snapshot): (&Project, &EngineProject),
@@ -75,7 +70,6 @@ impl KeptRenderer {
         self.effects.check(snapshot)
     }
 
-    /// How long opening it took, when the job holding it is the first it serves.
     pub(crate) const fn opened_for_this_job(&self) -> Option<Duration> {
         if self.jobs == 0 {
             Some(self.opened_in)
@@ -88,7 +82,6 @@ impl KeptRenderer {
         self.log.device_lost() || self.drawing.gpu_lost()
     }
 
-    /// Lets go of what the job's decoders left on the renderer.
     #[cfg(target_vendor = "apple")]
     fn end_job(&mut self) {
         if let Drawing::Gpu(_, Some(frames)) = &mut self.drawing {
@@ -108,7 +101,6 @@ struct Slot {
     busy: bool,
 }
 
-/// A session's kept renderer and the jobs waiting for it.
 #[derive(Default)]
 pub(crate) struct KeptSlot {
     slot: Mutex<Slot>,
@@ -118,14 +110,6 @@ pub(crate) struct KeptSlot {
 }
 
 impl KeptSlot {
-    /// Runs `body` with the kept renderer, opening one for `config` when there is none. Waits
-    /// for a job that holds it, and while `gate` is closed before it opens a device. A renderer
-    /// whose device was lost, or that [`Self::discard`] asked to drop while it was held, is
-    /// dropped before this returns.
-    ///
-    /// # Errors
-    /// [`Alpha2Error::Aborted`] once `cancel` is set while waiting; what opening the renderer or
-    /// `body` met.
     pub(crate) fn with<T>(
         &self,
         (gate, cancel): (&PauseGate, &CancelToken),
@@ -146,7 +130,6 @@ impl KeptSlot {
         outcome
     }
 
-    /// Drops the renderer now when no job holds it, else when the job that holds it ends.
     pub(crate) fn discard(&self) {
         let idle = {
             let mut slot = self.lock();
@@ -160,7 +143,6 @@ impl KeptSlot {
         drop(idle);
     }
 
-    /// How many renderers the session has opened.
     #[cfg(test)]
     pub(crate) fn opened(&self) -> u64 {
         self.opened.load(Ordering::Acquire)

@@ -13,10 +13,6 @@ pub(crate) fn refused(error: &alpha2_compose::ComposeError) -> HostError {
         .with_details(json!({"path": error.path, "problem": error.message}))
 }
 
-/// The font files a spec is measured with.
-///
-/// # Errors
-/// `INVALID_INPUT` naming a file that cannot be read.
 pub(crate) fn read_fonts(paths: &[PathBuf]) -> Result<Vec<Arc<[u8]>>, HostError> {
     paths
         .iter()

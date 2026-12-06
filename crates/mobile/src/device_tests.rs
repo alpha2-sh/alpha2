@@ -2783,7 +2783,6 @@ fn runtime_effect_updates(player: &crate::Player, wait: Wait<'_>, mean: Mean<'_>
     assert_eq!(player.frames_presented(), shown);
 }
 
-/// Writes a measurement line where the device runner's log shows it.
 fn measured(line: &str) {
     use std::io::Write;
 
@@ -2791,10 +2790,6 @@ fn measured(line: &str) {
     let _ = writeln!(std::io::stderr().lock(), "measured: {line}");
 }
 
-/// Exports `seconds` of evolving fractal noise at `width` by `height` to HEVC at `bits` on the
-/// device's encoder: long-GOP camera-like footage made where the test runs; `None`, a recorded
-/// skip, when the device's encoders refuse it.
-/// Footage made once a run: a later call finds the file the first one published.
 fn noise_footage(
     name: &str,
     (width, height): (u32, u32),
@@ -2848,7 +2843,6 @@ fn noise_footage(
     Some(path)
 }
 
-/// A 160 by 90 timeline of a 4K clip from 1 s for 4 s, then 4 s of a portrait 10-bit clip.
 fn pictures_project() -> String {
     let second = alpha2_time::TICKS_PER_SECOND;
     serde_json::json!({
@@ -2867,7 +2861,6 @@ fn pictures_project() -> String {
     .to_string()
 }
 
-/// The phone clip is the lab's phone footage when it is given, else made here.
 fn pictures_assets() -> Option<HashMap<String, String>> {
     let wide = noise_footage("pictures-wide", (3840, 2160), 6, 8)?;
     let phone = match std::env::var_os("ALPHA2_PHONE_FOOTAGE") {
@@ -2881,7 +2874,6 @@ fn pictures_assets() -> Option<HashMap<String, String>> {
     ]))
 }
 
-/// Removes the clips `pictures_assets` made, leaving the lab's phone footage in place.
 fn remove_made_pictures(assets: &HashMap<String, String>) {
     let given = std::env::var_os("ALPHA2_PHONE_FOOTAGE");
     for path in assets.values() {
@@ -2891,7 +2883,6 @@ fn remove_made_pictures(assets: &HashMap<String, String>) {
     }
 }
 
-/// Each picture's arrival on the listener.
 #[derive(Default)]
 struct Arrivals(std::sync::Mutex<Vec<(std::time::Instant, crate::FrameResult)>>);
 
@@ -2914,8 +2905,6 @@ impl crate::FramesListener for Arrivals {
     }
 }
 
-/// Runs `request` and answers its summary and each picture's time in milliseconds, from the call
-/// or the picture before.
 fn timed_pictures(
     engine: &Alpha2,
     request: crate::FramesRequest,
@@ -2958,7 +2947,6 @@ fn footprint_mib() -> String {
     )
 }
 
-/// Sixteen timeline pictures 0.5 s apart at 160 by 90.
 fn timeline_pictures_request(assets: &HashMap<String, String>) -> crate::FramesRequest {
     let half = alpha2_time::TICKS_PER_SECOND / 2;
     crate::FramesRequest {
@@ -2975,8 +2963,6 @@ fn timeline_pictures_request(assets: &HashMap<String, String>) -> crate::FramesR
     }
 }
 
-/// Five calls of [`timeline_pictures_request`] on the session's kept renderer beside an attached
-/// player.
 fn timeline_pictures_on_the_kept_renderer(
     engine: &Arc<Alpha2>,
     assets: &HashMap<String, String>,
@@ -3025,8 +3011,6 @@ fn timeline_pictures_on_the_kept_renderer(
     ));
 }
 
-/// Five calls of [`timeline_pictures_request`] beside an attached player, on a new session each,
-/// which opens a device per call as stills did before the session kept one.
 fn timeline_pictures_on_a_new_session_each_call(assets: &HashMap<String, String>) {
     let mut fresh = Vec::new();
     for call in 0..5 {
@@ -3047,8 +3031,7 @@ fn timeline_pictures_on_a_new_session_each_call(assets: &HashMap<String, String>
     ));
 }
 
-/// The footage of the timeline pictures, made once a run before the tests that time them, so
-/// each of those stays inside the iPhone's launch limit.
+/// In a test of its own so each test that times the pictures stays inside the iOS launch limit.
 #[test]
 fn footage_for_the_timeline_pictures_is_made() {
     let Some(assets) = pictures_assets() else {
@@ -3059,7 +3042,6 @@ fn footage_for_the_timeline_pictures_is_made() {
     }
 }
 
-/// Each delivered frame of an extraction.
 struct Delivered {
     descriptor: String,
     frames: std::sync::Mutex<Vec<crate::ExtractVideoFrame>>,
@@ -3103,8 +3085,6 @@ fn source_project(kind: &str) -> String {
     .to_string()
 }
 
-/// The pictures of source `v` at `file` at `times`, at most `size` on the longer side, drawn on
-/// the GPU; `None`, a recorded skip, when no GPU opens here.
 fn source_pictures(
     file: &std::path::Path,
     size: u32,
@@ -3233,7 +3213,6 @@ fn times_past_the_end_answer_the_last_frame() {
     assert_ne!(pictures[3].pixels, pictures[4].pixels);
 }
 
-/// Sixteen pictures of the phone footage 0.5 s apart at 160 pixels, timed.
 #[test]
 fn sixteen_pictures_of_the_phone_footage() {
     let Some(path) = std::env::var_os("ALPHA2_PHONE_FOOTAGE") else {
@@ -3281,7 +3260,6 @@ fn sixteen_pictures_of_the_phone_footage() {
     ));
 }
 
-/// Writes `seconds` of 16-bit mono silence at `rate` as a WAV file.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 fn write_silence(path: &std::path::Path, rate: u32, seconds: u32) {
     write_pcm(path, rate, rate * seconds, |_| 0);
@@ -3314,7 +3292,6 @@ fn write_pcm(path: &std::path::Path, rate: u32, frames: u32, sample: impl Fn(u32
     file.flush().expect("flush");
 }
 
-/// The 60 minute recording decodes whole to about 690 MB at 48 kHz, which a preview must not hold.
 #[cfg(any(target_os = "android", target_os = "ios"))]
 #[test]
 fn a_preview_of_a_long_recording_ends_at_once_and_plays_from_windows() {
@@ -3374,7 +3351,6 @@ fn a_preview_of_a_long_recording_ends_at_once_and_plays_from_windows() {
     INJECT_DECODE_DELAY_MS_PER_SECOND.store(0, Ordering::Relaxed);
     let whole = Duration::from_millis(DECODE_DELAY_MS_PER_SECOND * u64::from(SECONDS));
     eprintln!("end() during the audio decode took {took:?}, the whole decode {whole:?} or more");
-    // Normal: the output's open and close, under 3 s; defect: the whole decode, 72 s or more.
     assert!(took < whole / 4, "{took:?}");
 
     let resident = || alpha2_os::process_memory().resident_bytes;
@@ -3504,8 +3480,6 @@ fn updates_while_playing_cause_no_shortfall() {
 mod reader_window {
     use super::*;
 
-    /// An image reader whose window stands in for an app's surface, so a test can read back what was
-    /// presented.
     struct WindowReader {
         reader: std::ptr::NonNull<ndk_sys::AImageReader>,
         newest: std::cell::Cell<Option<[f64; 3]>>,
@@ -3670,7 +3644,6 @@ mod reader_window {
         });
     }
 
-    /// Runs after the kept-renderer test and removes the footage they share.
     #[test]
     fn timeline_pictures_on_a_new_session_each_call_beside_a_player() {
         let Some(assets) = super::pictures_assets() else {
@@ -4177,7 +4150,6 @@ mod metal_layer {
         });
     }
 
-    /// Runs after the kept-renderer test and removes the footage they share.
     #[test]
     fn timeline_pictures_on_a_new_session_each_call_beside_a_player() {
         let Some(assets) = super::pictures_assets() else {

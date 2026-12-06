@@ -118,7 +118,7 @@ pub enum Edit {
 }
 
 impl Edit {
-    /// The path an edit changes first, for ordering and conflicts; `None` for a text edit.
+    /// The path an edit changes first; `None` for a text edit.
     #[must_use]
     pub const fn path(&self) -> Option<&Path> {
         match self {
@@ -333,7 +333,7 @@ impl Diagnostic {
         self.data.as_ref()?.get(key)
     }
 
-    /// Whether some help line or fix already exists, so a later advisor can step back.
+    /// Whether some help line or fix already exists.
     #[must_use]
     pub fn has_advice(&self) -> bool {
         !self.help.is_empty() || !self.fixes.is_empty()

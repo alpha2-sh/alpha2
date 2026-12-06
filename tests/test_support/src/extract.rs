@@ -93,8 +93,7 @@ pub fn data_hash(sets: &Value) -> String {
 }
 
 /// Packs the plugin crate at `path` (from the repository `root`) into `dir` with the plugin
-/// workspace's packer and returns its manifest's path and SHA-256. Packs run one at a time within a
-/// process.
+/// workspace's packer and returns its manifest's path and SHA-256.
 ///
 /// # Panics
 /// The packer does not build or run; the message carries its exit status and standard error.

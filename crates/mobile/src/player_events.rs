@@ -1,5 +1,4 @@
-//! What a player tells its listener, delivered on a thread of its own so the listener cannot
-//! delay a frame.
+//! What a player tells its listener, on a thread of its own.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -67,8 +66,7 @@ pub struct AudioLevels {
 pub struct AudioNodeLevels {
     /// The track or bus measured; `None` is the master output, after its limiter.
     pub node: Option<AudioNode>,
-    /// The largest sample magnitude of the left and right channel; the right is 0 in a mono
-    /// mix.
+    /// The largest sample magnitude of the left and right channel; the right is 0 in a mono mix.
     pub peak: Vec<f32>,
     /// The root mean square of the left and right channel.
     pub rms: Vec<f32>,

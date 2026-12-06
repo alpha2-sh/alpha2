@@ -34,7 +34,7 @@ export interface DiagnosticReference {
   readonly definition: string;
 }
 
-/** One change to a document. Every edit but `text` is on paths, so it holds for any reader. */
+/** One change to a document. Every edit but `text` is on paths. */
 export type DiagnosticEdit =
   /** Replaces bytes of the text the document was read from; the reader's fixes only. */
   | {

@@ -1,4 +1,4 @@
-//! Clip time and time curve services, answered by the evaluator's own code.
+//! Clip time and time curve services.
 
 use super::curves::{kind_name, tangent_mode};
 use super::{time, to_text};

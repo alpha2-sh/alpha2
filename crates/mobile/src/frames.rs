@@ -1,5 +1,4 @@
-//! Pictures of a project's timeline or one source at listed times, as extraction delivers them,
-//! drawn on the renderer the session keeps.
+//! Pictures of a project's timeline or one source at listed times.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -21,11 +20,9 @@ use crate::session::{Alpha2, StillSize, StillsRequest, project_problems};
 /// One picture [`Alpha2::frames`] makes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, uniffi::Record)]
 pub struct FrameEntry {
-    /// The time it shows, in ticks on the timeline, or on the source's clock for a source's
-    /// pictures.
+    /// The time it shows, in timeline ticks, or source ticks for a source's pictures.
     pub time_ticks: i64,
-    /// Where its PNG file is published, inside the app's sandbox; without one the pixels go to
-    /// the listener.
+    /// Where its PNG file is published, in the app's sandbox; else its pixels go to the listener.
     #[uniffi(default = None)]
     pub path: Option<String>,
 }
@@ -50,8 +47,7 @@ pub enum FramesFrom {
 pub struct FramesRequest {
     /// The project, as project JSON.
     pub project_json: String,
-    /// Media file paths in the app's sandbox, by source ID, and effect resource files by
-    /// resource ID.
+    /// Media file paths in the app's sandbox by source ID, and effect resource files by ID.
     pub assets: HashMap<String, String>,
     /// The timeline or one source.
     pub from: FramesFrom,
@@ -121,8 +117,7 @@ pub trait FramesListener: Send + Sync {
     /// A failure, or anything the listener throws, is a diagnostic line and stops nothing.
     fn on_frame(&self, frame: FrameResult) -> Result<(), ListenerFailure>;
 
-    /// The entry at `index` could not be made, with the error's `code` and `reason`; the rest go
-    /// on.
+    /// The entry at `index` failed with the error's `code` and `reason`; the other entries go on.
     ///
     /// # Errors
     /// As [`Self::on_frame`].
@@ -137,8 +132,7 @@ pub struct FramesHandle {
 
 #[uniffi::export]
 impl FramesHandle {
-    /// Stops after the picture in hand; [`Self::outcome`] then fails with
-    /// [`Alpha2Error::Aborted`].
+    /// Stops after the picture in hand; [`Self::outcome`] then returns [`Alpha2Error::Aborted`].
     pub fn cancel(&self) {
         self.job.cancel_token().cancel();
     }
@@ -154,8 +148,7 @@ impl FramesHandle {
     /// # Errors
     /// What stopped the whole run, such as a renderer that does not open or a runtime effect the
     /// project draws that does not compile; [`Alpha2Error::Aborted`] after [`Self::cancel`];
-    /// `INTERNAL` when its thread panicked; [`Alpha2Error::InvalidInput`] when the outcome was
-    /// already taken.
+    /// `INTERNAL` when its thread panicked; [`Alpha2Error::InvalidInput`] on a second call.
     pub async fn outcome(&self) -> Result<FramesSummary, Alpha2Error> {
         self.job.outcome().await
     }
@@ -164,8 +157,7 @@ impl FramesHandle {
 #[uniffi::export]
 impl Alpha2 {
     /// Starts making pictures of the project's timeline or of one source at the request's times
-    /// on a library thread, on the renderer the session keeps, and hands each to `listener` as it
-    /// is made.
+    /// on a library thread, on the renderer the session keeps; each goes to `listener` when made.
     ///
     /// # Errors
     /// [`Alpha2Error::InvalidInput`] for an invalid project, no entries, a negative time, a size
@@ -195,7 +187,6 @@ impl Alpha2 {
     }
 }
 
-/// What the work takes from the session when it starts.
 struct Session {
     kept: Arc<crate::kept::KeptSlot>,
     gate: Arc<crate::session::PauseGate>,
@@ -225,8 +216,6 @@ enum Pictured {
     Source(SourceId, MediaKind),
 }
 
-/// Refuses what the desktop host's still request refuses, and answers what is pictured: the
-/// project's canvas, or the source and its kind.
 fn check(request: &FramesRequest) -> Result<Pictured, Alpha2Error> {
     let problems = project_problems(&request.project_json);
     if !problems.is_empty() {
@@ -286,10 +275,8 @@ fn check(request: &FramesRequest) -> Result<Pictured, Alpha2Error> {
     }
 }
 
-/// A picture's frame time, size and straight-alpha pixels, or why it could not be made.
 type Picture = Result<(MediaTime, (u32, u32), Vec<u8>), Alpha2Error>;
 
-/// Hands each picture or failure to the listener and counts them.
 struct Delivery<'a> {
     request: &'a FramesRequest,
     listener: &'a dyn FramesListener,
@@ -298,8 +285,6 @@ struct Delivery<'a> {
 }
 
 impl Delivery<'_> {
-    /// Delivers entry `index`: its straight-alpha `pixels` at `size`, shown from `frame_time`,
-    /// written to the entry's path or handed over.
     fn deliver(&mut self, index: usize, picture: Picture) {
         let entry = &self.request.entries[index];
         let index = u32::try_from(index).unwrap_or(u32::MAX);
@@ -352,7 +337,6 @@ impl Delivery<'_> {
     }
 }
 
-/// The entries' indices in time order, earlier entries first among equal times.
 fn time_order(request: &FramesRequest) -> Vec<usize> {
     let mut order = (0..request.entries.len()).collect::<Vec<_>>();
     order.sort_by_key(|&index| (request.entries[index].time_ticks, index));
@@ -385,7 +369,6 @@ fn timeline(
     draw(session, request, &stills, times, listener, cancel)
 }
 
-/// Draws `stills` at `times` (entry index and timeline time) and delivers each picture.
 fn draw(
     session: &Session,
     request: &FramesRequest,
@@ -432,15 +415,12 @@ fn draw(
     })
 }
 
-/// What a source shows, from its probe: the displayed size (after the pixel aspect ratio and
-/// orientation) and, for a video, how long its pictures last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Shown {
     pub(crate) size: (u32, u32),
     pub(crate) duration_ticks: Option<i64>,
 }
 
-/// Probes the source's file for what [`clip_project`] needs.
 fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Error> {
     let probe =
         alpha2_host_core::probe::probe_file(path, false, cancel).map_err(|error| match error {
@@ -473,9 +453,6 @@ fn shown(path: &std::path::Path, cancel: &CancelToken) -> Result<Shown, Alpha2Er
     })
 }
 
-/// A project that shows source `id` of `project` as one clip filling a canvas of its displayed
-/// shape at most `size` on the longer side, at one frame a tick, so its timeline time is the
-/// source's time. A still image lasts one tick.
 pub(crate) fn clip_project(
     project: &Project,
     (id, kind): (&SourceId, MediaKind),
@@ -513,8 +490,6 @@ fn internal(error: impl std::fmt::Display) -> Alpha2Error {
     crate::export::failed("INTERNAL", error.to_string())
 }
 
-/// The timeline time of [`clip_project`] that shows the source at `time`: every time for a still
-/// image, and the source's last instant for a time past its end.
 pub(crate) fn clip_time(kind: MediaKind, shown: Shown, time: i64) -> i64 {
     match (kind, shown.duration_ticks) {
         (MediaKind::Image, _) => 0,

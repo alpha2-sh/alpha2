@@ -64,9 +64,6 @@ function refName(ref, path) {
 }
 
 /**
- * Rustdoc text as plain Markdown: intra-doc links become code, and a backticked constant that
- * `limits` holds is followed by its number in parentheses.
- *
  * @param {string} text
  * @param {Record<string, number>} limits
  */
@@ -109,8 +106,6 @@ function cell(text) {
 }
 
 /**
- * The first sentence of the first paragraph of `text`, on one line.
- *
  * @param {string} text
  */
 export function firstSentence(text) {
@@ -341,11 +336,6 @@ function termNames(value, context, names) {
 }
 
 /**
- * The type expression of a schema node as TypeScript writes it, with the names it uses.
- *
- * `markdown` links each named type to its section through `context.link`; `text` is the plain
- * expression.
- *
  * @param {any} node
  * @param {ReferenceContext} context
  * @param {string} [path]
@@ -471,9 +461,6 @@ function checkObject(node, path) {
 }
 
 /**
- * The rows of an object's field table, with `skip` left out. An inline object's fields follow
- * its row, named `field.name` (`field[].name` for an array of them).
- *
  * @param {any} node
  * @param {ReferenceContext} context
  * @param {string} path
@@ -730,10 +717,6 @@ function section(heading, intro, body, context, self) {
 }
 
 /**
- * The section of one definition: a level-2 heading that is its name, its description, then a
- * field table, one table per variant of a tagged union, the values of an enumeration, or the
- * forms of an untagged union. `refersTo` holds the names its types use.
- *
  * @param {string} name
  * @param {any} node
  * @param {ReferenceContext} context
@@ -944,27 +927,34 @@ function foldFamily(family, context, bindings) {
 
 /**
  * @typedef {object} FamilySpec
- * @property {string} name The family's name, as its section is headed.
- * @property {string[]} [instances] Its instances in order; by default every `<name>_<argument>`.
+ * @property {string} name
+ * @property {string[]} [instances]
  */
 
 /**
  * @typedef {object} ReferenceContext
  * @property {Record<string, any>} defs
  * @property {Record<string, number>} limits
- * @property {(name: string) => string} link The link target of a name's section.
- * @property {(name: string) => string} summary The first sentence of a name's description.
+ * @property {(name: string) => string} link
+ * @property {(name: string) => string} summary
  * @property {Map<string, { family: string, token: string }>} instances
- * @property {Map<string, { name: string, instances: { name: string, token: string }[], model?: any, description?: string, varies?: any[] }>} families
+ * @property {Map<string, {
+ *   name: string,
+ *   instances: { name: string, token: string }[],
+ *   model?: any,
+ *   description?: string,
+ *   varies?: any[],
+ * }>} families
  * @property {(token: string) => any} binding
  */
 
 /**
- * A rendering context over `schema`'s definitions: the generic families folded from their
- * instances, the limits by name and the link to each name's section.
- *
  * @param {{ $defs?: Record<string, any> }} schema
- * @param {{ families?: FamilySpec[], limits?: Record<string, number>, link: (name: string) => string }} options
+ * @param {{
+ *   families?: FamilySpec[],
+ *   limits?: Record<string, number>,
+ *   link: (name: string) => string,
+ * }} options
  * @returns {ReferenceContext}
  */
 export function referenceContext(schema, options) {
@@ -1030,8 +1020,6 @@ export function referenceContext(schema, options) {
 }
 
 /**
- * The section of a generic family (`Animated<T>`): its fields with `T`, and its instances.
- *
  * @param {string} family
  * @param {ReferenceContext} context
  * @param {{ heading?: string }} [options]

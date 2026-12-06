@@ -176,10 +176,6 @@ const SNIFF_BYTES: u64 = 4096;
 /// Probes the file at `path`: its fingerprint by the rules every host records, with a SHA-256
 /// of every byte when `hash`, and what its container and parameter sets state.
 ///
-/// A still records only its displayed size; a video its displayed size (the visible size
-/// stretched by the pixel aspect ratio, then turned by the orientation) and the rate measured
-/// from packet presentation times; every file where it ends on its own timeline.
-///
 /// # Errors
 /// [`ProbeError::Missing`] when nothing is at `path`, [`ProbeError::Unsupported`] for a format
 /// this layer does not read, [`ProbeError::Unreadable`] for read failures and damaged data, and

@@ -1,5 +1,5 @@
 //! A compiled JSON Schema, for the subset alpha2's published schemas use. Any other keyword is
-//! refused with its place, so a construct the walker would misjudge cannot pass unseen.
+//! refused with its place.
 
 use std::collections::HashMap;
 use std::fmt;
