@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## [Unreleased]
+## [0.10.0] - 2026-12-06
 
 ### Added
 
@@ -98,7 +98,6 @@ All notable changes to this project are documented in this file.
   definition that does not compile fails with `EFFECT_ERROR` only a request or frame that draws it,
   and the CPU renderer refuses them. A player update that repeats a definition unchanged keeps its
   compiled shader and drops the ones it no longer lists.
-
 - Mobile exports take the desktop host's rate settings: `ExportRequest.frame_rate` (the project's
   when unset), `video_quality` (a quality level, or an explicit bitrate with a mode and an optional
   quantizer) and `audio_quality` (a level or bits per second), resolved and refused as the desktop's
@@ -174,8 +173,8 @@ All notable changes to this project are documented in this file.
   `export` and `stills` are written the same way. `ProjectBuilder.build()` and `lint_project`
   raise `ValueError` with the diagnostics' text rendering.
 - **Breaking:** the MCP server's `describe_project` answers `{summary, valid, diagnostics, text}`
-  (was `{summary, problems}`) and takes `fix`; a refused `check` or render answers the spec's
-  diagnostics, the text first.
+  (was `{summary, problems}`) and takes `fix`, which adds the `fixed` project; a refused `check`
+  or render answers the spec's diagnostics, the text first.
 - The wasm modules grow with the diagnostics: the main module by about 516 KB, the compose module
   by about 499 KB.
 - **Breaking:** mobile `conform` checks media as the desktop host's `conform` does and runs as a
@@ -223,6 +222,9 @@ All notable changes to this project are documented in this file.
   were sent to VideoToolbox without the pictures they reference. A decode that starts at a sync
   sample now leaves those pictures out, as H.265 specifies for a stream that starts there, on iOS
   and Android alike.
+- macOS and iOS: a picture that a `VideoToolbox` software decoder could not decode failed the
+  call as an adapter error; it is now damaged input, which the `strict` decode policy reports and
+  `tolerant` skips, as for the hardware decoders.
 - `wasmtime` 50.0.4 for RUSTSEC-2026-0633 to RUSTSEC-2026-0648.
 
 ## [0.9.0] - 2026-12-02
@@ -2119,6 +2121,7 @@ All notable changes to this project are documented in this file.
 - `alpha2` Rust crate (facade over the engine crates) for programs that supply decoded frames and
   take rendered frames or YUV planes; Rust 1.88 or later.
 
+[0.10.0]: https://github.com/alpha2-sh/alpha2/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/alpha2-sh/alpha2/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/alpha2-sh/alpha2/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/alpha2-sh/alpha2/compare/v0.7.0...v0.8.0
