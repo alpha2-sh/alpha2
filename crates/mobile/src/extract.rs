@@ -234,11 +234,8 @@ impl Engine for Foreign {
     }
 }
 
-/// Receives each rendered frame's key and the frame or why it failed.
 type FrameSink<'a> = &'a mut dyn FnMut(usize, crate::stills::Frame) -> Result<(), Alpha2Error>;
 
-/// Renders timeline frames on the still path on a thread of its own, which holds the session's
-/// kept renderer and keeps fonts and decoders between frames.
 struct TimelineFrames {
     times: Option<SyncSender<(usize, i64)>>,
     frames: Receiver<Result<SuppliedFrame, Alpha2Error>>,

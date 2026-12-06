@@ -1,5 +1,4 @@
-//! Writes `<dir>/compose.v1.schema.json`, `<dir>/compose-core.v1.schema.json` and, when given,
-//! the diagnostics walker's shape to `<shape>`.
+//! Writes the compose schemas to `<dir>` and, when given, the walker's shape to `<shape>`.
 //!
 //! `cargo run -p alpha2-compose --features schema --example emit-compose-schema -- <dir> [<shape>]`
 

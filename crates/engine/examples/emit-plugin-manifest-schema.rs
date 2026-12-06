@@ -1,5 +1,4 @@
-//! Writes `<dir>/plugin-manifest.v1.json` and, when given, the diagnostics walker's shape to
-//! `<shape>`.
+//! Writes `<dir>/plugin-manifest.v1.json` and, when given, the walker's shape to `<shape>`.
 //!
 //! `cargo run -p alpha2-engine --features schema --example emit-plugin-manifest-schema -- <dir> [<shape>]`
 

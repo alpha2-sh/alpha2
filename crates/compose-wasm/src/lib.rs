@@ -72,10 +72,10 @@ pub fn compose_lint(template: &str, data: &str, options: &str) -> Result<String,
 }
 
 /// Every problem in a compose document given as text, as a JSON diagnostics report.
-/// `document` is `spec` or `template`; `options` is the JSON of the spec's
-/// `{fix?, text?, excerpt?, limit?, facts?, templates?, theme?}` or the template's
-/// `{fix?, text?, excerpt?, limit?, data?, templates?}`, or empty for none. `fonts` measure a
-/// spec's text when it is compiled. A document with problems is answered, not rejected.
+///
+/// `document` is `spec` or `template`. `options` is JSON `{fix?, text?, excerpt?, limit?,
+/// facts?, templates?, theme?}` for a spec, `{fix?, text?, excerpt?, limit?, data?, templates?}`
+/// for a template, or empty. `fonts` measure a spec's text.
 ///
 /// # Errors
 /// Rejects an unknown document kind and options that do not parse, at `options`.

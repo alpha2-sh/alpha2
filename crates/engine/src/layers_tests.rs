@@ -35,7 +35,6 @@ fn distance(from: [f64; 2], to: [f64; 2]) -> f64 {
     libm::hypot(to[0] - from[0], to[1] - from[1])
 }
 
-/// Set `ALPHA2_UPDATE_GOLDENS=1` to re-pin after an intended change.
 #[test]
 fn layers_answer_the_golden() {
     let path = concat!(
@@ -56,7 +55,7 @@ fn layers_answer_the_golden() {
             assert_eq!(
                 case["expected"].as_str(),
                 Some(answer.as_str()),
-                "{}",
+                "{}; rerun with ALPHA2_UPDATE_GOLDENS=1 after an intended change",
                 case["name"]
             );
         }

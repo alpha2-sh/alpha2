@@ -58,10 +58,6 @@ enum Output {
 }
 
 /// Turns an export's mixed audio, or one tap of it, into the one track of a container.
-///
-/// An encoded track is added once the encoder has published its configuration record, and its
-/// packets end where the input does, priming taken off. A PCM track is added at once and takes
-/// each block as it comes.
 pub struct AudioFileSink {
     writer: Option<Box<dyn ContainerWriter>>,
     output: Output,
@@ -308,8 +304,7 @@ impl AudioFileSink {
     /// Ends the input, drains the encoder and closes the output.
     ///
     /// # Errors
-    /// An encoder or writer failure; an encoder that gives no packet for 10 s while draining or
-    /// never published its configuration.
+    /// An encoder or writer failure, a stalled drain, or no configuration from the encoder.
     pub fn finish(mut self) -> Result<(), EncodeError> {
         if let Output::Encoded(encoded) = &mut self.output {
             let tail = encoded.input.finish();

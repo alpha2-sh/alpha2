@@ -42,15 +42,13 @@ pub struct DiagnoseRequest {
     pub protocol_version: u32,
     /// The caller's id for the request.
     pub request_id: String,
-    /// Read by the dispatcher.
     #[serde(default, rename = "operation")]
     _operation: serde::de::IgnoredAny,
-    /// The frame's attachment list, read with the frame.
     #[serde(default, rename = "attachments")]
     _attachments: serde::de::IgnoredAny,
     /// What the text is.
     pub document: DiagnoseDocument,
-    /// The document as text, so a document that is not JSON is diagnosed too.
+    /// The document as text, which need not be valid JSON.
     pub text: String,
     /// The options of the document kind, as every surface takes them; the defaults when absent.
     #[serde(default)]

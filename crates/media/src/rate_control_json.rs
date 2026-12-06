@@ -1,5 +1,4 @@
-//! Rate control as the JSON every binding publishes, so browser and native sinks encode from the
-//! same numbers.
+//! Rate control as the JSON every binding publishes.
 
 use crate::{
     AudioCodec, QualityLevel, VideoCodec, resolve_audio_bitrate, resolve_video_rate_control,

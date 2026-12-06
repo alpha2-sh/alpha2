@@ -218,8 +218,7 @@ fn sync_sample_ticks(path: &Path) -> Result<Vec<i64>, String> {
 }
 
 /// A seek to each sync sample of the video at `path` answers with the frame a linear decode
-/// presents there, pixel for pixel, as [`video_every_sync_sample_starts_an_exact_decode`] checks
-/// on the corpus.
+/// presents there, pixel for pixel.
 ///
 /// # Errors
 /// What differed, or why the file did not decode.
@@ -273,7 +272,7 @@ pub fn sync_samples_decode_exactly(backend: &dyn Backend, path: &Path) -> Outcom
 }
 
 /// Every sync sample of an open GOP file starts a decode that shows the frame a linear decode
-/// shows there, pixel for pixel: the leading pictures that need the GOP before are left out.
+/// shows there, pixel for pixel.
 ///
 /// # Errors
 /// What differed.

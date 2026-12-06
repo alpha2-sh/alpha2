@@ -1919,11 +1919,10 @@ export class Alpha2NodeClient {
   }
 
   /**
-   * Every problem in a document (`request.text`, which need not be JSON) as the engine's
-   * diagnostics report, in the host and without a GPU: the same report as `diagnoseProject`,
-   * `diagnoseSpec` and `diagnoseTemplate` of `alpha2`. A document with problems resolves; check
-   * `report.valid`. Rejects with {@link Alpha2HostError} `INVALID_INPUT` for options the host does
-   * not take or a font file it cannot read.
+   * Every problem in `request.text`, which need not be JSON, as the report `diagnoseProject`,
+   * `diagnoseSpec` and `diagnoseTemplate` of `alpha2` give. Rejects with
+   * {@link Alpha2HostError} `INVALID_INPUT` for options the host does not take or a font file
+   * it cannot read.
    */
   async diagnose(
     request: DiagnoseRequest,

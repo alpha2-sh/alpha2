@@ -12,8 +12,6 @@ import {
 } from "./schema-reference.mjs";
 
 /**
- * The anchor a Markdown renderer gives a heading, as GitHub makes it.
- *
  * @param {string} heading
  */
 export function anchor(heading) {
@@ -24,8 +22,6 @@ export function anchor(heading) {
 }
 
 /**
- * The section of `name` in `text`: from its level-2 heading to the next level-2 heading.
- *
  * @param {string} text
  * @param {string} name
  */
@@ -43,12 +39,9 @@ export function sectionOf(text, name) {
 }
 
 /**
- * Where each name of a topic's group table is, checked against the names the schema has: each
- * one in exactly one group, and no name the schema does not have.
- *
  * @param {{ topic: string, groups: { id: string, names: string[] }[] }} spec
  * @param {Iterable<string>} expected
- * @returns {Map<string, string>} the group id of each name
+ * @returns {Map<string, string>}
  */
 export function placeNames(spec, expected) {
   const wanted = new Set(expected);
@@ -74,7 +67,6 @@ export function placeNames(spec, expected) {
   return placed;
 }
 
-/** Names to sections across the whole set, for links and for checking them. */
 export class Placements {
   constructor() {
     /** @type {Map<string, { file: string, heading: string }>} */
@@ -92,8 +84,6 @@ export class Placements {
   }
 
   /**
-   * The link from `from` to the section of `name`.
-   *
    * @param {string} from
    * @param {string} name
    */
@@ -126,7 +116,7 @@ function fileHeader(title, summary, intro, source) {
  * @property {string} text
  * @property {string} summary
  * @property {string[]} refersTo
- * @property {string[]} [also] Other names the section answers to.
+ * @property {string[]} [also]
  */
 
 /**
@@ -134,17 +124,15 @@ function fileHeader(title, summary, intro, source) {
  * @property {string} id
  * @property {string} title
  * @property {string} summary
- * @property {string} file Its path in the set.
- * @property {string} [intro] A paragraph its file shows after the summary.
- * @property {string} [source] The schema file it is generated from, where not the topic's.
+ * @property {string} file
+ * @property {string} [intro]
+ * @property {string} [source]
  * @property {RenderedSection[]} sections
  */
 
 /**
- * The files of a topic: one per group, each a header and the group's sections in order.
- *
  * @param {string} topic
- * @param {string} source The schema file the topic is generated from.
+ * @param {string} source
  * @param {RenderedGroup[]} groups
  */
 export function topicFiles(topic, source, groups) {
@@ -167,9 +155,6 @@ export function topicFiles(topic, source, groups) {
 }
 
 /**
- * The project document's groups, rendered: each definition, generic family and the root once,
- * in the group table's order.
- *
  * @param {typeof import("./reference-groups.mjs").PROJECT_REFERENCE} spec
  * @param {any} schema
  * @param {{ limits: Record<string, number>, placements: Placements }} options
@@ -221,8 +206,6 @@ export function renderSchemaTopic(spec, schema, options) {
 }
 
 /**
- * A definition's summary line: the first sentence of its description, rustdoc links as code.
- *
  * @param {string | undefined} description
  * @param {Record<string, number>} limits
  */
@@ -233,8 +216,6 @@ export function summaryOf(description, limits) {
 }
 
 /**
- * The index entry of a topic, as `index.json` holds it.
- *
  * @param {string} topic
  * @param {RenderedGroup[]} groups
  */
@@ -257,8 +238,6 @@ export function topicIndex(topic, groups) {
 }
 
 /**
- * `index.md`: every group and its definitions, one line each.
- *
  * @param {ReturnType<typeof topicIndex>[]} topics
  * @param {Placements} placements
  */
@@ -477,12 +456,13 @@ function useSection(name, node, context, catalogFile, kind) {
 }
 
 /**
- * The compose spec's groups, rendered from the core schema, and its engine-level nodes from the
- * full one. A model type the core schema embeds links to its project section, after a check that
- * it is the project schema's definition.
- *
  * @param {typeof import("./reference-groups.mjs").COMPOSE_REFERENCE} spec
- * @param {{ core: any, full: any, project: any, projectFamilies: import("./schema-reference.mjs").FamilySpec[] }} schemas
+ * @param {{
+ *   core: any,
+ *   full: any,
+ *   project: any,
+ *   projectFamilies: import("./schema-reference.mjs").FamilySpec[],
+ * }} schemas
  * @param {{ limits: Record<string, number>, placements: Placements }} options
  * @returns {RenderedGroup[]}
  */
@@ -712,10 +692,6 @@ function catalogSection(item, kind) {
 }
 
 /**
- * The built-in effects, transitions and generators, one file per entry of `files`: each catalog
- * item in exactly one, by its list and group, under its full id and, in the index, also under the
- * short name a compose spec writes.
- *
  * @param {{ effects: any[], transitions: any[], generators: any[] }} catalog
  * @param {typeof import("./reference-groups.mjs").EFFECT_FILES} files
  * @param {Placements} placements
@@ -770,9 +746,6 @@ export function renderEffectsTopic(catalog, files, placements) {
 }
 
 /**
- * The diagnostics topic: one group, a section per code headed by its name, by layer in the
- * table's order and by name within a layer.
- *
  * @param {Record<string, { severity: string, level: number, summary: string }>} codes
  * @param {typeof import("./reference-groups.mjs").DIAGNOSTICS_REFERENCE} spec
  * @param {Placements} placements
@@ -828,7 +801,6 @@ export function renderDiagnosticsTopic(codes, spec, placements) {
   ];
 }
 
-/** The set's README, the same in every artifact that carries it. */
 export const README = `# alpha2 schema reference
 
 A reference of the project document, the compose spec, the built-in effects and the diagnostic

@@ -6,13 +6,10 @@ use wasm_bindgen::prelude::*;
 
 use crate::web::{invalid_input, typed_error};
 
-/// The clips the frame at `tick` places, as `EngineProject::layers_json` answers: JSON
-/// `{ time, canvas, layers }` with each layer's ids, whether it draws, its opacity and transform,
-/// and the corners of its layer and of its source's contained picture on the canvas in pixels.
+/// The clips the frame at `tick` places, as JSON. Mirrors `EngineProject::layers_json`.
 ///
 /// # Errors
-/// Rejects a document that does not load as a valid project, with the code `loadProject` gives,
-/// and a tick that is not a whole number.
+/// Rejects a project that does not load, with the `loadProject` code, and a fractional tick.
 #[wasm_bindgen(js_name = evaluateLayers)]
 pub fn evaluate_layers(project_json: &str, tick: f64) -> Result<String, JsValue> {
     let time = alpha2_eval::services::time(tick).map_err(invalid_input)?;

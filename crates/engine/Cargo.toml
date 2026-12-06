@@ -21,7 +21,6 @@ include = [
 wgpu-interop = ["alpha2-render/wgpu-interop"]
 # Test-only `scripted` and `digest` extractors; no release enables it.
 extract-fixtures = []
-# The JSON Schemas of the plugin manifest and of a diagnostics report.
 schema = ["dep:schemars", "alpha2-diagnose/schema", "alpha2-model/schema"]
 
 [dependencies]

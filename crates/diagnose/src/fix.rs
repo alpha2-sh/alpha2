@@ -106,9 +106,8 @@ enum SortSegment {
     Key(String),
 }
 
-/// Applies the certain path fixes to a copy of `tree`, deepest place first and later list items
-/// before earlier ones, so no fix moves another's place. Two fixes on one place are both
-/// skipped. Text edits are the reader's and already in the tree it read.
+/// Applies the certain path fixes to a copy of `tree`; two fixes on one place are both skipped.
+/// Text edits are the reader's and already in the tree it read.
 #[must_use]
 pub fn apply(tree: &Node, fixes: &[Fix]) -> Applied {
     let certain: Vec<&Fix> = fixes

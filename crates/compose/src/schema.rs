@@ -313,8 +313,8 @@ pub fn compose_core_json_schema() -> Value {
     schema
 }
 
-/// The compose spec's shape for the diagnostics walker: self-contained, without prose, each
-/// definition the project schema shares marked `x-topic: project` for its reference.
+/// The self-contained compose spec schema without prose, as the diagnostics walker embeds it.
+/// Definitions shared with the project schema are marked `x-topic: project`.
 #[must_use]
 pub fn compose_shape_json() -> Value {
     let mut schema = generated();

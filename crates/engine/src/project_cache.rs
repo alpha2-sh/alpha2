@@ -6,9 +6,7 @@ use alpha2_model::Project;
 
 /// Sources whose uploaded audio and frames a replacement project invalidates.
 ///
-/// A source keeps its media while its ID, locator, kind, provider and fingerprint are unchanged;
-/// clip edits and effects do not matter. Presentation frames also depend on project settings and
-/// are handled by [`stale_presentations`].
+/// A source stays valid while its ID, locator, kind, provider and fingerprint are unchanged.
 #[must_use]
 pub fn stale_sources(previous: &Project, next: &Project) -> HashSet<String> {
     let kept = next
@@ -34,14 +32,13 @@ pub fn stale_sources(previous: &Project, next: &Project) -> HashSet<String> {
 /// Presentation frames a replacement project invalidates beyond [`stale_sources`].
 #[derive(Debug, Eq, PartialEq)]
 pub enum StalePresentations {
-    /// All of them: the output size or color pipeline (`settings.color`) changed.
+    /// All of them, after a change of output size or `settings.color`.
     All,
-    /// Those of sources whose declared color (`color_metadata`) changed.
+    /// Those of sources whose `color_metadata` changed.
     Sources(HashSet<String>),
 }
 
-/// The presentation frames `next` invalidates. They were converted and fitted under the project
-/// at upload time.
+/// The presentation frames `next` invalidates.
 #[must_use]
 pub fn stale_presentations(previous: &Project, next: &Project) -> StalePresentations {
     let (before, after) = (&previous.settings, &next.settings);

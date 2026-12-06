@@ -306,7 +306,6 @@ impl Alpha2 {
         Arc::clone(&self.platform)
     }
 
-    /// The renderer stills, frames and timeline extraction draw on.
     pub(crate) fn kept(&self) -> Arc<crate::kept::KeptSlot> {
         Arc::clone(&self.kept)
     }
@@ -632,7 +631,6 @@ pub(crate) const fn decode_preference(
     }
 }
 
-/// Refuses a still size outside the desktop host's bounds, with its text.
 pub(crate) fn check_still_size(size: Option<StillSize>) -> Result<(), Alpha2Error> {
     let fits = |pixels: u32| (1..=alpha2_model::MAX_CANVAS_DIMENSION).contains(&pixels);
     if size.is_some_and(|size| !fits(size.width) || !fits(size.height)) {

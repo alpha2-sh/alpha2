@@ -52,8 +52,8 @@ pub fn insert_key(animation_json: String, time: f64) -> Result<String, Alpha2Err
 /// The position with a keyframe added that changes neither its path nor its speed.
 ///
 /// # Errors
-/// As [`insert_key`], and where the timing curve overshoots at the time or a part of it has no
-/// timing curve.
+/// As [`insert_key`], and where the timing curve overshoots at the time or a part of the
+/// position has no timing curve.
 #[uniffi::export]
 pub fn insert_point_key(
     point_json: String,
@@ -199,8 +199,7 @@ pub fn easing_preset(name: String) -> Result<String, Alpha2Error> {
 /// A spring's motion as JSON `{ easing, settleSeconds }`.
 ///
 /// # Errors
-/// `InvalidInput` for a spring that cannot be or does not settle, and a tolerance that is not
-/// above 0.
+/// `InvalidInput` for a spring that cannot be or does not settle, and a tolerance not above 0.
 #[uniffi::export]
 pub fn spring_easing(
     mass: f64,
@@ -311,8 +310,7 @@ pub fn clip_source_times(
 /// `[[{ start, end }]]`. `ranges` holds a start and an end tick per source range.
 ///
 /// # Errors
-/// `InvalidInput` for what [`sample_time_curve`] refuses, and an odd count of numbers in
-/// `ranges`.
+/// `InvalidInput` for what [`sample_time_curve`] refuses, and `ranges` of odd length.
 #[uniffi::export]
 pub fn clip_timeline_ranges(
     clip_json: String,
@@ -464,8 +462,7 @@ pub fn curve_parity_answers() -> String {
     parity_answers(curves::parity_cases())
 }
 
-/// Answers to the time curve services every surface gives
-/// (`tests/golden/time_curve_services.json`).
+/// Answers to the time curve services, as in `tests/golden/time_curve_services.json`.
 #[uniffi::export]
 #[must_use]
 pub fn time_curve_parity_answers() -> String {
@@ -569,8 +566,7 @@ pub fn builtin_catalog() -> String {
     alpha2_render::builtin_catalog_json()
 }
 
-/// Compares a found fingerprint with a recorded one (both JSON `MediaFingerprint`s), as a JSON
-/// `FingerprintMatch`.
+/// Compares a found and a recorded JSON `MediaFingerprint`, as a JSON `FingerprintMatch`.
 ///
 /// # Errors
 /// `InvalidInput` for JSON that is not a fingerprint, or one with a malformed part.
@@ -636,8 +632,7 @@ pub fn quality_levels() -> String {
     alpha2_media::quality_levels_json()
 }
 
-/// Resolves a quality level into a stereo audio bitrate in bits per second; `codec` is `aac` or
-/// `opus`.
+/// A quality level as a stereo audio bitrate in bits per second; `codec` is `aac` or `opus`.
 ///
 /// # Errors
 /// `InvalidInput` for an unknown codec or level.
@@ -700,7 +695,6 @@ impl From<TextUnit> for StringUnit {
     }
 }
 
-/// A text measurer over the fonts a session last had, rebuilt when they change.
 #[derive(Default)]
 pub(crate) struct Measurer(Mutex<Option<(Vec<LoadedFont>, Arc<TextRasterizer>)>>);
 

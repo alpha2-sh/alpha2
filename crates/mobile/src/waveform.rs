@@ -57,8 +57,7 @@ pub struct WaveformHandle {
 
 #[uniffi::export]
 impl WaveformHandle {
-    /// Stops the summary at its next block; [`Self::outcome`] then fails with
-    /// [`Alpha2Error::Aborted`].
+    /// Stops at the next block; [`Self::outcome`] then returns [`Alpha2Error::Aborted`].
     pub fn cancel(&self) {
         self.job.cancel_token().cancel();
     }

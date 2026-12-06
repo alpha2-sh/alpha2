@@ -176,10 +176,10 @@ trait Sink: Write + Seek + Send {}
 
 impl<W: Write + Seek + Send> Sink for W {}
 
-/// A writer of one PCM track into a RIFF WAVE file. Packets carry interleaved frames in the
-/// order [`wave_channel_layout`] gives, each starting where the last ended. The header is written
-/// with the track and completed by `finish`; a default speaker layout gets a plain `fmt ` chunk
-/// and any other a `WAVE_FORMAT_EXTENSIBLE` one with its channel mask.
+/// A writer of one PCM track into a RIFF WAVE file.
+///
+/// Packets carry interleaved frames in the order [`wave_channel_layout`] gives, each starting
+/// where the last ended.
 pub struct WavWriter {
     sink: Box<dyn Sink>,
     format: Option<Format>,

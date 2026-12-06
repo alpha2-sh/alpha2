@@ -1,4 +1,4 @@
-//! Embeds the workspace's `schema/` directory, so an editable install and a wheel read the same files.
+//! Embeds the workspace's `schema/` directory.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

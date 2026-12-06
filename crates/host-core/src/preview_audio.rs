@@ -37,8 +37,7 @@ pub struct BlockLevels {
     pub start_sample: i64,
     /// How many samples the block holds.
     pub frames: usize,
-    /// Every track and bus the mix runs, then the master, as [`AudioRenderer::levels`] gives
-    /// them.
+    /// Every track and bus the mix runs, then the master, as [`AudioRenderer::levels`] gives them.
     pub nodes: Vec<NodeLevels>,
 }
 
@@ -301,7 +300,6 @@ impl<S: ProjectAudioSources + Send + 'static> MixThread<S> {
         control.generation += 1;
         control.next = sample;
         control.running = true;
-        // The mix writes the ring under this lock, so `written` stands still here.
         let written = self.ring.written.load(Ordering::Acquire);
         self.ring.discard.store(written, Ordering::Release);
         control.measured.clear();
@@ -362,7 +360,6 @@ pub struct PreviewAudio<S> {
     mix: MixThread<S>,
     host: CpalOutputHost,
     looped: Option<(i64, i64)>,
-    /// The project sample of the ring's frame `origin`.
     start_sample: i64,
     origin: u64,
 }
@@ -382,8 +379,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
     /// Starts `snapshot`'s mix of `sources` at project sample `start_sample` on the default
-    /// output, looped as [`Self::set_loop`] says and measuring levels as [`Self::set_levels`]
-    /// says. No source is decoded here: the mix thread decodes what each block reads.
+    /// output, with `looped` and `levels` as [`Self::set_loop`] and [`Self::set_levels`] take them.
     ///
     /// # Errors
     /// No output device, none at the project rate, or a platform without audio output for this
@@ -444,10 +440,8 @@ impl<S: ProjectAudioSources + Send + 'static> PreviewAudio<S> {
         self.begin()
     }
 
-    /// Mixes `snapshot` from the mix's next block on, playing or paused, with the sources
-    /// `rebind` leaves of the current ones. What the ring holds still plays, so the heard
-    /// position goes on without a jump. `snapshot` must have the sample rate the output opened
-    /// at.
+    /// Mixes `snapshot` from the next block on, with the sources `rebind` leaves of the current
+    /// ones; `snapshot` must have the sample rate the output opened at.
     pub fn replace(&self, snapshot: EngineProject, rebind: impl FnOnce(&mut S) + Send + 'static) {
         self.mix.replace(snapshot, rebind);
     }
@@ -554,8 +548,6 @@ fn open_output(source: RingSource, rate: u32) -> Result<CpalOutputHost, CpalHost
     })
 }
 
-/// Mixes ahead of the callback until the audio drops, or until one block fails
-/// [`MAX_CONSECUTIVE_MIX_FAILURES`] times in a row.
 fn keep_levels(
     measured: &mut VecDeque<(u64, BlockLevels)>,
     nodes: &[NodeLevels],
@@ -579,6 +571,8 @@ fn keep_levels(
     ));
 }
 
+/// Mixes ahead of the callback until the audio drops, or until one block fails
+/// [`MAX_CONSECUTIVE_MIX_FAILURES`] times in a row.
 fn mix<S: ProjectAudioSources>(
     mixer: &mut Mixer<S>,
     ring: &Ring,

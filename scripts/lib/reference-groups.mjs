@@ -1,12 +1,11 @@
 /**
  * @typedef {object} ReferenceGroup
- * @property {string} id The group's file name, without `.md`.
+ * @property {string} id
  * @property {string} title
- * @property {string} summary One sentence.
- * @property {string[]} names Its definitions in reading order; a generic family by its name.
+ * @property {string} summary
+ * @property {string[]} names
  */
 
-/** The project document's reference, from `schema/project.v1.schema.json`. */
 export const PROJECT_REFERENCE = {
   topic: "project",
   root: "Project",
@@ -272,10 +271,6 @@ export const PROJECT_REFERENCE = {
   ],
 };
 
-/**
- * The compose spec's reference, from `schema/compose-core.v1.schema.json`, and its engine-level
- * nodes from `schema/compose.v1.schema.json`. A node type is listed by its `type` value.
- */
 export const COMPOSE_REFERENCE = {
   topic: "compose",
   root: "VideoSpec",
@@ -452,10 +447,6 @@ export const COMPOSE_REFERENCE = {
   },
 };
 
-/**
- * The files of the built-in effects reference, from `schema/effects.v1.json`: each catalog list,
- * split by catalog group where one file would be too long.
- */
 export const EFFECT_FILES = [
   { id: "effects", title: "Effects", list: "effects" },
   {
@@ -473,10 +464,6 @@ export const EFFECT_FILES = [
   { id: "generators", title: "Generators", list: "generators" },
 ];
 
-/**
- * The diagnostics reference, from `schema/diagnostic-codes.v1.json`: one file of every code,
- * by layer in this order.
- */
 export const DIAGNOSTICS_REFERENCE = {
   topic: "diagnostics",
   id: "codes",

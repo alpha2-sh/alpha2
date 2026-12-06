@@ -6619,7 +6619,7 @@ export type LintIssue =
       readonly kind: "motion_blur_without_motion";
       readonly owner: LintOwner;
     }
-  /** A clip on the timeline for less than one project frame, as times written in seconds give. */
+  /** A clip on the timeline for less than one project frame. */
   | { readonly kind: "sub_frame_clip"; readonly clip: string }
   /** A highlight over a text with no timed run (a caption track: none in any cue), which draws nothing. */
   | {
@@ -6655,12 +6655,9 @@ export interface DiagnoseBinding {
 }
 
 /**
- * Every problem the engine finds in a project document, with a code, a path, a place in the
- * text and, where it can be known, what to write instead: syntax (the text need not be JSON),
- * shape, the engine's own checks and, for a project it accepts, lint as warnings. `report.valid`
- * is the engine's verdict, the one `loadProject` gives. An object is written with
- * `JSON.stringify`, so its spans are in that text. A document with problems is answered, never
- * thrown.
+ * Every problem the engine finds in a project document, which need not be JSON, as a report;
+ * lint findings are warnings. `report.valid` is the verdict `loadProject` gives, and an
+ * object's spans index its `JSON.stringify` text.
  *
  * @throws The binding's `INVALID_INPUT` error for options it does not take.
  */

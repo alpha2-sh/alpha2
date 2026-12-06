@@ -42,11 +42,6 @@ pub(crate) trait Platform: Send + Sync {
     /// The codecs and containers discovered here, as the capabilities' `media` member.
     fn media_capabilities(&self) -> Value;
 
-    /// Whether a decoder here opens the media file at `path`, and why its alpha is dropped when
-    /// it is.
-    ///
-    /// # Errors
-    /// Why no decoder here opens it.
     fn open_check(&self, path: &std::path::Path) -> Result<Option<String>, String>;
 
     /// Runs `job` to its end on the calling thread.

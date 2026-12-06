@@ -161,10 +161,8 @@ export function templateDataSchema(
 }
 
 /**
- * Lists `template`'s problems as diagnostics whose `code` is `template.*`, at a path into the
- * template (`template.params[0]`) or the data (`data.title`). It flags unknown or unused
- * parameters, and literal files, colors and words a template takes from its data and theme. It
- * also checks that it binds (to `data`, or to sample data) into a spec that parses.
+ * `template`'s problems as `template.*` diagnostics, at paths into the template
+ * (`template.params[0]`) or the data (`data.title`). Without `data` it binds sample data.
  */
 export function lintTemplate(
   binding: ComposeBinding,
@@ -202,10 +200,8 @@ export interface TemplateDiagnoseOptions extends DiagnoseOptions {
 }
 
 /**
- * Every problem in a compose spec: syntax (the text need not be JSON), shape, and the
- * compiler's refusal at its path. Without `facts` a spec that names files is not compiled, and a
- * `compose.not_compiled` hint says so. An object is written with `JSON.stringify`, so its spans
- * are in that text. A spec with problems is answered, never thrown.
+ * Every problem in a compose spec, which need not be JSON, as a report. Without `facts` a spec
+ * that names files is not compiled. An object's spans index its `JSON.stringify` text.
  *
  * @throws The binding's `INVALID_INPUT` error for options it does not take.
  */
@@ -226,8 +222,8 @@ export function diagnoseSpec(
 }
 
 /**
- * Every problem in a compose template, as {@link lintTemplate} finds them, plus syntax and
- * shape, as a report. A template with problems is answered, never thrown.
+ * Every problem in a compose template, which need not be JSON, as a report. An object's spans
+ * index its `JSON.stringify` text.
  *
  * @throws The binding's `INVALID_INPUT` error for options it does not take.
  */

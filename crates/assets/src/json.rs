@@ -8,9 +8,7 @@ fn to_text(value: &impl serde::Serialize) -> Result<String, String> {
     serde_json::to_string(value).map_err(|error| error.to_string())
 }
 
-/// Compares a found fingerprint with a recorded one (both JSON `MediaFingerprint`s), returning
-/// a JSON `FingerprintMatch`: `identical`, `consistent`, `mismatch` with its fields, or
-/// `unverified`.
+/// A recorded and a found JSON `MediaFingerprint` compared, as a JSON `FingerprintMatch`.
 ///
 /// # Errors
 /// Refuses JSON that is not a fingerprint, or one with a malformed part (such as an uppercase

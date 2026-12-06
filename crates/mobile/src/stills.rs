@@ -80,24 +80,14 @@ pub(crate) fn render(
     }))
 }
 
-/// What drew a run of frames.
 pub(crate) struct Drawn {
     pub renderer: &'static str,
-    /// Why no GPU drew, when one was allowed and none could be used.
     pub gpu_unavailable: Option<String>,
-    /// How long opening the kept renderer took, when this run opened it.
     pub opened_in: Option<std::time::Duration>,
 }
 
-/// A drawn frame's time, size and premultiplied RGBA8 pixels, or why it could not be drawn.
 pub(crate) type Frame = Result<(MediaTime, alpha2_render::RenderSize, Vec<u8>), Alpha2Error>;
 
-/// Renders the project's frame at each `(key, time)` of `times`, in that order, through the steps
-/// an export takes on the session's kept renderer, at `request.size` when set, and hands `sink`
-/// each key with its [`Frame`]; a frame that fails goes to `sink` too, and the run stops only when
-/// `sink` returns an error. `request.stills` is not read. Waits for another job that holds the
-/// renderer, while `gate` is closed before it opens the GPU and before each still, and stops with
-/// [`Alpha2Error::Aborted`] once `cancel` is set.
 pub(crate) fn render_each(
     request: &StillsRequest,
     (gate, cancel): (&PauseGate, &CancelToken),
@@ -178,7 +168,6 @@ pub(crate) fn render_each(
     })
 }
 
-/// The frame at `time` drawn through the steps an export takes, as the `step`th of a run.
 fn frame_at(
     (snapshot, alpha): (&EngineProject, bool),
     drawing: &Drawing,
