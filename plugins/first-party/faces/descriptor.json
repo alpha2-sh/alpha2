@@ -40,6 +40,13 @@
         "x-alpha2-display": "percent",
         "x-alpha2-step": 0.05,
         "x-alpha2-order": 3
+      },
+      "contours": {
+        "type": "boolean",
+        "title": "Face outlines",
+        "description": "Also trace each face's outline, 36 points from the brow around the jaw. Slower: a second model runs on every face found.",
+        "default": false,
+        "x-alpha2-order": 4
       }
     },
     "additionalProperties": false
@@ -80,6 +87,78 @@
       "suggest": "bind",
       "label": "Face presence",
       "description": "Per slot: 1 while it holds a face and 0 otherwise, the detector's score, and the face's roll from its eye line in degrees, clockwise."
+    },
+    {
+      "name": "oval0",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 0 outline",
+      "description": "With face outlines on: slot 0's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    },
+    {
+      "name": "oval1",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 1 outline",
+      "description": "With face outlines on: slot 1's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    },
+    {
+      "name": "oval2",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 2 outline",
+      "description": "With face outlines on: slot 2's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    },
+    {
+      "name": "oval3",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 3 outline",
+      "description": "With face outlines on: slot 3's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    },
+    {
+      "name": "oval4",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 4 outline",
+      "description": "With face outlines on: slot 4's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    },
+    {
+      "name": "oval5",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 5 outline",
+      "description": "With face outlines on: slot 5's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    },
+    {
+      "name": "oval6",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 6 outline",
+      "description": "With face outlines on: slot 6's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
+    },
+    {
+      "name": "oval7",
+      "kind": "points",
+      "channels": ["v00", "v01", "v02", "v03", "v04", "v05", "v06", "v07", "v08", "v09", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "v32", "v33", "v34", "v35"],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Face 7 outline",
+      "description": "With face outlines on: slot 7's face outline, 36 points in order from the top of the forehead, clockwise on the picture, as fractions of the frame's width and height. An empty slot's points all sit at its centre. Off, no values."
     }
   ]
 }

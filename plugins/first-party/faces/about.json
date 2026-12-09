@@ -1,6 +1,6 @@
 {
   "name": "Faces",
-  "summary": "Finds the faces in a video and follows each one, with its box, eyes, nose and mouth corners.",
+  "summary": "Finds the faces in a video and follows each one, with its box, eyes, nose and mouth corners, and on request its outline.",
   "author": "alpha2",
   "homepage": "https://github.com/alpha2-sh/alpha2/tree/main/plugins#readme",
   "license": "MIT"

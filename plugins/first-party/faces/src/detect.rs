@@ -2,6 +2,8 @@
 
 use tract_onnx::prelude::*;
 
+use crate::mesh::Outline;
+
 /// `YuNet` 2023mar's fixed input side, in pixels.
 pub const SIDE: usize = 640;
 /// The strides of `YuNet`'s three heads, in input pixels.
@@ -16,6 +18,7 @@ pub struct Detection {
     /// In `YuNet`'s order: right eye, left eye, nose tip, right and left mouth corner.
     pub landmarks: [[f32; 2]; LANDMARKS],
     pub score: f32,
+    pub outline: Option<Outline>,
 }
 
 impl Detection {
@@ -111,6 +114,7 @@ impl Detector {
                     ],
                     landmarks,
                     score,
+                    outline: None,
                 });
             }
         }
@@ -186,6 +190,7 @@ mod tests {
             size: [side, side],
             landmarks: [[x, y]; LANDMARKS],
             score,
+            outline: None,
         }
     }
 

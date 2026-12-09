@@ -1,4 +1,5 @@
-//! The packed faces plugin follows the faces of a panned photograph alike as wasm and native.
+//! The packed faces plugin follows the faces of a panned photograph, and traces their outlines,
+//! alike as wasm and native.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -20,6 +21,7 @@ const FRAMES: i64 = 8;
 const FRAME_TICKS: i64 = 12_000;
 const PAN_PIXELS_PER_FRAME: i64 = 4;
 const SLOTS: usize = 8;
+const OUTLINE_POINTS: usize = 36;
 /// The plugin's last decimal: tract's wasm and native kernels may round a sum differently.
 const ROUNDING: f32 = 1e-4 + 1e-6;
 
@@ -99,12 +101,24 @@ fn project() -> Project {
     .expect("project")
 }
 
-fn faces(policy: &Policy) -> (DataSet, DataSet) {
+fn outputs(contours: bool) -> serde_json::Value {
+    let mut outputs = json!({ "faces": "faces", "presence": "faces-presence" });
+    if contours {
+        for slot in 0..SLOTS {
+            outputs[format!("oval{slot}")] = json!(format!("faces-oval-{slot}"));
+        }
+    } else {
+        outputs["oval0"] = json!("faces-oval-0");
+    }
+    outputs
+}
+
+fn faces(policy: &Policy, contours: bool) -> Vec<DataSet> {
     let manifest = parse_manifest(
         &std::fs::read_to_string(packed("faces").join("manifest.json")).expect("manifest"),
     )
     .expect("manifest");
-    let params = json!({});
+    let params = json!({ "contours": contours });
     let mut plugin = load(
         LoadRequest {
             manifest: &manifest,
@@ -124,14 +138,33 @@ fn faces(policy: &Policy) -> (DataSet, DataSet) {
             "range": { "start": 0, "end": FRAMES * FRAME_TICKS },
             "passes": [{ "start": 0, "direction": "forward" }]
         },
-        "outputs": { "faces": "faces", "presence": "faces-presence" }
+        "outputs": outputs(contours)
     }))
     .expect("request");
     let session = ExtractSession::new(&project(), &manifest.descriptor, request).expect("session");
     let mut sets = drive(session, &mut plugin, &mut Panned::open()).expect("run");
-    let presence = sets.pop().expect("presence");
-    let points = sets.pop().expect("faces");
-    (points, presence)
+    sets.sort_by(|a, b| a.id.as_str().cmp(b.id.as_str()));
+    sets
+}
+
+fn set<'a>(sets: &'a [DataSet], id: &str) -> &'a DataSet {
+    sets.iter()
+        .find(|set| set.id.as_str() == id)
+        .unwrap_or_else(|| panic!("no data set {id}"))
+}
+
+fn encloses(outline: &[f32], point: [f32; 2]) -> bool {
+    let corners: Vec<[f32; 2]> = outline.chunks(2).map(|p| [p[0], p[1]]).collect();
+    let mut inside = false;
+    for (index, a) in corners.iter().enumerate() {
+        let b = corners[(index + 1) % corners.len()];
+        if (a[1] > point[1]) != (b[1] > point[1])
+            && point[0] < a[0] + (point[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+        {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 fn samples(set: &DataSet) -> (Vec<i64>, Vec<f32>) {
@@ -149,7 +182,7 @@ fn samples(set: &DataSet) -> (Vec<i64>, Vec<f32>) {
 }
 
 #[test]
-fn the_faces_plugin_follows_the_same_faces_alike_as_wasm_and_native() {
+fn the_faces_plugin_follows_and_traces_the_same_faces_alike_as_wasm_and_native() {
     let [wasm, native] = [
         Policy::default(),
         Policy {
@@ -157,8 +190,10 @@ fn the_faces_plugin_follows_the_same_faces_alike_as_wasm_and_native() {
             ..Policy::default()
         },
     ]
-    .map(|policy| faces(&policy));
-    for (from_wasm, from_native) in [(&wasm.0, &native.0), (&wasm.1, &native.1)] {
+    .map(|policy| faces(&policy, true));
+    assert_eq!(wasm.len(), 2 + SLOTS);
+    for (from_wasm, from_native) in wasm.iter().zip(&native) {
+        assert_eq!(from_wasm.id, from_native.id);
         let (times, values) = samples(from_wasm);
         let (native_times, native_values) = samples(from_native);
         assert_eq!(times, native_times);
@@ -166,11 +201,12 @@ fn the_faces_plugin_follows_the_same_faces_alike_as_wasm_and_native() {
         for (index, (a, b)) in values.iter().zip(&native_values).enumerate() {
             assert!(
                 (a - b).abs() <= ROUNDING,
-                "value {index}: wasm {a}, native {b}"
+                "{} value {index}: wasm {a}, native {b}",
+                from_wasm.id.as_str()
             );
         }
     }
-    let (times, presence) = samples(&wasm.1);
+    let (times, presence) = samples(set(&wasm, "faces-presence"));
     assert_eq!(
         times,
         (0..FRAMES)
@@ -185,4 +221,26 @@ fn the_faces_plugin_follows_the_same_faces_alike_as_wasm_and_native() {
     for sample in presence.chunks(SLOTS * 3) {
         assert_eq!(held(sample), first);
     }
+    let (_, points) = samples(set(&wasm, "faces"));
+    for &slot in &first {
+        let (outline_times, outlines) = samples(set(&wasm, &format!("faces-oval-{slot}")));
+        assert_eq!(outline_times, times);
+        for (frame, outline) in outlines.chunks(OUTLINE_POINTS * 2).enumerate() {
+            let at = (frame * SLOTS + slot) * 7 * 2;
+            let center = [points[at], points[at + 1]];
+            assert!(encloses(outline, center), "slot {slot} at frame {frame}");
+        }
+    }
+}
+
+#[test]
+fn without_contours_the_outline_sets_are_empty_and_the_faces_are_the_same() {
+    let traced = faces(&Policy::default(), true);
+    let plain = faces(&Policy::default(), false);
+    assert_eq!(plain.len(), 3);
+    for id in ["faces", "faces-presence"] {
+        assert_eq!(set(&plain, id).values, set(&traced, id).values, "{id}");
+    }
+    let (times, values) = samples(set(&plain, "faces-oval-0"));
+    assert!(times.is_empty() && values.is_empty());
 }
