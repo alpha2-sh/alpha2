@@ -4307,7 +4307,7 @@ function invalidRunStyle(
   return undefined;
 }
 
-/** A run's shadows and font scale as values, compared as `TextContent::invalid_run_style` does. */
+/** Mirrors `TextContent::invalid_run_style`. */
 function runShadowList(style: Record<string, unknown>): string {
   const constant = (value: unknown) =>
     isRecord(value) && value.mode === "constant" ? value.value : value;
@@ -4379,7 +4379,7 @@ function validClassName(name: unknown): boolean {
   );
 }
 
-/** Mirrors `valid_animators`; `runsStatic` refuses Timing and Class selectors (layout nodes). */
+/** Mirrors `valid_animators`. */
 function validTextAnimators(animators: unknown, runsStatic: boolean): boolean {
   if (!Array.isArray(animators) || animators.length > MAX_TEXT_ANIMATORS)
     return false;
@@ -4540,10 +4540,7 @@ function validTextFill(fill: unknown): boolean {
   );
 }
 
-/**
- * Mirrors `valid_strokes`; widths are summed in `f32` as the model does, each keyframed width at
- * its largest.
- */
+/** Mirrors `valid_strokes`. */
 function validTextStrokes(strokes: unknown): boolean {
   if (!Array.isArray(strokes) || strokes.length > MAX_TEXT_STROKES)
     return false;

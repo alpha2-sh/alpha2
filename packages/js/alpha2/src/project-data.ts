@@ -301,7 +301,7 @@ function channelBindings(value: unknown, at: string): [string, Json, Slot][] {
   );
 }
 
-/** Mirrors `PathBinding::vertex`: the point binding of each vertex of a data-bound path. */
+/** Mirrors `PathBinding::vertex`. */
 function vertexBindings(path: Json, at: string): [string, Json, Slot][] {
   const channels = Array.isArray(path.channels) ? path.channels : [];
   return (channels as unknown[]).map((channel): [string, Json, Slot] => {
