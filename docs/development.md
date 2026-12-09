@@ -64,7 +64,7 @@ npm ci
 npm run build                             # the wasm engine and the four npm packages
 ```
 
-`npm run build` compiles the wasm with `wasm-bindgen`, writes the crate license list with `cargo-about`, and builds each package in `packages/`.
+`npm run build` compiles the wasm with `wasm-bindgen`, writes the crate license list with `cargo-about`, and builds each package in `packages/`. The wasm step reruns `wasm-bindgen` and `wasm-opt` only for modules whose cargo output changed, and the license list only when its inputs changed (the record is `wasm-build-stamp.json` in cargo's target directory); `npm run build:wasm --workspace alpha2 -- --clean` rebuilds everything.
 
 ## Tests
 
@@ -79,6 +79,7 @@ cargo test --workspace --no-default-features --no-fail-fast
 - `alpha2-test-watchdog` (`cargo build -p alpha2-test-support --bin alpha2-test-watchdog`) is a cargo test runner: with `CARGO_TARGET_<TRIPLE>_RUNNER` pointing at it, a test that runs longer than `ALPHA2_TEST_WATCHDOG_SECS` (600 by default, 0 turns it off) gets its name printed and every thread's stack (gdb or eu-stack, lldb or `sample`, cdb) before its binary is stopped, and cargo goes on with the next binary. CI runs the Rust tests through it.
 - The tests that time work are meant for release builds: run `cargo test --release --workspace --all-features` as well before trusting a timing failure or a pass.
 - `scripts/check-extension-features.sh` and `scripts/check-native-features.sh` build each extension format and each native feature alone, as a consumer that enables only one of them gets it.
+- The plugin tests (Rust, Node, Python, the editor and the browser cases) pack the plugins they load. `scripts/pack-plugins.sh --fixtures <dir>` packs every first-party plugin and fixture once; with `ALPHA2_PLUGINS_DIR=<dir>` the tests take them from there. `--fast` (or `ALPHA2_PLUGINS_FAST=1`) packs without LTO into a target directory of its own, for tests only, never for publishing.
 
 ### GPU
 
@@ -93,6 +94,7 @@ WGPU_BACKEND=vulkan cargo test -p alpha2-render -p alpha2-engine -- --test-threa
 - `cargo test` builds `alpha2-host` with its test features and copies it to `target/<profile>/alpha2-host`: scripts that run that path build it with `cargo build -p alpha2-host` first.
 - Render goldens live in `tests/golden/`. `ALPHA2_UPDATE_GOLDENS=1` rewrites them instead of comparing, and `ALPHA2_GOLDEN_ACTUAL_DIR=<dir>` keeps a mismatching render for inspection.
 - `ALPHA2_TEST_INTERMEDIATE=rgba8unorm` runs the renderer on its 8-bit intermediate.
+- `npm run test:gpu-validation` runs the GPU test binaries under the backend's validation layer (`-- --release` for release binaries, `--shard <i>/<n>` for a part of them); the Vulkan layer keeps its shader cache in `target/gpu-validation-cache/`. `npm run test:gpu-export` runs the GPU-resident export checks through one `alpha2-host serve` session, with `--repeats` cancels of which `--standalone-cancels <n>` (4 by default) run as separate exports; it and `npm run test:vulkan-validation` take `--shard <i>/<n>` over their check groups and `--skip-build` to use the binaries already built.
 - A test that cannot run on this machine skips and names the capability it lacks (the list, with what each probe checks, is `tests/capabilities.json`). `ALPHA2_REQUIRE=<comma list>` turns the skips of the capabilities it names into failures, for example `ALPHA2_REQUIRE=videotoolbox,gpu-resident` on a Mac or `ALPHA2_REQUIRE=d3d12-video,d3d12-encode,gpu-resident` on Windows; an unknown name fails at once. `ALPHA2_SKIP_LOG=<absolute path>` appends one JSON line per skip from Rust, JavaScript and Python alike, and `node scripts/skip-log-summary.mjs <path>` prints it per capability and suite.
 
 ### JavaScript and the browser
@@ -115,6 +117,7 @@ npm run test:package       # the npm tarballs' contents and exports
 - Safari needs `safaridriver --enable` run once, Develop > Allow Remote Automation in Safari, and an unlocked console session; a run on a locked Mac fails at once. Without a GUI session (a CI service, some SSH sessions), `scripts/macos-gui-run.sh <log> <command>` runs the command in the logged-in user's session through a LaunchAgent, from a checkout outside `~/Documents`, `~/Desktop` and `~/Downloads`.
 - Every browser run starts with one probe page and prints a `browser-run:` line naming the browser, its version, the GPU mode, the flags and the WebGPU adapter; the full report goes to `target/browser-reports/`. A browser that cannot start ends the run before its first case.
 - `ALPHA2_REQUIRE=wasm,browser` turns a skip for a missing wasm build or browser into a failure.
+- `ALPHA2_SKIP_BUILD=1 npm run test:wasm-browser` (or `npm run test:wasm-browser:run`) runs the cases on the current build, for a second browser after the first.
 
 ### Mobile targets
 
@@ -149,7 +152,7 @@ The crates an iOS or Android app links build for `aarch64-apple-ios`, `aarch64-a
 
   The tests of decoded frames that stay on the GPU (hardware decoder buffers imported into the renderer's Vulkan device, `alpha2-native-gpu`'s `ahb-import` feature) skip as `ahb-import` where there is no hardware decoder or no import, as on the emulator. On a phone, add `ALPHA2_REQUIRE=ahb-import` so those skips fail.
 
-  Built with `--features plugins`, the session suite also runs the first-party wasm plugins over a minute of timeline each (`plugin_runs_tests`) and compares their data with the desktop's in `tests/golden/plugin-run-*.json`. Pack them with `scripts/pack-plugins.sh <dir> --no-native`, push `<dir>` and name it in `ALPHA2_PLUGINS_DIR`; without it they skip as `packed-plugins` on a device, while a desktop build packs them itself. `ALPHA2_UPDATE_GOLDENS=1` on a desktop build rewrites the goldens.
+  Built with `--features plugins`, the session suite also runs the first-party wasm plugins over a minute of timeline each (`plugin_runs_tests`) and compares their data with the desktop's in `tests/golden/plugin-run-*.json`. These four tests are ignored by default; run them in release with `cargo test --release -p alpha2-mobile --features plugins --lib plugin_runs_tests -- --ignored`, and add `--ignored` on a device too. Pack them with `scripts/pack-plugins.sh <dir> --no-native`, push `<dir>` and name it in `ALPHA2_PLUGINS_DIR`; without it they skip as `packed-plugins` on a device, while a desktop build packs them itself. `ALPHA2_UPDATE_GOLDENS=1` on a desktop build rewrites the goldens.
 
 #### The Android library
 
@@ -206,7 +209,7 @@ npm run typecheck
 
 ## Before a push
 
-`scripts/preflight.sh quick` runs the checks CI's lint jobs run, under the same names, plus what this machine can check for other platforms: formatting, clippy on the workspace, `fuzz`, `plugins` and wasm, the Windows and macOS targets (`DOCS_RS=1`), Android when `ANDROID_NDK_HOME` names an NDK, `cargo check --no-default-features`, the schema and feature checks, cargo-deny, the TypeScript, ESLint and Prettier checks, the npm package check and ruff and mypy. `scripts/preflight.sh full` adds the Rust tests with both feature sets, the plugin and determinism tests, `npm run build`, `npm run test:js`, pytest and the browser cases in Chrome (SwiftShader) and Firefox, with lavapipe, `ALPHA2_RENDERER=gpu` and `ALPHA2_GPU_ADAPTER=llvmpipe` as CI uses them. Run `full` before pushing a merge of more than a few commits. A check that needs something this machine lacks (a target, the NDK, the Python environment, a build) says so and is reported as skipped; `scripts/preflight.sh list` names the checks and `scripts/preflight.sh <check>...` runs some of them.
+`scripts/preflight.sh quick` runs the checks CI's lint jobs run, under the same names, plus what this machine can check for other platforms: formatting, clippy on the workspace, `fuzz`, `plugins` and wasm, the Windows and macOS targets (`DOCS_RS=1`), Android when `ANDROID_NDK_HOME` names an NDK, `cargo check --no-default-features`, the schema and feature checks, cargo-deny, the TypeScript, ESLint and Prettier checks, the npm package check and ruff and mypy. `scripts/preflight.sh full` adds the Rust tests with both feature sets, the plugin and determinism tests, the minute-long plugin runs in release, `npm run build`, `npm run test:js`, pytest and the browser cases in Chrome (SwiftShader) and Firefox, with lavapipe, `ALPHA2_RENDERER=gpu` and `ALPHA2_GPU_ADAPTER=llvmpipe` as CI uses them. Run `full` before pushing a merge of more than a few commits. A check that needs something this machine lacks (a target, the NDK, the Python environment, a build) says so and is reported as skipped; `scripts/preflight.sh list` names the checks and `scripts/preflight.sh <check>...` runs some of them.
 
 ## CI
 
@@ -219,7 +222,7 @@ A ledger entry names the lane (as the job's test report names it, for example `m
 
 A release runs both workflows and requires both. No job or test is retried automatically; a rerun is a person's decision, and the flake report counts its result.
 
-Every job writes a test report: the summary lists its failed tests, and the `test-report-*` artifact holds `test-report.jsonl` (lane, suite, test, outcome, seconds), `provenance.json` (runner image, toolchains, browsers, drivers, devices) and the skip log. The nightly schedule writes the flake report of the active branch (`node scripts/ci-flake-report.mjs --branch <branch>`): green rates, lane pass rates, and the jobs and tests whose result changed at one commit with the provenance that differed. It also runs `observe` `OBSERVE_NIGHTLY_RUNS` times (once unless that repository variable is set); more runs measure the observe lanes on one commit.
+Every job writes a test report: the summary lists its failed tests, and the `test-report-*` artifact holds `test-report.jsonl` (lane, suite, test, outcome, seconds), `provenance.json` (runner image, toolchains, browsers, drivers, devices) and the skip log. Harness lines that end in `(<seconds>s)` fill `seconds`, and the summary lists the ten slowest records. The nightly schedule writes the flake report of the active branch (`node scripts/ci-flake-report.mjs --branch <branch>`): green rates, lane pass rates, and the jobs and tests whose result changed at one commit with the provenance that differed. It also runs `observe` `OBSERVE_NIGHTLY_RUNS` times (once unless that repository variable is set); more runs measure the observe lanes on one commit.
 
 A lane moves between the workflows by its measured record:
 
