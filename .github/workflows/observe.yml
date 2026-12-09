@@ -38,8 +38,14 @@ jobs:
       actions: read
       contents: read
     outputs:
-      native: ${{ steps.areas.outputs.native }}
+      core_rust: ${{ steps.areas.outputs.core_rust }}
+      host_native: ${{ steps.areas.outputs.host_native }}
+      wasm: ${{ steps.areas.outputs.wasm }}
+      mobile: ${{ steps.areas.outputs.mobile }}
+      plugins: ${{ steps.areas.outputs.plugins }}
+      js: ${{ steps.areas.outputs.js }}
       browser: ${{ steps.areas.outputs.browser }}
+      native: ${{ steps.areas.outputs.native }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +58,9 @@ jobs:
   build-wasm:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',browser-platforms,')) &&
-      needs.changes.outputs.browser == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
+      needs.changes.outputs.js == 'true' || needs.changes.outputs.plugins == 'true' ||
+      needs.changes.outputs.browser == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -87,7 +95,9 @@ jobs:
   browser-platforms:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',browser-platforms,')) &&
-      needs.changes.outputs.browser == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
+      needs.changes.outputs.js == 'true' || needs.changes.outputs.plugins == 'true' ||
+      needs.changes.outputs.browser == 'true') }}
     name: ${{ matrix.name }}
     needs: [changes, build-wasm]
     runs-on: ${{ matrix.runner }}
@@ -171,7 +181,7 @@ jobs:
   mobile-test:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',mobile-test,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.mobile == 'true') }}
     name: Mobile tests (Android ${{ matrix.api }} emulator)
     needs: changes
     runs-on: ubuntu-24.04
@@ -261,7 +271,7 @@ jobs:
   mobile-test-ios:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',mobile-test-ios,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.mobile == 'true') }}
     name: Mobile tests (iOS simulator)
     needs: changes
     runs-on: macos-26
@@ -315,7 +325,7 @@ jobs:
   gpu-validation:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',gpu-validation,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
     name: GPU validation (${{ matrix.backend }})
     needs: changes
     runs-on: ${{ matrix.runner }}

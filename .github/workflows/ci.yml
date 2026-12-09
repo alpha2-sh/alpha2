@@ -39,11 +39,18 @@ jobs:
       actions: read
       contents: read
     outputs:
-      native: ${{ steps.areas.outputs.native }}
+      core_rust: ${{ steps.areas.outputs.core_rust }}
+      host_native: ${{ steps.areas.outputs.host_native }}
+      wasm: ${{ steps.areas.outputs.wasm }}
+      mobile: ${{ steps.areas.outputs.mobile }}
+      plugins: ${{ steps.areas.outputs.plugins }}
+      fuzz: ${{ steps.areas.outputs.fuzz }}
       js: ${{ steps.areas.outputs.js }}
+      python: ${{ steps.areas.outputs.python }}
       e2e: ${{ steps.areas.outputs.e2e }}
-      packaging: ${{ steps.areas.outputs.packaging }}
       browser: ${{ steps.areas.outputs.browser }}
+      packaging: ${{ steps.areas.outputs.packaging }}
+      native: ${{ steps.areas.outputs.native }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,7 +68,9 @@ jobs:
       contains(format(',{0},', inputs.jobs), ',cpu-renderer,') ||
       contains(format(',{0},', inputs.jobs), ',plugins-check,') ||
       contains(format(',{0},', inputs.jobs), ',render-goldens,')) &&
-      (needs.changes.outputs.native == 'true' || needs.changes.outputs.packaging == 'true') }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.mobile == 'true' ||
+      needs.changes.outputs.plugins == 'true' || needs.changes.outputs.packaging == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -85,7 +94,10 @@ jobs:
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',build-host-linux,') ||
       contains(format(',{0},', inputs.jobs), ',host,') ||
       contains(format(',{0},', inputs.jobs), ',platform-e2e,')) &&
-      (needs.changes.outputs.js == 'true' || needs.changes.outputs.e2e == 'true') }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.js == 'true' ||
+      needs.changes.outputs.python == 'true' || needs.changes.outputs.e2e == 'true' ||
+      needs.changes.outputs.plugins == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -118,7 +130,9 @@ jobs:
   rust-lint:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',rust-lint,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.mobile == 'true' ||
+      needs.changes.outputs.plugins == 'true' || needs.changes.outputs.python == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -178,7 +192,7 @@ jobs:
   rust-feature-matrix:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',rust-feature-matrix,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -225,7 +239,9 @@ jobs:
   rust-tests:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',rust-tests,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.mobile == 'true' ||
+      needs.changes.outputs.plugins == 'true') }}
     needs: [changes, build-watchdog]
     name: Rust tests (--${{ matrix.features }})
     strategy:
@@ -296,7 +312,8 @@ jobs:
   js-lint:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',js-lint,')) &&
-      needs.changes.outputs.js == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
+      needs.changes.outputs.js == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -332,7 +349,8 @@ jobs:
   js:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',js,')) &&
-      needs.changes.outputs.js == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
+      needs.changes.outputs.js == 'true') }}
     needs: [changes, release-wasm]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -375,7 +393,7 @@ jobs:
   render-determinism:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',render-determinism,')) &&
-      needs.changes.outputs.js == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true') }}
     needs: [changes, release-wasm]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -411,7 +429,9 @@ jobs:
   host:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',host,')) &&
-      (needs.changes.outputs.js == 'true' || needs.changes.outputs.e2e == 'true') }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.js == 'true' ||
+      needs.changes.outputs.python == 'true') }}
     needs: [changes, release-wasm, build-host-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -496,7 +516,8 @@ jobs:
   openh264:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',openh264,')) &&
-      (needs.changes.outputs.native == 'true' || needs.changes.outputs.packaging == 'true') }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.packaging == 'true') }}
     needs: [changes, build-watchdog]
     name: OpenH264 (${{ matrix.target }})
     strategy:
@@ -631,7 +652,8 @@ jobs:
   cpu-renderer:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',cpu-renderer,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.plugins == 'true') }}
     needs: [changes, build-watchdog]
     name: CPU renderer (${{ matrix.suite }})
     strategy:
@@ -746,7 +768,7 @@ jobs:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',wasm-audio,') ||
       contains(format(',{0},', inputs.jobs), ',host,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -773,7 +795,8 @@ jobs:
   msrv:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',msrv,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -816,7 +839,7 @@ jobs:
   valgrind:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',valgrind,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -863,7 +886,7 @@ jobs:
   wasm-lint:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',wasm-lint,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -885,7 +908,7 @@ jobs:
   fuzz-check:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',fuzz-check,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.fuzz == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -930,7 +953,7 @@ jobs:
   plugins-check:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',plugins-check,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.plugins == 'true') }}
     needs: [changes, build-watchdog]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -975,7 +998,7 @@ jobs:
   platform-lint:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',platform-lint,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
     needs: changes
     name: Platform lint (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
@@ -1081,7 +1104,7 @@ jobs:
   mobile-lint:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',mobile-lint,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.mobile == 'true') }}
     name: Mobile lint (${{ matrix.platform }})
     needs: changes
     runs-on: ${{ matrix.runner }}
@@ -1142,7 +1165,8 @@ jobs:
   platform-js:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',platform-js,')) &&
-      needs.changes.outputs.js == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
+      needs.changes.outputs.js == 'true') }}
     name: JavaScript tests (${{ matrix.runner }})
     needs: [changes, release-wasm]
     runs-on: ${{ matrix.runner }}
@@ -1179,7 +1203,7 @@ jobs:
   platform-native:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',platform-native,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
     name: Native tests (${{ matrix.target }}, ${{ matrix.profile }}, software adapter)
     needs: changes
     runs-on: ${{ matrix.runner }}
@@ -1299,7 +1323,9 @@ jobs:
   platform-e2e:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',platform-e2e,')) &&
-      needs.changes.outputs.e2e == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.python == 'true' || needs.changes.outputs.e2e == 'true' ||
+      needs.changes.outputs.plugins == 'true') }}
     name: End-to-end clients (${{ matrix.target }})
     needs: [changes, build-host-linux]
     runs-on: ${{ matrix.runner }}
@@ -1400,7 +1426,7 @@ jobs:
   python:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',python,')) &&
-      needs.changes.outputs.e2e == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.python == 'true') }}
     needs: changes
     name: Python package (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
@@ -1463,7 +1489,8 @@ jobs:
   determinism:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',determinism,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true') }}
     needs: changes
     name: Determinism pins (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
@@ -1517,7 +1544,9 @@ jobs:
   security:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',security,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.mobile == 'true' ||
+      needs.changes.outputs.plugins == 'true' || needs.changes.outputs.python == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1550,7 +1579,10 @@ jobs:
       contains(format(',{0},', inputs.jobs), ',host,') ||
       contains(format(',{0},', inputs.jobs), ',browser,') ||
       contains(format(',{0},', inputs.jobs), ',platform-js,')) &&
-      (needs.changes.outputs.js == 'true' || needs.changes.outputs.e2e == 'true') }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.js == 'true' ||
+      needs.changes.outputs.python == 'true' || needs.changes.outputs.plugins == 'true' ||
+      needs.changes.outputs.browser == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -1608,7 +1640,7 @@ jobs:
   render-goldens:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',render-goldens,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
     needs: [changes, build-watchdog]
     name: Render goldens (${{ matrix.backend }})
     runs-on: ${{ matrix.runner }}
@@ -1709,7 +1741,9 @@ jobs:
   browser:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',browser,')) &&
-      needs.changes.outputs.browser == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
+      needs.changes.outputs.js == 'true' || needs.changes.outputs.plugins == 'true' ||
+      needs.changes.outputs.browser == 'true') }}
     needs: [changes, release-wasm]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
