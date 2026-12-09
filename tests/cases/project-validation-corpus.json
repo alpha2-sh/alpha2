@@ -97385,6 +97385,292 @@
     }
   },
   {
+    "name": "text-animator-wiggly-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "wiggly"
+                    },
+                    "properties": {
+                      "rotation_degrees": {
+                        "mode": "constant",
+                        "value": 15
+                      }
+                    }
+                  },
+                  {
+                    "selector": {
+                      "type": "wiggly",
+                      "based_on": "words",
+                      "min_amount": {
+                        "mode": "constant",
+                        "value": 0
+                      },
+                      "max_amount": {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": 0,
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          },
+                          {
+                            "time": 4000,
+                            "value": 1,
+                            "interpolation": {
+                              "type": "hold"
+                            }
+                          }
+                        ]
+                      },
+                      "wiggles_per_second": 0.5,
+                      "correlation": 0,
+                      "temporal_phase": {
+                        "mode": "constant",
+                        "value": 3.5
+                      },
+                      "spatial_phase": {
+                        "mode": "constant",
+                        "value": -2
+                      },
+                      "seed": 42
+                    },
+                    "properties": {
+                      "offset": {
+                        "mode": "constant",
+                        "value": {
+                          "x": 0,
+                          "y": -0.2
+                        }
+                      }
+                    }
+                  }
+                ]
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-animator-wiggly-rate-too-high",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track subs has invalid captions"
+    ],
+    "error": "track subs has invalid captions",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "wiggly",
+                      "wiggles_per_second": 101
+                    },
+                    "properties": {
+                      "rotation_degrees": {
+                        "mode": "constant",
+                        "value": 15
+                      }
+                    }
+                  }
+                ]
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-animator-wiggly-correlation-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track subs has invalid captions"
+    ],
+    "error": "track subs has invalid captions",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "wiggly",
+                      "correlation": 1.5
+                    },
+                    "properties": {
+                      "rotation_degrees": {
+                        "mode": "constant",
+                        "value": 15
+                      }
+                    }
+                  }
+                ]
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-animator-wiggly-amount-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track subs has invalid captions"
+    ],
+    "error": "track subs has invalid captions",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "wiggly",
+                      "min_amount": {
+                        "mode": "constant",
+                        "value": -2
+                      }
+                    },
+                    "properties": {
+                      "rotation_degrees": {
+                        "mode": "constant",
+                        "value": 15
+                      }
+                    }
+                  }
+                ]
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "text-highlight-ok",
     "valid": true,
     "project": {

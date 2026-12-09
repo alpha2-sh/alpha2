@@ -3612,6 +3612,40 @@ export const PROJECT_SHAPE: unknown = {
           required: ["type", "wavelength"],
           type: "object",
         },
+        {
+          additionalProperties: false,
+          properties: {
+            based_on: { $ref: "#/$defs/TextUnit", default: "characters" },
+            correlation: { default: 0.5, format: "float", type: "number" },
+            max_amount: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 1 },
+            },
+            min_amount: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: -1 },
+            },
+            seed: {
+              default: 0,
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            spatial_phase: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 0 },
+            },
+            temporal_phase: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 0 },
+            },
+            type: { const: "wiggly", type: "string" },
+            wiggles_per_second: { default: 2, format: "float", type: "number" },
+          },
+          required: ["type"],
+          type: "object",
+        },
       ],
     },
     TextShadow: {

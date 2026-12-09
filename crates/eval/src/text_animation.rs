@@ -111,6 +111,24 @@ pub enum SampledSelector {
         /// Selection at the crest.
         max: f32,
     },
+    /// A Wiggly selector's values, the amounts held to `[-1, 1]`.
+    Wiggly {
+        /// What it counts.
+        based_on: TextUnit,
+        /// The least selection.
+        min_amount: f32,
+        /// The largest selection.
+        max_amount: f32,
+        /// How alike neighbouring units move, in `[0, 1]`.
+        correlation: f32,
+        /// Offset across the units, in uncorrelated units.
+        spatial_phase: f32,
+        /// Where along its sequence each unit is: wiggles since the holder's start plus the
+        /// temporal phase.
+        wiggle: f64,
+        /// Which noise.
+        seed: u32,
+    },
 }
 
 /// `animators` sampled at `time`, in order.
@@ -225,6 +243,30 @@ fn sample_selector(selector: &TextSelector, time: MediaTime) -> SampledSelector 
             min: sample_scalar(min, time, &SampleContext::NONE).clamp(-1.0, 1.0),
             max: sample_scalar(max, time, &SampleContext::NONE).clamp(-1.0, 1.0),
         },
+        TextSelector::Wiggly {
+            based_on,
+            min_amount,
+            max_amount,
+            wiggles_per_second,
+            correlation,
+            temporal_phase,
+            spatial_phase,
+            seed,
+        } => {
+            #[expect(clippy::cast_precision_loss, reason = "ticks as seconds")]
+            let seconds = time.ticks() as f64 / alpha2_time::TICKS_PER_SECOND as f64;
+            let amount = |value| sample_scalar(value, time, &SampleContext::NONE).clamp(-1.0, 1.0);
+            SampledSelector::Wiggly {
+                based_on: *based_on,
+                min_amount: amount(min_amount),
+                max_amount: amount(max_amount),
+                correlation: *correlation,
+                spatial_phase: sample_scalar(spatial_phase, time, &SampleContext::NONE),
+                wiggle: seconds * f64::from(*wiggles_per_second)
+                    + f64::from(sample_scalar(temporal_phase, time, &SampleContext::NONE)),
+                seed: *seed,
+            }
+        }
     }
 }
 
@@ -232,74 +274,7 @@ fn sample_selector(selector: &TextSelector, time: MediaTime) -> SampledSelector 
 pub fn hash_sampled_animators(hash: &mut StableHash, animators: &[SampledAnimator]) {
     hash.u64(animators.len() as u64);
     for animator in animators {
-        match &animator.selector {
-            SampledSelector::Range {
-                based_on,
-                units,
-                start,
-                end,
-                offset,
-                shape,
-                amount,
-                easing,
-                order,
-                seed,
-            } => {
-                hash.u32(0);
-                hash.u32(*based_on as u32);
-                hash.u32(*units as u32);
-                hash.u32(*shape as u32);
-                for value in [start, end, offset, amount] {
-                    hash.f32(*value);
-                }
-                if !matches!(easing, Easing::Linear) {
-                    hash.u32(0xea5e);
-                    hash_easing(hash, easing);
-                }
-                if *order != RangeOrder::Forward {
-                    hash.u32(0x0de5);
-                    hash.u32(*order as u32);
-                    hash.u32(*seed);
-                }
-            }
-            SampledSelector::Timing { state, ramp, sweep } => {
-                hash.u32(1);
-                hash.u32(*state as u32);
-                hash.u64(ramp.ticks().cast_unsigned());
-                hash.u32(u32::from(*sweep));
-            }
-            SampledSelector::Class { class } => {
-                hash.u32(2);
-                hash.bytes(class.as_bytes());
-            }
-            SampledSelector::Nth {
-                based_on,
-                step,
-                offset,
-                amount,
-            } => {
-                hash.u32(3);
-                hash.u32(*based_on as u32);
-                hash.u32(*step);
-                hash.u32(*offset);
-                hash.f32(*amount);
-            }
-            SampledSelector::Wave {
-                based_on,
-                waveform,
-                wavelength,
-                phase,
-                min,
-                max,
-            } => {
-                hash.u32(4);
-                hash.u32(*based_on as u32);
-                hash.u32(*waveform as u32);
-                for value in [wavelength, phase, min, max] {
-                    hash.f32(*value);
-                }
-            }
-        }
+        hash_selector(hash, &animator.selector);
         let mut option = |values: Option<&[f32]>| match values {
             None => hash.u32(0),
             Some(values) => {
@@ -324,6 +299,94 @@ pub fn hash_sampled_animators(hash: &mut StableHash, animators: &[SampledAnimato
             for value in [reveal.progress, reveal.angle_degrees, reveal.feather] {
                 hash.f32(value);
             }
+        }
+    }
+}
+
+fn hash_selector(hash: &mut StableHash, selector: &SampledSelector) {
+    match selector {
+        SampledSelector::Range {
+            based_on,
+            units,
+            start,
+            end,
+            offset,
+            shape,
+            amount,
+            easing,
+            order,
+            seed,
+        } => {
+            hash.u32(0);
+            hash.u32(*based_on as u32);
+            hash.u32(*units as u32);
+            hash.u32(*shape as u32);
+            for value in [start, end, offset, amount] {
+                hash.f32(*value);
+            }
+            if !matches!(easing, Easing::Linear) {
+                hash.u32(0xea5e);
+                hash_easing(hash, easing);
+            }
+            if *order != RangeOrder::Forward {
+                hash.u32(0x0de5);
+                hash.u32(*order as u32);
+                hash.u32(*seed);
+            }
+        }
+        SampledSelector::Timing { state, ramp, sweep } => {
+            hash.u32(1);
+            hash.u32(*state as u32);
+            hash.u64(ramp.ticks().cast_unsigned());
+            hash.u32(u32::from(*sweep));
+        }
+        SampledSelector::Class { class } => {
+            hash.u32(2);
+            hash.bytes(class.as_bytes());
+        }
+        SampledSelector::Nth {
+            based_on,
+            step,
+            offset,
+            amount,
+        } => {
+            hash.u32(3);
+            hash.u32(*based_on as u32);
+            hash.u32(*step);
+            hash.u32(*offset);
+            hash.f32(*amount);
+        }
+        SampledSelector::Wave {
+            based_on,
+            waveform,
+            wavelength,
+            phase,
+            min,
+            max,
+        } => {
+            hash.u32(4);
+            hash.u32(*based_on as u32);
+            hash.u32(*waveform as u32);
+            for value in [wavelength, phase, min, max] {
+                hash.f32(*value);
+            }
+        }
+        SampledSelector::Wiggly {
+            based_on,
+            min_amount,
+            max_amount,
+            correlation,
+            spatial_phase,
+            wiggle,
+            seed,
+        } => {
+            hash.u32(5);
+            hash.u32(*based_on as u32);
+            for value in [min_amount, max_amount, correlation, spatial_phase] {
+                hash.f32(*value);
+            }
+            hash.u64(wiggle.to_bits());
+            hash.u32(*seed);
         }
     }
 }
@@ -407,7 +470,12 @@ pub fn advance_headroom(animators: &[TextAnimator], runs: &[TextRun]) -> f32 {
             TextSelector::Nth { amount, .. } => {
                 largest(amount, |value| *value, 1.0).clamp(0.0, 1.0)
             }
-            TextSelector::Wave { min, max, .. } => {
+            TextSelector::Wave { min, max, .. }
+            | TextSelector::Wiggly {
+                min_amount: min,
+                max_amount: max,
+                ..
+            } => {
                 let ends = [min, max].map(|value| {
                     [
                         smallest(value, -1.0).clamp(-1.0, 1.0),

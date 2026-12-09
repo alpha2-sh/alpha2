@@ -135,6 +135,7 @@ import {
   MAX_RUN_CLASSES,
   MAX_TEXT_ANIMATORS,
   MAX_TEXT_RUNS,
+  MAX_WIGGLES_PER_SECOND,
   MAX_TEXT_FONT_SELECTIONS,
   MIN_FONT_SCALE,
   MAX_FONT_SCALE,
@@ -4268,6 +4269,22 @@ function validTextAnimators(animators: unknown, rangeOnly: boolean): boolean {
           validScalarAnimation(selector.phase) &&
           validScalarAnimation(selector.min, -1, 1) &&
           validScalarAnimation(selector.max, -1, 1);
+        break;
+      case "wiggly":
+        selected =
+          (selector.wiggles_per_second === undefined ||
+            (finiteNumber(selector.wiggles_per_second) &&
+              selector.wiggles_per_second >= 0 &&
+              Math.fround(selector.wiggles_per_second) <=
+                MAX_WIGGLES_PER_SECOND)) &&
+          (selector.correlation === undefined ||
+            (finiteNumber(selector.correlation) &&
+              selector.correlation >= 0 &&
+              Math.fround(selector.correlation) <= 1)) &&
+          validScalarAnimation(selector.min_amount, -1, 1) &&
+          validScalarAnimation(selector.max_amount, -1, 1) &&
+          validScalarAnimation(selector.temporal_phase) &&
+          validScalarAnimation(selector.spatial_phase);
         break;
       default:
         selected = false;

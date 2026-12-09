@@ -316,7 +316,7 @@ One animator: what it selects, and what it does to what it selects.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `properties` | [`TextAnimatorProperties`](#textanimatorproperties) | default `{}` |  | Applied to each character in proportion to its selection. |
-| `selector` | [`TextSelector`](#textselector) | required |  | Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a Wave selector's range leaves it. |
+| `selector` | [`TextSelector`](#textselector) | required |  | Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a Wave or Wiggly selector's range leaves it. |
 
 ## AnimatorGrouping
 
@@ -412,6 +412,23 @@ take it as 0.
 | `phase` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | How far the wave has moved toward later units, in cycles. Keyed with linear extrapolation it travels. Default 0. |
 | `waveform` | [`TextWaveform`](#textwaveform) | default `"sine"` |  | The wave's form over one cycle. Default sine. |
 | `wavelength` | `number` | required |  | Units a cycle, above 0 and at most `MAX_RANGE_INDEX` (4096). |
+
+### type: "wiggly"
+
+Each unit's selection wanders between `min_amount` and `max_amount` over time, as After
+Effects' Wiggly selector: smooth value noise over the unit index and time, drawn from
+`seed`. A negative selection acts as a Wave selector's does.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `based_on` | [`TextUnit`](#textunit) | default `"characters"` |  | What it counts: characters (the default), non-space characters, words, or lines. |
+| `correlation` | `number` | default `0.5` |  | How alike neighbouring units move, in `[0, 1]`: 1 moves every unit together and 0 gives each its own sequence. Default 0.5. |
+| `max_amount` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":1}` |  | The largest selection, in `[-1, 1]`. Default 1. |
+| `min_amount` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":-1}` |  | The least selection, in `[-1, 1]`. Default -1. |
+| `seed` | `integer` | default `0` | format uint32 | Draws a different noise. Default 0. |
+| `spatial_phase` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Moves the units across the noise, in units of uncorrelated distance. Default 0. |
+| `temporal_phase` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Moves every unit along its sequence, in wiggles. Default 0. |
+| `wiggles_per_second` | `number` | default `2` |  | How many new random values a second each unit moves through, in `[0, MAX_WIGGLES_PER_SECOND]`; 0 holds them. Default 2. |
 
 ## RangeShape
 

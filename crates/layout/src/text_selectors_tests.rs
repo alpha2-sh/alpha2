@@ -565,3 +565,96 @@ fn headroom_takes_a_waves_extremes() {
     assert_eq!(headroom(-0.5, 0.25, 0.5), 1.5);
     assert_eq!(headroom(0.0, 0.0, 3.0), 1.0);
 }
+
+fn wiggly(correlation: f32, wiggle: f64, seed: u32) -> SampledSelector {
+    SampledSelector::Wiggly {
+        based_on: TextUnit::Characters,
+        min_amount: -0.5,
+        max_amount: 0.75,
+        correlation,
+        spatial_phase: 0.0,
+        wiggle,
+        seed,
+    }
+}
+
+#[test]
+fn wiggly_selections_stay_between_the_amounts() {
+    let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+    for step in 0..400 {
+        for weight in weights(&wiggly(0.3, f64::from(step) * 0.137, 9), 16) {
+            assert!((-0.5..=0.75).contains(&weight), "{weight}");
+            low = low.min(weight);
+            high = high.max(weight);
+        }
+    }
+    assert!(low < -0.3 && high > 0.55, "{low} {high}");
+}
+
+#[test]
+fn a_seed_draws_one_sequence_and_another_seed_a_different_one() {
+    let sequence = |seed| {
+        (0..20)
+            .flat_map(|step| weights(&wiggly(0.5, f64::from(step) * 0.25, seed), 6))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sequence(4), sequence(4));
+    assert_ne!(sequence(4), sequence(5));
+    assert_eq!(super::value_noise(0.0, 0.0, 0), 0.499_476_671_218_872_07);
+}
+
+#[test]
+fn wiggly_selections_are_continuous_across_a_lattice_step() {
+    for seed in [0, 1, 77] {
+        for row in 1..6 {
+            let before = weights(&wiggly(0.3, f64::from(row) - 1e-9, seed), 8);
+            let after = weights(&wiggly(0.3, f64::from(row) + 1e-9, seed), 8);
+            for (before, after) in before.iter().zip(&after) {
+                assert!((before - after).abs() < 1e-6, "{before} {after}");
+            }
+        }
+    }
+}
+
+#[test]
+fn correlation_one_moves_every_unit_together_and_zero_apart() {
+    let together = weights(&wiggly(1.0, 2.6, 3), 8);
+    assert!(
+        together
+            .iter()
+            .all(|weight| weight.to_bits() == together[0].to_bits())
+    );
+    let apart = weights(&wiggly(0.0, 2.6, 3), 8);
+    assert!(
+        apart
+            .windows(2)
+            .any(|pair| pair[0].to_bits() != pair[1].to_bits()),
+        "{apart:?}"
+    );
+}
+
+#[test]
+fn a_wiggly_selector_moves_with_time_unless_its_rate_is_zero() {
+    use alpha2_model::{Animated, TextAnimator, TextSelector};
+    let animator = |wiggles_per_second| TextAnimator {
+        selector: TextSelector::Wiggly {
+            based_on: TextUnit::Characters,
+            min_amount: Animated::Constant { value: -1.0 },
+            max_amount: Animated::Constant { value: 1.0 },
+            wiggles_per_second,
+            correlation: 0.5,
+            temporal_phase: Animated::Constant { value: 0.0 },
+            spatial_phase: Animated::Constant { value: 0.0 },
+            seed: 0,
+        },
+        properties: alpha2_model::TextAnimatorProperties::default(),
+    };
+    let at = |wiggles, ticks| {
+        let sampled =
+            alpha2_eval::sample_text_animators(&[animator(wiggles)], MediaTime::from_ticks(ticks));
+        weights(&sampled[0].selector, 6)
+    };
+    assert_ne!(at(2.0, 0), at(2.0, 30_000));
+    assert_eq!(at(0.0, 0), at(0.0, 30_000));
+    assert_eq!(at(2.0, 60_000), at(1.0, 120_000));
+}

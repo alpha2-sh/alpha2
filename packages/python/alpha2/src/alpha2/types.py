@@ -394,6 +394,9 @@ MAX_TRACKS = 256
 MAX_TRANSITIONS_PER_TRACK = 4096
 """Mirrors `alpha2_model::MAX_TRANSITIONS_PER_TRACK`."""
 
+MAX_WIGGLES_PER_SECOND = 100
+"""Mirrors `alpha2_model::MAX_WIGGLES_PER_SECOND`."""
+
 MIN_ASPECT_RATIO = 0.0001
 """Mirrors `alpha2_model::MIN_ASPECT_RATIO`."""
 
@@ -3633,7 +3636,7 @@ class TextAnimator(TypedDict):
     """
     selector: TextSelector
     """Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a
-    Wave selector's range leaves it.
+    Wave or Wiggly selector's range leaves it.
     """
 
 
@@ -3990,7 +3993,58 @@ class TextSelectorWave(TypedDict):
     """Units a cycle, above 0 and at most `MAX_RANGE_INDEX`."""
 
 
-TextSelector: TypeAlias = "TextSelectorRange | TextSelectorTiming | TextSelectorClass | TextSelectorNth | TextSelectorWave"
+class TextSelectorWiggly(TypedDict):
+    """Each unit's selection wanders between `min_amount` and `max_amount` over time, as After
+    Effects' Wiggly selector: smooth value noise over the unit index and time, drawn from
+    `seed`. A negative selection acts as a Wave selector's does.
+    """
+
+    based_on: NotRequired[TextUnit]
+    """What it counts: characters (the default), non-space characters, words, or lines.
+
+    Default: `"characters"`.
+    """
+    correlation: NotRequired[float]
+    """How alike neighbouring units move, in `[0, 1]`: 1 moves every unit together and 0
+    gives each its own sequence. Default 0.5.
+
+    Default: `0.5`.
+    """
+    max_amount: NotRequired[Animated[float]]
+    """The largest selection, in `[-1, 1]`. Default 1.
+
+    Default: `{"mode":"constant","value":1}`.
+    """
+    min_amount: NotRequired[Animated[float]]
+    """The least selection, in `[-1, 1]`. Default -1.
+
+    Default: `{"mode":"constant","value":-1}`.
+    """
+    seed: NotRequired[int]
+    """Draws a different noise. Default 0.
+
+    Default: `0`.
+    """
+    spatial_phase: NotRequired[Animated[float]]
+    """Moves the units across the noise, in units of uncorrelated distance. Default 0.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    temporal_phase: NotRequired[Animated[float]]
+    """Moves every unit along its sequence, in wiggles. Default 0.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    type: Literal["wiggly"]
+    wiggles_per_second: NotRequired[float]
+    """How many new random values a second each unit moves through, in
+    `[0, MAX_WIGGLES_PER_SECOND]`; 0 holds them. Default 2.
+
+    Default: `2`.
+    """
+
+
+TextSelector: TypeAlias = "TextSelectorRange | TextSelectorTiming | TextSelectorClass | TextSelectorNth | TextSelectorWave | TextSelectorWiggly"
 """How an animator selects characters."""
 
 

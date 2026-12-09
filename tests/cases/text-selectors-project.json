@@ -299,6 +299,35 @@
                   "value": 0.3
                 }
               }
+            },
+            {
+              "selector": {
+                "type": "wiggly",
+                "min_amount": {
+                  "mode": "constant",
+                  "value": -0.6
+                },
+                "max_amount": {
+                  "mode": "constant",
+                  "value": 0.6
+                },
+                "wiggles_per_second": 3,
+                "correlation": 0.25,
+                "seed": 11
+              },
+              "properties": {
+                "scale": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 1.4,
+                    "y": 1.4
+                  }
+                },
+                "tracking": {
+                  "mode": "constant",
+                  "value": 0.05
+                }
+              }
             }
           ]
         }

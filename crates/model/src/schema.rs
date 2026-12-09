@@ -400,6 +400,10 @@ pub fn project_limits_json() -> Value {
         ("MAX_TEXT_ANIMATORS", json!(crate::MAX_TEXT_ANIMATORS)),
         ("MAX_RANGE_INDEX", json!(crate::MAX_RANGE_INDEX)),
         ("MAX_NTH_STEP", json!(crate::MAX_NTH_STEP)),
+        (
+            "MAX_WIGGLES_PER_SECOND",
+            json!(crate::MAX_WIGGLES_PER_SECOND),
+        ),
         ("MIN_RANGE_PERCENT", json!(crate::RANGE_PERCENT.start())),
         ("MAX_RANGE_PERCENT", json!(crate::RANGE_PERCENT.end())),
         (

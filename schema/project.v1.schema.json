@@ -7900,7 +7900,7 @@
         },
         "selector": {
           "$ref": "#/$defs/TextSelector",
-          "description": "Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a\nWave selector's range leaves it."
+          "description": "Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a\nWave or Wiggly selector's range leaves it."
         }
       },
       "required": [
@@ -8622,6 +8622,77 @@
           "required": [
             "type",
             "wavelength"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each unit's selection wanders between `min_amount` and `max_amount` over time, as After\nEffects' Wiggly selector: smooth value noise over the unit index and time, drawn from\n`seed`. A negative selection acts as a Wave selector's does.",
+          "properties": {
+            "based_on": {
+              "$ref": "#/$defs/TextUnit",
+              "default": "characters",
+              "description": "What it counts: characters (the default), non-space characters, words, or lines."
+            },
+            "correlation": {
+              "default": 0.5,
+              "description": "How alike neighbouring units move, in `[0, 1]`: 1 moves every unit together and 0\ngives each its own sequence. Default 0.5.",
+              "format": "float",
+              "type": "number"
+            },
+            "max_amount": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 1.0
+              },
+              "description": "The largest selection, in `[-1, 1]`. Default 1."
+            },
+            "min_amount": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": -1.0
+              },
+              "description": "The least selection, in `[-1, 1]`. Default -1."
+            },
+            "seed": {
+              "default": 0,
+              "description": "Draws a different noise. Default 0.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "spatial_phase": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "Moves the units across the noise, in units of uncorrelated distance. Default 0."
+            },
+            "temporal_phase": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "Moves every unit along its sequence, in wiggles. Default 0."
+            },
+            "type": {
+              "const": "wiggly",
+              "type": "string"
+            },
+            "wiggles_per_second": {
+              "default": 2.0,
+              "description": "How many new random values a second each unit moves through, in\n`[0, MAX_WIGGLES_PER_SECOND]`; 0 holds them. Default 2.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         }

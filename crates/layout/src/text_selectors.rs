@@ -1,5 +1,7 @@
-//! Unit orders of Range selectors and the periodic weights of Wave selectors.
+//! Unit orders of Range selectors, the periodic weights of Wave selectors and the value noise of
+//! Wiggly selectors.
 
+use alpha2_eval::SampledSelector;
 use alpha2_model::{RangeOrder, TextWaveform};
 
 /// One round of the PCG-RXS-M-XS 32-bit output function, as the built-in shaders hash.
@@ -41,18 +43,61 @@ fn permutation(count: u32, seed: u32) -> Vec<u32> {
     places
 }
 
+pub(crate) fn unit_weights(selector: &SampledSelector, units: &[Option<u32>]) -> Vec<f32> {
+    let weight = |unit: u32| match selector {
+        SampledSelector::Nth {
+            step,
+            offset,
+            amount,
+            ..
+        } => {
+            if unit.checked_rem(*step) == Some(*offset) {
+                *amount
+            } else {
+                0.0
+            }
+        }
+        SampledSelector::Wave {
+            waveform,
+            wavelength,
+            phase,
+            min,
+            max,
+            ..
+        } => wave(*waveform, unit, *wavelength, *phase, *min, *max),
+        SampledSelector::Wiggly {
+            min_amount,
+            max_amount,
+            correlation,
+            spatial_phase,
+            wiggle,
+            seed,
+            ..
+        } => {
+            let across =
+                f64::from(unit) * (1.0 - f64::from(*correlation)) + f64::from(*spatial_phase);
+            let noise = value_noise(across, *wiggle, *seed);
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "a selection between the amounts"
+            )]
+            let weight = (f64::from(*min_amount)
+                + (f64::from(*max_amount) - f64::from(*min_amount)) * noise)
+                as f32;
+            weight
+        }
+        SampledSelector::Range { .. }
+        | SampledSelector::Timing { .. }
+        | SampledSelector::Class { .. } => 0.0,
+    };
+    units.iter().map(|unit| unit.map_or(0.0, weight)).collect()
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     reason = "a selection between `min` and `max`"
 )]
-pub(crate) fn wave(
-    waveform: TextWaveform,
-    unit: u32,
-    wavelength: f32,
-    phase: f32,
-    min: f32,
-    max: f32,
-) -> f32 {
+fn wave(waveform: TextWaveform, unit: u32, wavelength: f32, phase: f32, min: f32, max: f32) -> f32 {
     let cycles = f64::from(unit) / f64::from(wavelength) - f64::from(phase);
     let within = cycles - cycles.floor();
     let height = match waveform {
@@ -68,6 +113,28 @@ pub(crate) fn wave(
         TextWaveform::Sawtooth => within,
     };
     (f64::from(min) + (f64::from(max) - f64::from(min)) * height) as f32
+}
+
+/// Value noise in `[0, 1)`: PCG-hashed values on the integer lattice, mixed by smoothstep.
+pub(crate) fn value_noise(across: f64, along: f64, seed: u32) -> f64 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "lattice indices hash modulo 2^32"
+    )]
+    let cell = |at: f64| (at.floor() as i64 as u32, at - at.floor());
+    let ease = |t: f64| t * t * (3.0 - 2.0 * t);
+    let (column, x) = cell(across);
+    let (row, y) = cell(along);
+    let value =
+        |column: u32, row: u32| f64::from(pcg(seed ^ pcg(column ^ pcg(row))) >> 8) / 16_777_216.0;
+    let (x, y) = (ease(x), ease(y));
+    let mix = |row: u32| {
+        let left = value(column, row);
+        left + (value(column.wrapping_add(1), row) - left) * x
+    };
+    let near = mix(row);
+    near + (mix(row.wrapping_add(1)) - near) * y
 }
 
 #[cfg(test)]

@@ -32,6 +32,9 @@ pub const MAX_RANGE_INDEX: f32 = 4_096.0;
 /// Largest `step` of an Nth selector.
 pub const MAX_NTH_STEP: u32 = 4_096;
 
+/// Most wiggles a second of a Wiggly selector.
+pub const MAX_WIGGLES_PER_SECOND: f32 = 100.0;
+
 /// The range a percent Range selector's start, end and offset take.
 pub const RANGE_PERCENT: std::ops::RangeInclusive<f32> = -100.0..=200.0;
 
@@ -417,7 +420,7 @@ pub struct RunTime {
 #[serde(deny_unknown_fields)]
 pub struct TextAnimator {
     /// Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a
-    /// Wave selector's range leaves it.
+    /// Wave or Wiggly selector's range leaves it.
     pub selector: TextSelector,
     /// Applied to each character in proportion to its selection.
     #[serde(default)]
@@ -521,6 +524,37 @@ pub enum TextSelector {
         #[serde(default = "one")]
         max: Animated<f32>,
     },
+    /// Each unit's selection wanders between `min_amount` and `max_amount` over time, as After
+    /// Effects' Wiggly selector: smooth value noise over the unit index and time, drawn from
+    /// `seed`. A negative selection acts as a Wave selector's does.
+    Wiggly {
+        /// What it counts: characters (the default), non-space characters, words, or lines.
+        #[serde(default)]
+        based_on: TextUnit,
+        /// The least selection, in `[-1, 1]`. Default -1.
+        #[serde(default = "minus_one")]
+        min_amount: Animated<f32>,
+        /// The largest selection, in `[-1, 1]`. Default 1.
+        #[serde(default = "one")]
+        max_amount: Animated<f32>,
+        /// How many new random values a second each unit moves through, in
+        /// `[0, MAX_WIGGLES_PER_SECOND]`; 0 holds them. Default 2.
+        #[serde(default = "two")]
+        wiggles_per_second: f32,
+        /// How alike neighbouring units move, in `[0, 1]`: 1 moves every unit together and 0
+        /// gives each its own sequence. Default 0.5.
+        #[serde(default = "half")]
+        correlation: f32,
+        /// Moves every unit along its sequence, in wiggles. Default 0.
+        #[serde(default = "zero")]
+        temporal_phase: Animated<f32>,
+        /// Moves the units across the noise, in units of uncorrelated distance. Default 0.
+        #[serde(default = "zero")]
+        spatial_phase: Animated<f32>,
+        /// Draws a different noise. Default 0.
+        #[serde(default)]
+        seed: u32,
+    },
 }
 
 const fn zero() -> Animated<f32> {
@@ -533,6 +567,18 @@ const fn hundred() -> Animated<f32> {
 
 const fn one() -> Animated<f32> {
     Animated::Constant { value: 1.0 }
+}
+
+const fn minus_one() -> Animated<f32> {
+    Animated::Constant { value: -1.0 }
+}
+
+const fn two() -> f32 {
+    2.0
+}
+
+const fn half() -> f32 {
+    0.5
 }
 
 const fn linear() -> Easing {
@@ -865,6 +911,24 @@ impl TextSelector {
                         .into_iter()
                         .all(|value| valid_scalar_values(value, |value| value.abs() <= 1.0))
             }
+            Self::Wiggly {
+                min_amount,
+                max_amount,
+                wiggles_per_second,
+                correlation,
+                temporal_phase,
+                spatial_phase,
+                ..
+            } => {
+                (0.0..=MAX_WIGGLES_PER_SECOND).contains(wiggles_per_second)
+                    && (0.0..=1.0).contains(correlation)
+                    && [min_amount, max_amount]
+                        .into_iter()
+                        .all(|value| valid_scalar_values(value, |value| value.abs() <= 1.0))
+                    && [temporal_phase, spatial_phase]
+                        .into_iter()
+                        .all(|value| valid_scalar_values(value, |_| true))
+            }
         }
     }
 }
@@ -880,9 +944,11 @@ pub(crate) fn valid_animators(animators: &[TextAnimator], range_only: bool) -> b
         })
 }
 
-/// Whether any value of `animators` has keyframes or data.
+/// Whether any value of `animators` has keyframes or data, or a Wiggly selector moves with time.
 pub(crate) fn animators_have_keyframes(animators: &[TextAnimator]) -> bool {
-    let mut keyed = false;
+    let mut keyed = animators.iter().any(|animator| {
+        matches!(animator.selector, TextSelector::Wiggly { wiggles_per_second, .. } if wiggles_per_second > 0.0)
+    });
     for_each_keyed_animator(animators, "", &mut |_, _| keyed = true);
     keyed
 }
@@ -920,6 +986,27 @@ pub(crate) fn for_each_keyed_animator(
             visit_keyed(&format!("{at}.selector.phase"), phase, visit);
             visit_keyed(&format!("{at}.selector.min"), min, visit);
             visit_keyed(&format!("{at}.selector.max"), max, visit);
+        }
+        if let TextSelector::Wiggly {
+            min_amount,
+            max_amount,
+            temporal_phase,
+            spatial_phase,
+            ..
+        } = &animator.selector
+        {
+            visit_keyed(&format!("{at}.selector.min_amount"), min_amount, visit);
+            visit_keyed(&format!("{at}.selector.max_amount"), max_amount, visit);
+            visit_keyed(
+                &format!("{at}.selector.temporal_phase"),
+                temporal_phase,
+                visit,
+            );
+            visit_keyed(
+                &format!("{at}.selector.spatial_phase"),
+                spatial_phase,
+                visit,
+            );
         }
         let properties = &animator.properties;
         let at = format!("{at}.properties");

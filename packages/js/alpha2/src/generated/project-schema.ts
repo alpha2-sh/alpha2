@@ -386,6 +386,9 @@ export const MAX_TRACKS = 256;
 /** Mirrors `alpha2_model::MAX_TRANSITIONS_PER_TRACK`. */
 export const MAX_TRANSITIONS_PER_TRACK = 4096;
 
+/** Mirrors `alpha2_model::MAX_WIGGLES_PER_SECOND`. */
+export const MAX_WIGGLES_PER_SECOND = 100;
+
 /** Mirrors `alpha2_model::MIN_ASPECT_RATIO`. */
 export const MIN_ASPECT_RATIO = 0.0001;
 
@@ -4740,7 +4743,7 @@ export interface TextAnimator {
   readonly properties?: TextAnimatorProperties;
   /**
    * Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a
-   * Wave selector's range leaves it.
+   * Wave or Wiggly selector's range leaves it.
    */
   readonly selector: TextSelector;
 }
@@ -5215,6 +5218,64 @@ export type TextSelector =
        * Units a cycle, above 0 and at most `MAX_RANGE_INDEX`.
        */
       readonly wavelength: number;
+    }
+  | {
+      /**
+       * What it counts: characters (the default), non-space characters, words, or lines.
+       *
+       * @defaultValue `"characters"`
+       */
+      readonly based_on?: TextUnit;
+      /**
+       * How alike neighbouring units move, in `[0, 1]`: 1 moves every unit together and 0
+       * gives each its own sequence. Default 0.5.
+       *
+       * @defaultValue `0.5`
+       */
+      readonly correlation?: number;
+      /**
+       * The largest selection, in `[-1, 1]`. Default 1.
+       *
+       * @defaultValue `{"mode":"constant","value":1}`
+       */
+      readonly max_amount?: Animated<number>;
+      /**
+       * The least selection, in `[-1, 1]`. Default -1.
+       *
+       * @defaultValue `{"mode":"constant","value":-1}`
+       */
+      readonly min_amount?: Animated<number>;
+      /**
+       * Draws a different noise. Default 0.
+       *
+       * @defaultValue `0`
+       */
+      readonly seed?: number;
+      /**
+       * Moves the units across the noise, in units of uncorrelated distance. Default 0.
+       *
+       * @defaultValue `{"mode":"constant","value":0}`
+       */
+      readonly spatial_phase?: Animated<number>;
+      /**
+       * Moves every unit along its sequence, in wiggles. Default 0.
+       *
+       * @defaultValue `{"mode":"constant","value":0}`
+       */
+      readonly temporal_phase?: Animated<number>;
+      /**
+       * Each unit's selection wanders between `min_amount` and `max_amount` over time, as After
+       * Effects' Wiggly selector: smooth value noise over the unit index and time, drawn from
+       * `seed`. A negative selection acts as a Wave selector's does.
+       */
+      readonly type: "wiggly";
+      /**
+       * How many new random values a second each unit moves through, in
+       * `[0, MAX_WIGGLES_PER_SECOND]`; 0 holds them. Default 2.
+       *
+       * @defaultValue `2`
+       */
+      readonly wiggles_per_second?: number;
     };
 
 /**
