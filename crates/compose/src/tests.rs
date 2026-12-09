@@ -814,6 +814,109 @@ fn a_word_reveal_sweeps_a_range_selector() {
     assert!((rise * font - 27.0).abs() < 1e-3, "{rise}");
 }
 
+fn reveal_selector(reveal: &Value) -> Value {
+    let compiled = compile(&json!({
+        "body": {"type": "text", "text": "One two three", "duration": 3, "reveal": reveal},
+    }));
+    compiled["project"]["sources"][0]["generator"]["style"]["animators"][0]["selector"].clone()
+}
+
+#[test]
+fn a_character_reveal_counts_the_characters_that_are_not_space() {
+    let selector = reveal_selector(&json!({"by": "character"}));
+    assert_eq!(selector["based_on"], "characters_excluding_spaces");
+    assert!(selector.get("easing").is_none(), "{selector}");
+    assert!(selector.get("order").is_none(), "{selector}");
+}
+
+#[test]
+fn a_reveal_takes_its_order_and_seed_to_the_range_selector() {
+    let selector = reveal_selector(&json!({"by": "word", "order": "random", "seed": 7}));
+    assert_eq!(selector["order"], "random");
+    assert_eq!(selector["seed"], 7);
+    let selector = reveal_selector(&json!({"by": "line", "order": "from_center"}));
+    assert_eq!(selector["order"], "from_center");
+    assert!(selector.get("seed").is_none(), "{selector}");
+    let error = compile_error(&json!({
+        "body": {"type": "text", "text": "Hi", "reveal": {"by": "word", "seed": 3}},
+    }));
+    assert!(
+        error.contains("spec.body.reveal.seed: seed is for a random order only"),
+        "{error}"
+    );
+}
+
+#[test]
+fn each_unit_of_a_reveal_changes_along_its_easing() {
+    for (choice, curve) in [
+        (
+            json!("ease-out"),
+            alpha2_model::easing_presets::named("ease-out"),
+        ),
+        (
+            json!("ease-in-out-back"),
+            alpha2_model::easing_presets::named("ease-in-out-back"),
+        ),
+        (json!("steps(4, jump-start)"), None),
+        (json!("steps(3, jump-none)"), None),
+        (
+            json!({"type": "spring", "stiffness": 170, "damping": 12}),
+            None,
+        ),
+    ] {
+        let selector = reveal_selector(&json!({"by": "word", "easing": choice}));
+        let turned: alpha2_model::Easing =
+            serde_json::from_value(selector["easing"].clone()).expect("an easing");
+        let own = curve.unwrap_or_else(|| {
+            let lowered = crate::compile::Context::easing(
+                "x",
+                Some(&serde_json::from_value(choice.clone()).expect("a choice")),
+            );
+            lowered.expect("an easing")
+        });
+        for step in 1..20 {
+            let u = f64::from(step) / 20.0 + 0.013;
+            let shown = 1.0 - turned.apply(1.0 - u);
+            assert!(
+                (shown - own.apply(u)).abs() < 2e-3,
+                "{choice} at {u}: {shown} against {}",
+                own.apply(u)
+            );
+        }
+        assert!(
+            turned.apply(0.0).abs() < 1e-9,
+            "{choice}: a shown unit is unselected"
+        );
+        assert!(
+            (turned.apply(1.0) - 1.0).abs() < 1e-9,
+            "{choice}: a hidden unit is selected"
+        );
+    }
+}
+
+#[test]
+fn a_reveal_refuses_steps_that_leave_a_shown_unit_partly_hidden() {
+    for easing in ["steps(4)", "step-end", "steps(2, jump-both)"] {
+        let error = compile_error(&json!({
+            "body": {"type": "text", "text": "Hi", "reveal": {"by": "word", "easing": easing}},
+        }));
+        assert!(
+            error.contains("spec.body.reveal.easing: a reveal's steps"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_reveal_with_a_spring_lasts_until_the_spring_settles() {
+    let spring = json!({"type": "spring", "stiffness": 170, "damping": 26});
+    let settled = reveal_selector(&json!({"by": "word", "easing": spring, "stagger": 0.1}));
+    let timed =
+        reveal_selector(&json!({"by": "word", "easing": spring, "stagger": 0.1, "duration": 0.2}));
+    assert_eq!(timed["end"]["value"], 2.0);
+    assert!(settled["end"]["value"].as_f64() > Some(2.0), "{settled}");
+}
+
 #[test]
 fn a_counter_holds_each_value_on_the_frame_grid() {
     let compiled = compile(&json!({

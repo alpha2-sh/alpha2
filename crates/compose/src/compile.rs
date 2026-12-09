@@ -1788,7 +1788,7 @@ impl<'a> Context<'a> {
                         0.05 * text.font_px,
                         0.3 * text.font_px
                     )),
-                    "text_animators": text.reveal.map(|reveal| vec![to_json(&reveal_animator(reveal, text.font_px, len))]),
+                    "text_animators": text.reveal.as_ref().map(|reveal| vec![to_json(&reveal_animator(reveal, text.font_px, len))]),
                 })
             }
             Content::Shape(shape) => {
@@ -2610,6 +2610,7 @@ impl<'a> Context<'a> {
                         .map(|color| TextBackground::padded(color, 0.3)),
                     animators: text
                         .reveal
+                        .as_ref()
                         .map(|reveal| vec![reveal_animator(reveal, font_px, slot.len)])
                         .unwrap_or_default(),
                     ..TextStyle::default()
@@ -4306,9 +4307,9 @@ impl Ramp {
 
 /// The Range animator that reveals a text unit by unit: unit `i` is fully selected (hidden, and
 /// moved down by the rise) until `i * stagger`, and unselected `duration` later. The selector's
-/// offset sweeps linearly, so each unit changes at a constant rate.
+/// offset sweeps linearly, so each unit changes at a constant rate before the easing.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-fn reveal_animator(reveal: RevealPrim, font_px: f32, len: i64) -> TextAnimator {
+fn reveal_animator(reveal: &RevealPrim, font_px: f32, len: i64) -> TextAnimator {
     let stagger = reveal.stagger as f64;
     let width = reveal.duration as f64 / stagger;
     let offset = |picture: f64| (picture / stagger - width + 0.5) as f32;
@@ -4327,14 +4328,33 @@ fn reveal_animator(reveal: RevealPrim, font_px: f32, len: i64) -> TextAnimator {
             ]),
             shape: RangeShape::RampUp,
             amount: constant(1.0),
-            easing: alpha2_model::Easing::Linear,
-            order: alpha2_model::RangeOrder::Forward,
-            seed: 0,
+            easing: turned(&reveal.easing),
+            order: reveal.order,
+            seed: reveal.seed,
         },
         properties: TextAnimatorProperties {
             opacity: Some(constant(0.0)),
             offset: (reveal.rise > 0.0).then(|| constant(Vec2::new(0.0, reveal.rise / font_px))),
             ..TextAnimatorProperties::default()
+        },
+    }
+}
+
+fn turned(easing: &alpha2_model::Easing) -> alpha2_model::Easing {
+    use alpha2_model::{Easing, StepPosition, Steps};
+    match easing {
+        Easing::Linear => Easing::Linear,
+        Easing::CubicBezier(curve) => Easing::CubicBezier(curve.reversed()),
+        Easing::Steps(steps) => Easing::Steps(Steps {
+            count: steps.count,
+            position: match steps.position {
+                StepPosition::Start => StepPosition::End,
+                StepPosition::End => StepPosition::Start,
+                position @ (StepPosition::None | StepPosition::Both) => position,
+            },
+        }),
+        Easing::Points { points } => Easing::Points {
+            points: alpha2_model::easing_points_reversed(points),
         },
     }
 }

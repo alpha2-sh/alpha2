@@ -1156,10 +1156,14 @@ def Reveal(
     stagger: float | None = None,
     duration: float | None = None,
     distance: float | None = None,
+    easing: str | Mapping[str, Any] | None = None,
+    order: str | None = None,
+    seed: int | None = None,
 ) -> dict[str, Any]:
-    """A :func:`Text` ``reveal`` by ``word`` or ``line``: each unit fades in (``kind="rise"``
-    also moves it up ``distance`` pixels) over ``duration`` seconds, ``stagger`` seconds after the
-    one before."""
+    """A :func:`Text` ``reveal`` by ``character``, ``word`` or ``line``: each unit fades in
+    (``kind="rise"`` also moves it up ``distance`` pixels) over ``duration`` seconds along
+    ``easing``, ``stagger`` seconds after the one before. ``order`` is ``forward``, ``reverse``,
+    ``from_center``, ``from_edges`` or ``random`` (drawn from ``seed``)."""
     return cast(
         "dict[str, Any]",
         _plain(
@@ -1169,6 +1173,9 @@ def Reveal(
                 "stagger": stagger,
                 "duration": duration,
                 "distance": distance,
+                "easing": easing,
+                "order": order,
+                "seed": seed,
             }
         ),
     )
