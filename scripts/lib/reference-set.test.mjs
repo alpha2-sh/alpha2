@@ -454,6 +454,10 @@ test("an effect is listed under its compose name and its full id", () => {
     /Compose name: `blur`\./,
   );
   assert.match(text, /\[`EffectUse`\]\(\.\.\/compose\/motion\.md#effectuse\)/);
+  assert.match(
+    text,
+    /^A host may also register its own effects as WGSL .*`time\(\)`.*`progress\(\)`/m,
+  );
   const [effects] = topicIndex("effects", groups).groups;
   assert.equal(effects.file, "effects/effects.md");
   assert.deepEqual(

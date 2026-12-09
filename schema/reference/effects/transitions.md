@@ -4,6 +4,8 @@ The built-in transitions of the groups Classic, Wipes, Shapes, Zoom & Blur, with
 
 In a compose spec a transition is a [`Transition`](../compose/containers.md#transition) with `type` set to the compose name each entry gives and its parameters under `params`.
 
+A host may also register its own transitions as WGSL (runtime effects), which a document names the same way, by `id` and `version`. Their body reads its parameters as `params.<name>` and may call `time()` (seconds) and `time_ticks()` (exact ticks) of the time its parameters are sampled at, `resolution()`, `ratio()`, `render_scale()` and, in a transition, `progress()`, `from_color(uv)` and `to_color(uv)`; parameter types are `float`, `vec2`, `vec4`, `color`, `enum` and `bool`. The repository's `docs/runtime-effects.md` states the whole contract, with an example that moves by `time()`.
+
 Generated from `schema/effects.v1.json`; see [the set's README](../README.md).
 
 ## alpha2.transition.fade

@@ -619,6 +619,10 @@ const CATALOG_KINDS = {
   },
 };
 
+function runtimeNote(noun) {
+  return `A host may also register its own ${noun}s as WGSL (runtime effects), which a document names the same way, by \`id\` and \`version\`. Their body reads its parameters as \`params.<name>\` and may call \`time()\` (seconds) and \`time_ticks()\` (exact ticks) of the time its parameters are sampled at, \`resolution()\`, \`ratio()\`, \`render_scale()\` and, in a transition, \`progress()\`, \`from_color(uv)\` and \`to_color(uv)\`; parameter types are \`float\`, \`vec2\`, \`vec4\`, \`color\`, \`enum\` and \`bool\`. The repository's \`docs/runtime-effects.md\` states the whole contract, with an example that moves by \`time()\`.`;
+}
+
 function float32(value) {
   if (typeof value !== "number") return value;
   for (let digits = 1; digits <= 17; digits += 1) {
@@ -729,7 +733,10 @@ export function renderEffectsTopic(catalog, files, placements) {
       id: spec.id,
       title: spec.title,
       summary: `The built-in ${kind.noun}s of the groups ${groups.join(", ")}, with their parameters.`,
-      intro: kind.use((name) => placements.link(file, name)),
+      intro: [
+        kind.use((name) => placements.link(file, name)),
+        runtimeNote(kind.noun),
+      ].join("\n\n"),
       file,
       sections: groups
         .flatMap((group) => items.filter((item) => item.group === group))
