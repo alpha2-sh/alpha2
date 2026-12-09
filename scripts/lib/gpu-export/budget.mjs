@@ -6,9 +6,12 @@ import { join } from "node:path";
 
 import { align, assertEqual, FRAMES, HEIGHT, WIDTH } from "./harness.mjs";
 
-export function budgetChecks(harness, { gpu, projectPath, assets, baseline }) {
-  const { check, runExport, scratch } = harness;
-  check("the encoder surface pool stays inside its budget", () => {
+export async function budgetChecks(
+  harness,
+  { gpu, project, assets, baseline, session },
+) {
+  const { check, scratch } = harness;
+  await check("the encoder surface pool stays inside its budget", () => {
     const performance = baseline.result.performance;
     const budget = performance.gpuEncodeBudget;
     if (!budget) throw new Error("gpuEncodeBudget was never reported");
@@ -47,66 +50,74 @@ export function budgetChecks(harness, { gpu, projectPath, assets, baseline }) {
   const minimumBudget =
     Math.ceil(WIDTH * HEIGHT * 1.5) * gpu.planeRingSlots +
     Math.ceil(codedBytes) * (2 + gpu.retainedSurfaces);
-  check("the smallest budget degrades to a rendezvous channel", () => {
-    const degraded = runExport({
-      project: projectPath,
-      assets,
-      output: join(scratch, "degraded.mp4"),
-      env: { ALPHA2_EXPORT_IN_FLIGHT_BYTES: String(minimumBudget) },
-      extra: ["--input-policy", "gpu-required"],
-    });
-    if (degraded.status !== 0) {
-      throw new Error(
-        `the degraded export failed (${degraded.status}): ${degraded.stderr.slice(-2000)}`,
+  await check(
+    "the smallest budget degrades to a rendezvous channel",
+    async () => {
+      const degraded = await harness.exportOn(session, {
+        project,
+        assets,
+        output: join(scratch, "degraded.mp4"),
+        settings: {
+          inputPolicy: "gpu-required",
+          memory: { inFlightBytes: minimumBudget },
+        },
+      });
+      if (!degraded.ok) {
+        throw new Error(
+          `the degraded export failed (${degraded.error.code}: ${degraded.error.message}): ${degraded.stderr.slice(-2000)}`,
+        );
+      }
+      const performance = degraded.result.performance;
+      assertEqual(performance.encodeChannelDepth, 0, "encodeChannelDepth");
+      assertEqual(
+        performance.gpuEncodeBudget.reservedBytes,
+        minimumBudget,
+        "gpuEncodeBudget.reservedBytes",
       );
-    }
-    const performance = degraded.result.performance;
-    assertEqual(performance.encodeChannelDepth, 0, "encodeChannelDepth");
-    assertEqual(
-      performance.gpuEncodeBudget.reservedBytes,
-      minimumBudget,
-      "gpuEncodeBudget.reservedBytes",
-    );
-    if (performance.encoderSurfaceLeasePeak > 2) {
-      throw new Error(
-        `a rendezvous channel held ${performance.encoderSurfaceLeasePeak} surfaces; at most two can be leased`,
-      );
-    }
-    if (
-      performance.encoderFramesAllocated >
-      performance.gpuEncodeBudget.surfaceCeiling
-    ) {
-      throw new Error(
-        `a rendezvous channel allocated ${performance.encoderFramesAllocated} surfaces, over its ceiling`,
-      );
-    }
-    // A rendezvous hand-off waits for the encoder's take, not for a stall-check interval.
-    const waits = performance.encodeBackpressureCount;
-    if (waits > 0 && performance.encodeQueueWaitMs / waits >= 125) {
-      throw new Error(
-        `a rendezvous hand-off waited ${(performance.encodeQueueWaitMs / waits).toFixed(1)} ms on average ` +
-          `(encodeQueueWaitMs ${performance.encodeQueueWaitMs.toFixed(1)} over ${waits} busy hand-offs)`,
-      );
-    }
-  });
+      if (performance.encoderSurfaceLeasePeak > 2) {
+        throw new Error(
+          `a rendezvous channel held ${performance.encoderSurfaceLeasePeak} surfaces; at most two can be leased`,
+        );
+      }
+      if (
+        performance.encoderFramesAllocated >
+        performance.gpuEncodeBudget.surfaceCeiling
+      ) {
+        throw new Error(
+          `a rendezvous channel allocated ${performance.encoderFramesAllocated} surfaces, over its ceiling`,
+        );
+      }
+      // A rendezvous hand-off waits for the encoder's take, not for a stall-check interval.
+      const waits = performance.encodeBackpressureCount;
+      if (waits > 0 && performance.encodeQueueWaitMs / waits >= 125) {
+        throw new Error(
+          `a rendezvous hand-off waited ${(performance.encodeQueueWaitMs / waits).toFixed(1)} ms on average ` +
+            `(encodeQueueWaitMs ${performance.encodeQueueWaitMs.toFixed(1)} over ${waits} busy hand-offs)`,
+        );
+      }
+    },
+  );
 
-  check(
+  await check(
     "a budget below that minimum refuses when the GPU path is required",
-    () => {
+    async () => {
       const output = join(scratch, "short.mp4");
-      const refused = runExport({
-        project: projectPath,
+      const refused = await harness.exportOn(session, {
+        project,
         assets,
         output,
-        env: { ALPHA2_EXPORT_IN_FLIGHT_BYTES: String(minimumBudget - 1) },
-        extra: ["--input-policy", "gpu-required"],
+        settings: {
+          inputPolicy: "gpu-required",
+          memory: { inFlightBytes: minimumBudget - 1 },
+        },
       });
-      if (refused.status === 0) {
+      if (refused.ok) {
         throw new Error(
           "an export whose budget cannot hold the GPU path succeeded",
         );
       }
-      const reported = `${refused.stdout}${refused.stderr}`;
+      assertEqual(refused.error.code, "GPU_OUTPUT_UNAVAILABLE", "error.code");
+      const reported = `${refused.error.message}\n${refused.stderr}`;
       if (
         !reported.includes("GPU-resident output is required but unavailable") ||
         !reported.includes("cannot hold the GPU path's plane ring")

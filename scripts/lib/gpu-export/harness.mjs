@@ -5,6 +5,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { hostCommand } from "../host-command.mjs";
 import { readFrames, encodeFrame } from "../host-frames.mjs";
 import { hostGpuError } from "../host-gpu-errors.mjs";
+import { openServeClient } from "./serve-client.mjs";
 
 export const root = resolve(import.meta.dirname, "..", "..", "..");
 // Enough that a cancel lands with the pipeline full rather than during ramp-up.
@@ -30,14 +31,64 @@ export function createHarness(options, scratch) {
     get failures() {
       return failures;
     },
-    check(name, body) {
+    async check(name, body) {
+      const started = performance.now();
       try {
-        body();
-        process.stdout.write(`ok ${name}\n`);
+        await body();
+        process.stdout.write(`ok ${name}${elapsedSince(started)}\n`);
       } catch (error) {
         failures += 1;
-        process.stdout.write(`FAIL ${name}\n  ${error.message}\n`);
+        process.stdout.write(
+          `FAIL ${name}${elapsedSince(started)}\n  ${error.message}\n`,
+        );
       }
+    },
+    skip(name, reason) {
+      process.stdout.write(
+        `skip ${name}: ${reason}${elapsedSince(performance.now())}\n`,
+      );
+    },
+    async exportOn(
+      session,
+      {
+        project,
+        assets,
+        output,
+        codec = harness.videoCodec,
+        audio = false,
+        startTicks = 0,
+        endTicks = 120_000,
+        frameRate = { num: FRAMES, den: 1 },
+        settings = {},
+      },
+    ) {
+      rmSync(output, { force: true });
+      const { answer, stderr } = await session.request({
+        operation: "export",
+        requestId: basename(output, extname(output)),
+        project,
+        assets,
+        startTicks,
+        endTicks,
+        frameRate,
+        includeAudio: audio,
+        videoCodec: codec,
+        output,
+        ...settings,
+      });
+      const gpuError = hostGpuError(withoutStartReport(stderr));
+      if (gpuError !== null) {
+        throw new Error(
+          `the export of ${basename(output)} reported ${gpuError}: ${stderr.slice(-1000)}`,
+        );
+      }
+      return {
+        ok: answer.ok === true,
+        result: answer.ok === true ? (answer.result ?? {}) : {},
+        error: answer.ok === true ? null : (answer.error ?? {}),
+        answer,
+        stderr,
+      };
     },
     capabilities() {
       const { answer, stdout, stderr } = harness.serve(capabilitiesRequest());
@@ -187,6 +238,51 @@ child.on("exit", (code, signal) => process.exit(code ?? (signal === null ? 1 : 1
   };
   return harness;
 }
+
+/** The ` (X.XXs)` every result line ends with. */
+export function elapsedSince(started) {
+  return ` (${((performance.now() - started) / 1000).toFixed(2)}s)`;
+}
+
+/**
+ * Opens a serve session, runs `body` on it, then closes it and checks that it exited 0 with no
+ * GPU error or failed teardown after its last answer.
+ *
+ * @template T
+ * @param {any} harness
+ * @param {{ name: string, env?: NodeJS.ProcessEnv }} options
+ * @param {(session: ReturnType<typeof openServeClient>) => Promise<T>} body
+ * @returns {Promise<T>}
+ */
+export async function withServeSession(harness, { name, env = {} }, body) {
+  const session = openServeClient(harness.options.host, {
+    env,
+    timeoutMs: TIMEOUT_MS,
+  });
+  try {
+    return await body(session);
+  } finally {
+    await harness.check(`${name} ends cleanly`, async () => {
+      const exit = await session.close();
+      const tail = withoutStartReport(exit.stderr);
+      const problem =
+        hostGpuError(tail) ?? tail.match(TEARDOWN_PROBLEM)?.[0] ?? null;
+      if (problem !== null) {
+        throw new Error(
+          `after its last answer it reported ${problem}: ${exit.stderr.slice(-1000)}`,
+        );
+      }
+      if (exit.code !== 0) {
+        throw new Error(
+          `it exited ${exit.code ?? exit.signal}, expected 0: ${exit.allStderr.slice(-1000)}`,
+        );
+      }
+    });
+  }
+}
+
+export const TEARDOWN_PROBLEM =
+  /^.*(?:left running|panicked|cleanup failed|unknown parked decoder surfaces).*$/m;
 
 export function assertEqual(actual, expected, label) {
   if (actual !== expected) {
