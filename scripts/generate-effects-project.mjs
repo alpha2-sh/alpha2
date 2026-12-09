@@ -243,6 +243,18 @@ const EFFECTS = [
       },
     },
   ],
+  [
+    "glint",
+    {
+      params: {
+        threshold: float(0.5),
+        arms: choice(2),
+        length: float(0.2),
+        angle: float(15),
+        color: color([1, 0.85, 0.6, 1]),
+      },
+    },
+  ],
 ];
 
 /** @type {[string, EffectSettings?][]} */

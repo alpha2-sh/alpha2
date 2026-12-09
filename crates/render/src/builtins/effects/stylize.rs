@@ -7,7 +7,7 @@ use alpha2_shaders::{
 
 use crate::EffectDef;
 use crate::builtins::{
-    DROP_SHADOW_ID, boolean, choice, color, degrees, float, float_step, glow_definition,
+    DROP_SHADOW_ID, GLINT_ID, boolean, choice, color, degrees, float, float_step, glow_definition,
     simple_effect, vec2_range,
 };
 
@@ -276,6 +276,7 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
             "Repaints the picture in flat, painterly patches while keeping edges sharp, using a \
              Kuwahara filter. Alpha is filtered with the color.",
         ),
+        glint_definition(),
     ]
 }
 
@@ -403,4 +404,50 @@ fn letterbox_definition() -> EffectDef {
          transparent areas included. It is applied before the clip's transform, so the bars \
          scale with the clip.",
     )
+}
+
+pub(crate) fn glint_definition() -> EffectDef {
+    EffectDef {
+        id: GLINT_ID.into(),
+        ..simple_effect(
+            "glint",
+            EXPANDED_EFFECT,
+            vec![
+                float("threshold", 0.7, 0.0, 1.0).describe(
+                    "Channel value, from 0 to 1 on sRGB-encoded values, above which a channel \
+                     throws streaks; 0 makes the whole picture streak, 1 none of it.",
+                ),
+                float("knee", 0.1, 0.0, 1.0).describe(
+                    "Width of brightness over which the streaks fade in around `threshold`, \
+                     starting half of it below; 0 is a hard threshold.",
+                ),
+                choice("arms", 1, &["two", "four", "six", "eight"]).describe(
+                    "Number of streaks from each bright point, in opposite pairs spaced evenly \
+                     around the circle.",
+                ),
+                float_step("length", 0.15, 0.0, 0.5, 0.001).describe(
+                    "Twice the standard deviation of each streak's falloff, as a fraction of \
+                     the picture's shorter side; 0 adds the bright parts without streaks.",
+                ),
+                degrees("angle", 0.0, -360.0, 360.0).describe(
+                    "Direction of the first pair of streaks in degrees, counter-clockwise on \
+                     screen from horizontal: 0 is horizontal, 45 a diagonal.",
+                ),
+                float("intensity", 2.0, 0.0, 10.0).describe(
+                    "Strength of the streaks added back: 0 adds nothing, higher values brighten \
+                     them, clipped at white.",
+                ),
+                color("color", [1.0, 1.0, 1.0, 1.0]).describe(
+                    "Tint of the streaks, its alpha a strength; white keeps the picture's own \
+                     colours.",
+                ),
+            ],
+        )
+        .describe(
+            "Adds star-shaped streaks of light across the bright parts, like a star filter on a \
+             lens: what each sRGB-encoded channel has above `threshold` is blurred along each \
+             arm's line, tinted by `color` and added back. Alpha is kept, so the streaks do not \
+             spread into transparent areas.",
+        )
+    }
 }

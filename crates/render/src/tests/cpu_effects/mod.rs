@@ -591,6 +591,46 @@ fn glow_knee_and_color_match() {
 }
 
 #[test]
+fn glint_matches() {
+    let parity = Parity::new();
+    let card = parity.picture(size(), &test_card(size(), false));
+    let glint = |threshold, knee, arms, length, angle, color: [f32; 4]| {
+        vec![
+            ("threshold", float(threshold)),
+            ("knee", float(knee)),
+            ("arms", ParamValue::Enum(arms)),
+            ("length", float(length)),
+            ("angle", float(angle)),
+            ("intensity", float(3.0)),
+            ("color", ParamValue::Color(color)),
+        ]
+    };
+    check_effect(
+        &parity,
+        &card,
+        &effect("glint"),
+        &[
+            (Vec::new(), Tolerance::Edges),
+            (glint(0.3, 0.2, 0, 0.3, 30.0, [1.0; 4]), Tolerance::Edges),
+            (
+                glint(0.0, 0.0, 3, 0.5, -45.0, [1.0, 0.5, 0.0, 1.0]),
+                Tolerance::Edges,
+            ),
+            (
+                glint(0.6, 1.0, 2, 0.05, 200.0, [0.2, 0.4, 1.0, 0.5]),
+                Tolerance::Edges,
+            ),
+            (glint(1.0, 0.0, 1, 0.0, 0.0, [1.0; 4]), Tolerance::Edges),
+            (
+                vec![("intensity", float(10.0)), ("threshold", float(0.4))],
+                Tolerance::Edges,
+            ),
+        ],
+        EffectRuntime::default(),
+    );
+}
+
+#[test]
 fn track_matte_matches() {
     let parity = Parity::new();
     let card = parity.picture(size(), &test_card(size(), false));

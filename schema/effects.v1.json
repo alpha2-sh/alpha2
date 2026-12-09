@@ -2678,6 +2678,119 @@
       "version": 1
     },
     {
+      "description": "Adds star-shaped streaks of light across the bright parts, like a star filter on a lens: what each sRGB-encoded channel has above `threshold` is blurred along each arm's line, tinted by `color` and added back. Alpha is kept, so the streaks do not spread into transparent areas.",
+      "group": "Stylize",
+      "id": "alpha2.effect.glint",
+      "inputs": [],
+      "kind": "effect",
+      "label": "Glint",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.699999988079071,
+          "description": "Channel value, from 0 to 1 on sRGB-encoded values, above which a channel throws streaks; 0 makes the whole picture streak, 1 none of it.",
+          "enumValues": [],
+          "label": "Threshold",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "threshold",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.10000000149011612,
+          "description": "Width of brightness over which the streaks fade in around `threshold`, starting half of it below; 0 is a hard threshold.",
+          "enumValues": [],
+          "label": "Knee",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "knee",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": false,
+          "default": 1,
+          "description": "Number of streaks from each bright point, in opposite pairs spaced evenly around the circle.",
+          "enumValues": [
+            "two",
+            "four",
+            "six",
+            "eight"
+          ],
+          "label": "Arms",
+          "max": null,
+          "min": null,
+          "name": "arms",
+          "step": null,
+          "type": "enum",
+          "unit": "enum"
+        },
+        {
+          "animatable": true,
+          "default": 0.15000000596046448,
+          "description": "Twice the standard deviation of each streak's falloff, as a fraction of the picture's shorter side; 0 adds the bright parts without streaks.",
+          "enumValues": [],
+          "label": "Length",
+          "max": 0.5,
+          "min": 0.0,
+          "name": "length",
+          "step": 0.0010000000474974513,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "description": "Direction of the first pair of streaks in degrees, counter-clockwise on screen from horizontal: 0 is horizontal, 45 a diagonal.",
+          "enumValues": [],
+          "label": "Angle",
+          "max": 360.0,
+          "min": -360.0,
+          "name": "angle",
+          "step": 1.0,
+          "type": "float",
+          "unit": "degrees"
+        },
+        {
+          "animatable": true,
+          "default": 2.0,
+          "description": "Strength of the streaks added back: 0 adds nothing, higher values brighten them, clipped at white.",
+          "enumValues": [],
+          "label": "Intensity",
+          "max": 10.0,
+          "min": 0.0,
+          "name": "intensity",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "description": "Tint of the streaks, its alpha a strength; white keeps the picture's own colours.",
+          "enumValues": [],
+          "label": "Color",
+          "max": null,
+          "min": null,
+          "name": "color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        }
+      ],
+      "resources": [],
+      "version": 1
+    },
+    {
       "description": "Breaks the picture into flat blocks, each filled with the color at its centre, as squares or hexagons.",
       "group": "Distort",
       "id": "alpha2.effect.pixelate",

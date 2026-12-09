@@ -678,6 +678,51 @@ fn wave_warp_square_and_noise_shift_whole_bands() {
 }
 
 #[test]
+fn glint_streaks_a_bright_point_along_its_arms_only() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(64, 64).expect("non-zero size");
+    let mut pixels = solid(size, [0, 0, 0, 255]);
+    for (x, y) in (31..33_u32).flat_map(|x| (31..33_u32).map(move |y| (x, y))) {
+        let index = ((y * 64 + x) * 4) as usize;
+        pixels[index..index + 3].copy_from_slice(&[255; 3]);
+    }
+    let glint = |arms: u32, angle: f32| {
+        render_builtin_effect(
+            &renderer,
+            "alpha2.effect.glint",
+            size,
+            &pixels,
+            &EffectParams::new()
+                .with("threshold", ParamValue::Float(0.5))
+                .with("arms", ParamValue::Enum(arms))
+                .with("length", ParamValue::Float(0.2))
+                .with("angle", ParamValue::Float(angle))
+                .with("intensity", ParamValue::Float(10.0))
+                .with("color", ParamValue::Color([1.0, 0.0, 0.0, 1.0])),
+        )
+    };
+    let at = |out: &[u8], x: u32, y: u32| {
+        let index = ((y * 64 + x) * 4) as usize;
+        [out[index], out[index + 1], out[index + 2], out[index + 3]]
+    };
+    let two = glint(0, 0.0);
+    assert!(at(&two, 40, 32)[0] > 0, "a streak to the right");
+    assert!(at(&two, 23, 32)[0] > 0, "and one to the left");
+    assert_eq!(at(&two, 32, 40), [0, 0, 0, 255], "none downward");
+    assert_eq!(&at(&two, 40, 32)[1..3], [0, 0], "the streak takes the tint");
+    let four = glint(1, 0.0);
+    assert!(at(&four, 32, 40)[0] > 0, "four arms add a vertical pair");
+    assert_eq!(at(&four, 40, 40), [0, 0, 0, 255], "but not the diagonals");
+    let turned = glint(0, 90.0);
+    assert!(
+        at(&turned, 32, 40)[0] > 0,
+        "90 degrees turns the pair upright"
+    );
+    assert_eq!(at(&turned, 40, 32), [0, 0, 0, 255], "leaving the row dark");
+}
+
+#[test]
 fn pixelate_fills_each_square_block_with_its_centre() {
     let _lock = gpu_test_lock();
     let renderer = builtin_renderer();
@@ -1360,6 +1405,17 @@ fn contact_sheet_extensions() -> Vec<(&'static str, &'static str, EffectParams<'
                 .with("amplitude", ParamValue::Float(0.08))
                 .with("wavelength", ParamValue::Float(0.25))
                 .with("angle", ParamValue::Float(90.0)),
+        ),
+        (
+            "alpha2.effect.glint",
+            "alpha2.effect.glint",
+            EffectParams::new()
+                .with("threshold", ParamValue::Float(0.5))
+                .with("arms", ParamValue::Enum(1))
+                .with("length", ParamValue::Float(0.5))
+                .with("angle", ParamValue::Float(30.0))
+                .with("intensity", ParamValue::Float(6.0))
+                .with("color", ParamValue::Color([1.0, 0.8, 0.5, 1.0])),
         ),
     ]
 }

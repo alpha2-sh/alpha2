@@ -67,6 +67,16 @@
     "alpha2.effect.gaussian-blur": {
       "unrecorded": true
     },
+    "alpha2.effect.glint": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
     "alpha2.effect.glitch": {
       "unrecorded": true
     },

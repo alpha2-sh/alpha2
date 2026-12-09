@@ -521,6 +521,21 @@ export const BUILTIN_EFFECT_RULES: Readonly<
     resources: [],
     params: { radius: { type: "float", min: 0, max: 0.014999999664723873 } },
   },
+  "alpha2.effect.glint": {
+    version: 1,
+    kind: "effect",
+    inputs: [],
+    resources: [],
+    params: {
+      threshold: { type: "float", min: 0, max: 1 },
+      knee: { type: "float", min: 0, max: 1 },
+      arms: { type: "enum", choices: 4 },
+      length: { type: "float", min: 0, max: 0.5 },
+      angle: { type: "float", min: -360, max: 360 },
+      intensity: { type: "float", min: 0, max: 10 },
+      color: { type: "color" },
+    },
+  },
   "alpha2.effect.pixelate": {
     version: 1,
     kind: "effect",

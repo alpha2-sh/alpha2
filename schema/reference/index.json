@@ -2669,6 +2669,14 @@
               "refers_to": []
             },
             {
+              "name": "alpha2.effect.glint",
+              "also": [
+                "glint"
+              ],
+              "summary": "Glint (Stylize): Adds star-shaped streaks of light across the bright parts, like a star filter on a lens: what each sRGB-encoded channel has above `threshold` is blurred along each arm's line, tinted by `color` and added back.",
+              "refers_to": []
+            },
+            {
               "name": "alpha2.effect.pixelate",
               "also": [
                 "pixelate"

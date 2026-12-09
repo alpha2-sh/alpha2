@@ -19,7 +19,7 @@ mod transitions;
 pub(crate) use effects::blur::{
     directional_blur_definition, tilt_shift_definition, unsharp_mask_definition,
 };
-pub(crate) use effects::stylize::drop_shadow_definition;
+pub(crate) use effects::stylize::{drop_shadow_definition, glint_definition};
 
 /// Stable identifier of the built-in chroma-key effect.
 pub const CHROMA_KEY_ID: &str = "alpha2.effect.chroma-key";
@@ -38,6 +38,9 @@ pub(crate) const GLOW_THRESHOLD_ID: &str = "alpha2.internal.glow-threshold";
 
 /// Internal stable identifier of glow's two-input combining pass.
 pub(crate) const GLOW_COMBINE_ID: &str = "alpha2.internal.glow-combine";
+
+/// Stable identifier of the built-in glint: streaks of light across the bright parts.
+pub(crate) const GLINT_ID: &str = "alpha2.effect.glint";
 
 /// Stable identifier of the built-in directional (one-axis Gaussian) blur.
 pub(crate) const DIRECTIONAL_BLUR_ID: &str = "alpha2.effect.directional-blur";
@@ -333,7 +336,7 @@ fn glow_combine_definition() -> EffectDef {
         kind: EffectKind::Transition,
         inputs: Vec::new(),
         params: vec![
-            float("intensity", 0.8, 0.0, 3.0),
+            float("intensity", 0.8, 0.0, 10.0),
             color("color", [1.0, 1.0, 1.0, 1.0]),
         ],
         resources: Vec::new(),

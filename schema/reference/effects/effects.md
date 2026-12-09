@@ -586,6 +586,22 @@ Repaints the picture in flat, painterly patches while keeping edges sharp, using
 |---|---|---|---|---|---|---|---|---|---|
 | `radius` | Radius | `float` | 0 to 0.015 | 0.0005 | `0.004` | normalized | yes |  | Size of the brush patches, as a fraction of the picture's height; 0 leaves the picture as it is. |
 
+## alpha2.effect.glint
+
+Glint, in the group Stylize, version 1. Compose name: `glint`.
+
+Adds star-shaped streaks of light across the bright parts, like a star filter on a lens: what each sRGB-encoded channel has above `threshold` is blurred along each arm's line, tinted by `color` and added back. Alpha is kept, so the streaks do not spread into transparent areas.
+
+| Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `threshold` | Threshold | `float` | 0 to 1 | 0.01 | `0.7` | normalized | yes |  | Channel value, from 0 to 1 on sRGB-encoded values, above which a channel throws streaks; 0 makes the whole picture streak, 1 none of it. |
+| `knee` | Knee | `float` | 0 to 1 | 0.01 | `0.1` | normalized | yes |  | Width of brightness over which the streaks fade in around `threshold`, starting half of it below; 0 is a hard threshold. |
+| `arms` | Arms | `enum` |  |  | `1` | enum | no | `two` (0), `four` (1), `six` (2), `eight` (3) | Number of streaks from each bright point, in opposite pairs spaced evenly around the circle. |
+| `length` | Length | `float` | 0 to 0.5 | 0.001 | `0.15` | normalized | yes |  | Twice the standard deviation of each streak's falloff, as a fraction of the picture's shorter side; 0 adds the bright parts without streaks. |
+| `angle` | Angle | `float` | -360 to 360 | 1 | `0` | degrees | yes |  | Direction of the first pair of streaks in degrees, counter-clockwise on screen from horizontal: 0 is horizontal, 45 a diagonal. |
+| `intensity` | Intensity | `float` | 0 to 10 | 0.01 | `2` | normalized | yes |  | Strength of the streaks added back: 0 adds nothing, higher values brighten them, clipped at white. |
+| `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  | Tint of the streaks, its alpha a strength; white keeps the picture's own colours. |
+
 ## alpha2.effect.pixelate
 
 Pixelate, in the group Distort, version 1. Compose name: `pixelate`.
