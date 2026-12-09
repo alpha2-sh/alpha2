@@ -96933,6 +96933,458 @@
     }
   },
   {
+    "name": "text-animator-nth-and-wave-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "nth",
+                      "based_on": "characters_excluding_spaces",
+                      "step": 3,
+                      "offset": 2,
+                      "amount": {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": 0,
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          },
+                          {
+                            "time": 4000,
+                            "value": 1,
+                            "interpolation": {
+                              "type": "hold"
+                            }
+                          }
+                        ]
+                      }
+                    },
+                    "properties": {
+                      "scale": {
+                        "mode": "constant",
+                        "value": {
+                          "x": 1.3,
+                          "y": 1.3
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "selector": {
+                      "type": "nth",
+                      "step": 2
+                    },
+                    "properties": {
+                      "opacity": {
+                        "mode": "constant",
+                        "value": 0
+                      }
+                    }
+                  },
+                  {
+                    "selector": {
+                      "type": "wave",
+                      "waveform": "triangle",
+                      "wavelength": 6,
+                      "phase": {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": 0,
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          },
+                          {
+                            "time": 4000,
+                            "value": 1,
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          }
+                        ],
+                        "after": "linear"
+                      },
+                      "min": {
+                        "mode": "constant",
+                        "value": -1
+                      },
+                      "max": {
+                        "mode": "constant",
+                        "value": 1
+                      }
+                    },
+                    "properties": {
+                      "offset": {
+                        "mode": "constant",
+                        "value": {
+                          "x": 0,
+                          "y": -0.3
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "selector": {
+                      "type": "wave",
+                      "wavelength": 2.5
+                    },
+                    "properties": {
+                      "opacity": {
+                        "mode": "constant",
+                        "value": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-animator-nth-offset-not-below-step",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track subs has invalid captions"
+    ],
+    "error": "track subs has invalid captions",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "nth",
+                      "step": 2,
+                      "offset": 2
+                    },
+                    "properties": {
+                      "opacity": {
+                        "mode": "constant",
+                        "value": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-animator-nth-step-zero",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track subs has invalid captions"
+    ],
+    "error": "track subs has invalid captions",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "nth",
+                      "step": 0
+                    },
+                    "properties": {
+                      "opacity": {
+                        "mode": "constant",
+                        "value": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-animator-nth-step-too-large",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track subs has invalid captions"
+    ],
+    "error": "track subs has invalid captions",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "nth",
+                      "step": 4097
+                    },
+                    "properties": {
+                      "opacity": {
+                        "mode": "constant",
+                        "value": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-animator-wave-wavelength-zero",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track subs has invalid captions"
+    ],
+    "error": "track subs has invalid captions",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "wave",
+                      "wavelength": 0
+                    },
+                    "properties": {
+                      "opacity": {
+                        "mode": "constant",
+                        "value": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-animator-wave-max-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track subs has invalid captions"
+    ],
+    "error": "track subs has invalid captions",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "wave",
+                      "wavelength": 4,
+                      "max": {
+                        "mode": "constant",
+                        "value": 1.5
+                      }
+                    },
+                    "properties": {
+                      "opacity": {
+                        "mode": "constant",
+                        "value": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "text-highlight-ok",
     "valid": true,
     "project": {

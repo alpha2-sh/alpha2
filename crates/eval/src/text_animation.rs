@@ -3,7 +3,7 @@
 use alpha2_geometry::StableHash;
 use alpha2_model::{
     Animated, Easing, Extrapolation, Interpolation, Keyframe, RangeOrder, RangeShape, RangeUnits,
-    RunState, TextAnimator, TextRun, TextSelector, TextUnit,
+    RunState, TextAnimator, TextRun, TextSelector, TextUnit, TextWaveform,
 };
 use alpha2_time::MediaTime;
 
@@ -85,6 +85,32 @@ pub enum SampledSelector {
         /// The class name.
         class: String,
     },
+    /// An Nth selector's values.
+    Nth {
+        /// What it counts.
+        based_on: TextUnit,
+        /// Units from one selected unit to the next.
+        step: u32,
+        /// The first selected unit.
+        offset: u32,
+        /// Selection of each selected unit.
+        amount: f32,
+    },
+    /// A Wave selector's values, `min` and `max` held to `[-1, 1]`.
+    Wave {
+        /// What it counts.
+        based_on: TextUnit,
+        /// The form over one cycle.
+        waveform: TextWaveform,
+        /// Units a cycle.
+        wavelength: f32,
+        /// Cycles moved toward later units.
+        phase: f32,
+        /// Selection at the trough.
+        min: f32,
+        /// Selection at the crest.
+        max: f32,
+    },
 }
 
 /// `animators` sampled at `time`, in order.
@@ -98,39 +124,7 @@ pub fn sample_text_animators(animators: &[TextAnimator], time: MediaTime) -> Vec
             let color =
                 |value: alpha2_model::Rgba| [value.red, value.green, value.blue, value.alpha];
             SampledAnimator {
-                selector: match &animator.selector {
-                    TextSelector::Range {
-                        based_on,
-                        units,
-                        start,
-                        end,
-                        offset,
-                        shape,
-                        amount,
-                        easing,
-                        order,
-                        seed,
-                    } => SampledSelector::Range {
-                        based_on: *based_on,
-                        units: *units,
-                        start: sample_scalar(start, time, &SampleContext::NONE),
-                        end: sample_scalar(end, time, &SampleContext::NONE),
-                        offset: sample_scalar(offset, time, &SampleContext::NONE),
-                        shape: *shape,
-                        amount: sample_scalar(amount, time, &SampleContext::NONE).clamp(0.0, 1.0),
-                        easing: easing.clone(),
-                        order: *order,
-                        seed: *seed,
-                    },
-                    TextSelector::Timing { state, ramp, sweep } => SampledSelector::Timing {
-                        state: *state,
-                        ramp: *ramp,
-                        sweep: *sweep,
-                    },
-                    TextSelector::Class { class } => SampledSelector::Class {
-                        class: class.clone(),
-                    },
-                },
+                selector: sample_selector(&animator.selector, time),
                 offset: properties.offset.as_ref().map(|value| {
                     let bound = alpha2_model::MAX_ANIMATOR_OFFSET;
                     pair(sample_vec2(value, time, &SampleContext::NONE))
@@ -170,6 +164,68 @@ pub fn sample_text_animators(animators: &[TextAnimator], time: MediaTime) -> Vec
             }
         })
         .collect()
+}
+
+fn sample_selector(selector: &TextSelector, time: MediaTime) -> SampledSelector {
+    match selector {
+        TextSelector::Range {
+            based_on,
+            units,
+            start,
+            end,
+            offset,
+            shape,
+            amount,
+            easing,
+            order,
+            seed,
+        } => SampledSelector::Range {
+            based_on: *based_on,
+            units: *units,
+            start: sample_scalar(start, time, &SampleContext::NONE),
+            end: sample_scalar(end, time, &SampleContext::NONE),
+            offset: sample_scalar(offset, time, &SampleContext::NONE),
+            shape: *shape,
+            amount: sample_scalar(amount, time, &SampleContext::NONE).clamp(0.0, 1.0),
+            easing: easing.clone(),
+            order: *order,
+            seed: *seed,
+        },
+        TextSelector::Timing { state, ramp, sweep } => SampledSelector::Timing {
+            state: *state,
+            ramp: *ramp,
+            sweep: *sweep,
+        },
+        TextSelector::Class { class } => SampledSelector::Class {
+            class: class.clone(),
+        },
+        TextSelector::Nth {
+            based_on,
+            step,
+            offset,
+            amount,
+        } => SampledSelector::Nth {
+            based_on: *based_on,
+            step: *step,
+            offset: *offset,
+            amount: sample_scalar(amount, time, &SampleContext::NONE).clamp(0.0, 1.0),
+        },
+        TextSelector::Wave {
+            based_on,
+            waveform,
+            wavelength,
+            phase,
+            min,
+            max,
+        } => SampledSelector::Wave {
+            based_on: *based_on,
+            waveform: *waveform,
+            wavelength: *wavelength,
+            phase: sample_scalar(phase, time, &SampleContext::NONE),
+            min: sample_scalar(min, time, &SampleContext::NONE).clamp(-1.0, 1.0),
+            max: sample_scalar(max, time, &SampleContext::NONE).clamp(-1.0, 1.0),
+        },
+    }
 }
 
 /// Feeds every value of `animators` to `hash`.
@@ -215,6 +271,33 @@ pub fn hash_sampled_animators(hash: &mut StableHash, animators: &[SampledAnimato
             SampledSelector::Class { class } => {
                 hash.u32(2);
                 hash.bytes(class.as_bytes());
+            }
+            SampledSelector::Nth {
+                based_on,
+                step,
+                offset,
+                amount,
+            } => {
+                hash.u32(3);
+                hash.u32(*based_on as u32);
+                hash.u32(*step);
+                hash.u32(*offset);
+                hash.f32(*amount);
+            }
+            SampledSelector::Wave {
+                based_on,
+                waveform,
+                wavelength,
+                phase,
+                min,
+                max,
+            } => {
+                hash.u32(4);
+                hash.u32(*based_on as u32);
+                hash.u32(*waveform as u32);
+                for value in [wavelength, phase, min, max] {
+                    hash.f32(*value);
+                }
             }
         }
         let mut option = |values: Option<&[f32]>| match values {
@@ -321,6 +404,19 @@ pub fn advance_headroom(animators: &[TextAnimator], runs: &[TextRun]) -> f32 {
                     0.0
                 }
             }
+            TextSelector::Nth { amount, .. } => {
+                largest(amount, |value| *value, 1.0).clamp(0.0, 1.0)
+            }
+            TextSelector::Wave { min, max, .. } => {
+                let ends = [min, max].map(|value| {
+                    [
+                        smallest(value, -1.0).clamp(-1.0, 1.0),
+                        largest(value, |value| *value, 1.0).clamp(-1.0, 1.0),
+                    ]
+                });
+                least = ends[0][0].min(ends[1][0]).min(0.0);
+                ends[0][1].max(ends[1][1])
+            }
         };
         headroom *= (1.0 + selection * (largest_scale - 1.0)).max(1.0 - least);
     }
@@ -361,6 +457,48 @@ fn largest<T>(animated: &Animated<T>, component: impl Fn(&T) -> f32, bound: f32)
             .zip(keyframes.iter().skip(1).map(Some).chain([None]))
             .map(|(left, right)| segment_largest(left, right, &component))
             .fold(f64::NEG_INFINITY, f64::max),
+        Animated::Data(_) | Animated::Split { .. } => f64::from(bound),
+    }
+}
+
+fn smallest(animated: &Animated<f32>, bound: f32) -> f64 {
+    match animated {
+        Animated::Constant { value } => f64::from(*value),
+        Animated::Keyframes { before, after, .. }
+            if [*before, *after].iter().any(|extrapolation| {
+                matches!(
+                    extrapolation,
+                    Extrapolation::Linear | Extrapolation::RepeatOffset
+                )
+            }) =>
+        {
+            f64::from(bound)
+        }
+        Animated::Keyframes { keyframes, .. } => keyframes
+            .iter()
+            .zip(keyframes.iter().skip(1).map(Some).chain([None]))
+            .map(|(left, right)| {
+                let from = f64::from(left.value);
+                let Some(right) = right else {
+                    return from;
+                };
+                let to = f64::from(right.value);
+                let [low, high] = match left.interpolation {
+                    Interpolation::Hold => return from,
+                    Interpolation::ValueBezier(curve) => {
+                        return curve.range(left.value, right.value)[0];
+                    }
+                    Interpolation::Linear | Interpolation::Steps(_) => [0.0, 1.0],
+                    Interpolation::CubicBezier(curve) => {
+                        bezier_output_range(f64::from(curve.y1), f64::from(curve.y2))
+                    }
+                    Interpolation::Points { ref points } => {
+                        alpha2_model::easing_points_range(points)
+                    }
+                };
+                (from + (to - from) * low).min(from + (to - from) * high)
+            })
+            .fold(f64::INFINITY, f64::min),
         Animated::Data(_) | Animated::Split { .. } => f64::from(bound),
     }
 }

@@ -167,6 +167,7 @@ export const PROJECT_REFERENCE = {
         "TextSelector",
         "RangeShape",
         "RangeOrder",
+        "TextWaveform",
         "RangeUnits",
         "RunState",
         "RunTime",

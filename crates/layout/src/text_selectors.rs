@@ -1,6 +1,6 @@
-//! Unit orders of Range selectors, by integer arithmetic only.
+//! Unit orders of Range selectors and the periodic weights of Wave selectors.
 
-use alpha2_model::RangeOrder;
+use alpha2_model::{RangeOrder, TextWaveform};
 
 /// One round of the PCG-RXS-M-XS 32-bit output function, as the built-in shaders hash.
 pub(crate) const fn pcg(value: u32) -> u32 {
@@ -39,6 +39,35 @@ fn permutation(count: u32, seed: u32) -> Vec<u32> {
         places.swap(last as usize, usize::try_from(pick).unwrap_or(0));
     }
     places
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a selection between `min` and `max`"
+)]
+pub(crate) fn wave(
+    waveform: TextWaveform,
+    unit: u32,
+    wavelength: f32,
+    phase: f32,
+    min: f32,
+    max: f32,
+) -> f32 {
+    let cycles = f64::from(unit) / f64::from(wavelength) - f64::from(phase);
+    let within = cycles - cycles.floor();
+    let height = match waveform {
+        TextWaveform::Sine => (1.0 - libm::cos(std::f64::consts::TAU * within)) * 0.5,
+        TextWaveform::Triangle => 1.0 - (2.0 * within - 1.0).abs(),
+        TextWaveform::Square => {
+            if within < 0.5 {
+                0.0
+            } else {
+                1.0
+            }
+        }
+        TextWaveform::Sawtooth => within,
+    };
+    (f64::from(min) + (f64::from(max) - f64::from(min)) * height) as f32
 }
 
 #[cfg(test)]

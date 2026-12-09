@@ -3,9 +3,10 @@
 //! Selection follows After Effects' text animators. A Range selector counts units
 //! (characters, non-space characters, words or lines) in an order, and shapes and eases its
 //! range at the ends. A Timing selector picks the characters of runs by the run's time against
-//! the current time. A Class selector picks the characters of runs that carry a class. Only
-//! integer arithmetic, `+ - * /` and `sqrt` enter the selection, so native and wasm agree bit
-//! for bit.
+//! the current time. A Class selector picks the characters of runs that carry a class. An Nth
+//! selector picks every so many units, and a Wave selector weighs units by a periodic function
+//! of their index. Only integer arithmetic, `+ - * /`, `sqrt` and `libm` enter the selection,
+//! so native and wasm agree bit for bit.
 
 use alpha2_eval::{SampledAnimator, SampledSelector};
 use alpha2_model::{
@@ -17,8 +18,8 @@ use alpha2_time::MediaTime;
 const _: () = assert!(alpha2_text::MAX_REVEAL_EDGES >= alpha2_model::MAX_TEXT_ANIMATORS);
 
 /// The selection that `selector` gives each cluster of `layout`, at `time` for a Timing
-/// selector: in `[0, 1]`, except where a Range selector's easing leaves that interval. `runs`
-/// is empty for a plain string.
+/// selector: in `[0, 1]`, except where a Range selector's easing leaves that interval and in
+/// `[-1, 1]` for a Wave selector. `runs` is empty for a plain string.
 #[must_use]
 pub fn selection(
     selector: &SampledSelector,
@@ -82,6 +83,35 @@ pub fn selection(
                 })
                 .collect()
         }
+        SampledSelector::Nth {
+            based_on,
+            step,
+            offset,
+            amount,
+        } => units_of(layout, *based_on)
+            .0
+            .into_iter()
+            .map(|unit| match unit {
+                Some(unit) if unit.checked_rem(*step) == Some(*offset) => *amount,
+                _ => 0.0,
+            })
+            .collect(),
+        SampledSelector::Wave {
+            based_on,
+            waveform,
+            wavelength,
+            phase,
+            min,
+            max,
+        } => units_of(layout, *based_on)
+            .0
+            .into_iter()
+            .map(|unit| {
+                unit.map_or(0.0, |unit| {
+                    crate::text_selectors::wave(*waveform, unit, *wavelength, *phase, *min, *max)
+                })
+            })
+            .collect(),
     }
 }
 

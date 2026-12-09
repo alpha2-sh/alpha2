@@ -1,5 +1,7 @@
 use alpha2_eval::{SampledAnimator, SampledSelector};
-use alpha2_model::{CubicBezier, Easing, RangeOrder, RangeShape, RangeUnits, TextUnit};
+use alpha2_model::{
+    CubicBezier, Easing, RangeOrder, RangeShape, RangeUnits, TextUnit, TextWaveform,
+};
 use alpha2_text::{ClusterInfo, LineInfo, TextLayout};
 use alpha2_time::MediaTime;
 
@@ -406,4 +408,160 @@ fn headroom_takes_the_easings_extremes() {
         "{under} {sampled}"
     );
     assert_eq!(headroom(Easing::Linear, 0.0), 1.0);
+}
+
+fn nth(based_on: TextUnit, step: u32, offset: u32) -> SampledSelector {
+    SampledSelector::Nth {
+        based_on,
+        step,
+        offset,
+        amount: 0.75,
+    }
+}
+
+fn wave(waveform: TextWaveform, wavelength: f32, phase: f32, range: [f32; 2]) -> SampledSelector {
+    SampledSelector::Wave {
+        based_on: TextUnit::Characters,
+        waveform,
+        wavelength,
+        phase,
+        min: range[0],
+        max: range[1],
+    }
+}
+
+#[test]
+fn nth_step_two_selects_alternate_units_with_and_without_spaces() {
+    let every_other = weights(&nth(TextUnit::Characters, 2, 0), 8);
+    assert_eq!(every_other, [0.75, 0.0, 0.75, 0.0, 0.75, 0.0, 0.75, 0.0]);
+    let odd = weights(&nth(TextUnit::Characters, 2, 1), 8);
+    assert_eq!(odd, [0.0, 0.75, 0.0, 0.75, 0.0, 0.75, 0.0, 0.75]);
+    let letters = weights(&nth(TextUnit::CharactersExcludingSpaces, 2, 0), 8);
+    assert_eq!(letters, [0.75, 0.0, 0.75, 0.0, 0.0, 0.75, 0.0, 0.0]);
+    let words = weights(&nth(TextUnit::Words, 3, 1), 12);
+    assert_eq!(
+        words,
+        [
+            0.0, 0.0, 0.0, 0.0, 0.75, 0.75, 0.75, 0.0, 0.0, 0.0, 0.0, 0.0
+        ]
+    );
+}
+
+#[test]
+fn each_waveform_matches_its_quarter_values() {
+    let quarters = |waveform| weights(&wave(waveform, 4.0, 0.0, [0.0, 1.0]), 5);
+    let sine = quarters(TextWaveform::Sine);
+    for (weight, expected) in sine.iter().zip([0.0, 0.5, 1.0, 0.5, 0.0]) {
+        assert!((weight - expected).abs() < 1e-7, "{sine:?}");
+    }
+    assert_eq!(quarters(TextWaveform::Triangle), [0.0, 0.5, 1.0, 0.5, 0.0]);
+    assert_eq!(quarters(TextWaveform::Square), [0.0, 0.0, 1.0, 1.0, 0.0]);
+    assert_eq!(
+        quarters(TextWaveform::Sawtooth),
+        [0.0, 0.25, 0.5, 0.75, 0.0]
+    );
+    let alternating = weights(&wave(TextWaveform::Sine, 2.0, 0.0, [-1.0, 1.0]), 4);
+    assert_eq!(alternating, [-1.0, 1.0, -1.0, 1.0]);
+}
+
+#[test]
+fn a_keyed_phase_moves_the_wave_one_wavelength_per_cycle() {
+    use alpha2_model::{Animated, Extrapolation, Interpolation, Keyframe, TextAnimator};
+    let phase = Animated::Keyframes {
+        keyframes: vec![
+            Keyframe {
+                time: MediaTime::ZERO,
+                value: 0.0,
+                interpolation: Interpolation::Linear,
+            },
+            Keyframe {
+                time: MediaTime::from_ticks(120_000),
+                value: 1.0,
+                interpolation: Interpolation::Linear,
+            },
+        ],
+        before: Extrapolation::Hold,
+        after: Extrapolation::Linear,
+    };
+    let animator = TextAnimator {
+        selector: alpha2_model::TextSelector::Wave {
+            based_on: TextUnit::Characters,
+            waveform: TextWaveform::Triangle,
+            wavelength: 4.0,
+            phase,
+            min: Animated::Constant { value: 0.0 },
+            max: Animated::Constant { value: 1.0 },
+        },
+        properties: alpha2_model::TextAnimatorProperties::default(),
+    };
+    let at = |ticks| {
+        let sampled = alpha2_eval::sample_text_animators(
+            std::slice::from_ref(&animator),
+            MediaTime::from_ticks(ticks),
+        );
+        weights(&sampled[0].selector, 12)
+    };
+    let start = at(0);
+    let quarter = at(30_000);
+    assert_eq!(
+        quarter[1..],
+        start[..11],
+        "a quarter cycle moves it one unit on"
+    );
+    assert_eq!(at(120_000), start);
+    assert_eq!(at(240_000), start);
+    assert_eq!(at(150_000), quarter);
+}
+
+#[test]
+fn a_negative_selection_mirrors_motion_and_never_raises_opacity() {
+    let moving = SampledAnimator {
+        offset: Some([0.5, -0.25]),
+        scale: Some([1.5, 3.0]),
+        rotation_degrees: Some(30.0),
+        opacity: Some(0.0),
+        fill: Some([1.0, 0.0, 0.0, 1.0]),
+        tracking: Some(0.1),
+        ..animator(wave(TextWaveform::Square, 2.0, 0.0, [-1.0, -0.5]))
+    };
+    let (states, hash) = cluster_states(&row(2), &[], &[moving], MediaTime::ZERO, 20.0);
+    assert_ne!(hash, 0);
+    let full = &states[0];
+    assert_eq!(full.offset, [-10.0, 5.0]);
+    assert_eq!(full.scale, [0.5, 0.0]);
+    assert!((full.rotation + 30.0_f32.to_radians()).abs() < 1e-6);
+    assert!((full.tracking + 2.0).abs() < 1e-6);
+    assert_eq!(full.opacity, 1.0);
+    assert_eq!(full.fill, None);
+    let half = &states[1];
+    assert_eq!(half.offset, [-5.0, 2.5]);
+    assert_eq!(half.scale, [0.75, 0.0]);
+    assert_eq!(half.opacity, 1.0);
+}
+
+#[test]
+fn headroom_takes_a_waves_extremes() {
+    use alpha2_model::{Animated, TextAnimator, TextAnimatorProperties, TextSelector, Vec2};
+    let pushing = |min, max, scale| TextAnimator {
+        selector: TextSelector::Wave {
+            based_on: TextUnit::Characters,
+            waveform: TextWaveform::Sine,
+            wavelength: 3.0,
+            phase: Animated::Constant { value: 0.0 },
+            min: Animated::Constant { value: min },
+            max: Animated::Constant { value: max },
+        },
+        properties: TextAnimatorProperties {
+            scale: Some(Animated::Constant {
+                value: Vec2::new(scale, 1.0),
+            }),
+            advance_follows_scale: true,
+            ..TextAnimatorProperties::default()
+        },
+    };
+    let headroom =
+        |min, max, scale| alpha2_eval::advance_headroom(&[pushing(min, max, scale)], &[]);
+    assert_eq!(headroom(0.0, 0.5, 3.0), 2.0);
+    assert_eq!(headroom(-0.5, 0.25, 0.5), 1.5);
+    assert_eq!(headroom(0.0, 0.0, 3.0), 1.0);
 }

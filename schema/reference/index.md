@@ -142,6 +142,7 @@ Text content, its style, its boxes and the animators that move it by unit.
 - [`TextSelector`](project/text.md#textselector): How an animator selects characters.
 - [`RangeShape`](project/text.md#rangeshape): How selection rises and falls across a Range selector's range.
 - [`RangeOrder`](project/text.md#rangeorder): The order a Range selector counts units in: each unit takes a rank, and the range runs over ranks, so units of one rank are selected alike.
+- [`TextWaveform`](project/text.md#textwaveform): The form of a Wave selector over one cycle, which starts at the trough.
 - [`RangeUnits`](project/text.md#rangeunits): What a Range selector's start, end and offset count in.
 - [`RunState`](project/text.md#runstate): Which runs a Timing selector selects.
 - [`RunTime`](project/text.md#runtime): A run's time span.

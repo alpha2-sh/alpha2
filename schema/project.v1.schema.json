@@ -7900,7 +7900,7 @@
         },
         "selector": {
           "$ref": "#/$defs/TextSelector",
-          "description": "Gives each character its selection, in `[0, 1]` unless a Range selector's easing leaves\nit."
+          "description": "Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a\nWave selector's range leaves it."
         }
       },
       "required": [
@@ -8527,6 +8527,103 @@
             "class"
           ],
           "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Every `step`th unit from `offset`, as CSS `:nth-child(an+b)` with units counted from 0.",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 1.0
+              },
+              "description": "The selection of each selected unit, in `[0, 1]`. Default 1."
+            },
+            "based_on": {
+              "$ref": "#/$defs/TextUnit",
+              "default": "characters",
+              "description": "What it counts: characters (the default), non-space characters, words, or lines."
+            },
+            "offset": {
+              "default": 0,
+              "description": "The index of the first selected unit, below `step`. Default 0.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "step": {
+              "description": "Units from one selected unit to the next, in `[1, MAX_NTH_STEP]`.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "nth",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "step"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A periodic selection over the unit index, running from `min` to `max` and back once each\n`wavelength` units. `min` and `max` in `[-1, 1]`: a negative selection moves, turns and\ntracks a unit the other way and shrinks a scale toward 0, while opacity, colors and reveal\ntake it as 0.",
+          "properties": {
+            "based_on": {
+              "$ref": "#/$defs/TextUnit",
+              "default": "characters",
+              "description": "What it counts: characters (the default), non-space characters, words, or lines."
+            },
+            "max": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 1.0
+              },
+              "description": "The selection at its crest, in `[-1, 1]`. Default 1."
+            },
+            "min": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "The selection at the wave's trough, in `[-1, 1]`. Default 0."
+            },
+            "phase": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "How far the wave has moved toward later units, in cycles. Keyed with linear\nextrapolation it travels. Default 0."
+            },
+            "type": {
+              "const": "wave",
+              "type": "string"
+            },
+            "waveform": {
+              "$ref": "#/$defs/TextWaveform",
+              "default": "sine",
+              "description": "The wave's form over one cycle. Default sine."
+            },
+            "wavelength": {
+              "description": "Units a cycle, above 0 and at most [`MAX_RANGE_INDEX`].",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "wavelength"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -9008,6 +9105,31 @@
         {
           "const": "lines",
           "description": "Laid-out lines.",
+          "type": "string"
+        }
+      ]
+    },
+    "TextWaveform": {
+      "description": "The form of a Wave selector over one cycle, which starts at the trough.",
+      "oneOf": [
+        {
+          "const": "sine",
+          "description": "A raised cosine: trough at the start of the cycle, crest at its middle.",
+          "type": "string"
+        },
+        {
+          "const": "triangle",
+          "description": "Straight lines from the trough to the crest at the middle and back.",
+          "type": "string"
+        },
+        {
+          "const": "square",
+          "description": "The trough for the first half of the cycle, the crest for the second.",
+          "type": "string"
+        },
+        {
+          "const": "sawtooth",
+          "description": "A straight rise from the trough to the crest over the cycle.",
           "type": "string"
         }
       ]

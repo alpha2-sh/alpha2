@@ -3563,6 +3563,55 @@ export const PROJECT_SHAPE: unknown = {
           required: ["type", "class"],
           type: "object",
         },
+        {
+          additionalProperties: false,
+          properties: {
+            amount: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 1 },
+            },
+            based_on: { $ref: "#/$defs/TextUnit", default: "characters" },
+            offset: {
+              default: 0,
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            step: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            type: { const: "nth", type: "string" },
+          },
+          required: ["type", "step"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            based_on: { $ref: "#/$defs/TextUnit", default: "characters" },
+            max: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 1 },
+            },
+            min: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 0 },
+            },
+            phase: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 0 },
+            },
+            type: { const: "wave", type: "string" },
+            waveform: { $ref: "#/$defs/TextWaveform", default: "sine" },
+            wavelength: { format: "float", type: "number" },
+          },
+          required: ["type", "wavelength"],
+          type: "object",
+        },
       ],
     },
     TextShadow: {
@@ -3710,6 +3759,14 @@ export const PROJECT_SHAPE: unknown = {
         { const: "characters_excluding_spaces", type: "string" },
         { const: "words", type: "string" },
         { const: "lines", type: "string" },
+      ],
+    },
+    TextWaveform: {
+      oneOf: [
+        { const: "sine", type: "string" },
+        { const: "triangle", type: "string" },
+        { const: "square", type: "string" },
+        { const: "sawtooth", type: "string" },
       ],
     },
     TimeKeyframe: {

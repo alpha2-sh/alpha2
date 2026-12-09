@@ -206,6 +206,103 @@
           ]
         }
       }
+    },
+    {
+      "id": "waves",
+      "kind": "generated",
+      "generator": {
+        "type": "text",
+        "text": "Every other wave",
+        "style": {
+          "font_family": "Alpha2 Fixture",
+          "font_size": 0.1,
+          "position": {
+            "x": 0.5,
+            "y": 0.82
+          },
+          "anchor": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "animators": [
+            {
+              "selector": {
+                "type": "nth",
+                "based_on": "characters_excluding_spaces",
+                "step": 2,
+                "offset": 1,
+                "amount": {
+                  "mode": "constant",
+                  "value": 0.8
+                }
+              },
+              "properties": {
+                "fill": {
+                  "mode": "constant",
+                  "value": {
+                    "red": 1,
+                    "green": 0.4,
+                    "blue": 0.6,
+                    "alpha": 1
+                  }
+                }
+              }
+            },
+            {
+              "selector": {
+                "type": "wave",
+                "waveform": "sine",
+                "wavelength": 5,
+                "phase": {
+                  "mode": "keyframes",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "value": 0,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "value": 1,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ],
+                  "after": "linear"
+                },
+                "min": {
+                  "mode": "constant",
+                  "value": -1
+                },
+                "max": {
+                  "mode": "constant",
+                  "value": 1
+                }
+              },
+              "properties": {
+                "offset": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0,
+                    "y": 0.25
+                  }
+                },
+                "rotation_degrees": {
+                  "mode": "constant",
+                  "value": 12
+                },
+                "opacity": {
+                  "mode": "constant",
+                  "value": 0.3
+                }
+              }
+            }
+          ]
+        }
+      }
     }
   ],
   "timeline": {
@@ -258,6 +355,26 @@
           {
             "id": "c2",
             "source_id": "burst",
+            "timeline_range": {
+              "start": 0,
+              "end": 120000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 120000
+            }
+          }
+        ],
+        "transitions": []
+      },
+      {
+        "id": "t4",
+        "name": "Waves",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "c3",
+            "source_id": "waves",
             "timeline_range": {
               "start": 0,
               "end": 120000

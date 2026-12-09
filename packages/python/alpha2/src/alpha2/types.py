@@ -274,6 +274,9 @@ MAX_MERGE_LAYERS = 32
 MAX_MOTION_PATH_VERTICES = 256
 """Mirrors `alpha2_model::MAX_MOTION_PATH_VERTICES`."""
 
+MAX_NTH_STEP = 4096
+"""Mirrors `alpha2_model::MAX_NTH_STEP`."""
+
 MAX_PATH_SUBPATHS = 256
 """Mirrors `alpha2_model::MAX_PATH_SUBPATHS`."""
 
@@ -589,6 +592,9 @@ TEXT_BOX_EXTENT_VALUES: tuple[TextBoxExtent, ...] = ("line", "revealed", "block"
 
 TEXT_UNIT_VALUES: tuple[TextUnit, ...] = ("characters", "characters_excluding_spaces", "words", "lines")
 """Every `TextUnit`, in the model's order."""
+
+TEXT_WAVEFORM_VALUES: tuple[TextWaveform, ...] = ("sine", "triangle", "square", "sawtooth")
+"""Every `TextWaveform`, in the model's order."""
 
 TRACK_KIND_VALUES: tuple[TrackKind, ...] = ("video", "audio", "caption")
 """Every `TrackKind`, in the model's order."""
@@ -3626,8 +3632,8 @@ class TextAnimator(TypedDict):
     Default: `{}`.
     """
     selector: TextSelector
-    """Gives each character its selection, in `[0, 1]` unless a Range selector's easing leaves
-    it.
+    """Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a
+    Wave selector's range leaves it.
     """
 
 
@@ -3923,7 +3929,68 @@ TextSelectorClass = TypedDict(
 TextSelectorClass.__doc__ = "Characters of runs that carry a class."
 
 
-TextSelector: TypeAlias = "TextSelectorRange | TextSelectorTiming | TextSelectorClass"
+class TextSelectorNth(TypedDict):
+    """Every `step`th unit from `offset`, as CSS `:nth-child(an+b)` with units counted from 0."""
+
+    amount: NotRequired[Animated[float]]
+    """The selection of each selected unit, in `[0, 1]`. Default 1.
+
+    Default: `{"mode":"constant","value":1}`.
+    """
+    based_on: NotRequired[TextUnit]
+    """What it counts: characters (the default), non-space characters, words, or lines.
+
+    Default: `"characters"`.
+    """
+    offset: NotRequired[int]
+    """The index of the first selected unit, below `step`. Default 0.
+
+    Default: `0`.
+    """
+    step: int
+    """Units from one selected unit to the next, in `[1, MAX_NTH_STEP]`."""
+    type: Literal["nth"]
+
+
+class TextSelectorWave(TypedDict):
+    """A periodic selection over the unit index, running from `min` to `max` and back once each
+    `wavelength` units. `min` and `max` in `[-1, 1]`: a negative selection moves, turns and
+    tracks a unit the other way and shrinks a scale toward 0, while opacity, colors and reveal
+    take it as 0.
+    """
+
+    based_on: NotRequired[TextUnit]
+    """What it counts: characters (the default), non-space characters, words, or lines.
+
+    Default: `"characters"`.
+    """
+    max: NotRequired[Animated[float]]
+    """The selection at its crest, in `[-1, 1]`. Default 1.
+
+    Default: `{"mode":"constant","value":1}`.
+    """
+    min: NotRequired[Animated[float]]
+    """The selection at the wave's trough, in `[-1, 1]`. Default 0.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    phase: NotRequired[Animated[float]]
+    """How far the wave has moved toward later units, in cycles. Keyed with linear
+    extrapolation it travels. Default 0.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    type: Literal["wave"]
+    waveform: NotRequired[TextWaveform]
+    """The wave's form over one cycle. Default sine.
+
+    Default: `"sine"`.
+    """
+    wavelength: float
+    """Units a cycle, above 0 and at most `MAX_RANGE_INDEX`."""
+
+
+TextSelector: TypeAlias = "TextSelectorRange | TextSelectorTiming | TextSelectorClass | TextSelectorNth | TextSelectorWave"
 """How an animator selects characters."""
 
 
@@ -4139,6 +4206,10 @@ class TextStylePatch(TypedDict):
 
 TextUnit: TypeAlias = Literal["characters", "characters_excluding_spaces", "words", "lines"]
 """The units a Range selector counts."""
+
+
+TextWaveform: TypeAlias = Literal["sine", "triangle", "square", "sawtooth"]
+"""The form of a Wave selector over one cycle, which starts at the trough."""
 
 
 class TimeKeyframe(TypedDict):

@@ -316,7 +316,7 @@ One animator: what it selects, and what it does to what it selects.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `properties` | [`TextAnimatorProperties`](#textanimatorproperties) | default `{}` |  | Applied to each character in proportion to its selection. |
-| `selector` | [`TextSelector`](#textselector) | required |  | Gives each character its selection, in `[0, 1]` unless a Range selector's easing leaves it. |
+| `selector` | [`TextSelector`](#textselector) | required |  | Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a Wave selector's range leaves it. |
 
 ## AnimatorGrouping
 
@@ -386,6 +386,33 @@ Characters of runs that carry a class.
 |---|---|---|---|---|
 | `class` | `string` | required |  | The class name. |
 
+### type: "nth"
+
+Every `step`th unit from `offset`, as CSS `:nth-child(an+b)` with units counted from 0.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `amount` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":1}` |  | The selection of each selected unit, in `[0, 1]`. Default 1. |
+| `based_on` | [`TextUnit`](#textunit) | default `"characters"` |  | What it counts: characters (the default), non-space characters, words, or lines. |
+| `offset` | `integer` | default `0` | format uint32 | The index of the first selected unit, below `step`. Default 0. |
+| `step` | `integer` | required | format uint32 | Units from one selected unit to the next, in `[1, MAX_NTH_STEP]`. |
+
+### type: "wave"
+
+A periodic selection over the unit index, running from `min` to `max` and back once each
+`wavelength` units. `min` and `max` in `[-1, 1]`: a negative selection moves, turns and
+tracks a unit the other way and shrinks a scale toward 0, while opacity, colors and reveal
+take it as 0.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `based_on` | [`TextUnit`](#textunit) | default `"characters"` |  | What it counts: characters (the default), non-space characters, words, or lines. |
+| `max` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":1}` |  | The selection at its crest, in `[-1, 1]`. Default 1. |
+| `min` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | The selection at the wave's trough, in `[-1, 1]`. Default 0. |
+| `phase` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | How far the wave has moved toward later units, in cycles. Keyed with linear extrapolation it travels. Default 0. |
+| `waveform` | [`TextWaveform`](#textwaveform) | default `"sine"` |  | The wave's form over one cycle. Default sine. |
+| `wavelength` | `number` | required |  | Units a cycle, above 0 and at most `MAX_RANGE_INDEX` (4096). |
+
 ## RangeShape
 
 How selection rises and falls across a Range selector's range.
@@ -411,6 +438,17 @@ ranks, so units of one rank are selected alike.
 | `"from_center"` | Outward from the middle; the two middle units of an even count share the first rank. |
 | `"from_edges"` | Inward from both ends; the first and last unit share the first rank. |
 | `"random"` | A permutation of the units drawn from `seed`, as After Effects' Randomize Order. |
+
+## TextWaveform
+
+The form of a Wave selector over one cycle, which starts at the trough.
+
+| Value | Text |
+|---|---|
+| `"sine"` | A raised cosine: trough at the start of the cycle, crest at its middle. |
+| `"triangle"` | Straight lines from the trough to the crest at the middle and back. |
+| `"square"` | The trough for the first half of the cycle, the crest for the second. |
+| `"sawtooth"` | A straight rise from the trough to the crest over the cycle. |
 
 ## RangeUnits
 

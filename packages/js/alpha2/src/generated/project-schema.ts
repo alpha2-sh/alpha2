@@ -266,6 +266,9 @@ export const MAX_MERGE_LAYERS = 32;
 /** Mirrors `alpha2_model::MAX_MOTION_PATH_VERTICES`. */
 export const MAX_MOTION_PATH_VERTICES = 256;
 
+/** Mirrors `alpha2_model::MAX_NTH_STEP`. */
+export const MAX_NTH_STEP = 4096;
+
 /** Mirrors `alpha2_model::MAX_PATH_SUBPATHS`. */
 export const MAX_PATH_SUBPATHS = 256;
 
@@ -752,6 +755,14 @@ export const TEXT_UNIT_VALUES: readonly TextUnit[] = [
   "characters_excluding_spaces",
   "words",
   "lines",
+];
+
+/** Every {@link TextWaveform}, in the model's order. */
+export const TEXT_WAVEFORM_VALUES: readonly TextWaveform[] = [
+  "sine",
+  "triangle",
+  "square",
+  "sawtooth",
 ];
 
 /** Every {@link TrackKind}, in the model's order. */
@@ -4728,8 +4739,8 @@ export interface TextAnimator {
    */
   readonly properties?: TextAnimatorProperties;
   /**
-   * Gives each character its selection, in `[0, 1]` unless a Range selector's easing leaves
-   * it.
+   * Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a
+   * Wave selector's range leaves it.
    */
   readonly selector: TextSelector;
 }
@@ -5132,6 +5143,78 @@ export type TextSelector =
        * Characters of runs that carry a class.
        */
       readonly type: "class";
+    }
+  | {
+      /**
+       * The selection of each selected unit, in `[0, 1]`. Default 1.
+       *
+       * @defaultValue `{"mode":"constant","value":1}`
+       */
+      readonly amount?: Animated<number>;
+      /**
+       * What it counts: characters (the default), non-space characters, words, or lines.
+       *
+       * @defaultValue `"characters"`
+       */
+      readonly based_on?: TextUnit;
+      /**
+       * The index of the first selected unit, below `step`. Default 0.
+       *
+       * @defaultValue `0`
+       */
+      readonly offset?: number;
+      /**
+       * Units from one selected unit to the next, in `[1, MAX_NTH_STEP]`.
+       */
+      readonly step: number;
+      /**
+       * Every `step`th unit from `offset`, as CSS `:nth-child(an+b)` with units counted from 0.
+       */
+      readonly type: "nth";
+    }
+  | {
+      /**
+       * What it counts: characters (the default), non-space characters, words, or lines.
+       *
+       * @defaultValue `"characters"`
+       */
+      readonly based_on?: TextUnit;
+      /**
+       * The selection at its crest, in `[-1, 1]`. Default 1.
+       *
+       * @defaultValue `{"mode":"constant","value":1}`
+       */
+      readonly max?: Animated<number>;
+      /**
+       * The selection at the wave's trough, in `[-1, 1]`. Default 0.
+       *
+       * @defaultValue `{"mode":"constant","value":0}`
+       */
+      readonly min?: Animated<number>;
+      /**
+       * How far the wave has moved toward later units, in cycles. Keyed with linear
+       * extrapolation it travels. Default 0.
+       *
+       * @defaultValue `{"mode":"constant","value":0}`
+       */
+      readonly phase?: Animated<number>;
+      /**
+       * A periodic selection over the unit index, running from `min` to `max` and back once each
+       * `wavelength` units. `min` and `max` in `[-1, 1]`: a negative selection moves, turns and
+       * tracks a unit the other way and shrinks a scale toward 0, while opacity, colors and reveal
+       * take it as 0.
+       */
+      readonly type: "wave";
+      /**
+       * The wave's form over one cycle. Default sine.
+       *
+       * @defaultValue `"sine"`
+       */
+      readonly waveform?: TextWaveform;
+      /**
+       * Units a cycle, above 0 and at most `MAX_RANGE_INDEX`.
+       */
+      readonly wavelength: number;
     };
 
 /**
@@ -5431,6 +5514,11 @@ export interface TextStylePatch {
  */
 export type TextUnit =
   "characters" | "characters_excluding_spaces" | "words" | "lines";
+
+/**
+ * The form of a Wave selector over one cycle, which starts at the trough.
+ */
+export type TextWaveform = "sine" | "triangle" | "square" | "sawtooth";
 
 /**
  * One keyframe of a `TimeMap::Curve`.

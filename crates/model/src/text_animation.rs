@@ -29,6 +29,9 @@ pub const MAX_TEXT_ANIMATORS: usize = 16;
 /// `N` of this.
 pub const MAX_RANGE_INDEX: f32 = 4_096.0;
 
+/// Largest `step` of an Nth selector.
+pub const MAX_NTH_STEP: u32 = 4_096;
+
 /// The range a percent Range selector's start, end and offset take.
 pub const RANGE_PERCENT: std::ops::RangeInclusive<f32> = -100.0..=200.0;
 
@@ -413,8 +416,8 @@ pub struct RunTime {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TextAnimator {
-    /// Gives each character its selection, in `[0, 1]` unless a Range selector's easing leaves
-    /// it.
+    /// Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a
+    /// Wave selector's range leaves it.
     pub selector: TextSelector,
     /// Applied to each character in proportion to its selection.
     #[serde(default)]
@@ -480,6 +483,44 @@ pub enum TextSelector {
         /// The class name.
         class: String,
     },
+    /// Every `step`th unit from `offset`, as CSS `:nth-child(an+b)` with units counted from 0.
+    Nth {
+        /// What it counts: characters (the default), non-space characters, words, or lines.
+        #[serde(default)]
+        based_on: TextUnit,
+        /// Units from one selected unit to the next, in `[1, MAX_NTH_STEP]`.
+        step: u32,
+        /// The index of the first selected unit, below `step`. Default 0.
+        #[serde(default)]
+        offset: u32,
+        /// The selection of each selected unit, in `[0, 1]`. Default 1.
+        #[serde(default = "one")]
+        amount: Animated<f32>,
+    },
+    /// A periodic selection over the unit index, running from `min` to `max` and back once each
+    /// `wavelength` units. `min` and `max` in `[-1, 1]`: a negative selection moves, turns and
+    /// tracks a unit the other way and shrinks a scale toward 0, while opacity, colors and reveal
+    /// take it as 0.
+    Wave {
+        /// What it counts: characters (the default), non-space characters, words, or lines.
+        #[serde(default)]
+        based_on: TextUnit,
+        /// The wave's form over one cycle. Default sine.
+        #[serde(default)]
+        waveform: TextWaveform,
+        /// Units a cycle, above 0 and at most [`MAX_RANGE_INDEX`].
+        wavelength: f32,
+        /// How far the wave has moved toward later units, in cycles. Keyed with linear
+        /// extrapolation it travels. Default 0.
+        #[serde(default = "zero")]
+        phase: Animated<f32>,
+        /// The selection at the wave's trough, in `[-1, 1]`. Default 0.
+        #[serde(default = "zero")]
+        min: Animated<f32>,
+        /// The selection at its crest, in `[-1, 1]`. Default 1.
+        #[serde(default = "one")]
+        max: Animated<f32>,
+    },
 }
 
 const fn zero() -> Animated<f32> {
@@ -508,6 +549,22 @@ fn is_linear(easing: &Easing) -> bool {
 )]
 const fn is_zero(value: &u32) -> bool {
     *value == 0
+}
+
+/// The form of a Wave selector over one cycle, which starts at the trough.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TextWaveform {
+    /// A raised cosine: trough at the start of the cycle, crest at its middle.
+    #[default]
+    Sine,
+    /// Straight lines from the trough to the crest at the middle and back.
+    Triangle,
+    /// The trough for the first half of the cycle, the crest for the second.
+    Square,
+    /// A straight rise from the trough to the crest over the cycle.
+    Sawtooth,
 }
 
 /// The units a Range selector counts.
@@ -783,6 +840,31 @@ impl TextSelector {
             }
             Self::Timing { ramp, .. } => ramp.ticks() >= 0,
             Self::Class { class } => valid_class_name(class),
+            Self::Nth {
+                step,
+                offset,
+                amount,
+                ..
+            } => {
+                (1..=MAX_NTH_STEP).contains(step)
+                    && offset < step
+                    && valid_scalar_values(amount, |value| (0.0..=1.0).contains(&value))
+            }
+            Self::Wave {
+                wavelength,
+                phase,
+                min,
+                max,
+                ..
+            } => {
+                wavelength.is_finite()
+                    && *wavelength > 0.0
+                    && *wavelength <= MAX_RANGE_INDEX
+                    && valid_scalar_values(phase, |_| true)
+                    && [min, max]
+                        .into_iter()
+                        .all(|value| valid_scalar_values(value, |value| value.abs() <= 1.0))
+            }
         }
     }
 }
@@ -827,6 +909,17 @@ pub(crate) fn for_each_keyed_animator(
             visit_keyed(&format!("{at}.selector.end"), end, visit);
             visit_keyed(&format!("{at}.selector.offset"), offset, visit);
             visit_keyed(&format!("{at}.selector.amount"), amount, visit);
+        }
+        if let TextSelector::Nth { amount, .. } = &animator.selector {
+            visit_keyed(&format!("{at}.selector.amount"), amount, visit);
+        }
+        if let TextSelector::Wave {
+            phase, min, max, ..
+        } = &animator.selector
+        {
+            visit_keyed(&format!("{at}.selector.phase"), phase, visit);
+            visit_keyed(&format!("{at}.selector.min"), min, visit);
+            visit_keyed(&format!("{at}.selector.max"), max, visit);
         }
         let properties = &animator.properties;
         let at = format!("{at}.properties");

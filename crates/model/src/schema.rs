@@ -399,6 +399,7 @@ pub fn project_limits_json() -> Value {
         ("MAX_CLASS_NAME_BYTES", json!(crate::MAX_CLASS_NAME_BYTES)),
         ("MAX_TEXT_ANIMATORS", json!(crate::MAX_TEXT_ANIMATORS)),
         ("MAX_RANGE_INDEX", json!(crate::MAX_RANGE_INDEX)),
+        ("MAX_NTH_STEP", json!(crate::MAX_NTH_STEP)),
         ("MIN_RANGE_PERCENT", json!(crate::RANGE_PERCENT.start())),
         ("MAX_RANGE_PERCENT", json!(crate::RANGE_PERCENT.end())),
         (

@@ -892,7 +892,8 @@
                 "RangeShape",
                 "RangeUnits",
                 "MediaTime",
-                "RunState"
+                "RunState",
+                "TextWaveform"
               ]
             },
             {
@@ -903,6 +904,11 @@
             {
               "name": "RangeOrder",
               "summary": "The order a Range selector counts units in: each unit takes a rank, and the range runs over ranks, so units of one rank are selected alike.",
+              "refers_to": []
+            },
+            {
+              "name": "TextWaveform",
+              "summary": "The form of a Wave selector over one cycle, which starts at the trough.",
               "refers_to": []
             },
             {

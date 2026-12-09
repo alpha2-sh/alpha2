@@ -129,6 +129,7 @@ import {
   MAX_TEXT_DASH_OFFSET,
   MAX_ANIMATOR_SCALE,
   MAX_CLASS_NAME_BYTES,
+  MAX_NTH_STEP,
   MAX_RANGE_INDEX,
   MAX_RANGE_PERCENT,
   MAX_RUN_CLASSES,
@@ -4248,6 +4249,25 @@ function validTextAnimators(animators: unknown, rangeOnly: boolean): boolean {
         break;
       case "class":
         selected = validClassName(selector.class);
+        break;
+      case "nth":
+        selected =
+          safeInteger(selector.step) &&
+          selector.step >= 1 &&
+          selector.step <= MAX_NTH_STEP &&
+          (selector.offset === undefined ||
+            (safeInteger(selector.offset) &&
+              selector.offset < selector.step)) &&
+          validScalarAnimation(selector.amount, 0, 1);
+        break;
+      case "wave":
+        selected =
+          finiteNumber(selector.wavelength) &&
+          Math.fround(selector.wavelength) > 0 &&
+          Math.fround(selector.wavelength) <= MAX_RANGE_INDEX &&
+          validScalarAnimation(selector.phase) &&
+          validScalarAnimation(selector.min, -1, 1) &&
+          validScalarAnimation(selector.max, -1, 1);
         break;
       default:
         selected = false;
