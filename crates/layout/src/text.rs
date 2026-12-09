@@ -182,10 +182,6 @@ pub fn text_spans(
         .collect()
 }
 
-/// Each run's caster plane ([`alpha2_text::TextSpan::caster`]) and the shadows of every plane
-/// past the first, in plane order, for `text` in `style` (sampled) at `font_size` pixels. A run
-/// that sets shadows other than the text's (in pixels of its size) casts from the plane of its
-/// list; the others from the first.
 fn run_casters(
     text: &TextAt<'_>,
     style: &TextStyle,
@@ -238,8 +234,6 @@ pub fn run_shadows(text: &TextAt<'_>, style: &TextStyle, font_size: f32) -> Vec<
     .1
 }
 
-/// `key` ([`layout_text_key`]) with the shadows of each caster plane past the first mixed in,
-/// `key` itself without any. Never zero.
 pub(crate) fn with_run_shadows(key: u64, lists: &[Vec<ShadowPixels>]) -> u64 {
     if lists.is_empty() {
         return key;
@@ -503,7 +497,6 @@ fn feed_spans(feed: &mut impl FnMut(&[u8]), spans: &[alpha2_text::TextSpan]) {
     }
 }
 
-/// Feeds the shadows of each caster plane past the first, when there are any.
 fn feed_run_shadows(feed: &mut impl FnMut(&[u8]), lists: &[Vec<ShadowPixels>]) {
     if lists.is_empty() {
         return;
@@ -640,8 +633,6 @@ fn feed_look(feed: &mut impl FnMut(&[u8]), strokes: &[TextStroke], shadows: &[Te
     }
 }
 
-/// Feeds a text's run styles, their shadows and the length of its generated runs, when it has
-/// any.
 fn feed_runs(feed: &mut impl FnMut(&[u8]), text: &TextAt<'_>, style: &TextStyle) {
     if text.content.has_run_styles() {
         feed_spans(feed, &text_spans(text, style, 1.0));

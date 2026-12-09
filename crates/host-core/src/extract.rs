@@ -34,8 +34,6 @@ fn frame_bytes(frame: &DecodedVideoFrame) -> u64 {
 /// How far before a frame a backward read first looks for earlier frames, in ticks (1 s).
 const FIRST_WINDOW_TICKS: i64 = 120_000;
 
-/// How far past the last forward answer a frame shown at a time is decoded to rather than
-/// sought, in ticks (2 s, about a keyframe interval).
 const DECODE_ON_TICKS: i64 = 240_000;
 
 /// Frames of one source in either direction, over a [`Decoder`].
@@ -52,8 +50,6 @@ pub struct VideoReader<D> {
     window: ReverseWindow<DecodedVideoFrame>,
     /// Whether the decoder sits just after the last forward answer.
     forward_ready: bool,
-    /// The last answer to a forward read of the frame shown at a time, and the frame decoded
-    /// after it, if one was.
     shown: Option<(Arc<DecodedVideoFrame>, Option<DecodedVideoFrame>)>,
 }
 
@@ -166,8 +162,6 @@ impl<D: Decoder> VideoReader<D> {
         }
     }
 
-    /// The frame shown at `time`, decoding on from `answer`, the last forward answer, and `ahead`,
-    /// the frame decoded after it.
     fn decode_on(
         &mut self,
         time: MediaTime,

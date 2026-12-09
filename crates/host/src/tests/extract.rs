@@ -517,7 +517,6 @@ fn an_unknown_node_is_refused_before_anything_is_decoded() {
     assert_eq!(serving.finish(), Some(0));
 }
 
-/// Each delivered time and its digest.
 fn digests(sets: &[alpha2_model::DataSet]) -> Vec<(i64, Vec<Option<f32>>)> {
     let alpha2_model::DataValues::Scalars(samples) = &sets[0].values else {
         panic!("scalars")

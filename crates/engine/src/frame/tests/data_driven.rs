@@ -257,8 +257,6 @@ fn a_baked_parameter_at_its_bound_renders_as_the_live_binding() {
 
 const BOXED: (u32, u32) = (96, 72);
 
-/// A red 4:3 picture with a green box over x 0.25..0.625 and y 0.3..0.7 of it, presented as a
-/// host lends it: contained in the canvas between transparent bars.
 fn presented_boxed_picture() -> Vec<u8> {
     (0..H)
         .flat_map(|y| {
@@ -301,8 +299,6 @@ fn seen(pixels: &[u8], x: f64, y: f64) -> Seen {
     }
 }
 
-/// A clip scaled by `scale` whose ellipse mask, if `masked`, is centred on the box and sized to
-/// it by data.
 fn boxed_project(scale: f32, masked: bool) -> crate::EngineProject {
     let read = |channel: &str, measure: &str| {
         serde_json::json!({ "mode": "data", "data": "box", "channel": channel,
@@ -401,8 +397,6 @@ fn an_ellipse_sized_by_an_extent_meets_the_box_it_was_measured_on() {
     }
 }
 
-/// Four corners of the green box of `presented_boxed_picture` until 0.5 s of source, then of a
-/// square at the picture's left edge.
 fn outline() -> Value {
     serde_json::json!([{ "id": "outline", "anchor": { "type": "source", "source_id": "v" },
         "kind": "points", "interpolation": "hold", "channels": ["a", "b", "c", "d"],
@@ -411,8 +405,6 @@ fn outline() -> Value {
                    0.0, 0.3, 0.2, 0.3, 0.2, 0.7, 0.0, 0.7] }])
 }
 
-/// A clip masked by the outline directly, or, retimed in reverse, by a shape mask node reading
-/// it through the clip node.
 fn outlined(retimed: bool) -> alpha2_model::Project {
     let path = |via: Value| {
         serde_json::json!({ "type": "path", "path": { "mode": "data", "data": "outline",

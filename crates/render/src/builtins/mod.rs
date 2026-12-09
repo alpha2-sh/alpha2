@@ -39,7 +39,6 @@ pub(crate) const GLOW_THRESHOLD_ID: &str = "alpha2.internal.glow-threshold";
 /// Internal stable identifier of glow's two-input combining pass.
 pub(crate) const GLOW_COMBINE_ID: &str = "alpha2.internal.glow-combine";
 
-/// Stable identifier of the built-in glint: streaks of light across the bright parts.
 pub(crate) const GLINT_ID: &str = "alpha2.effect.glint";
 
 /// Stable identifier of the built-in directional (one-axis Gaussian) blur.

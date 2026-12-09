@@ -97,8 +97,6 @@ fn raster_bytes_per_pixel(request: &TextRasterRequest, strokes: usize, colors: b
         + strokes
 }
 
-/// How many caster planes `request` asks for: none, or one per caster up to the largest a span
-/// names.
 fn caster_planes(request: &TextRasterRequest) -> usize {
     match request.spans.iter().map(|span| span.caster).max() {
         None | Some(0) => 0,
@@ -2943,7 +2941,6 @@ struct Outline {
     segments: Vec<Segment>,
     /// Bounds of all points, control points included.
     bounds: Option<[f32; 4]>,
-    /// Index of each contour's first segment.
     contours: Vec<usize>,
 }
 
@@ -2954,8 +2951,6 @@ enum Segment {
     Cubic([f32; 2], [f32; 2], [f32; 2], [f32; 2]),
 }
 
-/// The move of a closed contour's point `index` for [`Outline::emboldened`]; `turn` is 1 for
-/// clockwise outer contours (y up), -1 for counter-clockwise ones.
 fn bold_shift(points: &[[f32; 2]], index: usize, offset: f32, turn: f32) -> [f32; 2] {
     let count = points.len();
     let point = points[index];
@@ -3089,11 +3084,6 @@ impl Outline {
         }
     }
 
-    /// Each contour's points (control points included) moved outward by `offset` font units,
-    /// as `FT_Outline_EmboldenXY` moves them without its translation: along the
-    /// bisector of the two edges' normals, mitered, a turn sharper than about 160 degrees left in
-    /// place, and an inner corner's shift held to its shorter edge. Holes shrink as outer contours
-    /// grow; an outline without area or an open contour stays as it is.
     fn emboldened(self, offset: f32) -> Self {
         let ranges = (0..self.contours.len())
             .map(|index| {
@@ -3535,7 +3525,6 @@ fn over(source: [u32; 4], destination: [u32; 4]) -> [u32; 4] {
     std::array::from_fn(|channel| source[channel] + (destination[channel] * keep + 127) / 255)
 }
 
-/// One of the glyph layers a pixel composes.
 #[derive(Copy, Clone, Debug)]
 enum GlyphLayer {
     Fill,
@@ -3553,7 +3542,6 @@ trait PixelLook {
         None
     }
     fn color_alpha(&self, index: usize) -> u32;
-    /// The caster plane that takes `layer` at `index`.
     fn caster(&self, _layer: GlyphLayer, _index: usize) -> u8 {
         0
     }
@@ -3639,8 +3627,6 @@ type BoxLayer<'a> = (
     Vec<gradient::PreparedGradient<'a>>,
 );
 
-/// The boxes of a bleeding background ([`TextRasterResult::bleed`]): padded and moved by
-/// `margin` into raster pixels, then merged.
 #[expect(clippy::cast_precision_loss, reason = "margins are far below 2^24")]
 fn bleed_boxes(
     request: &TextRasterRequest,
@@ -3736,8 +3722,6 @@ fn box_layers<'a>(
     (background, highlight)
 }
 
-/// The run box fragments in raster pixels, one layer per look in look order, each sorted by
-/// top.
 #[expect(clippy::cast_precision_loss, reason = "margins are far below 2^24")]
 fn run_layers<'a>(
     looks: &'a [runs::Look],
@@ -3779,10 +3763,6 @@ fn run_layers<'a>(
         .collect()
 }
 
-/// Composes text over strokes over line boxes into premultiplied RGBA8, in integers except for
-/// gradient colors so every target matches. `bands` are innermost first and drawn outermost
-/// first. With a split background the boxes are returned as their own plane; with caster
-/// planes ([`caster_planes`]) each caster's glyph layers are returned in their own plane too.
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

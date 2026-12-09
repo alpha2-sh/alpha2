@@ -600,8 +600,6 @@ impl<'a> Places<'a> {
         }
     }
 
-    /// The timeline clips showing each composition, directly or through group nodes, in
-    /// document order.
     fn shown_by(&self) -> &HashMap<&'a CompositionId, Vec<&'a Clip>> {
         self.shown_by.get_or_init(|| {
             let clips: Vec<&Clip> = self

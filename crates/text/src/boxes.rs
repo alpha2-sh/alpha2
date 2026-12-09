@@ -256,11 +256,6 @@ pub(crate) fn paint(
     pixel
 }
 
-/// The premultiplied box color over a pixel whose points in the unmoved boxes are `samples`:
-/// each the box it falls in, that point (its top-left corner) and its weight (the share of the
-/// piece's strip, opacity and reveal). Pieces of one box add up; across boxes it paints as
-/// [`paint`]: the fills by their largest coverage, then each border, hidden where another box's
-/// fill covers it.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -346,8 +341,6 @@ pub(crate) fn paint_pieces(
     pixel
 }
 
-/// `boxes` (`[left, top, right, bottom]`) with every two that overlap once their `bleed` edges
-/// (top first, clockwise) run on replaced by the one box over both, until none overlap.
 pub(crate) fn merged(mut boxes: Vec<[f32; 4]>, bleed: [bool; 4]) -> Vec<[f32; 4]> {
     let [top, right, bottom, left] = bleed;
     let (across, down) = (left || right, top || bottom);

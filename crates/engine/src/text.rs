@@ -123,7 +123,6 @@ pub struct TextCasters<'a> {
     planes: &'a [Arc<TextPixels>],
     shadows: &'a [ShadowPixels],
     run_shadows: &'a [Vec<ShadowPixels>],
-    /// The font set's cache domain and the text's content key.
     key: (u64, u64),
 }
 
@@ -174,7 +173,6 @@ pub struct TextCaster<'a> {
 }
 
 impl<'a> TextTexture<'a> {
-    /// Every shadow the text casts: its own, then each caster plane's.
     pub(crate) fn every_shadow(&self) -> impl Iterator<Item = &'a ShadowPixels> + use<'a> {
         self.shadows.iter().chain(
             self.casters
@@ -213,7 +211,6 @@ struct TextEntry {
     texture: Arc<TextPixels>,
     background: Option<Arc<TextPixels>>,
     shadows: Vec<ShadowPixels>,
-    /// Caster planes, the first casting `shadows`; empty when the glyphs cast them.
     casters: Vec<Arc<TextPixels>>,
     run_shadows: Vec<Vec<ShadowPixels>>,
     bleed: Option<Arc<crate::TextBleed>>,

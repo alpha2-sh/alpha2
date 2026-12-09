@@ -514,8 +514,6 @@ fn a_caption_style_patch_keys_its_values_on_the_cue_clock() {
     assert_ne!(pixels("0.02"), at_cue_time);
 }
 
-/// A caption of two runs over a grey frame, the second casting a hard red shadow straight down
-/// and boxed in blue when `boxed`.
 fn run_look_project(boxed: bool) -> crate::EngineProject {
     let run_box = if boxed {
         r##", "background": { "color": "#0000ffff", "padding": 0.1 }"##
@@ -635,8 +633,6 @@ fn a_bleeding_box_runs_on_to_the_frame_edges_at_every_size() {
     }
 }
 
-/// A caption boxed in blue whose last two characters drop by half a font size, its box following
-/// the layout or its units.
 fn dropping_project(follow: &str) -> crate::EngineProject {
     let tracks = format!(
         r##", {{ "id": "subs", "name": "Subtitles", "kind": "caption", "captions": {{
@@ -694,7 +690,6 @@ fn a_box_that_follows_units_drops_with_them() {
     assert!(largest <= 8, "CPU and GPU differ by {largest}");
 }
 
-/// A caption of `Ada`'s line with a speaker label drawn in `label_style`.
 fn labelled_project(label_style: &str) -> crate::EngineProject {
     let tracks = format!(
         r##", {{ "id": "subs", "name": "Subtitles", "kind": "caption", "captions": {{

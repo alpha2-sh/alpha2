@@ -416,7 +416,6 @@ fn key_times(
     times
 }
 
-/// The node a composition value reads data through.
 enum Reader<'a> {
     /// A media node with a `start`.
     Started,
@@ -428,8 +427,6 @@ enum Reader<'a> {
     Other,
 }
 
-/// The reader of `binding` in `composition`; `Err` for the clip node of a composition that not
-/// exactly one timeline clip shows directly, or that a group or a composition source shows.
 fn composition_reader<'a>(
     project: &'a Project,
     composition: &'a alpha2_model::Composition,
@@ -476,8 +473,6 @@ fn composition_reader<'a>(
     }
 }
 
-/// `clip` showing its composition, placed so that composition time `t` reads the clip at the
-/// timeline time that shows `t`.
 fn showing<'a>(
     project: &Project,
     clip: &'a alpha2_model::Clip,
@@ -497,8 +492,6 @@ fn showing<'a>(
     ))
 }
 
-/// The composition times a value read through a mapped node is baked over: from zero to past
-/// the last keyframe of the map and the last time a timeline clip shows the composition at.
 fn mapped_window(
     project: &Project,
     composition: &alpha2_model::Composition,
@@ -525,9 +518,6 @@ fn mapped_window(
     (0, keyed.max(shown).saturating_add(1))
 }
 
-/// Key times of a value read through a node time map over composition times `window`: its start,
-/// each time the shown source time passes a sample, and for `linear` data where a straight line
-/// between keys stops following the value, as [`line_breaks`] finds them for a clip's curve.
 fn mapped_key_times(
     project: &Project,
     map: &alpha2_model::NodeTimeMap,

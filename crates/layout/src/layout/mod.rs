@@ -112,7 +112,6 @@ pub struct NodeBounds {
     pub advance_headroom: Option<f32>,
 }
 
-/// The text style a layout text's runs apply over.
 fn run_base(text: &EvaluatedText) -> alpha2_model::TextStyle {
     alpha2_model::TextStyle {
         font_family: text.font_family.clone(),

@@ -1,5 +1,4 @@
-//! The packed faces plugin follows the faces of a panned photograph, and traces their outlines,
-//! alike as wasm and native; masks bound to what it found land on the faces.
+//! The packed faces plugin's tracks and outlines, as wasm and native, and masks bound to them.
 
 use std::collections::BTreeMap;
 use std::path::Path;

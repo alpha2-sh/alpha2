@@ -51,8 +51,6 @@ fn binding(via: &str) -> DataBinding {
     .expect("a binding")
 }
 
-/// The value read through the clip node by every step of the composition the clip at `time`
-/// shows, each at its own composition time.
 fn through_clip_node(project: &Project, time: MediaTime) -> Vec<(String, Option<f32>)> {
     let index = ActiveIndex::build(project).expect("indexes");
     let frame = evaluate(project, &index, time).expect("evaluates");

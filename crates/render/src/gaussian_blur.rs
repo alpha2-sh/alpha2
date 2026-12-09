@@ -289,8 +289,6 @@ impl<'a> RenderGraph<'a> {
         )
     }
 
-    /// Glow's threshold pass, one directional blur per pair of opposite arms, each added back by
-    /// glow's combine pass in turn.
     #[allow(clippy::cast_precision_loss)]
     fn add_glint(
         &mut self,

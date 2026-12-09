@@ -503,7 +503,6 @@ struct ClusterLook<'a> {
     color_owner: Vec<u32>,
     solid: Vec<Option<[u8; 4]>>,
     strokes: Vec<Vec<[u8; 4]>>,
-    /// The caster plane of each look.
     casters: Vec<u8>,
 }
 
@@ -1343,23 +1342,16 @@ fn revealed_boxes(
     boxes
 }
 
-/// A piece of a background box that follows its clusters ([`super::BoxFollow::Units`]): the
-/// part of box `line` over `strip` (layout pixels, unbounded at a line's ends), drawn where its
-/// first cluster's map, opacity and reveal put it.
 pub(crate) struct BoxPiece {
     line: usize,
     strip: [f32; 2],
-    /// Drawn layout pixels to the unmoved box's.
     inverse: Affine,
     opacity: f32,
     keep: Keep,
-    /// What it may cover, `[left, top, right, bottom]` in drawn layout pixels.
     pub(crate) reach: [f32; 4],
 }
 
 impl BoxPiece {
-    /// The box, the point in it (top-left corner, raster pixels) and the weight of raster pixel
-    /// `[x, y]`, moved into layout pixels by `margin`; `None` off the piece's strip.
     pub(crate) fn sample(
         &self,
         [x, y]: [f32; 2],
@@ -1378,7 +1370,6 @@ impl BoxPiece {
     }
 }
 
-/// Whether two clusters are drawn with one motion: map, opacity and reveal.
 fn same_motion(
     states: &[ClusterState],
     affines: &[Affine],
@@ -1395,10 +1386,6 @@ fn same_motion(
                 && units[a].map(f32::to_bits) == units[b].map(f32::to_bits)))
 }
 
-/// The pieces of `background`'s boxes (`boxes`, `(left, width, top, height)` in layout pixels)
-/// when they follow their clusters: per line box, a piece for each run of clusters in visual
-/// order drawn with one motion; for a block box, one piece moved as the first drawn cluster.
-/// Empty when every piece stays put, so the boxes draw as they do following the layout.
 fn box_pieces(
     background: &super::TextBackground,
     layout: &Layout,
@@ -1530,7 +1517,6 @@ impl Keep {
         }
     }
 
-    /// The share the drawn point `point` keeps.
     fn share(&self, point: [f32; 2]) -> f32 {
         match self {
             Self::Whole => 1.0,

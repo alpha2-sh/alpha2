@@ -1,5 +1,4 @@
-//! Unit orders of Range selectors, the periodic weights of Wave selectors and the value noise of
-//! Wiggly selectors.
+//! Range orders, Wave weights and Wiggly noise of text selectors.
 
 use alpha2_eval::SampledSelector;
 use alpha2_model::{RangeOrder, TextWaveform};
@@ -31,7 +30,6 @@ pub(crate) fn ranks(order: RangeOrder, count: u32, seed: u32) -> (Vec<u32>, u32)
     }
 }
 
-/// A Fisher-Yates shuffle of `0..count` drawn from PCG hashes of `seed`.
 fn permutation(count: u32, seed: u32) -> Vec<u32> {
     let mut places: Vec<u32> = (0..count).collect();
     let seed = pcg(seed);
@@ -115,7 +113,6 @@ fn wave(waveform: TextWaveform, unit: u32, wavelength: f32, phase: f32, min: f32
     (f64::from(min) + (f64::from(max) - f64::from(min)) * height) as f32
 }
 
-/// Value noise in `[0, 1)`: PCG-hashed values on the integer lattice, mixed by smoothstep.
 pub(crate) fn value_noise(across: f64, along: f64, seed: u32) -> f64 {
     #[expect(
         clippy::cast_possible_truncation,
