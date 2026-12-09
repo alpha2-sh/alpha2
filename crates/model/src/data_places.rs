@@ -423,6 +423,7 @@ impl<'a> Places<'a> {
             }
             NodeOp::Generator {
                 generator: Generator::Effect { effect },
+                ..
             } => param_type(effect, at.strip_prefix("generator.effect.params.")?),
             NodeOp::Group { composition, .. } => {
                 let name = at.strip_prefix("controls.")?;

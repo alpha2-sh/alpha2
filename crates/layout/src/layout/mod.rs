@@ -238,7 +238,7 @@ fn text_nodes<'a>(
                 text_nodes(child, index, out);
             }
         }
-        NodeContent::Empty | NodeContent::Shape(_) => {}
+        NodeContent::Empty | NodeContent::Shape(_) | NodeContent::Image(_) => {}
     }
 }
 
@@ -252,7 +252,7 @@ pub(crate) fn texts<'a>(node: &'a EvaluatedNode, out: &mut Vec<Option<&'a Evalua
                 texts(child, out);
             }
         }
-        NodeContent::Empty | NodeContent::Shape(_) => {}
+        NodeContent::Empty | NodeContent::Shape(_) | NodeContent::Image(_) => {}
     }
 }
 

@@ -20,7 +20,7 @@ use alpha2_time::MediaTime;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use crate::GeneratorPlan;
+use crate::{GeneratorPlan, ImagePicture};
 
 /// Most bytes all compiled composition plans of one project may hold together, estimated per
 /// [`Step`] (node path plus settings heap). Past this none draws ([`PlanError::TooLarge`]).
@@ -297,6 +297,8 @@ pub enum StepOp {
         plan: Option<Arc<GeneratorPlan>>,
         /// A media node's time map, in place of `start`.
         time_map: Option<Arc<NodeTimeMap>>,
+        /// The steps a layout's image boxes show, by input name, in name order.
+        inputs: Vec<(String, usize)>,
     },
     /// A registered effect.
     Effect {
@@ -691,7 +693,43 @@ impl<'a> Planner<'a, '_> {
         start: MediaTime,
         time_map: Option<Arc<NodeTimeMap>>,
     ) -> StepOp {
-        generator_step(generator.clone(), start, time_map, self.lookup.canvas)
+        generator_step(
+            generator.clone(),
+            (start, time_map),
+            (Vec::new(), &BTreeMap::new()),
+            self.lookup.canvas,
+        )
+    }
+
+    fn image_picture(
+        &self,
+        nodes: &HashMap<&NodeId, &'a alpha2_model::CompositionNode>,
+        id: &NodeId,
+    ) -> ImagePicture {
+        let canvas = self.lookup.canvas;
+        let recorded = match nodes.get(id).map(|node| &node.op) {
+            Some(NodeOp::Media { source_id, .. }) => self
+                .lookup
+                .sources
+                .get(source_id)
+                .filter(|source| matches!(source.kind, MediaKind::Video | MediaKind::Image))
+                .and_then(|source| source.fingerprint.as_ref())
+                .and_then(|fingerprint| fingerprint.streams.as_ref())
+                .and_then(|streams| streams.video.as_ref())
+                .filter(|video| video.width > 0 && video.height > 0)
+                .map(|video| (video.width, video.height)),
+            _ => None,
+        };
+        recorded.map_or_else(
+            || ImagePicture::canvas(canvas),
+            |size| ImagePicture {
+                size,
+                share: crate::contained_picture(
+                    size,
+                    f64::from(canvas.0) / f64::from(canvas.1.max(1)),
+                ),
+            },
+        )
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm per node operation")]
@@ -777,8 +815,29 @@ impl<'a> Planner<'a, '_> {
                     },
                 }
             }
-            NodeOp::Generator { generator } => {
-                self.generator_step(generator, MediaTime::ZERO, None)
+            NodeOp::Generator { generator, inputs } => {
+                let shown = generator.image_inputs();
+                let shown = inputs
+                    .iter()
+                    .filter(|(name, _)| shown.contains(name.as_str()))
+                    .collect::<Vec<_>>();
+                let pictures = shown
+                    .iter()
+                    .map(|(name, input)| {
+                        let input = input.as_ref().expect("needed inputs are connected");
+                        ((*name).clone(), self.image_picture(nodes, input))
+                    })
+                    .collect();
+                let steps = shown
+                    .into_iter()
+                    .map(|(name, input)| (name.clone(), at(input)))
+                    .collect();
+                generator_step(
+                    generator.clone(),
+                    (MediaTime::ZERO, None),
+                    (steps, &pictures),
+                    self.lookup.canvas,
+                )
             }
             NodeOp::Effect {
                 input,
@@ -1043,8 +1102,16 @@ fn step_bytes(step: &Step) -> u64 {
         StepOp::Generator {
             generator,
             time_map,
+            inputs,
             ..
-        } => generator_bytes(generator) + time_map_bytes(time_map.as_deref()),
+        } => {
+            generator_bytes(generator)
+                + time_map_bytes(time_map.as_deref())
+                + inputs
+                    .iter()
+                    .map(|(name, _)| name.len() + size_of::<(String, usize)>())
+                    .sum::<usize>()
+        }
         StepOp::Effect { effect, inputs, .. } => {
             effect_bytes(effect)
                 + inputs
@@ -1247,16 +1314,17 @@ fn shape_items_bytes(items: &[alpha2_model::ShapeItem]) -> usize {
 
 fn generator_step(
     generator: Generator,
-    start: MediaTime,
-    time_map: Option<Arc<NodeTimeMap>>,
+    (start, time_map): (MediaTime, Option<Arc<NodeTimeMap>>),
+    (inputs, pictures): (Vec<(String, usize)>, &BTreeMap<String, ImagePicture>),
     canvas: (u32, u32),
 ) -> StepOp {
-    let plan = GeneratorPlan::new(&generator, canvas).map(Arc::new);
+    let plan = GeneratorPlan::with_images(&generator, canvas, pictures).map(Arc::new);
     StepOp::Generator {
         generator,
         start,
         plan,
         time_map,
+        inputs,
     }
 }
 

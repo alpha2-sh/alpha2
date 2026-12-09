@@ -66413,6 +66413,1487 @@
     }
   },
   {
+    "name": "composition-layout-image-box-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "width": {
+                    "mode": "constant",
+                    "value": 0.1
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "g"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "g",
+          "nodes": [
+            {
+              "id": "m",
+              "op": {
+                "type": "media",
+                "source_id": "i1"
+              }
+            },
+            {
+              "id": "n",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "layout",
+                  "root": {
+                    "children": [
+                      {
+                        "width": {
+                          "mode": "constant",
+                          "value": 0.5
+                        },
+                        "height": {
+                          "mode": "constant",
+                          "value": 0.3
+                        },
+                        "border_radius": {
+                          "mode": "constant",
+                          "value": 0.02
+                        },
+                        "overflow": "hidden",
+                        "image": {
+                          "input": "photo",
+                          "fit": "cover",
+                          "position": {
+                            "mode": "keyframes",
+                            "keyframes": [
+                              {
+                                "time": 0,
+                                "value": {
+                                  "x": 0,
+                                  "y": 0.5
+                                },
+                                "interpolation": {
+                                  "type": "linear"
+                                }
+                              },
+                              {
+                                "time": 60000,
+                                "value": {
+                                  "x": 1,
+                                  "y": 0.5
+                                },
+                                "interpolation": {
+                                  "type": "hold"
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                "inputs": {
+                  "photo": "m",
+                  "spare": null
+                }
+              }
+            }
+          ],
+          "output": "n"
+        }
+      ]
+    }
+  },
+  {
+    "name": "generated-layout-image-box-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source g1 has an invalid layout: root.children[0].image shows an image, which a generated source has no inputs to give"
+    ],
+    "error": "source g1 has an invalid layout: root.children[0].image shows an image, which a generated source has no inputs to give",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "width": {
+                    "mode": "constant",
+                    "value": 0.5
+                  },
+                  "height": {
+                    "mode": "constant",
+                    "value": 0.3
+                  },
+                  "image": {
+                    "input": "photo"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "composition-layout-image-unknown-input",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "node n of composition g has an invalid layout: root.children[0].image.input shows an input its generator node does not name"
+    ],
+    "error": "composition g node n has an invalid layout: root.children[0].image.input shows an input its generator node does not name",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "width": {
+                    "mode": "constant",
+                    "value": 0.1
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "g"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "g",
+          "nodes": [
+            {
+              "id": "m",
+              "op": {
+                "type": "media",
+                "source_id": "i1"
+              }
+            },
+            {
+              "id": "n",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "layout",
+                  "root": {
+                    "children": [
+                      {
+                        "width": {
+                          "mode": "constant",
+                          "value": 0.5
+                        },
+                        "height": {
+                          "mode": "constant",
+                          "value": 0.3
+                        },
+                        "image": {
+                          "input": "logo"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "inputs": {
+                  "photo": "m"
+                }
+              }
+            }
+          ],
+          "output": "n"
+        }
+      ]
+    }
+  },
+  {
+    "name": "composition-layout-image-without-inputs",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "node n of composition g has an invalid layout: root.children[0].image.input shows an input its generator node does not name"
+    ],
+    "error": "composition g node n has an invalid layout: root.children[0].image.input shows an input its generator node does not name",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "width": {
+                    "mode": "constant",
+                    "value": 0.1
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "g"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "g",
+          "nodes": [
+            {
+              "id": "m",
+              "op": {
+                "type": "media",
+                "source_id": "i1"
+              }
+            },
+            {
+              "id": "n",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "layout",
+                  "root": {
+                    "children": [
+                      {
+                        "width": {
+                          "mode": "constant",
+                          "value": 0.5
+                        },
+                        "height": {
+                          "mode": "constant",
+                          "value": 0.3
+                        },
+                        "image": {
+                          "input": "photo"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          ],
+          "output": "n"
+        }
+      ]
+    }
+  },
+  {
+    "name": "composition-layout-image-with-text",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "node n of composition g has an invalid layout: root.children[0] has an image and children, text, or shape"
+    ],
+    "error": "composition g node n has an invalid layout: root.children[0] has an image and children, text, or shape",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "width": {
+                    "mode": "constant",
+                    "value": 0.1
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "g"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "g",
+          "nodes": [
+            {
+              "id": "m",
+              "op": {
+                "type": "media",
+                "source_id": "i1"
+              }
+            },
+            {
+              "id": "n",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "layout",
+                  "root": {
+                    "children": [
+                      {
+                        "width": {
+                          "mode": "constant",
+                          "value": 0.5
+                        },
+                        "height": {
+                          "mode": "constant",
+                          "value": 0.3
+                        },
+                        "image": {
+                          "input": "photo"
+                        },
+                        "text": {
+                          "mode": "constant",
+                          "value": "a"
+                        },
+                        "font_size": {
+                          "mode": "constant",
+                          "value": 0.05
+                        }
+                      }
+                    ]
+                  }
+                },
+                "inputs": {
+                  "photo": "m"
+                }
+              }
+            }
+          ],
+          "output": "n"
+        }
+      ]
+    }
+  },
+  {
+    "name": "composition-layout-image-container-field",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "node n of composition g has an invalid layout: root.children[0] sets display or a container field on a node with an image"
+    ],
+    "error": "composition g node n has an invalid layout: root.children[0] sets display or a container field on a node with an image",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "width": {
+                    "mode": "constant",
+                    "value": 0.1
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "g"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "g",
+          "nodes": [
+            {
+              "id": "m",
+              "op": {
+                "type": "media",
+                "source_id": "i1"
+              }
+            },
+            {
+              "id": "n",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "layout",
+                  "root": {
+                    "children": [
+                      {
+                        "width": {
+                          "mode": "constant",
+                          "value": 0.5
+                        },
+                        "height": {
+                          "mode": "constant",
+                          "value": 0.3
+                        },
+                        "image": {
+                          "input": "photo"
+                        },
+                        "flex_direction": "column"
+                      }
+                    ]
+                  }
+                },
+                "inputs": {
+                  "photo": "m"
+                }
+              }
+            }
+          ],
+          "output": "n"
+        }
+      ]
+    }
+  },
+  {
+    "name": "composition-layout-image-bad-input-name",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "node n of composition g has an invalid layout: root.children[0].image.input has a value out of range"
+    ],
+    "error": "composition g node n has an invalid layout: root.children[0].image.input has a value out of range",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "width": {
+                    "mode": "constant",
+                    "value": 0.1
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "g"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "g",
+          "nodes": [
+            {
+              "id": "m",
+              "op": {
+                "type": "media",
+                "source_id": "i1"
+              }
+            },
+            {
+              "id": "n",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "layout",
+                  "root": {
+                    "children": [
+                      {
+                        "width": {
+                          "mode": "constant",
+                          "value": 0.5
+                        },
+                        "height": {
+                          "mode": "constant",
+                          "value": 0.3
+                        },
+                        "image": {
+                          "input": "2nd"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "inputs": {
+                  "photo": "m"
+                }
+              }
+            }
+          ],
+          "output": "n"
+        }
+      ]
+    }
+  },
+  {
+    "name": "composition-layout-image-unknown-fit",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.compositions[0].nodes[1].op.generator.root.children[0].image.fit must be one of \"fill\", \"contain\", \"cover\", \"none\", \"scale_down\""
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "width": {
+                    "mode": "constant",
+                    "value": 0.1
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "g"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "g",
+          "nodes": [
+            {
+              "id": "m",
+              "op": {
+                "type": "media",
+                "source_id": "i1"
+              }
+            },
+            {
+              "id": "n",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "layout",
+                  "root": {
+                    "children": [
+                      {
+                        "width": {
+                          "mode": "constant",
+                          "value": 0.5
+                        },
+                        "height": {
+                          "mode": "constant",
+                          "value": 0.3
+                        },
+                        "image": {
+                          "input": "photo",
+                          "fit": "stretch"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "inputs": {
+                  "photo": "m"
+                }
+              }
+            }
+          ],
+          "output": "n"
+        }
+      ]
+    }
+  },
+  {
+    "name": "composition-generator-input-bad-name",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "node n of composition g has an invalid setting"
+    ],
+    "error": "node n of composition g has an invalid setting",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "width": {
+                    "mode": "constant",
+                    "value": 0.1
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "g"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "g",
+          "nodes": [
+            {
+              "id": "m",
+              "op": {
+                "type": "media",
+                "source_id": "i1"
+              }
+            },
+            {
+              "id": "n",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "layout",
+                  "root": {
+                    "children": [
+                      {
+                        "width": {
+                          "mode": "constant",
+                          "value": 0.5
+                        },
+                        "height": {
+                          "mode": "constant",
+                          "value": 0.3
+                        },
+                        "image": {
+                          "input": "photo"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "inputs": {
+                  "photo": "m",
+                  "2nd": null
+                }
+              }
+            }
+          ],
+          "output": "n"
+        }
+      ]
+    }
+  },
+  {
+    "name": "composition-generator-input-dangling",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "input inputs.photo of node n in composition g names unknown node gone"
+    ],
+    "error": "input inputs.photo of node n in composition g names unknown node gone",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "width": {
+                    "mode": "constant",
+                    "value": 0.1
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "g"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "g",
+          "nodes": [
+            {
+              "id": "m",
+              "op": {
+                "type": "media",
+                "source_id": "i1"
+              }
+            },
+            {
+              "id": "n",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "layout",
+                  "root": {
+                    "children": [
+                      {
+                        "width": {
+                          "mode": "constant",
+                          "value": 0.5
+                        },
+                        "height": {
+                          "mode": "constant",
+                          "value": 0.3
+                        },
+                        "image": {
+                          "input": "photo"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "inputs": {
+                  "photo": "gone"
+                }
+              }
+            }
+          ],
+          "output": "n"
+        }
+      ]
+    }
+  },
+  {
+    "name": "composition-generator-too-many-inputs",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.compositions[0].nodes[1].op.inputs must have at most 8 properties"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "width": {
+                    "mode": "constant",
+                    "value": 0.1
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "g"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "g",
+          "nodes": [
+            {
+              "id": "m",
+              "op": {
+                "type": "media",
+                "source_id": "i1"
+              }
+            },
+            {
+              "id": "n",
+              "op": {
+                "type": "generator",
+                "generator": {
+                  "type": "layout",
+                  "root": {
+                    "children": [
+                      {
+                        "width": {
+                          "mode": "constant",
+                          "value": 0.5
+                        },
+                        "height": {
+                          "mode": "constant",
+                          "value": 0.3
+                        },
+                        "image": {
+                          "input": "photo"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "inputs": {
+                  "photo": "m",
+                  "in0": null,
+                  "in1": null,
+                  "in2": null,
+                  "in3": null,
+                  "in4": null,
+                  "in5": null,
+                  "in6": null,
+                  "in7": null
+                }
+              }
+            }
+          ],
+          "output": "n"
+        }
+      ]
+    }
+  },
+  {
     "name": "generated-layout-padding-negative",
     "valid": false,
     "rejected_by": "model",

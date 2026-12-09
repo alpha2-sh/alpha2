@@ -354,7 +354,7 @@ impl Project {
                 .any(|source| source.generator.as_ref().is_some_and(is_text))
             || self.compositions.iter().any(|composition| {
                 composition.nodes.iter().any(|node| {
-                    matches!(&node.op, crate::NodeOp::Generator { generator } if is_text(generator))
+                    matches!(&node.op, crate::NodeOp::Generator { generator, .. } if is_text(generator))
                 })
             })
     }
@@ -1338,11 +1338,11 @@ fn validate_source_content(
         });
     }
     if source.kind == MediaKind::Generated {
-        if let Some(Err(issue)) = source
-            .generator
-            .as_ref()
-            .map(|generator| generator.validate_on(canvas.0, canvas.1))
-            && let Some(error) = generator_error(GeneratorOwner::Source(&source.id), issue)
+        if let Some(Err(issue)) = source.generator.as_ref().map(|generator| {
+            generator
+                .validate_on(canvas.0, canvas.1)
+                .and_then(|()| generator.check_image_inputs(None))
+        }) && let Some(error) = generator_error(GeneratorOwner::Source(&source.id), issue)
         {
             return Err(error);
         }

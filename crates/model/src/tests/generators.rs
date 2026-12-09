@@ -67,7 +67,7 @@ fn a_generator_effect_is_valid_as_a_source_and_as_a_node() {
     assert!(project.sources[0].generator.as_ref().is_some_and(drawn));
     assert!(matches!(
         &project.compositions[0].nodes[0].op,
-        NodeOp::Generator { generator } if drawn(generator)
+        NodeOp::Generator { generator, .. } if drawn(generator)
     ));
     let written: Value =
         serde_json::from_str(&project.to_json().expect("a writable project")).expect("JSON");

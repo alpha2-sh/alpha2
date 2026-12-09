@@ -1567,6 +1567,7 @@ fn a_generator_effect_is_listed_with_the_projects_effects_where_it_is_drawn() {
                 color: alpha2_model::Rgba::new(1.0, 1.0, 1.0, 1.0),
             },
         },
+        inputs: std::collections::BTreeMap::new(),
     }));
     hidden.timeline.tracks[0].clips[0].composition = Some(shown.clone());
     assert_eq!(listed(&hidden), []);
@@ -1574,6 +1575,7 @@ fn a_generator_effect_is_listed_with_the_projects_effects_where_it_is_drawn() {
     let mut as_node = project();
     as_node.compositions.push(composition(NodeOp::Generator {
         generator: Generator::Effect { effect: sparkle() },
+        inputs: std::collections::BTreeMap::new(),
     }));
     as_node.timeline.tracks[0].clips[0].composition = Some(shown);
     assert_eq!(listed(&as_node), [("studio.sparkle".to_owned(), 2)]);

@@ -485,7 +485,10 @@ fn a_layout_draws_text_in_a_source_or_a_node_with_or_without_text() {
         id: id(crate::CompositionId::new, "titles"),
         nodes: vec![crate::CompositionNode::new(
             id(crate::NodeId::new, "box"),
-            crate::NodeOp::Generator { generator: empty },
+            crate::NodeOp::Generator {
+                generator: empty,
+                inputs: std::collections::BTreeMap::new(),
+            },
         )],
         output: Some(id(crate::NodeId::new, "box")),
         inputs: Vec::new(),
@@ -528,4 +531,229 @@ fn lint_reports_a_layout_shape_nodes_empty_subpaths() {
         })
         .collect();
     assert_eq!(empty, ["root.children[1].shape.items[0].path.subpaths[0]"]);
+}
+
+fn composition_project(nodes: &str, sources: &str) -> Result<Project, ModelError> {
+    let json = format!(
+        r#"{{
+          "schema_version": 1, "id": "p", "name": "P",
+          "settings": {{ "width": 1280, "height": 720, "frame_rate": {{ "num": 30, "den": 1 }},
+                         "sample_rate": 48000 }},
+          "sources": [ {{ "id": "still", "kind": "image", "locator": "still.png" }} {sources} ],
+          "compositions": [ {{ "id": "card", "output": "panel", "nodes": [ {nodes} ] }} ],
+          "timeline": {{ "tracks": [] }}
+        }}"#
+    );
+    Project::from_json(&json).map_err(|error| match error {
+        crate::ProjectLoadError::InvalidProject(error) => error,
+        other => panic!("{other}"),
+    })
+}
+
+const IMAGE_PANEL: &str = r#"{ "type": "layout", "root": { "children": [
+    { "width": { "mode": "constant", "value": 0.5 }, "image": { "input": "photo", "fit": "cover" } } ] } }"#;
+
+#[test]
+fn an_image_box_reads_its_input_fit_and_position_and_writes_back_what_was_written() {
+    let generator = layout(
+        r#"{"children":[{"image":{"input":"photo"}},
+            {"image":{"input":"photo","fit":"scale_down","position":{"mode":"constant","value":{"x":0,"y":1}}}}]}"#,
+    );
+    assert_eq!(generator.validate(), Ok(()));
+    let Generator::Layout { root } = &generator else {
+        panic!("a layout");
+    };
+    let first = root.children[0].image.as_ref().expect("an image");
+    assert_eq!(
+        (first.input.as_str(), first.fit, &first.position),
+        ("photo", None, &None)
+    );
+    assert_eq!(
+        root.children[1].image.as_ref().and_then(|image| image.fit),
+        Some(crate::ObjectFit::ScaleDown)
+    );
+    let written = serde_json::to_value(&generator).expect("writes");
+    assert_eq!(
+        written["root"]["children"][0]["image"],
+        serde_json::json!({ "input": "photo" })
+    );
+    assert_eq!(
+        serde_json::from_value::<Generator>(written).expect("reads back"),
+        generator
+    );
+    assert_eq!(
+        generator.image_inputs().into_iter().collect::<Vec<_>>(),
+        ["photo"]
+    );
+    assert!(!root.children[0].is_isolated());
+    assert!(!root.is_animated());
+    assert!(
+        root_of(&layout(
+            r#"{"children":[{"image":{"input":"photo","position":{"mode":"keyframes","keyframes":[
+                {"time":0,"value":{"x":0,"y":0},"interpolation":{"type":"linear"}},
+                {"time":30000,"value":{"x":1,"y":1},"interpolation":{"type":"linear"}}]}}}]}"#,
+        ))
+        .is_animated()
+    );
+}
+
+fn root_of(generator: &Generator) -> &LayoutNode {
+    match generator {
+        Generator::Layout { root } => root,
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn an_image_box_is_a_leaf_that_names_an_input() {
+    assert_eq!(
+        problem(r#"{"children":[{"image":{"input":"a"},"text":{"mode":"constant","value":"x"}}]}"#),
+        refused(LayoutProblem::ImageWithOtherContent, "root.children[0]")
+    );
+    assert_eq!(
+        problem(r#"{"children":[{"image":{"input":"a"},"children":[{}]}]}"#),
+        refused(LayoutProblem::ImageWithOtherContent, "root.children[0]")
+    );
+    for field in [
+        r#""display":"grid""#,
+        r#""flex_direction":"column""#,
+        r#""gap":{"mode":"constant","value":0.1}"#,
+    ] {
+        assert_eq!(
+            problem(&format!(
+                r#"{{"children":[{{"image":{{"input":"a"}},{field}}}]}}"#
+            )),
+            refused(LayoutProblem::ContainerFieldOnImage, "root.children[0]"),
+            "{field}"
+        );
+    }
+    assert_eq!(
+        problem(r#"{"children":[{"image":{"input":"1st"}}]}"#),
+        refused(LayoutProblem::OutOfRange, "root.children[0].image.input")
+    );
+    assert!(
+        serde_json::from_str::<Generator>(
+            r#"{"type":"layout","root":{"image":{"input":"a","fit":"stretch"}}}"#
+        )
+        .is_err()
+    );
+    assert_eq!(
+        problem(
+            r#"{"image":{"input":"a"},"padding":{"mode":"constant","value":0.1},"opacity":{"mode":"constant","value":0.5}}"#
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_generated_source_refuses_an_image_box_with_the_reason() {
+    let project = with_source(layout(r#"{"children":[{},{"image":{"input":"photo"}}]}"#));
+    let error = project.validate().expect_err("a source has no inputs");
+    assert_eq!(
+        error,
+        ModelError::InvalidLayout {
+            owner: crate::ShapeOwner::Source(id(SourceId::new, "source-a")),
+            at: "root.children[1].image".into(),
+            problem: LayoutProblem::ImageWithoutInputs,
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "source source-a has an invalid layout: root.children[1].image shows an image, which a \
+         generated source has no inputs to give"
+    );
+}
+
+#[test]
+fn a_generator_node_gives_its_image_boxes_the_inputs_they_name() {
+    let panel = |inputs: &str| {
+        format!(
+            r#"{{ "id": "photo", "op": {{ "type": "media", "source_id": "still" }} }},
+               {{ "id": "panel", "op": {{ "type": "generator", "generator": {IMAGE_PANEL} {inputs} }} }}"#
+        )
+    };
+    let shown = composition_project(
+        &panel(r#", "inputs": { "photo": "photo", "spare": null }"#),
+        "",
+    )
+    .expect("valid");
+    let node = &shown.compositions[0].nodes[1];
+    assert_eq!(
+        node.needed_inputs(),
+        [crate::NodeInput::EffectInput(
+            "photo",
+            Some(&id(crate::NodeId::new, "photo"))
+        )]
+    );
+    assert_eq!(node.op.inputs().len(), 2);
+    let written = serde_json::to_value(&shown).expect("writes");
+    assert_eq!(
+        written["compositions"][0]["nodes"][1]["op"]["inputs"],
+        serde_json::json!({ "photo": "photo", "spare": null })
+    );
+    let unnamed = serde_json::to_value(
+        composition_project(
+            r#"{ "id": "panel", "op": { "type": "generator", "generator": { "type": "fill",
+                "paint": { "type": "solid", "color": { "red": 1, "green": 1, "blue": 1, "alpha": 1 } } } } }"#,
+            "",
+        )
+        .expect("valid"),
+    )
+    .expect("writes");
+    assert!(
+        unnamed["compositions"][0]["nodes"][0]["op"]
+            .get("inputs")
+            .is_none()
+    );
+
+    let missing = composition_project(&panel(""), "").expect_err("no input named photo");
+    assert_eq!(
+        missing.to_string(),
+        "composition card node panel has an invalid layout: root.children[0].image.input \
+         shows an input its generator node does not name"
+    );
+    assert!(matches!(
+        composition_project(&panel(r#", "inputs": { "photo": "nowhere" }"#), ""),
+        Err(ModelError::UnknownNodeInput { input, .. }) if input == "inputs.photo"
+    ));
+    assert!(matches!(
+        composition_project(
+            &panel(r#", "inputs": { "photo": "photo", "9lives": null }"#),
+            ""
+        ),
+        Err(ModelError::InvalidNode { .. })
+    ));
+    let nine = (0..=crate::MAX_GENERATOR_INPUTS)
+        .map(|index| format!(r#""i{index}": null"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    assert!(
+        serde_json::from_str::<crate::NodeOp>(&format!(
+            r#"{{"type":"generator","generator":{IMAGE_PANEL},"inputs":{{{nine}}}}}"#
+        ))
+        .is_err()
+    );
+    let cycle = composition_project(
+        &format!(
+            r#"{{ "id": "panel", "op": {{ "type": "generator", "generator": {IMAGE_PANEL},
+                  "inputs": {{ "photo": "blur" }} }} }},
+               {{ "id": "blur", "op": {{ "type": "transform", "input": "panel" }} }}"#
+        ),
+        "",
+    );
+    assert!(
+        matches!(cycle, Err(ModelError::CompositionCycle { .. })),
+        "{cycle:?}"
+    );
+    let bypassed = composition_project(
+        &panel(r#", "inputs": { "photo": "photo" } "#).replace(
+            r#"{ "id": "panel", "op""#,
+            r#"{ "id": "panel", "bypass": true, "op""#,
+        ),
+        "",
+    );
+    assert!(
+        matches!(bypassed, Err(ModelError::InvalidNode { .. })),
+        "{bypassed:?}"
+    );
 }

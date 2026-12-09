@@ -2150,6 +2150,18 @@ export const PROJECT_SHAPE: unknown = {
       required: ["min"],
       type: "object",
     },
+    LayoutImage: {
+      additionalProperties: false,
+      properties: {
+        fit: { anyOf: [{ $ref: "#/$defs/ObjectFit" }, { type: "null" }] },
+        input: { type: "string" },
+        position: {
+          anyOf: [{ $ref: "#/$defs/Animated_Vec2" }, { type: "null" }],
+        },
+      },
+      required: ["input"],
+      type: "object",
+    },
     LayoutInset: {
       additionalProperties: false,
       properties: {
@@ -2263,6 +2275,7 @@ export const PROJECT_SHAPE: unknown = {
         height: {
           anyOf: [{ $ref: "#/$defs/Keyframed_LayoutLength" }, { type: "null" }],
         },
+        image: { anyOf: [{ $ref: "#/$defs/LayoutImage" }, { type: "null" }] },
         inset: { anyOf: [{ $ref: "#/$defs/LayoutInset" }, { type: "null" }] },
         justify_content: {
           anyOf: [{ $ref: "#/$defs/JustifyContent" }, { type: "null" }],
@@ -2619,6 +2632,13 @@ export const PROJECT_SHAPE: unknown = {
           additionalProperties: false,
           properties: {
             generator: { $ref: "#/$defs/Generator" },
+            inputs: {
+              additionalProperties: {
+                anyOf: [{ $ref: "#/$defs/NodeId" }, { type: "null" }],
+              },
+              maxProperties: 8,
+              type: "object",
+            },
             type: { const: "generator", type: "string" },
           },
           required: ["type", "generator"],
@@ -2818,6 +2838,15 @@ export const PROJECT_SHAPE: unknown = {
       },
       required: ["keyframes"],
       type: "object",
+    },
+    ObjectFit: {
+      oneOf: [
+        { const: "fill", type: "string" },
+        { const: "contain", type: "string" },
+        { const: "cover", type: "string" },
+        { const: "none", type: "string" },
+        { const: "scale_down", type: "string" },
+      ],
     },
     Orient: {
       oneOf: [

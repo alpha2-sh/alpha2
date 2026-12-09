@@ -440,7 +440,7 @@ impl Project {
         }
         for composition in &self.compositions {
             for node in &composition.nodes {
-                if let crate::NodeOp::Generator { generator } = &node.op {
+                if let crate::NodeOp::Generator { generator, .. } = &node.op {
                     let owner = LintOwner::CompositionNode {
                         composition: composition.id.clone(),
                         node: node.id.clone(),
@@ -585,7 +585,7 @@ impl Project {
         }
         for composition in &self.compositions {
             for node in &composition.nodes {
-                if let crate::NodeOp::Generator { generator } = &node.op {
+                if let crate::NodeOp::Generator { generator, .. } = &node.op {
                     let owner = ShapeLintOwner::Node {
                         composition: composition.id.clone(),
                         node: node.id.clone(),
@@ -1135,7 +1135,7 @@ pub(crate) fn node_keyed(
                 visit_keyed(&format!("controls.{name}"), value, visit);
             }
         }
-        crate::NodeOp::Generator { generator } => match generator {
+        crate::NodeOp::Generator { generator, .. } => match generator {
             Generator::Shapes { items } => {
                 crate::shapes::for_each_keyed_item(items, "generator.items", visit);
             }

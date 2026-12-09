@@ -2,11 +2,11 @@
 //! ordering allows, texts are textures placed 1:1 at whole pixels, isolated nodes are groups.
 
 use super::unit_of;
-use alpha2_eval::{EvaluatedLayout, EvaluatedNode, NodeContent, ShapesPlan};
+use alpha2_eval::{EvaluatedImage, EvaluatedLayout, EvaluatedNode, NodeContent, ShapesPlan};
 use alpha2_geometry::kurbo::{Affine, BezPath, Point, Vec2};
 use alpha2_geometry::{CanvasSize, IRect, VectorOp, VectorScene, build_scene_in, scene_paint};
 use alpha2_layout::{NodeRects, ResolvedLayout};
-use alpha2_model::{FillRule, Paint, Rgba};
+use alpha2_model::{FillRule, ObjectFit, Paint, Rgba};
 use alpha2_render::{BlendMode, RenderSize};
 use std::sync::Arc;
 
@@ -68,6 +68,12 @@ pub(crate) enum PaintItem {
     },
     /// The text with this index, its texture origin at `place`.
     Text { index: usize, place: Placement },
+    Image {
+        input: String,
+        rect: [f64; 4],
+        share: [f64; 2],
+        clip: IRect,
+    },
     /// An isolated node: `items` composited, clipped to `clip`, placed by `place`, blended by
     /// `blend_mode`.
     Group {
@@ -95,6 +101,12 @@ enum Building {
         index: usize,
         origin: [i32; 2],
         bounds: IRect,
+    },
+    Image {
+        input: String,
+        rect: [f64; 4],
+        share: [f64; 2],
+        clip: IRect,
     },
     Group {
         items: Vec<Building>,
@@ -277,6 +289,11 @@ impl Builder<'_> {
                     .fold(IRect::default(), IRect::union);
                 add_vector(out, ops, bounds);
             }
+            NodeContent::Image(image) => {
+                if let Some(item) = image_item(image, rects.content, self.unit) {
+                    out.push(item);
+                }
+            }
         }
     }
 
@@ -312,6 +329,44 @@ impl Builder<'_> {
             add_vector(out, vec![op], bounds);
         }
     }
+}
+
+fn image_item(image: &EvaluatedImage, content: [f32; 4], unit: f64) -> Option<Building> {
+    let [left, top, right, bottom] = content.map(f64::from);
+    let space = [right - left, bottom - top];
+    let natural = [
+        f64::from(image.size.x) * unit,
+        f64::from(image.size.y) * unit,
+    ];
+    let [width, height] = fitted_size(image.fit, natural, space);
+    if !(width > 0.0 && height > 0.0 && space[0] > 0.0 && space[1] > 0.0) {
+        return None;
+    }
+    let x = left + (space[0] - width) * f64::from(image.position.x);
+    let y = top + (space[1] - height) * f64::from(image.position.y);
+    #[allow(clippy::cast_possible_truncation)]
+    let clip = IRect::new(left as i32, top as i32, right as i32, bottom as i32);
+    Some(Building::Image {
+        input: image.input.clone(),
+        rect: [x, y, x + width, y + height],
+        share: [f64::from(image.share.x), f64::from(image.share.y)],
+        clip,
+    })
+}
+
+fn fitted_size(fit: ObjectFit, natural: [f64; 2], space: [f64; 2]) -> [f64; 2] {
+    if !(natural[0] > 0.0 && natural[1] > 0.0) {
+        return [0.0; 2];
+    }
+    let contain = (space[0] / natural[0]).min(space[1] / natural[1]);
+    let scale = match fit {
+        ObjectFit::Fill => return space,
+        ObjectFit::Contain => contain,
+        ObjectFit::Cover => (space[0] / natural[0]).max(space[1] / natural[1]),
+        ObjectFit::None => 1.0,
+        ObjectFit::ScaleDown => contain.min(1.0),
+    };
+    natural.map(|side| side * scale)
 }
 
 /// A fill op of `path`, its paint normalized to `space`; `None` when it covers nothing.
@@ -371,7 +426,7 @@ fn add_vector(out: &mut Vec<Building>, ops: Vec<VectorOp>, bounds: IRect) {
                 return;
             }
             Building::Text { bounds: text, .. } if text.intersect(bounds).is_empty() => {}
-            Building::Text { .. } | Building::Group { .. } => break,
+            Building::Text { .. } | Building::Image { .. } | Building::Group { .. } => break,
         }
     }
     out.push(Building::Vector { ops, bounds });
@@ -392,6 +447,17 @@ fn finish(item: Building, canvas: CanvasSize) -> Option<PaintItem> {
                 position: origin.map(f64::from),
                 ..Placement::IDENTITY
             },
+        },
+        Building::Image {
+            input,
+            rect,
+            share,
+            clip,
+        } => PaintItem::Image {
+            input,
+            rect,
+            share,
+            clip,
         },
         Building::Group {
             items,

@@ -839,6 +839,7 @@ fn project_with_composition_sources() -> Project {
                     color: crate::Rgba::new(1.0, 0.0, 0.0, 1.0),
                 },
             },
+            inputs: BTreeMap::new(),
         },
     )];
     drawn.output = input("fill");

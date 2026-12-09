@@ -18,11 +18,33 @@ use alpha2_model::{
 use alpha2_time::MediaTime;
 use std::sync::Arc;
 
+/// What an image box's input shows, as the plan knows it before any frame is drawn.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ImagePicture {
+    /// The natural width and height in project pixels.
+    pub size: (u32, u32),
+    /// The part of the input's picture it covers, centred, as fractions of its width and
+    /// height: `(1, 1)` for the whole picture.
+    pub share: Vec2,
+}
+
+impl ImagePicture {
+    /// The whole picture of a canvas of `(width, height)` pixels.
+    #[must_use]
+    pub const fn canvas(canvas: (u32, u32)) -> Self {
+        Self {
+            size: canvas,
+            share: Vec2::new(1.0, 1.0),
+        }
+    }
+}
+
 /// A layout tree, evaluated once when it does not animate.
 #[derive(Clone, Debug)]
 pub struct LayoutPlan {
     /// The tree with its pixels turned into fractions.
     root: Box<LayoutNode>,
+    images: std::collections::BTreeMap<String, (Vec2, Vec2)>,
     /// Each clip path's and shape node's plan, in preorder, with a digest of its items.
     shapes: Vec<(Arc<ShapesPlan>, u128)>,
     /// Whether a clip path or shape node animates, making the time part of the key.
@@ -33,16 +55,41 @@ pub struct LayoutPlan {
 
 impl PartialEq for LayoutPlan {
     fn eq(&self, other: &Self) -> bool {
-        self.root == other.root
+        self.root == other.root && self.images == other.images
     }
 }
 
 impl LayoutPlan {
-    /// Plans `root` for a canvas of `(width, height)` pixels.
+    /// Plans `root` for a canvas of `(width, height)` pixels. Every image box shows a picture
+    /// the size of the canvas.
     #[must_use]
     pub fn new(root: &LayoutNode, canvas: (u32, u32)) -> Self {
+        Self::with_images(root, canvas, &std::collections::BTreeMap::new())
+    }
+
+    /// [`Self::new`] with the pictures image boxes show, by input name; an input not named shows
+    /// a picture the size of the canvas.
+    #[must_use]
+    pub fn with_images(
+        root: &LayoutNode,
+        canvas: (u32, u32),
+        pictures: &std::collections::BTreeMap<String, ImagePicture>,
+    ) -> Self {
         #[allow(clippy::cast_precision_loss)]
         let shorter_side = canvas.0.min(canvas.1).max(1) as f32;
+        let mut images = std::collections::BTreeMap::new();
+        root.for_each_image(|_, image| {
+            let picture = pictures
+                .get(&image.input)
+                .copied()
+                .unwrap_or(ImagePicture::canvas(canvas));
+            #[allow(clippy::cast_precision_loss)]
+            let size = Vec2::new(
+                picture.size.0 as f32 / shorter_side,
+                picture.size.1 as f32 / shorter_side,
+            );
+            images.insert(image.input.clone(), (size, picture.share));
+        });
         let root = root.without_px(shorter_side);
         let mut shapes = Vec::new();
         let mut add = |items: &[alpha2_model::ShapeItem]| {
@@ -62,6 +109,7 @@ impl LayoutPlan {
         let animated = root.is_animated();
         let mut plan = Self {
             root: Box::new(root),
+            images,
             shapes,
             shapes_animate,
             fixed: None,
@@ -94,7 +142,12 @@ impl LayoutPlan {
 
     fn evaluate_now(&self, time: MediaTime) -> EvaluatedLayout {
         let mut shapes = self.shapes.iter();
-        let root = evaluate_node(&self.root, time, &mut shapes, &LAYOUT_TEXT_DEFAULTS);
+        let root = evaluate_node(
+            &self.root,
+            time,
+            (&mut shapes, &self.images),
+            &LAYOUT_TEXT_DEFAULTS,
+        );
         let mut hash = StableHash::new();
         hash_node(&mut hash, &root, &self.shapes);
         if self.shapes_animate {
@@ -250,6 +303,24 @@ pub enum NodeContent {
     Text(Box<EvaluatedText>),
     /// Shapes, evaluated at draw time because spatial curves need the post-layout aspect.
     Shape(Arc<ShapesPlan>),
+    /// A picture of one of the generator node's inputs.
+    Image(Box<EvaluatedImage>),
+}
+
+/// An image box's picture and how it lies in the content box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EvaluatedImage {
+    /// The generator node input it shows.
+    pub input: String,
+    /// How it is sized in the content box.
+    pub fit: alpha2_model::ObjectFit,
+    /// Where it lies in the content box, as CSS `object-position` in fractions.
+    pub position: Vec2,
+    /// Its natural width and height, fractions of the picture's shorter side.
+    pub size: Vec2,
+    /// The part of the input's picture it covers, centred, as fractions of its width and
+    /// height.
+    pub share: Vec2,
 }
 
 /// A text node's sampled text and the style it inherits.
@@ -416,10 +487,15 @@ fn text_style(node: &LayoutNode, time: MediaTime, inherited: &LayoutTextStyle) -
     }
 }
 
+type ImageSizes = std::collections::BTreeMap<String, (Vec2, Vec2)>;
+
 fn evaluate_node<'a>(
     node: &LayoutNode,
     time: MediaTime,
-    shapes: &mut impl Iterator<Item = &'a (Arc<ShapesPlan>, u128)>,
+    (shapes, images): (
+        &mut impl Iterator<Item = &'a (Arc<ShapesPlan>, u128)>,
+        &ImageSizes,
+    ),
     inherited: &LayoutTextStyle,
 ) -> EvaluatedNode {
     let border = node.border.as_ref().map(|border| {
@@ -482,13 +558,31 @@ fn evaluate_node<'a>(
     } else if node.shape.is_some() {
         let (plan, _) = shapes.next().expect("one plan per shape node");
         NodeContent::Shape(Arc::clone(plan))
+    } else if let Some(image) = &node.image {
+        let (size, share) = images
+            .get(&image.input)
+            .copied()
+            .unwrap_or((Vec2::new(1.0, 1.0), Vec2::new(1.0, 1.0)));
+        NodeContent::Image(Box::new(EvaluatedImage {
+            input: image.input.clone(),
+            fit: image.fit.unwrap_or_default(),
+            position: image
+                .position
+                .as_ref()
+                .map_or(Vec2::new(0.5, 0.5), |value| {
+                    let position = sample_vec2(value, time, &SampleContext::NONE);
+                    Vec2::new(fraction(position.x), fraction(position.y))
+                }),
+            size,
+            share,
+        }))
     } else if node.children.is_empty() {
         NodeContent::Empty
     } else {
         NodeContent::Children(
             node.children
                 .iter()
-                .map(|child| evaluate_node(child, time, shapes, &style))
+                .map(|child| evaluate_node(child, time, (&mut *shapes, images), &style))
                 .collect(),
         )
     };
@@ -863,6 +957,21 @@ fn hash_node_in(
             *shape_index += 1;
             hash.bytes(&digest.to_le_bytes());
         }
+        NodeContent::Image(image) => {
+            hash.u32(4);
+            hash.bytes(image.input.as_bytes());
+            hash.u32(image.fit as u32);
+            for value in [
+                image.position.x,
+                image.position.y,
+                image.size.x,
+                image.size.y,
+                image.share.x,
+                image.share.y,
+            ] {
+                hash.f32(value);
+            }
+        }
     }
 }
 
@@ -926,6 +1035,10 @@ pub(crate) fn layout_bytes(
             .clip_path
             .as_ref()
             .map_or(0, |clip| shape_items_bytes(&clip_path_items(clip)))
+        + node
+            .image
+            .as_ref()
+            .map_or(0, |image| image.input.len() + keys(image.position.as_ref()))
         + [
             &node.gap,
             &node.row_gap,
@@ -980,11 +1093,22 @@ impl GeneratorPlan {
     /// The plan for `generator` on a canvas of `canvas` pixels, if it needs one.
     #[must_use]
     pub fn new(generator: &alpha2_model::Generator, canvas: (u32, u32)) -> Option<Self> {
+        Self::with_images(generator, canvas, &std::collections::BTreeMap::new())
+    }
+
+    /// [`Self::new`] with the pictures a layout's image boxes show, as
+    /// [`LayoutPlan::with_images`] takes them.
+    #[must_use]
+    pub fn with_images(
+        generator: &alpha2_model::Generator,
+        canvas: (u32, u32),
+        pictures: &std::collections::BTreeMap<String, ImagePicture>,
+    ) -> Option<Self> {
         match generator {
             alpha2_model::Generator::Shapes { items } => Some(Self::Shapes(ShapesPlan::new(items))),
-            alpha2_model::Generator::Layout { root } => {
-                Some(Self::Layout(LayoutPlan::new(root, canvas)))
-            }
+            alpha2_model::Generator::Layout { root } => Some(Self::Layout(
+                LayoutPlan::with_images(root, canvas, pictures),
+            )),
             alpha2_model::Generator::Fill { .. }
             | alpha2_model::Generator::Text { .. }
             | alpha2_model::Generator::Effect { .. } => None,

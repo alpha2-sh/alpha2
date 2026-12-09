@@ -90,6 +90,7 @@ import {
   MAX_COMPOSITION_DEPTH,
   MAX_GROUP_INPUTS,
   MAX_EFFECT_INPUTS,
+  MAX_GENERATOR_INPUTS,
   MAX_FRAME_INLINED_NODES,
   MAX_INLINED_NODES,
   MAX_MERGE_LAYERS,
@@ -665,12 +666,15 @@ function catalogOf(
     } else if (source.kind === "generated") {
       const issue = generatorShapeIssue(source.generator);
       const layout = generatorLayoutIssue(source.generator, canvas);
+      const image = generatorImageIssue(source.generator, undefined);
       const effect = generatorEffect(source.generator);
       const builtin = builtinEffectProblem(effect, "generator", undefined);
       if (issue) {
         problems.push(shapeProblem(`source ${sourceId}`, issue));
       } else if (layout) {
         problems.push(layoutProblem(`source ${sourceId}`, layout));
+      } else if (image) {
+        problems.push(layoutProblem(`source ${sourceId}`, image));
       } else if (generatorRunIssue(source.generator) !== undefined) {
         problems.push(
           `source ${sourceId} has text run ${generatorRunIssue(source.generator)} with a style out of range`,
@@ -3307,11 +3311,15 @@ function builtinEffectProblem(
 }
 
 function validEffectInputs(inputs: unknown): boolean {
+  return validNamedInputs(inputs, MAX_EFFECT_INPUTS);
+}
+
+function validNamedInputs(inputs: unknown, most: number): boolean {
   if (inputs === undefined) return true;
   if (!isRecord(inputs)) return false;
   const names = Object.keys(inputs);
   return (
-    names.length <= MAX_EFFECT_INPUTS &&
+    names.length <= most &&
     names.every((name) => EFFECT_BINDING_NAME.test(name))
   );
 }
@@ -4687,6 +4695,12 @@ const LAYOUT_PROBLEM = {
   paintKeyframesDiffer: "has paint keyframes that differ in kind or stops",
   textKeyframesInterpolate: "has text keyframes that do not hold",
   textRunNotStatic: "has a run with a class, a time or a keyframed font scale",
+  imageWithOtherContent: "has an image and children, text, or shape",
+  containerFieldOnImage:
+    "sets display or a container field on a node with an image",
+  unknownImageInput: "shows an input its generator node does not name",
+  imageWithoutInputs:
+    "shows an image, which a generated source has no inputs to give",
 } as const;
 
 // Problems in a shape node's items (`shape` set) are reported as shape problems, like the engine.
@@ -4703,6 +4717,38 @@ function generatorLayoutIssue(
   return isRecord(generator) && generator.type === "layout"
     ? layoutIssue(generator.root, canvas)
     : undefined;
+}
+
+/** Mirrors `Generator::check_image_inputs`. */
+function generatorImageIssue(
+  generator: unknown,
+  inputs: Record<string, unknown> | undefined,
+): LayoutIssue | undefined {
+  if (!isRecord(generator) || generator.type !== "layout") return undefined;
+  const visit = (value: unknown, at: string): LayoutIssue | undefined => {
+    const node = isRecord(value) ? value : {};
+    if (isRecord(node.image)) {
+      if (inputs === undefined)
+        return {
+          at: `${at}.image`,
+          problem: LAYOUT_PROBLEM.imageWithoutInputs,
+        };
+      if (!Object.hasOwn(inputs, text(node.image.input)))
+        return {
+          at: `${at}.image.input`,
+          problem: LAYOUT_PROBLEM.unknownImageInput,
+        };
+    }
+    const children = Array.isArray(node.children)
+      ? (node.children as readonly unknown[])
+      : [];
+    for (const [index, child] of children.entries()) {
+      const issue = visit(child, `${at}.children[${index}]`);
+      if (issue) return issue;
+    }
+    return undefined;
+  };
+  return visit(generator.root, "root");
 }
 
 function layoutProblem(owner: string, issue: LayoutIssue): string {
@@ -4843,8 +4889,18 @@ function layoutNodeIssue(
     : [];
   const text = present(node.text);
   const shape = present(node.shape);
-  if (Number(children.length > 0) + Number(text) + Number(shape) > 1) {
+  const contents = Number(children.length > 0) + Number(text) + Number(shape);
+  if (contents > 1) {
     return issue(LAYOUT_PROBLEM.mixedContent);
+  }
+  if (present(node.image)) {
+    if (contents > 0) return issue(LAYOUT_PROBLEM.imageWithOtherContent);
+    if (
+      present(node.display) ||
+      LAYOUT_CONTAINER_FIELDS.some((field) => present(node[field]))
+    ) {
+      return issue(LAYOUT_PROBLEM.containerFieldOnImage);
+    }
   }
   if ((text || shape) && present(node.display)) {
     return issue(LAYOUT_PROBLEM.displayOnLeaf);
@@ -4923,6 +4979,17 @@ function layoutNodeIssue(
     const outline = isRecord(node.clip_path.shape) ? node.clip_path.shape : {};
     const clipIssue = shapeGeometryIssue(outline, `${at}.clip_path.shape`);
     if (clipIssue) return { ...clipIssue, shape: true };
+  }
+  if (isRecord(node.image)) {
+    const input = node.image.input;
+    if (typeof input !== "string" || !EFFECT_BINDING_NAME.test(input)) {
+      return { at: `${at}.image.input`, problem: LAYOUT_PROBLEM.outOfRange };
+    }
+    const position = layoutVec2Issue(
+      node.image.position,
+      `${at}.image.position`,
+    );
+    if (position) return position;
   }
   for (const [index, child] of children.entries()) {
     const childIssue = layoutNodeIssue(
@@ -5889,6 +5956,12 @@ function nodeInputs(op: Record<string, unknown>): [string, unknown][] {
           .map((name): [string, unknown] => [`inputs.${name}`, named[name]]),
       ];
     }
+    case "generator": {
+      const named = isRecord(op.inputs) ? op.inputs : {};
+      return Object.keys(named)
+        .sort()
+        .map((name): [string, unknown] => [`inputs.${name}`, named[name]]);
+    }
     case "transform":
     case "shape_mask":
     case "time_offset":
@@ -6426,6 +6499,10 @@ function compositionProblems(
       case "generator": {
         const issue = generatorShapeIssue(op.generator);
         const layout = generatorLayoutIssue(op.generator, canvas);
+        const image = generatorImageIssue(
+          op.generator,
+          isRecord(op.inputs) ? op.inputs : {},
+        );
         if (issue) {
           problems.push(
             shapeProblem(`node ${nodeId} of composition ${id}`, issue),
@@ -6438,7 +6515,14 @@ function compositionProblems(
           problems.push(
             `composition ${id} node ${nodeId} has text run ${generatorRunIssue(op.generator)} with a style out of range`,
           );
-        } else if (!validGenerator(op.generator)) {
+        } else if (image) {
+          problems.push(
+            layoutProblem(`node ${nodeId} of composition ${id}`, image),
+          );
+        } else if (
+          !validGenerator(op.generator) ||
+          !validNamedInputs(op.inputs, MAX_GENERATOR_INPUTS)
+        ) {
           invalid();
         } else {
           builtinProblem(generatorEffect(op.generator), "generator", undefined);
