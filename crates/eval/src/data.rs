@@ -149,7 +149,7 @@ impl Nodes<'_> {
                             .map_or(crate::MediaClock::Start(*start), crate::MediaClock::Map),
                     )),
                     alpha2_model::NodeOp::Clip {} if &node.id == via => {
-                        Some(Reader::Clip { shown: false })
+                        Some(Reader::Clip { shown: true })
                     }
                     _ => None,
                 })

@@ -322,6 +322,34 @@ fn key_times(
         return Vec::new();
     };
     if let Some(composition) = composition {
+        match composition_reader(project, composition, binding) {
+            Ok(Reader::Mapped(map)) => {
+                let window = mapped_window(project, composition, map);
+                return mapped_key_times(project, map, &samples.times, window, linear);
+            }
+            Ok(Reader::Shown(clip)) => {
+                let through = DataBinding {
+                    via: Some(DataVia::Clip(clip.id.clone())),
+                    ..binding.clone()
+                };
+                let index = crate::DataIndex::new(project);
+                let timeline = SampleContext::timeline(project, &index);
+                let reference = clip.composition.as_ref().expect("a clip showing it");
+                let start = clip.timeline_range.start();
+                return key_times(
+                    project,
+                    &through,
+                    &timeline,
+                    clip.timeline_range,
+                    None,
+                    linear,
+                )
+                .into_iter()
+                .filter_map(|time| Some(reference.local_time(start, MediaTime(time))?.ticks()))
+                .collect();
+            }
+            Ok(Reader::Started | Reader::Other) | Err(()) => {}
+        }
         let start = composition
             .nodes
             .iter()
@@ -372,6 +400,179 @@ fn key_times(
             frame += 1;
         }
     }
+    times.sort_unstable();
+    times.dedup();
+    times
+}
+
+/// The node a composition value reads data through.
+enum Reader<'a> {
+    /// A media node with a `start`.
+    Started,
+    /// A media node with a time map.
+    Mapped(&'a alpha2_model::NodeTimeMap),
+    /// The clip node, with the one timeline clip showing the composition.
+    Shown(&'a alpha2_model::Clip),
+    /// No reader, or no node of the composition.
+    Other,
+}
+
+/// The reader of `binding` in `composition`; `Err` for the clip node of a composition that not
+/// exactly one timeline clip shows directly, or that a group or a composition source shows.
+fn composition_reader<'a>(
+    project: &'a Project,
+    composition: &'a alpha2_model::Composition,
+    binding: &DataBinding,
+) -> Result<Reader<'a>, ()> {
+    let Some(DataVia::Node(via)) = &binding.via else {
+        return Ok(Reader::Other);
+    };
+    let Some(node) = composition.nodes.iter().find(|node| &node.id == via) else {
+        return Ok(Reader::Other);
+    };
+    match &node.op {
+        alpha2_model::NodeOp::Media {
+            time_map: Some(map),
+            ..
+        } => Ok(Reader::Mapped(map)),
+        alpha2_model::NodeOp::Media { .. } => Ok(Reader::Started),
+        alpha2_model::NodeOp::Clip {} => {
+            let mut showing = project
+                .timeline
+                .tracks
+                .iter()
+                .flat_map(|track| &track.clips)
+                .filter(|clip| {
+                    clip.composition
+                        .as_ref()
+                        .is_some_and(|shown| shown.id == composition.id)
+                });
+            let nested = project.compositions.iter().any(|other| {
+                other.nodes.iter().any(|node| {
+                    matches!(&node.op, alpha2_model::NodeOp::Group { composition: inner, .. }
+                        if inner == &composition.id)
+                })
+            }) || project
+                .sources
+                .iter()
+                .any(|source| source.composition.as_ref() == Some(&composition.id));
+            match (showing.next(), showing.next(), nested) {
+                (Some(clip), None, false) => Ok(Reader::Shown(clip)),
+                _ => Err(()),
+            }
+        }
+        _ => Ok(Reader::Other),
+    }
+}
+
+/// `clip` showing its composition, placed so that composition time `t` reads the clip at the
+/// timeline time that shows `t`.
+fn showing<'a>(
+    project: &Project,
+    clip: &'a alpha2_model::Clip,
+) -> Option<(crate::composition::ShowingClip<'a>, MediaTime)> {
+    let reference = clip.composition.as_ref()?;
+    let start = clip.timeline_range.start();
+    Some((
+        crate::composition::ShowingClip {
+            timeline_range: clip.timeline_range,
+            source_range: clip.source_range,
+            time_map: &clip.time_map,
+            rate: project.settings.frame_rate,
+            scale: reference.scale,
+            timeline_time: start,
+        },
+        reference.local_time(start, start)?,
+    ))
+}
+
+/// The composition times a value read through a mapped node is baked over: from zero to past
+/// the last keyframe of the map and the last time a timeline clip shows the composition at.
+fn mapped_window(
+    project: &Project,
+    composition: &alpha2_model::Composition,
+    map: &alpha2_model::NodeTimeMap,
+) -> (i64, i64) {
+    let keyed = map.keyframes.last().map_or(0, |key| key.time.ticks());
+    let shown = project
+        .timeline
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .filter_map(|clip| {
+            let reference = clip.composition.as_ref()?;
+            (reference.id == composition.id).then_some(())?;
+            let last = MediaTime(clip.timeline_range.end().ticks() - 1);
+            Some(
+                reference
+                    .local_time(clip.timeline_range.start(), last)?
+                    .ticks(),
+            )
+        })
+        .max()
+        .unwrap_or(0);
+    (0, keyed.max(shown).saturating_add(1))
+}
+
+/// Key times of a value read through a node time map over composition times `window`: its start,
+/// each time the shown source time passes a sample, and for `linear` data where a straight line
+/// between keys stops following the value, as [`line_breaks`] finds them for a clip's curve.
+fn mapped_key_times(
+    project: &Project,
+    map: &alpha2_model::NodeTimeMap,
+    samples: &[MediaTime],
+    (start, end): (i64, i64),
+    linear: bool,
+) -> Vec<i64> {
+    let curve = crate::TimeCurve {
+        keys: &map.keyframes,
+        before: map.before,
+        after: map.after,
+    };
+    let shown = |tick: i64| {
+        crate::MediaClock::Map(map)
+            .source_time(MediaTime(tick))
+            .ticks()
+    };
+    let index_at = |tick: i64| samples.partition_point(|sample| sample.ticks() <= shown(tick));
+    let cuts = curve
+        .cuts(start, end, crate::retime::MAX_STRETCHES)
+        .unwrap_or_else(|| vec![start]);
+    let mut times = vec![start];
+    for (position, &run_start) in cuts.iter().enumerate() {
+        let run_end = cuts.get(position + 1).copied().unwrap_or(end).min(end);
+        times.push(run_start);
+        let mut at = run_start;
+        while at < run_end {
+            let current = index_at(at);
+            let next =
+                crate::retime::first_reached(at + 1, run_end, |tick| index_at(tick) != current);
+            if next >= run_end {
+                break;
+            }
+            times.push(next);
+            at = next;
+        }
+    }
+    if linear {
+        let rate = project.settings.frame_rate;
+        let mut frame = rate.frame_at_or_before(MediaTime(start)).unwrap_or(0);
+        while let Some(time) = rate.frame_start(frame).filter(|time| time.ticks() < end) {
+            if curve.motion_at(time.ticks()) == Motion::Bend {
+                times.push(time.ticks());
+            }
+            frame += 1;
+        }
+        let jumps: Vec<i64> = times
+            .iter()
+            .map(|change| change - 1)
+            .filter(|before| curve.motion_at(*before) == Motion::Stairs)
+            .collect();
+        times.extend(jumps);
+        times.extend(cuts.iter().map(|cut| cut - 1));
+        times.push(end - 1);
+    }
+    times.retain(|tick| (start..end).contains(tick));
     times.sort_unstable();
     times.dedup();
     times
@@ -443,7 +644,15 @@ fn bake_slot(
         .ok_or_else(|| EditError::NothingToBake(at.to_owned()))?;
     let index = crate::DataIndex::new(project);
     let context = match composition {
-        Some(composition) => SampleContext::composition(project, &index, composition),
+        Some(composition) => {
+            let context = SampleContext::composition(project, &index, composition);
+            match composition_reader(project, composition, &binding)
+                .map_err(|()| EditError::NoSingleReader(at.to_owned()))?
+            {
+                Reader::Shown(clip) => context.shown_by(showing(project, clip)),
+                Reader::Mapped(_) | Reader::Started | Reader::Other => context,
+            }
+        }
         None => SampleContext::timeline(project, &index),
     };
     let linear = project

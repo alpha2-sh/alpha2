@@ -117,6 +117,7 @@ export type EditRefusal =
   | "nothing_to_bake"
   | "correction_not_bakeable"
   | "unbounded_parameter"
+  | "no_single_reader"
   | "matte_source"
   | "read_through"
   | "in_transition"
