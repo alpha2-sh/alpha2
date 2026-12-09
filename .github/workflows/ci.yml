@@ -53,6 +53,33 @@ jobs:
         with:
           workflow: ci.yml
 
+  build-watchdog:
+    if: >-
+      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',build-watchdog,') ||
+      contains(format(',{0},', inputs.jobs), ',rust-tests,') ||
+      contains(format(',{0},', inputs.jobs), ',openh264,') ||
+      contains(format(',{0},', inputs.jobs), ',cpu-renderer,') ||
+      contains(format(',{0},', inputs.jobs), ',plugins-check,') ||
+      contains(format(',{0},', inputs.jobs), ',render-goldens,')) &&
+      (needs.changes.outputs.native == 'true' || needs.changes.outputs.packaging == 'true') }}
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-dev
+          save-cache: "false"
+      - name: Build alpha2-test-watchdog
+        run: cargo build --locked -p alpha2-test-support --bin alpha2-test-watchdog
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: alpha2-test-watchdog-linux-x64
+          if-no-files-found: error
+          retention-days: 1
+          path: target/debug/alpha2-test-watchdog
+
   rust-checks:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',rust-checks,')) &&
@@ -129,7 +156,7 @@ jobs:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',rust-tests,')) &&
       needs.changes.outputs.native == 'true' }}
-    needs: changes
+    needs: [changes, build-watchdog]
     name: Rust tests (--${{ matrix.features }})
     strategy:
       fail-fast: false
@@ -178,7 +205,13 @@ jobs:
         run: |
           scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
           echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-test-watchdog-linux-x64
+          path: ${{ runner.temp }}/watchdog
       - uses: ./.github/actions/test-watchdog
+        with:
+          binary-path: ${{ runner.temp }}/watchdog/alpha2-test-watchdog
       - id: rust
         run: >-
           cargo test --workspace --${{ matrix.features }} --no-fail-fast 2>&1
@@ -387,7 +420,7 @@ jobs:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',openh264,')) &&
       (needs.changes.outputs.native == 'true' || needs.changes.outputs.packaging == 'true') }}
-    needs: changes
+    needs: [changes, build-watchdog]
     name: OpenH264 (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -414,7 +447,15 @@ jobs:
         with:
           shared-key: ${{ matrix.target == 'linux-arm64' && 'linux-arm64' || 'linux-x64-release' }}
           save-cache: ${{ matrix.target == 'linux-arm64' && 'auto' || 'false' }}
+      - if: matrix.target == 'linux-x64'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-test-watchdog-linux-x64
+          path: ${{ runner.temp }}/watchdog
       - uses: ./.github/actions/test-watchdog
+        with:
+          binary-path: ${{ matrix.target == 'linux-x64' && format('{0}/watchdog/alpha2-test-watchdog', runner.temp) || '' }}
+          profile: release
       - uses: ./.github/actions/ffmpeg-sdk
         with:
           target: ${{ matrix.target }}
@@ -514,7 +555,7 @@ jobs:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',cpu-renderer,')) &&
       needs.changes.outputs.native == 'true' }}
-    needs: changes
+    needs: [changes, build-watchdog]
     name: CPU renderer
     runs-on: ubuntu-24.04
     timeout-minutes: 70
@@ -542,7 +583,13 @@ jobs:
         run: |
           scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
           echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-test-watchdog-linux-x64
+          path: ${{ runner.temp }}/watchdog
       - uses: ./.github/actions/test-watchdog
+        with:
+          binary-path: ${{ runner.temp }}/watchdog/alpha2-test-watchdog
       - name: Every CPU pass against the GPU's on lavapipe
         id: parity
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -803,7 +850,7 @@ jobs:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',plugins-check,')) &&
       needs.changes.outputs.native == 'true' }}
-    needs: changes
+    needs: [changes, build-watchdog]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -827,7 +874,13 @@ jobs:
         id: pack
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/pack-plugins.sh --fixtures "$RUNNER_TEMP/plugins"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-test-watchdog-linux-x64
+          path: ${{ runner.temp }}/watchdog
       - uses: ./.github/actions/test-watchdog
+        with:
+          binary-path: ${{ runner.temp }}/watchdog/alpha2-test-watchdog
       - id: test
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh plugins-test 2>&1 | tee target/test-logs/test.log
@@ -1105,6 +1158,8 @@ jobs:
         if: runner.os == 'Windows'
         run: echo "ALPHA2_GPU_ADAPTER=Microsoft Basic Render" >> "$GITHUB_ENV"
       - uses: ./.github/actions/test-watchdog
+        with:
+          profile: ${{ matrix.profile }}
       - name: Adapters
         id: ready
         run: cargo run -q ${{ matrix.profile == 'release' && '--release' || '' }} -p alpha2-gpu --example adapters
@@ -1451,7 +1506,7 @@ jobs:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',render-goldens,')) &&
       needs.changes.outputs.native == 'true' }}
-    needs: changes
+    needs: [changes, build-watchdog]
     name: Render goldens (${{ matrix.backend }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
@@ -1482,7 +1537,14 @@ jobs:
         with:
           shared-key: ${{ runner.os == 'Linux' && 'linux-x64-dev' || (runner.os == 'macOS' && 'macos-arm64-dev' || 'win-x64-dev') }}
           save-cache: "false"
+      - if: runner.os == 'Linux'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-test-watchdog-linux-x64
+          path: ${{ runner.temp }}/watchdog
       - uses: ./.github/actions/test-watchdog
+        with:
+          binary-path: ${{ runner.os == 'Linux' && format('{0}/watchdog/alpha2-test-watchdog', runner.temp) || '' }}
       - name: Install Mesa software GPU drivers
         if: runner.os == 'Linux'
         timeout-minutes: 15
