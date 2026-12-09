@@ -310,7 +310,10 @@ test(
     assert.equal(installed.status, 0, installed.stderr);
     const imported = spawnSync(
       venvPython,
-      ["-c", "import alpha2; print(alpha2.V, end='')"],
+      [
+        "-c",
+        'import alpha2, sys; sys.stdout.buffer.write(alpha2.V.encode("utf-8"))',
+      ],
       { encoding: "utf8", cwd: dir },
     );
     assert.equal(imported.status, 0, imported.stderr);

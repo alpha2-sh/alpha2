@@ -174,14 +174,6 @@ struct SharedHostDevice {
 
 static SHARED_HOST_DEVICES: Mutex<Vec<SharedHostDevice>> = Mutex::new(Vec::new());
 
-#[cfg_attr(
-    not(any(
-        all(target_os = "linux", feature = "hwdevice"),
-        all(target_os = "macos", feature = "hwdevice"),
-        all(target_os = "windows", feature = "hwdevice")
-    )),
-    expect(clippy::unnecessary_wraps, reason = "no shared device on this target")
-)]
 fn shared_gpu(host: &Host) -> Option<alpha2_gpu::GpuContext> {
     #[cfg(all(target_os = "linux", feature = "hwdevice"))]
     return host
