@@ -114,7 +114,7 @@ export const MAX_DATA_SCALAR = 1000000000;
 export const MAX_DATA_SCALE = 1000;
 
 /** Mirrors `alpha2_model::MAX_DATA_SETS`. */
-export const MAX_DATA_SETS = 256;
+export const MAX_DATA_SETS = 1024;
 
 /** Mirrors `alpha2_model::MAX_DATA_VALUES`. */
 export const MAX_DATA_VALUES = 4000000;

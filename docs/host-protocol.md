@@ -332,7 +332,7 @@ Limits, each by the constant that sets it:
 | Passes per request | `alpha2_engine::extract::MAX_EXTRACTOR_PASSES` | 64 |
 | `size` when the descriptor names no `max_size` | `alpha2_engine::extract::DEFAULT_MAX_SIZE` | 960 |
 | Audio `block_frames` | `alpha2_engine::extract::BLOCK_FRAMES_RANGE`, default `DEFAULT_BLOCK_FRAMES` | 64 to 65536, default 1024 |
-| Data sets per project | `alpha2_model::MAX_DATA_SETS` | 256 |
+| Data sets per project | `alpha2_model::MAX_DATA_SETS` | 1024 |
 | Channels per output | `alpha2_model::MAX_DATA_CHANNELS` | 64 |
 | Values per sampled data set (numbers or `null`s) | `alpha2_model::MAX_DATA_VALUES` | 4,000,000 |
 | Words, intervals per data set | `alpha2_model::MAX_DATA_WORDS`, `MAX_DATA_INTERVALS` | 200,000 each |

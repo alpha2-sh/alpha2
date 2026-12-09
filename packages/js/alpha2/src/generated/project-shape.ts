@@ -4043,7 +4043,7 @@ export const PROJECT_SHAPE: unknown = {
     data: {
       default: [],
       items: { $ref: "#/$defs/DataSet" },
-      maxItems: 256,
+      maxItems: 1024,
       type: "array",
     },
     effect_resources: {

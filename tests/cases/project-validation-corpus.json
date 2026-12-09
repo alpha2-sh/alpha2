@@ -76667,7 +76667,7 @@
     "valid": false,
     "rejected_by": "schema",
     "problems": [
-      "project.data must have at most 256 items"
+      "project.data must have at most 1024 items"
     ],
     "project": {
       "schema_version": 1,
@@ -76762,7 +76762,7 @@
       },
       "data": [
         {
-          "$repeat": 257,
+          "$repeat": 1025,
           "item": {
             "id": "s{i}",
             "anchor": {
