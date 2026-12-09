@@ -34,6 +34,7 @@ mod layers;
 mod layout;
 mod missing_sources;
 mod player;
+mod recipes;
 mod rich_text;
 mod shapes;
 mod shutter;

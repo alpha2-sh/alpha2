@@ -14,10 +14,10 @@ use crate::compile::Context;
 use crate::spec::{
     Align, Anim, Audio, BoxNode, CaptionStyle, Captions, ConicPaint, Counter, Cue, Direction,
     EasingChoice, EffectUse, Ellipsis, FileKind, Fit, Geometry, Gradient, GridLength, Group, Inset,
-    Key, Keys, LengthToken, LinearPaint, MatteUse, Media, MediaItem, Motion, MotionKind, MusicBed,
-    Node, PaintChoice, RadialPaint, Ramp, Raw, RevealKind, RevealUnit, Shape, Size, Slideshow,
-    SolidColor, Stop, Text, TextRole, ThemeColor, ThemeLength, ThemeToken, Transition,
-    TransitionChoice,
+    Key, Keys, Layout, LengthToken, LinearPaint, MatteUse, Media, MediaItem, Motion, MotionKind,
+    MusicBed, Node, PaintChoice, RadialPaint, Ramp, Raw, Reveal, RevealKind, RevealUnit, Shape,
+    Size, Slideshow, SolidColor, Stop, Text, TextRole, ThemeColor, ThemeLength, ThemeToken,
+    Transition, TransitionChoice,
 };
 
 /// A node, ready to place.
@@ -243,8 +243,15 @@ pub(crate) enum Content {
     Color(Rgba),
     Generator(Box<GeneratorContent>),
     Shape(Box<ShapeContent>),
-    Layout(Box<LayoutNode>),
+    Layout(Box<LayoutNode>, Vec<LayoutInput>),
     Counter(Box<CounterContent>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LayoutInput {
+    pub name: String,
+    pub prim: Prim,
+    pub still_image_and_size: Option<(String, (u32, u32))>,
 }
 
 #[derive(Clone, Debug)]
@@ -486,13 +493,16 @@ type TextFitting = (Option<(f32, f32)>, Option<alpha2_model::BlockEllipsis>);
 
 /// A text revealed a unit at a time: unit `i` changes over
 /// `i * stagger..i * stagger + duration` of the clip's picture time.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct RevealPrim {
     pub unit: TextUnit,
     pub stagger: i64,
     pub duration: i64,
     /// Pixels a unit rises; 0 fades alone.
     pub rise: f32,
+    pub easing: Easing,
+    pub order: alpha2_model::RangeOrder,
+    pub seed: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -1248,6 +1258,7 @@ impl Context<'_> {
                 tree.validate_on(width, height).map_err(|issue| {
                     Self::error(&format!("{path}.root"), crate::compile::issue_text(&issue))
                 })?;
+                let inputs = self.layout_inputs(layout, &tree, path)?;
                 Ok(Prim::Visual(Box::new(Visual {
                     head: Self::head(path, layout.id.as_ref(), layout.at, layout.duration)?,
                     inset: inset_sides(layout.inset),
@@ -1258,7 +1269,7 @@ impl Context<'_> {
                     fade_out: 0,
                     zoom: None,
                     motion_blur: false,
-                    content: Content::Layout(layout.root.clone()),
+                    content: Content::Layout(layout.root.clone(), inputs),
                 })))
             }
             Node::Audio(audio) => self.lower_audio(audio, path),
@@ -1626,9 +1637,22 @@ impl Context<'_> {
                 format!("a box sets `{field}` itself"),
             ));
         }
+        let image = |at: &str| {
+            Self::error(
+                &format!("{at}.image"),
+                "a box shows a picture as a child node; an image box is a `layout` node's, which \
+                 names its pictures in `inputs`",
+            )
+        };
+        if node.css.contains_key("image") {
+            return Err(image(path));
+        }
         let mut children = Vec::with_capacity(node.children.len());
         for (index, child) in node.children.iter().enumerate() {
             let at = format!("{path}.children[{index}]");
+            if child.item().contains_key("image") {
+                return Err(image(&format!("{at}.box")));
+            }
             let content = match child.node() {
                 Node::Box(inner) => {
                     if inner.at.is_some() || inner.duration.is_some() || inner.inset.is_some() {
@@ -2191,6 +2215,137 @@ impl Context<'_> {
         ))
     }
 
+    fn layout_inputs(
+        &mut self,
+        layout: &Layout,
+        tree: &alpha2_model::Generator,
+        path: &str,
+    ) -> Result<Vec<LayoutInput>, ComposeError> {
+        if layout.inputs.len() > alpha2_model::MAX_GENERATOR_INPUTS {
+            return Err(Self::error(
+                &format!("{path}.inputs"),
+                format!(
+                    "a layout shows at most {} inputs",
+                    alpha2_model::MAX_GENERATOR_INPUTS
+                ),
+            ));
+        }
+        let shown = tree.image_inputs();
+        if let Some(name) = shown
+            .iter()
+            .find(|name| !layout.inputs.contains_key(**name))
+        {
+            return Err(Self::error(
+                &format!("{path}.root"),
+                format!("an image box shows \"{name}\", which `inputs` does not name"),
+            ));
+        }
+        let mut inputs = Vec::with_capacity(layout.inputs.len());
+        for (name, node) in &layout.inputs {
+            let at = format!("{path}.inputs.{name}");
+            if !shown.contains(name.as_str()) {
+                return Err(Self::error(&at, "no image box shows this input"));
+            }
+            let prim = self.lower(node, &at)?;
+            let bare = serde_json::to_value(node).is_ok_and(|value| {
+                value.as_object().is_some_and(|fields| {
+                    fields
+                        .keys()
+                        .all(|field| ["type", "id", "path", "kind"].contains(&field.as_str()))
+                })
+            });
+            let still_image_and_size = match &prim {
+                Prim::Visual(visual) if bare => match &visual.content {
+                    Content::Image { file, size, .. } => Some((file.clone(), *size)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            inputs.push(LayoutInput {
+                name: name.clone(),
+                prim,
+                still_image_and_size,
+            });
+        }
+        Ok(inputs)
+    }
+
+    fn reveal(
+        &self,
+        reveal: &Reveal,
+        font_px: f32,
+        path: &str,
+    ) -> Result<RevealPrim, ComposeError> {
+        let (easing, settles) = Self::timed_easing(path, reveal.easing.as_ref())?;
+        if let Easing::Steps(steps) = &easing
+            && matches!(
+                steps.position,
+                alpha2_model::StepPosition::End | alpha2_model::StepPosition::Both
+            )
+        {
+            return Err(Self::error(
+                &format!("{path}.easing"),
+                "a reveal's steps rise at the start or at neither end (jump-start or \
+                 jump-none), so a shown unit stays shown",
+            ));
+        }
+        let duration = match (reveal.duration, settles) {
+            (Some(seconds), _) => Self::time(path, "duration", seconds)?,
+            (None, Some(seconds)) => Self::time(path, "easing", seconds)?,
+            (None, None) => seconds_to_ticks(self.theme.fade_seconds),
+        };
+        let order = reveal.order.unwrap_or_default();
+        if reveal.seed.is_some() && order != alpha2_model::RangeOrder::Random {
+            return Err(Self::error(
+                &format!("{path}.seed"),
+                "seed is for a random order only",
+            ));
+        }
+        let stagger = match reveal.stagger {
+            Some(seconds) => Self::time(path, "stagger", seconds)?,
+            None => duration / 2,
+        };
+        if duration == 0 || stagger == 0 {
+            return Err(Self::error(
+                path,
+                "a reveal's duration and stagger are longer than zero",
+            ));
+        }
+        if duration / stagger > REVEAL_MAX_OVERLAP {
+            return Err(Self::error(
+                path,
+                format!(
+                    "a unit takes {} staggers; at most {REVEAL_MAX_OVERLAP} units change at once",
+                    duration / stagger
+                ),
+            ));
+        }
+        let rise = match (reveal.kind.unwrap_or(RevealKind::Fade), reveal.distance) {
+            (RevealKind::Fade, Some(_)) => {
+                return Err(Self::error(
+                    &format!("{path}.distance"),
+                    "distance is for a rise only",
+                ));
+            }
+            (RevealKind::Fade, None) => 0.0,
+            (RevealKind::Rise, Some(distance)) => Self::pixels(path, "distance", distance)?,
+            (RevealKind::Rise, None) => 0.5 * font_px,
+        };
+        Ok(RevealPrim {
+            unit: match reveal.by {
+                RevealUnit::Character => TextUnit::CharactersExcludingSpaces,
+                RevealUnit::Word => TextUnit::Words,
+                RevealUnit::Line => TextUnit::Lines,
+            },
+            stagger,
+            duration,
+            rise,
+            easing,
+            order,
+            seed: reveal.seed.unwrap_or(0),
+        })
+    }
+
     fn lower_text(&mut self, text: &Text, path: &str) -> Result<Prim, ComposeError> {
         if text.text.is_empty() {
             return Err(Self::error(&format!("{path}.text"), "text is not empty"));
@@ -2205,54 +2360,7 @@ impl Context<'_> {
         let reveal = text
             .reveal
             .as_ref()
-            .map(|reveal| {
-                let path = format!("{path}.reveal");
-                let duration = match reveal.duration {
-                    Some(seconds) => Self::time(&path, "duration", seconds)?,
-                    None => seconds_to_ticks(self.theme.fade_seconds),
-                };
-                let stagger = match reveal.stagger {
-                    Some(seconds) => Self::time(&path, "stagger", seconds)?,
-                    None => duration / 2,
-                };
-                if duration == 0 || stagger == 0 {
-                    return Err(Self::error(
-                        &path,
-                        "a reveal's duration and stagger are longer than zero",
-                    ));
-                }
-                if duration / stagger > REVEAL_MAX_OVERLAP {
-                    return Err(Self::error(
-                        &path,
-                        format!(
-                            "a unit takes {} staggers; at most {REVEAL_MAX_OVERLAP} units change at once",
-                            duration / stagger
-                        ),
-                    ));
-                }
-                let rise = match (reveal.kind.unwrap_or(RevealKind::Fade), reveal.distance) {
-                    (RevealKind::Fade, Some(_)) => {
-                        return Err(Self::error(
-                            &format!("{path}.distance"),
-                            "distance is for a rise only",
-                        ));
-                    }
-                    (RevealKind::Fade, None) => 0.0,
-                    (RevealKind::Rise, Some(distance)) => {
-                        Self::pixels(&path, "distance", distance)?
-                    }
-                    (RevealKind::Rise, None) => 0.5 * font_px,
-                };
-                Ok(RevealPrim {
-                    unit: match reveal.by {
-                        RevealUnit::Word => TextUnit::Words,
-                        RevealUnit::Line => TextUnit::Lines,
-                    },
-                    stagger,
-                    duration,
-                    rise,
-                })
-            })
+            .map(|reveal| self.reveal(reveal, font_px, &format!("{path}.reveal")))
             .transpose()?;
         Ok(Prim::Visual(Box::new(Visual {
             head: Self::head(path, text.id.as_ref(), text.at, text.duration)?,

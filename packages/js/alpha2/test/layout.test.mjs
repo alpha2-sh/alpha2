@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import { box, layout, measureLayout, shape, text } from "../dist/layout.js";
+import {
+  box,
+  image,
+  layout,
+  measureLayout,
+  shape,
+  text,
+} from "../dist/layout.js";
 import { parseLength, parseSize } from "../dist/layout-values.js";
 import { validateProject } from "../dist/project.js";
 
@@ -111,6 +118,30 @@ test("props become the document, CSS value strings as written", () => {
   assert.deepEqual(validateProject(projectOf(layout(box({}, root)))), []);
 });
 
+function projectShowing(generator, inputs) {
+  const project = projectOf({ type: "fill", paint: red });
+  project.sources.push({ id: "i", kind: "image", locator: "photo.png" });
+  project.compositions = [
+    {
+      id: "k",
+      nodes: [
+        { id: "m", op: { type: "media", source_id: "i" } },
+        {
+          id: "n",
+          op: {
+            type: "generator",
+            generator,
+            inputs: Object.fromEntries(inputs.map((name) => [name, "m"])),
+          },
+        },
+      ],
+      output: "n",
+    },
+  ];
+  project.timeline.tracks[0].clips[0].composition = { id: "k" };
+  return project;
+}
+
 test("the builder writes the shared cases' documents, as the Python builder does", async () => {
   // Shared with packages/python/alpha2/tests/test_layout.py.
   const { cases } = JSON.parse(
@@ -130,14 +161,19 @@ test("the builder writes the shared cases' documents, as the Python builder does
         return text(call.content, call.props);
       case "shape":
         return shape(call.items, call.props);
+      case "image":
+        return image(call.input, call.props);
       default:
         throw new Error(`unknown builder ${call.builder}`);
     }
   };
-  for (const { name, root, document } of cases) {
+  for (const { name, root, document, inputs } of cases) {
     const generator = layout(build(root));
     assert.deepEqual(generator, document, name);
-    assert.deepEqual(validateProject(projectOf(generator)), [], name);
+    const project = inputs
+      ? projectShowing(generator, inputs)
+      : projectOf(generator);
+    assert.deepEqual(validateProject(project), [], name);
   }
 });
 

@@ -257,14 +257,15 @@ fn a_baked_parameter_at_its_bound_renders_as_the_live_binding() {
 
 const BOXED: (u32, u32) = (96, 72);
 
-/// A red 4:3 picture with a green box over x 0.25..0.625 and y 0.3..0.7 of it.
-fn boxed_picture() -> Vec<u8> {
-    let (width, height) = BOXED;
-    (0..height)
+/// A red 4:3 picture with a green box over x 0.25..0.625 and y 0.3..0.7 of it, presented as a
+/// host lends it: contained in the canvas between transparent bars.
+fn presented_boxed_picture() -> Vec<u8> {
+    (0..H)
         .flat_map(|y| {
-            (0..width).flat_map(move |x| {
-                let inside = (24..60).contains(&x) && (21..50).contains(&y);
-                if inside {
+            (0..W).flat_map(move |x| {
+                if !(20..140).contains(&x) {
+                    [0, 0, 0, 0]
+                } else if (50..95).contains(&x) && (27..63).contains(&y) {
                     [40, 180, 60, 255]
                 } else {
                     [200, 30, 30, 255]
@@ -274,11 +275,44 @@ fn boxed_picture() -> Vec<u8> {
         .collect()
 }
 
-/// A clip scaled by `scale` whose ellipse mask is centred on the box and sized to it by data.
-fn boxed_project(scale: f32) -> crate::EngineProject {
+fn presented_boxed_source() -> alpha2_render::CpuSource {
+    let canvas = RenderSize::new(W, H).expect("size");
+    alpha2_render::CpuSource::image(Arc::new(
+        alpha2_render::CpuImage::from_premultiplied_rgba8(canvas, &presented_boxed_picture())
+            .expect("picture"),
+    ))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Seen {
+    Green,
+    Red,
+    Dark,
+}
+
+fn seen(pixels: &[u8], x: f64, y: f64) -> Seen {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let at = ((y.floor() as usize) * W as usize + x.floor() as usize) * 4;
+    match (pixels[at] > 100, pixels[at + 1] > 120) {
+        (false, true) => Seen::Green,
+        (true, false) => Seen::Red,
+        (false, false) => Seen::Dark,
+        (true, true) => panic!("({x}, {y}) is neither the box, the picture nor the background"),
+    }
+}
+
+/// A clip scaled by `scale` whose ellipse mask, if `masked`, is centred on the box and sized to
+/// it by data.
+fn boxed_project(scale: f32, masked: bool) -> crate::EngineProject {
     let read = |channel: &str, measure: &str| {
         serde_json::json!({ "mode": "data", "data": "box", "channel": channel,
                             "via": { "clip": "c" }, "space": "picture", "measure": measure })
+    };
+    let masks = if masked {
+        serde_json::json!([{ "shape": { "type": "ellipse", "center": read("center", "position"),
+                                        "size": read("size", "extent") } }])
+    } else {
+        serde_json::json!([])
     };
     let document = serde_json::json!({
         "schema_version": 1, "id": "p", "name": "P",
@@ -291,8 +325,7 @@ fn boxed_project(scale: f32) -> crate::EngineProject {
                    "values": [0.4375, 0.5, 0.375, 0.4] }],
         "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": [clip(&serde_json::json!({
             "visual": { "scale": { "mode": "constant", "value": { "x": scale, "y": scale } } },
-            "masks": [{ "shape": { "type": "ellipse", "center": read("center", "position"),
-                                   "size": read("size", "extent") } }]
+            "masks": masks
         }))] }] }
     });
     let project = alpha2_model::Project::from_json(&document.to_string()).expect("project");
@@ -302,25 +335,20 @@ fn boxed_project(scale: f32) -> crate::EngineProject {
 #[test]
 fn an_ellipse_sized_by_an_extent_meets_the_box_it_was_measured_on() {
     let renderer = alpha2_render::CpuRenderer::new(2);
-    let size = RenderSize::new(BOXED.0, BOXED.1).expect("size");
-    let source = alpha2_render::CpuSource::image(Arc::new(
-        alpha2_render::CpuImage::from_premultiplied_rgba8(size, &boxed_picture()).expect("picture"),
-    ));
+    let source = presented_boxed_source();
     let canvas = RenderSize::new(W, H).expect("size");
-    for scale in [0.5_f32, 2.0] {
-        let project = boxed_project(scale);
+    let draw = |project: crate::EngineProject| {
         let frame = project.evaluate(TIME).expect("frame");
-        let pixels = renderer
+        renderer
             .render_frame(canvas, &frame, &Cpu(&source))
             .expect("frame renders")
             .texture
             .expect("complete")
-            .read_rgba8();
-        let green = |x: f64, y: f64| {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let at = ((y.floor() as usize) * W as usize + x.floor() as usize) * 4;
-            pixels[at + 1] > 120 && pixels[at] < 100
-        };
+            .read_rgba8()
+    };
+    for scale in [0.5_f32, 2.0] {
+        let masked = draw(boxed_project(scale, true));
+        let plain = draw(boxed_project(scale, false));
         let scale = f64::from(scale);
         let x = |u: f64| 80.0 + (20.0 + u * 120.0 - 80.0) * scale;
         let y = |v: f64| 45.0 + (v * 90.0 - 45.0) * scale;
@@ -331,20 +359,50 @@ fn an_ellipse_sized_by_an_extent_meets_the_box_it_was_measured_on() {
             (center_x, y(0.3), 0.0, 1.0),
             (center_x, y(0.7), 0.0, -1.0),
         ] {
-            assert!(
-                green(edge_x + 1.5 * inward_x, edge_y + 1.5 * inward_y),
-                "scale {scale}: inside the edge at ({edge_x}, {edge_y})"
+            let inside = (edge_x + 1.5 * inward_x, edge_y + 1.5 * inward_y);
+            let outside = (edge_x - 1.5 * inward_x, edge_y - 1.5 * inward_y);
+            let at = format!("scale {scale}: the edge at ({edge_x}, {edge_y})");
+            assert_eq!(
+                seen(&masked, inside.0, inside.1),
+                Seen::Green,
+                "{at}, masked"
             );
-            assert!(
-                !green(edge_x - 1.5 * inward_x, edge_y - 1.5 * inward_y),
-                "scale {scale}: outside the edge at ({edge_x}, {edge_y})"
+            assert_eq!(
+                seen(&masked, outside.0, outside.1),
+                Seen::Dark,
+                "{at}, masked"
             );
+            assert_eq!(
+                seen(&plain, inside.0, inside.1),
+                Seen::Green,
+                "{at}, unmasked"
+            );
+            assert_eq!(
+                seen(&plain, outside.0, outside.1),
+                Seen::Red,
+                "{at}, unmasked"
+            );
+        }
+        for (edge, outward) in [(x(0.0), -1.0), (x(1.0), 1.0)] {
+            if (2.0..f64::from(W) - 2.0).contains(&edge) {
+                let at = format!("scale {scale}: the picture's edge at {edge}");
+                assert_eq!(
+                    seen(&plain, edge - 1.5 * outward, center_y),
+                    Seen::Red,
+                    "{at}"
+                );
+                assert_eq!(
+                    seen(&plain, edge + 1.5 * outward, center_y),
+                    Seen::Dark,
+                    "{at}"
+                );
+            }
         }
     }
 }
 
-/// Four corners of the green box of `boxed_picture` until 0.5 s of source, then of a square at
-/// the picture's left edge.
+/// Four corners of the green box of `presented_boxed_picture` until 0.5 s of source, then of a
+/// square at the picture's left edge.
 fn outline() -> Value {
     serde_json::json!([{ "id": "outline", "anchor": { "type": "source", "source_id": "v" },
         "kind": "points", "interpolation": "hold", "channels": ["a", "b", "c", "d"],
@@ -390,10 +448,7 @@ fn outlined(retimed: bool) -> alpha2_model::Project {
 #[test]
 fn a_mask_path_on_four_points_masks_the_square_they_outline_live_and_baked() {
     let renderer = alpha2_render::CpuRenderer::new(2);
-    let size = RenderSize::new(BOXED.0, BOXED.1).expect("size");
-    let source = alpha2_render::CpuSource::image(Arc::new(
-        alpha2_render::CpuImage::from_premultiplied_rgba8(size, &boxed_picture()).expect("picture"),
-    ));
+    let source = presented_boxed_source();
     let canvas = RenderSize::new(W, H).expect("size");
     let draw = |project: &crate::EngineProject, tick: i64| {
         let frame = project.evaluate(MediaTime(tick)).expect("frame");
@@ -406,8 +461,8 @@ fn a_mask_path_on_four_points_masks_the_square_they_outline_live_and_baked() {
     };
     let x = |u: f64| 20.0 + u * 120.0;
     let y = |v: f64| v * 90.0;
-    let square_box = (0.25, 0.3, 0.625, 0.7);
-    let square_left = (0.0, 0.3, 0.2, 0.7);
+    let square_box = ((0.25, 0.3, 0.625, 0.7), Seen::Green);
+    let square_left = ((0.0, 0.3, 0.2, 0.7), Seen::Red);
     let target = |retimed: bool| {
         if retimed {
             serde_json::json!({ "composition": "masked", "node": "mask",
@@ -435,13 +490,8 @@ fn a_mask_path_on_four_points_masks_the_square_they_outline_live_and_baked() {
         assert_eq!(path["mode"], "keyframes", "retimed {retimed}");
         let projects =
             [live, baked].map(|project| crate::EngineProject::new(project).expect("indexed"));
-        for (tick, (left, top, right, bottom)) in [(30_000, early), (90_000, late)] {
+        for (tick, ((left, top, right, bottom), within)) in [(30_000, early), (90_000, late)] {
             let pixels = draw(&projects[0], tick);
-            let shown = |x: f64, y: f64| {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let at = ((y.floor() as usize) * W as usize + x.floor() as usize) * 4;
-                pixels[at] > 100 || pixels[at + 1] > 100
-            };
             let (middle_x, middle_y) =
                 (x(f64::midpoint(left, right)), y(f64::midpoint(top, bottom)));
             for (edge_x, edge_y, inward_x, inward_y) in [
@@ -450,12 +500,14 @@ fn a_mask_path_on_four_points_masks_the_square_they_outline_live_and_baked() {
                 (middle_x, y(top), 0.0, 1.0),
                 (middle_x, y(bottom), 0.0, -1.0),
             ] {
-                assert!(
-                    shown(edge_x + 1.5 * inward_x, edge_y + 1.5 * inward_y),
+                assert_eq!(
+                    seen(&pixels, edge_x + 1.5 * inward_x, edge_y + 1.5 * inward_y),
+                    within,
                     "retimed {retimed} tick {tick}: inside the edge at ({edge_x}, {edge_y})"
                 );
-                assert!(
-                    !shown(edge_x - 1.5 * inward_x, edge_y - 1.5 * inward_y),
+                assert_eq!(
+                    seen(&pixels, edge_x - 1.5 * inward_x, edge_y - 1.5 * inward_y),
+                    Seen::Dark,
                     "retimed {retimed} tick {tick}: outside the edge at ({edge_x}, {edge_y})"
                 );
             }

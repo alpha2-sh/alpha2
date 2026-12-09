@@ -1504,11 +1504,11 @@ impl LayoutNode {
             visit_keyed(&field("text"), text, visit);
             match text {
                 Animated::Constant { value } => {
-                    crate::text::for_each_keyed_runs(value, &field("text.value"), visit);
+                    crate::text::for_each_keyed_run_style(value, &field("text.value"), visit);
                 }
                 Animated::Keyframes { keyframes, .. } => {
                     for (index, key) in keyframes.iter().enumerate() {
-                        crate::text::for_each_keyed_runs(
+                        crate::text::for_each_keyed_run_style(
                             &key.value,
                             &field(&format!("text.keyframes[{index}].value")),
                             visit,

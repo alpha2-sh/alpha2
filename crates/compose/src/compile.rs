@@ -632,7 +632,7 @@ impl<'a> Context<'a> {
                 | Content::Color(_)
                 | Content::Generator(_)
                 | Content::Shape(_)
-                | Content::Layout(_)
+                | Content::Layout(..)
                 | Content::Counter(_) => {
                     Length::Flexible(crate::lower::seconds_to_ticks(self.theme.text_seconds))
                 }
@@ -1110,6 +1110,102 @@ impl<'a> Context<'a> {
         lane.clips.push(clip);
         out.visual.push(lane);
         Ok(())
+    }
+
+    fn layout_with_images(
+        &mut self,
+        root: &LayoutNode,
+        inputs: &[crate::lower::LayoutInput],
+        slot: &Slot,
+        out: &mut Lanes,
+        path: &str,
+    ) -> Result<SourceId, ComposeError> {
+        let (width, height) = self.canvas_px();
+        let mut graph = Graph::default();
+        let mut shown = BTreeMap::new();
+        for input in inputs {
+            let at = input.prim.head().path.clone();
+            let node = if let Some((file, (picture_width, picture_height))) =
+                &input.still_image_and_size
+            {
+                let source = self.media_source(file, ModelKind::Image, false);
+                if let Some(record) = self.sources.iter_mut().find(|known| known.id == source) {
+                    record.fingerprint.get_or_insert_default().streams =
+                        Some(alpha2_model::StreamTopology {
+                            video: Some(alpha2_model::VideoStreamShape::new(
+                                *picture_width,
+                                *picture_height,
+                                None,
+                            )),
+                            audio: None,
+                        });
+                }
+                graph.add(NodeOp::Media {
+                    source_id: source,
+                    start: MediaTime::ZERO,
+                    frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
+                })
+            } else {
+                let canvas = Slot {
+                    start: 0,
+                    len: slot.len,
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width,
+                        height,
+                    },
+                    hold: Hold::None,
+                    ramp: None,
+                    owners: slot.owners.clone(),
+                    motions: Vec::new(),
+                    pending: Vec::new(),
+                    delay: 0,
+                };
+                let stack = StackPrim {
+                    head: Head {
+                        path: at.clone(),
+                        ..Head::default()
+                    },
+                    children: vec![input.prim.clone()],
+                    inset: [0.0; 4],
+                    grid: None,
+                };
+                let mut lanes = Lanes::default();
+                self.emit_stack(&stack, &canvas, &mut lanes)?;
+                self.move_sound(&lanes, slot.start, out);
+                self.group_picture(&mut graph, &lanes, slot.len, &at)?
+            };
+            shown.insert(input.name.clone(), Some(node));
+        }
+        let output = graph.add(NodeOp::Generator {
+            generator: Generator::Layout {
+                root: Box::new(root.clone()),
+            },
+            inputs: shown,
+        });
+        if graph.nodes.len() > alpha2_model::MAX_COMPOSITION_NODES {
+            return Err(ComposeError::new(
+                path,
+                format!(
+                    "it draws its inputs with {} composition nodes, and a composition holds at \
+                     most {}",
+                    graph.nodes.len(),
+                    alpha2_model::MAX_COMPOSITION_NODES
+                ),
+            ));
+        }
+        let id = self.composition_id("layout");
+        let mut composition = Composition::new(id.clone());
+        composition.nodes = graph.nodes;
+        composition.output = Some(output);
+        self.compositions.push(composition);
+        let source = self.source_id();
+        let mut shown = MediaSource::new(source.clone(), "", ModelKind::Composition);
+        shown.composition = Some(id);
+        self.sources.push(shown);
+        Ok(source)
     }
 
     fn emit_adjustment(
@@ -1788,7 +1884,7 @@ impl<'a> Context<'a> {
                         0.05 * text.font_px,
                         0.3 * text.font_px
                     )),
-                    "text_animators": text.reveal.map(|reveal| vec![to_json(&reveal_animator(reveal, text.font_px, len))]),
+                    "text_animators": text.reveal.as_ref().map(|reveal| vec![to_json(&reveal_animator(reveal, text.font_px, len))]),
                 })
             }
             Content::Shape(shape) => {
@@ -2544,9 +2640,13 @@ impl<'a> Context<'a> {
                     &opacity,
                 ));
             }
-            Content::Layout(root) => {
+            Content::Layout(root, inputs) => {
                 let (width, height) = self.canvas_px();
-                let source = self.generated_source(Generator::Layout { root: root.clone() });
+                let source = if inputs.is_empty() {
+                    self.generated_source(Generator::Layout { root: root.clone() })
+                } else {
+                    self.layout_with_images(root, inputs, slot, out, &visual.head.path)?
+                };
                 let mut clip = Clip::new(
                     self.clip_id(),
                     source,
@@ -2610,6 +2710,7 @@ impl<'a> Context<'a> {
                         .map(|color| TextBackground::padded(color, 0.3)),
                     animators: text
                         .reveal
+                        .as_ref()
                         .map(|reveal| vec![reveal_animator(reveal, font_px, slot.len)])
                         .unwrap_or_default(),
                     ..TextStyle::default()
@@ -4306,9 +4407,9 @@ impl Ramp {
 
 /// The Range animator that reveals a text unit by unit: unit `i` is fully selected (hidden, and
 /// moved down by the rise) until `i * stagger`, and unselected `duration` later. The selector's
-/// offset sweeps linearly, so each unit changes at a constant rate.
+/// offset sweeps linearly, so each unit changes at a constant rate before the easing.
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-fn reveal_animator(reveal: RevealPrim, font_px: f32, len: i64) -> TextAnimator {
+fn reveal_animator(reveal: &RevealPrim, font_px: f32, len: i64) -> TextAnimator {
     let stagger = reveal.stagger as f64;
     let width = reveal.duration as f64 / stagger;
     let offset = |picture: f64| (picture / stagger - width + 0.5) as f32;
@@ -4327,14 +4428,33 @@ fn reveal_animator(reveal: RevealPrim, font_px: f32, len: i64) -> TextAnimator {
             ]),
             shape: RangeShape::RampUp,
             amount: constant(1.0),
-            easing: alpha2_model::Easing::Linear,
-            order: alpha2_model::RangeOrder::Forward,
-            seed: 0,
+            easing: turned(&reveal.easing),
+            order: reveal.order,
+            seed: reveal.seed,
         },
         properties: TextAnimatorProperties {
             opacity: Some(constant(0.0)),
             offset: (reveal.rise > 0.0).then(|| constant(Vec2::new(0.0, reveal.rise / font_px))),
             ..TextAnimatorProperties::default()
+        },
+    }
+}
+
+fn turned(easing: &alpha2_model::Easing) -> alpha2_model::Easing {
+    use alpha2_model::{Easing, StepPosition, Steps};
+    match easing {
+        Easing::Linear => Easing::Linear,
+        Easing::CubicBezier(curve) => Easing::CubicBezier(curve.reversed()),
+        Easing::Steps(steps) => Easing::Steps(Steps {
+            count: steps.count,
+            position: match steps.position {
+                StepPosition::Start => StepPosition::End,
+                StepPosition::End => StepPosition::Start,
+                position @ (StepPosition::None | StepPosition::Both) => position,
+            },
+        }),
+        Easing::Points { points } => Easing::Points {
+            points: alpha2_model::easing_points_reversed(points),
         },
     }
 }

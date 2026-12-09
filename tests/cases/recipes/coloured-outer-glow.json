@@ -1,0 +1,226 @@
+{
+  "schema_version": 1,
+  "id": "coloured-outer-glow",
+  "name": "Recipe: a coloured glow around a logo",
+  "settings": {
+    "width": 320,
+    "height": 180,
+    "frame_rate": {
+      "num": 30,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "backdrop",
+      "kind": "generated",
+      "generator": {
+        "type": "fill",
+        "paint": "#202428"
+      }
+    },
+    {
+      "id": "logo",
+      "kind": "generated",
+      "generator": {
+        "type": "shapes",
+        "items": [
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "polystar",
+                "kind": "star",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.5,
+                    "y": 0.5
+                  }
+                },
+                "points": {
+                  "mode": "constant",
+                  "value": 5
+                },
+                "outer_radius": {
+                  "mode": "constant",
+                  "value": 0.3
+                },
+                "inner_radius": {
+                  "mode": "constant",
+                  "value": 0.14
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "radial_gradient",
+                    "center": {
+                      "x": 0.45,
+                      "y": 0.4
+                    },
+                    "radius": 0.35,
+                    "stops": [
+                      {
+                        "offset": 0.0,
+                        "color": "#d8d8d8"
+                      },
+                      {
+                        "offset": 1.0,
+                        "color": "#5a5a5a"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.5,
+                    "y": 0.5
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.47,
+                    "y": 0.84
+                  }
+                }
+              },
+              {
+                "type": "stroke",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#303030"
+                  }
+                },
+                "width": {
+                  "mode": "constant",
+                  "value": 0.04
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "compositions": [
+    {
+      "id": "glow",
+      "output": "glow",
+      "nodes": [
+        {
+          "id": "clip",
+          "op": {
+            "type": "clip"
+          }
+        },
+        {
+          "id": "glow",
+          "op": {
+            "type": "effect",
+            "input": "clip",
+            "effect": {
+              "id": "alpha2.effect.drop-shadow",
+              "version": 1,
+              "params": {
+                "color": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "color",
+                    "value": [
+                      0.2,
+                      0.85,
+                      1.0,
+                      1.0
+                    ]
+                  }
+                },
+                "opacity": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 1.0
+                  }
+                },
+                "distance": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.0
+                  }
+                },
+                "softness": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.04
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "back",
+        "name": "Back",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "backdrop",
+            "source_id": "backdrop",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            }
+          }
+        ]
+      },
+      {
+        "id": "front",
+        "name": "Front",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "logo",
+            "source_id": "logo",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "composition": {
+              "id": "glow"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

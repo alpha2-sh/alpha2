@@ -550,7 +550,7 @@ impl Project {
                         &mut check,
                     );
                     crate::text::for_each_keyed_style(style, "style", &mut check);
-                    crate::text::for_each_keyed_runs(text, "text", &mut check);
+                    crate::text::for_each_keyed_run_style(text, "text", &mut check);
                 }
                 Some(Generator::Effect { effect }) => {
                     effect_keyed(effect, "effect.params", &mut check);
@@ -1148,7 +1148,7 @@ pub(crate) fn node_keyed(
                     visit,
                 );
                 crate::text::for_each_keyed_style(style, "generator.style", visit);
-                crate::text::for_each_keyed_runs(text, "generator.text", visit);
+                crate::text::for_each_keyed_run_style(text, "generator.text", visit);
             }
             Generator::Effect { effect } => {
                 effect_keyed(effect, "generator.effect.params", visit);

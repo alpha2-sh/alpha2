@@ -210,7 +210,7 @@ MOTION_KIND_VALUES: tuple[MotionKind, ...] = ("fade", "rise", "slide", "scale")
 REVEAL_KIND_VALUES: tuple[RevealKind, ...] = ("fade", "rise")
 """Every `RevealKind`, in the model's order."""
 
-REVEAL_UNIT_VALUES: tuple[RevealUnit, ...] = ("word", "line")
+REVEAL_UNIT_VALUES: tuple[RevealUnit, ...] = ("character", "word", "line")
 """Every `RevealUnit`, in the model's order."""
 
 SPRING_KIND_VALUES: tuple[SpringKind, ...] = ("spring",)
@@ -1910,6 +1910,12 @@ class NodeLayout(TypedDict):
     """How it goes out, ending at its end."""
     id: NotRequired[str | None]
     """The node's name, for other nodes to refer to."""
+    inputs: NotRequired[dict[str, Node]]
+    """The pictures its `image` boxes show, by the name a box gives as `input`; at most 8, each
+    shown by a box. Each is drawn over the layout's time as a group draws its children and
+    shown at the canvas's size, except a `media` node of a still image that sets nothing but
+    its `path` (and `id`, `kind`), which is shown as the image itself, at its own size.
+    """
     inset: NotRequired[Inset | None]
     """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
     root: LayoutNode
@@ -2714,14 +2720,26 @@ Ramp2.__doc__ = "A change from one value to another; before it the value is `fro
 
 
 class Reveal(TypedDict):
-    """A text revealed a unit at a time. Each unit moves at a constant rate over `duration`."""
+    """A text revealed a unit at a time. Each unit changes over `duration` along `easing`."""
 
     by: RevealUnit
-    """The unit: `word` (words holding a letter or digit) or `line` (laid-out lines)."""
+    """The unit: `character` (characters other than white space), `word` (words holding a letter
+    or digit) or `line` (laid-out lines).
+    """
     distance: NotRequired[float | None]
     """How far a `rise` moves, in pixels. Default half the font size."""
     duration: NotRequired[float | None]
-    """Seconds each unit takes. Default: the theme's fade length."""
+    """Seconds each unit takes. Default: a spring's settling time, else the theme's fade length."""
+    easing: NotRequired[EasingChoice | None]
+    """The timing curve of each unit's change. A curve past its end carries a `rise` past its
+    place; the fade stops at full and none. Default linear.
+    """
+    order: NotRequired[RangeOrder | None]
+    """The order the units come in: `forward`, `reverse`, `from_center`, `from_edges` or
+    `random`. Default `forward`.
+    """
+    seed: NotRequired[int | None]
+    """Seeds the `random` order. Default 0."""
     stagger: NotRequired[float | None]
     """Seconds between one unit's start and the next's. Default half the duration."""
     type: NotRequired[RevealKind | None]
@@ -2732,7 +2750,7 @@ RevealKind: TypeAlias = Literal["fade", "rise"]
 """How a revealed unit appears."""
 
 
-RevealUnit: TypeAlias = Literal["word", "line"]
+RevealUnit: TypeAlias = Literal["character", "word", "line"]
 """The unit a text is revealed by."""
 
 

@@ -102,7 +102,10 @@ test("the builder covers generated sources, transitions, audio, and captions", (
   });
   builder.audioTrack().clip({ source: music, at: 0, duration: ticks(540_000) });
   builder
-    .captionTrack({ style: { font_size: 0.06 } })
+    .captionTrack({
+      style: { font_size: 0.06 },
+      speakerLabel: { text: "{speaker}: ", when: "change" },
+    })
     .cue({ at: 2, duration: 1, text: "Second" })
     .cue({ at: 0, duration: 2, text: "First" });
   const project = builder.build();
@@ -122,6 +125,10 @@ test("the builder covers generated sources, transitions, audio, and captions", (
     captions.captions.cues.map((cue) => cue.text),
     ["First", "Second"],
   );
+  assert.deepEqual(captions.captions.speaker_label, {
+    text: "{speaker}: ",
+    when: "change",
+  });
 });
 
 test("an invalid document is refused with every problem", () => {

@@ -1077,7 +1077,7 @@ pub(crate) fn for_each_keyed_style(
     visit_keyed(&format!("{at}.fill"), style.fill.animation(), visit);
     for_each_keyed_look(&style.strokes, &style.shadows, at, visit);
     if let Some(background) = &style.background {
-        for_each_keyed_box(background, &format!("{at}.background"), visit);
+        for_each_keyed_background(background, &format!("{at}.background"), visit);
     }
     if let Some(border) = style
         .highlight
@@ -1088,17 +1088,20 @@ pub(crate) fn for_each_keyed_style(
     }
 }
 
-pub(crate) fn for_each_keyed_runs(
-    content: &crate::TextContent,
+pub(crate) fn for_each_keyed_run_style(
+    text: &crate::TextContent,
     at: &str,
     visit: &mut impl FnMut(&str, crate::animation::Keyed<'_>),
 ) {
     use crate::animation::visit_keyed;
-    for (index, run) in content.runs().iter().enumerate() {
+    for (index, run) in text.runs().iter().enumerate() {
         let Some(style) = &run.style else {
             continue;
         };
         let at = format!("{at}[{index}].style");
+        if let Some(scale) = &style.font_scale {
+            visit_keyed(&format!("{at}.font_scale"), scale, visit);
+        }
         if let Some(fill) = &style.fill {
             visit_keyed(&format!("{at}.fill"), fill.animation(), visit);
         }
@@ -1109,12 +1112,12 @@ pub(crate) fn for_each_keyed_runs(
             visit,
         );
         if let Some(background) = &style.background {
-            for_each_keyed_box(background, &format!("{at}.background"), visit);
+            for_each_keyed_background(background, &format!("{at}.background"), visit);
         }
     }
 }
 
-fn for_each_keyed_box(
+fn for_each_keyed_background(
     background: &TextBackground,
     at: &str,
     visit: &mut impl FnMut(&str, crate::animation::Keyed<'_>),

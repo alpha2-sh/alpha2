@@ -1,0 +1,229 @@
+{
+  "schema_version": 1,
+  "id": "skin-smoothing-in-face-ellipses",
+  "name": "Recipe: skin smoothed inside the face ellipse",
+  "settings": {
+    "width": 320,
+    "height": 180,
+    "frame_rate": {
+      "num": 30,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "interview",
+      "kind": "video",
+      "locator": "interview.mp4"
+    }
+  ],
+  "compositions": [
+    {
+      "id": "skin",
+      "output": "out",
+      "nodes": [
+        {
+          "id": "clip",
+          "op": {
+            "type": "clip"
+          }
+        },
+        {
+          "id": "smooth",
+          "op": {
+            "type": "effect",
+            "input": "clip",
+            "effect": {
+              "id": "alpha2.effect.surface-blur",
+              "version": 1,
+              "params": {
+                "radius": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.012
+                  }
+                },
+                "threshold": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.3
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "range",
+          "op": {
+            "type": "effect",
+            "input": "clip",
+            "effect": {
+              "id": "alpha2.effect.chroma-key",
+              "version": 1,
+              "params": {
+                "key_color": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "color",
+                    "value": [
+                      0.85,
+                      0.66,
+                      0.54,
+                      1.0
+                    ]
+                  }
+                },
+                "threshold": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.15
+                  }
+                },
+                "softness": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.08
+                  }
+                },
+                "spill_suppression": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.0
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "skin",
+          "op": {
+            "type": "effect",
+            "input": "range",
+            "effect": {
+              "id": "alpha2.effect.alpha-adjust",
+              "version": 1,
+              "params": {
+                "invert": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "bool",
+                    "value": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "faces",
+          "op": {
+            "type": "shape_mask",
+            "input": "skin",
+            "masks": [
+              {
+                "shape": {
+                  "type": "ellipse",
+                  "center": {
+                    "mode": "data",
+                    "data": "faces",
+                    "channel": "face0.center",
+                    "via": {
+                      "node": "clip"
+                    },
+                    "space": "picture"
+                  },
+                  "size": {
+                    "mode": "data",
+                    "data": "faces",
+                    "channel": "face0.size",
+                    "via": {
+                      "node": "clip"
+                    },
+                    "space": "picture",
+                    "measure": "extent"
+                  }
+                },
+                "feather": {
+                  "mode": "constant",
+                  "value": 0.03
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "out",
+          "op": {
+            "type": "key_mix",
+            "backdrop": "clip",
+            "input": "smooth",
+            "mask": "faces"
+          }
+        }
+      ]
+    }
+  ],
+  "data": [
+    {
+      "id": "faces",
+      "anchor": {
+        "type": "source",
+        "source_id": "interview"
+      },
+      "kind": "points",
+      "channels": [
+        "face0.center",
+        "face0.size"
+      ],
+      "interpolation": "linear",
+      "times": [
+        0,
+        240000
+      ],
+      "values": [
+        0.42,
+        0.48,
+        0.25,
+        0.6,
+        0.42,
+        0.48,
+        0.25,
+        0.6
+      ]
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "video",
+        "name": "Video",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "shot",
+            "source_id": "interview",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "composition": {
+              "id": "skin"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

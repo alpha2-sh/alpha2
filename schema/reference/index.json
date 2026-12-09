@@ -1989,6 +1989,8 @@
               "summary": "A text revealed a unit at a time.",
               "refers_to": [
                 "RevealUnit",
+                "EasingChoice",
+                "RangeOrder",
                 "RevealKind"
               ]
             },
@@ -2408,6 +2410,7 @@
               "refers_to": [
                 "Align",
                 "Motion",
+                "Node",
                 "Inset",
                 "LayoutNode"
               ]

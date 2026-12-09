@@ -9,8 +9,8 @@
 use std::collections::BTreeMap;
 
 use alpha2_model::{
-    Animated, Composition, Easing, EffectValue, Extrapolation, LayoutNode, MediaSource, Rgba,
-    TextShadow, TextStroke, Track,
+    Animated, Composition, Easing, EffectValue, Extrapolation, LayoutNode, MediaSource, RangeOrder,
+    Rgba, TextShadow, TextStroke, Track,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1632,6 +1632,12 @@ pub struct Layout {
     pub id: Option<String>,
     /// The root box, as a project's layout generator writes it.
     pub root: Box<LayoutNode>,
+    /// The pictures its `image` boxes show, by the name a box gives as `input`; at most 8, each
+    /// shown by a box. Each is drawn over the layout's time as a group draws its children and
+    /// shown at the canvas's size, except a `media` node of a still image that sets nothing but
+    /// its `path` (and `id`, `kind`), which is shown as the image itself, at its own size.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, Node>,
     /// Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<f64>,
@@ -2008,12 +2014,13 @@ pub enum Direction {
     Right,
 }
 
-/// A text revealed a unit at a time. Each unit moves at a constant rate over `duration`.
+/// A text revealed a unit at a time. Each unit changes over `duration` along `easing`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Reveal {
-    /// The unit: `word` (words holding a letter or digit) or `line` (laid-out lines).
+    /// The unit: `character` (characters other than white space), `word` (words holding a letter
+    /// or digit) or `line` (laid-out lines).
     pub by: RevealUnit,
     /// How each unit appears: `fade`, or `rise` (fading in while moving up). Default `fade`.
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
@@ -2021,12 +2028,23 @@ pub struct Reveal {
     /// Seconds between one unit's start and the next's. Default half the duration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stagger: Option<f64>,
-    /// Seconds each unit takes. Default: the theme's fade length.
+    /// Seconds each unit takes. Default: a spring's settling time, else the theme's fade length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<f64>,
     /// How far a `rise` moves, in pixels. Default half the font size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distance: Option<f32>,
+    /// The timing curve of each unit's change. A curve past its end carries a `rise` past its
+    /// place; the fade stops at full and none. Default linear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub easing: Option<EasingChoice>,
+    /// The order the units come in: `forward`, `reverse`, `from_center`, `from_edges` or
+    /// `random`. Default `forward`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<RangeOrder>,
+    /// Seeds the `random` order. Default 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
 }
 
 /// The unit a text is revealed by.
@@ -2034,6 +2052,8 @@ pub struct Reveal {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum RevealUnit {
+    /// Characters other than white space; white space shows throughout.
+    Character,
     /// Words that hold a letter or digit; other characters show throughout.
     Word,
     /// Laid-out lines.
