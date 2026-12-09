@@ -484,6 +484,21 @@ const GENERATORS = [
       ramps: { rotation: [float(0), float(40)] },
     },
   ],
+  [
+    "radial-lines",
+    {
+      params: {
+        center: vec2([0.4, 0.55]),
+        count: float(40),
+        inner_radius: float(0.2),
+        length_jitter: float(0.25),
+        thickness: float(0.4),
+        density: float(0.7),
+        color: color([1, 0.9, 0.6, 0.9]),
+      },
+      ramps: { evolution: [float(0), float(1440)] },
+    },
+  ],
 ];
 
 function constants(values) {

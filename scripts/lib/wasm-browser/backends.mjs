@@ -1003,7 +1003,7 @@ report({
   ok: registered === "test.halves@1" && withInputs?.code === "EFFECT_ERROR" &&
     host.runtime.join() === "test.halves@1" && builtin.runtime.length === 0 &&
     halves.lit > 200 && halves.dark < 40 && squares.white > 200 && squares.black < 40 &&
-    catalog.length === 4 && catalog.includes("alpha2.generator.checkerboard") &&
+    catalog.length === 5 && catalog.includes("alpha2.generator.checkerboard") &&
     uncaptured.length === 0 && !engine.deviceLost,
   registered, withInputs, runtime: host.runtime, halves, squares, catalog,
   ...(uncaptured.length ? { uncaptured } : {}),
