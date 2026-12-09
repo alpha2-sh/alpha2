@@ -27,5 +27,6 @@ A layout generator: boxes, text and shapes laid out by CSS flexbox and grid.
 | `enter` | [`Motion`](motion.md#motion)` \| null` | optional |  | How it comes in at its start. |
 | `exit` | [`Motion`](motion.md#motion)` \| null` | optional |  | How it goes out, ending at its end. |
 | `id` | `string \| null` | optional |  | The node's name, for other nodes to refer to. |
+| `inputs` | `Record<string, `[`Node`](spec.md#node)`>` | optional |  | The pictures its `image` boxes show, by the name a box gives as `input`; at most 8, each shown by a box. Each is drawn over the layout's time as a group draws its children and shown at the canvas's size, except a `media` node of a still image that sets nothing but its `path` (and `id`, `kind`), which is shown as the image itself, at its own size. |
 | `inset` | [`Inset`](motion.md#inset)` \| null` | optional |  | Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`. |
 | `root` | [`LayoutNode`](../project/layout.md#layoutnode) | required |  | The root box, as a project's layout generator writes it. |

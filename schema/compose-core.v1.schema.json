@@ -12988,13 +12988,43 @@
       ],
       "type": "object"
     },
+    "RangeOrder": {
+      "description": "The order a Range selector counts units in: each unit takes a rank, and the range runs over\nranks, so units of one rank are selected alike.",
+      "oneOf": [
+        {
+          "const": "forward",
+          "description": "First to last.",
+          "type": "string"
+        },
+        {
+          "const": "reverse",
+          "description": "Last to first.",
+          "type": "string"
+        },
+        {
+          "const": "from_center",
+          "description": "Outward from the middle; the two middle units of an even count share the first rank.",
+          "type": "string"
+        },
+        {
+          "const": "from_edges",
+          "description": "Inward from both ends; the first and last unit share the first rank.",
+          "type": "string"
+        },
+        {
+          "const": "random",
+          "description": "A permutation of the units drawn from `seed`, as After Effects' Randomize Order.",
+          "type": "string"
+        }
+      ]
+    },
     "Reveal": {
       "additionalProperties": false,
-      "description": "A text revealed a unit at a time. Each unit moves at a constant rate over `duration`.",
+      "description": "A text revealed a unit at a time. Each unit changes over `duration` along `easing`.",
       "properties": {
         "by": {
           "$ref": "#/$defs/RevealUnit",
-          "description": "The unit: `word` (words holding a letter or digit) or `line` (laid-out lines)."
+          "description": "The unit: `character` (characters other than white space), `word` (words holding a letter\nor digit) or `line` (laid-out lines)."
         },
         "distance": {
           "description": "How far a `rise` moves, in pixels. Default half the font size.",
@@ -13005,10 +13035,42 @@
           ]
         },
         "duration": {
-          "description": "Seconds each unit takes. Default: the theme's fade length.",
+          "description": "Seconds each unit takes. Default: a spring's settling time, else the theme's fade length.",
           "format": "double",
           "type": [
             "number",
+            "null"
+          ]
+        },
+        "easing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EasingChoice"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The timing curve of each unit's change. A curve past its end carries a `rise` past its\nplace; the fade stops at full and none. Default linear."
+        },
+        "order": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RangeOrder"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The order the units come in: `forward`, `reverse`, `from_center`, `from_edges` or\n`random`. Default `forward`."
+        },
+        "seed": {
+          "description": "Seeds the `random` order. Default 0.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
             "null"
           ]
         },
@@ -13055,6 +13117,11 @@
     "RevealUnit": {
       "description": "The unit a text is revealed by.",
       "oneOf": [
+        {
+          "const": "character",
+          "description": "Characters other than white space; white space shows throughout.",
+          "type": "string"
+        },
         {
           "const": "word",
           "description": "Words that hold a letter or digit; other characters show throughout.",

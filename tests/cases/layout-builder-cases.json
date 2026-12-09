@@ -1,5 +1,5 @@
 {
-  "description": "Calls of the layout builders (alpha2/layout in TypeScript, alpha2.layout in Python) and the generator each must write: the root call wrapped in layout(). A call is a box with props and children, a text with its content and props, or a shape with its items and props. Hand-written from docs/layout.md's examples.",
+  "description": "Calls of the layout builders (alpha2/layout in TypeScript, alpha2.layout in Python) and the generator each must write: the root call wrapped in layout(). A call is a box with props and children, a text with its content and props, a shape with its items and props, or an image with its input and props; a case with `inputs` is checked in a generator node that names them. Hand-written from docs/layout.md's examples.",
   "cases": [
     {
       "name": "title-card",
@@ -1068,6 +1068,211 @@
               "font_size": {
                 "mode": "constant",
                 "value": 0.05
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "picture-card",
+      "inputs": [
+        "photo"
+      ],
+      "root": {
+        "builder": "box",
+        "props": {
+          "gap": 0.02,
+          "align_items": "center",
+          "font_synthesis_weight": "auto",
+          "fill": {
+            "mode": "keyframes",
+            "keyframes": [
+              {
+                "time": 0,
+                "value": {
+                  "red": 1,
+                  "green": 1,
+                  "blue": 1,
+                  "alpha": 1
+                },
+                "interpolation": {
+                  "type": "linear"
+                }
+              },
+              {
+                "time": 12000,
+                "value": {
+                  "red": 1,
+                  "green": 0.8,
+                  "blue": 0.2,
+                  "alpha": 1
+                },
+                "interpolation": {
+                  "type": "hold"
+                }
+              }
+            ]
+          }
+        },
+        "children": [
+          {
+            "builder": "image",
+            "input": "photo",
+            "props": {
+              "object_fit": "cover",
+              "object_position": [
+                0,
+                0.5
+              ],
+              "width": 0.4,
+              "aspect_ratio": 1.5,
+              "border_radius": 0.02,
+              "overflow": "hidden",
+              "blend_mode": "multiply"
+            }
+          },
+          {
+            "builder": "image",
+            "input": "photo",
+            "props": {
+              "width": "120px",
+              "height": "120px",
+              "clip_path": {
+                "shape": {
+                  "type": "ellipse",
+                  "center": {
+                    "mode": "constant",
+                    "value": {
+                      "x": 0.5,
+                      "y": 0.5
+                    }
+                  },
+                  "size": {
+                    "mode": "constant",
+                    "value": {
+                      "x": 1,
+                      "y": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          {
+            "builder": "text",
+            "content": "Name",
+            "props": {
+              "font_size": "40px",
+              "font_weight": 700
+            }
+          }
+        ]
+      },
+      "document": {
+        "type": "layout",
+        "root": {
+          "gap": {
+            "mode": "constant",
+            "value": 0.02
+          },
+          "align_items": "center",
+          "font_synthesis_weight": "auto",
+          "fill": {
+            "mode": "keyframes",
+            "keyframes": [
+              {
+                "time": 0,
+                "value": {
+                  "red": 1,
+                  "green": 1,
+                  "blue": 1,
+                  "alpha": 1
+                },
+                "interpolation": {
+                  "type": "linear"
+                }
+              },
+              {
+                "time": 12000,
+                "value": {
+                  "red": 1,
+                  "green": 0.8,
+                  "blue": 0.2,
+                  "alpha": 1
+                },
+                "interpolation": {
+                  "type": "hold"
+                }
+              }
+            ]
+          },
+          "children": [
+            {
+              "width": {
+                "mode": "constant",
+                "value": 0.4
+              },
+              "aspect_ratio": 1.5,
+              "border_radius": {
+                "mode": "constant",
+                "value": 0.02
+              },
+              "overflow": "hidden",
+              "blend_mode": "multiply",
+              "image": {
+                "input": "photo",
+                "fit": "cover",
+                "position": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0,
+                    "y": 0.5
+                  }
+                }
+              }
+            },
+            {
+              "width": {
+                "mode": "constant",
+                "value": "120px"
+              },
+              "height": {
+                "mode": "constant",
+                "value": "120px"
+              },
+              "clip_path": {
+                "shape": {
+                  "type": "ellipse",
+                  "center": {
+                    "mode": "constant",
+                    "value": {
+                      "x": 0.5,
+                      "y": 0.5
+                    }
+                  },
+                  "size": {
+                    "mode": "constant",
+                    "value": {
+                      "x": 1,
+                      "y": 1
+                    }
+                  }
+                }
+              },
+              "image": {
+                "input": "photo"
+              }
+            },
+            {
+              "font_size": {
+                "mode": "constant",
+                "value": "40px"
+              },
+              "font_weight": 700,
+              "text": {
+                "mode": "constant",
+                "value": "Name"
               }
             }
           ]

@@ -180,13 +180,16 @@ How a counter writes its number.
 
 ## Reveal
 
-A text revealed a unit at a time. Each unit moves at a constant rate over `duration`.
+A text revealed a unit at a time. Each unit changes over `duration` along `easing`.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `by` | [`RevealUnit`](#revealunit) | required |  | The unit: `word` (words holding a letter or digit) or `line` (laid-out lines). |
+| `by` | [`RevealUnit`](#revealunit) | required |  | The unit: `character` (characters other than white space), `word` (words holding a letter or digit) or `line` (laid-out lines). |
 | `distance` | `number \| null` | optional |  | How far a `rise` moves, in pixels. Default half the font size. |
-| `duration` | `number \| null` | optional |  | Seconds each unit takes. Default: the theme's fade length. |
+| `duration` | `number \| null` | optional |  | Seconds each unit takes. Default: a spring's settling time, else the theme's fade length. |
+| `easing` | [`EasingChoice`](motion.md#easingchoice)` \| null` | optional |  | The timing curve of each unit's change. A curve past its end carries a `rise` past its place; the fade stops at full and none. Default linear. |
+| `order` | [`RangeOrder`](../project/text.md#rangeorder)` \| null` | optional |  | The order the units come in: `forward`, `reverse`, `from_center`, `from_edges` or `random`. Default `forward`. |
+| `seed` | `integer \| null` | optional | format uint32 | Seeds the `random` order. Default 0. |
 | `stagger` | `number \| null` | optional |  | Seconds between one unit's start and the next's. Default half the duration. |
 | `type` | [`RevealKind`](#revealkind)` \| null` | optional |  | How each unit appears: `fade`, or `rise` (fading in while moving up). Default `fade`. |
 
@@ -205,5 +208,6 @@ The unit a text is revealed by.
 
 | Value | Text |
 |---|---|
+| `"character"` | Characters other than white space; white space shows throughout. |
 | `"word"` | Words that hold a letter or digit; other characters show throughout. |
 | `"line"` | Laid-out lines. |

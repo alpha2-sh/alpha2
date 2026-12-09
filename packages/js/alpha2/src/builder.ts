@@ -12,6 +12,7 @@
 import type {
   CaptionCue,
   TextContent,
+  SpeakerLabel,
   TextStyle,
   TextStylePatch,
   Clip,
@@ -248,13 +249,17 @@ export class ProjectBuilder {
     return this.#track("audio", options);
   }
 
-  /** Adds a caption track. Cues pick from the named `styles` by `style` or `speaker`. */
+  /**
+   * Adds a caption track. Cues pick from the named `styles` by `style` or `speaker`;
+   * `speakerLabel` puts each cue's speaker before its text.
+   */
   captionTrack(
     options: {
       readonly id?: string;
       readonly name?: string;
       readonly style?: TextStyle;
       readonly styles?: Readonly<Record<string, TextStylePatch>>;
+      readonly speakerLabel?: SpeakerLabel;
     } = {},
   ): CaptionTrackBuilder {
     const id = this.#claim("track", options.id);
@@ -263,6 +268,7 @@ export class ProjectBuilder {
       options.name ?? id,
       options.style ?? {},
       options.styles ?? {},
+      options.speakerLabel,
     );
     this.#tracks.push(track);
     return track;
@@ -472,6 +478,7 @@ export class CaptionTrackBuilder {
   readonly #name: string;
   readonly #style: TextStyle;
   readonly #styles: Readonly<Record<string, TextStylePatch>>;
+  readonly #speakerLabel: SpeakerLabel | undefined;
   readonly #cues: CaptionCue[] = [];
 
   /** @internal */
@@ -480,11 +487,13 @@ export class CaptionTrackBuilder {
     name: string,
     style: TextStyle,
     styles: Readonly<Record<string, TextStylePatch>>,
+    speakerLabel?: SpeakerLabel,
   ) {
     this.#id = id;
     this.#name = name;
     this.#style = style;
     this.#styles = styles;
+    this.#speakerLabel = speakerLabel;
   }
 
   get id(): string {
@@ -518,6 +527,9 @@ export class CaptionTrackBuilder {
         ...(Object.keys(this.#styles).length > 0
           ? { styles: { ...this.#styles } }
           : {}),
+        ...(this.#speakerLabel === undefined
+          ? {}
+          : { speaker_label: { ...this.#speakerLabel } }),
         cues,
       },
     };
