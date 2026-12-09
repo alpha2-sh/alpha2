@@ -127,9 +127,15 @@ export interface WasmTextRequest {
   readonly letterSpacing?: number;
   /**
    * Weight for face matching, 1 to 1000 (default 400), as CSS `font-weight`. Variable faces follow
-   * their `wght` axis; no face is synthetically emboldened.
+   * their `wght` axis; a face is synthetically emboldened only under `synthesizeBold`.
    */
   readonly fontWeight?: number;
+  /**
+   * CSS `font-synthesis-weight: auto` (default false): at a weight of 600 or more, outlines of a
+   * face that cannot reach 600 are emboldened by 1/48 em on each side. Advances stay as they are;
+   * color and bitmap glyphs are drawn as they are.
+   */
+  readonly synthesizeBold?: boolean;
   readonly align?: "start" | "center" | "end";
   /** A solid color or a gradient over the layout box; also fills color glyphs' text parts. */
   readonly fill: WasmTextColor | WasmTextGradient;
@@ -208,6 +214,7 @@ export interface WasmTextRun {
   readonly text: string;
   readonly fontFamily?: string;
   readonly fontWeight?: number;
+  readonly synthesizeBold?: boolean;
   readonly fontStyle?: "normal" | "italic" | "oblique";
   readonly fontSize?: number;
   readonly letterSpacing?: number;

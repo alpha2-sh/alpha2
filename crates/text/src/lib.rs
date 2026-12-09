@@ -142,8 +142,13 @@ pub struct TextRasterRequest {
     /// optional ligatures.
     pub letter_spacing: f32,
     /// Weight in `[1, 1000]`, matched per CSS Fonts 4 and applied to a variable face's `wght`
-    /// axis. Faces are never synthetically emboldened.
+    /// axis. Faces are synthetically emboldened only under [`Self::synthesize_bold`].
     pub font_weight: u16,
+    /// CSS `font-synthesis-weight: auto`: at a weight of 600 or more, the outlines of a face whose
+    /// weights (its `wght` axis, or its own weight) stay under 600 are emboldened by
+    /// [`SYNTHETIC_BOLD_OFFSET`] on each side. Advances do not change, so neither do lines nor
+    /// the layout. Color and bitmap glyphs are drawn as they are.
+    pub synthesize_bold: bool,
     /// Where lines are cut, as CSS `line-clamp` cuts them; `None` keeps every line.
     pub clamp: Option<TextClamp>,
     /// Byte ranges of `text` drawn with their own values, as CSS inline boxes: in order, without
@@ -210,6 +215,8 @@ pub struct TextSpan {
     pub font_family: Option<String>,
     /// Weight in `[1, 1000]`, as [`TextRasterRequest::font_weight`].
     pub font_weight: u16,
+    /// As [`TextRasterRequest::synthesize_bold`].
+    pub synthesize_bold: bool,
     /// Face style; a face that is neither italic nor oblique is sheared when one is asked.
     pub font_style: FontStyle,
     /// Size in pixels. Each line is as tall as the largest size on it, at least the request's.
@@ -1700,6 +1707,10 @@ impl<'a> Faces<'a> {
         self.push(font, weight.max(1), italic)
     }
 
+    fn light(&self, face: usize) -> bool {
+        self.fonts[self.of[face].0].weights().1 < 600
+    }
+
     fn slanted(&self, face: usize) -> bool {
         let (font, _, italic) = self.of[face];
         italic || self.fonts[font].italic || self.fonts[font].oblique
@@ -2312,6 +2323,7 @@ impl<'a> ShapedParagraph<'a> {
                 y_offset: glyph.y_offset,
                 size: glyph.size,
                 shear: glyph.shear,
+                bold: glyph.bold,
                 look: clusters[cluster].look,
             });
             x += glyph.advance;
@@ -2548,6 +2560,7 @@ fn shape_paragraph(
                 .to_vec()
         };
         let shear = look.style != FontStyle::Normal && !faces.slanted(run.font);
+        let bold = look.synthesize_bold && look.weight >= 600 && faces.light(run.font);
         let face = faces.shaper(run.font);
         let units = faces.units_per_em(run.font);
         let mut buffer = UnicodeBuffer::new();
@@ -2580,6 +2593,7 @@ fn shape_paragraph(
                 y_offset: position.y_offset as f32 * font_size / units,
                 size: font_size,
                 shear,
+                bold,
             });
         }
         // RTL runs come back in visual order; line breaking needs logical order.
@@ -2602,6 +2616,7 @@ struct ShapedGlyph {
     y_offset: f32,
     size: f32,
     shear: bool,
+    bold: bool,
 }
 
 /// Glyphs a line never splits.
@@ -2735,6 +2750,7 @@ struct PositionedGlyph {
     y_offset: f32,
     size: f32,
     shear: bool,
+    bold: bool,
     look: u16,
 }
 
@@ -2743,6 +2759,7 @@ struct DrawingKey {
     face: usize,
     glyph: u16,
     shear: bool,
+    bold: bool,
     size: u32,
     foreground: [u8; 4],
 }
@@ -2752,10 +2769,15 @@ fn drawing_key(shaping: &runs::Shaping, glyph: &PositionedGlyph) -> DrawingKey {
         face: glyph.font,
         glyph: glyph.glyph_index,
         shear: glyph.shear,
+        bold: glyph.bold,
         size: glyph.size.to_bits(),
         foreground: shaping.looks[usize::from(glyph.look)].fill.foreground(),
     }
 }
+
+/// How far a synthetic bold outline reaches past the face's own on each side, in ems: half of
+/// `FT_GlyphSlot_Embolden`'s strength of 1/24 em.
+pub const SYNTHETIC_BOLD_OFFSET: f32 = 1.0 / 48.0;
 
 /// The synthetic oblique shear in font units, y up: `x' = x + 0.25 y`, 14.04 degrees, CSS
 /// Fonts 4's default oblique angle of 14 degrees within 0.05.
@@ -2785,7 +2807,10 @@ impl Drawing {
                 return Self::Bitmap(bitmap);
             }
         }
-        let outline = Outline::of(face, key.glyph);
+        let mut outline = Outline::of(face, key.glyph);
+        if key.bold {
+            outline = outline.emboldened(f32::from(face.units_per_em()) * SYNTHETIC_BOLD_OFFSET);
+        }
         Self::Outline(if key.shear {
             outline.sheared(OBLIQUE_SHEAR)
         } else {
@@ -2827,12 +2852,55 @@ struct Outline {
     segments: Vec<Segment>,
     /// Bounds of all points, control points included.
     bounds: Option<[f32; 4]>,
+    /// Index of each contour's first segment.
+    contours: Vec<usize>,
 }
 
+#[derive(Clone, Copy)]
 enum Segment {
     Line([f32; 2], [f32; 2]),
     Quad([f32; 2], [f32; 2], [f32; 2]),
     Cubic([f32; 2], [f32; 2], [f32; 2], [f32; 2]),
+}
+
+/// The move of a closed contour's point `index` for [`Outline::emboldened`]; `turn` is 1 for
+/// clockwise outer contours (y up), -1 for counter-clockwise ones.
+fn bold_shift(points: &[[f32; 2]], index: usize, offset: f32, turn: f32) -> [f32; 2] {
+    let count = points.len();
+    let point = points[index];
+    let differs = |other: &[f32; 2]| other.map(f32::to_bits) != point.map(f32::to_bits);
+    let before = (1..count)
+        .map(|back| points[(index + count - back) % count])
+        .find(differs);
+    let after = (1..count)
+        .map(|ahead| points[(index + ahead) % count])
+        .find(differs);
+    let (Some(before), Some(after)) = (before, after) else {
+        return [0.0; 2];
+    };
+    let unit = |[x, y]: [f32; 2]| {
+        let length = (x * x + y * y).sqrt();
+        ([x / length, y / length], length)
+    };
+    let (incoming, in_length) = unit([point[0] - before[0], point[1] - before[1]]);
+    let (outgoing, out_length) = unit([after[0] - point[0], after[1] - point[1]]);
+    let cosine = incoming[0] * outgoing[0] + incoming[1] * outgoing[1];
+    if cosine <= -0.9375 {
+        return [0.0; 2];
+    }
+    let bisector = [
+        turn * -(incoming[1] + outgoing[1]),
+        turn * (incoming[0] + outgoing[0]),
+    ];
+    let spread = 1.0 + cosine;
+    let sine = turn * (incoming[0] * outgoing[1] - incoming[1] * outgoing[0]);
+    let shortest = in_length.min(out_length);
+    let scale = if offset * sine <= shortest * spread {
+        offset / spread
+    } else {
+        shortest / sine
+    };
+    [bisector[0] * scale, bisector[1] * scale]
 }
 
 /// Pixel box in the layout box, right and bottom exclusive.
@@ -2923,7 +2991,108 @@ impl Outline {
                 include(&mut bounds, [x, y, x, y]);
             }
         }
-        Self { segments, bounds }
+        Self {
+            segments,
+            bounds,
+            contours: self.contours,
+        }
+    }
+
+    /// Each contour's points (control points included) moved outward by `offset` font units,
+    /// as `FT_Outline_EmboldenXY` moves them without its translation: along the
+    /// bisector of the two edges' normals, mitered, a turn sharper than about 160 degrees left in
+    /// place, and an inner corner's shift held to its shorter edge. Holes shrink as outer contours
+    /// grow; an outline without area or an open contour stays as it is.
+    fn emboldened(self, offset: f32) -> Self {
+        let ranges = (0..self.contours.len())
+            .map(|index| {
+                let end = self
+                    .contours
+                    .get(index + 1)
+                    .copied()
+                    .unwrap_or(self.segments.len());
+                self.contours[index]..end
+            })
+            .filter(|range| !range.is_empty())
+            .collect::<Vec<_>>();
+        let points = |range: &Range<usize>| {
+            let mut points = Vec::new();
+            for segment in &self.segments[range.clone()] {
+                match segment {
+                    Segment::Line(from, _) => points.push(*from),
+                    Segment::Quad(from, control, _) => points.extend([*from, *control]),
+                    Segment::Cubic(from, first, second, _) => {
+                        points.extend([*from, *first, *second]);
+                    }
+                }
+            }
+            points
+        };
+        let contours = ranges.iter().map(points).collect::<Vec<_>>();
+        let mut area = 0.0_f32;
+        for points in &contours {
+            for (index, &[x, y]) in points.iter().enumerate() {
+                let [next_x, next_y] = points[(index + 1) % points.len()];
+                area += x * next_y - next_x * y;
+            }
+        }
+        if area == 0.0 || !area.is_finite() {
+            return self;
+        }
+        let turn = if area < 0.0 { 1.0 } else { -1.0 };
+        let mut segments = Vec::with_capacity(self.segments.len());
+        for (range, points) in ranges.iter().zip(&contours) {
+            let closed = match self.segments[range.end - 1] {
+                Segment::Line(_, to) | Segment::Quad(_, _, to) | Segment::Cubic(_, _, _, to) => {
+                    to.map(f32::to_bits) == points[0].map(f32::to_bits)
+                }
+            };
+            if !closed {
+                segments.extend_from_slice(&self.segments[range.clone()]);
+                continue;
+            }
+            let moved = points
+                .iter()
+                .enumerate()
+                .map(|(index, &point)| {
+                    let shift = bold_shift(points, index, offset, turn);
+                    [point[0] + shift[0], point[1] + shift[1]]
+                })
+                .collect::<Vec<_>>();
+            let point = |at: usize| moved[at % moved.len()];
+            let mut at = 0;
+            for segment in &self.segments[range.clone()] {
+                segments.push(match segment {
+                    Segment::Line(..) => Segment::Line(point(at), point(at + 1)),
+                    Segment::Quad(..) => Segment::Quad(point(at), point(at + 1), point(at + 2)),
+                    Segment::Cubic(..) => {
+                        Segment::Cubic(point(at), point(at + 1), point(at + 2), point(at + 3))
+                    }
+                });
+                at += match segment {
+                    Segment::Line(..) => 1,
+                    Segment::Quad(..) => 2,
+                    Segment::Cubic(..) => 3,
+                };
+            }
+        }
+        let mut bounds = None;
+        for segment in &segments {
+            let points: &[[f32; 2]] = match segment {
+                Segment::Line(from, to) => &[*from, *to],
+                Segment::Quad(from, control, to) => &[*from, *control, *to],
+                Segment::Cubic(from, first, second, to) => &[*from, *first, *second, *to],
+            };
+            for &[x, y] in points {
+                include(&mut bounds, [x, y, x, y]);
+            }
+        }
+        let contours = ranges.iter().map(|range| range.start).collect();
+        Self {
+            segments,
+            bounds,
+            contours,
+        }
     }
 
     /// Bounds of the curves themselves (endpoints and extrema), tighter than `bounds`.
@@ -3046,6 +3215,7 @@ impl OutlineSink {
 impl OutlineBuilder for OutlineSink {
     fn move_to(&mut self, x: f32, y: f32) {
         self.close();
+        self.outline.contours.push(self.outline.segments.len());
         self.start = [x, y];
         self.pen = [x, y];
     }

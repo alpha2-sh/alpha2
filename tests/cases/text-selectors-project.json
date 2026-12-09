@@ -38,6 +38,8 @@
             "y": 0.5
           },
           "fill": "#ffd040",
+          "font_weight": 700,
+          "font_synthesis_weight": "auto",
           "strokes": [
             {
               "color": "#000000",

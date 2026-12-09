@@ -110,6 +110,7 @@ fuzz_target!(|data: &[u8]| {
             add: bytes.unit() * 64.0,
         });
     }
+    let synthesize_bold = bytes.byte() % 2 == 0;
     let Ok(text) = std::str::from_utf8(bytes.0) else {
         return;
     };
@@ -127,7 +128,8 @@ fuzz_target!(|data: &[u8]| {
         background: None,
         font_family: None,
         letter_spacing: spacing,
-        font_weight: 400,
+        font_weight: if synthesize_bold { 700 } else { 400 },
+        synthesize_bold,
         clamp: None,
         spans: Vec::new(),
         advance_headroom,

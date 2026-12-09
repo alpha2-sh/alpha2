@@ -714,6 +714,7 @@
                 "Paint",
                 "Animated",
                 "FontStyle",
+                "FontSynthesis",
                 "TextStroke"
               ]
             },
@@ -729,6 +730,7 @@
                 "Paint",
                 "FontSizeFit",
                 "FontStyle",
+                "FontSynthesis",
                 "TextHighlight",
                 "LineClamp",
                 "TextShadow",
@@ -747,6 +749,7 @@
                 "Paint",
                 "FontSizeFit",
                 "FontStyle",
+                "FontSynthesis",
                 "TextHighlight",
                 "LineClamp",
                 "TextShadow",
@@ -761,6 +764,11 @@
             {
               "name": "FontStyle",
               "summary": "Which faces of a family text prefers, as CSS `font-style`.",
+              "refers_to": []
+            },
+            {
+              "name": "FontSynthesis",
+              "summary": "Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.",
               "refers_to": []
             },
             {
@@ -952,6 +960,7 @@
                 "Animated",
                 "FlexWrap",
                 "LayoutFontSizeFit",
+                "FontSynthesis",
                 "TrackList",
                 "GridAutoFlow",
                 "GridPlacement",

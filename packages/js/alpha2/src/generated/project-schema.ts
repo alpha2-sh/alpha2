@@ -589,6 +589,9 @@ export const FONT_STYLE_VALUES: readonly FontStyle[] = [
   "oblique",
 ];
 
+/** Every {@link FontSynthesis}, in the model's order. */
+export const FONT_SYNTHESIS_VALUES: readonly FontSynthesis[] = ["none", "auto"];
+
 /** Every {@link FrameInterpolation}, in the model's order. */
 export const FRAME_INTERPOLATION_VALUES: readonly FrameInterpolation[] = [
   "hold",
@@ -2567,6 +2570,11 @@ export interface FontSizeFit {
 export type FontStyle = "normal" | "italic" | "oblique";
 
 /**
+ * Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.
+ */
+export type FontSynthesis = "none" | "auto";
+
+/**
  * What is shown at a source time between two frames of a video source.
  */
 export type FrameInterpolation = "hold" | "mix";
@@ -3019,6 +3027,11 @@ export interface LayoutNode {
    * the fit never changes its size. Not inherited.
    */
   readonly font_size_fit?: LayoutFontSizeFit | null;
+  /**
+   * Whether a bold the faces lack is drawn, as a text style's `font_synthesis_weight`.
+   * Inherited; the root's is `none`.
+   */
+  readonly font_synthesis_weight?: FontSynthesis | null;
   /**
    * The weight in `[1, 1000]` used to match the family's faces, as a text style's
    * `font_weight`. Not animated. Inherited; the root's is 400.
@@ -5031,6 +5044,10 @@ export interface TextRunStyle {
    */
   readonly font_style?: FontStyle | null;
   /**
+   * As a text style's `font_synthesis_weight`.
+   */
+  readonly font_synthesis_weight?: FontSynthesis | null;
+  /**
    * The weight in `[1, 1000]`, as a text style's `font_weight`.
    */
   readonly font_weight?: number | null;
@@ -5407,9 +5424,14 @@ export interface TextStyle {
    */
   readonly font_style?: FontStyle;
   /**
+   * Whether a bold the faces lack is drawn, as CSS `font-synthesis-weight`. Default `none`
+   * (CSS defaults to `auto`).
+   */
+  readonly font_synthesis_weight?: FontSynthesis;
+  /**
    * The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches
-   * `font-weight`. Variable faces draw at it, clamped to their `wght` axis; no face is
-   * synthetically emboldened.
+   * `font-weight`. Variable faces draw at it, clamped to their `wght` axis; a face is
+   * synthetically emboldened only under `font_synthesis_weight`.
    *
    * @defaultValue `400`
    */
@@ -5526,6 +5548,10 @@ export interface TextStylePatch {
    * See `TextStyle::font_style`.
    */
   readonly font_style?: FontStyle | null;
+  /**
+   * See `TextStyle::font_synthesis_weight`.
+   */
+  readonly font_synthesis_weight?: FontSynthesis | null;
   /**
    * See `TextStyle::font_weight`.
    */

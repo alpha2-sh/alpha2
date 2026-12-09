@@ -512,6 +512,9 @@ FLEX_WRAP_VALUES: tuple[FlexWrap, ...] = ("nowrap", "wrap")
 FONT_STYLE_VALUES: tuple[FontStyle, ...] = ("normal", "italic", "oblique")
 """Every `FontStyle`, in the model's order."""
 
+FONT_SYNTHESIS_VALUES: tuple[FontSynthesis, ...] = ("none", "auto")
+"""Every `FontSynthesis`, in the model's order."""
+
 FRAME_INTERPOLATION_VALUES: tuple[FrameInterpolation, ...] = ("hold", "mix")
 """Every `FrameInterpolation`, in the model's order."""
 
@@ -1938,6 +1941,10 @@ FontStyle: TypeAlias = Literal["normal", "italic", "oblique"]
 """Which faces of a family text prefers, as CSS `font-style`."""
 
 
+FontSynthesis: TypeAlias = Literal["none", "auto"]
+"""Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`."""
+
+
 FrameInterpolation: TypeAlias = Literal["hold", "mix"]
 """What is shown at a source time between two frames of a video source."""
 
@@ -2284,6 +2291,10 @@ class LayoutNode(TypedDict):
     """The range the font size of the box's own text is fitted in so the text fits its content
     box, as a text style's `font_size_fit`. The box is laid out at `font_size` first, and
     the fit never changes its size. Not inherited.
+    """
+    font_synthesis_weight: NotRequired[FontSynthesis | None]
+    """Whether a bold the faces lack is drawn, as a text style's `font_synthesis_weight`.
+    Inherited; the root's is `none`.
     """
     font_weight: NotRequired[int | None]
     """The weight in `[1, 1000]` used to match the family's faces, as a text style's
@@ -3844,6 +3855,8 @@ class TextRunStyle(TypedDict):
     """
     font_style: NotRequired[FontStyle | None]
     """The face style, as a text style's `font_style`."""
+    font_synthesis_weight: NotRequired[FontSynthesis | None]
+    """As a text style's `font_synthesis_weight`."""
     font_weight: NotRequired[int | None]
     """The weight in `[1, 1000]`, as a text style's `font_weight`."""
     letter_spacing: NotRequired[float | None]
@@ -4154,10 +4167,14 @@ class TextStyle(TypedDict):
     neither italic nor oblique is sheared by 14 degrees when one is asked; bitmap glyphs stay
     upright. Default `normal`.
     """
+    font_synthesis_weight: NotRequired[FontSynthesis]
+    """Whether a bold the faces lack is drawn, as CSS `font-synthesis-weight`. Default `none`
+    (CSS defaults to `auto`).
+    """
     font_weight: NotRequired[int]
     """The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches
-    `font-weight`. Variable faces draw at it, clamped to their `wght` axis; no face is
-    synthetically emboldened.
+    `font-weight`. Variable faces draw at it, clamped to their `wght` axis; a face is
+    synthetically emboldened only under `font_synthesis_weight`.
 
     Default: `400`.
     """
@@ -4237,6 +4254,8 @@ class TextStylePatch(TypedDict):
     """See `TextStyle::font_size_fit`; `null` removes the base's."""
     font_style: NotRequired[FontStyle | None]
     """See `TextStyle::font_style`."""
+    font_synthesis_weight: NotRequired[FontSynthesis | None]
+    """See `TextStyle::font_synthesis_weight`."""
     font_weight: NotRequired[int | None]
     """See `TextStyle::font_weight`."""
     highlight: NotRequired[TextHighlight | None]

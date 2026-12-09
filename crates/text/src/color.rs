@@ -368,6 +368,7 @@ impl<'a> Painter<'a> for Recorder<'_, 'a> {
                 .map(|index| Segment::Line(corners[index], corners[(index + 1) % 4]))
                 .collect(),
             bounds: Some([x_min, y_min, x_max, y_max]),
+            contours: vec![0],
         };
         let shape = self.add(outline);
         self.push(Command::PushClip(shape));

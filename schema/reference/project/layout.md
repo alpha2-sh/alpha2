@@ -34,6 +34,7 @@ reversed directions and grid placement move them but do not change paint order.
 | `font_family` | `string \| null` | optional |  | The family the box's text draws in, as a text style's `font_family`. Inherited; the root's is the host's first font. |
 | `font_size` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutSize`](#layoutsize)`> \| null` | optional |  | Font size: positive, at most `MAX_LAYOUT_FONT_SIZE` (1) of the picture's shorter side. Inherited; the root's is 0.05. |
 | `font_size_fit` | [`LayoutFontSizeFit`](#layoutfontsizefit)` \| null` | optional |  | The range the font size of the box's own text is fitted in so the text fits its content box, as a text style's `font_size_fit`. The box is laid out at `font_size` first, and the fit never changes its size. Not inherited. |
+| `font_synthesis_weight` | [`FontSynthesis`](text.md#fontsynthesis)` \| null` | optional |  | Whether a bold the faces lack is drawn, as a text style's `font_synthesis_weight`. Inherited; the root's is `none`. |
 | `font_weight` | `integer \| null` | optional | format uint16 | The weight in `[1, 1000]` used to match the family's faces, as a text style's `font_weight`. Not animated. Inherited; the root's is 400. |
 | `gap` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutSize`](#layoutsize)`> \| null` | optional |  | Space between children, on both axes. At least 0; default 0. |
 | `grid_auto_columns` | [`TrackList`](#tracklist)` \| null` | optional |  | The size of a grid's implicit columns. Default `auto`. |

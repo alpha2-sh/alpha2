@@ -40,6 +40,7 @@ line breaks; fill, strokes, background and decorations only paint.
 | `font_family` | `string \| null` | optional |  | The family, as a text style's `font_family`; `null` draws from the fallback order alone. |
 | `font_scale` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | The run's size as a multiple of the text's font size, in `[0.1, 10]`, as CSS `font-size: <n>em`. Lines are laid out again when it changes; keyframes are in the holder's time. |
 | `font_style` | [`FontStyle`](#fontstyle)` \| null` | optional |  | The face style, as a text style's `font_style`. |
+| `font_synthesis_weight` | [`FontSynthesis`](#fontsynthesis)` \| null` | optional |  | As a text style's `font_synthesis_weight`. |
 | `font_weight` | `integer \| null` | optional | format uint16 | The weight in `[1, 1000]`, as a text style's `font_weight`. |
 | `letter_spacing` | `number \| null` | optional |  | Space after each character, as a fraction of the run's size, in `[-0.5, 1]`. |
 | `line_through` | `boolean \| null` | optional |  | See `TextStyle::line_through`. |
@@ -71,7 +72,8 @@ strokes (outermost lowest), fill, then color glyphs.
 | `font_size` | `number` | default `0.05` |  | Font size as a fraction of the canvas's shorter side: positive, at most `MAX_CAPTION_FONT_SIZE` (0.25) on a caption track and `MAX_TEXT_GENERATOR_FONT_SIZE` (1) in a text generator. |
 | `font_size_fit` | [`FontSizeFit`](#fontsizefit)` \| null` | optional |  | The range the font size is fitted in so the text fits its box. `None` draws at the font size as set. |
 | `font_style` | [`FontStyle`](#fontstyle) | optional |  | The face style matched before weight, as CSS Fonts 4 matches `font-style`. A face that is neither italic nor oblique is sheared by 14 degrees when one is asked; bitmap glyphs stay upright. Default `normal`. |
-| `font_weight` | `integer` | default `400` | format uint16 | The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches `font-weight`. Variable faces draw at it, clamped to their `wght` axis; no face is synthetically emboldened. |
+| `font_synthesis_weight` | [`FontSynthesis`](#fontsynthesis) | optional |  | Whether a bold the faces lack is drawn, as CSS `font-synthesis-weight`. Default `none` (CSS defaults to `auto`). |
+| `font_weight` | `integer` | default `400` | format uint16 | The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches `font-weight`. Variable faces draw at it, clamped to their `wght` axis; a face is synthetically emboldened only under `font_synthesis_weight`. |
 | `highlight` | [`TextHighlight`](#texthighlight)` \| null` | optional |  | A box over the timed run being said. Needs timed runs; without them it draws nothing. |
 | `letter_spacing` | `number` | default `0` |  | Space after each character, as a fraction of the font size, in `[-0.5, 1]`, added as CSS `letter-spacing` does: none after a line's last character or within cursive scripts such as Arabic. A non-zero value turns optional ligatures off. |
 | `line_clamp` | [`LineClamp`](#lineclamp)` \| null` | optional |  | Where lines are cut and what ends a cut line, as CSS `line-clamp`. `None` cuts nothing. |
@@ -102,6 +104,7 @@ merged); a field left out keeps the base's.
 | `font_size` | `number \| null` | optional |  | See `TextStyle::font_size`. |
 | `font_size_fit` | [`FontSizeFit`](#fontsizefit)` \| null` | optional |  | See `TextStyle::font_size_fit`; `null` removes the base's. |
 | `font_style` | [`FontStyle`](#fontstyle)` \| null` | optional |  | See `TextStyle::font_style`. |
+| `font_synthesis_weight` | [`FontSynthesis`](#fontsynthesis)` \| null` | optional |  | See `TextStyle::font_synthesis_weight`. |
 | `font_weight` | `integer \| null` | optional | format uint16 | See `TextStyle::font_weight`. |
 | `highlight` | [`TextHighlight`](#texthighlight)` \| null` | optional |  | The box over the timed run being said; `null` removes the base's. |
 | `letter_spacing` | `number \| null` | optional |  | See `TextStyle::letter_spacing`. |
@@ -134,6 +137,15 @@ Which faces of a family text prefers, as CSS `font-style`.
 | `"normal"` | Upright faces, then oblique, then italic. |
 | `"italic"` | Italic faces, then oblique, then upright ones sheared. |
 | `"oblique"` | Oblique faces, then italic, then upright ones sheared. |
+
+## FontSynthesis
+
+Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.
+
+| Value | Text |
+|---|---|
+| `"none"` | Faces draw as they are. |
+| `"auto"` | At a weight of 600 or more, a face whose weights (its `wght` axis, or its own weight) stay under 600 draws its outlines emboldened by 1/48 em on each side, as `FT_GlyphSlot_Embolden` emboldens. Advances, line breaks and the layout do not change; color and bitmap glyphs draw as they are. |
 
 ## FontSizeFit
 

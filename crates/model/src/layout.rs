@@ -5,9 +5,9 @@
 //! A length is a number (a fraction of the picture's shorter side), `"<n>px"` (project canvas
 //! pixels), or, for sizes and insets, `"<n>%"` of the parent's content box (see
 //! [`crate::layout_values`]). Boxes are `border-box`. Text style fields (`font_family`,
-//! `font_size`, `fill`, `font_weight`, `line_height`, `letter_spacing`, `text_align`,
-//! `strokes`, `shadows`) may be set on any box and inherit as in CSS. `font_size_fit`,
-//! `line_clamp` and `text_animators` apply to the box's own text only.
+//! `font_size`, `fill`, `font_weight`, `font_synthesis_weight`, `line_height`, `letter_spacing`,
+//! `text_align`, `strokes`, `shadows`) may be set on any box and inherit as in CSS.
+//! `font_size_fit`, `line_clamp` and `text_animators` apply to the box's own text only.
 
 use crate::animation::visit_keyed;
 use crate::checks::{
@@ -55,6 +55,7 @@ pub const LAYOUT_TEXT_DEFAULTS: LayoutTextStyle = LayoutTextStyle {
     line_height: 1.2,
     letter_spacing: 0.0,
     font_weight: 400,
+    font_synthesis_weight: crate::FontSynthesis::None,
     text_align: TextAlign::Start,
     strokes: Vec::new(),
     shadows: Vec::new(),
@@ -75,6 +76,8 @@ pub struct LayoutTextStyle {
     pub letter_spacing: f32,
     /// The weight its faces are matched by.
     pub font_weight: u16,
+    /// Whether a bold its faces lack is drawn.
+    pub font_synthesis_weight: crate::FontSynthesis,
     /// How lines align within the content width.
     pub text_align: TextAlign,
     /// Bands around the glyphs, innermost first; widths are fractions of the font size.
@@ -259,6 +262,10 @@ pub struct LayoutNode {
     /// `font_weight`. Not animated. Inherited; the root's is 400.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_weight: Option<u16>,
+    /// Whether a bold the faces lack is drawn, as a text style's `font_synthesis_weight`.
+    /// Inherited; the root's is `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_synthesis_weight: Option<crate::FontSynthesis>,
     /// How lines align within the content width. Inherited; the root's is `start`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_align: Option<TextAlign>,

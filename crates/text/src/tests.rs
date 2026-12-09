@@ -245,6 +245,7 @@ fn fixture_requests_match_the_pinned_rasters() {
             font_family: request["fontFamily"].as_str().map(Into::into),
             letter_spacing: request["letterSpacing"].as_f64().unwrap_or(0.0) as f32,
             font_weight: 400,
+            synthesize_bold: false,
             clamp: None,
             spans: Vec::new(),
             advance_headroom: request["advanceHeadroom"].as_f64().unwrap_or(1.0) as f32,
@@ -284,6 +285,7 @@ fn fixture_requests_match_the_pinned_rasters() {
                 font_weight: run["fontWeight"]
                     .as_u64()
                     .map_or(pinned.font_weight, |weight| weight as u16),
+                synthesize_bold: false,
                 font_style: match run["fontStyle"].as_str() {
                     Some("italic") => FontStyle::Italic,
                     Some("oblique") => FontStyle::Oblique,
@@ -410,6 +412,7 @@ fn metrics_pixels_cache_and_invalidation_are_stable() {
         font_family: None,
         letter_spacing: 0.0,
         font_weight: 400,
+        synthesize_bold: false,
         clamp: None,
         spans: Vec::new(),
         advance_headroom: 1.0,
@@ -790,6 +793,7 @@ fn caption(text: &str, outline: Option<TextStroke>, version: u64) -> TextRasterR
         font_family: None,
         letter_spacing: 0.0,
         font_weight: 400,
+        synthesize_bold: false,
         clamp: None,
         spans: Vec::new(),
         advance_headroom: 1.0,
@@ -1107,6 +1111,7 @@ fn plain(
             font_family: None,
             letter_spacing: 0.0,
             font_weight: 400,
+            synthesize_bold: false,
             clamp: None,
             spans: Vec::new(),
             advance_headroom: 1.0,
@@ -1397,6 +1402,7 @@ fn request(text: &str, size: f32) -> TextRasterRequest {
         font_family: None,
         letter_spacing: 0.0,
         font_weight: 400,
+        synthesize_bold: false,
         clamp: None,
         spans: Vec::new(),
         advance_headroom: 1.0,

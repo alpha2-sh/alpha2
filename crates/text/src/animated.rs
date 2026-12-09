@@ -1895,6 +1895,9 @@ fn cluster_key(look: u64, faces: &Faces<'_>, glyphs: &[Placed], affine: Affine) 
         hash.feed(&font.to_le_bytes());
         hash.feed(&weight.to_le_bytes());
         hash.feed(&[u8::from(italic), u8::from(glyph.key.shear)]);
+        if glyph.key.bold {
+            hash.feed(&[0xb0]);
+        }
         hash.feed(&glyph.key.size.to_le_bytes());
         hash.feed(&glyph.key.foreground);
         hash.feed(&glyph.key.glyph.to_le_bytes());

@@ -95078,6 +95078,209 @@
     }
   },
   {
+    "name": "text-font-synthesis-weight-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "title",
+          "kind": "generated",
+          "generator": {
+            "type": "text",
+            "text": [
+              {
+                "text": "Bold ",
+                "style": {
+                  "font_weight": 800,
+                  "font_synthesis_weight": "none"
+                }
+              },
+              {
+                "text": "word"
+              }
+            ],
+            "style": {
+              "font_size": 0.1,
+              "font_weight": 700,
+              "font_synthesis_weight": "auto"
+            }
+          }
+        },
+        {
+          "id": "card",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "font_synthesis_weight": "auto",
+              "font_weight": 700,
+              "children": [
+                {
+                  "text": {
+                    "mode": "constant",
+                    "value": "Inherited"
+                  }
+                },
+                {
+                  "text": {
+                    "mode": "constant",
+                    "value": "Not here"
+                  },
+                  "font_synthesis_weight": "none"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "title",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "card",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "font_weight": 700
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there",
+                  "style": "loud"
+                }
+              ],
+              "styles": {
+                "loud": {
+                  "font_synthesis_weight": "auto"
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-font-synthesis-weight-unknown",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.sources[0].generator.style.font_synthesis_weight must be one of \"none\", \"auto\""
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "title",
+          "kind": "generated",
+          "generator": {
+            "type": "text",
+            "text": [
+              {
+                "text": "Bold ",
+                "style": {
+                  "font_weight": 800,
+                  "font_synthesis_weight": "none"
+                }
+              },
+              {
+                "text": "word"
+              }
+            ],
+            "style": {
+              "font_size": 0.1,
+              "font_weight": 700,
+              "font_synthesis_weight": "bold"
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "title",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "text-run-font-selections-too-many",
     "valid": false,
     "rejected_by": "model",

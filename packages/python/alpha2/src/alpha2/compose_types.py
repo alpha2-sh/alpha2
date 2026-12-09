@@ -64,6 +64,7 @@ from .types import (
     FlexWrap,
     FontSizeFit,
     FontStyle,
+    FontSynthesis,
     FrameInterpolation,
     FrameRate,
     Generator,

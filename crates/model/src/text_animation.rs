@@ -224,6 +224,9 @@ pub struct TextRunStyle {
     /// The weight in `[1, 1000]`, as a text style's `font_weight`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_weight: Option<u16>,
+    /// As a text style's `font_synthesis_weight`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_synthesis_weight: Option<crate::FontSynthesis>,
     /// The face style, as a text style's `font_style`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_style: Option<FontStyle>,
@@ -268,6 +271,9 @@ impl TextRunStyle {
         }
         if let Some(weight) = self.font_weight {
             style.font_weight = weight;
+        }
+        if let Some(synthesis) = self.font_synthesis_weight {
+            style.font_synthesis_weight = synthesis;
         }
         if let Some(font_style) = self.font_style {
             style.font_style = font_style;

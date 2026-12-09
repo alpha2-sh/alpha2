@@ -1431,6 +1431,12 @@ export const PROJECT_SHAPE: unknown = {
         { const: "oblique", type: "string" },
       ],
     },
+    FontSynthesis: {
+      oneOf: [
+        { const: "none", type: "string" },
+        { const: "auto", type: "string" },
+      ],
+    },
     FrameInterpolation: {
       oneOf: [
         { const: "hold", type: "string" },
@@ -2092,6 +2098,9 @@ export const PROJECT_SHAPE: unknown = {
         },
         font_size_fit: {
           anyOf: [{ $ref: "#/$defs/LayoutFontSizeFit" }, { type: "null" }],
+        },
+        font_synthesis_weight: {
+          anyOf: [{ $ref: "#/$defs/FontSynthesis" }, { type: "null" }],
         },
         font_weight: {
           format: "uint16",
@@ -3492,6 +3501,9 @@ export const PROJECT_SHAPE: unknown = {
         font_style: {
           anyOf: [{ $ref: "#/$defs/FontStyle" }, { type: "null" }],
         },
+        font_synthesis_weight: {
+          anyOf: [{ $ref: "#/$defs/FontSynthesis" }, { type: "null" }],
+        },
         font_weight: {
           format: "uint16",
           maximum: 65535,
@@ -3699,6 +3711,7 @@ export const PROJECT_SHAPE: unknown = {
           anyOf: [{ $ref: "#/$defs/FontSizeFit" }, { type: "null" }],
         },
         font_style: { $ref: "#/$defs/FontStyle" },
+        font_synthesis_weight: { $ref: "#/$defs/FontSynthesis" },
         font_weight: {
           default: 400,
           format: "uint16",
@@ -3757,6 +3770,9 @@ export const PROJECT_SHAPE: unknown = {
         },
         font_style: {
           anyOf: [{ $ref: "#/$defs/FontStyle" }, { type: "null" }],
+        },
+        font_synthesis_weight: {
+          anyOf: [{ $ref: "#/$defs/FontSynthesis" }, { type: "null" }],
         },
         font_weight: {
           format: "uint16",

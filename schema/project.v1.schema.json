@@ -3320,6 +3320,21 @@
         }
       ]
     },
+    "FontSynthesis": {
+      "description": "Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Faces draw as they are.",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "At a weight of 600 or more, a face whose weights (its `wght` axis, or its own weight)\nstay under 600 draws its outlines emboldened by 1/48 em on each side, as\n`FT_GlyphSlot_Embolden` emboldens. Advances, line breaks and the layout do not change;\ncolor and bitmap glyphs draw as they are.",
+          "type": "string"
+        }
+      ]
+    },
     "FrameInterpolation": {
       "description": "What is shown at a source time between two frames of a video source.",
       "oneOf": [
@@ -4845,6 +4860,17 @@
             }
           ],
           "description": "The range the font size of the box's own text is fitted in so the text fits its content\nbox, as a text style's `font_size_fit`. The box is laid out at `font_size` first, and\nthe fit never changes its size. Not inherited."
+        },
+        "font_synthesis_weight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontSynthesis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether a bold the faces lack is drawn, as a text style's `font_synthesis_weight`.\nInherited; the root's is `none`."
         },
         "font_weight": {
           "description": "The weight in `[1, 1000]` used to match the family's faces, as a text style's\n`font_weight`. Not animated. Inherited; the root's is 400.",
@@ -8366,6 +8392,17 @@
           ],
           "description": "The face style, as a text style's `font_style`."
         },
+        "font_synthesis_weight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontSynthesis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "As a text style's `font_synthesis_weight`."
+        },
         "font_weight": {
           "description": "The weight in `[1, 1000]`, as a text style's `font_weight`.",
           "format": "uint16",
@@ -8843,9 +8880,13 @@
           "$ref": "#/$defs/FontStyle",
           "description": "The face style matched before weight, as CSS Fonts 4 matches `font-style`. A face that is\nneither italic nor oblique is sheared by 14 degrees when one is asked; bitmap glyphs stay\nupright. Default `normal`."
         },
+        "font_synthesis_weight": {
+          "$ref": "#/$defs/FontSynthesis",
+          "description": "Whether a bold the faces lack is drawn, as CSS `font-synthesis-weight`. Default `none`\n(CSS defaults to `auto`)."
+        },
         "font_weight": {
           "default": 400,
-          "description": "The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches\n`font-weight`. Variable faces draw at it, clamped to their `wght` axis; no face is\nsynthetically emboldened.",
+          "description": "The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches\n`font-weight`. Variable faces draw at it, clamped to their `wght` axis; a face is\nsynthetically emboldened only under `font_synthesis_weight`.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
@@ -9051,6 +9092,17 @@
             }
           ],
           "description": "See [`TextStyle::font_style`]."
+        },
+        "font_synthesis_weight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontSynthesis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "See [`TextStyle::font_synthesis_weight`]."
         },
         "font_weight": {
           "description": "See [`TextStyle::font_weight`].",

@@ -467,6 +467,45 @@ fn a_run_style_changes_the_text_key() {
     assert!(!keys.contains(&plain));
 }
 
+#[test]
+fn font_synthesis_reaches_the_request_and_its_spans_and_keys_the_text() {
+    use alpha2_model::FontSynthesis;
+    let size = PictureSize::new(1920, 1080).expect("size");
+    let plain = TextStyle {
+        font_weight: 700,
+        ..TextStyle::default()
+    };
+    let synthesized = TextStyle {
+        font_synthesis_weight: FontSynthesis::Auto,
+        ..plain.clone()
+    };
+    let hello = TextAt::from("Hello");
+    assert!(!text_request(&hello, &plain, size, 1).synthesize_bold);
+    assert!(text_request(&hello, &synthesized, size, 1).synthesize_bold);
+    assert_ne!(
+        text_key(&hello, &plain, size),
+        text_key(&hello, &synthesized, size)
+    );
+    let content = runs(serde_json::json!([
+        { "text": "Hel", "style": { "font_synthesis_weight": "none" } },
+        { "text": "lo" }
+    ]));
+    let spanned = text_request(
+        &TextAt::new(&content, MediaTime::ZERO),
+        &synthesized,
+        size,
+        1,
+    );
+    assert_eq!(
+        spanned
+            .spans
+            .iter()
+            .map(|span| span.synthesize_bold)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+}
+
 fn growing() -> alpha2_model::TextContent {
     runs(serde_json::json!([
         { "text": "small " },

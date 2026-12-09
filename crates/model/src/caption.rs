@@ -101,6 +101,9 @@ pub struct TextStylePatch {
     /// See [`TextStyle::font_weight`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_weight: Option<u16>,
+    /// See [`TextStyle::font_synthesis_weight`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_synthesis_weight: Option<crate::FontSynthesis>,
     /// See [`TextStyle::font_style`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_style: Option<crate::FontStyle>,
@@ -209,6 +212,9 @@ impl TextStylePatch {
         }
         if let Some(weight) = self.font_weight {
             style.font_weight = weight;
+        }
+        if let Some(synthesis) = self.font_synthesis_weight {
+            style.font_synthesis_weight = synthesis;
         }
         if let Some(font_style) = self.font_style {
             style.font_style = font_style;

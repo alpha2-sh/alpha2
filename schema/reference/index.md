@@ -122,6 +122,7 @@ Text content, its style, its boxes and the animators that move it by unit.
 - [`TextStylePatch`](project/text.md#textstylepatch): Changes to a `TextStyle`.
 - [`TextAlign`](project/text.md#textalign): How lines of text align within it.
 - [`FontStyle`](project/text.md#fontstyle): Which faces of a family text prefers, as CSS `font-style`.
+- [`FontSynthesis`](project/text.md#fontsynthesis): Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.
 - [`FontSizeFit`](project/text.md#fontsizefit): The font sizes a text is fitted between, as fractions of the canvas's shorter side.
 - [`LineClamp`](project/text.md#lineclamp): Lines past a clamp point are discarded, as CSS Overflow 4 `line-clamp` discards them.
 - [`BlockEllipsis`](project/text.md#blockellipsis): What ends a line that a clamp cuts, as CSS `block-ellipsis`.

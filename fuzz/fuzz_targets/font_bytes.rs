@@ -26,7 +26,7 @@ fuzz_target!(|data: &[u8]| {
         if added.is_err() {
             continue;
         }
-        let _ = rasterizer.rasterize(&TextRasterRequest {
+        let request = TextRasterRequest {
             text: "Ag Wy 1 \u{e000}\u{1f600} \u{ac00}".into(),
             font_size: 48.0,
             max_width: 0.0,
@@ -41,12 +41,20 @@ fuzz_target!(|data: &[u8]| {
             font_family: None,
             letter_spacing: 0.0,
             font_weight: 400,
+            synthesize_bold: false,
             clamp: None,
             spans: Vec::new(),
             advance_headroom: 1.0,
             animator_grouping: alpha2_text::ClusterGrouping::Character,
             animator_pivot: [0.5, 0.5],
             highlight: None,
+        };
+        let _ = rasterizer.rasterize(&request);
+        let _ = rasterizer.rasterize(&TextRasterRequest {
+            font_weight: 700,
+            synthesize_bold: true,
+            content_version: 2,
+            ..request
         });
     }
 });

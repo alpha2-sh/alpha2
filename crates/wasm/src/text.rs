@@ -47,6 +47,8 @@ pub(crate) struct TextRequestWire {
     letter_spacing: f32,
     #[serde(default = "default_font_weight")]
     font_weight: u16,
+    #[serde(default)]
+    synthesize_bold: bool,
     #[serde(default = "full")]
     advance_headroom: f32,
     #[serde(default)]
@@ -173,6 +175,8 @@ struct RunWire {
     #[serde(default)]
     font_weight: Option<u16>,
     #[serde(default)]
+    synthesize_bold: Option<bool>,
+    #[serde(default)]
     font_style: Option<FontStyleWire>,
     #[serde(default)]
     font_size: Option<f32>,
@@ -194,6 +198,7 @@ impl RunWire {
     const fn is_plain(&self) -> bool {
         self.font_family.is_none()
             && self.font_weight.is_none()
+            && self.synthesize_bold.is_none()
             && self.font_style.is_none()
             && self.font_size.is_none()
             && self.letter_spacing.is_none()
@@ -547,6 +552,7 @@ impl TextRequestWire {
             font_family: self.font_family,
             letter_spacing: self.letter_spacing,
             font_weight: self.font_weight,
+            synthesize_bold: self.synthesize_bold,
             clamp: self.clamp.map(|clamp| alpha2_text::TextClamp {
                 max_lines: clamp.max_lines,
                 max_height: clamp.max_height,
@@ -574,6 +580,7 @@ impl TextRequestWire {
                 bytes,
                 font_family: run.font_family.or_else(|| request.font_family.clone()),
                 font_weight: run.font_weight.unwrap_or(request.font_weight),
+                synthesize_bold: run.synthesize_bold.unwrap_or(request.synthesize_bold),
                 font_style: match run.font_style {
                     None | Some(FontStyleWire::Normal) => alpha2_text::FontStyle::Normal,
                     Some(FontStyleWire::Italic) => alpha2_text::FontStyle::Italic,

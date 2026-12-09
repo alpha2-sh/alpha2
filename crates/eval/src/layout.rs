@@ -259,6 +259,8 @@ pub struct EvaluatedText {
     pub letter_spacing: f32,
     /// The weight its faces are matched by.
     pub font_weight: u16,
+    /// Whether a bold its faces lack is drawn.
+    pub font_synthesis_weight: alpha2_model::FontSynthesis,
     /// How lines align in the content width.
     pub text_align: TextAlign,
     /// Bands around the glyphs, innermost first.
@@ -391,6 +393,9 @@ fn text_style(node: &LayoutNode, time: MediaTime, inherited: &LayoutTextStyle) -
         line_height: node.line_height.unwrap_or(inherited.line_height),
         letter_spacing: node.letter_spacing.unwrap_or(inherited.letter_spacing),
         font_weight: node.font_weight.unwrap_or(inherited.font_weight),
+        font_synthesis_weight: node
+            .font_synthesis_weight
+            .unwrap_or(inherited.font_synthesis_weight),
         text_align: node.text_align.unwrap_or(inherited.text_align),
         strokes: node
             .strokes
@@ -449,6 +454,7 @@ fn evaluate_node<'a>(
             line_height: style.line_height,
             letter_spacing: style.letter_spacing,
             font_weight: style.font_weight,
+            font_synthesis_weight: style.font_synthesis_weight,
             text_align: style.text_align,
             strokes: style.strokes.clone(),
             shadows: style.shadows.clone(),
@@ -540,6 +546,9 @@ fn hash_run_styles(hash: &mut StableHash, runs: &[alpha2_model::TextRun]) {
                 .font_style
                 .map_or(0, |font_style| font_style as u32 + 1),
         );
+        if let Some(synthesis) = style.font_synthesis_weight {
+            hash.u32(0x5b00 + synthesis as u32);
+        }
         hash.f32(style.font_scale.as_ref().map_or(1.0, |scale| {
             crate::sample_scalar(scale, MediaTime::ZERO, &SampleContext::NONE)
         }));
@@ -764,6 +773,9 @@ fn hash_node_in(
             hash.f32(text.line_height);
             hash.f32(text.letter_spacing);
             hash.u32(u32::from(text.font_weight));
+            if !text.font_synthesis_weight.is_none() {
+                hash.u32(0x5b01);
+            }
             hash.u32(text.text_align as u32);
             hash.u64(text.strokes.len() as u64);
             for stroke in &text.strokes {

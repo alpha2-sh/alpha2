@@ -147,6 +147,7 @@ export const PROJECT_REFERENCE = {
         "TextStylePatch",
         "TextAlign",
         "FontStyle",
+        "FontSynthesis",
         "FontSizeFit",
         "LineClamp",
         "BlockEllipsis",

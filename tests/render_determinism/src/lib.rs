@@ -71,7 +71,7 @@ const RICH_TEXT_FONTS: [(&str, &[u8]); 4] = [
 pub const RICH_TEXT_TIMES: [i64; 3] = [0, 30_000, 90_000];
 
 /// [`text_selectors_hash`] on linux-x64.
-pub const PINNED_TEXT_SELECTORS_HASH: u64 = 12_722_936_246_936_483_162;
+pub const PINNED_TEXT_SELECTORS_HASH: u64 = 5_072_106_682_937_984_161;
 
 /// Text generators whose animators select units in eased, ordered and patterned ways.
 pub const TEXT_SELECTORS_PROJECT_JSON: &str =
