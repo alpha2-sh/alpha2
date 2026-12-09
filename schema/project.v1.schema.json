@@ -8249,12 +8249,27 @@
           "description": "A line inside the box's edge, as a CSS border. `None` draws none."
         },
         "color": {
-          "$ref": "#/$defs/Styled_Rgba",
-          "description": "Box color."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rgba"
+            },
+            {
+              "$ref": "#/$defs/Styled_Paint"
+            }
+          ],
+          "description": "Box paint: a color, or a gradient whose positions are in each box's unit square, as a\nlayout box's background. A solid paint is written as its color."
         },
         "extent": {
           "$ref": "#/$defs/TextBoxExtent",
           "description": "Which part of each line the box spans."
+        },
+        "min_size": {
+          "$ref": "#/$defs/Vec2",
+          "description": "The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as\nCSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.\nDefault none."
+        },
+        "offset": {
+          "$ref": "#/$defs/Styled_Vec2",
+          "description": "How far every box is moved from its text, as fractions of the font size, each axis in\n`[-2, 2]`; the glyphs stay. Default none."
         },
         "padding": {
           "$ref": "#/$defs/Styled_TextInsets",
@@ -8379,8 +8394,15 @@
           "description": "A line inside the box's edge, as a background's `border`."
         },
         "color": {
-          "$ref": "#/$defs/Rgba",
-          "description": "Box color."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rgba"
+            },
+            {
+              "$ref": "#/$defs/Paint"
+            }
+          ],
+          "description": "Box paint, as a background's `color`. A solid paint is written as its color."
         },
         "easing": {
           "$ref": "#/$defs/Easing",

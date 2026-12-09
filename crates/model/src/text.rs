@@ -48,6 +48,12 @@ pub const MAX_TEXT_SHADOW_BLUR: f32 = 1.0;
 /// Largest text background padding and radius, as a fraction of the font size.
 pub const MAX_TEXT_PADDING: f32 = 2.0;
 
+/// Farthest a text box is moved from its text on each axis, as a fraction of the font size.
+pub const MAX_TEXT_BOX_OFFSET: f32 = 2.0;
+
+/// Largest smallest size of a text box on each axis, as a fraction of the font size.
+pub const MAX_TEXT_BOX_MIN_SIZE: f32 = 32.0;
+
 /// Widest text box border, as a fraction of the font size.
 pub const MAX_TEXT_BORDER_WIDTH: f32 = 0.5;
 
@@ -443,8 +449,11 @@ pub struct TextShadow {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TextBackground {
-    /// Box color.
-    pub color: Styled<Rgba>,
+    /// Box paint: a color, or a gradient whose positions are in each box's unit square, as a
+    /// layout box's background. A solid paint is written as its color.
+    #[serde(serialize_with = "write_box_paint")]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "box_paint_schema"))]
+    pub color: Styled<Paint>,
     /// Space between the text and the box edge, as fractions of the font size, each side in
     /// `[0, 2]`. Keyframes interpolate each side.
     #[serde(default)]
@@ -459,6 +468,15 @@ pub struct TextBackground {
     /// Which part of each line the box spans.
     #[serde(default, skip_serializing_if = "is_default")]
     pub extent: TextBoxExtent,
+    /// How far every box is moved from its text, as fractions of the font size, each axis in
+    /// `[-2, 2]`; the glyphs stay. Default none.
+    #[serde(default, skip_serializing_if = "is_zero_offset")]
+    pub offset: Styled<Vec2>,
+    /// The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as
+    /// CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.
+    /// Default none.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub min_size: Vec2,
 }
 
 /// Which part of each line a text's background box spans, where tracking and pushing place its
@@ -485,8 +503,10 @@ pub enum TextBoxExtent {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TextHighlight {
-    /// Box color.
-    pub color: Rgba,
+    /// Box paint, as a background's `color`. A solid paint is written as its color.
+    #[serde(serialize_with = "write_paint_as_color")]
+    #[cfg_attr(feature = "schema", schemars(schema_with = "highlight_paint_schema"))]
+    pub color: Paint,
     /// Space between the run and the box edge, as a background's `padding`.
     #[serde(default)]
     pub padding: TextInsets,
@@ -550,16 +570,25 @@ impl TextBackground {
     #[must_use]
     pub const fn padded(color: Rgba, padding: f32) -> Self {
         Self {
-            color: Styled::new(color),
+            color: Styled::new(Paint::Solid { color }),
             padding: Styled::new(TextInsets::all(padding)),
             radius: Styled::new(0.0),
             border: None,
             extent: TextBoxExtent::Line,
+            offset: Styled::new(Vec2::new(0.0, 0.0)),
+            min_size: Vec2::new(0.0, 0.0),
         }
     }
 
     pub(crate) fn is_valid(&self) -> bool {
-        self.color.valid(|color| color.is_valid())
+        let offset = |axis: f32| axis.abs() <= MAX_TEXT_BOX_OFFSET;
+        let min_size = |side: f32| (0.0..=MAX_TEXT_BOX_MIN_SIZE).contains(&side);
+        self.color.valid(Paint::is_valid)
+            && self
+                .offset
+                .valid(|value| offset(value.x) && offset(value.y))
+            && min_size(self.min_size.x)
+            && min_size(self.min_size.y)
             && self.padding.valid(|padding| padding.is_valid())
             && self
                 .radius
@@ -571,6 +600,7 @@ impl TextBackground {
     #[must_use]
     pub fn varies(&self) -> bool {
         self.color.varies()
+            || self.offset.varies()
             || self.padding.varies()
             || self.radius.varies()
             || self.border.as_ref().is_some_and(TextBoxBorder::varies)
@@ -579,6 +609,44 @@ impl TextBackground {
 
 fn is_zero_styled(value: &Styled<f32>) -> bool {
     value.is(&0.0)
+}
+
+fn is_zero_offset(value: &Styled<Vec2>) -> bool {
+    value.is(&Vec2::new(0.0, 0.0))
+}
+
+fn write_paint_as_color<S: serde::Serializer>(
+    paint: &Paint,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match paint {
+        Paint::Solid { color } => color.serialize(serializer),
+        gradient => gradient.serialize(serializer),
+    }
+}
+
+fn write_box_paint<S: serde::Serializer>(
+    paint: &Styled<Paint>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match paint.constant() {
+        Some(paint) => write_paint_as_color(paint, serializer),
+        None => paint.serialize(serializer),
+    }
+}
+
+#[cfg(feature = "schema")]
+fn box_paint_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "anyOf": [generator.subschema_for::<Rgba>(), generator.subschema_for::<Styled<Paint>>()],
+    })
+}
+
+#[cfg(feature = "schema")]
+fn highlight_paint_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "anyOf": [generator.subschema_for::<Rgba>(), generator.subschema_for::<Paint>()],
+    })
 }
 
 #[expect(
@@ -926,6 +994,11 @@ pub(crate) fn for_each_keyed_style(
         visit_keyed(
             &format!("{at}.radius"),
             background.radius.animation(),
+            visit,
+        );
+        visit_keyed(
+            &format!("{at}.offset"),
+            background.offset.animation(),
             visit,
         );
         if let Some(border) = &background.border {

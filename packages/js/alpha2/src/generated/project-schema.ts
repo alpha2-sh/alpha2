@@ -338,6 +338,12 @@ export const MAX_TEXT_ANIMATORS = 8;
 /** Mirrors `alpha2_model::MAX_TEXT_BORDER_WIDTH`. */
 export const MAX_TEXT_BORDER_WIDTH = 0.5;
 
+/** Mirrors `alpha2_model::MAX_TEXT_BOX_MIN_SIZE`. */
+export const MAX_TEXT_BOX_MIN_SIZE = 32;
+
+/** Mirrors `alpha2_model::MAX_TEXT_BOX_OFFSET`. */
+export const MAX_TEXT_BOX_OFFSET = 2;
+
 /** Mirrors `alpha2_model::MAX_TEXT_CONTENT_BYTES`. */
 export const MAX_TEXT_CONTENT_BYTES = 4096;
 
@@ -4784,13 +4790,25 @@ export interface TextBackground {
    */
   readonly border?: TextBoxBorder | null;
   /**
-   * Box color.
+   * Box paint: a color, or a gradient whose positions are in each box's unit square, as a
+   * layout box's background. A solid paint is written as its color.
    */
-  readonly color: Styled<Rgba>;
+  readonly color: Rgba | Styled<Paint>;
   /**
    * Which part of each line the box spans.
    */
   readonly extent?: TextBoxExtent;
+  /**
+   * The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as
+   * CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.
+   * Default none.
+   */
+  readonly min_size?: Vec2;
+  /**
+   * How far every box is moved from its text, as fractions of the font size, each axis in
+   * `[-2, 2]`; the glyphs stay. Default none.
+   */
+  readonly offset?: Styled<Vec2>;
   /**
    * Space between the text and the box edge, as fractions of the font size, each side in
    * `[0, 2]`. Keyframes interpolate each side.
@@ -4864,9 +4882,9 @@ export interface TextHighlight {
    */
   readonly border?: TextBoxBorder | null;
   /**
-   * Box color.
+   * Box paint, as a background's `color`. A solid paint is written as its color.
    */
-  readonly color: Rgba;
+  readonly color: Rgba | Paint;
   /**
    * The slide's timing curve.
    */

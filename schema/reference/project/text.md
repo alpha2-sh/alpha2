@@ -223,8 +223,10 @@ Its color, padding, radius and border values are bare or keyframed (`Styled`).
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `border` | [`TextBoxBorder`](#textboxborder)` \| null` | optional |  | A line inside the box's edge, as a CSS border. `None` draws none. |
-| `color` | [`Styled`](animation.md#styled)`<`[`Rgba`](animation.md#rgba)`>` | required |  | Box color. |
+| `color` | [`Rgba`](animation.md#rgba)` \| `[`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`>` | required |  | Box paint: a color, or a gradient whose positions are in each box's unit square, as a layout box's background. A solid paint is written as its color. |
 | `extent` | [`TextBoxExtent`](#textboxextent) | optional |  | Which part of each line the box spans. |
+| `min_size` | [`Vec2`](animation.md#vec2) | optional |  | The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre. Default none. |
+| `offset` | [`Styled`](animation.md#styled)`<`[`Vec2`](animation.md#vec2)`>` | optional |  | How far every box is moved from its text, as fractions of the font size, each axis in `[-2, 2]`; the glyphs stay. Default none. |
 | `padding` | [`Styled`](animation.md#styled)`<`[`TextInsets`](#textinsets)`>` | default `0` |  | Space between the text and the box edge, as fractions of the font size, each side in `[0, 2]`. Keyframes interpolate each side. |
 | `radius` | [`Styled`](animation.md#styled)`<number>` | optional |  | Every corner's radius, as a fraction of the font size, in `[0, 2]`; each box's radius is capped at half its shorter side, as CSS `border-radius`. Default 0. |
 
@@ -277,7 +279,7 @@ starts there is none.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `border` | [`TextBoxBorder`](#textboxborder)` \| null` | optional |  | A line inside the box's edge, as a background's `border`. |
-| `color` | [`Rgba`](animation.md#rgba) | required |  | Box color. |
+| `color` | [`Rgba`](animation.md#rgba)` \| `[`Paint`](generators.md#paint) | required |  | Box paint, as a background's `color`. A solid paint is written as its color. |
 | `easing` | [`Easing`](animation.md#easing) | optional |  | The slide's timing curve. |
 | `gap` | [`HighlightGap`](#highlightgap) | optional |  | What the box does between a run's end and the next run's start. |
 | `padding` | [`TextInsets`](#textinsets) | default `0` |  | Space between the run and the box edge, as a background's `padding`. |

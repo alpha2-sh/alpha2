@@ -125,6 +125,8 @@ import {
   MAX_REVEAL_FEATHER,
   MAX_HIGHLIGHT_TRANSITION,
   MAX_TEXT_BORDER_WIDTH,
+  MAX_TEXT_BOX_MIN_SIZE,
+  MAX_TEXT_BOX_OFFSET,
   MAX_TEXT_DASH_ENTRY,
   MAX_TEXT_DASH_OFFSET,
   MAX_ANIMATOR_SCALE,
@@ -4062,7 +4064,23 @@ function textInsetsSides(value: unknown): number[] | undefined {
 
 /** Mirrors `TextBackground::is_valid`. */
 function validTextBackground(background: unknown): boolean {
-  if (!isRecord(background) || !validStyled(background.color, validRgba))
+  if (!isRecord(background) || !validTextFill(background.color)) return false;
+  const offset = (axis: unknown) =>
+    finiteNumber(axis) && Math.abs(axis) <= MAX_TEXT_BOX_OFFSET;
+  const minSize = background.min_size ?? { x: 0, y: 0 };
+  if (
+    !validStyled(
+      background.offset ?? { x: 0, y: 0 },
+      (value) => isRecord(value) && offset(value.x) && offset(value.y),
+    ) ||
+    !(
+      isRecord(minSize) &&
+      [minSize.x, minSize.y].every(
+        (side) =>
+          finiteNumber(side) && side >= 0 && side <= MAX_TEXT_BOX_MIN_SIZE,
+      )
+    )
+  )
     return false;
   const within = (value: unknown, low: number, high: number) =>
     finiteNumber(value) && value >= low && value <= high;

@@ -3471,8 +3471,12 @@ export const PROJECT_SHAPE: unknown = {
         border: {
           anyOf: [{ $ref: "#/$defs/TextBoxBorder" }, { type: "null" }],
         },
-        color: { $ref: "#/$defs/Styled_Rgba" },
+        color: {
+          anyOf: [{ $ref: "#/$defs/Rgba" }, { $ref: "#/$defs/Styled_Paint" }],
+        },
         extent: { $ref: "#/$defs/TextBoxExtent" },
+        min_size: { $ref: "#/$defs/Vec2" },
+        offset: { $ref: "#/$defs/Styled_Vec2" },
         padding: { $ref: "#/$defs/Styled_TextInsets", default: 0 },
         radius: { $ref: "#/$defs/Styled_float" },
       },
@@ -3522,7 +3526,7 @@ export const PROJECT_SHAPE: unknown = {
         border: {
           anyOf: [{ $ref: "#/$defs/TextBoxBorder" }, { type: "null" }],
         },
-        color: { $ref: "#/$defs/Rgba" },
+        color: { anyOf: [{ $ref: "#/$defs/Rgba" }, { $ref: "#/$defs/Paint" }] },
         easing: { $ref: "#/$defs/Easing" },
         gap: { $ref: "#/$defs/HighlightGap" },
         padding: { $ref: "#/$defs/TextInsets", default: 0 },

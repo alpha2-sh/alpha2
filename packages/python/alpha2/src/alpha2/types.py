@@ -346,6 +346,12 @@ MAX_TEXT_ANIMATORS = 8
 MAX_TEXT_BORDER_WIDTH = 0.5
 """Mirrors `alpha2_model::MAX_TEXT_BORDER_WIDTH`."""
 
+MAX_TEXT_BOX_MIN_SIZE = 32
+"""Mirrors `alpha2_model::MAX_TEXT_BOX_MIN_SIZE`."""
+
+MAX_TEXT_BOX_OFFSET = 2
+"""Mirrors `alpha2_model::MAX_TEXT_BOX_OFFSET`."""
+
 MAX_TEXT_CONTENT_BYTES = 4096
 """Mirrors `alpha2_model::MAX_TEXT_CONTENT_BYTES`."""
 
@@ -3670,10 +3676,21 @@ class TextBackground(TypedDict):
 
     border: NotRequired[TextBoxBorder | None]
     """A line inside the box's edge, as a CSS border. `None` draws none."""
-    color: Styled[Rgba]
-    """Box color."""
+    color: Rgba | Styled[Paint]
+    """Box paint: a color, or a gradient whose positions are in each box's unit square, as a
+    layout box's background. A solid paint is written as its color.
+    """
     extent: NotRequired[TextBoxExtent]
     """Which part of each line the box spans."""
+    min_size: NotRequired[Vec2]
+    """The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as
+    CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.
+    Default none.
+    """
+    offset: NotRequired[Styled[Vec2]]
+    """How far every box is moved from its text, as fractions of the font size, each axis in
+    `[-2, 2]`; the glyphs stay. Default none.
+    """
     padding: NotRequired[Styled[TextInsets]]
     """Space between the text and the box edge, as fractions of the font size, each side in
     `[0, 2]`. Keyframes interpolate each side.
@@ -3732,8 +3749,8 @@ class TextHighlight(TypedDict):
 
     border: NotRequired[TextBoxBorder | None]
     """A line inside the box's edge, as a background's `border`."""
-    color: Rgba
-    """Box color."""
+    color: Rgba | Paint
+    """Box paint, as a background's `color`. A solid paint is written as its color."""
     easing: NotRequired[Easing]
     """The slide's timing curve."""
     gap: NotRequired[HighlightGap]

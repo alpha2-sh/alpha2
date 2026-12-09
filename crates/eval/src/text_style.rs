@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 
 use alpha2_model::{
-    Animated, MAX_TEXT_BORDER_WIDTH, MAX_TEXT_PADDING, MAX_TEXT_SHADOW_BLUR,
+    Animated, MAX_TEXT_BORDER_WIDTH, MAX_TEXT_BOX_OFFSET, MAX_TEXT_PADDING, MAX_TEXT_SHADOW_BLUR,
     MAX_TEXT_SHADOW_OFFSET, MAX_TEXT_STROKE_EXTENT, Paint, Rgba, Styled, TextBackground,
     TextBoxBorder, TextInsets, TextShadow, TextStroke, TextStyle, Vec2,
 };
@@ -91,15 +91,25 @@ pub fn sample_shadows(shadows: &[TextShadow], time: MediaTime) -> Vec<TextShadow
 
 fn sample_background(background: &TextBackground, time: MediaTime) -> TextBackground {
     TextBackground {
-        color: Styled::new(rgba(&background.color, time)),
+        color: Styled::new(sample_styled_paint(&background.color, time)),
         padding: Styled::new(insets(&background.padding, time)),
         radius: Styled::new(scalar(&background.radius, time).clamp(0.0, MAX_TEXT_PADDING)),
+        offset: Styled::new(box_offset(&background.offset, time)),
         border: background
             .border
             .as_ref()
             .map(|border| sample_border(border, time)),
         ..background.clone()
     }
+}
+
+fn box_offset(offset: &Styled<Vec2>, time: MediaTime) -> Vec2 {
+    if let Some(offset) = offset.constant() {
+        return *offset;
+    }
+    let at = crate::sample_vec2(offset.animation(), time, &SampleContext::NONE);
+    let axis = |value: f32| value.clamp(-MAX_TEXT_BOX_OFFSET, MAX_TEXT_BOX_OFFSET);
+    Vec2::new(axis(at.x), axis(at.y))
 }
 
 fn sample_border(border: &TextBoxBorder, time: MediaTime) -> TextBoxBorder {

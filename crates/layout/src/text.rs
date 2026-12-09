@@ -21,6 +21,9 @@ pub const MAX_STROKE_PIXELS: f32 = 64.0;
 /// See [`MAX_FONT_PIXELS`].
 pub const MAX_PADDING_PIXELS: f32 = 256.0;
 
+#[expect(clippy::cast_precision_loss, reason = "16384 is exact in f32")]
+const MAX_BOX_PIXELS: f32 = alpha2_text::MAX_TEXT_BOX as f32;
+
 /// Where a text lies, as fractions of the canvas from `(0, 0)` top-left to `(1, 1)`
 /// bottom-right. For a text generator this is on its picture, before the clip's transform
 /// and effects; for a caption it is on the canvas.
@@ -422,6 +425,22 @@ fn feed_box_shape(feed: &mut impl FnMut(&[u8]), background: &alpha2_text::TextBa
                 feed(&entry.to_bits().to_le_bytes());
             }
             feed(&dash.offset.to_bits().to_le_bytes());
+        }
+    }
+    if let Some(gradient) = &background.gradient {
+        feed(&[0xe4]);
+        feed_text_gradient(feed, gradient);
+    }
+    if background.offset.iter().any(|axis| *axis != 0.0) {
+        feed(&[0xe3]);
+        for axis in background.offset {
+            feed(&axis.to_bits().to_le_bytes());
+        }
+    }
+    if background.min_size.iter().any(|side| *side != 0.0) {
+        feed(&[0xe2]);
+        for side in background.min_size {
+            feed(&side.to_bits().to_le_bytes());
         }
     }
 }
@@ -885,11 +904,11 @@ pub fn highlight_look(
 ) -> alpha2_text::TextBackground {
     text_background(
         &alpha2_model::TextBackground {
-            color: highlight.color.into(),
+            color: highlight.color.clone().into(),
             padding: highlight.padding.into(),
             radius: highlight.radius.into(),
             border: highlight.border.clone(),
-            extent: alpha2_model::TextBoxExtent::Line,
+            ..alpha2_model::TextBackground::padded(alpha2_model::Rgba::new(0.0, 0.0, 0.0, 0.0), 0.0)
         },
         font_size,
     )
@@ -911,8 +930,18 @@ pub fn text_background(
     background: &alpha2_model::TextBackground,
     font_size: f32,
 ) -> alpha2_text::TextBackground {
+    let (color, gradient) = match background.color.get() {
+        Paint::Solid { color } => (rgba8(*color), None),
+        gradient => ([0; 4], Some(text_gradient(gradient))),
+    };
+    let offset = background.offset.get();
     alpha2_text::TextBackground {
-        color: rgba8(*background.color.get()),
+        color,
+        gradient,
+        offset: [offset.x, offset.y]
+            .map(|axis| (axis * font_size).clamp(-MAX_PADDING_PIXELS, MAX_PADDING_PIXELS)),
+        min_size: [background.min_size.x, background.min_size.y]
+            .map(|side| (side * font_size).clamp(0.0, MAX_BOX_PIXELS)),
         padding: background
             .padding
             .get()

@@ -825,9 +825,11 @@
               "summary": "A box behind each line of text, as CSS draws an inline box's background with `box-decoration-break: clone`: each line's box has its own padding, radius and border.",
               "refers_to": [
                 "TextBoxBorder",
-                "Styled",
                 "Rgba",
+                "Styled",
+                "Paint",
                 "TextBoxExtent",
+                "Vec2",
                 "TextInsets"
               ]
             },
@@ -856,6 +858,7 @@
               "refers_to": [
                 "TextBoxBorder",
                 "Rgba",
+                "Paint",
                 "Easing",
                 "HighlightGap",
                 "TextInsets",
