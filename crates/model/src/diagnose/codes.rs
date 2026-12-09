@@ -188,7 +188,7 @@ variant_codes! {
     UnknownCaptionStyle: MODEL_UNKNOWN_CAPTION_STYLE = "model.unknown_caption_style",
         "A caption cue names a style its track does not have.";
     InvalidCaptionCueStyle: MODEL_INVALID_CAPTION_CUE_STYLE = "model.invalid_caption_cue_style",
-        "A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections.";
+        "A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs and its speaker label draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections.";
     InvalidTimeMap: MODEL_INVALID_TIME_MAP = "model.invalid_time_map",
         "A clip's time map cannot be played: a freeze outside the source range, or a curve with unusable keyframes.";
     TooManyLoopPasses: MODEL_TOO_MANY_LOOP_PASSES = "model.too_many_loop_passes",

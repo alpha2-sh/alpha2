@@ -116,6 +116,7 @@ import {
   MAX_AUDIO_SENDS,
   MAX_CAPTION_FONT_SIZE,
   MAX_CAPTION_NAME_BYTES,
+  MAX_SPEAKER_LABEL_BYTES,
   MAX_CAPTION_STYLES,
   MAX_TEXT_GENERATOR_FONT_SIZE,
   MAX_FONT_WEIGHT,
@@ -3917,6 +3918,8 @@ function captionsProblem(
     !Array.isArray(cues) ||
     (captions.from_words != null && cues.length > 0) ||
     !validTextStyle(captions.style ?? {}, MAX_CAPTION_FONT_SIZE) ||
+    (captions.speaker_label != null &&
+      !validSpeakerLabel(captions.speaker_label)) ||
     !isRecord(styles) ||
     Object.keys(styles).length > MAX_CAPTION_STYLES ||
     !Object.keys(styles).every(name)
@@ -3953,15 +3956,36 @@ function captionsProblem(
           ? captions.style
           : {}
         : patchedStyle(captions.style ?? {}, styles[patchName]);
+    const label = captions.speaker_label;
+    const drawn =
+      isRecord(label) &&
+      typeof cue.speaker === "string" &&
+      Array.isArray(cue.text)
+        ? [{ text: "", style: label.style }, ...(cue.text as unknown[])]
+        : cue.text;
     if (
       (patchName !== undefined &&
         !validTextStyle(merged, MAX_CAPTION_FONT_SIZE)) ||
-      invalidRunStyle(cue.text, fontSelection(merged)) !== undefined
+      invalidRunStyle(drawn, fontSelection(merged)) !== undefined
     ) {
       return `cue ${index} of track ${trackId} has a style out of range once its patch is applied`;
     }
   }
   return undefined;
+}
+
+/** Mirrors `SpeakerLabel::is_valid`. */
+function validSpeakerLabel(label: unknown): boolean {
+  if (!isRecord(label)) return false;
+  const text = label.text;
+  return (
+    (text === undefined ||
+      (typeof text === "string" &&
+        text.length > 0 &&
+        new TextEncoder().encode(text).length <= MAX_SPEAKER_LABEL_BYTES &&
+        !text.includes("\n"))) &&
+    (label.style === undefined || validRunStyle(label.style))
+  );
 }
 
 function runTimesLieIn(text: unknown, duration: number): boolean {

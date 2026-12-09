@@ -202,6 +202,9 @@ Caption cues and captions made from word times.
 - [`Captions`](project/captions.md#captions): What a caption track shows: its cues, in its style.
 - [`CaptionCue`](project/captions.md#captioncue): Text shown over one timeline interval.
 - [`CaptionsFromWords`](project/captions.md#captionsfromwords): Caption cues built from a `words` data set.
+- [`SpeakerLabel`](project/captions.md#speakerlabel): Text the engine puts before a cue's text naming its speaker, as CSS `::before` content with `attr()`.
+- [`LabelPlacement`](project/captions.md#labelplacement): Where a `SpeakerLabel` goes.
+- [`LabelWhen`](project/captions.md#labelwhen): Which cues a `SpeakerLabel` labels; a cue without a speaker never is.
 
 ### [Data sets](project/data.md)
 
@@ -656,7 +659,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.invalid_audio_properties`](diagnostics/codes.md#modelinvalid_audio_properties): A clip has an invalid gain, pan, fade, or audio effect parameter.
 - [`model.invalid_audio_send`](diagnostics/codes.md#modelinvalid_audio_send): A send has an invalid gain.
 - [`model.invalid_background`](diagnostics/codes.md#modelinvalid_background): A background component is non-finite or outside `0..=1`.
-- [`model.invalid_caption_cue_style`](diagnostics/codes.md#modelinvalid_caption_cue_style): A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections.
+- [`model.invalid_caption_cue_style`](diagnostics/codes.md#modelinvalid_caption_cue_style): A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs and its speaker label draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections.
 - [`model.invalid_captions`](diagnostics/codes.md#modelinvalid_captions): A caption track has no captions, has clips or transitions, or has invalid cues or style; or another track has captions.
 - [`model.invalid_clip_composition`](diagnostics/codes.md#modelinvalid_clip_composition): A clip's composition has a non-positive scale, reaches a composition time past `MAX_SERIALIZED_TICKS` before the clip ends, or is on an audio clip.
 - [`model.invalid_clip_mask`](diagnostics/codes.md#modelinvalid_clip_mask): A clip has more than `MAX_CLIP_MASKS` masks, a mask with a negative or non-finite value, or masks on an audio track.

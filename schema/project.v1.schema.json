@@ -1418,6 +1418,17 @@
           ],
           "description": "Cues built at evaluation from a `words` data set, instead of `cues`."
         },
+        "speaker_label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpeakerLabel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Text drawn before the text of cues that name a speaker, derived cues included."
+        },
         "style": {
           "$ref": "#/$defs/TextStyle",
           "default": {
@@ -4547,6 +4558,36 @@
             "keyframes"
           ],
           "type": "object"
+        }
+      ]
+    },
+    "LabelPlacement": {
+      "description": "Where a [`SpeakerLabel`] goes.",
+      "oneOf": [
+        {
+          "const": "inline",
+          "description": "On the cue's first line, before its text.",
+          "type": "string"
+        },
+        {
+          "const": "line",
+          "description": "On a line of its own above the cue's text.",
+          "type": "string"
+        }
+      ]
+    },
+    "LabelWhen": {
+      "description": "Which cues a [`SpeakerLabel`] labels; a cue without a speaker never is.",
+      "oneOf": [
+        {
+          "const": "always",
+          "description": "Every cue with a speaker.",
+          "type": "string"
+        },
+        {
+          "const": "change",
+          "description": "A cue whose speaker differs from the previous cue's, as a script names a speaker only\nwhen the speaker changes.",
+          "type": "string"
         }
       ]
     },
@@ -7771,6 +7812,29 @@
       "description": "A stable media-source identifier.",
       "minLength": 1,
       "type": "string"
+    },
+    "SpeakerLabel": {
+      "additionalProperties": false,
+      "description": "Text the engine puts before a cue's text naming its speaker, as CSS `::before` content\nwith `attr()`. It is a run of its own with no class and no time, so no selector counts it,\nthe highlight and timed runs pass it by, and it draws in the cue's style changed by `style`.",
+      "properties": {
+        "placement": {
+          "$ref": "#/$defs/LabelPlacement",
+          "description": "Where the label goes. Default `inline`."
+        },
+        "style": {
+          "$ref": "#/$defs/TextRunStyle",
+          "description": "Changes to the cue's style for the label's characters, as a run's `style`."
+        },
+        "text": {
+          "description": "The label, each `{speaker}` replaced by the cue's speaker: 1 to\n[`MAX_SPEAKER_LABEL_BYTES`] bytes on one line. Default `\"{speaker}: \"`; an `inline` label\nis spaced from the text by its own characters.",
+          "type": "string"
+        },
+        "when": {
+          "$ref": "#/$defs/LabelWhen",
+          "description": "Which cues are labelled. Default `always`."
+        }
+      },
+      "type": "object"
     },
     "Spread": {
       "description": "What a linear or radial gradient shows outside its first and last stops.",

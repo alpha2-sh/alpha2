@@ -3094,6 +3094,7 @@ impl<'a> Context<'a> {
             let mut lane = Lane::new(TrackKind::Caption, &slot.owners, self.here());
             lane.captions = Some(Captions {
                 from_words: None,
+                speaker_label: None,
                 style: captions.style.clone(),
                 styles: captions.styles.clone(),
                 cues: row,

@@ -178,6 +178,7 @@ fn timed_runs() -> Vec<TextRun> {
             end: MediaTime(end),
         }),
         style: None,
+        generated: false,
     };
     vec![
         run("abc ", 0, 1_000, &["first"]),
@@ -814,4 +815,101 @@ fn a_hidden_highlight_appears_after_a_pause_without_sliding() {
         [(4..8, 1.0), (8..11, 0.25)],
         "back to back runs slide"
     );
+}
+
+fn labelled(label: &str, runs: Vec<TextRun>) -> Vec<TextRun> {
+    let label = TextRun {
+        text: label.into(),
+        generated: true,
+        ..TextRun::default()
+    };
+    [label].into_iter().chain(runs).collect()
+}
+
+fn based(based_on: TextUnit) -> SampledSelector {
+    SampledSelector::Range {
+        based_on,
+        units: RangeUnits::Index,
+        start: 0.0,
+        end: 1.0,
+        offset: 0.0,
+        shape: RangeShape::Square,
+        amount: 1.0,
+        easing: alpha2_model::Easing::Linear,
+        order: alpha2_model::RangeOrder::Forward,
+        seed: 0,
+    }
+}
+
+fn fading(selector: SampledSelector) -> SampledAnimator {
+    SampledAnimator {
+        opacity: Some(0.0),
+        offset: Some([0.0, 0.5]),
+        ..animator(selector)
+    }
+}
+
+#[test]
+fn no_selector_counts_a_generated_label_and_the_text_after_it_is_selected_as_alone() {
+    let text = timed_runs();
+    let by_words = based(TextUnit::Words);
+    let timing = SampledSelector::Timing {
+        state: RunState::Active,
+        ramp: MediaTime::ZERO,
+        sweep: false,
+    };
+    for selector in [
+        range(RangeShape::RampUp, RangeUnits::Percent, 0.0, 100.0),
+        by_words,
+        timing,
+    ] {
+        let animators = [fading(selector)];
+        let (alone, alone_hash) =
+            cluster_states(&row(10), &text, &animators, MediaTime(1_500), 20.0);
+        let (with_label, hash) = cluster_states(
+            &row(14),
+            &labelled("Ada ", text.clone()),
+            &animators,
+            MediaTime(1_500),
+            20.0,
+        );
+        assert_eq!(with_label[..4], [ClusterState::IDENTITY; 4]);
+        assert_eq!(with_label[4..], alone[..]);
+        assert_eq!(hash, alone_hash);
+    }
+}
+
+#[test]
+fn a_label_on_its_own_line_leaves_the_text_counting_lines_from_its_first() {
+    let mut layout = row(12);
+    for cluster in &mut layout.clusters[4..] {
+        cluster.line = 1;
+    }
+    let mut lines = layout.lines[0].clone();
+    lines.clusters = 0..4;
+    layout.lines = vec![
+        lines.clone(),
+        LineInfo {
+            clusters: 4..12,
+            ..lines
+        },
+    ];
+    let text = vec![TextRun {
+        text: "abc def ".into(),
+        ..TextRun::default()
+    }];
+    let by_lines = based(TextUnit::Lines);
+    let (states, _) = cluster_states(
+        &layout,
+        &labelled("Ada\n", text),
+        &[fading(by_lines)],
+        MediaTime::ZERO,
+        20.0,
+    );
+    assert!(
+        states[..4]
+            .iter()
+            .all(|state| *state == ClusterState::IDENTITY)
+    );
+    assert!(states[4..].iter().all(|state| state.opacity == 0.0));
 }

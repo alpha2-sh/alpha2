@@ -19,6 +19,7 @@ use alpha2_text::{
 use alpha2_time::MediaTime;
 
 const _: () = assert!(alpha2_text::MAX_REVEAL_EDGES >= alpha2_model::MAX_TEXT_ANIMATORS);
+const _: () = assert!(alpha2_text::MAX_TEXT_SPANS > alpha2_model::MAX_TEXT_RUNS);
 
 /// The selection that `selector` gives each cluster of `layout`, at `time` for a Timing
 /// selector: in `[0, 1]`, except where a Range selector's easing leaves that interval and in
@@ -268,7 +269,8 @@ fn timing(
 /// it would without animators. `base_fill` and `base_stroke` are where color mixes start.
 ///
 /// No selector counts the ellipsis of a clamped text. It takes the state of the cluster before
-/// it, so it moves and fades with the text it ends.
+/// it, so it moves and fades with the text it ends. No selector counts the clusters of a
+/// [`TextRun::generated`] run either; they keep the identity state.
 #[must_use]
 pub fn cluster_states(
     layout: &TextLayout,
@@ -277,6 +279,36 @@ pub fn cluster_states(
     time: MediaTime,
     font_size: f32,
 ) -> (Vec<ClusterState>, u64) {
+    if runs.iter().any(|run| run.generated) {
+        let generated = run_of_clusters(layout, runs)
+            .into_iter()
+            .map(|run| run.is_some_and(|run| runs[run].generated))
+            .collect::<Vec<_>>();
+        let kept = runs
+            .iter()
+            .filter(|run| !run.generated)
+            .cloned()
+            .collect::<Vec<_>>();
+        let (states, hash) = cluster_states(
+            &without_clusters(layout, &generated),
+            &kept,
+            animators,
+            time,
+            font_size,
+        );
+        let mut states = states.into_iter();
+        let all = generated
+            .iter()
+            .map(|&generated| {
+                if generated {
+                    ClusterState::IDENTITY
+                } else {
+                    states.next().unwrap_or(ClusterState::IDENTITY)
+                }
+            })
+            .collect();
+        return (all, hash);
+    }
     let Some(mark) = layout.clusters.iter().position(|cluster| cluster.ellipsis) else {
         return text_states(layout, runs, animators, time, font_size);
     };
@@ -292,6 +324,50 @@ pub fn cluster_states(
         .map_or(ClusterState::IDENTITY, |index| states[index]);
     states.insert(mark, before);
     (states, hash)
+}
+
+/// `layout` without the clusters `dropped` marks, the rest numbered as if they were the whole
+/// text: their bytes, words and lines counted from the first kept one.
+fn without_clusters(layout: &TextLayout, dropped: &[bool]) -> TextLayout {
+    let mut clusters = Vec::with_capacity(layout.clusters.len());
+    let mut lines = Vec::<alpha2_text::LineInfo>::new();
+    let (mut removed_bytes, mut words, mut line_of) = (0, Vec::<u32>::new(), None);
+    for (cluster, &dropped) in layout.clusters.iter().zip(dropped) {
+        if dropped {
+            removed_bytes += cluster.bytes.len();
+            continue;
+        }
+        let mut kept = cluster.clone();
+        kept.bytes = kept.bytes.start - removed_bytes..kept.bytes.end - removed_bytes;
+        kept.word = cluster.word.map(|word| {
+            let at = words
+                .iter()
+                .position(|&held| held == word)
+                .unwrap_or_else(|| {
+                    words.push(word);
+                    words.len() - 1
+                });
+            u32::try_from(at).unwrap_or(u32::MAX)
+        });
+        if line_of != Some(cluster.line) {
+            line_of = Some(cluster.line);
+            let line = &layout.lines[cluster.line as usize];
+            lines.push(alpha2_text::LineInfo {
+                clusters: clusters.len()..clusters.len(),
+                ..line.clone()
+            });
+        }
+        kept.line = u32::try_from(lines.len() - 1).unwrap_or(u32::MAX);
+        clusters.push(kept);
+        if let Some(line) = lines.last_mut() {
+            line.clusters.end = clusters.len();
+        }
+    }
+    TextLayout {
+        clusters,
+        lines,
+        font_size: layout.font_size,
+    }
 }
 
 fn text_states(

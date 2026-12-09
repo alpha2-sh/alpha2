@@ -685,6 +685,48 @@ fn cues_from_a_source_cut_into_three_clips_never_span_a_cut() {
 }
 
 #[test]
+fn derived_cues_draw_their_speaker_label_but_never_hold_it() {
+    let project = project((30, 1), &words_on_a1(), |document| {
+        with_subtitles(
+            document,
+            json!([audio_clip(
+                "x",
+                (0, 240_000),
+                (0, 240_000),
+                &json!({ "type": "forward" })
+            )]),
+        );
+        document["timeline"]["tracks"][3]["captions"]["speaker_label"] =
+            json!({ "text": "{speaker} - " });
+    });
+    let index = ActiveIndex::build(&project).expect("index");
+    let cues = cue_texts(&project);
+    assert!(cues.iter().all(|cue| !cue.2.contains(" - ")));
+    let drawn = cues
+        .iter()
+        .map(|(start, ..)| {
+            let frame = crate::evaluate(&project, &index, MediaTime(*start)).expect("frame");
+            let caption = &frame.captions[0];
+            (
+                caption.text.text().into_owned(),
+                caption.text.runs()[0].generated,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(drawn.len(), cues.len());
+    for ((text, generated), (.., cue, speaker)) in drawn.iter().zip(&cues) {
+        match speaker {
+            Some(speaker) => {
+                assert_eq!(*text, format!("{speaker} - {cue}"));
+                assert!(*generated);
+            }
+            None => assert_eq!((text, *generated), (cue, false)),
+        }
+    }
+    assert!(cues.iter().any(|cue| cue.3.is_some()) && cues.iter().any(|cue| cue.3.is_none()));
+}
+
+#[test]
 fn reversed_and_frozen_clips_give_no_cues_and_loops_repeat() {
     let project = project((30, 1), &words_on_a1(), |document| {
         with_subtitles(

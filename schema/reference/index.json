@@ -1239,6 +1239,7 @@
               "refers_to": [
                 "CaptionCue",
                 "CaptionsFromWords",
+                "SpeakerLabel",
                 "TextStyle",
                 "TextStylePatch"
               ]
@@ -1258,6 +1259,25 @@
                 "DataSetId",
                 "TrackId"
               ]
+            },
+            {
+              "name": "SpeakerLabel",
+              "summary": "Text the engine puts before a cue's text naming its speaker, as CSS `::before` content with `attr()`.",
+              "refers_to": [
+                "LabelPlacement",
+                "TextRunStyle",
+                "LabelWhen"
+              ]
+            },
+            {
+              "name": "LabelPlacement",
+              "summary": "Where a `SpeakerLabel` goes.",
+              "refers_to": []
+            },
+            {
+              "name": "LabelWhen",
+              "summary": "Which cues a `SpeakerLabel` labels; a cue without a speaker never is.",
+              "refers_to": []
             }
           ]
         },
@@ -4177,7 +4197,7 @@
             },
             {
               "name": "model.invalid_caption_cue_style",
-              "summary": "A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections.",
+              "summary": "A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs and its speaker label draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections.",
               "refers_to": []
             },
             {

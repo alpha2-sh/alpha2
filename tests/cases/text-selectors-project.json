@@ -461,6 +461,90 @@
           }
         ],
         "transitions": []
+      },
+      {
+        "id": "t5",
+        "name": "Captions",
+        "kind": "caption",
+        "captions": {
+          "style": {
+            "font_family": "Alpha2 Fixture",
+            "font_size": 0.08,
+            "position": {
+              "x": 0.5,
+              "y": 0.08
+            },
+            "anchor": {
+              "x": 0.5,
+              "y": 0.5
+            },
+            "animators": [
+              {
+                "selector": {
+                  "type": "range",
+                  "end": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 0,
+                        "value": 0,
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 48000,
+                        "value": 100,
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "properties": {
+                  "opacity": {
+                    "mode": "constant",
+                    "value": 0
+                  },
+                  "offset": {
+                    "mode": "constant",
+                    "value": {
+                      "x": 0,
+                      "y": 0.5
+                    }
+                  }
+                }
+              }
+            ]
+          },
+          "speaker_label": {
+            "style": {
+              "fill": "#ffd040",
+              "font_weight": 700,
+              "font_synthesis_weight": "auto"
+            },
+            "when": "change"
+          },
+          "cues": [
+            {
+              "timeline_range": {
+                "start": 0,
+                "end": 60000
+              },
+              "text": "Hello there",
+              "speaker": "Ada"
+            },
+            {
+              "timeline_range": {
+                "start": 60000,
+                "end": 120000
+              },
+              "text": "and again",
+              "speaker": "Ada"
+            }
+          ]
+        }
       }
     ]
   }

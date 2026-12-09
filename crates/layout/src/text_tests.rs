@@ -817,3 +817,35 @@ fn a_settled_highlight_shares_its_key() {
     let highlight = request.highlight.expect("a highlight");
     assert_eq!(highlight.steps, [(0..4, 1.0), (4..7, 0.5)]);
 }
+
+#[test]
+fn the_report_marks_a_generated_label() {
+    let rasterizer = fixture();
+    let size = PictureSize::new(640, 360).expect("size");
+    let mut content = runs(serde_json::json!([{ "text": "Ada: " }, { "text": "Hello" }]));
+    if let alpha2_model::TextContent::Runs(runs) = &mut content {
+        runs[0].generated = true;
+    }
+    let style = TextStyle {
+        font_family: Some("Alpha2 Fixture".into()),
+        ..TextStyle::default()
+    };
+    let report = crate::text_layout(
+        &rasterizer,
+        &TextAt::new(&content, MediaTime::ZERO),
+        &style,
+        size,
+    )
+    .expect("lays out");
+    let generated = report
+        .clusters
+        .iter()
+        .map(|cluster| cluster.generated)
+        .collect::<Vec<_>>();
+    assert_eq!(generated, [[true; 5].as_slice(), &[false; 5]].concat());
+    let plain = runs(serde_json::json!([{ "text": "Ada: " }, { "text": "Hello" }]));
+    assert_ne!(
+        text_key(&TextAt::new(&content, MediaTime::ZERO), &style, size),
+        text_key(&TextAt::new(&plain, MediaTime::ZERO), &style, size),
+    );
+}

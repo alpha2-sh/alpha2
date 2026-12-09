@@ -386,6 +386,12 @@ pub struct TextRun {
     /// Changes to the holder's style for this run's characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<TextRunStyle>,
+    /// Whether the engine made this run (a caption's speaker label) rather than the document.
+    /// No selector counts its characters and the layout report marks them. Never read from or
+    /// written to a document.
+    #[serde(skip)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub generated: bool,
 }
 
 impl TextRun {

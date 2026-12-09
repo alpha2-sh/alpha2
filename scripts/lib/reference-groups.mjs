@@ -231,7 +231,14 @@ export const PROJECT_REFERENCE = {
       id: "captions",
       title: "Captions",
       summary: "Caption cues and captions made from word times.",
-      names: ["Captions", "CaptionCue", "CaptionsFromWords"],
+      names: [
+        "Captions",
+        "CaptionCue",
+        "CaptionsFromWords",
+        "SpeakerLabel",
+        "LabelPlacement",
+        "LabelWhen",
+      ],
     },
     {
       id: "data",

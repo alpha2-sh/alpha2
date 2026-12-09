@@ -326,6 +326,9 @@ export const MAX_SHUTTER_PHASE_DEGREES = 360;
 /** Mirrors `alpha2_model::MAX_SHUTTER_SAMPLES`. */
 export const MAX_SHUTTER_SAMPLES = 64;
 
+/** Mirrors `alpha2_model::MAX_SPEAKER_LABEL_BYTES`. */
+export const MAX_SPEAKER_LABEL_BYTES = 256;
+
 /** Mirrors `alpha2_model::MAX_SUPPLIED_FILES`. */
 export const MAX_SUPPLIED_FILES = 1024;
 
@@ -628,6 +631,15 @@ export const JUSTIFY_CONTENT_VALUES: readonly JustifyContent[] = [
   "space_around",
   "space_evenly",
 ];
+
+/** Every {@link LabelPlacement}, in the model's order. */
+export const LABEL_PLACEMENT_VALUES: readonly LabelPlacement[] = [
+  "inline",
+  "line",
+];
+
+/** Every {@link LabelWhen}, in the model's order. */
+export const LABEL_WHEN_VALUES: readonly LabelWhen[] = ["always", "change"];
 
 /** Every {@link LineCap}, in the model's order. */
 export const LINE_CAP_VALUES: readonly LineCap[] = ["butt", "round", "square"];
@@ -1547,6 +1559,10 @@ export interface Captions {
    * Cues built at evaluation from a `words` data set, instead of `cues`.
    */
   readonly from_words?: CaptionsFromWords | null;
+  /**
+   * Text drawn before the text of cues that name a speaker, derived cues included.
+   */
+  readonly speaker_label?: SpeakerLabel | null;
   /**
    * The style every cue starts from.
    */
@@ -2873,6 +2889,16 @@ export type Keyframed<T> =
        */
       readonly mode: "keyframes";
     };
+
+/**
+ * Where a `SpeakerLabel` goes.
+ */
+export type LabelPlacement = "inline" | "line";
+
+/**
+ * Which cues a `SpeakerLabel` labels; a cue without a speaker never is.
+ */
+export type LabelWhen = "always" | "change";
 
 /**
  * A border inside the border box, as wide on every side.
@@ -4679,6 +4705,32 @@ export interface Shutter {
  * A stable media-source identifier.
  */
 export type SourceId = string;
+
+/**
+ * Text the engine puts before a cue's text naming its speaker, as CSS `::before` content
+ * with `attr()`. It is a run of its own with no class and no time, so no selector counts it,
+ * the highlight and timed runs pass it by, and it draws in the cue's style changed by `style`.
+ */
+export interface SpeakerLabel {
+  /**
+   * Where the label goes. Default `inline`.
+   */
+  readonly placement?: LabelPlacement;
+  /**
+   * Changes to the cue's style for the label's characters, as a run's `style`.
+   */
+  readonly style?: TextRunStyle;
+  /**
+   * The label, each `{speaker}` replaced by the cue's speaker: 1 to
+   * `MAX_SPEAKER_LABEL_BYTES` bytes on one line. Default `"{speaker}: "`; an `inline` label
+   * is spaced from the text by its own characters.
+   */
+  readonly text?: string;
+  /**
+   * Which cues are labelled. Default `always`.
+   */
+  readonly when?: LabelWhen;
+}
 
 /**
  * What a linear or radial gradient shows outside its first and last stops.

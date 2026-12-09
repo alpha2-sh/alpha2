@@ -484,6 +484,15 @@ fn feed_look(feed: &mut impl FnMut(&[u8]), strokes: &[TextStroke], shadows: &[Te
     }
 }
 
+fn generated_bytes(content: &alpha2_model::TextContent) -> usize {
+    content
+        .runs()
+        .iter()
+        .filter(|run| run.generated)
+        .map(|run| run.text.len())
+        .sum()
+}
+
 /// A text's identity at a render size: the text, its runs' styles and sampled scales, its style
 /// and the size, hashed with FNV-1a. A text without run styles keys as its plain string. Never
 /// zero.
@@ -570,6 +579,11 @@ pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 
     }
     if text.content.has_run_styles() {
         feed_spans(&mut feed, &text_spans(text, style, 1.0));
+    }
+    let generated = generated_bytes(&text.content);
+    if generated > 0 {
+        feed(&[0xe4]);
+        feed(&generated.to_le_bytes());
     }
     if let Some(highlight) = highlight {
         feed_highlight(&mut feed, highlight);

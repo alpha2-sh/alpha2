@@ -603,6 +603,9 @@ export const PROJECT_SHAPE: unknown = {
         from_words: {
           anyOf: [{ $ref: "#/$defs/CaptionsFromWords" }, { type: "null" }],
         },
+        speaker_label: {
+          anyOf: [{ $ref: "#/$defs/SpeakerLabel" }, { type: "null" }],
+        },
         style: {
           $ref: "#/$defs/TextStyle",
           default: {
@@ -2007,6 +2010,18 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
+    LabelPlacement: {
+      oneOf: [
+        { const: "inline", type: "string" },
+        { const: "line", type: "string" },
+      ],
+    },
+    LabelWhen: {
+      oneOf: [
+        { const: "always", type: "string" },
+        { const: "change", type: "string" },
+      ],
+    },
     LayoutBorder: {
       additionalProperties: false,
       properties: {
@@ -3277,6 +3292,16 @@ export const PROJECT_SHAPE: unknown = {
       type: "object",
     },
     SourceId: { minLength: 1, type: "string" },
+    SpeakerLabel: {
+      additionalProperties: false,
+      properties: {
+        placement: { $ref: "#/$defs/LabelPlacement" },
+        style: { $ref: "#/$defs/TextRunStyle" },
+        text: { type: "string" },
+        when: { $ref: "#/$defs/LabelWhen" },
+      },
+      type: "object",
+    },
     Spread: {
       oneOf: [
         { const: "pad", type: "string" },

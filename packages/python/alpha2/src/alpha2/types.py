@@ -334,6 +334,9 @@ MAX_SHUTTER_PHASE_DEGREES = 360
 MAX_SHUTTER_SAMPLES = 64
 """Mirrors `alpha2_model::MAX_SHUTTER_SAMPLES`."""
 
+MAX_SPEAKER_LABEL_BYTES = 256
+"""Mirrors `alpha2_model::MAX_SPEAKER_LABEL_BYTES`."""
+
 MAX_SUPPLIED_FILES = 1024
 """Mirrors `alpha2_model::MAX_SUPPLIED_FILES`."""
 
@@ -532,6 +535,12 @@ HOLD_EXTRAPOLATION_VALUES: tuple[HoldExtrapolation, ...] = ("hold", "repeat", "p
 
 JUSTIFY_CONTENT_VALUES: tuple[JustifyContent, ...] = ("start", "center", "end", "space_between", "space_around", "space_evenly")
 """Every `JustifyContent`, in the model's order."""
+
+LABEL_PLACEMENT_VALUES: tuple[LabelPlacement, ...] = ("inline", "line")
+"""Every `LabelPlacement`, in the model's order."""
+
+LABEL_WHEN_VALUES: tuple[LabelWhen, ...] = ("always", "change")
+"""Every `LabelWhen`, in the model's order."""
 
 LINE_CAP_VALUES: tuple[LineCap, ...] = ("butt", "round", "square")
 """Every `LineCap`, in the model's order."""
@@ -1184,6 +1193,8 @@ class Captions(TypedDict):
     """
     from_words: NotRequired[CaptionsFromWords | None]
     """Cues built at evaluation from a `words` data set, instead of `cues`."""
+    speaker_label: NotRequired[SpeakerLabel | None]
+    """Text drawn before the text of cues that name a speaker, derived cues included."""
     style: NotRequired[TextStyle]
     """The style every cue starts from."""
     styles: NotRequired[dict[str, TextStylePatch]]
@@ -2183,6 +2194,14 @@ class KeyframedKeyframes(TypedDict, Generic[T]):
 
 Keyframed: TypeAlias = "KeyframedConstant[T] | KeyframedKeyframes[T]"
 """A value that is constant or controlled by sorted keyframes."""
+
+
+LabelPlacement: TypeAlias = Literal["inline", "line"]
+"""Where a `SpeakerLabel` goes."""
+
+
+LabelWhen: TypeAlias = Literal["always", "change"]
+"""Which cues a `SpeakerLabel` labels; a cue without a speaker never is."""
 
 
 class LayoutBorder(TypedDict):
@@ -3589,6 +3608,25 @@ class Shutter(TypedDict):
 
 SourceId: TypeAlias = str
 """A stable media-source identifier."""
+
+
+class SpeakerLabel(TypedDict):
+    """Text the engine puts before a cue's text naming its speaker, as CSS `::before` content
+    with `attr()`. It is a run of its own with no class and no time, so no selector counts it,
+    the highlight and timed runs pass it by, and it draws in the cue's style changed by `style`.
+    """
+
+    placement: NotRequired[LabelPlacement]
+    """Where the label goes. Default `inline`."""
+    style: NotRequired[TextRunStyle]
+    """Changes to the cue's style for the label's characters, as a run's `style`."""
+    text: NotRequired[str]
+    """The label, each `{speaker}` replaced by the cue's speaker: 1 to
+    `MAX_SPEAKER_LABEL_BYTES` bytes on one line. Default `"{speaker}: "`; an `inline` label
+    is spaced from the text by its own characters.
+    """
+    when: NotRequired[LabelWhen]
+    """Which cues are labelled. Default `always`."""
 
 
 Spread: TypeAlias = Literal["pad", "repeat", "reflect"]

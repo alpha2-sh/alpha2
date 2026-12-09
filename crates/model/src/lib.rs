@@ -69,9 +69,9 @@ pub use audio_routing::{
     AudioAlignment, AudioEdge, AudioEdgeKind, AudioLiveness, AudioNode, AudioRouting, AudioSink,
 };
 pub use caption::{
-    CaptionCue, Captions, MAX_CAPTION_FONT_SIZE, MAX_CAPTION_NAME_BYTES, MAX_CAPTION_STYLES,
-    MAX_DERIVED_CUES, TextStylePatch, WORD_PAUSE_TICKS, clip_runs, end_cues_where_the_next_starts,
-    group_words,
+    CaptionCue, Captions, LabelPlacement, LabelWhen, MAX_CAPTION_FONT_SIZE, MAX_CAPTION_NAME_BYTES,
+    MAX_CAPTION_STYLES, MAX_DERIVED_CUES, MAX_SPEAKER_LABEL_BYTES, SpeakerLabel, TextStylePatch,
+    WORD_PAUSE_TICKS, clip_runs, end_cues_where_the_next_starts, group_words,
 };
 pub use caption_import::{
     CaptionImportError, ImportNotes, ImportedCaptions, MAX_CAPTION_FILE_BYTES,

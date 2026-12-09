@@ -47,7 +47,7 @@ const MAX_LINE_HEIGHT: f32 = 10.0;
 const MAX_STROKE_EXTENT: f32 = 64.0;
 const MAX_STROKES: usize = 8;
 /// Most spans one request holds.
-pub const MAX_TEXT_SPANS: usize = 512;
+pub const MAX_TEXT_SPANS: usize = 1_024;
 const MAX_BACKGROUND_PADDING: f32 = 256.0;
 /// The widest wrapping width and the largest raster side in pixels.
 pub const MAX_TEXT_BOX: u32 = 16_384;
