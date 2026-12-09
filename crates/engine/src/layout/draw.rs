@@ -247,7 +247,10 @@ fn canvas_rect(size: RenderSize) -> IRect {
     )
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "fractions of the output size"
+)]
 fn image_transform(rect: [f64; 4], share: [f64; 2], size: RenderSize) -> LayerTransform {
     let output = [f64::from(size.width), f64::from(size.height)];
     let axis = |index: usize| {
@@ -285,7 +288,7 @@ fn sampled_bounds(bounds: IRect, place: Placement, size: RenderSize) -> IRect {
     .intersect(canvas)
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[expect(clippy::cast_possible_truncation, reason = "clamped to the i32 range")]
 fn outward([left, top, right, bottom]: [f64; 4]) -> IRect {
     let edge = |value: f64| value.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
     IRect::new(

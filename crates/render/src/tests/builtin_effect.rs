@@ -1329,7 +1329,7 @@ fn contact_sheet_effects() -> Vec<(&'static str, EffectParams<'static>)> {
     ]
 }
 
-#[allow(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "one list of cells")]
 fn contact_sheet_extensions() -> Vec<(&'static str, &'static str, EffectParams<'static>)> {
     vec![
         (

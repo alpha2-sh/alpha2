@@ -379,7 +379,7 @@ impl WaveShape {
                 let left = (2.0 * (x - half)).floor();
                 let right = (2.0 * (x + half)).floor();
                 let before = self.level(left);
-                #[allow(clippy::float_cmp)]
+                #[expect(clippy::float_cmp, reason = "the same band")]
                 let within = left == right;
                 if within {
                     before

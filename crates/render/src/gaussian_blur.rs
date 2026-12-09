@@ -289,7 +289,7 @@ impl<'a> RenderGraph<'a> {
         )
     }
 
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "a few arm pairs")]
     fn add_glint(
         &mut self,
         source: RenderNodeId,

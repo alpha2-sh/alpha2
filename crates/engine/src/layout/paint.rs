@@ -303,7 +303,11 @@ impl Builder<'_> {
         if width < 1.0 || height < 1.0 {
             return Vec::new();
         }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a layout's size in pixels"
+        )]
         let space = CanvasSize::new(width as u32, height as u32);
         let items = plan.evaluate(self.time, f64::from(width) / f64::from(height));
         build_scene_in(
@@ -344,7 +348,10 @@ fn image_item(image: &EvaluatedImage, content: [f32; 4], unit: f64) -> Option<Bu
     }
     let x = left + (space[0] - width) * f64::from(image.position.x);
     let y = top + (space[1] - height) * f64::from(image.position.y);
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "pixel edges of the content box"
+    )]
     let clip = IRect::new(left as i32, top as i32, right as i32, bottom as i32);
     Some(Building::Image {
         input: image.input.clone(),

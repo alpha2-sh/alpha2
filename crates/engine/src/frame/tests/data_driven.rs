@@ -289,7 +289,11 @@ enum Seen {
 }
 
 fn seen(pixels: &[u8], x: f64, y: f64) -> Seen {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a point inside the frame"
+    )]
     let at = ((y.floor() as usize) * W as usize + x.floor() as usize) * 4;
     match (pixels[at] > 100, pixels[at + 1] > 120) {
         (false, true) => Seen::Green,

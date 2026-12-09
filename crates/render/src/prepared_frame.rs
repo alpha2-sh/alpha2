@@ -357,7 +357,10 @@ pub(crate) fn compact_size(bounds: PixelRect) -> RenderSize {
     }
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "fractions of the stored size"
+)]
 fn within_bounds(
     visual: crate::LayerTransform,
     bounds: PixelRect,
