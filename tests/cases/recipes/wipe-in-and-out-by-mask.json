@@ -1,0 +1,518 @@
+{
+  "schema_version": 1,
+  "id": "wipe-in-and-out-by-mask",
+  "name": "Recipe: a shot wiped in from the left and out to the right by its mask",
+  "settings": {
+    "width": 320,
+    "height": 180,
+    "frame_rate": {
+      "num": 30,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "scene",
+      "kind": "generated",
+      "generator": {
+        "type": "shapes",
+        "items": [
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.72,
+                    "y": 0.28
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.12,
+                    "y": 0.2133
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#fff4cc"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.56,
+                    "y": 0.7
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.08,
+                    "y": 0.14
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#c8402c"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.28,
+                    "y": 1.0
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 1.0,
+                    "y": 0.7
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#24482e"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.85,
+                    "y": 1.05
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.9,
+                    "y": 0.62
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#3d7046"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.5,
+                    "y": 0.5
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 1.0,
+                    "y": 1.0
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "linear_gradient",
+                    "start": {
+                      "x": 0.4,
+                      "y": 0.0
+                    },
+                    "end": {
+                      "x": 0.6,
+                      "y": 0.75
+                    },
+                    "stops": [
+                      {
+                        "offset": 0.0,
+                        "color": "#2c5c9c"
+                      },
+                      {
+                        "offset": 1.0,
+                        "color": "#f2b46c"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "dusk",
+      "kind": "generated",
+      "generator": {
+        "type": "shapes",
+        "items": [
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.25,
+                    "y": 0.25
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.09,
+                    "y": 0.16
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#f4f0e0"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.15,
+                    "y": 0.8
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.18,
+                    "y": 0.5
+                  }
+                }
+              },
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.42,
+                    "y": 0.76
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.16,
+                    "y": 0.6
+                  }
+                }
+              },
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.68,
+                    "y": 0.84
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.2,
+                    "y": 0.44
+                  }
+                }
+              },
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.9,
+                    "y": 0.78
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.14,
+                    "y": 0.56
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#1a1830"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.5,
+                    "y": 0.5
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 1.0,
+                    "y": 1.0
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "linear_gradient",
+                    "start": {
+                      "x": 0.5,
+                      "y": 0.0
+                    },
+                    "end": {
+                      "x": 0.5,
+                      "y": 1.0
+                    },
+                    "stops": [
+                      {
+                        "offset": 0.0,
+                        "color": "#2a1850"
+                      },
+                      {
+                        "offset": 1.0,
+                        "color": "#c0508a"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "back",
+        "name": "Back",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "backdrop",
+            "source_id": "scene",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            }
+          }
+        ]
+      },
+      {
+        "id": "front",
+        "name": "Front",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "insert",
+            "source_id": "dusk",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "masks": [
+              {
+                "shape": {
+                  "type": "rectangle",
+                  "center": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 0,
+                        "value": {
+                          "x": 0.0,
+                          "y": 0.5
+                        },
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 150000,
+                        "value": {
+                          "x": 0.5,
+                          "y": 0.5
+                        },
+                        "interpolation": {
+                          "type": "hold"
+                        }
+                      },
+                      {
+                        "time": 180000,
+                        "value": {
+                          "x": 0.5,
+                          "y": 0.5
+                        },
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 240000,
+                        "value": {
+                          "x": 1.0,
+                          "y": 0.5
+                        },
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      }
+                    ]
+                  },
+                  "size": {
+                    "mode": "keyframes",
+                    "keyframes": [
+                      {
+                        "time": 0,
+                        "value": {
+                          "x": 0.0,
+                          "y": 1.2
+                        },
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 150000,
+                        "value": {
+                          "x": 1.0,
+                          "y": 1.2
+                        },
+                        "interpolation": {
+                          "type": "hold"
+                        }
+                      },
+                      {
+                        "time": 180000,
+                        "value": {
+                          "x": 1.0,
+                          "y": 1.2
+                        },
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      },
+                      {
+                        "time": 240000,
+                        "value": {
+                          "x": 0.0,
+                          "y": 1.2
+                        },
+                        "interpolation": {
+                          "type": "linear"
+                        }
+                      }
+                    ]
+                  }
+                },
+                "feather": {
+                  "mode": "constant",
+                  "value": 0.02
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

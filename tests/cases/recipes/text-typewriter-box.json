@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "id": "text-typewriter-box",
+  "name": "Recipe: typed letters with a box that grows behind them",
+  "settings": {
+    "width": 320,
+    "height": 180,
+    "frame_rate": {
+      "num": 30,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "backdrop",
+      "kind": "generated",
+      "generator": {
+        "type": "fill",
+        "paint": "#1c2440"
+      }
+    },
+    {
+      "id": "title",
+      "kind": "generated",
+      "generator": {
+        "type": "text",
+        "text": "Typed one key at a time",
+        "style": {
+          "font_family": "Alpha2 Fixture",
+          "font_size": 0.09,
+          "position": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "anchor": {
+            "x": 0.5,
+            "y": 0.5
+          },
+          "fill": "#101010",
+          "max_width": 0.95,
+          "background": {
+            "color": "#f4f0e4",
+            "padding": "0.2 0.35",
+            "radius": 0.2,
+            "extent": "revealed"
+          },
+          "animators": [
+            {
+              "selector": {
+                "type": "range",
+                "units": "index",
+                "end": {
+                  "mode": "constant",
+                  "value": 4096.0
+                },
+                "start": {
+                  "mode": "keyframes",
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "value": 0.0,
+                      "interpolation": {
+                        "type": "steps",
+                        "count": 23
+                      }
+                    },
+                    {
+                      "time": 184000,
+                      "value": 23.0,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                }
+              },
+              "properties": {
+                "opacity": {
+                  "mode": "constant",
+                  "value": 0.0
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "back",
+        "name": "Back",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "backdrop",
+            "source_id": "backdrop",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            }
+          }
+        ]
+      },
+      {
+        "id": "titles",
+        "name": "Titles",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "title",
+            "source_id": "title",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

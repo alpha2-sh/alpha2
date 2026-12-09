@@ -132,3 +132,18 @@ test("every project fixture in the repository matches the schema", async () => {
     assert.deepEqual(validateProject(document), [], name);
   }
 });
+
+test("every recipe project matches the schema", async () => {
+  const names = (await readdir(new URL("tests/cases/recipes/", repo))).filter(
+    (name) => name.endsWith(".json"),
+  );
+  assert.ok(names.length > 0);
+  for (const name of names) {
+    const document = await readJson(`tests/cases/recipes/${name}`);
+    assert.ok(
+      validate(document),
+      `${name}: ${ajv.errorsText(validate.errors)}`,
+    );
+    assert.deepEqual(validateProject(document), [], name);
+  }
+});

@@ -1,0 +1,323 @@
+{
+  "schema_version": 1,
+  "id": "pencil-sketch",
+  "name": "Recipe: a pencil sketch",
+  "settings": {
+    "width": 320,
+    "height": 180,
+    "frame_rate": {
+      "num": 30,
+      "den": 1
+    },
+    "sample_rate": 48000
+  },
+  "sources": [
+    {
+      "id": "scene",
+      "kind": "generated",
+      "generator": {
+        "type": "shapes",
+        "items": [
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.72,
+                    "y": 0.28
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.12,
+                    "y": 0.2133
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#fff4cc"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.56,
+                    "y": 0.7
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.08,
+                    "y": 0.14
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#c8402c"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.28,
+                    "y": 1.0
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 1.0,
+                    "y": 0.7
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#24482e"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "ellipse",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.85,
+                    "y": 1.05
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.9,
+                    "y": 0.62
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "solid",
+                    "color": "#3d7046"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "type": "group",
+            "items": [
+              {
+                "type": "rectangle",
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 0.5,
+                    "y": 0.5
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "x": 1.0,
+                    "y": 1.0
+                  }
+                }
+              },
+              {
+                "type": "fill",
+                "paint": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "linear_gradient",
+                    "start": {
+                      "x": 0.4,
+                      "y": 0.0
+                    },
+                    "end": {
+                      "x": 0.6,
+                      "y": 0.75
+                    },
+                    "stops": [
+                      {
+                        "offset": 0.0,
+                        "color": "#2c5c9c"
+                      },
+                      {
+                        "offset": 1.0,
+                        "color": "#f2b46c"
+                      }
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "compositions": [
+    {
+      "id": "look",
+      "nodes": [
+        {
+          "id": "clip",
+          "op": {
+            "type": "clip"
+          }
+        },
+        {
+          "id": "gray",
+          "op": {
+            "type": "effect",
+            "input": "clip",
+            "effect": {
+              "id": "alpha2.effect.black-and-white",
+              "version": 1,
+              "params": {}
+            }
+          }
+        },
+        {
+          "id": "lines",
+          "op": {
+            "type": "effect",
+            "input": "gray",
+            "effect": {
+              "id": "alpha2.effect.edge-detect",
+              "version": 1,
+              "params": {
+                "width": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.0015
+                  }
+                },
+                "strength": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 2.5
+                  }
+                },
+                "invert": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "bool",
+                    "value": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "shading",
+          "op": {
+            "type": "effect",
+            "input": "gray",
+            "effect": {
+              "id": "alpha2.effect.levels",
+              "version": 1,
+              "params": {
+                "output_black": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.55
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "id": "sketch",
+          "op": {
+            "type": "merge",
+            "layers": [
+              {
+                "input": "shading"
+              },
+              {
+                "input": "lines",
+                "blend_mode": "multiply"
+              }
+            ]
+          }
+        }
+      ],
+      "output": "sketch"
+    }
+  ],
+  "timeline": {
+    "tracks": [
+      {
+        "id": "video",
+        "name": "Video",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "shot",
+            "source_id": "scene",
+            "timeline_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 240000
+            },
+            "composition": {
+              "id": "look"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
