@@ -23,16 +23,17 @@ build=$package/.build-native
 module=Alpha2FFI
 profile_flag=()
 [ "$profile" = release ] && profile_flag=(--release)
-slices=(aarch64-apple-ios aarch64-apple-ios-sim)
+IFS=' ' read -r -a slices <<< "${ALPHA2_IOS_SLICES:-aarch64-apple-ios aarch64-apple-ios-sim}"
+[ ${#slices[@]} -gt 0 ] || { echo "ALPHA2_IOS_SLICES must name at least one target" >&2; exit 2; }
 for target in "${slices[@]}"; do
-  cargo rustc --locked "${profile_flag[@]}" -p alpha2-mobile ${features[@]+"${features[@]}"} --lib \
+  cargo rustc --locked ${profile_flag[@]+"${profile_flag[@]}"} -p alpha2-mobile ${features[@]+"${features[@]}"} --lib \
     --crate-type staticlib --target "$target"
 done
 
 rm -rf "$build" "$package/$module.xcframework" "$package/Sources/Alpha2"
 mkdir -p "$build" "$package/Sources/Alpha2"
 cargo run --locked -q -p alpha2-uniffi-bindgen -- generate \
-  --library "target/aarch64-apple-ios/$profile/libalpha2_mobile.a" --language swift --no-format \
+  --library "target/${slices[0]}/$profile/libalpha2_mobile.a" --language swift --no-format \
   --out-dir "$build/swift"
 cp "$build/swift/Alpha2.swift" "$package/Extensions/"*.swift "$package/Sources/Alpha2/"
 
@@ -52,7 +53,7 @@ category() {
 # ignored, and an empty list would pass the check.
 nm_tool="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-nm"
 [ -x "$nm_tool" ] || { echo "no llvm-nm: rustup component add llvm-tools" >&2; exit 1; }
-imports=$("$nm_tool" -u "target/aarch64-apple-ios/$profile/libalpha2_mobile.a") || {
+imports=$("$nm_tool" -u "target/${slices[0]}/$profile/libalpha2_mobile.a") || {
   echo "nm could not list the library's imported symbols" >&2
   exit 1
 }

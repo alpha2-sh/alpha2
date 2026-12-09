@@ -266,7 +266,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
         with:
-          targets: aarch64-apple-ios aarch64-apple-ios-sim
+          targets: aarch64-apple-ios-sim
           cache-key: mobile-test-ios
       - id: ready
         uses: ./.github/actions/xcode
@@ -295,7 +295,7 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         continue-on-error: true
         run: |
-          scripts/build-ios.sh
+          ALPHA2_IOS_SLICES=aarch64-apple-ios-sim scripts/build-ios.sh
           cd packages/swift
           xcodebuild test -scheme Alpha2 -destination "platform=iOS Simulator,id=$SIMULATOR" 2>&1 |
             tee "$GITHUB_WORKSPACE/target/test-logs/swift.log"
