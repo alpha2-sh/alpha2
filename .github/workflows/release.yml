@@ -7,6 +7,10 @@ on:
         description: Build the archives without running the CI gate first
         type: boolean
         default: false
+      force-validate:
+        description: Run CI and observe even if this tree already passed on main
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -23,19 +27,135 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 jobs:
+  check-validated:
+    name: Check main tree validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      skip_validate: ${{ steps.check.outputs.skip_validate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Check whether this tree already passed ci.yml and observe.yml on main
+        id: check
+        env:
+          SKIP_VALIDATE: ${{ inputs.skip-validate }}
+          FORCE_VALIDATE: ${{ inputs.force-validate }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ "$SKIP_VALIDATE" = true ]; then
+            echo "skip_validate=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$FORCE_VALIDATE" = true ]; then
+            echo "skip_validate=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git rev-parse --verify origin/main > /dev/null 2>&1; then
+            echo "skip_validate=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tree="$(git rev-parse "$GITHUB_SHA^{tree}")"
+          commits="$(git log -n 20 --format='%H %T' origin/main | awk -v tree="$tree" '$2 == tree { print $1 }')"
+          if [ -z "$commits" ]; then
+            echo "no recent main commit shares tree $tree"
+            echo "skip_validate=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          workflow_green() {
+            local workflow="$1"
+            local sha runs run total unfinished
+            for sha in $commits; do
+              runs="$(gh api "repos/$REPO/actions/workflows/$workflow/runs?head_sha=$sha&branch=main&status=success&per_page=100" \
+                --jq '.workflow_runs[] | select(.head_branch == "main") | .id')"
+              for run in $runs; do
+                total="$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
+                  --jq '.jobs | length' | awk '{ s += $1 } END { print s + 0 }')"
+                unfinished="$(gh api --paginate "repos/$REPO/actions/runs/$run/jobs?per_page=100" \
+                  --jq '[.jobs[] | select(.conclusion != "success")] | length' | awk '{ s += $1 } END { print s + 0 }')"
+                if [ "$total" -gt 0 ] && [ "$unfinished" -eq 0 ]; then
+                  echo "$workflow passed every job ($total) on main at $sha in run $run"
+                  return 0
+                fi
+              done
+            done
+            return 1
+          }
+          if workflow_green ci.yml && workflow_green observe.yml; then
+            echo "skip_validate=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip_validate=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-release-wasm:
+    name: Build release WASM and npm packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          shared-key: linux-x64-wasm
+          save-cache: "false"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: taiki-e/cache-cargo-install-action@9ee83daaa7b96a6fab930949ecf1122bba04a389 # v3.0.8
+        with:
+          tool: wasm-bindgen-cli@0.2.128
+      - uses: taiki-e/cache-cargo-install-action@9ee83daaa7b96a6fab930949ecf1122bba04a389 # v3.0.8
+        with:
+          tool: cargo-about@0.9.2
+          features: cli
+      - name: Build WASM and JS workspaces
+        run: |
+          node packages/js/alpha2/scripts/build-wasm.mjs --clean
+          npm run build --workspaces
+      - name: Pack the npm packages
+        run: |
+          mkdir -p target/npm-release
+          npm pack --workspaces --pack-destination target/npm-release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: alpha2-npm-packages
+          if-no-files-found: error
+          path: target/npm-release/*.tgz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: alpha2-build
+          if-no-files-found: error
+          path: |
+            packages/js/*/dist
+            packages/js/*/wasm
+
   validate:
-    if: ${{ !inputs.skip-validate }}
+    needs: [check-validated, build-release-wasm]
+    if: ${{ needs.check-validated.outputs.skip_validate != 'true' }}
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/ci.yml
+    with:
+      wasm-artifact: alpha2-build
 
   observe:
-    if: ${{ !inputs.skip-validate }}
+    needs: [check-validated, build-release-wasm]
+    if: ${{ needs.check-validated.outputs.skip_validate != 'true' }}
     permissions:
       actions: read
       contents: read
     uses: ./.github/workflows/observe.yml
+    with:
+      wasm-artifact: alpha2-build
 
   version:
     runs-on: ubuntu-24.04
@@ -84,11 +204,14 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   package:
-    needs: [validate, observe, version]
+    needs: [version, check-validated, build-release-wasm, validate, observe]
     if: >-
-      ${{ always() && needs.version.result == 'success' &&
+      ${{ !cancelled() && needs.version.result == 'success' &&
+      needs.check-validated.result == 'success' &&
+      needs.build-release-wasm.result == 'success' &&
       ((needs.validate.result == 'success' && needs.observe.result == 'success') ||
-      (inputs.skip-validate && needs.validate.result == 'skipped' && needs.observe.result == 'skipped')) }}
+      (needs.check-validated.outputs.skip_validate == 'true' &&
+      needs.validate.result == 'skipped' && needs.observe.result == 'skipped')) }}
     uses: ./.github/workflows/package.yml
     with:
       targets: '["linux-x64","linux-arm64","macos-arm64","win-x64"]'
@@ -96,11 +219,14 @@ jobs:
 
   android:
     name: Android library
-    needs: [validate, observe, version]
+    needs: [version, check-validated, build-release-wasm, validate, observe]
     if: >-
-      ${{ always() && needs.version.result == 'success' &&
+      ${{ !cancelled() && needs.version.result == 'success' &&
+      needs.check-validated.result == 'success' &&
+      needs.build-release-wasm.result == 'success' &&
       ((needs.validate.result == 'success' && needs.observe.result == 'success') ||
-      (inputs.skip-validate && needs.validate.result == 'skipped' && needs.observe.result == 'skipped')) }}
+      (needs.check-validated.outputs.skip_validate == 'true' &&
+      needs.validate.result == 'skipped' && needs.observe.result == 'skipped')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -180,11 +306,14 @@ jobs:
 
   swift:
     name: Swift package
-    needs: [validate, observe, version]
+    needs: [version, check-validated, build-release-wasm, validate, observe]
     if: >-
-      ${{ always() && needs.version.result == 'success' &&
+      ${{ !cancelled() && needs.version.result == 'success' &&
+      needs.check-validated.result == 'success' &&
+      needs.build-release-wasm.result == 'success' &&
       ((needs.validate.result == 'success' && needs.observe.result == 'success') ||
-      (inputs.skip-validate && needs.validate.result == 'skipped' && needs.observe.result == 'skipped')) }}
+      (needs.check-validated.outputs.skip_validate == 'true' &&
+      needs.validate.result == 'skipped' && needs.observe.result == 'skipped')) }}
     runs-on: macos-26
     timeout-minutes: 60
     permissions:
@@ -306,10 +435,10 @@ jobs:
 
   pin-node:
     name: Pin the archives in the Node package
-    needs: [validate, version, distribute]
+    needs: [build-release-wasm, version, distribute]
     if: >-
-      ${{ !cancelled() && needs.validate.result == 'success' && needs.version.result == 'success' &&
-      needs.distribute.result == 'success' }}
+      ${{ !cancelled() && needs.build-release-wasm.result == 'success' &&
+      needs.version.result == 'success' && needs.distribute.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

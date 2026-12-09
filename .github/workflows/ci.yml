@@ -11,6 +11,11 @@ on:
         type: string
         default: ""
   workflow_call:
+    inputs:
+      wasm-artifact:
+        description: Prebuilt WASM artifact name to reuse instead of running release-wasm
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -348,7 +353,10 @@ jobs:
 
   js:
     if: >-
-      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',js,')) &&
+      ${{ !cancelled() && needs.changes.result == 'success' &&
+      (needs.release-wasm.result == 'success' ||
+      (inputs.wasm-artifact != '' && needs.release-wasm.result == 'skipped')) &&
+      (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',js,')) &&
       (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
       needs.changes.outputs.js == 'true') }}
     needs: [changes, release-wasm]
@@ -366,7 +374,7 @@ jobs:
       - id: ready
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: alpha2-build
+          name: ${{ inputs.wasm-artifact || 'alpha2-build' }}
           path: packages/js
       - id: test-js
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -392,7 +400,10 @@ jobs:
 
   render-determinism:
     if: >-
-      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',render-determinism,')) &&
+      ${{ !cancelled() && needs.changes.result == 'success' &&
+      (needs.release-wasm.result == 'success' ||
+      (inputs.wasm-artifact != '' && needs.release-wasm.result == 'skipped')) &&
+      (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',render-determinism,')) &&
       (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true') }}
     needs: [changes, release-wasm]
     runs-on: ubuntu-24.04
@@ -414,7 +425,7 @@ jobs:
       - id: ready
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: alpha2-build
+          name: ${{ inputs.wasm-artifact || 'alpha2-build' }}
           path: packages/js
       - id: render-determinism
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -428,7 +439,11 @@ jobs:
 
   host:
     if: >-
-      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',host,')) &&
+      ${{ !cancelled() && needs.changes.result == 'success' &&
+      needs.build-host-linux.result == 'success' &&
+      (needs.release-wasm.result == 'success' ||
+      (inputs.wasm-artifact != '' && needs.release-wasm.result == 'skipped')) &&
+      (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',host,')) &&
       (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
       needs.changes.outputs.wasm == 'true' || needs.changes.outputs.js == 'true' ||
       needs.changes.outputs.python == 'true') }}
@@ -460,7 +475,7 @@ jobs:
       - run: npm ci
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: alpha2-build
+          name: ${{ inputs.wasm-artifact || 'alpha2-build' }}
           path: packages/js
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -1164,7 +1179,10 @@ jobs:
 
   platform-js:
     if: >-
-      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',platform-js,')) &&
+      ${{ !cancelled() && needs.changes.result == 'success' &&
+      (needs.release-wasm.result == 'success' ||
+      (inputs.wasm-artifact != '' && needs.release-wasm.result == 'skipped')) &&
+      (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',platform-js,')) &&
       (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
       needs.changes.outputs.js == 'true') }}
     name: JavaScript tests (${{ matrix.runner }})
@@ -1189,7 +1207,7 @@ jobs:
       - run: npm ci
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: alpha2-build
+          name: ${{ inputs.wasm-artifact || 'alpha2-build' }}
           path: packages/js
       - id: test-js
         run: npm run test:js
@@ -1573,7 +1591,8 @@ jobs:
 
   release-wasm:
     if: >-
-      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',release-wasm,') ||
+      ${{ !inputs.wasm-artifact &&
+      (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',release-wasm,') ||
       contains(format(',{0},', inputs.jobs), ',js,') ||
       contains(format(',{0},', inputs.jobs), ',render-determinism,') ||
       contains(format(',{0},', inputs.jobs), ',host,') ||
@@ -1734,7 +1753,10 @@ jobs:
 
   browser:
     if: >-
-      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',browser,')) &&
+      ${{ !cancelled() && needs.changes.result == 'success' &&
+      (needs.release-wasm.result == 'success' ||
+      (inputs.wasm-artifact != '' && needs.release-wasm.result == 'skipped')) &&
+      (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',browser,')) &&
       (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
       needs.changes.outputs.js == 'true' || needs.changes.outputs.plugins == 'true' ||
       needs.changes.outputs.browser == 'true') }}
@@ -1766,7 +1788,7 @@ jobs:
       - id: ready
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: alpha2-build
+          name: ${{ inputs.wasm-artifact || 'alpha2-build' }}
           path: packages/js
       - id: wgsl
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
