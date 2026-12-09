@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 
-// Compiles every built-in with a browser's WGSL compiler, whose uniformity rules can reject what
-// naga accepts, and times the total compile cost a project drawing all of them would pay.
+// Usage: node scripts/test-wgsl-browser.mjs [--browser chrome|edge|safari|firefox]
 
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { resolve } from "node:path";
 
-import { browserForRun, runBrowserPage } from "./lib/browser-page.mjs";
-import { probeRun } from "./lib/browser-probe.mjs";
+import { browserForRun, openBrowserSession } from "./lib/browser-page.mjs";
+import { probePage, probeRun } from "./lib/browser-probe.mjs";
 import { reportSkippedBrowser } from "./lib/chrome-cdp.mjs";
 import { harnessTiming } from "./lib/test-report.mjs";
 
@@ -24,21 +23,17 @@ if (browser === null) {
   reportSkippedBrowser("the WGSL compile check", "wgsl-browser");
   process.exit(0);
 }
-await probeRun("wgsl-browser", browser);
 
-const listed = spawnSync(
-  "cargo",
-  ["run", "--quiet", "-p", "alpha2-render", "--example", "wgsl_modules"],
-  { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
-);
-if (listed.status !== 0) {
-  process.stdout.write(`FAIL listing WGSL modules: ${listed.stderr}\n`);
-  process.exit(1);
-}
-const modules = listed.stdout;
-
+let modules = "[]";
 const server = createServer((request, response) => {
   const url = new URL(request.url ?? "/", "http://localhost");
+  if (url.pathname === "/__probe") {
+    response.setHeader("cross-origin-opener-policy", "same-origin");
+    response.setHeader("cross-origin-embedder-policy", "require-corp");
+    response.setHeader("content-type", "text/html; charset=utf-8");
+    response.end(probePage());
+    return;
+  }
   if (url.pathname === "/modules.json") {
     response.setHeader("content-type", "application/json");
     response.end(modules);
@@ -55,30 +50,60 @@ await /** @type {Promise<void>} */ (
   new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen))
 );
 let result;
-const started = performance.now();
+let started = performance.now();
+/** @type {import("./lib/browser-page.mjs").BrowserSession | null} */
+let session = null;
 try {
   const address = server.address();
   if (typeof address !== "object" || address === null)
     throw new Error("missing server address");
-  const encoded = await runBrowserPage(
-    browser,
-    `http://127.0.0.1:${address.port}/`,
-    { timeoutMs: 120_000 },
+  try {
+    session = await openBrowserSession(browser);
+  } catch (error) {
+    process.stdout.write(`FAIL browser could not start: ${error.message}\n`);
+    process.exit(1);
+  }
+  await probeRun("wgsl-browser", browser, {
+    session,
+    url: `http://127.0.0.1:${address.port}/__probe`,
+  });
+
+  const listed = spawnSync(
+    "cargo",
+    ["run", "--quiet", "-p", "alpha2-render", "--example", "wgsl_modules"],
+    { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
+  if (listed.status !== 0) {
+    await session.close();
+    session = null;
+    process.stdout.write(`FAIL listing WGSL modules: ${listed.stderr}\n`);
+    process.exit(1);
+  }
+  modules = listed.stdout;
+
+  if (session.tainted) {
+    await session.close();
+    session = await openBrowserSession(browser);
+  }
+  started = performance.now();
+  const encoded = await session.runPage(`http://127.0.0.1:${address.port}/`, {
+    timeoutMs: 120_000,
+  });
   result = JSON.parse(decodeURIComponent(encoded));
 } finally {
+  await session?.close();
   await new Promise((resolveClose) => server.close(resolveClose));
 }
 
 const timing = harnessTiming(performance.now() - started);
 if (result.error) {
-  process.stdout.write(`FAIL ${result.error}\n`);
+  process.stdout.write(`FAIL wgsl-modules: ${result.error}${timing}\n`);
   process.exit(1);
 }
 if (result.failures.length === 0)
   process.stdout.write(`ok wgsl-modules${timing}\n`);
 for (const failure of result.failures) {
-  process.stdout.write(`FAIL ${failure.label}\n`);
+  process.stdout.write(`FAIL ${failure.label}${timing}\n`);
   for (const message of failure.messages)
     process.stdout.write(`  ${message}\n`);
 }
