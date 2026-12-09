@@ -122,6 +122,7 @@ struct Scope<'a> {
     project: &'a Project,
     index: &'a DataIndex,
     nodes: Option<Nodes<'a>>,
+    shown_by: Option<(crate::composition::ShowingClip<'a>, MediaTime)>,
 }
 
 /// Where a composition-time value finds the `media` node it reads through.
@@ -134,18 +135,22 @@ enum Nodes<'a> {
 }
 
 impl Nodes<'_> {
-    fn media_clock(&self, via: &NodeId) -> Option<crate::MediaClock<'_>> {
+    fn reader(&self, via: &NodeId) -> Option<crate::composition::Reader<'_>> {
+        use crate::composition::Reader;
         match self {
-            Self::Step(plan, step) => plan.media_clock(*step, via),
+            Self::Step(plan, step) => plan.reader(*step, via),
             Self::Composition(composition) => {
                 composition.nodes.iter().find_map(|node| match &node.op {
                     alpha2_model::NodeOp::Media {
                         start, time_map, ..
-                    } if &node.id == via => Some(
+                    } if &node.id == via => Some(Reader::Media(
                         time_map
                             .as_ref()
                             .map_or(crate::MediaClock::Start(*start), crate::MediaClock::Map),
-                    ),
+                    )),
+                    alpha2_model::NodeOp::Clip {} if &node.id == via => {
+                        Some(Reader::Clip { shown: false })
+                    }
                     _ => None,
                 })
             }
@@ -174,6 +179,7 @@ impl PartialEq for SampleContext<'_> {
                         (Some(a), Some(b)) => a.same(&b),
                         _ => false,
                     }
+                    && left.shown_by == right.shown_by
             }
             _ => false,
         }
@@ -201,6 +207,7 @@ impl<'a> SampleContext<'a> {
                 project,
                 index,
                 nodes: None,
+                shown_by: None,
             }),
         }
     }
@@ -217,6 +224,7 @@ impl<'a> SampleContext<'a> {
                 project,
                 index,
                 nodes: Some(Nodes::Composition(composition)),
+                shown_by: None,
             }),
         }
     }
@@ -228,6 +236,20 @@ impl<'a> SampleContext<'a> {
         Self {
             scope: self.scope.map(|scope| Scope {
                 nodes: Some(Nodes::Step(plan, step)),
+                shown_by: None,
+                ..scope
+            }),
+        }
+    }
+
+    /// The same data read through the `clip` node as `clip` shows the plan at plan time `time`.
+    pub(crate) fn shown_by(
+        &self,
+        clip: Option<(crate::composition::ShowingClip<'a>, MediaTime)>,
+    ) -> Self {
+        Self {
+            scope: self.scope.map(|scope| Scope {
+                shown_by: clip,
                 ..scope
             }),
         }
@@ -239,6 +261,7 @@ impl<'a> SampleContext<'a> {
         Self {
             scope: self.scope.map(|scope| Scope {
                 nodes: None,
+                shown_by: None,
                 ..scope
             }),
         }
@@ -393,7 +416,14 @@ fn anchor_time(
             )
         }
         (DataAnchor::Source { .. }, Some(DataVia::Node(node))) => {
-            Some(scope.nodes?.media_clock(node)?.source_time(time))
+            match scope.nodes?.reader(node)? {
+                crate::composition::Reader::Media(clock) => Some(clock.source_time(time)),
+                crate::composition::Reader::Clip { shown: false } => None,
+                crate::composition::Reader::Clip { shown: true } => {
+                    let (clip, frame) = scope.shown_by?;
+                    clip.shifted_source_time(MediaTime(time.ticks().saturating_sub(frame.ticks())))
+                }
+            }
         }
         (DataAnchor::Source { .. }, None) => None,
     }

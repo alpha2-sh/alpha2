@@ -632,14 +632,17 @@ fn composition_values_follow_through_a_media_node() {
         BindingProblem::FieldNotApplicable("space")
     );
 
-    let mut not_media = project.clone();
-    not_media
-        .pointer_mut(&format!("{nodes}/3/op/transform/position"))
-        .expect("position")["via"] = json!({ "node": "blur" });
-    assert_eq!(
-        binding_problem(&not_media).1,
-        BindingProblem::InvalidViaNode
-    );
+    for reader in ["blur", "move", "ghost"] {
+        let mut not_a_reader = project.clone();
+        not_a_reader
+            .pointer_mut(&format!("{nodes}/3/op/transform/position"))
+            .expect("position")["via"] = json!({ "node": reader });
+        assert_eq!(
+            binding_problem(&not_a_reader).1,
+            BindingProblem::InvalidViaNode,
+            "{reader}"
+        );
+    }
 
     let mut by_clip = project.clone();
     by_clip
@@ -1286,4 +1289,71 @@ mod schema {
             assert!(!offers(name), "{name}");
         }
     }
+}
+
+#[test]
+fn a_composition_value_reads_through_the_clip_node_of_every_clip_showing_it() {
+    let mut project = with_data(vec![
+        points("face", &source("source-a")),
+        scalars("loud", &source("source-a")),
+    ]);
+    let nodes = "/compositions/0/nodes";
+    bind(
+        &mut project,
+        &format!("{nodes}/2/op/effect/params"),
+        json!({ "radius": { "mode": "data", "data": "loud", "channel": "rms", "via": { "node": "clip" } } }),
+    );
+    project
+        .pointer_mut(&format!("{nodes}/3/op"))
+        .expect("transform")["transform"] = json!({
+        "position": { "mode": "data", "data": "face", "channel": "nose", "via": { "node": "clip" }, "space": "picture" } });
+    load(&project).expect("valid");
+
+    let mut canvas = project.clone();
+    canvas
+        .pointer_mut(&format!("{nodes}/3/op/transform/position"))
+        .expect("position")["space"] = json!("canvas");
+    assert_eq!(
+        binding_problem(&canvas).1,
+        BindingProblem::FieldNotApplicable("space")
+    );
+
+    let mut unshown = project.clone();
+    unshown["timeline"]["tracks"][0]["clips"][0]
+        .as_object_mut()
+        .expect("clip")
+        .remove("composition");
+    load(&unshown).expect("a composition no clip shows takes any source");
+
+    let mut grouped = unshown.clone();
+    grouped["compositions"]
+        .as_array_mut()
+        .expect("compositions")
+        .push(json!({ "id": "outer", "nodes": [
+            { "id": "inside", "op": { "type": "group", "composition": "comp" } } ],
+            "output": "inside" }));
+    grouped["timeline"]["tracks"]
+        .as_array_mut()
+        .expect("tracks")
+        .push(
+            json!({ "id": "track-b", "name": "B", "kind": "video", "clips": [
+            { "id": "clip-b", "source_id": "source-a",
+              "timeline_range": { "start": 0, "end": 120_000 },
+              "source_range": { "start": 0, "end": 120_000 },
+              "composition": { "id": "outer" } },
+            { "id": "clip-c", "source_id": "other",
+              "timeline_range": { "start": 120_000, "end": 240_000 },
+              "source_range": { "start": 0, "end": 120_000 } } ] }),
+        );
+    load(&grouped).expect("shown through a group by a clip of the source");
+    grouped["timeline"]["tracks"][2]["clips"][1]["composition"] = json!({ "id": "outer" });
+    assert_eq!(
+        binding_problem(&grouped).1,
+        BindingProblem::ClipShowsOtherSource(crate::ClipId::new("clip-c").expect("id"))
+    );
+    assert_eq!(
+        model_error(&grouped).to_string(),
+        "composition comp node blur effect.params.radius reads through the clip node, and clip \
+         clip-c shows the composition from another source"
+    );
 }

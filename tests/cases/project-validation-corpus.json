@@ -84510,9 +84510,9 @@
     "valid": false,
     "rejected_by": "model",
     "problems": [
-      "composition k node n effect.params.radius reads through a node that is not a media node of its composition"
+      "composition k node n effect.params.radius reads through a node that is not a media or clip node of its composition"
     ],
-    "error": "composition k node n effect.params.radius reads through a node that is not a media node of its composition",
+    "error": "composition k node n effect.params.radius reads through a node that is not a media or clip node of its composition",
     "project": {
       "schema_version": 1,
       "id": "p1",
@@ -84580,6 +84580,340 @@
                 "source_range": {
                   "start": 0,
                   "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "s",
+          "anchor": {
+            "type": "source",
+            "source_id": "v1"
+          },
+          "kind": "scalars",
+          "interpolation": "linear",
+          "channels": [
+            "rms"
+          ],
+          "times": [
+            0,
+            4000
+          ],
+          "values": [
+            0.1,
+            0.2
+          ]
+        }
+      ],
+      "compositions": [
+        {
+          "id": "k",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "media",
+              "op": {
+                "type": "media",
+                "source_id": "v1"
+              }
+            },
+            {
+              "id": "n",
+              "op": {
+                "type": "effect",
+                "input": "clip",
+                "effect": {
+                  "id": "alpha2.effect.gaussian-blur",
+                  "version": 1,
+                  "params": {
+                    "radius": {
+                      "mode": "data",
+                      "data": "s",
+                      "channel": "rms",
+                      "via": {
+                        "node": "n"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "n"
+        }
+      ]
+    }
+  },
+  {
+    "name": "data-node-param-via-clip-node",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "k"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "s",
+          "anchor": {
+            "type": "source",
+            "source_id": "v1"
+          },
+          "kind": "scalars",
+          "interpolation": "linear",
+          "channels": [
+            "rms"
+          ],
+          "times": [
+            0,
+            4000
+          ],
+          "values": [
+            0.1,
+            0.2
+          ]
+        }
+      ],
+      "compositions": [
+        {
+          "id": "k",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "media",
+              "op": {
+                "type": "media",
+                "source_id": "v1"
+              }
+            },
+            {
+              "id": "n",
+              "op": {
+                "type": "effect",
+                "input": "clip",
+                "effect": {
+                  "id": "alpha2.effect.gaussian-blur",
+                  "version": 1,
+                  "params": {
+                    "radius": {
+                      "mode": "data",
+                      "data": "s",
+                      "channel": "rms",
+                      "via": {
+                        "node": "clip"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "n"
+        }
+      ]
+    }
+  },
+  {
+    "name": "data-node-param-via-clip-node-of-another-source",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "composition k node n effect.params.radius reads through the clip node, and clip c2 shows the composition from another source"
+    ],
+    "error": "composition k node n effect.params.radius reads through the clip node, and clip c2 shows the composition from another source",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "k"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "k"
                 }
               }
             ],

@@ -1675,8 +1675,12 @@ class DataViaVariant1(TypedDict):
 
 
 class DataViaVariant2(TypedDict):
-    """A `media` node of the same composition reading the anchor's source; its start plus the
-    composition time gives source time.
+    """A `media` node of the same composition reading the anchor's source, whose start plus the
+    composition time, or whose time map, gives source time; or the composition's `clip`
+    node, where every timeline clip showing the composition, directly or through groups,
+    shows the anchor's source and gives source time as that node shows it. Where no clip
+    shows the composition (a composition source) a value read through the `clip` node has
+    no samples.
     """
 
     node: NodeId

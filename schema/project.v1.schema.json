@@ -2653,7 +2653,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A `media` node of the same composition reading the anchor's source; its start plus the\ncomposition time gives source time.",
+          "description": "A `media` node of the same composition reading the anchor's source, whose start plus the\ncomposition time, or whose time map, gives source time; or the composition's `clip`\nnode, where every timeline clip showing the composition, directly or through groups,\nshows the anchor's source and gives source time as that node shows it. Where no clip\nshows the composition (a composition source) a value read through the `clip` node has\nno samples.",
           "properties": {
             "node": {
               "$ref": "#/$defs/NodeId"

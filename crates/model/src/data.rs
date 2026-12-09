@@ -688,8 +688,12 @@ pub struct DataBinding {
 pub enum DataVia {
     /// A timeline clip showing the anchor's source; its picture time map gives source time.
     Clip(ClipId),
-    /// A `media` node of the same composition reading the anchor's source; its start plus the
-    /// composition time gives source time.
+    /// A `media` node of the same composition reading the anchor's source, whose start plus the
+    /// composition time, or whose time map, gives source time; or the composition's `clip`
+    /// node, where every timeline clip showing the composition, directly or through groups,
+    /// shows the anchor's source and gives source time as that node shows it. Where no clip
+    /// shows the composition (a composition source) a value read through the `clip` node has
+    /// no samples.
     Node(NodeId),
 }
 
@@ -874,10 +878,14 @@ pub enum BindingProblem {
     ViaWrongReader,
     /// `via` names no timeline clip.
     UnknownViaClip,
-    /// `via` names no node of the composition, or one that is not a `media` node.
+    /// `via` names no node of the composition, or one that is neither a `media` nor a `clip`
+    /// node.
     InvalidViaNode,
     /// The reader does not show the data set's source.
     ViaShowsOtherSource,
+    /// `via` names the composition's `clip` node, and this timeline clip showing the
+    /// composition does not show the data set's source.
+    ClipShowsOtherSource(ClipId),
     /// A point read through `via` needs `space`.
     SpaceRequired,
     /// `space`, `offset` or `remap` where it does not apply, or `canvas` through a node.
@@ -913,11 +921,17 @@ impl fmt::Display for BindingProblem {
                 formatter.write_str("names a reader of the wrong kind for its clock")
             }
             Self::UnknownViaClip => formatter.write_str("reads through an unknown clip"),
-            Self::InvalidViaNode => formatter
-                .write_str("reads through a node that is not a media node of its composition"),
+            Self::InvalidViaNode => formatter.write_str(
+                "reads through a node that is not a media or clip node of its composition",
+            ),
             Self::ViaShowsOtherSource => {
                 formatter.write_str("reads through a reader of another source")
             }
+            Self::ClipShowsOtherSource(clip) => write!(
+                formatter,
+                "reads through the clip node, and clip {clip} shows the composition from another \
+                 source"
+            ),
             Self::SpaceRequired => {
                 formatter.write_str("needs `space` for a point read through `via`")
             }

@@ -43,6 +43,15 @@ pub struct CompositionPlan {
     /// The runs of steps a time-mapped media node draws a composition source as, each before
     /// the runs inside it.
     pub mapped: Vec<MappedSteps>,
+    /// Every `clip` node of the compositions the steps come from, drawn or not, by inlined path.
+    pub clip_nodes: Vec<String>,
+}
+
+/// A node a value bound to data reads through, found beside a step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Reader<'a> {
+    Media(MediaClock<'a>),
+    Clip { shown: bool },
 }
 
 /// Steps drawn through a media node that shows a composition source through a time map.
@@ -78,35 +87,73 @@ impl CompositionPlan {
     /// through.
     #[must_use]
     pub fn media_start(&self, step: usize, via: &alpha2_model::NodeId) -> Option<MediaTime> {
-        self.media_node(step, via).map(|(_, start)| start)
+        match self.reader_node(step, via)? {
+            (_, Some(start)) => Some(start),
+            (_, None) => None,
+        }
     }
 
     /// How the source time of the `media` node `via` beside step `step` follows the time it is
     /// read at, found as [`Self::media_start`] finds the node.
     #[must_use]
     pub fn media_clock(&self, step: usize, via: &alpha2_model::NodeId) -> Option<MediaClock<'_>> {
-        let (path, start) = self.media_node(step, via)?;
-        Some(
+        match self.reader(step, via)? {
+            Reader::Media(clock) => Some(clock),
+            Reader::Clip { .. } => None,
+        }
+    }
+
+    pub(crate) fn reader(&self, step: usize, via: &alpha2_model::NodeId) -> Option<Reader<'_>> {
+        let (path, start) = self.reader_node(step, via)?;
+        let Some(start) = start else {
+            let step_path = self.steps[step].node.as_str();
+            return Some(Reader::Clip {
+                shown: !self.inside_media(step_path),
+            });
+        };
+        Some(Reader::Media(
             self.media_time_maps
                 .iter()
                 .find(|(node, _)| node == path)
                 .map_or(MediaClock::Start(start), |(_, map)| MediaClock::Map(map)),
-        )
+        ))
     }
 
-    fn media_node(&self, step: usize, via: &alpha2_model::NodeId) -> Option<(&str, MediaTime)> {
+    /// The media or clip node `via` beside step `step`, with a media node's start.
+    fn reader_node(
+        &self,
+        step: usize,
+        via: &alpha2_model::NodeId,
+    ) -> Option<(&str, Option<MediaTime>)> {
         let path = self.steps.get(step)?.node.as_str();
         let mut prefix = path.rfind('/').map_or("", |slash| &path[..=slash]);
         loop {
-            let found = self.media.iter().find_map(|(node, start)| {
-                (node.strip_prefix(prefix) == Some(via.as_str())).then_some((node.as_str(), *start))
-            });
+            let named = |node: &str| node.strip_prefix(prefix) == Some(via.as_str());
+            let found = self
+                .media
+                .iter()
+                .find(|(node, _)| named(node))
+                .map(|(node, start)| (node.as_str(), Some(*start)))
+                .or_else(|| {
+                    self.clip_nodes
+                        .iter()
+                        .find(|node| named(node))
+                        .map(|node| (node.as_str(), None))
+                });
             if found.is_some() {
                 return found;
             }
             let outer = prefix.strip_suffix('/')?;
             prefix = outer.rfind('/').map_or("", |slash| &outer[..=slash]);
         }
+    }
+
+    /// Whether `path` is drawn through a media node, so inside a composition source.
+    fn inside_media(&self, path: &str) -> bool {
+        path.match_indices('/').any(|(slash, _)| {
+            let prefix = &path[..slash];
+            self.media.iter().any(|(node, _)| node == prefix)
+        })
     }
 
     /// The time step `step`'s settings are sampled at when the plan is drawn at `time`: through
@@ -505,6 +552,7 @@ fn plan<'a>(
         media: Vec::new(),
         media_time_maps: Vec::new(),
         mapped: Vec::new(),
+        clip_nodes: Vec::new(),
         budget,
     };
     let scope = Scope {
@@ -527,6 +575,7 @@ fn plan<'a>(
         media: planner.media,
         media_time_maps: planner.media_time_maps,
         mapped: planner.mapped,
+        clip_nodes: planner.clip_nodes,
     })
 }
 
@@ -557,6 +606,7 @@ struct Planner<'a, 'b> {
     media: Vec<(String, MediaTime)>,
     media_time_maps: Vec<(String, Arc<NodeTimeMap>)>,
     mapped: Vec<MappedSteps>,
+    clip_nodes: Vec<String>,
     budget: &'b mut PlanBudget,
 }
 
@@ -569,6 +619,9 @@ impl<'a> Planner<'a, '_> {
             .as_ref()
             .ok_or(PlanError::NoOutput)?;
         for node in &scope.composition.nodes {
+            if let NodeOp::Clip {} = &node.op {
+                self.clip_nodes.push(format!("{}{}", scope.prefix, node.id));
+            }
             if let NodeOp::Media {
                 start, time_map, ..
             } = &node.op
@@ -1268,9 +1321,27 @@ pub(crate) struct ShowingClip<'a> {
     pub(crate) timeline_range: alpha2_time::TimeRange,
     pub(crate) source_range: alpha2_time::TimeRange,
     pub(crate) time_map: &'a alpha2_model::TimeMap,
-    pub(crate) mirror: crate::Mirror,
+    pub(crate) rate: alpha2_time::FrameRate,
     pub(crate) scale: alpha2_model::TimeScale,
     pub(crate) timeline_time: MediaTime,
+}
+
+impl ShowingClip<'_> {
+    /// The source time the clip's picture shows `shift` of composition time away from the
+    /// frame; `None` outside the clip.
+    pub(crate) fn shifted_source_time(&self, shift: MediaTime) -> Option<MediaTime> {
+        let time = self
+            .scale
+            .shifted_time(self.timeline_time, shift)
+            .filter(|time| self.timeline_range.contains(*time))?;
+        crate::map_source_time(
+            self.timeline_range,
+            self.source_range,
+            self.time_map,
+            crate::Mirror::frame(self.rate),
+            time,
+        )
+    }
 }
 
 impl<'a> ActiveComposition<'a> {
@@ -1302,7 +1373,9 @@ impl<'a> ActiveComposition<'a> {
     /// What step `step`'s settings read data through.
     #[must_use]
     pub fn step_data(&self, step: usize) -> crate::SampleContext<'a> {
-        self.data.for_step(self.plan, step)
+        self.data
+            .for_step(self.plan, step)
+            .shown_by(self.shown_by.map(|clip| (clip, self.time)))
     }
 
     /// The compiled composition.
@@ -1355,18 +1428,7 @@ impl<'a> ActiveComposition<'a> {
     /// composition.
     #[must_use]
     pub fn shifted_clip_time(&self, shift: MediaTime) -> Option<MediaTime> {
-        let clip = self.shown_by?;
-        let time = clip
-            .scale
-            .shifted_time(clip.timeline_time, shift)
-            .filter(|time| clip.timeline_range.contains(*time))?;
-        crate::map_source_time(
-            clip.timeline_range,
-            clip.source_range,
-            clip.time_map,
-            clip.mirror,
-            time,
-        )
+        self.shown_by?.shifted_source_time(shift)
     }
 
     /// Each step that draws the clip at another time, with the source time it shows
@@ -1390,3 +1452,7 @@ mod time_offset_tests;
 #[cfg(test)]
 #[path = "node_time_map_tests.rs"]
 mod node_time_map_tests;
+
+#[cfg(test)]
+#[path = "clip_node_data_tests.rs"]
+mod clip_node_data_tests;

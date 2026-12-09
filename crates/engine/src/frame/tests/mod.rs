@@ -81,6 +81,7 @@ fn chain(effects: &'static [ClipEffect], time: MediaTime) -> Option<ActiveCompos
         media: Vec::new(),
         media_time_maps: Vec::new(),
         mapped: Vec::new(),
+        clip_nodes: Vec::new(),
     });
     Some(ActiveComposition::new(plan, time))
 }

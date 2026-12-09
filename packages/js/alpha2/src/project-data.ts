@@ -821,6 +821,46 @@ export function dataProblems(
     }
   }
   const follows: Follow[] = [];
+  let shownByCache: Map<string, Json[]> | undefined;
+  /** Mirrors `Places::shown_by`. */
+  const shownBy = (): Map<string, Json[]> => {
+    if (shownByCache !== undefined) return shownByCache;
+    const ordered = [...clips.values()].map((entry) => entry.clip);
+    const shown = new Map<string, Set<number>>();
+    ordered.forEach((clip, index) => {
+      if (!isRecord(clip.composition)) return;
+      const id = String(clip.composition.id);
+      shown.set(id, (shown.get(id) ?? new Set<number>()).add(index));
+    });
+    const compositions = (
+      Array.isArray(project.compositions) ? project.compositions : []
+    ).filter(isRecord);
+    for (let grown = true; grown;) {
+      grown = false;
+      for (const composition of compositions) {
+        const outer = shown.get(String(composition.id));
+        if (outer === undefined) continue;
+        const nodes = Array.isArray(composition.nodes) ? composition.nodes : [];
+        for (const node of nodes) {
+          if (!isRecord(node) || !isRecord(node.op)) continue;
+          if (node.op.type !== "group") continue;
+          const id = String(node.op.composition);
+          const inner = shown.get(id) ?? new Set<number>();
+          const before = inner.size;
+          for (const index of outer) inner.add(index);
+          shown.set(id, inner);
+          grown ||= inner.size > before;
+        }
+      }
+    }
+    shownByCache = new Map(
+      [...shown].map(([id, indices]) => [
+        id,
+        [...indices].sort((a, b) => a - b).map((index) => ordered[index]),
+      ]),
+    );
+    return shownByCache;
+  };
 
   /** Mirrors `Places::check`; `undefined` when the binding is usable. */
   const check = (
@@ -910,9 +950,15 @@ export function dataProblems(
           isRecord(candidate) && candidate.id === via.node,
       );
       const op = isRecord(node) && isRecord(node.op) ? node.op : undefined;
-      if (op?.type !== "media")
-        return "reads through a node that is not a media node of its composition";
-      if (String(op.source_id) !== source)
+      if (op?.type === "clip") {
+        const other = (shownBy().get(String(clock.composition.id)) ?? []).find(
+          (clip) => String(clip.source_id) !== source,
+        );
+        if (other !== undefined)
+          return `reads through the clip node, and clip ${String(other.id)} shows the composition from another source`;
+      } else if (op?.type !== "media")
+        return "reads through a node that is not a media or clip node of its composition";
+      else if (String(op.source_id) !== source)
         return "reads through a reader of another source";
       if (binding.space === "canvas")
         return "has `space` where it does not apply";
