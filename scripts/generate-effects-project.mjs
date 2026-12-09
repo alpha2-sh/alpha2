@@ -218,6 +218,10 @@ const EFFECTS = [
       },
     },
   ],
+  [
+    "film-grain",
+    { params: { amount: float(0.5), colored: float(1), response: float(0.7) } },
+  ],
 ];
 
 /** @type {[string, EffectSettings?][]} */

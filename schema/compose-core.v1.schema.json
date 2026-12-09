@@ -3815,8 +3815,40 @@
                 }
               ]
             },
+            "colored": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Colored",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
             "effect": {
               "const": "film-grain"
+            },
+            "response": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Response",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
             },
             "size": {
               "anyOf": [

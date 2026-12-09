@@ -533,6 +533,53 @@ fn vignette_round_off_centre_and_coloured() {
 }
 
 #[test]
+fn film_grain_colored_parts_the_channels_and_response_spares_the_ends() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(32, 1).expect("non-zero size");
+    let pixels: Vec<u8> = (0..32)
+        .flat_map(|x| match x / 8 {
+            0 => [128, 128, 128, 255],
+            1 => [0, 0, 0, 255],
+            2 => [255, 255, 255, 255],
+            _ => [100, 100, 100, 255],
+        })
+        .collect();
+    let render = |colored: f32, response: f32| {
+        render_builtin_effect(
+            &renderer,
+            "alpha2.effect.film-grain",
+            size,
+            &pixels,
+            &EffectParams::new()
+                .with("amount", ParamValue::Float(0.6))
+                .with("size", ParamValue::Float(1.0))
+                .with("colored", ParamValue::Float(colored))
+                .with("response", ParamValue::Float(response)),
+        )
+    };
+    let grey =
+        |out: &[u8], x: usize| out[x * 4] == out[x * 4 + 1] && out[x * 4 + 1] == out[x * 4 + 2];
+    let mono = render(0.0, 0.0);
+    assert!((0..32).all(|x| grey(&mono, x)), "mono grain stays grey");
+    let colored = render(1.0, 0.0);
+    assert!(
+        (0..8).filter(|&x| !grey(&colored, x)).count() >= 6,
+        "coloured grain parts the channels: {colored:?}"
+    );
+    let midtones = render(0.0, 1.0);
+    assert_eq!(
+        &midtones[32..96],
+        &pixels[32..96],
+        "black and white keep no grain"
+    );
+    assert!(
+        (0..8).any(|x| midtones[x * 4] != 128),
+        "mid grey keeps its grain"
+    );
+}
+
+#[test]
 fn pixelate_fills_each_square_block_with_its_centre() {
     let _lock = gpu_test_lock();
     let renderer = builtin_renderer();
@@ -1161,6 +1208,15 @@ fn contact_sheet_extensions() -> Vec<(&'static str, &'static str, EffectParams<'
                 .with("center", ParamValue::Vec2([0.35, 0.6]))
                 .with("roundness", ParamValue::Float(1.0))
                 .with("color", ParamValue::Color([0.1, 0.2, 0.6, 1.0])),
+        ),
+        (
+            "alpha2.effect.film-grain colored response",
+            "alpha2.effect.film-grain",
+            EffectParams::new()
+                .with("amount", ParamValue::Float(0.5))
+                .with("size", ParamValue::Float(1.0))
+                .with("colored", ParamValue::Float(1.0))
+                .with("response", ParamValue::Float(0.7)),
         ),
     ]
 }

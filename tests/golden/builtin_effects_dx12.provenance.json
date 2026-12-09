@@ -54,6 +54,16 @@
     "alpha2.effect.film-grain": {
       "unrecorded": true
     },
+    "alpha2.effect.film-grain colored response": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
     "alpha2.effect.gaussian-blur": {
       "unrecorded": true
     },

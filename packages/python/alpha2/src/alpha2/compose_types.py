@@ -880,7 +880,9 @@ class EffectUseGlow(TypedDict):
 
 class EffectUseFilmGrain(TypedDict):
     amount: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    colored: NotRequired[float | EffectRamp_number | EffectKeys_number]
     effect: Literal["film-grain"]
+    response: NotRequired[float | EffectRamp_number | EffectKeys_number]
     size: NotRequired[float | EffectRamp_number | EffectKeys_number]
     version: NotRequired[Literal[1]]
     """The built-in's version."""

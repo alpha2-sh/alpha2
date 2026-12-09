@@ -355,6 +355,8 @@ Film Grain, in the group Stylize, version 1. Compose name: `film-grain`.
 |---|---|---|---|---|---|---|---|---|
 | `amount` | Amount | `float` | 0 to 1 | 0.01 | `0.18` | normalized | yes |  |
 | `size` | Size | `float` | 0.5 to 6 | 0.01 | `1.4` | normalized | yes |  |
+| `colored` | Colored | `float` | 0 to 1 | 0.01 | `0` | normalized | yes |  |
+| `response` | Response | `float` | 0 to 1 | 0.01 | `0` | normalized | yes |  |
 
 ## alpha2.effect.rgb-split
 

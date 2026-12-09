@@ -371,6 +371,8 @@ export const BUILTIN_EFFECT_RULES: Readonly<
     params: {
       amount: { type: "float", min: 0, max: 1 },
       size: { type: "float", min: 0.5, max: 6 },
+      colored: { type: "float", min: 0, max: 1 },
+      response: { type: "float", min: 0, max: 1 },
     },
   },
   "alpha2.effect.rgb-split": {

@@ -106,6 +106,10 @@ impl CpuKernel for FilmGrain {
         let ticks = context.time_ticks();
         let seed = pcg(ticks[0] ^ pcg(ticks[1]));
         let resolution = context.resolution();
+        let colored = context.float("colored");
+        let response = context.float("response");
+        #[allow(clippy::float_cmp)]
+        let mono = colored == 0.0 && response == 0.0;
         effect_row(context, y, x0, out, |_, uv, src| {
             if src[3] <= 0.0001 {
                 return [0.0; 4];
@@ -117,8 +121,23 @@ impl CpuKernel for FilmGrain {
             let cell = pixel.map(|value| value.wrapping_mul(256).wrapping_add(128) / size);
             let hash = pcg(cell[0] ^ pcg(cell[1] ^ seed));
             let noise = (hash >> 8) as f32 / 16_777_216.0 - 0.5;
-            let grain = noise * amount;
-            let rgb = [0, 1, 2].map(|c| saturate(src[c] / src[3] + grain));
+            if mono {
+                let grain = noise * amount;
+                let rgb = [0, 1, 2].map(|c| saturate(src[c] / src[3] + grain));
+                return premultiplied(rgb, src[3]);
+            }
+            let green = pcg(hash);
+            let blue = pcg(green);
+            let own = [
+                noise,
+                (green >> 8) as f32 / 16_777_216.0 - 0.5,
+                (blue >> 8) as f32 / 16_777_216.0 - 0.5,
+            ];
+            let straight = [0, 1, 2].map(|c| src[c] / src[3]);
+            let luma = saturate(luminance(straight));
+            let strength = amount * mix(1.0, 4.0 * luma * (1.0 - luma), response);
+            let rgb =
+                [0, 1, 2].map(|c| saturate(straight[c] + mix(noise, own[c], colored) * strength));
             premultiplied(rgb, src[3])
         });
     }

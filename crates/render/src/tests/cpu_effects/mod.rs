@@ -325,6 +325,38 @@ fn film_grain_matches_at_several_times() {
 }
 
 #[test]
+fn film_grain_colored_and_response_match() {
+    let parity = Parity::new();
+    let card = parity.picture(size(), &test_card(size(), false));
+    let grain = |colored, response| {
+        vec![
+            ("amount", float(0.8)),
+            ("size", float(1.0)),
+            ("colored", float(colored)),
+            ("response", float(response)),
+        ]
+    };
+    for (ticks, scale) in [(0, 1.0), (12_345_678, 1.0), (99, 0.37)] {
+        check_effect(
+            &parity,
+            &card,
+            &effect("film-grain"),
+            &[
+                (grain(1.0, 0.0), Tolerance::Close),
+                (grain(0.0, 1.0), Tolerance::Close),
+                (grain(1.0, 1.0), Tolerance::Close),
+                (grain(0.4, 0.7), Tolerance::Close),
+            ],
+            EffectRuntime {
+                time: MediaTime::from_ticks(ticks),
+                scale,
+                ..EffectRuntime::default()
+            },
+        );
+    }
+}
+
+#[test]
 fn crop_matches() {
     let parity = Parity::new();
     let card = parity.picture(size(), &test_card(size(), false));

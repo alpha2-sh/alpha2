@@ -1703,6 +1703,30 @@
           "step": 0.009999999776482582,
           "type": "float",
           "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Colored",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "colored",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Response",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "response",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
         }
       ],
       "resources": [],

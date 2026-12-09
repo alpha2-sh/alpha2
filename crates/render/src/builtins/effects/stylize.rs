@@ -22,6 +22,8 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                 float("amount", 0.18, 0.0, 1.0),
                 // The cell size in project pixels: a half-scale preview draws half as many.
                 float("size", 1.4, 0.5, 6.0),
+                float("colored", 0.0, 0.0, 1.0),
+                float("response", 0.0, 0.0, 1.0),
             ],
         ),
         simple_effect(
