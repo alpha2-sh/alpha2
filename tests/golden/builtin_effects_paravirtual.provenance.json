@@ -63,6 +63,16 @@
     "alpha2.effect.glow": {
       "unrecorded": true
     },
+    "alpha2.effect.glow knee color": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
     "alpha2.effect.gradient-map": {
       "unrecorded": true
     },

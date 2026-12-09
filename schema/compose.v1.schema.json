@@ -3074,6 +3074,20 @@
         {
           "additionalProperties": false,
           "properties": {
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
             "effect": {
               "const": "glow"
             },
@@ -3083,6 +3097,22 @@
                   "maximum": 3.0,
                   "minimum": 0.0,
                   "title": "Intensity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "knee": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Knee",
                   "type": "number"
                 },
                 {

@@ -865,8 +865,10 @@ class EffectUseVignette(TypedDict):
 
 
 class EffectUseGlow(TypedDict):
+    color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
     effect: Literal["glow"]
     intensity: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    knee: NotRequired[float | EffectRamp_number | EffectKeys_number]
     radius: NotRequired[float | EffectRamp_number | EffectKeys_number]
     threshold: NotRequired[float | EffectRamp_number | EffectKeys_number]
     version: NotRequired[Literal[1]]

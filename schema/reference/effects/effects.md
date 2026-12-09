@@ -341,6 +341,8 @@ Glow, in the group Stylize, version 1. Compose name: `glow`.
 | `threshold` | Threshold | `float` | 0 to 1 | 0.01 | `0.6` | normalized | yes |  |
 | `intensity` | Intensity | `float` | 0 to 3 | 0.01 | `0.8` | normalized | yes |  |
 | `radius` | Radius | `float` | 0 to 0.06 | 0.001 | `0.012` | normalized | yes |  |
+| `knee` | Knee | `float` | 0 to 1 | 0.01 | `0` | normalized | yes |  |
+| `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  |
 
 ## alpha2.effect.film-grain
 

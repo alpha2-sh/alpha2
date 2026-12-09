@@ -75866,6 +75866,195 @@
     }
   },
   {
+    "name": "builtin-effect-glow-knee-and-color-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        }
+      ],
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "fx",
+              "op": {
+                "type": "effect",
+                "input": "clip",
+                "effect": {
+                  "id": "alpha2.effect.glow",
+                  "version": 1,
+                  "params": {
+                    "knee": {
+                      "mode": "constant",
+                      "value": {
+                        "type": "float",
+                        "value": 0.5
+                      }
+                    },
+                    "color": {
+                      "mode": "constant",
+                      "value": {
+                        "type": "color",
+                        "value": [
+                          1,
+                          0.5,
+                          0.2,
+                          1
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "fx"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "builtin-effect-glow-knee-out-of-range",
+    "valid": false,
+    "rejected_by": "model",
+    "error": "effect alpha2.effect.glow in composition look node fx has a parameter knee of the wrong type or out of range",
+    "problems": [
+      "effect alpha2.effect.glow in composition look node fx has a parameter knee of the wrong type or out of range"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        }
+      ],
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "fx",
+              "op": {
+                "type": "effect",
+                "input": "clip",
+                "effect": {
+                  "id": "alpha2.effect.glow",
+                  "version": 1,
+                  "params": {
+                    "knee": {
+                      "mode": "constant",
+                      "value": {
+                        "type": "float",
+                        "value": 1.5
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "fx"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "builtin-track-transition-unknown",
     "valid": false,
     "rejected_by": "model",

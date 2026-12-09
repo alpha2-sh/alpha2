@@ -1595,6 +1595,35 @@
           "step": 0.0010000000474974513,
           "type": "float",
           "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Knee",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "knee",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "enumValues": [],
+          "label": "Color",
+          "max": null,
+          "min": null,
+          "name": "color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
         }
       ],
       "resources": [],

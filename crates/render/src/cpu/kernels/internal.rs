@@ -304,8 +304,21 @@ struct GlowThreshold;
 impl CpuKernel for GlowThreshold {
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let threshold = context.float("threshold");
+        let knee = context.float("knee");
+        #[allow(clippy::float_cmp)]
+        let hard = knee == 0.0;
+        if hard {
+            return effect_row(context, y, x0, out, |_, _, src| {
+                let rgb = straight(src, 0.0001).map(|value| (value - threshold).max(0.0));
+                [rgb[0], rgb[1], rgb[2], 1.0]
+            });
+        }
+        let start = threshold - knee * 0.5;
         effect_row(context, y, x0, out, |_, _, src| {
-            let rgb = straight(src, 0.0001).map(|value| (value - threshold).max(0.0));
+            let rgb = straight(src, 0.0001).map(|value| {
+                let ramp = (value - start).clamp(0.0, knee);
+                (ramp * ramp / (2.0 * knee)).max(value - threshold)
+            });
             [rgb[0], rgb[1], rgb[2], 1.0]
         });
     }
@@ -332,12 +345,26 @@ impl CpuKernel for GlowCombine {
 
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let intensity = context.float("intensity");
+        let color = context.vec4("color");
         let size = context.size;
+        #[allow(clippy::float_cmp)]
+        let white = color == [1.0; 4];
+        if white {
+            return transition_row(context, y, x0, out, |x, _| {
+                let src = centre(context.source_a, size, x, y);
+                let bloom = centre(context.source_b, size, x, y);
+                let base = straight(src, 0.0001);
+                let rgb = [0, 1, 2].map(|c| saturate(base[c] + bloom[c] * intensity));
+                premultiplied(rgb, src[3])
+            });
+        }
+        let strength = color[3] * intensity;
+        let tint = [0, 1, 2].map(|c| color[c] * strength);
         transition_row(context, y, x0, out, |x, _| {
             let src = centre(context.source_a, size, x, y);
             let bloom = centre(context.source_b, size, x, y);
             let base = straight(src, 0.0001);
-            let rgb = [0, 1, 2].map(|c| saturate(base[c] + bloom[c] * intensity));
+            let rgb = [0, 1, 2].map(|c| saturate(base[c] + bloom[c] * tint[c]));
             premultiplied(rgb, src[3])
         });
     }

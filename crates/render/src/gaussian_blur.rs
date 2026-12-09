@@ -222,12 +222,15 @@ impl<'a> RenderGraph<'a> {
         params: &EffectParams,
         runtime: EffectRuntime,
     ) -> Result<RenderNodeId, GraphError> {
-        let [threshold, intensity, radius] =
-            checked_params(&GLOW, params, ["threshold", "intensity", "radius"])?;
+        let [threshold, intensity, radius, knee] =
+            checked_params(&GLOW, params, ["threshold", "intensity", "radius", "knee"])?;
+        let [color] = checked_values(&GLOW, params, ["color"])?;
         let bright = self.add_internal_effect(
             GLOW_THRESHOLD_ID,
             source,
-            EffectParams::new().with("threshold", ParamValue::Float(threshold)),
+            EffectParams::new()
+                .with("threshold", ParamValue::Float(threshold))
+                .with("knee", ParamValue::Float(knee)),
             runtime,
         )?;
         let bloom = self.add_gaussian(bright, radius * 0.5, runtime)?;
@@ -235,7 +238,9 @@ impl<'a> RenderGraph<'a> {
             EffectId::from_static(GLOW_COMBINE_ID, 1),
             source,
             bloom,
-            EffectParams::new().with("intensity", ParamValue::Float(intensity)),
+            EffectParams::new()
+                .with("intensity", ParamValue::Float(intensity))
+                .with("color", color),
             EffectRuntime {
                 progress: 0.5,
                 ..runtime

@@ -276,6 +276,8 @@ pub fn glow_definition() -> EffectDef {
             float("threshold", 0.6, 0.0, 1.0),
             float("intensity", 0.8, 0.0, 3.0),
             float("radius", 0.012, 0.0, 0.06),
+            float("knee", 0.0, 0.0, 1.0),
+            color("color", [1.0, 1.0, 1.0, 1.0]),
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(EXPANDED_EFFECT),
@@ -290,7 +292,10 @@ fn glow_threshold_definition() -> EffectDef {
         ..simple_effect(
             "glow-threshold",
             GLOW_THRESHOLD,
-            vec![float("threshold", 0.6, 0.0, 1.0)],
+            vec![
+                float("threshold", 0.6, 0.0, 1.0),
+                float("knee", 0.0, 0.0, 1.0),
+            ],
         )
     }
 }
@@ -302,7 +307,10 @@ fn glow_combine_definition() -> EffectDef {
         version: 1,
         kind: EffectKind::Transition,
         inputs: Vec::new(),
-        params: vec![float("intensity", 0.8, 0.0, 3.0)],
+        params: vec![
+            float("intensity", 0.8, 0.0, 3.0),
+            color("color", [1.0, 1.0, 1.0, 1.0]),
+        ],
         resources: Vec::new(),
         wgsl_body: effect_body(GLOW_COMBINE),
         tier_min: CapabilityTier::TierB,

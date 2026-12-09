@@ -554,6 +554,52 @@ fn glow_spreads_light_alike_across_and_down_a_wide_frame() {
 }
 
 #[test]
+fn glow_knee_lets_light_below_the_threshold_glow_and_color_tints_the_halo() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(64, 32).expect("non-zero size");
+    let mut pixels = solid(size, [0, 0, 0, 255]);
+    for (x, y, value) in (0..3_u32)
+        .flat_map(|dx| (0..3_u32).map(move |dy| (dx, dy)))
+        .flat_map(|(dx, dy)| [(15 + dx, 15 + dy, 255), (47 + dx, 15 + dy, 140)])
+    {
+        let index = ((y * 64 + x) * 4) as usize;
+        pixels[index..index + 3].copy_from_slice(&[value; 3]);
+    }
+    let glow = |knee: f32, color: [f32; 4]| {
+        render_builtin_effect(
+            &renderer,
+            "alpha2.effect.glow",
+            size,
+            &pixels,
+            &EffectParams::new()
+                .with("threshold", ParamValue::Float(0.6))
+                .with("intensity", ParamValue::Float(3.0))
+                .with("radius", ParamValue::Float(0.06))
+                .with("knee", ParamValue::Float(knee))
+                .with("color", ParamValue::Color(color)),
+        )
+    };
+    let at = |out: &[u8], x: u32, y: u32| {
+        let index = ((y * 64 + x) * 4) as usize;
+        [out[index], out[index + 1], out[index + 2]]
+    };
+    let hard = glow(0.0, [1.0; 4]);
+    assert_eq!(
+        at(&hard, 48, 16),
+        [140; 3],
+        "below a hard threshold nothing glows"
+    );
+    let soft = glow(0.3, [1.0; 4]);
+    assert!(at(&soft, 48, 16)[0] > 140, "the knee lets it glow a little");
+    assert!(at(&soft, 51, 16)[0] > 0, "and spreads that glow");
+    let red = glow(0.0, [1.0, 0.0, 0.0, 1.0]);
+    let halo = at(&red, 19, 16);
+    assert!(halo[0] > 0, "the halo is red: {halo:?}");
+    assert_eq!(&halo[1..], [0, 0], "and only red: {halo:?}");
+}
+
+#[test]
 fn sharpen_steepens_an_edge() {
     let _lock = gpu_test_lock();
     let renderer = builtin_renderer();
@@ -1040,13 +1086,30 @@ fn contact_sheet_effects() -> Vec<(&'static str, EffectParams<'static>)> {
     ]
 }
 
+fn contact_sheet_extensions() -> Vec<(&'static str, &'static str, EffectParams<'static>)> {
+    vec![(
+        "alpha2.effect.glow knee color",
+        "alpha2.effect.glow",
+        EffectParams::new()
+            .with("threshold", ParamValue::Float(0.4))
+            .with("intensity", ParamValue::Float(1.5))
+            .with("radius", ParamValue::Float(0.05))
+            .with("knee", ParamValue::Float(0.4))
+            .with("color", ParamValue::Color([1.0, 0.6, 0.2, 1.0])),
+    )]
+}
+
 #[test]
 fn every_builtin_effect_draws_its_reviewed_picture() {
     let _lock = gpu_test_lock();
     let renderer = builtin_renderer();
     let size = RenderSize::new(16, 16).expect("non-zero size");
     let pixels = effect_test_image(size);
-    let effects = contact_sheet_effects();
+    let effects: Vec<_> = contact_sheet_effects()
+        .into_iter()
+        .map(|(id, params)| (id, id, params))
+        .chain(contact_sheet_extensions())
+        .collect();
     let catalog: Vec<String> = crate::builtin_effect_definitions()
         .into_iter()
         .map(|definition| definition.id)
@@ -1054,13 +1117,13 @@ fn every_builtin_effect_draws_its_reviewed_picture() {
         .collect();
     for id in &catalog {
         assert!(
-            effects.iter().any(|(effect, _)| effect == id),
+            effects.iter().any(|(_, effect, _)| effect == id),
             "{id} is missing from the contact sheet"
         );
     }
     let frames: Vec<Vec<u8>> = effects
         .iter()
-        .map(|(id, params)| render_builtin_effect(&renderer, id, size, &pixels, params))
+        .map(|(_, id, params)| render_builtin_effect(&renderer, id, size, &pixels, params))
         .collect();
     let row_bytes = size.width as usize * 4;
     let mut sheet = Vec::with_capacity(row_bytes * frames.len() * size.height as usize);
@@ -1069,7 +1132,7 @@ fn every_builtin_effect_draws_its_reviewed_picture() {
             sheet.extend_from_slice(&frame[row * row_bytes..(row + 1) * row_bytes]);
         }
     }
-    let labels: Vec<&str> = effects.iter().map(|(id, _)| *id).collect();
+    let labels: Vec<&str> = effects.iter().map(|(label, _, _)| *label).collect();
     assert_rgba8_golden_tiles(
         // Thresholds (solarize, halftone, VHS) land on either side of a step on other GPUs: Metal
         // uses fast math, GL is a few levels off, and paravirtual Metal moves halftone dot edges.

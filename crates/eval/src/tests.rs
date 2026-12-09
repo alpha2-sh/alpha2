@@ -1595,8 +1595,8 @@ const CORPUS_PROJECTS: [(&str, u64, u64); 17] = [
     ),
     (
         "host-parity-effects-project.json",
-        991,
-        0x0954_d315_8a12_ec4b,
+        993,
+        0x1481_de18_983e_a126,
     ),
     (
         "host-parity-extensions-project.json",

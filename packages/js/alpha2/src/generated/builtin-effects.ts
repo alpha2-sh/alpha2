@@ -356,6 +356,8 @@ export const BUILTIN_EFFECT_RULES: Readonly<
       threshold: { type: "float", min: 0, max: 1 },
       intensity: { type: "float", min: 0, max: 3 },
       radius: { type: "float", min: 0, max: 0.05999999865889549 },
+      knee: { type: "float", min: 0, max: 1 },
+      color: { type: "color" },
     },
   },
   "alpha2.effect.film-grain": {

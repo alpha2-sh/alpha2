@@ -468,6 +468,53 @@ fn glow_matches() {
 }
 
 #[test]
+fn glow_knee_and_color_match() {
+    let parity = Parity::new();
+    let card = parity.picture(size(), &test_card(size(), false));
+    let glow = |threshold, knee, color: [f32; 4]| {
+        vec![
+            ("threshold", float(threshold)),
+            ("intensity", float(1.5)),
+            ("radius", float(0.03)),
+            ("knee", float(knee)),
+            ("color", ParamValue::Color(color)),
+        ]
+    };
+    check_effect(
+        &parity,
+        &card,
+        &EffectId::from_static(GLOW_ID, 1),
+        &[
+            (glow(0.5, 1.0, [1.0; 4]), Tolerance::Edges),
+            (glow(0.0, 1.0, [1.0, 0.5, 0.0, 1.0]), Tolerance::Edges),
+            (glow(1.0, 0.3, [0.2, 0.4, 1.0, 0.5]), Tolerance::Edges),
+            (glow(0.6, 0.0, [0.0, 0.0, 0.0, 0.0]), Tolerance::Edges),
+        ],
+        EffectRuntime::default(),
+    );
+    check_effect(
+        &parity,
+        &card,
+        &EffectId::from_static(GLOW_THRESHOLD_ID, 1),
+        &[
+            (
+                vec![("threshold", float(0.5)), ("knee", float(1.0))],
+                Tolerance::Close,
+            ),
+            (
+                vec![("threshold", float(0.0)), ("knee", float(0.2))],
+                Tolerance::Close,
+            ),
+            (
+                vec![("threshold", float(1.0)), ("knee", float(0.5))],
+                Tolerance::Close,
+            ),
+        ],
+        EffectRuntime::default(),
+    );
+}
+
+#[test]
 fn track_matte_matches() {
     let parity = Parity::new();
     let card = parity.picture(size(), &test_card(size(), false));
