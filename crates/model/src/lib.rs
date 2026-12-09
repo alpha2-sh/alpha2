@@ -174,8 +174,8 @@ pub use text_animation::{
     TextContent, TextReveal, TextRun, TextRunStyle, TextSelector, TextUnit, valid_class_name,
 };
 pub use time_map::{
-    LOOP_FADE_SECONDS, LoopMode, MAX_LOOP_PASSES, TimeKeyframe, TimeMap, TimeMapProblem,
-    loop_passes,
+    LOOP_FADE_SECONDS, LoopMode, MAX_LOOP_PASSES, NodeTimeMap, NodeTimeMapProblem, TimeKeyframe,
+    TimeMap, TimeMapProblem, loop_passes,
 };
 pub use time_offset::TimeOffsetProblem;
 pub use timeline::{

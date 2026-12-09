@@ -13,7 +13,8 @@ use alpha2_media::SourceId;
 use alpha2_model::{
     Animated, AnimatedPoint, ClipBlendMode, ClipEffect, Composition, CompositionId,
     CompositionReads, EffectValue, Generator, Keyframe, MAX_COMPOSITION_DEPTH, MAX_INLINED_NODES,
-    MatteMode, MediaKind, MediaSource, NodeId, NodeOp, Paint, ShapeMask, VisualProperties,
+    MatteMode, MediaKind, MediaSource, NodeId, NodeOp, NodeTimeMap, Paint, ShapeMask,
+    VisualProperties,
 };
 use alpha2_time::MediaTime;
 use std::collections::{BTreeMap, HashMap};
@@ -37,6 +38,8 @@ pub struct CompositionPlan {
     /// Every `media` node of the compositions the steps come from, drawn or not, by inlined path,
     /// with its start: what a value bound to data reads through.
     pub media: Vec<(String, MediaTime)>,
+    /// The time maps of the nodes in `media` that have one, by the same path.
+    pub media_time_maps: Vec<(String, Arc<NodeTimeMap>)>,
 }
 
 impl CompositionPlan {
@@ -58,11 +61,28 @@ impl CompositionPlan {
     /// through.
     #[must_use]
     pub fn media_start(&self, step: usize, via: &alpha2_model::NodeId) -> Option<MediaTime> {
+        self.media_node(step, via).map(|(_, start)| start)
+    }
+
+    /// How the source time of the `media` node `via` beside step `step` follows the time it is
+    /// read at, found as [`Self::media_start`] finds the node.
+    #[must_use]
+    pub fn media_clock(&self, step: usize, via: &alpha2_model::NodeId) -> Option<MediaClock<'_>> {
+        let (path, start) = self.media_node(step, via)?;
+        Some(
+            self.media_time_maps
+                .iter()
+                .find(|(node, _)| node == path)
+                .map_or(MediaClock::Start(start), |(_, map)| MediaClock::Map(map)),
+        )
+    }
+
+    fn media_node(&self, step: usize, via: &alpha2_model::NodeId) -> Option<(&str, MediaTime)> {
         let path = self.steps.get(step)?.node.as_str();
         let mut prefix = path.rfind('/').map_or("", |slash| &path[..=slash]);
         loop {
             let found = self.media.iter().find_map(|(node, start)| {
-                (node.strip_prefix(prefix) == Some(via.as_str())).then_some(*start)
+                (node.strip_prefix(prefix) == Some(via.as_str())).then_some((node.as_str(), *start))
             });
             if found.is_some() {
                 return found;
@@ -122,6 +142,33 @@ impl Step {
     }
 }
 
+/// How the source time a `media` node shows follows the composition time it is drawn at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MediaClock<'a> {
+    /// The node's start plus the time.
+    Start(MediaTime),
+    /// What the node's time map names at the time.
+    Map(&'a NodeTimeMap),
+}
+
+impl MediaClock<'_> {
+    /// The source time shown at composition time `time`.
+    #[must_use]
+    pub fn source_time(self, time: MediaTime) -> MediaTime {
+        match self {
+            Self::Start(start) => MediaTime(start.ticks().saturating_add(time.ticks())),
+            Self::Map(map) => {
+                let curve = crate::TimeCurve {
+                    keys: &map.keyframes,
+                    before: map.before,
+                    after: map.after,
+                };
+                MediaTime(curve.shown(time.ticks()).unwrap_or(0).max(0))
+            }
+        }
+    }
+}
+
 /// The operation of a [`Step`]. Inputs are indices of earlier steps.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StepOp {
@@ -143,6 +190,8 @@ pub enum StepOp {
         /// What the step shows between two frames of the source; `Hold` for a source without
         /// frames.
         frame_interpolation: alpha2_model::FrameInterpolation,
+        /// The node's time map, in place of `start`.
+        time_map: Option<Arc<NodeTimeMap>>,
     },
     /// A picture the engine draws (a generator node, or a media node naming a generated source).
     Generator {
@@ -152,6 +201,8 @@ pub enum StepOp {
         start: MediaTime,
         /// Planned tree for a shapes or layout generator.
         plan: Option<Arc<GeneratorPlan>>,
+        /// A media node's time map, in place of `start`.
+        time_map: Option<Arc<NodeTimeMap>>,
     },
     /// A registered effect.
     Effect {
@@ -214,6 +265,27 @@ pub enum StepOp {
         /// The shapes.
         masks: Vec<ShapeMask>,
     },
+}
+
+impl StepOp {
+    /// How a media or generator step's picture time follows the time it is drawn at; `None`
+    /// for the other steps.
+    #[must_use]
+    pub fn clock(&self) -> Option<MediaClock<'_>> {
+        match self {
+            Self::Media {
+                start, time_map, ..
+            }
+            | Self::Generator {
+                start, time_map, ..
+            } => Some(
+                time_map
+                    .as_deref()
+                    .map_or(MediaClock::Start(*start), MediaClock::Map),
+            ),
+            _ => None,
+        }
+    }
 }
 
 /// One layer of a [`StepOp::Merge`].
@@ -384,6 +456,7 @@ fn plan<'a>(
         lookup,
         steps: Vec::new(),
         media: Vec::new(),
+        media_time_maps: Vec::new(),
         budget,
     };
     let scope = Scope {
@@ -403,6 +476,7 @@ fn plan<'a>(
         steps: planner.steps,
         output,
         media: planner.media,
+        media_time_maps: planner.media_time_maps,
     })
 }
 
@@ -430,6 +504,7 @@ struct Planner<'a, 'b> {
     lookup: &'b Lookup<'a>,
     steps: Vec<Step>,
     media: Vec<(String, MediaTime)>,
+    media_time_maps: Vec<(String, Arc<NodeTimeMap>)>,
     budget: &'b mut PlanBudget,
 }
 
@@ -442,9 +517,16 @@ impl<'a> Planner<'a, '_> {
             .as_ref()
             .ok_or(PlanError::NoOutput)?;
         for node in &scope.composition.nodes {
-            if let NodeOp::Media { start, .. } = &node.op {
-                self.media
-                    .push((format!("{}{}", scope.prefix, node.id), *start));
+            if let NodeOp::Media {
+                start, time_map, ..
+            } = &node.op
+            {
+                let path = format!("{}{}", scope.prefix, node.id);
+                if let Some(map) = time_map {
+                    self.media_time_maps
+                        .push((path.clone(), Arc::new(map.clone())));
+                }
+                self.media.push((path, *start));
             }
         }
         let nodes: HashMap<&NodeId, &'a alpha2_model::CompositionNode> = scope
@@ -498,8 +580,13 @@ impl<'a> Planner<'a, '_> {
         Ok(done[id])
     }
 
-    fn generator_step(&self, generator: &Generator, start: MediaTime) -> StepOp {
-        generator_step(generator.clone(), start, self.lookup.canvas)
+    fn generator_step(
+        &self,
+        generator: &Generator,
+        start: MediaTime,
+        time_map: Option<Arc<NodeTimeMap>>,
+    ) -> StepOp {
+        generator_step(generator.clone(), start, time_map, self.lookup.canvas)
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm per node operation")]
@@ -558,6 +645,7 @@ impl<'a> Planner<'a, '_> {
                 source_id,
                 start,
                 frame_interpolation,
+                time_map,
             } => {
                 let source = self.lookup.sources.get(source_id).copied();
                 if let Some(composition) = source.and_then(|source| source.composition.as_ref()) {
@@ -566,8 +654,10 @@ impl<'a> Planner<'a, '_> {
                 let generator = source
                     .filter(|source| source.kind == MediaKind::Generated)
                     .and_then(|source| source.generator.as_ref());
-                generator.map_or_else(
-                    || StepOp::Media {
+                let time_map = time_map.as_ref().map(|map| Arc::new(map.clone()));
+                match generator {
+                    Some(generator) => self.generator_step(generator, *start, time_map),
+                    None => StepOp::Media {
                         source_id: source_id.clone(),
                         start: *start,
                         frame_interpolation: source
@@ -575,11 +665,13 @@ impl<'a> Planner<'a, '_> {
                             .map_or(alpha2_model::FrameInterpolation::Hold, |_| {
                                 *frame_interpolation
                             }),
+                        time_map,
                     },
-                    |generator| self.generator_step(generator, *start),
-                )
+                }
             }
-            NodeOp::Generator { generator } => self.generator_step(generator, MediaTime::ZERO),
+            NodeOp::Generator { generator } => {
+                self.generator_step(generator, MediaTime::ZERO, None)
+            }
             NodeOp::Effect {
                 input,
                 inputs,
@@ -792,8 +884,16 @@ fn controlled(scope: &Scope<'_>, node: &NodeId, effect: &ClipEffect) -> ClipEffe
 fn step_bytes(step: &Step) -> u64 {
     let heap = match &step.op {
         StepOp::Clip | StepOp::ShiftedClip { .. } | StepOp::Matte { .. } => 0,
-        StepOp::Media { source_id, .. } => source_id.as_str().len(),
-        StepOp::Generator { generator, .. } => generator_bytes(generator),
+        StepOp::Media {
+            source_id,
+            time_map,
+            ..
+        } => source_id.as_str().len() + time_map_bytes(time_map.as_deref()),
+        StepOp::Generator {
+            generator,
+            time_map,
+            ..
+        } => generator_bytes(generator) + time_map_bytes(time_map.as_deref()),
         StepOp::Effect { effect, inputs, .. } => {
             effect_bytes(effect)
                 + inputs
@@ -813,6 +913,12 @@ fn step_bytes(step: &Step) -> u64 {
         StepOp::KeyMix { opacity, .. } => keyframe_bytes(opacity),
     };
     u64::try_from(size_of::<Step>() + step.node.as_str().len() + heap).unwrap_or(u64::MAX)
+}
+
+fn time_map_bytes(map: Option<&NodeTimeMap>) -> usize {
+    map.map_or(0, |map| {
+        size_of::<NodeTimeMap>() + map.keyframes.len() * size_of::<alpha2_model::TimeKeyframe>()
+    })
 }
 
 /// The heap an animated value's keyframes take; none for a constant.
@@ -988,12 +1094,18 @@ fn shape_items_bytes(items: &[alpha2_model::ShapeItem]) -> usize {
         .sum()
 }
 
-fn generator_step(generator: Generator, start: MediaTime, canvas: (u32, u32)) -> StepOp {
+fn generator_step(
+    generator: Generator,
+    start: MediaTime,
+    time_map: Option<Arc<NodeTimeMap>>,
+    canvas: (u32, u32),
+) -> StepOp {
     let plan = GeneratorPlan::new(&generator, canvas).map(Arc::new);
     StepOp::Generator {
         generator,
         start,
         plan,
+        time_map,
     }
 }
 
@@ -1127,12 +1239,12 @@ impl<'a> ActiveComposition<'a> {
             .filter_map(move |(index, step)| match &step.op {
                 StepOp::Media {
                     source_id,
-                    start,
                     frame_interpolation,
+                    ..
                 } => Some((
                     index,
                     source_id,
-                    MediaTime(start.ticks().saturating_add(step.time(time).ticks())),
+                    step.op.clock()?.source_time(step.time(time)),
                     *frame_interpolation,
                 )),
                 _ => None,
@@ -1177,3 +1289,7 @@ mod tests;
 #[cfg(test)]
 #[path = "time_offset_tests.rs"]
 mod time_offset_tests;
+
+#[cfg(test)]
+#[path = "node_time_map_tests.rs"]
+mod node_time_map_tests;

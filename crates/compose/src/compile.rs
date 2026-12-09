@@ -2182,6 +2182,7 @@ impl<'a> Context<'a> {
                 } else {
                     clip.frame_interpolation
                 },
+                time_map: None,
             })
         };
         let mut node = picture.clone();

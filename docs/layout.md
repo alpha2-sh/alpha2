@@ -161,7 +161,7 @@ A text box is drawn at most 16,384 pixels wide and tall at the size the picture 
 
 ## Animation
 
-Numeric values are keyframed in the picture's time, as shapes are: a clip's source time, a generator node's composition time, a media node's composition time plus its `start`. Keywords, track lists, grid lines and booleans do not animate. A layout without keyframes is laid out once and every later frame reuses it.
+Numeric values are keyframed in the picture's time, as shapes are: a clip's source time, a generator node's composition time, a media node's composition time plus its `start`, or the source time its `time_map` names. Keywords, track lists, grid lines and booleans do not animate. A layout without keyframes is laid out once and every later frame reuses it.
 
 ## Measuring
 

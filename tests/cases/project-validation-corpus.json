@@ -87556,6 +87556,1408 @@
     }
   },
   {
+    "name": "media-node-time-map-speed-ramp-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t3",
+            "name": "Matte",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "m1",
+                "source_id": "i1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "b-roll",
+              "op": {
+                "type": "media",
+                "source_id": "v2",
+                "frame_interpolation": "mix",
+                "time_map": {
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 24000,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 120000,
+                      "source_time": 264000,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "output": "b-roll"
+        }
+      ]
+    }
+  },
+  {
+    "name": "media-node-time-map-freeze-on-one-keyframe-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t3",
+            "name": "Matte",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "m1",
+                "source_id": "i1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "b-roll",
+              "op": {
+                "type": "media",
+                "source_id": "v2",
+                "frame_interpolation": "mix",
+                "time_map": {
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 48000,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "output": "b-roll"
+        }
+      ]
+    }
+  },
+  {
+    "name": "media-node-time-map-reverse-loop-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t3",
+            "name": "Matte",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "m1",
+                "source_id": "i1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "b-roll",
+              "op": {
+                "type": "media",
+                "source_id": "v2",
+                "frame_interpolation": "mix",
+                "time_map": {
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 120000,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 60000,
+                      "source_time": 0,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ],
+                  "before": "ping_pong",
+                  "after": "repeat"
+                }
+              }
+            }
+          ],
+          "output": "b-roll"
+        }
+      ]
+    }
+  },
+  {
+    "name": "media-node-time-map-with-start",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "node b-roll of composition look sets both start and time_map"
+    ],
+    "error": "node b-roll of composition look sets both start and time_map",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t3",
+            "name": "Matte",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "m1",
+                "source_id": "i1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "b-roll",
+              "op": {
+                "type": "media",
+                "source_id": "v2",
+                "frame_interpolation": "mix",
+                "start": 1000,
+                "time_map": {
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 0,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "output": "b-roll"
+        }
+      ]
+    }
+  },
+  {
+    "name": "media-node-time-map-without-keyframes",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "the time map of node b-roll in composition look takes 1 to 100000 keyframes, not 0"
+    ],
+    "error": "the time map of node b-roll in composition look takes 1 to 100000 keyframes, not 0",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t3",
+            "name": "Matte",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "m1",
+                "source_id": "i1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "b-roll",
+              "op": {
+                "type": "media",
+                "source_id": "v2",
+                "frame_interpolation": "mix",
+                "time_map": {
+                  "keyframes": []
+                }
+              }
+            }
+          ],
+          "output": "b-roll"
+        }
+      ]
+    }
+  },
+  {
+    "name": "media-node-time-map-keyframes-out-of-order",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "keyframe 1 of the time map of node b-roll in composition look is not after the one before it"
+    ],
+    "error": "keyframe 1 of the time map of node b-roll in composition look is not after the one before it",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t3",
+            "name": "Matte",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "m1",
+                "source_id": "i1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "b-roll",
+              "op": {
+                "type": "media",
+                "source_id": "v2",
+                "frame_interpolation": "mix",
+                "time_map": {
+                  "keyframes": [
+                    {
+                      "time": 1000,
+                      "source_time": 0,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 1000,
+                      "source_time": 10,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "output": "b-roll"
+        }
+      ]
+    }
+  },
+  {
+    "name": "media-node-time-map-negative-source-time",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "keyframe 1 of the time map of node b-roll in composition look has a negative source time"
+    ],
+    "error": "keyframe 1 of the time map of node b-roll in composition look has a negative source time",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t3",
+            "name": "Matte",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "m1",
+                "source_id": "i1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "b-roll",
+              "op": {
+                "type": "media",
+                "source_id": "v2",
+                "frame_interpolation": "mix",
+                "time_map": {
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 0,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 1000,
+                      "source_time": -1,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "output": "b-roll"
+        }
+      ]
+    }
+  },
+  {
+    "name": "media-node-time-map-invalid-interpolation",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "keyframe 0 of the time map of node b-roll in composition look has an invalid interpolation"
+    ],
+    "error": "keyframe 0 of the time map of node b-roll in composition look has an invalid interpolation",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t3",
+            "name": "Matte",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "m1",
+                "source_id": "i1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "b-roll",
+              "op": {
+                "type": "media",
+                "source_id": "v2",
+                "frame_interpolation": "mix",
+                "time_map": {
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 0,
+                      "interpolation": {
+                        "type": "cubic_bezier",
+                        "x1": 2,
+                        "y1": 0,
+                        "x2": 0.5,
+                        "y2": 1
+                      }
+                    },
+                    {
+                      "time": 1000,
+                      "source_time": 10,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "output": "b-roll"
+        }
+      ]
+    }
+  },
+  {
+    "name": "media-node-time-map-on-a-composition-source",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "node b-roll of composition look shows a composition source, which takes no time map"
+    ],
+    "error": "node b-roll of composition look shows a composition source, which takes no time map",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        },
+        {
+          "id": "card-src",
+          "kind": "composition",
+          "composition": "card"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "look"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t3",
+            "name": "Matte",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "m1",
+                "source_id": "i1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "compositions": [
+        {
+          "id": "look",
+          "nodes": [
+            {
+              "id": "b-roll",
+              "op": {
+                "type": "media",
+                "source_id": "card-src",
+                "time_map": {
+                  "keyframes": [
+                    {
+                      "time": 0,
+                      "source_time": 0,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    },
+                    {
+                      "time": 1000,
+                      "source_time": 500,
+                      "interpolation": {
+                        "type": "linear"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          ],
+          "output": "b-roll"
+        },
+        {
+          "id": "card",
+          "nodes": [
+            {
+              "id": "still",
+              "op": {
+                "type": "media",
+                "source_id": "i1"
+              }
+            }
+          ],
+          "output": "still"
+        }
+      ]
+    }
+  },
+  {
     "name": "frame-interpolation-unknown-on-a-media-node",
     "valid": false,
     "rejected_by": "schema",

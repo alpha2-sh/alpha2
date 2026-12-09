@@ -107,6 +107,7 @@ export const PROJECT_REFERENCE = {
         "CompositionNode",
         "NodeId",
         "NodeOp",
+        "NodeTimeMap",
         "MergeLayer",
       ],
     },

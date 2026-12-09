@@ -2656,8 +2656,8 @@ class NodeOpClip(TypedDict):
 
 
 class NodeOpMedia(TypedDict):
-    """Another visual source, read at `start` plus the composition time. Adds no sound to the
-    mix.
+    """Another visual source, read at `start` plus the composition time, or at the source time
+    its `time_map` names. Adds no sound to the mix.
     """
 
     frame_interpolation: NotRequired[FrameInterpolation]
@@ -2665,9 +2665,13 @@ class NodeOpMedia(TypedDict):
     source_id: SourceId
     """The source; a video, image, or generated source."""
     start: NotRequired[MediaTime]
-    """Source time shown at composition time zero. Non-negative.
+    """Source time shown at composition time zero. Non-negative; zero with a `time_map`.
 
     Default: `0`.
+    """
+    time_map: NotRequired[NodeTimeMap | None]
+    """Source time keyed over composition time, in place of `start`. Not for a
+    composition source.
     """
     type: Literal["media"]
 
@@ -2853,6 +2857,22 @@ NodeOp: TypeAlias = "NodeOpClip | NodeOpMedia | NodeOpGenerator | NodeOpEffect |
 
 Animated settings are keyed in composition time (see `ClipComposition`).
 """
+
+
+class NodeTimeMap(TypedDict):
+    """Source time keyed over composition time: a media node's time remap.
+
+    Linear keys give a speed, a hold key a freeze, a `repeat` end a loop, and falling source
+    times reverse play. The node shows the curve's value rounded down to a tick and held at
+    zero or later; a value bound to data read through the node follows the curve too.
+    """
+
+    after: NotRequired[Extrapolation]
+    """What the curve does from the last keyframe on."""
+    before: NotRequired[Extrapolation]
+    """What the curve does before the first keyframe."""
+    keyframes: list[TimeKeyframe]
+    """1 to `MAX_KEYFRAMES` keyframes, strictly ascending in time."""
 
 
 Orient: TypeAlias = Literal["none", "path"]
@@ -4128,9 +4148,11 @@ class TimeKeyframe(TypedDict):
     `arrive` are in ticks of source time.
     """
     source_time: MediaTime
-    """Source time shown at `time`; from the start of the clip's source range to its end."""
+    """Source time shown at `time`: on a clip from the start of its source range to its end, on
+    a media node zero or later.
+    """
     time: MediaTime
-    """Timeline time of this value."""
+    """Time of this value: timeline time on a clip, composition time on a media node."""
 
 
 class TimeMapForward(TypedDict):

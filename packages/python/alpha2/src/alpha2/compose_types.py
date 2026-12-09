@@ -101,6 +101,7 @@ from .types import (
     MissingFrames,
     NodeId,
     NodeOp,
+    NodeTimeMap,
     Orient,
     Overflow,
     Paint,

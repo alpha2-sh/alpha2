@@ -2470,6 +2470,9 @@ export const PROJECT_SHAPE: unknown = {
             frame_interpolation: { $ref: "#/$defs/FrameInterpolation" },
             source_id: { $ref: "#/$defs/SourceId" },
             start: { $ref: "#/$defs/MediaTime", default: 0 },
+            time_map: {
+              anyOf: [{ $ref: "#/$defs/NodeTimeMap" }, { type: "null" }],
+            },
             type: { const: "media", type: "string" },
           },
           required: ["type", "source_id"],
@@ -2664,6 +2667,20 @@ export const PROJECT_SHAPE: unknown = {
           type: "object",
         },
       ],
+    },
+    NodeTimeMap: {
+      additionalProperties: false,
+      properties: {
+        after: { $ref: "#/$defs/Extrapolation" },
+        before: { $ref: "#/$defs/Extrapolation" },
+        keyframes: {
+          items: { $ref: "#/$defs/TimeKeyframe" },
+          maxItems: 100000,
+          type: "array",
+        },
+      },
+      required: ["keyframes"],
+      type: "object",
     },
     Orient: {
       oneOf: [

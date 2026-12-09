@@ -134,12 +134,18 @@ enum Nodes<'a> {
 }
 
 impl Nodes<'_> {
-    fn media_start(&self, via: &NodeId) -> Option<MediaTime> {
+    fn media_clock(&self, via: &NodeId) -> Option<crate::MediaClock<'_>> {
         match self {
-            Self::Step(plan, step) => plan.media_start(*step, via),
+            Self::Step(plan, step) => plan.media_clock(*step, via),
             Self::Composition(composition) => {
                 composition.nodes.iter().find_map(|node| match &node.op {
-                    alpha2_model::NodeOp::Media { start, .. } if &node.id == via => Some(*start),
+                    alpha2_model::NodeOp::Media {
+                        start, time_map, ..
+                    } if &node.id == via => Some(
+                        time_map
+                            .as_ref()
+                            .map_or(crate::MediaClock::Start(*start), crate::MediaClock::Map),
+                    ),
                     _ => None,
                 })
             }
@@ -387,8 +393,7 @@ fn anchor_time(
             )
         }
         (DataAnchor::Source { .. }, Some(DataVia::Node(node))) => {
-            let start = scope.nodes?.media_start(node)?;
-            Some(MediaTime(start.ticks().saturating_add(time.ticks())))
+            Some(scope.nodes?.media_clock(node)?.source_time(time))
         }
         (DataAnchor::Source { .. }, None) => None,
     }

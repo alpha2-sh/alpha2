@@ -1,4 +1,5 @@
-//! How a clip's timeline time maps onto its source range.
+//! How a clip's timeline time maps onto its source range, and a media node's composition time
+//! onto its source.
 
 use crate::{Extrapolation, Interpolation, MAX_KEYFRAMES};
 use alpha2_time::{MediaTime, TimeRange};
@@ -115,13 +116,116 @@ impl From<TimeMapWire> for TimeMap {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TimeKeyframe {
-    /// Timeline time of this value.
+    /// Time of this value: timeline time on a clip, composition time on a media node.
     pub time: MediaTime,
-    /// Source time shown at `time`; from the start of the clip's source range to its end.
+    /// Source time shown at `time`: on a clip from the start of its source range to its end, on
+    /// a media node zero or later.
     pub source_time: MediaTime,
     /// Interpolation from this keyframe to its successor. A `value_bezier`'s `leave` and
     /// `arrive` are in ticks of source time.
     pub interpolation: Interpolation,
+}
+
+/// Source time keyed over composition time: a media node's time remap.
+///
+/// Linear keys give a speed, a hold key a freeze, a `repeat` end a loop, and falling source
+/// times reverse play. The node shows the curve's value rounded down to a tick and held at
+/// zero or later; a value bound to data read through the node follows the curve too.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct NodeTimeMap {
+    /// 1 to [`MAX_KEYFRAMES`] keyframes, strictly ascending in time.
+    #[serde(deserialize_with = "crate::bounded::seq::<_, _, { MAX_KEYFRAMES }>")]
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_KEYFRAMES)))]
+    pub keyframes: Vec<TimeKeyframe>,
+    /// What the curve does before the first keyframe.
+    #[serde(default, skip_serializing_if = "Extrapolation::is_hold")]
+    pub before: Extrapolation,
+    /// What the curve does from the last keyframe on.
+    #[serde(default, skip_serializing_if = "Extrapolation::is_hold")]
+    pub after: Extrapolation,
+}
+
+/// What is wrong with a media node's [`NodeTimeMap`].
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum NodeTimeMapProblem {
+    /// The node also sets a non-zero `start`.
+    WithStart,
+    /// Fewer than one keyframe or more than [`MAX_KEYFRAMES`].
+    KeyframeCount {
+        /// Its keyframes.
+        found: usize,
+    },
+    /// A keyframe at or before the time of the one before it.
+    TimeOrder {
+        /// Its position among the map's keyframes.
+        keyframe: usize,
+    },
+    /// A keyframe with a negative source time.
+    NegativeSource {
+        /// Its position among the map's keyframes.
+        keyframe: usize,
+    },
+    /// A keyframe whose interpolation is not usable.
+    Interpolation {
+        /// Its position among the map's keyframes.
+        keyframe: usize,
+    },
+    /// The node shows a composition source, which takes no time map.
+    CompositionSource,
+}
+
+impl NodeTimeMap {
+    /// The first thing wrong with this map on a media node starting at `start`, if anything.
+    #[must_use]
+    pub fn problem(&self, start: MediaTime) -> Option<NodeTimeMapProblem> {
+        if start != MediaTime::ZERO {
+            return Some(NodeTimeMapProblem::WithStart);
+        }
+        let keys = &self.keyframes;
+        if keys.is_empty() || keys.len() > MAX_KEYFRAMES {
+            return Some(NodeTimeMapProblem::KeyframeCount { found: keys.len() });
+        }
+        for (index, key) in keys.iter().enumerate() {
+            if index > 0 && keys[index - 1].time >= key.time {
+                return Some(NodeTimeMapProblem::TimeOrder { keyframe: index });
+            }
+            if key.source_time < MediaTime::ZERO {
+                return Some(NodeTimeMapProblem::NegativeSource { keyframe: index });
+            }
+            if !key.interpolation.is_valid() {
+                return Some(NodeTimeMapProblem::Interpolation { keyframe: index });
+            }
+        }
+        None
+    }
+
+    pub(crate) fn shown_bounds(&self) -> Option<(i64, i64)> {
+        let bounded = |extrapolation: Extrapolation| {
+            !matches!(
+                extrapolation,
+                Extrapolation::Linear | Extrapolation::RepeatOffset
+            )
+        };
+        if !bounded(self.before) || !bounded(self.after) {
+            return None;
+        }
+        let mut ticks = self.keyframes.iter().map(|key| key.source_time.ticks());
+        let first = ticks.next()?;
+        let (low, high) = ticks.fold((first, first), |(low, high), tick| {
+            (low.min(tick), high.max(tick))
+        });
+        self.keyframes
+            .iter()
+            .all(|key| {
+                matches!(
+                    key.interpolation,
+                    Interpolation::Linear | Interpolation::Hold | Interpolation::Steps(_)
+                )
+            })
+            .then_some((low.max(0), high.max(0)))
+    }
 }
 
 /// What is wrong with a clip's [`TimeMap`].

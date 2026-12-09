@@ -630,9 +630,9 @@ pub(crate) fn frame_texts<'f>(frame: &'f FrameDesc<'_>) -> impl Iterator<Item = 
                         .steps
                         .iter()
                         .filter_map(move |step| match &step.op {
-                            StepOp::Generator {
-                                generator, start, ..
-                            } => Some((generator, generator_time(step.time(time), *start))),
+                            StepOp::Generator { generator, .. } => {
+                                Some((generator, step.op.clock()?.source_time(step.time(time))))
+                            }
                             _ => None,
                         })
                 });
@@ -647,14 +647,6 @@ pub(crate) fn frame_texts<'f>(frame: &'f FrameDesc<'_>) -> impl Iterator<Item = 
             _ => None,
         });
     captions.chain(generators)
-}
-
-/// A composition generator step's picture time: step time plus start.
-pub(crate) const fn generator_time(
-    step: alpha2_time::MediaTime,
-    start: alpha2_time::MediaTime,
-) -> alpha2_time::MediaTime {
-    alpha2_time::MediaTime(step.ticks().saturating_add(start.ticks()))
 }
 
 /// `key` mixed with an animation's state `hash`: FNV-1a, never zero.
@@ -764,17 +756,12 @@ pub(crate) fn frame_layouts<'f>(
                         .iter()
                         .filter_map(move |step| match &step.op {
                             StepOp::Generator {
-                                plan: Some(plan),
-                                start,
-                                ..
-                            } => plan.layout().map(|plan| {
-                                (
-                                    plan,
-                                    alpha2_time::MediaTime(
-                                        step.time(time).ticks().saturating_add(start.ticks()),
-                                    ),
-                                )
-                            }),
+                                plan: Some(plan), ..
+                            } => plan.layout().zip(
+                                step.op
+                                    .clock()
+                                    .map(|clock| clock.source_time(step.time(time))),
+                            ),
                             _ => None,
                         })
                 });

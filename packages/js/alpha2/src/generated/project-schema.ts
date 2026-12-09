@@ -3530,14 +3530,19 @@ export type NodeOp =
        */
       readonly source_id: SourceId;
       /**
-       * Source time shown at composition time zero. Non-negative.
+       * Source time shown at composition time zero. Non-negative; zero with a `time_map`.
        *
        * @defaultValue `0`
        */
       readonly start?: MediaTime;
       /**
-       * Another visual source, read at `start` plus the composition time. Adds no sound to the
-       * mix.
+       * Source time keyed over composition time, in place of `start`. Not for a
+       * composition source.
+       */
+      readonly time_map?: NodeTimeMap | null;
+      /**
+       * Another visual source, read at `start` plus the composition time, or at the source time
+       * its `time_map` names. Adds no sound to the mix.
        */
       readonly type: "media";
     }
@@ -3757,6 +3762,28 @@ export type NodeOp =
        */
       readonly type: "time_offset";
     };
+
+/**
+ * Source time keyed over composition time: a media node's time remap.
+ *
+ * Linear keys give a speed, a hold key a freeze, a `repeat` end a loop, and falling source
+ * times reverse play. The node shows the curve's value rounded down to a tick and held at
+ * zero or later; a value bound to data read through the node follows the curve too.
+ */
+export interface NodeTimeMap {
+  /**
+   * What the curve does from the last keyframe on.
+   */
+  readonly after?: Extrapolation;
+  /**
+   * What the curve does before the first keyframe.
+   */
+  readonly before?: Extrapolation;
+  /**
+   * 1 to `MAX_KEYFRAMES` keyframes, strictly ascending in time.
+   */
+  readonly keyframes: readonly TimeKeyframe[];
+}
 
 /**
  * How a transform turns with its position.
@@ -5410,11 +5437,12 @@ export interface TimeKeyframe {
    */
   readonly interpolation: Interpolation;
   /**
-   * Source time shown at `time`; from the start of the clip's source range to its end.
+   * Source time shown at `time`: on a clip from the start of its source range to its end, on
+   * a media node zero or later.
    */
   readonly source_time: MediaTime;
   /**
-   * Timeline time of this value.
+   * Time of this value: timeline time on a clip, composition time on a media node.
    */
   readonly time: MediaTime;
 }

@@ -527,6 +527,7 @@
                 "FrameInterpolation",
                 "SourceId",
                 "MediaTime",
+                "NodeTimeMap",
                 "Generator",
                 "ClipEffect",
                 "NodeId",
@@ -537,6 +538,14 @@
                 "ShapeMask",
                 "CompositionId",
                 "EffectValue"
+              ]
+            },
+            {
+              "name": "NodeTimeMap",
+              "summary": "Source time keyed over composition time: a media node's time remap.",
+              "refers_to": [
+                "Extrapolation",
+                "TimeKeyframe"
               ]
             },
             {
@@ -4251,6 +4260,11 @@
             {
               "name": "model.invalid_node_source",
               "summary": "A media node names an absent source or one that is not visual.",
+              "refers_to": []
+            },
+            {
+              "name": "model.invalid_node_time_map",
+              "summary": "A media node's time map cannot be played: a `start` beside it, unusable keyframes, or a composition source.",
               "refers_to": []
             },
             {

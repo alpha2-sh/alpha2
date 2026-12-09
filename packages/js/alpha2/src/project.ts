@@ -2862,6 +2862,44 @@ function timeMapProblemOf(
   return `clip ${clipId}'s time curve plays ${reported} segments; the maximum is ${MAX_KEYFRAMES}`;
 }
 
+function nodeTimeMapProblem(
+  op: Record<string, unknown>,
+  source: Record<string, unknown>,
+  nodeId: string,
+  compositionId: string,
+): string | undefined {
+  const map = op.time_map as Record<string, unknown>;
+  if (!Array.isArray(map.keyframes)) return undefined;
+  const node = `node ${nodeId} of composition ${compositionId}`;
+  const of = `the time map of node ${nodeId} in composition ${compositionId}`;
+  if (op.start !== undefined && op.start !== 0) {
+    return `${node} sets both start and time_map`;
+  }
+  const keys = map.keyframes as readonly unknown[];
+  if (keys.length < 1 || keys.length > MAX_KEYFRAMES) {
+    return `${of} takes 1 to ${MAX_KEYFRAMES} keyframes, not ${keys.length}`;
+  }
+  let previous: number | undefined;
+  for (const [index, key] of keys.entries()) {
+    if (!isRecord(key) || !safeInteger(key.time)) return undefined;
+    if (previous !== undefined && previous >= key.time) {
+      return `keyframe ${index} of ${of} is not after the one before it`;
+    }
+    previous = key.time;
+    if (!safeInteger(key.source_time)) return undefined;
+    if (key.source_time < 0) {
+      return `keyframe ${index} of ${of} has a negative source time`;
+    }
+    if (!validCurve(key.interpolation)) {
+      return `keyframe ${index} of ${of} has an invalid interpolation`;
+    }
+  }
+  if (source.kind === "composition") {
+    return `${node} shows a composition source, which takes no time map`;
+  }
+  return undefined;
+}
+
 /** Passes of a valid looping clip, rounded up, as `loop_passes`; else 0. */
 function loopPasses(clip: Record<string, unknown>): bigint {
   const map = clip.time_map;
@@ -6281,6 +6319,9 @@ function compositionProblems(
           problems.push(
             `node ${nodeId} of composition ${id} cannot show source ${text(op.source_id)}`,
           );
+        } else if (isRecord(op.time_map)) {
+          const problem = nodeTimeMapProblem(op, source, nodeId, id);
+          if (problem !== undefined) problems.push(problem);
         } else if (op.start !== undefined && (op.start as number) < 0) {
           invalid();
         }

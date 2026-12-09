@@ -171,17 +171,21 @@ pub enum NodeOp {
     /// time, or what its generated source draws. For an adjustment clip, the scene composited
     /// beneath it.
     Clip {},
-    /// Another visual source, read at `start` plus the composition time. Adds no sound to the
-    /// mix.
+    /// Another visual source, read at `start` plus the composition time, or at the source time
+    /// its `time_map` names. Adds no sound to the mix.
     Media {
         /// The source; a video, image, or generated source.
         source_id: SourceId,
-        /// Source time shown at composition time zero. Non-negative.
+        /// Source time shown at composition time zero. Non-negative; zero with a `time_map`.
         #[serde(default)]
         start: MediaTime,
         /// What the node shows at a source time between two frames of a video source.
         #[serde(default, skip_serializing_if = "crate::FrameInterpolation::is_hold")]
         frame_interpolation: crate::FrameInterpolation,
+        /// Source time keyed over composition time, in place of `start`. Not for a
+        /// composition source.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_map: Option<crate::NodeTimeMap>,
     },
     /// A picture the engine draws.
     Generator {
@@ -1118,6 +1122,45 @@ fn check_builtin_effects(
     Ok(())
 }
 
+fn media_node_valid(
+    composition: &Composition,
+    node: &NodeId,
+    (source_id, source): (&SourceId, Option<&crate::MediaSource>),
+    start: MediaTime,
+    time_map: Option<&crate::NodeTimeMap>,
+) -> Result<bool, crate::ModelError> {
+    let visual = source.filter(|source| {
+        matches!(
+            source.kind,
+            crate::MediaKind::Video
+                | crate::MediaKind::Image
+                | crate::MediaKind::Generated
+                | crate::MediaKind::Composition
+        )
+    });
+    let Some(source) = visual else {
+        return Err(crate::ModelError::InvalidNodeSource {
+            composition: composition.id.clone(),
+            node: node.clone(),
+            source: source_id.clone(),
+        });
+    };
+    if let Some(map) = time_map {
+        let problem = map.problem(start).or_else(|| {
+            (source.kind == crate::MediaKind::Composition)
+                .then_some(crate::NodeTimeMapProblem::CompositionSource)
+        });
+        if let Some(problem) = problem {
+            return Err(crate::ModelError::InvalidNodeTimeMap {
+                composition: composition.id.clone(),
+                node: node.clone(),
+                problem,
+            });
+        }
+    }
+    Ok(start.ticks() >= 0)
+}
+
 fn validate_node(
     composition: &Composition,
     node: &CompositionNode,
@@ -1142,26 +1185,17 @@ fn validate_node(
     let valid = match &node.op {
         NodeOp::Clip {} | NodeOp::Matte { .. } | NodeOp::TimeOffset { .. } => true,
         NodeOp::Media {
-            source_id, start, ..
-        } => {
-            let visual = sources.get(source_id).is_some_and(|source| {
-                matches!(
-                    source.kind,
-                    crate::MediaKind::Video
-                        | crate::MediaKind::Image
-                        | crate::MediaKind::Generated
-                        | crate::MediaKind::Composition
-                )
-            });
-            if !visual {
-                return Err(ModelError::InvalidNodeSource {
-                    composition: composition.id.clone(),
-                    node: node.id.clone(),
-                    source: source_id.clone(),
-                });
-            }
-            start.ticks() >= 0
-        }
+            source_id,
+            start,
+            time_map,
+            ..
+        } => media_node_valid(
+            composition,
+            &node.id,
+            (source_id, sources.get(source_id).copied()),
+            *start,
+            time_map.as_ref(),
+        )?,
         NodeOp::Generator { generator } => match generator.validate_on(canvas.0, canvas.1) {
             Ok(()) => true,
             Err(issue) => {

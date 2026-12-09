@@ -1052,24 +1052,22 @@ fn attach_texts<'t>(
                 continue;
             };
             for (step, slot) in composition.plan().steps.iter().zip(media.iter_mut()) {
+                let Some(time) = step
+                    .op
+                    .clock()
+                    .map(|clock| clock.source_time(step.time(composition.time())))
+                else {
+                    continue;
+                };
                 match &step.op {
                     StepOp::Generator {
                         generator: Generator::Layout { .. },
-                        start,
                         plan,
+                        ..
                     } => {
-                        let time = MediaTime(
-                            step.time(composition.time())
-                                .ticks()
-                                .saturating_add(start.ticks()),
-                        );
                         *slot = laid_out(plan.as_deref(), time).map(StepFrame::Layout);
                     }
-                    StepOp::Generator {
-                        generator, start, ..
-                    } => {
-                        let time =
-                            crate::text::generator_time(step.time(composition.time()), *start);
+                    StepOp::Generator { generator, .. } => {
                         *slot = lookup(generator, time).map(StepFrame::Text);
                     }
                     _ => {}
@@ -1876,22 +1874,27 @@ fn step_node<'a>(
         } => return Err(RenderError::InvalidGraph),
         StepOp::Generator {
             generator: Generator::Shapes { .. },
-            start,
             plan,
+            ..
         } => {
             let plan = plan
                 .as_deref()
                 .and_then(GeneratorPlan::shapes)
                 .ok_or(RenderError::InvalidGraph)?;
-            let at = MediaTime(time.ticks().saturating_add(start.ticks()));
+            let at = op
+                .clock()
+                .ok_or(RenderError::InvalidGraph)?
+                .source_time(time);
             shapes_node(graph, plan, at)
         }
         StepOp::Generator {
             generator: Generator::Effect { effect },
-            start,
             ..
         } => {
-            let at = MediaTime(time.ticks().saturating_add(start.ticks()));
+            let at = op
+                .clock()
+                .ok_or(RenderError::InvalidGraph)?
+                .source_time(time);
             generator_effect_node(renderer, graph, effect, at, context, runtime)?
         }
         StepOp::Generator {

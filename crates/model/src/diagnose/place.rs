@@ -666,6 +666,15 @@ fn error_place<'a>(
             },
             Inner::Text(source.as_str()),
         ),
+        E::InvalidNodeTimeMap {
+            composition, node, ..
+        } => (
+            Anchor::Node {
+                composition: composition.as_str(),
+                node: node.as_str(),
+            },
+            field("time_map"),
+        ),
         E::UnknownGroupComposition {
             composition,
             node,

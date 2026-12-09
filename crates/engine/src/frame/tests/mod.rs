@@ -79,6 +79,7 @@ fn chain(effects: &'static [ClipEffect], time: MediaTime) -> Option<ActiveCompos
         output: steps.len() - 1,
         steps,
         media: Vec::new(),
+        media_time_maps: Vec::new(),
     });
     Some(ActiveComposition::new(plan, time))
 }

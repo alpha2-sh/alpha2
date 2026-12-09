@@ -178,6 +178,7 @@ fn a_key_mix_plans_its_mask_only_when_connected_and_bypasses_to_its_backdrop() {
                     source_id: SourceId::new("other").expect("non-empty"),
                     start: MediaTime::ZERO,
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             ),
             mix,
@@ -311,6 +312,7 @@ fn frame_needs_follow_what_the_output_draws() {
                 source_id: SourceId::new(source).expect("id"),
                 start: MediaTime(start),
                 frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                time_map: None,
             },
         )
     };
@@ -381,6 +383,7 @@ fn frame_needs_past_the_scanned_ones_are_found_through_the_set() {
                     source_id: SourceId::new(source).expect("id"),
                     start: MediaTime(start),
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             )
         })
@@ -528,6 +531,7 @@ fn a_composition_source_draws_its_composition_at_the_source_time() {
             source_id: SourceId::new("other").expect("non-empty"),
             start: MediaTime(100),
             frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+            time_map: None,
         },
     )];
     title.output = Some(node_id("video"));
@@ -539,6 +543,7 @@ fn a_composition_source_draws_its_composition_at_the_source_time() {
                 source_id: SourceId::new("title").expect("non-empty"),
                 start: MediaTime(1_000),
                 frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                time_map: None,
             },
         ),
         node("blur", effect("title")),
@@ -984,6 +989,7 @@ fn a_group_needs_only_the_ports_its_definition_reads() {
                 source_id: SourceId::new("other").expect("non-empty"),
                 start: MediaTime::ZERO,
                 frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                time_map: None,
             },
         );
         for second in [None, Some("other")] {
@@ -1028,6 +1034,7 @@ fn a_composition_source_the_clip_does_not_draw_is_neither_read_nor_required() {
                 source_id: SourceId::new("fill").expect("non-empty"),
                 start: MediaTime::ZERO,
                 frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                time_map: None,
             },
         )],
         "fill",
@@ -1039,6 +1046,7 @@ fn a_composition_source_the_clip_does_not_draw_is_neither_read_nor_required() {
             source_id: SourceId::new("other").expect("non-empty"),
             start: MediaTime::ZERO,
             frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+            time_map: None,
         },
     )];
     reads.output = Some(node_id("video"));
@@ -1080,6 +1088,7 @@ fn a_clips_composition_and_its_composition_source_read_through_their_own_cursors
                     source_id: SourceId::new("other").expect("non-empty"),
                     start: MediaTime::ZERO,
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             ),
             node(
@@ -1101,6 +1110,7 @@ fn a_clips_composition_and_its_composition_source_read_through_their_own_cursors
             source_id: SourceId::new("other").expect("non-empty"),
             start: MediaTime(100),
             frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+            time_map: None,
         },
     )];
     title.output = Some(node_id("v"));
@@ -1186,6 +1196,7 @@ fn reads_and_effects_of_a_shared_composition_are_counted_per_clip_and_walked_onc
                     source_id: SourceId::new("other").expect("non-empty"),
                     start: MediaTime::ZERO,
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             ),
             node(
@@ -1286,6 +1297,7 @@ fn named_inputs_are_planned_before_their_effect_in_name_order() {
                     source_id: SourceId::new("other").expect("non-empty"),
                     start: MediaTime::ZERO,
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             ),
             node("blur", effect("clip")),
@@ -1333,6 +1345,7 @@ fn a_bypassed_effect_plans_none_of_its_named_inputs() {
                     source_id: SourceId::new("other").expect("non-empty"),
                     start: MediaTime::ZERO,
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             ),
             fx,

@@ -331,6 +331,7 @@ fn a_layout_is_planned_for_its_source_its_generator_node_and_a_media_node() {
                 generator: Generator::Layout { .. },
                 start,
                 plan,
+                ..
             } => {
                 assert!(plan.as_deref().and_then(GeneratorPlan::layout).is_some());
                 Some(start.ticks())
