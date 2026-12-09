@@ -52,6 +52,7 @@ const LIBTEST_RESULT = /^test result: (?:ok|FAILED)\./;
 const LIBTEST_CAPTURE = /^---- (.+) (?:stdout|stderr) ----$/;
 const CARGO_COMPILE_ERROR = /^error: could not compile `([^`]+)`/;
 const HARNESS_LINE = /^(ok|FAIL|skip) (.+)$/;
+const HARNESS_SECONDS = /\s+\((\d+(?:\.\d+)?)s\)$/;
 const XCTEST_LINE =
   /^Test Case '-\[(\S+) (\S+)\]' (passed|failed|skipped) \(([\d.]+) seconds\)\.?$/;
 const INSTRUMENTATION_FAILURE = /^\d+\) (\w+)\(([\w.$]+)\)$/;
@@ -59,6 +60,15 @@ const WATCHDOG_LINE =
   /^test-watchdog: (\S+) exceeded \d+s; still running: (.+)$/;
 
 const CARGO_HASH = /-[0-9a-f]{16}\b/;
+
+/**
+ * The suffix a harness appends to its `ok`, `FAIL` and `skip` lines to record how long the case
+ * took, for example ` (1.23s)`.
+ *
+ * @param {number} milliseconds
+ */
+export const harnessTiming = (milliseconds) =>
+  ` (${(milliseconds / 1000).toFixed(2)}s)`;
 
 /** @param {string} path */
 function binaryName(path) {
@@ -210,7 +220,9 @@ export function parseTestLog(text, { lane, step, suite: initial = step }) {
     }
     const harness = HARNESS_LINE.exec(line);
     if (harness) {
-      const [, status, rest] = harness;
+      const [, status, timedRest] = harness;
+      const timed = HARNESS_SECONDS.exec(timedRest);
+      const rest = timed ? timedRest.slice(0, timed.index) : timedRest;
       const name = (
         status === "ok" ? rest.split(" ")[0] : rest.split(": ")[0].trim()
       )
@@ -220,6 +232,7 @@ export function parseTestLog(text, { lane, step, suite: initial = step }) {
         step,
         name,
         status === "ok" ? "passed" : status === "FAIL" ? "failed" : "skipped",
+        timed ? Number(timed[1]) : null,
       );
     }
   }
@@ -530,12 +543,13 @@ const cell = (text) => text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
  * The Markdown a job writes to its step summary.
  *
  * @param {TestRecord[]} records
- * @param {{ lane: string, failures?: TestRecord[], verdict?: Verdict, limit?: number }} options
- *   `failures` defaults to the failed records; `verdict` makes it an observe lane's summary.
+ * @param {{ lane: string, failures?: TestRecord[], verdict?: Verdict, limit?: number, slowest?: number }} options
+ *   `failures` defaults to the failed records; `verdict` makes it an observe lane's summary;
+ *   `slowest` is how many of the timed records the slowest-cases table lists (10 by default).
  */
 export function markdownSummary(
   records,
-  { lane, failures: given, verdict, limit = 50 },
+  { lane, failures: given, verdict, limit = 50, slowest = 10 },
 ) {
   /** @type {Record<string, number>} */
   const counts = {};
@@ -567,8 +581,30 @@ export function markdownSummary(
       lines.push(`| ... | | ${rows.length - limit} more |`);
     lines.push("");
   };
+  const slowestTable = () => {
+    const timed = records
+      .filter((record) => record.seconds !== null)
+      .sort(
+        (a, b) =>
+          /** @type {number} */ (b.seconds) - /** @type {number} */ (a.seconds),
+      )
+      .slice(0, slowest);
+    if (timed.length === 0) return;
+    lines.push(
+      `**Slowest cases** (${timed.length})`,
+      "",
+      "| Seconds | Outcome | Suite | Test |",
+      "| ---: | --- | --- | --- |",
+    );
+    for (const record of timed)
+      lines.push(
+        `| ${/** @type {number} */ (record.seconds).toFixed(2)} | ${record.outcome} | ${cell(record.suite)} | ${cell(record.test)} |`,
+      );
+    lines.push("");
+  };
   if (!verdict) {
     table("Failed", failures);
+    slowestTable();
     return `${lines.join("\n")}\n`;
   }
   table("Not in the known-failure ledger", verdict.unexplained);
@@ -591,5 +627,6 @@ export function markdownSummary(
       );
     lines.push("");
   }
+  slowestTable();
   return `${lines.join("\n")}\n`;
 }
