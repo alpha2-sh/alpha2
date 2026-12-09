@@ -5,6 +5,7 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { hostCommand } from "../host-command.mjs";
 import { readFrames, encodeFrame } from "../host-frames.mjs";
 import { hostGpuError } from "../host-gpu-errors.mjs";
+import { harnessTiming } from "../test-report.mjs";
 import { openServeClient } from "./serve-client.mjs";
 
 export const root = resolve(import.meta.dirname, "..", "..", "..");
@@ -241,7 +242,7 @@ child.on("exit", (code, signal) => process.exit(code ?? (signal === null ? 1 : 1
 
 /** The ` (X.XXs)` every result line ends with. */
 export function elapsedSince(started) {
-  return ` (${((performance.now() - started) / 1000).toFixed(2)}s)`;
+  return harnessTiming(performance.now() - started);
 }
 
 /**

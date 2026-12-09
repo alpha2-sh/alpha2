@@ -20,6 +20,7 @@ import { join, resolve } from "node:path";
 
 import { parseShard, inShard } from "./lib/gpu-export/shard.mjs";
 import { readFrames, encodeFrame } from "./lib/host-frames.mjs";
+import { harnessTiming } from "./lib/test-report.mjs";
 import {
   checkValidationLog,
   DECODE_KNOWN,
@@ -155,7 +156,7 @@ function parseArgs(argv) {
 
 function emit(text) {
   const at = text.indexOf("\n");
-  const suffix = ` (${((performance.now() - itemStarted) / 1000).toFixed(2)}s)`;
+  const suffix = harnessTiming(performance.now() - itemStarted);
   process.stdout.write(
     at < 0
       ? `${text}${suffix}\n`
