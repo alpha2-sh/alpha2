@@ -4046,6 +4046,30 @@
       ],
       "type": "object"
     },
+    "Keyframe_TextInsets": {
+      "additionalProperties": false,
+      "description": "One timestamped control value.",
+      "properties": {
+        "interpolation": {
+          "$ref": "#/$defs/TimingInterpolation",
+          "description": "Interpolation from this keyframe to its successor."
+        },
+        "time": {
+          "$ref": "#/$defs/MediaTime",
+          "description": "Timestamp of this value. Timeline time, except composition time in a composition node's\nsettings and picture time in a shapes or layout generator's tree."
+        },
+        "value": {
+          "$ref": "#/$defs/TextInsets",
+          "description": "Value at `time`."
+        }
+      },
+      "required": [
+        "time",
+        "value",
+        "interpolation"
+      ],
+      "type": "object"
+    },
     "Keyframe_Vec2": {
       "additionalProperties": false,
       "description": "One timestamped control value.",
@@ -4535,6 +4559,172 @@
         }
       ]
     },
+    "Keyframed_TextInsets": {
+      "description": "A value that is constant or controlled by sorted keyframes.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A value without animation.",
+          "properties": {
+            "mode": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/TextInsets",
+              "description": "Value used at every timestamp."
+            }
+          },
+          "required": [
+            "mode",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Values evaluated from their keyframe sequence.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "Strictly ascending keyframes.",
+              "items": {
+                "$ref": "#/$defs/Keyframe_TextInsets"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "mode": {
+              "const": "keyframes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "keyframes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Keyframed_Vec2": {
+      "description": "A value that is constant or controlled by sorted keyframes.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A value without animation.",
+          "properties": {
+            "mode": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Vec2",
+              "description": "Value used at every timestamp."
+            }
+          },
+          "required": [
+            "mode",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Values evaluated from their keyframe sequence.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "Strictly ascending keyframes.",
+              "items": {
+                "$ref": "#/$defs/Keyframe_Vec2"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "mode": {
+              "const": "keyframes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "keyframes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Keyframed_float": {
+      "description": "A value that is constant or controlled by sorted keyframes.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A value without animation.",
+          "properties": {
+            "mode": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "description": "Value used at every timestamp.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "mode",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Values evaluated from their keyframe sequence.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/Extrapolation",
+              "description": "What the value does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "Strictly ascending keyframes.",
+              "items": {
+                "$ref": "#/$defs/Keyframe_float"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "mode": {
+              "const": "keyframes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "keyframes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "LayoutBorder": {
       "additionalProperties": false,
       "description": "A border inside the border box, as wide on every side.",
@@ -4795,13 +4985,13 @@
         "fill": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Paint"
+              "$ref": "#/$defs/Styled_Paint"
             },
             {
               "type": "null"
             }
           ],
-          "description": "What paints the text's glyphs, as a text style's `fill`. Inherited; the root's is white."
+          "description": "What paints the text's glyphs, as a text style's `fill`, bare or keyframed. Inherited; the\nroot's is white."
         },
         "flex_basis": {
           "anyOf": [
@@ -7831,6 +8021,72 @@
       },
       "type": "object"
     },
+    "Styled_Paint": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Paint",
+          "description": "The value, written bare."
+        },
+        {
+          "$ref": "#/$defs/Keyframed_Paint",
+          "description": "The value as an object with `mode`: `constant` or `keyframes`."
+        }
+      ],
+      "description": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."
+    },
+    "Styled_Rgba": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Rgba",
+          "description": "The value, written bare."
+        },
+        {
+          "$ref": "#/$defs/Keyframed_Rgba",
+          "description": "The value as an object with `mode`: `constant` or `keyframes`."
+        }
+      ],
+      "description": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."
+    },
+    "Styled_TextInsets": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TextInsets",
+          "description": "The value, written bare."
+        },
+        {
+          "$ref": "#/$defs/Keyframed_TextInsets",
+          "description": "The value as an object with `mode`: `constant` or `keyframes`."
+        }
+      ],
+      "description": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."
+    },
+    "Styled_Vec2": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Vec2",
+          "description": "The value, written bare."
+        },
+        {
+          "$ref": "#/$defs/Keyframed_Vec2",
+          "description": "The value as an object with `mode`: `constant` or `keyframes`."
+        }
+      ],
+      "description": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."
+    },
+    "Styled_float": {
+      "anyOf": [
+        {
+          "description": "The value, written bare.",
+          "format": "float",
+          "type": "number"
+        },
+        {
+          "$ref": "#/$defs/Keyframed_float",
+          "description": "The value as an object with `mode`: `constant` or `keyframes`."
+        }
+      ],
+      "description": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."
+    },
     "Subpath": {
       "additionalProperties": false,
       "description": "A run of vertices joined by cubic Bezier segments.",
@@ -8020,7 +8276,7 @@
     },
     "TextBackground": {
       "additionalProperties": false,
-      "description": "A box behind each line of text, as CSS draws an inline box's background with\n`box-decoration-break: clone`: each line's box has its own padding, radius and border.",
+      "description": "A box behind each line of text, as CSS draws an inline box's background with\n`box-decoration-break: clone`: each line's box has its own padding, radius and border.\n\nIts color, padding, radius and border values are bare or keyframed ([`Styled`]).",
       "properties": {
         "border": {
           "anyOf": [
@@ -8034,22 +8290,36 @@
           "description": "A line inside the box's edge, as a CSS border. `None` draws none."
         },
         "color": {
-          "$ref": "#/$defs/Rgba",
-          "description": "Box color."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rgba"
+            },
+            {
+              "$ref": "#/$defs/Styled_Paint"
+            }
+          ],
+          "description": "Box paint: a color, or a gradient whose positions are in each box's unit square, as a\nlayout box's background. A solid paint is written as its color."
         },
         "extent": {
           "$ref": "#/$defs/TextBoxExtent",
           "description": "Which part of each line the box spans."
         },
+        "min_size": {
+          "$ref": "#/$defs/Vec2",
+          "description": "The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as\nCSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.\nDefault none."
+        },
+        "offset": {
+          "$ref": "#/$defs/Styled_Vec2",
+          "description": "How far every box is moved from its text, as fractions of the font size, each axis in\n`[-2, 2]`; the glyphs stay. Default none."
+        },
         "padding": {
-          "$ref": "#/$defs/TextInsets",
+          "$ref": "#/$defs/Styled_TextInsets",
           "default": 0.0,
-          "description": "Space between the text and the box edge, as fractions of the font size, each side in\n`[0, 2]`."
+          "description": "Space between the text and the box edge, as fractions of the font size, each side in\n`[0, 2]`. Keyframes interpolate each side."
         },
         "radius": {
-          "description": "Every corner's radius, as a fraction of the font size, in `[0, 2]`; each box's radius is\ncapped at half its shorter side, as CSS `border-radius`. Default 0.",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Styled_float",
+          "description": "Every corner's radius, as a fraction of the font size, in `[0, 2]`; each box's radius is\ncapped at half its shorter side, as CSS `border-radius`. Default 0."
         }
       },
       "required": [
@@ -8062,8 +8332,8 @@
       "description": "The border of a text box, drawn inside the box's edge.",
       "properties": {
         "color": {
-          "$ref": "#/$defs/Rgba",
-          "description": "Line color."
+          "$ref": "#/$defs/Styled_Rgba",
+          "description": "Line color, bare or keyframed."
         },
         "dash": {
           "anyOf": [
@@ -8077,9 +8347,8 @@
           "description": "Dashes along the border's centre line; `None` draws it solid."
         },
         "width": {
-          "description": "Width as a fraction of the font size, in `(0, 0.5]`.",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Styled_float",
+          "description": "Width as a fraction of the font size, in `(0, 0.5]`, bare or keyframed."
         }
       },
       "required": [
@@ -8166,8 +8435,15 @@
           "description": "A line inside the box's edge, as a background's `border`."
         },
         "color": {
-          "$ref": "#/$defs/Rgba",
-          "description": "Box color."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rgba"
+            },
+            {
+              "$ref": "#/$defs/Paint"
+            }
+          ],
+          "description": "Box paint, as a background's `color`. A solid paint is written as its color."
         },
         "easing": {
           "$ref": "#/$defs/Easing",
@@ -8329,13 +8605,13 @@
         "fill": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Paint"
+              "$ref": "#/$defs/Styled_Paint"
             },
             {
               "type": "null"
             }
           ],
-          "description": "What paints the run's glyphs; gradient positions are in the text's layout box, as the\ntext's fill."
+          "description": "What paints the run's glyphs; gradient positions are in the text's layout box, as the\ntext's fill. Bare or keyframed, as the text's fill."
         },
         "font_family": {
           "description": "The family, as a text style's `font_family`; `null` draws from the fallback order alone.",
@@ -8528,20 +8804,19 @@
     },
     "TextShadow": {
       "additionalProperties": false,
-      "description": "A shadow of a text's glyphs and strokes, behind them.",
+      "description": "A shadow of a text's glyphs and strokes, behind them.\n\nEach value is bare or keyframed ([`Styled`]).",
       "properties": {
         "blur": {
+          "$ref": "#/$defs/Styled_float",
           "default": 0.0,
-          "description": "Blur radius in font sizes, as CSS `text-shadow` takes it (the Gaussian's standard\ndeviation is half of it). In `[0, 1]` ([`MAX_TEXT_SHADOW_BLUR`]).",
-          "format": "float",
-          "type": "number"
+          "description": "Blur radius in font sizes, as CSS `text-shadow` takes it (the Gaussian's standard\ndeviation is half of it). In `[0, 1]` ([`MAX_TEXT_SHADOW_BLUR`])."
         },
         "color": {
-          "$ref": "#/$defs/Rgba",
+          "$ref": "#/$defs/Styled_Rgba",
           "description": "Shadow color."
         },
         "offset": {
-          "$ref": "#/$defs/Vec2",
+          "$ref": "#/$defs/Styled_Vec2",
           "default": {
             "x": 0.0,
             "y": 0.0
@@ -8556,16 +8831,15 @@
     },
     "TextStroke": {
       "additionalProperties": false,
-      "description": "A band around the glyphs and the strokes listed before it, drawn behind them.",
+      "description": "A band around the glyphs and the strokes listed before it, drawn behind them.\n\nEach value is bare or keyframed ([`Styled`]).",
       "properties": {
         "color": {
-          "$ref": "#/$defs/Rgba",
+          "$ref": "#/$defs/Styled_Rgba",
           "description": "Band color."
         },
         "width": {
-          "description": "Band width as a fraction of the font size, positive; a text's strokes sum to at most\n[`MAX_TEXT_STROKE_EXTENT`].",
-          "format": "float",
-          "type": "number"
+          "$ref": "#/$defs/Styled_float",
+          "description": "Band width as a fraction of the font size, positive; a text's strokes sum to at most\n[`MAX_TEXT_STROKE_EXTENT`], each keyed width counted at its largest."
         }
       },
       "required": [
@@ -8620,7 +8894,7 @@
           "description": "A box behind each line."
         },
         "fill": {
-          "$ref": "#/$defs/Paint",
+          "$ref": "#/$defs/Styled_Paint",
           "default": {
             "color": {
               "alpha": 1.0,
@@ -8630,7 +8904,7 @@
             },
             "type": "solid"
           },
-          "description": "What paints the glyphs; a color reads as a solid paint. Gradient positions are in the\ntext's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a\nfraction of the box's shorter side. Default solid white."
+          "description": "What paints the glyphs; a color reads as a solid paint. Gradient positions are in the\ntext's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a\nfraction of the box's shorter side. Default solid white. Keyframes interpolate as an\nanimated paint does."
         },
         "font_family": {
           "description": "The family, as the font's name table gives it (typographic family, else family), matched\nASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts\nin order; `None` uses the fallback order alone. Non-empty, at most\n[`MAX_FONT_FAMILY_BYTES`] bytes.",
@@ -8824,7 +9098,7 @@
         "fill": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Paint"
+              "$ref": "#/$defs/Styled_Paint"
             },
             {
               "type": "null"

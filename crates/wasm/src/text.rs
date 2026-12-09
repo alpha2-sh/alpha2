@@ -435,7 +435,7 @@ fn box_look(
                 offset: dash.offset,
             }),
         }),
-        extent: alpha2_text::BoxExtent::Line,
+        ..alpha2_text::TextBackground::padded([0; 4], 0.0)
     }
 }
 

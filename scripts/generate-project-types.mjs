@@ -49,7 +49,7 @@ const pythonEasingPresetsPath = join(
 );
 
 /** schemars names an instance `Name_Arg`; each becomes one TypeScript generic `Name<T>`. */
-const GENERICS = new Set(["Animated", "Keyframed", "Keyframe"]);
+const GENERICS = new Set(["Animated", "Keyframed", "Keyframe", "Styled"]);
 const WIDENED_IN_GENERICS = new Map([
   ["TimingInterpolation", "Interpolation"],
   ["ExtrapolationWithoutOffset", "Extrapolation"],

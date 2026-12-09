@@ -55,11 +55,11 @@ A channel of a data set, followed at render time.
 
 A value that is constant or controlled by sorted keyframes.
 
-Generic: `Keyframed<T>`, where `T` is one of [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Path`](generators.md#path), [`Rgba`](#rgba), [`TextContent`](text.md#textcontent).
+Generic: `Keyframed<T>`, where `T` is one of [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Path`](generators.md#path), [`Rgba`](#rgba), [`TextContent`](text.md#textcontent), [`TextInsets`](text.md#textinsets), [`Vec2`](#vec2), `number`.
 
-`after` (`mode: "keyframes"`) depends on `T`: [`ExtrapolationWithoutOffset`](#extrapolationwithoutoffset) where `T` is [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Path`](generators.md#path), [`Rgba`](#rgba); [`HoldExtrapolation`](#holdextrapolation) where `T` is [`TextContent`](text.md#textcontent).
+`after` (`mode: "keyframes"`) depends on `T`: [`ExtrapolationWithoutOffset`](#extrapolationwithoutoffset) where `T` is [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Path`](generators.md#path), [`Rgba`](#rgba), [`TextInsets`](text.md#textinsets); [`HoldExtrapolation`](#holdextrapolation) where `T` is [`TextContent`](text.md#textcontent); [`Extrapolation`](#extrapolation) where `T` is [`Vec2`](#vec2), `number`.
 
-`before` (`mode: "keyframes"`) depends on `T`: [`ExtrapolationWithoutOffset`](#extrapolationwithoutoffset) where `T` is [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Path`](generators.md#path), [`Rgba`](#rgba); [`HoldExtrapolation`](#holdextrapolation) where `T` is [`TextContent`](text.md#textcontent).
+`before` (`mode: "keyframes"`) depends on `T`: [`ExtrapolationWithoutOffset`](#extrapolationwithoutoffset) where `T` is [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Path`](generators.md#path), [`Rgba`](#rgba), [`TextInsets`](text.md#textinsets); [`HoldExtrapolation`](#holdextrapolation) where `T` is [`TextContent`](text.md#textcontent); [`Extrapolation`](#extrapolation) where `T` is [`Vec2`](#vec2), `number`.
 
 ### mode: "constant"
 
@@ -75,23 +75,34 @@ Values evaluated from their keyframe sequence.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `after` | [`ExtrapolationWithoutOffset`](#extrapolationwithoutoffset)` \| `[`HoldExtrapolation`](#holdextrapolation) | optional |  | What the value does after the last keyframe. |
-| `before` | [`ExtrapolationWithoutOffset`](#extrapolationwithoutoffset)` \| `[`HoldExtrapolation`](#holdextrapolation) | optional |  | What the value does before the first keyframe. |
+| `after` | [`ExtrapolationWithoutOffset`](#extrapolationwithoutoffset)` \| `[`HoldExtrapolation`](#holdextrapolation)` \| `[`Extrapolation`](#extrapolation) | optional |  | What the value does after the last keyframe. |
+| `before` | [`ExtrapolationWithoutOffset`](#extrapolationwithoutoffset)` \| `[`HoldExtrapolation`](#holdextrapolation)` \| `[`Extrapolation`](#extrapolation) | optional |  | What the value does before the first keyframe. |
 | `keyframes` | [`Keyframe`](#keyframe)`<T>[]` | required | items <= 100000 | Strictly ascending keyframes. |
 
 ## Keyframe
 
 One timestamped control value.
 
-Generic: `Keyframe<T>`, where `T` is one of [`EffectValue`](effects.md#effectvalue), [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Path`](generators.md#path), [`Rgba`](#rgba), [`TextContent`](text.md#textcontent), [`Vec2`](#vec2), `number`.
+Generic: `Keyframe<T>`, where `T` is one of [`EffectValue`](effects.md#effectvalue), [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Path`](generators.md#path), [`Rgba`](#rgba), [`TextContent`](text.md#textcontent), [`TextInsets`](text.md#textinsets), [`Vec2`](#vec2), `number`.
 
-`interpolation` depends on `T`: [`Interpolation`](#interpolation) where `T` is [`EffectValue`](effects.md#effectvalue), `number`; [`TimingInterpolation`](#timinginterpolation) where `T` is [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Path`](generators.md#path), [`Rgba`](#rgba), [`TextContent`](text.md#textcontent), [`Vec2`](#vec2).
+`interpolation` depends on `T`: [`Interpolation`](#interpolation) where `T` is [`EffectValue`](effects.md#effectvalue), `number`; [`TimingInterpolation`](#timinginterpolation) where `T` is [`Insets`](layout.md#insets), [`LayoutLength`](layout.md#layoutlength), [`LayoutOffset`](layout.md#layoutoffset), [`LayoutSize`](layout.md#layoutsize), [`Paint`](generators.md#paint), [`Path`](generators.md#path), [`Rgba`](#rgba), [`TextContent`](text.md#textcontent), [`TextInsets`](text.md#textinsets), [`Vec2`](#vec2).
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `interpolation` | [`Interpolation`](#interpolation)` \| `[`TimingInterpolation`](#timinginterpolation) | required |  | Interpolation from this keyframe to its successor. |
 | `time` | [`MediaTime`](timeline.md#mediatime) | required |  | Timestamp of this value. Timeline time, except composition time in a composition node's settings and picture time in a shapes or layout generator's tree. |
 | `value` | `T` | required |  | Value at `time`. |
+
+## Styled
+
+A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare.
+
+Generic: `Styled<T>`, where `T` is one of [`Paint`](generators.md#paint), [`Rgba`](#rgba), [`TextInsets`](text.md#textinsets), [`Vec2`](#vec2), `number`.
+
+| Form | Limits | Text |
+|---|---|---|
+| `T` |  | The value, written bare. |
+| [`Keyframed`](#keyframed)`<T>` |  | The value as an object with `mode`: `constant` or `keyframes`. |
 
 ## AnimatedPoint
 

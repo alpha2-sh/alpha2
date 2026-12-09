@@ -126,6 +126,7 @@ from .types import (
     Spread,
     StepPosition,
     StreamTopology,
+    Styled,
     Subpath,
     TextAlign,
     TextAnimator,

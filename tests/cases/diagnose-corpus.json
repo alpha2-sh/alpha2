@@ -43,6 +43,34 @@
     ]
   },
   {
+    "name": "a-text-style-value-written-bare",
+    "document": "project",
+    "text": "{\n  \"schema_version\": 1,\n  \"id\": \"p1\",\n  \"name\": \"P\",\n  \"settings\": {\n    \"width\": 1920,\n    \"height\": 1080,\n    \"frame_rate\": {\n      \"num\": 30,\n      \"den\": 1\n    },\n    \"sample_rate\": 48000\n  },\n  \"sources\": [\n    {\n      \"id\": \"g1\",\n      \"kind\": \"generated\",\n      \"generator\": {\n        \"type\": \"text\",\n        \"text\": \"Hi\",\n        \"style\": {\n          \"strokes\": [\n            {\n              \"color\": \"#000000\",\n              \"width\": 0.1\n            }\n          ],\n          \"shadows\": [\n            {\n              \"color\": \"#000000\",\n              \"blur\": {\n                \"mode\": \"keyframes\",\n                \"keyframes\": [\n                  {\n                    \"time\": 0,\n                    \"value\": 0.1,\n                    \"interpolation\": {\n                      \"type\": \"linear\"\n                    }\n                  },\n                  {\n                    \"time\": 30000,\n                    \"value\": 0.4,\n                    \"interpolation\": {\n                      \"type\": \"linear\"\n                    }\n                  }\n                ]\n              }\n            }\n          ]\n        }\n      }\n    }\n  ],\n  \"timeline\": {\n    \"tracks\": [\n      {\n        \"id\": \"t1\",\n        \"name\": \"T1\",\n        \"kind\": \"video\",\n        \"clips\": [\n          {\n            \"id\": \"c1\",\n            \"source_id\": \"g1\",\n            \"timeline_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            },\n            \"source_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            }\n          }\n        ],\n        \"transitions\": []\n      }\n    ]\n  }\n}",
+    "valid": true,
+    "errors": 0,
+    "expect": [],
+    "absent": [
+      {
+        "code": "shape.wrong_type"
+      }
+    ]
+  },
+  {
+    "name": "a-misspelt-field-in-a-tagged-text-style-value",
+    "document": "project",
+    "text": "{\n  \"schema_version\": 1,\n  \"id\": \"p1\",\n  \"name\": \"P\",\n  \"settings\": {\n    \"width\": 1920,\n    \"height\": 1080,\n    \"frame_rate\": {\n      \"num\": 30,\n      \"den\": 1\n    },\n    \"sample_rate\": 48000\n  },\n  \"sources\": [\n    {\n      \"id\": \"g1\",\n      \"kind\": \"generated\",\n      \"generator\": {\n        \"type\": \"text\",\n        \"text\": \"Hi\",\n        \"style\": {\n          \"strokes\": [\n            {\n              \"color\": \"#000000\",\n              \"width\": {\n                \"mode\": \"constant\",\n                \"valu\": 0.1\n              }\n            }\n          ],\n          \"shadows\": [\n            {\n              \"color\": \"#000000\",\n              \"blur\": {\n                \"mode\": \"keyframes\",\n                \"keyframes\": [\n                  {\n                    \"time\": 0,\n                    \"value\": 0.1,\n                    \"interpolation\": {\n                      \"type\": \"linear\"\n                    }\n                  },\n                  {\n                    \"time\": 30000,\n                    \"value\": 0.4,\n                    \"interpolation\": {\n                      \"type\": \"linear\"\n                    }\n                  }\n                ]\n              }\n            }\n          ]\n        }\n      }\n    }\n  ],\n  \"timeline\": {\n    \"tracks\": [\n      {\n        \"id\": \"t1\",\n        \"name\": \"T1\",\n        \"kind\": \"video\",\n        \"clips\": [\n          {\n            \"id\": \"c1\",\n            \"source_id\": \"g1\",\n            \"timeline_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            },\n            \"source_range\": {\n              \"start\": 0,\n              \"end\": 120000\n            }\n          }\n        ],\n        \"transitions\": []\n      }\n    ]\n  }\n}",
+    "valid": false,
+    "errors": 1,
+    "expect": [
+      {
+        "code": "shape.unknown_field",
+        "path": "project.sources[0].generator.style.strokes[0].width.valu",
+        "help_has": "\"value\"",
+        "fix": "likely"
+      }
+    ]
+  },
+  {
     "name": "fraction-for-an-integer",
     "document": "project",
     "base": "tests/cases/builder-tutorial-project.json",

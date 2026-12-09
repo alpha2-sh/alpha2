@@ -351,6 +351,12 @@ function fillValue(value: Fill): unknown {
   return typeof value === "string" ? checked(value, parseHex(value)) : value;
 }
 
+function styledFill(value: Fill | { readonly mode: string }): unknown {
+  return typeof value === "object" && "mode" in value
+    ? value
+    : fillValue(value);
+}
+
 function offsetValue(value: Offset): unknown {
   if (typeof value === "string") return checked(value, parseOffset(value));
   if (Array.isArray(value)) {
@@ -450,13 +456,13 @@ function boxFields(props: BoxProps): LayoutNode {
       case "strokes":
         fields[name] = (value as readonly TextStroke[]).map((stroke) => ({
           ...stroke,
-          color: fillValue(stroke.color),
+          color: styledFill(stroke.color),
         }));
         break;
       case "shadows":
         fields[name] = (value as readonly TextShadow[]).map((shadow) => ({
           ...shadow,
-          color: fillValue(shadow.color),
+          color: styledFill(shadow.color),
         }));
         break;
       case "translate":

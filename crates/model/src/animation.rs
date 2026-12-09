@@ -206,7 +206,8 @@ animated_value!(
     crate::LayoutLength,
     crate::LayoutSize,
     crate::LayoutOffset,
-    crate::Insets
+    crate::Insets,
+    crate::TextInsets
 );
 
 // The wire form of `Animated`, before the value type decides whether it takes data. Its doc
@@ -1123,7 +1124,8 @@ placed!(
     crate::LayoutLength,
     crate::LayoutSize,
     crate::LayoutOffset,
-    crate::Insets
+    crate::Insets,
+    crate::TextInsets
 );
 
 /// Calls `visit` with `at` and the times of `animated`'s keyframes, or its data binding.
