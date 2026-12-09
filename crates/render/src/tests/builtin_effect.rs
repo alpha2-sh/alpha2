@@ -480,6 +480,59 @@ fn vignette_darkens_the_corners_and_leaves_the_centre() {
 }
 
 #[test]
+fn vignette_round_off_centre_and_coloured() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(64, 32).expect("non-zero size");
+    let grey = solid(size, [200, 200, 200, 255]);
+    let render = |center: [f32; 2], roundness: f32, color: [f32; 4]| {
+        render_builtin_effect(
+            &renderer,
+            "alpha2.effect.vignette",
+            size,
+            &grey,
+            &EffectParams::new()
+                .with("amount", ParamValue::Float(0.75))
+                .with("radius", ParamValue::Float(0.4))
+                .with("softness", ParamValue::Float(0.3))
+                .with("center", ParamValue::Vec2(center))
+                .with("roundness", ParamValue::Float(roundness))
+                .with("color", ParamValue::Color(color)),
+        )
+    };
+    let at = |out: &[u8], x: u32, y: u32| {
+        let index = ((y * size.width + x) * 4) as usize;
+        [out[index], out[index + 1], out[index + 2], out[index + 3]]
+    };
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let frame = render([0.5, 0.5], 0.0, black);
+    let round = render([0.5, 0.5], 1.0, black);
+    let (right, below) = ((44, 16), (32, 28));
+    assert!(
+        at(&frame, right.0, right.1)[0] > at(&frame, below.0, below.1)[0] + 10,
+        "the frame's aspect shades less across a wide frame"
+    );
+    assert!(
+        at(&round, right.0, right.1)[0].abs_diff(at(&round, below.0, below.1)[0]) <= 1,
+        "a round vignette shades alike at the same distance in pixels"
+    );
+    let moved = render([0.0, 0.0], 0.0, black);
+    assert_eq!(at(&moved, 0, 0)[0], 200, "the moved centre is untouched");
+    assert!(at(&moved, 63, 31)[0] < 100, "the far corner is shaded");
+    let red = render([0.5, 0.5], 0.0, [1.0, 0.0, 0.0, 1.0]);
+    let corner = at(&red, 0, 0);
+    assert!(
+        corner[0] > 200 && corner[1] < 100 && corner[3] == 255,
+        "a corner turns toward red, alpha kept: {corner:?}"
+    );
+    assert_eq!(
+        at(&red, 32, 16),
+        [200, 200, 200, 255],
+        "the centre is untouched"
+    );
+}
+
+#[test]
 fn pixelate_fills_each_square_block_with_its_centre() {
     let _lock = gpu_test_lock();
     let renderer = builtin_renderer();
@@ -1087,16 +1140,29 @@ fn contact_sheet_effects() -> Vec<(&'static str, EffectParams<'static>)> {
 }
 
 fn contact_sheet_extensions() -> Vec<(&'static str, &'static str, EffectParams<'static>)> {
-    vec![(
-        "alpha2.effect.glow knee color",
-        "alpha2.effect.glow",
-        EffectParams::new()
-            .with("threshold", ParamValue::Float(0.4))
-            .with("intensity", ParamValue::Float(1.5))
-            .with("radius", ParamValue::Float(0.05))
-            .with("knee", ParamValue::Float(0.4))
-            .with("color", ParamValue::Color([1.0, 0.6, 0.2, 1.0])),
-    )]
+    vec![
+        (
+            "alpha2.effect.glow knee color",
+            "alpha2.effect.glow",
+            EffectParams::new()
+                .with("threshold", ParamValue::Float(0.4))
+                .with("intensity", ParamValue::Float(1.5))
+                .with("radius", ParamValue::Float(0.05))
+                .with("knee", ParamValue::Float(0.4))
+                .with("color", ParamValue::Color([1.0, 0.6, 0.2, 1.0])),
+        ),
+        (
+            "alpha2.effect.vignette center roundness color",
+            "alpha2.effect.vignette",
+            EffectParams::new()
+                .with("amount", ParamValue::Float(0.8))
+                .with("radius", ParamValue::Float(0.3))
+                .with("softness", ParamValue::Float(0.3))
+                .with("center", ParamValue::Vec2([0.35, 0.6]))
+                .with("roundness", ParamValue::Float(1.0))
+                .with("color", ParamValue::Color([0.1, 0.2, 0.6, 1.0])),
+        ),
+    ]
 }
 
 #[test]

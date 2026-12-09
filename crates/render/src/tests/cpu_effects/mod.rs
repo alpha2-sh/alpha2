@@ -209,6 +209,50 @@ fn vignette_matches() {
 }
 
 #[test]
+fn vignette_center_roundness_and_color_match() {
+    let parity = Parity::new();
+    let card = parity.picture(size(), &test_card(size(), false));
+    let shade = |center: [f32; 2], roundness, color: [f32; 4]| {
+        vec![
+            ("amount", float(0.9)),
+            ("radius", float(0.4)),
+            ("softness", float(0.3)),
+            ("center", ParamValue::Vec2(center)),
+            ("roundness", float(roundness)),
+            ("color", ParamValue::Color(color)),
+        ]
+    };
+    check_effect(
+        &parity,
+        &card,
+        &effect("vignette"),
+        &[
+            (
+                shade([0.5, 0.5], 1.0, [0.0, 0.0, 0.0, 1.0]),
+                Tolerance::Close,
+            ),
+            (
+                shade([-0.5, 1.5], 0.0, [0.0, 0.0, 0.0, 1.0]),
+                Tolerance::Close,
+            ),
+            (
+                shade([0.3, 0.6], 0.5, [1.0, 0.2, 0.0, 1.0]),
+                Tolerance::Close,
+            ),
+            (
+                shade([0.5, 0.5], 0.0, [1.0, 1.0, 1.0, 0.0]),
+                Tolerance::Close,
+            ),
+            (
+                shade([1.5, -0.5], 1.0, [0.2, 0.4, 0.9, 0.6]),
+                Tolerance::Close,
+            ),
+        ],
+        EffectRuntime::default(),
+    );
+}
+
+#[test]
 fn sharpen_matches() {
     let parity = Parity::new();
     let card = parity.picture(size(), &test_card(size(), false));

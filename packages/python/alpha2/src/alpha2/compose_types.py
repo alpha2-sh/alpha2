@@ -857,8 +857,11 @@ class EffectUseSurfaceBlur(TypedDict):
 
 class EffectUseVignette(TypedDict):
     amount: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    center: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
     effect: Literal["vignette"]
     radius: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    roundness: NotRequired[float | EffectRamp_number | EffectKeys_number]
     softness: NotRequired[float | EffectRamp_number | EffectKeys_number]
     version: NotRequired[Literal[1]]
     """The built-in's version."""

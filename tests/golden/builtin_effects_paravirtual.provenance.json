@@ -207,6 +207,16 @@
     "alpha2.effect.vignette": {
       "unrecorded": true
     },
+    "alpha2.effect.vignette center roundness color": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
     "alpha2.effect.wave-warp": {
       "unrecorded": true
     }

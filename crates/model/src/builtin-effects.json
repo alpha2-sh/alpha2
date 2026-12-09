@@ -1548,6 +1548,50 @@
           "step": 0.009999999776482582,
           "type": "float",
           "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            0.5,
+            0.5
+          ],
+          "enumValues": [],
+          "label": "Center",
+          "max": 1.5,
+          "min": -0.5,
+          "name": "center",
+          "step": 0.009999999776482582,
+          "type": "vec2",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Roundness",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "roundness",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "enumValues": [],
+          "label": "Color",
+          "max": null,
+          "min": null,
+          "name": "color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
         }
       ],
       "resources": [],

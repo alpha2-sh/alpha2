@@ -50,12 +50,35 @@ impl CpuKernel for Vignette {
         let amount = context.float("amount");
         let radius = context.float("radius");
         let softness = context.float("softness");
+        let center = context.vec2("center");
+        let roundness = context.float("roundness");
+        let color = context.vec4("color");
+        #[allow(clippy::float_cmp)]
+        let classic = center == [0.5, 0.5] && roundness == 0.0 && color == [0.0, 0.0, 0.0, 1.0];
+        if classic {
+            return effect_row(context, y, x0, out, |_, uv, src| {
+                let (dx, dy) = (uv[0] - 0.5, uv[1] - 0.5);
+                // The shader's 1.41421356 is this f32.
+                let distance = (dx * dx + dy * dy).sqrt() * std::f32::consts::SQRT_2;
+                let shade =
+                    1.0 - amount * smoothstep(radius - softness, radius + softness, distance);
+                [src[0] * shade, src[1] * shade, src[2] * shade, src[3]]
+            });
+        }
+        let aspect = aspect(context);
+        let span = (aspect[0] * aspect[0] + aspect[1] * aspect[1]).sqrt();
+        let scale =
+            aspect.map(|side| mix(std::f32::consts::SQRT_2, side * (2.0 / span), roundness));
         effect_row(context, y, x0, out, |_, uv, src| {
-            let (dx, dy) = (uv[0] - 0.5, uv[1] - 0.5);
-            // The shader's 1.41421356 is this f32.
-            let distance = (dx * dx + dy * dy).sqrt() * std::f32::consts::SQRT_2;
+            let (dx, dy) = (
+                (uv[0] - center[0]) * scale[0],
+                (uv[1] - center[1]) * scale[1],
+            );
+            let distance = (dx * dx + dy * dy).sqrt();
             let shade = 1.0 - amount * smoothstep(radius - softness, radius + softness, distance);
-            [src[0] * shade, src[1] * shade, src[2] * shade, src[3]]
+            let toward = (1.0 - shade) * color[3];
+            let rgb = straight(src, 0.0001);
+            output([0, 1, 2].map(|c| mix(rgb[c], color[c], toward)), src[3])
         });
     }
 }

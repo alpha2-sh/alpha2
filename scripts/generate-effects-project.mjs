@@ -207,6 +207,17 @@ const EFFECTS = [
       },
     },
   ],
+  [
+    "vignette",
+    {
+      params: {
+        amount: float(0.8),
+        center: vec2([0.35, 0.6]),
+        roundness: float(1),
+        color: color([0.1, 0.2, 0.6, 1]),
+      },
+    },
+  ],
 ];
 
 /** @type {[string, EffectSettings?][]} */

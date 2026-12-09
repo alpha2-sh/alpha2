@@ -13,15 +13,7 @@ use crate::builtins::{
 
 pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
     vec![
-        simple_effect(
-            "vignette",
-            VIGNETTE,
-            vec![
-                float("amount", 0.45, 0.0, 1.0),
-                float("radius", 0.72, 0.0, 1.5),
-                float("softness", 0.45, 0.01, 1.0),
-            ],
-        ),
+        vignette_definition(),
         glow_definition(),
         simple_effect(
             "film-grain",
@@ -113,6 +105,21 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
             vec![float_step("radius", 0.004, 0.0, 0.015, 0.0005)],
         ),
     ]
+}
+
+fn vignette_definition() -> EffectDef {
+    simple_effect(
+        "vignette",
+        VIGNETTE,
+        vec![
+            float("amount", 0.45, 0.0, 1.0),
+            float("radius", 0.72, 0.0, 1.5),
+            float("softness", 0.45, 0.01, 1.0),
+            vec2_range("center", [0.5, 0.5], -0.5, 1.5, 0.01),
+            float("roundness", 0.0, 0.0, 1.0),
+            color("color", [0.0, 0.0, 0.0, 1.0]),
+        ],
+    )
 }
 
 /// A curved screen with scanlines, an aperture mask and darkened corners.

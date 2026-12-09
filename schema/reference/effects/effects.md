@@ -331,6 +331,9 @@ Vignette, in the group Stylize, version 1. Compose name: `vignette`.
 | `amount` | Amount | `float` | 0 to 1 | 0.01 | `0.45` | normalized | yes |  |
 | `radius` | Radius | `float` | 0 to 1.5 | 0.01 | `0.72` | normalized | yes |  |
 | `softness` | Softness | `float` | 0.01 to 1 | 0.01 | `0.45` | normalized | yes |  |
+| `center` | Center | `vec2` | -0.5 to 1.5 | 0.01 | `[0.5,0.5]` | normalized | yes |  |
+| `roundness` | Roundness | `float` | 0 to 1 | 0.01 | `0` | normalized | yes |  |
+| `color` | Color | `color` |  |  | `[0,0,0,1]` | color | yes |  |
 
 ## alpha2.effect.glow
 

@@ -345,6 +345,9 @@ export const BUILTIN_EFFECT_RULES: Readonly<
       amount: { type: "float", min: 0, max: 1 },
       radius: { type: "float", min: 0, max: 1.5 },
       softness: { type: "float", min: 0.009999999776482582, max: 1 },
+      center: { type: "vec2", min: -0.5, max: 1.5 },
+      roundness: { type: "float", min: 0, max: 1 },
+      color: { type: "color" },
     },
   },
   "alpha2.effect.glow": {
