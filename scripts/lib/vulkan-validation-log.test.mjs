@@ -139,6 +139,29 @@ test("the export run's FFmpeg messages are not known to the test suites", () => 
   ]);
 });
 
+test("the layer's missing shader cache file passes, a failed cache write fails", () => {
+  const missing = message(
+    "WARNING-cache-file-error",
+    "vkCreateDevice(): Cannot open shader validation cache at /c/shader_validation_cache-1000.bin for reading (it may not exist yet)",
+  );
+  const unwritable = message(
+    "WARNING-cache-file-error",
+    "vkDestroyDevice(): Cannot open shader validation cache at /c/shader_validation_cache-1000.bin for writing",
+  );
+  assert.deepEqual(
+    checkTestOutput(`${enabled}test a::first ... ${missing}ok\n`, TEST_KNOWN)
+      .problems,
+    [],
+  );
+  assert.deepEqual(
+    checkTestOutput(`${enabled}test a::first ... ${unwritable}ok\n`, TEST_KNOWN)
+      .problems,
+    [
+      "WARNING-cache-file-error: the layer cannot use its shader validation cache file (in a::first)",
+    ],
+  );
+});
+
 test("output without the layer's status report did not load the layer", () => {
   const { problems: found, layerLoaded } = checkTestOutput(
     "running 1 test\ntest a::first ... ok\n",

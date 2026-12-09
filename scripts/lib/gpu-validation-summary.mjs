@@ -63,7 +63,8 @@ export function defaultCrates(backend) {
  *   report: string,
  *   shaderValidation?: boolean,
  *   gpuBasedValidation?: boolean,
- * }} options
+ *   cacheDir?: string,
+ * }} options `cacheDir`: where the Vulkan layer keeps its shader validation cache.
  * @returns {NodeJS.ProcessEnv}
  */
 export function backendEnvironment(backend, options) {
@@ -83,9 +84,10 @@ export function backendEnvironment(backend, options) {
       VK_KHRONOS_VALIDATION_VALIDATE_SYNC: "true",
       VK_KHRONOS_VALIDATION_DEBUG_ACTION: "VK_DBG_LAYER_ACTION_LOG_MSG",
       VK_KHRONOS_VALIDATION_REPORT_FLAGS: "error,warn,perf,info",
-      // Parallel test binaries race writing the layer's shader cache file.
-      VK_KHRONOS_VALIDATION_CHECK_SHADERS_CACHING: "false",
     });
+    // The Khronos layer keeps its shader validation cache under XDG_CACHE_HOME.
+    if (options.cacheDir !== undefined)
+      environment.XDG_CACHE_HOME = options.cacheDir;
     // A log file named here would be truncated by each instance.
     delete environment.VK_KHRONOS_VALIDATION_LOG_FILENAME;
   } else if (backend === "metal") {

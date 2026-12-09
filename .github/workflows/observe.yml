@@ -386,8 +386,8 @@ jobs:
           status=0
           node scripts/test-gpu-validation.mjs --backend "$BACKEND" $CRATES 2>&1 |
             tee target/test-logs/validation.log || status=1
-          for log in target/gpu-validation/*.log; do
-            [ -f "$log" ] && cp "$log" "target/test-logs/validation.$(basename "$log")"
+          for log in target/gpu-validation/*/*.log; do
+            [ -f "$log" ] && cp "$log" "target/test-logs/validation.$(basename "$(dirname "$log")").$(basename "$log")"
           done
           exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -162,7 +162,14 @@ for (const { executable, directory, opensDevice } of binaries) {
   const name = basename(executable);
   const log = join(logs, `${name}.log`);
   const report = join(logs, `${name}.validation.jsonl`);
+  const cacheDir = join(
+    root,
+    "target/gpu-validation-cache",
+    basename(logs),
+    name,
+  );
   rmSync(report, { force: true });
+  if (backend === "vulkan") mkdirSync(cacheDir, { recursive: true });
   const fd = openSync(log, "w");
   const result = spawnSync(executable, testArgs, {
     cwd: directory,
@@ -172,6 +179,7 @@ for (const { executable, directory, opensDevice } of binaries) {
       report,
       shaderValidation,
       gpuBasedValidation,
+      cacheDir,
     }),
     stdio: ["ignore", fd, fd],
     timeout: TIMEOUT_MS,

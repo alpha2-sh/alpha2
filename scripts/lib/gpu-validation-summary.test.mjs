@@ -164,6 +164,24 @@ test("every backend validates and reports to the binary's file", () => {
   assert.equal(gl.LIBGL_ALWAYS_SOFTWARE, "1");
 });
 
+test("the Vulkan layer caches validated shaders in the given directory", () => {
+  const cached = backendEnvironment("vulkan", {
+    base: { XDG_CACHE_HOME: "/home/cache" },
+    platform: "linux",
+    report: "r.jsonl",
+    cacheDir: "/cache/vulkan-alpha2_render",
+  });
+  assert.equal(cached.XDG_CACHE_HOME, "/cache/vulkan-alpha2_render");
+  assert.equal(cached.VK_KHRONOS_VALIDATION_CHECK_SHADERS_CACHING, undefined);
+  const metal = backendEnvironment("metal", {
+    base: {},
+    platform: "darwin",
+    report: "m.jsonl",
+    cacheDir: "/cache/metal",
+  });
+  assert.equal(metal.XDG_CACHE_HOME, undefined);
+});
+
 test("the log directory names the backend and the driver or adapter", () => {
   assert.equal(
     logDirectory("/logs", "vulkan", {
