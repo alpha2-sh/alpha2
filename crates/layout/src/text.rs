@@ -141,6 +141,7 @@ pub fn text_spans(
             bytes,
             font_family: merged.font_family.clone(),
             font_weight: merged.font_weight,
+            synthesize_bold: !merged.font_synthesis_weight.is_none(),
             font_style: match merged.font_style {
                 FontStyle::Normal => alpha2_text::FontStyle::Normal,
                 FontStyle::Italic => alpha2_text::FontStyle::Italic,
@@ -337,6 +338,7 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
         font_family,
         letter_spacing,
         font_weight,
+        synthesize_bold,
         clamp,
         spans,
         advance_headroom,
@@ -379,6 +381,9 @@ fn feed_request(feed: &mut impl FnMut(&[u8]), request: &TextRasterRequest) {
         alpha2_media::EmojiPolicy::Color => {}
         alpha2_media::EmojiPolicy::Monochrome => feed(&[0xf9, 1]),
         alpha2_media::EmojiPolicy::Replace => feed(&[0xf9, 2]),
+    }
+    if *synthesize_bold {
+        feed(&[0xe5]);
     }
     if let Some(clamp) = clamp {
         feed(&[0xfc]);
@@ -447,6 +452,7 @@ fn feed_spans(feed: &mut impl FnMut(&[u8]), spans: &[alpha2_text::TextSpan]) {
             bytes,
             font_family,
             font_weight,
+            synthesize_bold,
             font_style,
             font_size,
             letter_spacing,
@@ -483,6 +489,9 @@ fn feed_spans(feed: &mut impl FnMut(&[u8]), spans: &[alpha2_text::TextSpan]) {
             None => feed(&[0]),
         }
         feed(&[u8::from(*underline), u8::from(*line_through)]);
+        if *synthesize_bold {
+            feed(&[0xe5]);
+        }
         if let Some(background) = background {
             feed(&[0xec]);
             feed(&background.color);
@@ -631,6 +640,29 @@ fn feed_look(feed: &mut impl FnMut(&[u8]), strokes: &[TextStroke], shadows: &[Te
     }
 }
 
+/// Feeds a text's run styles, their shadows and the length of its generated runs, when it has
+/// any.
+fn feed_runs(feed: &mut impl FnMut(&[u8]), text: &TextAt<'_>, style: &TextStyle) {
+    if text.content.has_run_styles() {
+        feed_spans(feed, &text_spans(text, style, 1.0));
+        feed_run_shadows(feed, &run_casters(text, style, 1.0).1);
+    }
+    let generated = generated_bytes(&text.content);
+    if generated > 0 {
+        feed(&[0xe4]);
+        feed(&generated.to_le_bytes());
+    }
+}
+
+fn generated_bytes(content: &alpha2_model::TextContent) -> usize {
+    content
+        .runs()
+        .iter()
+        .filter(|run| run.generated)
+        .map(|run| run.text.len())
+        .sum()
+}
+
 /// A text's identity at a render size: the text, its runs' styles and sampled scales, its style
 /// and the size, hashed with FNV-1a. A text without run styles keys as its plain string. Never
 /// zero.
@@ -645,6 +677,7 @@ pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 
         line_height,
         letter_spacing,
         font_weight,
+        font_synthesis_weight,
         font_style,
         underline,
         line_through,
@@ -709,13 +742,13 @@ pub fn text_key(text: &TextAt<'_>, style: &TextStyle, size: PictureSize) -> u64 
     if !font_style.is_normal() {
         feed(&[0xf3, *font_style as u8]);
     }
+    if !font_synthesis_weight.is_none() {
+        feed(&[0xe5]);
+    }
     if *underline || *line_through {
         feed(&[0xf4, u8::from(*underline), u8::from(*line_through)]);
     }
-    if text.content.has_run_styles() {
-        feed_spans(&mut feed, &text_spans(text, style, 1.0));
-        feed_run_shadows(&mut feed, &run_casters(text, style, 1.0).1);
-    }
+    feed_runs(&mut feed, text, style);
     if let Some(highlight) = highlight {
         feed_highlight(&mut feed, highlight);
     }
@@ -953,6 +986,7 @@ pub fn text_request_at(
         font_family: style.font_family.clone(),
         letter_spacing: style.letter_spacing * font_size,
         font_weight: style.font_weight,
+        synthesize_bold: !style.font_synthesis_weight.is_none(),
         clamp: style
             .line_clamp
             .as_ref()

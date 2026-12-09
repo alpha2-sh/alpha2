@@ -164,8 +164,11 @@ impl IndexedCaptions {
     pub(crate) fn new(
         track_id: TrackId,
         track_order: usize,
-        captions: alpha2_model::Captions,
+        mut captions: alpha2_model::Captions,
     ) -> Self {
+        if let Some(label) = &captions.speaker_label {
+            label.apply(&mut captions.cues);
+        }
         let mut styles = vec![captions.style.clone()];
         let mut by_name = std::collections::BTreeMap::<&str, usize>::new();
         let mut cue_styles = Vec::with_capacity(captions.cues.len());

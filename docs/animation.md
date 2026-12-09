@@ -14,6 +14,8 @@ An animated value is an object with a `mode`:
 | `path` | a position a fraction of the way along a path (see [Positions](#positions)) |
 | `data` | a channel of a data set, followed at render time |
 
+A mask's path (a clip's `masks` or a `shape_mask` node's) also takes a `data` form that names `channels` instead of one `channel`: 3 to 64 distinct channels of a `points` set, one vertex each, joined by straight segments and joined back to the first when `closed`. Each vertex reads its channel as a position bound with the path's `data`, `via` and `space` would, and `bake` writes the path as path keyframes.
+
 A keyframe is `{ "time", "value", "interpolation" }`. `time` is in ticks on the clock of whatever holds the value: timeline time for a clip's `visual`, masks and transitions and for bus settings, composition time for an effect node's parameters, picture time for shapes and layout generators. On a keyframe the value is exactly the keyframe's `value`, whatever the curve.
 
 ## Interpolation

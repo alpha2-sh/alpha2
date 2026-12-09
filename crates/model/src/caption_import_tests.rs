@@ -7,6 +7,7 @@ fn run(text: &str, class: &[&str]) -> TextRun {
         class: class.iter().map(|&name| name.into()).collect(),
         time: None,
         style: None,
+        generated: false,
     }
 }
 
@@ -155,6 +156,7 @@ fn a_cue_later_than_a_project_holds_is_skipped() {
             );
             track.captions = Some(crate::Captions {
                 from_words: None,
+                speaker_label: None,
                 style: crate::TextStyle::default(),
                 styles: std::collections::BTreeMap::new(),
                 cues: row,
@@ -304,6 +306,7 @@ fn a_row_holds_no_more_cues_than_a_caption_track() {
         );
         track.captions = Some(crate::Captions {
             from_words: None,
+            speaker_label: None,
             style: crate::TextStyle::default(),
             styles: std::collections::BTreeMap::new(),
             cues: row,
@@ -557,6 +560,7 @@ fn webvtt_inline_timestamps_become_timed_runs() {
             end: ms(end),
         }),
         style: None,
+        generated: false,
     };
     assert_eq!(
         imported.cues[0].text,

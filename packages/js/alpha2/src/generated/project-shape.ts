@@ -23,6 +23,52 @@ export const PROJECT_SHAPE: unknown = {
         { const: "stretch", type: "string" },
       ],
     },
+    AnimatedPath: {
+      oneOf: [
+        {
+          additionalProperties: false,
+          properties: {
+            mode: { const: "constant", type: "string" },
+            value: { $ref: "#/$defs/Path" },
+          },
+          required: ["mode", "value"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            keyframes: {
+              items: { $ref: "#/$defs/Keyframe_Path" },
+              maxItems: 100000,
+              type: "array",
+            },
+            mode: { const: "keyframes", type: "string" },
+          },
+          required: ["mode", "keyframes"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            channels: {
+              items: { type: "string" },
+              maxItems: 64,
+              minItems: 3,
+              type: "array",
+            },
+            closed: { type: "boolean" },
+            data: { $ref: "#/$defs/DataSetId" },
+            mode: { const: "data", type: "string" },
+            space: { anyOf: [{ $ref: "#/$defs/DataSpace" }, { type: "null" }] },
+            via: { anyOf: [{ $ref: "#/$defs/DataVia" }, { type: "null" }] },
+          },
+          required: ["mode", "data", "channels"],
+          type: "object",
+        },
+      ],
+    },
     AnimatedPoint: {
       oneOf: [
         {
@@ -103,6 +149,7 @@ export const PROJECT_SHAPE: unknown = {
           properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
+            measure: { $ref: "#/$defs/DataMeasure" },
             mode: { const: "data", type: "string" },
             offset: {
               items: { format: "float", type: "number" },
@@ -164,6 +211,7 @@ export const PROJECT_SHAPE: unknown = {
           properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
+            measure: { $ref: "#/$defs/DataMeasure" },
             mode: { const: "data", type: "string" },
             offset: {
               items: { format: "float", type: "number" },
@@ -225,6 +273,7 @@ export const PROJECT_SHAPE: unknown = {
           properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
+            measure: { $ref: "#/$defs/DataMeasure" },
             mode: { const: "data", type: "string" },
             offset: {
               items: { format: "float", type: "number" },
@@ -272,6 +321,7 @@ export const PROJECT_SHAPE: unknown = {
           properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
+            measure: { $ref: "#/$defs/DataMeasure" },
             mode: { const: "data", type: "string" },
             offset: {
               items: { format: "float", type: "number" },
@@ -602,6 +652,9 @@ export const PROJECT_SHAPE: unknown = {
         },
         from_words: {
           anyOf: [{ $ref: "#/$defs/CaptionsFromWords" }, { type: "null" }],
+        },
+        speaker_label: {
+          anyOf: [{ $ref: "#/$defs/SpeakerLabel" }, { type: "null" }],
         },
         style: {
           $ref: "#/$defs/TextStyle",
@@ -945,6 +998,12 @@ export const PROJECT_SHAPE: unknown = {
       },
       required: ["start", "end"],
       type: "object",
+    },
+    DataMeasure: {
+      oneOf: [
+        { const: "position", type: "string" },
+        { const: "extent", type: "string" },
+      ],
     },
     DataRemap: {
       additionalProperties: false,
@@ -1429,6 +1488,12 @@ export const PROJECT_SHAPE: unknown = {
         { const: "normal", type: "string" },
         { const: "italic", type: "string" },
         { const: "oblique", type: "string" },
+      ],
+    },
+    FontSynthesis: {
+      oneOf: [
+        { const: "none", type: "string" },
+        { const: "auto", type: "string" },
       ],
     },
     FrameInterpolation: {
@@ -1927,34 +1992,6 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
-    Keyframed_Path: {
-      oneOf: [
-        {
-          additionalProperties: false,
-          properties: {
-            mode: { const: "constant", type: "string" },
-            value: { $ref: "#/$defs/Path" },
-          },
-          required: ["mode", "value"],
-          type: "object",
-        },
-        {
-          additionalProperties: false,
-          properties: {
-            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
-            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
-            keyframes: {
-              items: { $ref: "#/$defs/Keyframe_Path" },
-              maxItems: 100000,
-              type: "array",
-            },
-            mode: { const: "keyframes", type: "string" },
-          },
-          required: ["mode", "keyframes"],
-          type: "object",
-        },
-      ],
-    },
     Keyframed_Rgba: {
       oneOf: [
         {
@@ -2095,6 +2132,18 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
+    LabelPlacement: {
+      oneOf: [
+        { const: "inline", type: "string" },
+        { const: "line", type: "string" },
+      ],
+    },
+    LabelWhen: {
+      oneOf: [
+        { const: "always", type: "string" },
+        { const: "change", type: "string" },
+      ],
+    },
     LayoutBorder: {
       additionalProperties: false,
       properties: {
@@ -2120,6 +2169,18 @@ export const PROJECT_SHAPE: unknown = {
         min: { $ref: "#/$defs/LayoutSize" },
       },
       required: ["min"],
+      type: "object",
+    },
+    LayoutImage: {
+      additionalProperties: false,
+      properties: {
+        fit: { anyOf: [{ $ref: "#/$defs/ObjectFit" }, { type: "null" }] },
+        input: { type: "string" },
+        position: {
+          anyOf: [{ $ref: "#/$defs/Animated_Vec2" }, { type: "null" }],
+        },
+      },
+      required: ["input"],
       type: "object",
     },
     LayoutInset: {
@@ -2202,6 +2263,9 @@ export const PROJECT_SHAPE: unknown = {
         font_size_fit: {
           anyOf: [{ $ref: "#/$defs/LayoutFontSizeFit" }, { type: "null" }],
         },
+        font_synthesis_weight: {
+          anyOf: [{ $ref: "#/$defs/FontSynthesis" }, { type: "null" }],
+        },
         font_weight: {
           format: "uint16",
           maximum: 65535,
@@ -2235,6 +2299,7 @@ export const PROJECT_SHAPE: unknown = {
         height: {
           anyOf: [{ $ref: "#/$defs/Keyframed_LayoutLength" }, { type: "null" }],
         },
+        image: { anyOf: [{ $ref: "#/$defs/LayoutImage" }, { type: "null" }] },
         inset: { anyOf: [{ $ref: "#/$defs/LayoutInset" }, { type: "null" }] },
         justify_content: {
           anyOf: [{ $ref: "#/$defs/JustifyContent" }, { type: "null" }],
@@ -2305,7 +2370,7 @@ export const PROJECT_SHAPE: unknown = {
         },
         text_animators: {
           items: { $ref: "#/$defs/TextAnimator" },
-          maxItems: 8,
+          maxItems: 16,
           type: "array",
         },
         translate: {
@@ -2579,6 +2644,9 @@ export const PROJECT_SHAPE: unknown = {
             frame_interpolation: { $ref: "#/$defs/FrameInterpolation" },
             source_id: { $ref: "#/$defs/SourceId" },
             start: { $ref: "#/$defs/MediaTime", default: 0 },
+            time_map: {
+              anyOf: [{ $ref: "#/$defs/NodeTimeMap" }, { type: "null" }],
+            },
             type: { const: "media", type: "string" },
           },
           required: ["type", "source_id"],
@@ -2588,6 +2656,13 @@ export const PROJECT_SHAPE: unknown = {
           additionalProperties: false,
           properties: {
             generator: { $ref: "#/$defs/Generator" },
+            inputs: {
+              additionalProperties: {
+                anyOf: [{ $ref: "#/$defs/NodeId" }, { type: "null" }],
+              },
+              maxProperties: 8,
+              type: "object",
+            },
             type: { const: "generator", type: "string" },
           },
           required: ["type", "generator"],
@@ -2772,6 +2847,29 @@ export const PROJECT_SHAPE: unknown = {
           required: ["type", "offset"],
           type: "object",
         },
+      ],
+    },
+    NodeTimeMap: {
+      additionalProperties: false,
+      properties: {
+        after: { $ref: "#/$defs/Extrapolation" },
+        before: { $ref: "#/$defs/Extrapolation" },
+        keyframes: {
+          items: { $ref: "#/$defs/TimeKeyframe" },
+          maxItems: 100000,
+          type: "array",
+        },
+      },
+      required: ["keyframes"],
+      type: "object",
+    },
+    ObjectFit: {
+      oneOf: [
+        { const: "fill", type: "string" },
+        { const: "contain", type: "string" },
+        { const: "cover", type: "string" },
+        { const: "none", type: "string" },
+        { const: "scale_down", type: "string" },
       ],
     },
     Orient: {
@@ -3024,6 +3122,15 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
+    RangeOrder: {
+      oneOf: [
+        { const: "forward", type: "string" },
+        { const: "reverse", type: "string" },
+        { const: "from_center", type: "string" },
+        { const: "from_edges", type: "string" },
+        { const: "random", type: "string" },
+      ],
+    },
     RangeShape: {
       oneOf: [
         { const: "square", type: "string" },
@@ -3157,7 +3264,7 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
-            path: { $ref: "#/$defs/Keyframed_Path" },
+            path: { $ref: "#/$defs/AnimatedPath" },
             type: { const: "path", type: "string" },
           },
           required: ["type", "path"],
@@ -3253,7 +3360,7 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
-            path: { $ref: "#/$defs/Keyframed_Path" },
+            path: { $ref: "#/$defs/AnimatedPath" },
             type: { const: "path", type: "string" },
           },
           required: ["type", "path"],
@@ -3368,6 +3475,16 @@ export const PROJECT_SHAPE: unknown = {
       type: "object",
     },
     SourceId: { minLength: 1, type: "string" },
+    SpeakerLabel: {
+      additionalProperties: false,
+      properties: {
+        placement: { $ref: "#/$defs/LabelPlacement" },
+        style: { $ref: "#/$defs/TextRunStyle" },
+        text: { type: "string" },
+        when: { $ref: "#/$defs/LabelWhen" },
+      },
+      type: "object",
+    },
     Spread: {
       oneOf: [
         { const: "pad", type: "string" },
@@ -3473,6 +3590,9 @@ export const PROJECT_SHAPE: unknown = {
         scale: { anyOf: [{ $ref: "#/$defs/Animated_Vec2" }, { type: "null" }] },
         stroke: {
           anyOf: [{ $ref: "#/$defs/Keyframed_Rgba" }, { type: "null" }],
+        },
+        stroke_width: {
+          anyOf: [{ $ref: "#/$defs/Animated_float" }, { type: "null" }],
         },
         tracking: {
           anyOf: [{ $ref: "#/$defs/Animated_float" }, { type: "null" }],
@@ -3635,6 +3755,9 @@ export const PROJECT_SHAPE: unknown = {
         font_style: {
           anyOf: [{ $ref: "#/$defs/FontStyle" }, { type: "null" }],
         },
+        font_synthesis_weight: {
+          anyOf: [{ $ref: "#/$defs/FontSynthesis" }, { type: "null" }],
+        },
         font_weight: {
           format: "uint16",
           maximum: 65535,
@@ -3667,6 +3790,7 @@ export const PROJECT_SHAPE: unknown = {
               default: { mode: "constant", value: 1 },
             },
             based_on: { $ref: "#/$defs/TextUnit", default: "characters" },
+            easing: { $ref: "#/$defs/Easing" },
             end: {
               $ref: "#/$defs/Animated_float",
               default: { mode: "constant", value: 100 },
@@ -3674,6 +3798,13 @@ export const PROJECT_SHAPE: unknown = {
             offset: {
               $ref: "#/$defs/Animated_float",
               default: { mode: "constant", value: 0 },
+            },
+            order: { $ref: "#/$defs/RangeOrder" },
+            seed: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
             },
             shape: { $ref: "#/$defs/RangeShape", default: "square" },
             start: {
@@ -3706,6 +3837,89 @@ export const PROJECT_SHAPE: unknown = {
           required: ["type", "class"],
           type: "object",
         },
+        {
+          additionalProperties: false,
+          properties: {
+            amount: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 1 },
+            },
+            based_on: { $ref: "#/$defs/TextUnit", default: "characters" },
+            offset: {
+              default: 0,
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            step: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            type: { const: "nth", type: "string" },
+          },
+          required: ["type", "step"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            based_on: { $ref: "#/$defs/TextUnit", default: "characters" },
+            max: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 1 },
+            },
+            min: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 0 },
+            },
+            phase: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 0 },
+            },
+            type: { const: "wave", type: "string" },
+            waveform: { $ref: "#/$defs/TextWaveform", default: "sine" },
+            wavelength: { format: "float", type: "number" },
+          },
+          required: ["type", "wavelength"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            based_on: { $ref: "#/$defs/TextUnit", default: "characters" },
+            correlation: { default: 0.5, format: "float", type: "number" },
+            max_amount: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 1 },
+            },
+            min_amount: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: -1 },
+            },
+            seed: {
+              default: 0,
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
+            },
+            spatial_phase: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 0 },
+            },
+            temporal_phase: {
+              $ref: "#/$defs/Animated_float",
+              default: { mode: "constant", value: 0 },
+            },
+            type: { const: "wiggly", type: "string" },
+            wiggles_per_second: { default: 2, format: "float", type: "number" },
+          },
+          required: ["type"],
+          type: "object",
+        },
       ],
     },
     TextShadow: {
@@ -3736,7 +3950,7 @@ export const PROJECT_SHAPE: unknown = {
         animator_pivot: { $ref: "#/$defs/Vec2" },
         animators: {
           items: { $ref: "#/$defs/TextAnimator" },
-          maxItems: 8,
+          maxItems: 16,
           type: "array",
         },
         background: {
@@ -3756,6 +3970,7 @@ export const PROJECT_SHAPE: unknown = {
           anyOf: [{ $ref: "#/$defs/FontSizeFit" }, { type: "null" }],
         },
         font_style: { $ref: "#/$defs/FontStyle" },
+        font_synthesis_weight: { $ref: "#/$defs/FontSynthesis" },
         font_weight: {
           default: 400,
           format: "uint16",
@@ -3800,7 +4015,7 @@ export const PROJECT_SHAPE: unknown = {
         animator_pivot: { anyOf: [{ $ref: "#/$defs/Vec2" }, { type: "null" }] },
         animators: {
           items: { $ref: "#/$defs/TextAnimator" },
-          maxItems: 8,
+          maxItems: 16,
           type: ["array", "null"],
         },
         background: {
@@ -3814,6 +4029,9 @@ export const PROJECT_SHAPE: unknown = {
         },
         font_style: {
           anyOf: [{ $ref: "#/$defs/FontStyle" }, { type: "null" }],
+        },
+        font_synthesis_weight: {
+          anyOf: [{ $ref: "#/$defs/FontSynthesis" }, { type: "null" }],
         },
         font_weight: {
           format: "uint16",
@@ -3853,6 +4071,14 @@ export const PROJECT_SHAPE: unknown = {
         { const: "characters_excluding_spaces", type: "string" },
         { const: "words", type: "string" },
         { const: "lines", type: "string" },
+      ],
+    },
+    TextWaveform: {
+      oneOf: [
+        { const: "sine", type: "string" },
+        { const: "triangle", type: "string" },
+        { const: "square", type: "string" },
+        { const: "sawtooth", type: "string" },
       ],
     },
     TimeKeyframe: {
@@ -4176,7 +4402,7 @@ export const PROJECT_SHAPE: unknown = {
     data: {
       default: [],
       items: { $ref: "#/$defs/DataSet" },
-      maxItems: 256,
+      maxItems: 1024,
       type: "array",
     },
     effect_resources: {

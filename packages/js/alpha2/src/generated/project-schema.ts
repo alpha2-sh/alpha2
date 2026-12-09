@@ -114,7 +114,7 @@ export const MAX_DATA_SCALAR = 1000000000;
 export const MAX_DATA_SCALE = 1000;
 
 /** Mirrors `alpha2_model::MAX_DATA_SETS`. */
-export const MAX_DATA_SETS = 256;
+export const MAX_DATA_SETS = 1024;
 
 /** Mirrors `alpha2_model::MAX_DATA_VALUES`. */
 export const MAX_DATA_VALUES = 4000000;
@@ -181,6 +181,9 @@ export const MAX_FRAME_INLINED_NODES = 65536;
 
 /** Mirrors `alpha2_model::MAX_GAIN`. */
 export const MAX_GAIN = 16;
+
+/** Mirrors `alpha2_model::MAX_GENERATOR_INPUTS`. */
+export const MAX_GENERATOR_INPUTS = 8;
 
 /** Mirrors `alpha2_model::MAX_GRADIENT_STOPS`. */
 export const MAX_GRADIENT_STOPS = 16;
@@ -266,6 +269,9 @@ export const MAX_MERGE_LAYERS = 32;
 /** Mirrors `alpha2_model::MAX_MOTION_PATH_VERTICES`. */
 export const MAX_MOTION_PATH_VERTICES = 256;
 
+/** Mirrors `alpha2_model::MAX_NTH_STEP`. */
+export const MAX_NTH_STEP = 4096;
+
 /** Mirrors `alpha2_model::MAX_PATH_SUBPATHS`. */
 export const MAX_PATH_SUBPATHS = 256;
 
@@ -323,6 +329,9 @@ export const MAX_SHUTTER_PHASE_DEGREES = 360;
 /** Mirrors `alpha2_model::MAX_SHUTTER_SAMPLES`. */
 export const MAX_SHUTTER_SAMPLES = 64;
 
+/** Mirrors `alpha2_model::MAX_SPEAKER_LABEL_BYTES`. */
+export const MAX_SPEAKER_LABEL_BYTES = 256;
+
 /** Mirrors `alpha2_model::MAX_SUPPLIED_FILES`. */
 export const MAX_SUPPLIED_FILES = 1024;
 
@@ -333,7 +342,7 @@ export const MAX_SUPPLIED_NAME_BYTES = 512;
 export const MAX_SVG_DOCUMENT_BYTES = 33554432;
 
 /** Mirrors `alpha2_model::MAX_TEXT_ANIMATORS`. */
-export const MAX_TEXT_ANIMATORS = 8;
+export const MAX_TEXT_ANIMATORS = 16;
 
 /** Mirrors `alpha2_model::MAX_TEXT_BORDER_WIDTH`. */
 export const MAX_TEXT_BORDER_WIDTH = 0.5;
@@ -391,6 +400,9 @@ export const MAX_TRACKS = 256;
 
 /** Mirrors `alpha2_model::MAX_TRANSITIONS_PER_TRACK`. */
 export const MAX_TRANSITIONS_PER_TRACK = 4096;
+
+/** Mirrors `alpha2_model::MAX_WIGGLES_PER_SECOND`. */
+export const MAX_WIGGLES_PER_SECOND = 100;
 
 /** Mirrors `alpha2_model::MIN_ASPECT_RATIO`. */
 export const MIN_ASPECT_RATIO = 0.0001;
@@ -523,6 +535,12 @@ export const DATA_INTERPOLATION_VALUES: readonly DataInterpolation[] = [
   "linear",
 ];
 
+/** Every {@link DataMeasure}, in the model's order. */
+export const DATA_MEASURE_VALUES: readonly DataMeasure[] = [
+  "position",
+  "extent",
+];
+
 /** Every {@link DataSpace}, in the model's order. */
 export const DATA_SPACE_VALUES: readonly DataSpace[] = ["picture", "canvas"];
 
@@ -592,6 +610,9 @@ export const FONT_STYLE_VALUES: readonly FontStyle[] = [
   "oblique",
 ];
 
+/** Every {@link FontSynthesis}, in the model's order. */
+export const FONT_SYNTHESIS_VALUES: readonly FontSynthesis[] = ["none", "auto"];
+
 /** Every {@link FrameInterpolation}, in the model's order. */
 export const FRAME_INTERPOLATION_VALUES: readonly FrameInterpolation[] = [
   "hold",
@@ -628,6 +649,15 @@ export const JUSTIFY_CONTENT_VALUES: readonly JustifyContent[] = [
   "space_around",
   "space_evenly",
 ];
+
+/** Every {@link LabelPlacement}, in the model's order. */
+export const LABEL_PLACEMENT_VALUES: readonly LabelPlacement[] = [
+  "inline",
+  "line",
+];
+
+/** Every {@link LabelWhen}, in the model's order. */
+export const LABEL_WHEN_VALUES: readonly LabelWhen[] = ["always", "change"];
 
 /** Every {@link LineCap}, in the model's order. */
 export const LINE_CAP_VALUES: readonly LineCap[] = ["butt", "round", "square"];
@@ -683,6 +713,15 @@ export const MISSING_FRAMES_VALUES: readonly MissingFrames[] = [
   "blank",
 ];
 
+/** Every {@link ObjectFit}, in the model's order. */
+export const OBJECT_FIT_VALUES: readonly ObjectFit[] = [
+  "fill",
+  "contain",
+  "cover",
+  "none",
+  "scale_down",
+];
+
 /** Every {@link Orient}, in the model's order. */
 export const ORIENT_VALUES: readonly Orient[] = ["none", "path"];
 
@@ -697,6 +736,15 @@ export const POLYSTAR_KIND_VALUES: readonly PolystarKind[] = [
 
 /** Every {@link Position}, in the model's order. */
 export const POSITION_VALUES: readonly Position[] = ["relative", "absolute"];
+
+/** Every {@link RangeOrder}, in the model's order. */
+export const RANGE_ORDER_VALUES: readonly RangeOrder[] = [
+  "forward",
+  "reverse",
+  "from_center",
+  "from_edges",
+  "random",
+];
 
 /** Every {@link RangeShape}, in the model's order. */
 export const RANGE_SHAPE_VALUES: readonly RangeShape[] = [
@@ -758,6 +806,14 @@ export const TEXT_UNIT_VALUES: readonly TextUnit[] = [
   "characters_excluding_spaces",
   "words",
   "lines",
+];
+
+/** Every {@link TextWaveform}, in the model's order. */
+export const TEXT_WAVEFORM_VALUES: readonly TextWaveform[] = [
+  "sine",
+  "triangle",
+  "square",
+  "sawtooth",
 ];
 
 /** Every {@link TrackKind}, in the model's order. */
@@ -914,6 +970,11 @@ export type Animated<T> =
        */
       readonly data: DataSetId;
       /**
+       * Whether a point is read as a position or as a width and height (points only; an extent
+       * takes no `offset`).
+       */
+      readonly measure?: DataMeasure;
+      /**
        * A channel of a data set, followed at render time.
        */
       readonly mode: "data";
@@ -932,6 +993,69 @@ export type Animated<T> =
       /**
        * The reader whose time map gives source time: required for a source-anchored set,
        * forbidden for a timeline-anchored one.
+       */
+      readonly via?: DataVia | null;
+    };
+
+/**
+ * A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.
+ */
+export type AnimatedPath =
+  | {
+      /**
+       * A value without animation.
+       */
+      readonly mode: "constant";
+      /**
+       * Value used at every timestamp.
+       */
+      readonly value: Path;
+    }
+  | {
+      /**
+       * What the value does after the last keyframe.
+       */
+      readonly after?: ExtrapolationWithoutOffset;
+      /**
+       * What the value does before the first keyframe.
+       */
+      readonly before?: ExtrapolationWithoutOffset;
+      /**
+       * Strictly ascending keyframes.
+       */
+      readonly keyframes: readonly Keyframe<Path>[];
+      /**
+       * Values evaluated from their keyframe sequence.
+       */
+      readonly mode: "keyframes";
+    }
+  | {
+      /**
+       * The vertices' channels in order, distinct.
+       */
+      readonly channels: readonly string[];
+      /**
+       * Whether a segment joins the last vertex back to the first.
+       */
+      readonly closed?: boolean;
+      /**
+       * The data set, a `points` one.
+       */
+      readonly data: DataSetId;
+      /**
+       * A path that follows channels of a `points` data set at render time, one vertex per channel
+       * joined by straight segments: the `data` mode of a mask's path geometry.
+       *
+       * Each vertex reads its channel as a position bound with the same `data`, `via` and `space`
+       * would, so it holds through lost samples and follows the reader's time map.
+       */
+      readonly mode: "data";
+      /**
+       * Where the vertices are read, as for a point.
+       */
+      readonly space?: DataSpace | null;
+      /**
+       * The reader whose time map gives source time, as for a point.
        */
       readonly via?: DataVia | null;
     };
@@ -1031,6 +1155,11 @@ export type AnimatedPoint =
        * The data set, a `points` or `scalars` one.
        */
       readonly data: DataSetId;
+      /**
+       * Whether a point is read as a position or as a width and height (points only; an extent
+       * takes no `offset`).
+       */
+      readonly measure?: DataMeasure;
       /**
        * A channel of a data set, followed at render time.
        */
@@ -1537,6 +1666,10 @@ export interface Captions {
    */
   readonly from_words?: CaptionsFromWords | null;
   /**
+   * Text drawn before the text of cues that name a speaker, derived cues included.
+   */
+  readonly speaker_label?: SpeakerLabel | null;
+  /**
    * The style every cue starts from.
    */
   readonly style?: TextStyle;
@@ -2011,6 +2144,11 @@ export interface DataInterval {
    */
   readonly start: MediaTime;
 }
+
+/**
+ * What a bound point is read as.
+ */
+export type DataMeasure = "position" | "extent";
 
 /**
  * A linear map from `input` to `output`, clamped to `output`.
@@ -2559,6 +2697,11 @@ export interface FontSizeFit {
 export type FontStyle = "normal" | "italic" | "oblique";
 
 /**
+ * Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.
+ */
+export type FontSynthesis = "none" | "auto";
+
+/**
  * What is shown at a source time between two frames of a video source.
  */
 export type FrameInterpolation = "hold" | "mix";
@@ -2859,6 +3002,16 @@ export type Keyframed<T> =
     };
 
 /**
+ * Where a `SpeakerLabel` goes.
+ */
+export type LabelPlacement = "inline" | "line";
+
+/**
+ * Which cues a `SpeakerLabel` labels; a cue without a speaker never is.
+ */
+export type LabelWhen = "always" | "change";
+
+/**
  * A border inside the border box, as wide on every side.
  */
 export interface LayoutBorder {
@@ -2905,6 +3058,33 @@ export interface LayoutFontSizeFit {
 }
 
 /**
+ * A box's picture: an input of the generator node the layout belongs to, sized and placed in
+ * the box's content box as CSS `object-fit` and `object-position` place a replaced element's
+ * content, and cut off at the content box.
+ *
+ * The picture's natural size is its media source's displayed size in project pixels when the
+ * input is a `media` node of a video or image source whose fingerprint records it, and the
+ * canvas otherwise. A box with an auto width or height takes it from the natural size, through
+ * the natural aspect ratio when the other side is known.
+ */
+export interface LayoutImage {
+  /**
+   * How the picture is sized in the content box. Default `fill`.
+   */
+  readonly fit?: ObjectFit | null;
+  /**
+   * The name of the input of the generator node that is shown: a key of its `inputs`.
+   */
+  readonly input: string;
+  /**
+   * Where the sized picture lies in the content box, as CSS `object-position` in fractions:
+   * the point at this fraction of the picture lies on the point at this fraction of the
+   * content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centred.
+   */
+  readonly position?: Animated<Vec2> | null;
+}
+
+/**
  * Where an absolute box lies in its parent's padding box. A missing side is auto; with
  * neither `left` nor `right`, the box keeps its flow position on that axis.
  */
@@ -2936,7 +3116,8 @@ export type LayoutLength = number | string;
  * One box of a layout tree.
  *
  * A box lays its children out by flexbox (the default) or grid. It is a container with
- * children, a leaf with text or shape content, and empty otherwise (a spacer or decoration).
+ * children, a leaf with text, shape or image content, and empty otherwise (a spacer or
+ * decoration).
  * Each box draws background, then border, then content. Boxes draw in document order;
  * reversed directions and grid placement move them but do not change paint order.
  */
@@ -3040,6 +3221,11 @@ export interface LayoutNode {
    */
   readonly font_size_fit?: LayoutFontSizeFit | null;
   /**
+   * Whether a bold the faces lack is drawn, as a text style's `font_synthesis_weight`.
+   * Inherited; the root's is `none`.
+   */
+  readonly font_synthesis_weight?: FontSynthesis | null;
+  /**
    * The weight in `[1, 1000]` used to match the family's faces, as a text style's
    * `font_weight`. Not animated. Inherited; the root's is 400.
    */
@@ -3082,6 +3268,11 @@ export interface LayoutNode {
    * Border-box height. `None` is auto.
    */
   readonly height?: Keyframed<LayoutLength> | null;
+  /**
+   * A picture drawn in the box's content box, as CSS draws a replaced element such as an
+   * `<img>`. Not with `children`, `text` or `shape`, and no container field.
+   */
+  readonly image?: LayoutImage | null;
   /**
    * Where an `absolute` box lies in its parent's padding box.
    */
@@ -3573,14 +3764,19 @@ export type NodeOp =
        */
       readonly source_id: SourceId;
       /**
-       * Source time shown at composition time zero. Non-negative.
+       * Source time shown at composition time zero. Non-negative; zero with a `time_map`.
        *
        * @defaultValue `0`
        */
       readonly start?: MediaTime;
       /**
-       * Another visual source, read at `start` plus the composition time. Adds no sound to the
-       * mix.
+       * Source time keyed over composition time, in place of `start`; for a composition
+       * source, the time its composition is drawn at.
+       */
+      readonly time_map?: NodeTimeMap | null;
+      /**
+       * Another visual source, read at `start` plus the composition time, or at the source time
+       * its `time_map` names. Adds no sound to the mix.
        */
       readonly type: "media";
     }
@@ -3589,6 +3785,12 @@ export type NodeOp =
        * What is drawn.
        */
       readonly generator: Generator;
+      /**
+       * The images a layout generator's image boxes show, by the names the boxes give; at
+       * most `MAX_GENERATOR_INPUTS`. Only the names an image box shows are drawn, so the
+       * others may be left unconnected.
+       */
+      readonly inputs?: Readonly<Record<string, NodeId | null>>;
       /**
        * A picture the engine draws.
        */
@@ -3800,6 +4002,33 @@ export type NodeOp =
        */
       readonly type: "time_offset";
     };
+
+/**
+ * Source time keyed over composition time: a media node's time remap.
+ *
+ * Linear keys give a speed, a hold key a freeze, a `repeat` end a loop, and falling source
+ * times reverse play. The node shows the curve's value rounded down to a tick and held at
+ * zero or later; a value bound to data read through the node follows the curve too.
+ */
+export interface NodeTimeMap {
+  /**
+   * What the curve does from the last keyframe on.
+   */
+  readonly after?: Extrapolation;
+  /**
+   * What the curve does before the first keyframe.
+   */
+  readonly before?: Extrapolation;
+  /**
+   * 1 to `MAX_KEYFRAMES` keyframes, strictly ascending in time.
+   */
+  readonly keyframes: readonly TimeKeyframe[];
+}
+
+/**
+ * How a box's picture is sized in its content box, as CSS `object-fit`.
+ */
+export type ObjectFit = "fill" | "contain" | "cover" | "none" | "scale_down";
 
 /**
  * How a transform turns with its position.
@@ -4149,6 +4378,13 @@ export type ProviderSource =
     };
 
 /**
+ * The order a Range selector counts units in: each unit takes a rank, and the range runs over
+ * ranks, so units of one rank are selected alike.
+ */
+export type RangeOrder =
+  "forward" | "reverse" | "from_center" | "from_edges" | "random";
+
+/**
  * How selection rises and falls across a Range selector's range.
  */
 export type RangeShape =
@@ -4333,7 +4569,7 @@ export type ShapeGeometry =
       /**
        * The path.
        */
-      readonly path: Keyframed<Path>;
+      readonly path: AnimatedPath;
       /**
        * A Bezier path.
        */
@@ -4465,7 +4701,7 @@ export type ShapeItem =
       /**
        * The path.
        */
-      readonly path: Keyframed<Path>;
+      readonly path: AnimatedPath;
       /**
        * A Bezier path.
        */
@@ -4681,6 +4917,32 @@ export interface Shutter {
 export type SourceId = string;
 
 /**
+ * Text the engine puts before a cue's text naming its speaker, as CSS `::before` content
+ * with `attr()`. It is a run of its own with no class and no time, so no selector counts it,
+ * the highlight and timed runs pass it by, and it draws in the cue's style changed by `style`.
+ */
+export interface SpeakerLabel {
+  /**
+   * Where the label goes. Default `inline`.
+   */
+  readonly placement?: LabelPlacement;
+  /**
+   * Changes to the cue's style for the label's characters, as a run's `style`.
+   */
+  readonly style?: TextRunStyle;
+  /**
+   * The label, each `{speaker}` replaced by the cue's speaker: 1 to
+   * `MAX_SPEAKER_LABEL_BYTES` bytes on one line. Default `"{speaker}: "`; an `inline` label
+   * is spaced from the text by its own characters.
+   */
+  readonly text?: string;
+  /**
+   * Which cues are labelled. Default `always`.
+   */
+  readonly when?: LabelWhen;
+}
+
+/**
  * What a linear or radial gradient shows outside its first and last stops.
  */
 export type Spread = "pad" | "repeat" | "reflect";
@@ -4760,7 +5022,8 @@ export interface TextAnimator {
    */
   readonly properties?: TextAnimatorProperties;
   /**
-   * Gives each character its selection, in `[0, 1]`.
+   * Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a
+   * Wave or Wiggly selector's range leaves it.
    */
   readonly selector: TextSelector;
 }
@@ -4807,6 +5070,12 @@ export interface TextAnimatorProperties {
    * The color every stroke of a fully selected character takes.
    */
   readonly stroke?: Keyframed<Rgba> | null;
+  /**
+   * How far the strokes of a fully selected character reach together, in font sizes, as After
+   * Effects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in
+   * `[0, MAX_TEXT_STROKE_EXTENT]`. A character without strokes is unchanged.
+   */
+  readonly stroke_width?: Animated<number> | null;
   /**
    * Space added after the character, in font sizes, in `[-0.5, 1]`, as letter spacing adds
    * it. Lines are not re-broken.
@@ -5110,6 +5379,10 @@ export interface TextRunStyle {
    */
   readonly font_style?: FontStyle | null;
   /**
+   * As a text style's `font_synthesis_weight`.
+   */
+  readonly font_synthesis_weight?: FontSynthesis | null;
+  /**
    * The weight in `[1, 1000]`, as a text style's `font_weight`.
    */
   readonly font_weight?: number | null;
@@ -5157,6 +5430,13 @@ export type TextSelector =
        */
       readonly based_on?: TextUnit;
       /**
+       * Eases each unit's selection, as `shape` gives it, before `amount` scales it, as After
+       * Effects' Ease High and Ease Low do. An output past `[0, 1]` carries offset, scale,
+       * rotation and tracking past their values; opacity, colors and reveal stop at theirs.
+       * Default linear.
+       */
+      readonly easing?: Easing;
+      /**
        * Where it ends, in the same range. Default 100.
        *
        * @defaultValue `{"mode":"constant","value":100}`
@@ -5168,6 +5448,14 @@ export type TextSelector =
        * @defaultValue `{"mode":"constant","value":0}`
        */
       readonly offset?: Animated<number>;
+      /**
+       * The order the range counts units in. Default forward.
+       */
+      readonly order?: RangeOrder;
+      /**
+       * Seeds the permutation of the `random` order. Default 0.
+       */
+      readonly seed?: number;
       /**
        * How selection rises and falls across the range.
        *
@@ -5224,6 +5512,136 @@ export type TextSelector =
        * Characters of runs that carry a class.
        */
       readonly type: "class";
+    }
+  | {
+      /**
+       * The selection of each selected unit, in `[0, 1]`. Default 1.
+       *
+       * @defaultValue `{"mode":"constant","value":1}`
+       */
+      readonly amount?: Animated<number>;
+      /**
+       * What it counts: characters (the default), non-space characters, words, or lines.
+       *
+       * @defaultValue `"characters"`
+       */
+      readonly based_on?: TextUnit;
+      /**
+       * The index of the first selected unit, below `step`. Default 0.
+       *
+       * @defaultValue `0`
+       */
+      readonly offset?: number;
+      /**
+       * Units from one selected unit to the next, in `[1, MAX_NTH_STEP]`.
+       */
+      readonly step: number;
+      /**
+       * Every `step`th unit from `offset`, as CSS `:nth-child(an+b)` with units counted from 0.
+       */
+      readonly type: "nth";
+    }
+  | {
+      /**
+       * What it counts: characters (the default), non-space characters, words, or lines.
+       *
+       * @defaultValue `"characters"`
+       */
+      readonly based_on?: TextUnit;
+      /**
+       * The selection at its crest, in `[-1, 1]`. Default 1.
+       *
+       * @defaultValue `{"mode":"constant","value":1}`
+       */
+      readonly max?: Animated<number>;
+      /**
+       * The selection at the wave's trough, in `[-1, 1]`. Default 0.
+       *
+       * @defaultValue `{"mode":"constant","value":0}`
+       */
+      readonly min?: Animated<number>;
+      /**
+       * How far the wave has moved toward later units, in cycles. Keyed with linear
+       * extrapolation it travels. Default 0.
+       *
+       * @defaultValue `{"mode":"constant","value":0}`
+       */
+      readonly phase?: Animated<number>;
+      /**
+       * A periodic selection over the unit index, running from `min` to `max` and back once each
+       * `wavelength` units. `min` and `max` in `[-1, 1]`: a negative selection moves, turns and
+       * tracks a unit the other way and shrinks a scale toward 0, while opacity, colors and reveal
+       * take it as 0.
+       */
+      readonly type: "wave";
+      /**
+       * The wave's form over one cycle. Default sine.
+       *
+       * @defaultValue `"sine"`
+       */
+      readonly waveform?: TextWaveform;
+      /**
+       * Units a cycle, above 0 and at most `MAX_RANGE_INDEX`.
+       */
+      readonly wavelength: number;
+    }
+  | {
+      /**
+       * What it counts: characters (the default), non-space characters, words, or lines.
+       *
+       * @defaultValue `"characters"`
+       */
+      readonly based_on?: TextUnit;
+      /**
+       * How alike neighbouring units move, in `[0, 1]`: 1 moves every unit together and 0
+       * gives each its own sequence. Default 0.5.
+       *
+       * @defaultValue `0.5`
+       */
+      readonly correlation?: number;
+      /**
+       * The largest selection, in `[-1, 1]`. Default 1.
+       *
+       * @defaultValue `{"mode":"constant","value":1}`
+       */
+      readonly max_amount?: Animated<number>;
+      /**
+       * The least selection, in `[-1, 1]`. Default -1.
+       *
+       * @defaultValue `{"mode":"constant","value":-1}`
+       */
+      readonly min_amount?: Animated<number>;
+      /**
+       * Draws a different noise. Default 0.
+       *
+       * @defaultValue `0`
+       */
+      readonly seed?: number;
+      /**
+       * Moves the units across the noise, in units of uncorrelated distance. Default 0.
+       *
+       * @defaultValue `{"mode":"constant","value":0}`
+       */
+      readonly spatial_phase?: Animated<number>;
+      /**
+       * Moves every unit along its sequence, in wiggles. Default 0.
+       *
+       * @defaultValue `{"mode":"constant","value":0}`
+       */
+      readonly temporal_phase?: Animated<number>;
+      /**
+       * Each unit's selection wanders between `min_amount` and `max_amount` over time, as After
+       * Effects' Wiggly selector: smooth value noise over the unit index and time, drawn from
+       * `seed`. A negative selection acts as a Wave selector's does.
+       */
+      readonly type: "wiggly";
+      /**
+       * How many new random values a second each unit moves through, in
+       * `[0, MAX_WIGGLES_PER_SECOND]`; 0 holds them. Default 2.
+       *
+       * @defaultValue `2`
+       */
+      readonly wiggles_per_second?: number;
     };
 
 /**
@@ -5354,9 +5772,14 @@ export interface TextStyle {
    */
   readonly font_style?: FontStyle;
   /**
+   * Whether a bold the faces lack is drawn, as CSS `font-synthesis-weight`. Default `none`
+   * (CSS defaults to `auto`).
+   */
+  readonly font_synthesis_weight?: FontSynthesis;
+  /**
    * The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches
-   * `font-weight`. Variable faces draw at it, clamped to their `wght` axis; no face is
-   * synthetically emboldened.
+   * `font-weight`. Variable faces draw at it, clamped to their `wght` axis; a face is
+   * synthetically emboldened only under `font_synthesis_weight`.
    *
    * @defaultValue `400`
    */
@@ -5474,6 +5897,10 @@ export interface TextStylePatch {
    */
   readonly font_style?: FontStyle | null;
   /**
+   * See `TextStyle::font_synthesis_weight`.
+   */
+  readonly font_synthesis_weight?: FontSynthesis | null;
+  /**
    * See `TextStyle::font_weight`.
    */
   readonly font_weight?: number | null;
@@ -5530,6 +5957,11 @@ export type TextUnit =
   "characters" | "characters_excluding_spaces" | "words" | "lines";
 
 /**
+ * The form of a Wave selector over one cycle, which starts at the trough.
+ */
+export type TextWaveform = "sine" | "triangle" | "square" | "sawtooth";
+
+/**
  * One keyframe of a `TimeMap::Curve`.
  */
 export interface TimeKeyframe {
@@ -5539,11 +5971,12 @@ export interface TimeKeyframe {
    */
   readonly interpolation: Interpolation;
   /**
-   * Source time shown at `time`; from the start of the clip's source range to its end.
+   * Source time shown at `time`: on a clip from the start of its source range to its end, on
+   * a media node zero or later.
    */
   readonly source_time: MediaTime;
   /**
-   * Timeline time of this value.
+   * Time of this value: timeline time on a clip, composition time on a media node.
    */
   readonly time: MediaTime;
 }

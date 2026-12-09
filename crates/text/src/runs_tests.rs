@@ -49,6 +49,7 @@ fn request(text: &str, size: f32) -> TextRasterRequest {
         font_family: None,
         letter_spacing: 0.0,
         font_weight: 400,
+        synthesize_bold: false,
         clamp: None,
         spans: Vec::new(),
         advance_headroom: 1.0,
@@ -64,6 +65,7 @@ fn span(request: &TextRasterRequest, bytes: Range<usize>) -> TextSpan {
         bytes,
         font_family: request.font_family.clone(),
         font_weight: request.font_weight,
+        synthesize_bold: false,
         font_style: FontStyle::Normal,
         font_size: request.font_size,
         letter_spacing: request.letter_spacing,
@@ -932,5 +934,162 @@ fn caster_planes_hold_their_spans_glyphs_and_leave_the_pixels() {
     assert_eq!(
         rasterizer.rasterize(&refused).map(|_| ()),
         Err(TextRasterError::InvalidRequest)
+    );
+}
+
+fn bolded(request: &TextRasterRequest, weight: u16, synthesize_bold: bool) -> TextRasterRequest {
+    TextRasterRequest {
+        font_weight: weight,
+        synthesize_bold,
+        content_version: request.content_version
+            + u64::from(weight) * 2
+            + u64::from(synthesize_bold),
+        ..request.clone()
+    }
+}
+
+fn alpha_sum(result: &TextRasterResult) -> u64 {
+    result
+        .pixels
+        .rgba8
+        .chunks(4)
+        .map(|pixel| u64::from(pixel[3]))
+        .sum()
+}
+
+#[test]
+fn synthetic_bold_widens_a_light_faces_ink_and_keeps_its_layout() {
+    let mut rasterizer = rasterizer(&["Alpha2FixtureStyles.ttf"]);
+    let size = 96.0;
+    let text = TextRasterRequest {
+        font_family: Some(STYLES.into()),
+        ..request("HI TEL", size)
+    };
+    let regular = rasterizer
+        .rasterize(&bolded(&text, 400, true))
+        .expect("draws");
+    let unsynthesized = rasterizer
+        .rasterize(&bolded(&text, 700, false))
+        .expect("draws");
+    let synthesized = rasterizer
+        .rasterize(&bolded(&text, 700, true))
+        .expect("draws");
+    assert_eq!(unsynthesized.pixels.rgba8, regular.pixels.rgba8);
+    assert!(alpha_sum(&synthesized) > alpha_sum(&regular) * 11 / 10);
+    let plain = rasterizer
+        .layout(&bolded(&text, 700, false))
+        .expect("lays out");
+    let bold = rasterizer
+        .layout(&bolded(&text, 700, true))
+        .expect("lays out");
+    assert_eq!(bold, plain);
+    let inked = |synthesize| {
+        rasterizer
+            .layout_with_ink(&bolded(&text, 700, synthesize))
+            .expect("lays out")
+            .clusters[1]
+            .ink
+            .expect("inked")
+    };
+    let (thin, thick) = (inked(false), inked(true));
+    let reach = size * SYNTHETIC_BOLD_OFFSET;
+    for (edge, grown) in [thin, thick].map(|ink| ink[0]).iter().zip([0.0, -reach]) {
+        assert!((edge - thin[0] - grown).abs() < 1e-3, "{thin:?} {thick:?}");
+    }
+    assert!(
+        (thick[2] - thin[2] - reach).abs() < 1e-3,
+        "{thin:?} {thick:?}"
+    );
+    assert!(
+        (thick[3] - thin[3] - reach).abs() < 1e-3,
+        "{thin:?} {thick:?}"
+    );
+}
+
+#[test]
+fn synthetic_bold_waits_for_600_and_a_face_that_cannot_reach_it() {
+    let text = TextRasterRequest {
+        font_family: Some(STYLES.into()),
+        ..request("HI TEL", 64.0)
+    };
+    let mut light = rasterizer(&["Alpha2FixtureStyles.ttf"]);
+    let at = |rasterizer: &mut TextRasterizer, request: &TextRasterRequest, weight, synthesize| {
+        rasterizer
+            .rasterize(&bolded(request, weight, synthesize))
+            .expect("draws")
+            .pixels
+            .rgba8
+            .clone()
+    };
+    assert_eq!(
+        at(&mut light, &text, 599, true),
+        at(&mut light, &text, 599, false)
+    );
+    assert_ne!(
+        at(&mut light, &text, 600, true),
+        at(&mut light, &text, 600, false)
+    );
+    let mut paired = styles();
+    assert_eq!(
+        at(&mut paired, &text, 700, true),
+        at(&mut paired, &text, 700, false),
+        "a bold face is drawn as it is"
+    );
+    let mut variable = rasterizer(&["Alpha2FixtureVariable.ttf"]);
+    let stems = request("HI", 64.0);
+    assert_eq!(
+        at(&mut variable, &stems, 700, true),
+        at(&mut variable, &stems, 700, false),
+        "a wght axis reaching the weight draws it"
+    );
+}
+
+#[test]
+fn synthetic_bold_leaves_color_and_bitmap_glyphs_alone() {
+    for face in ["Alpha2FixtureEmojiBitmap.ttf", "Alpha2FixtureEmojiColr.ttf"] {
+        let mut rasterizer = rasterizer(&["Alpha2Fixture.ttf", face]);
+        let emoji = request("\u{2764}\u{fe0f}", 48.0);
+        let plain = rasterizer
+            .rasterize(&bolded(&emoji, 700, false))
+            .expect("draws");
+        let bold = rasterizer
+            .rasterize(&bolded(&emoji, 700, true))
+            .expect("draws");
+        assert!(alpha_sum(&plain) > 0, "{face}");
+        assert_eq!(bold.pixels.rgba8, plain.pixels.rgba8, "{face}");
+    }
+}
+
+#[test]
+fn a_span_synthesizes_bold_on_its_own() {
+    let rasterizer = rasterizer(&["Alpha2FixtureStyles.ttf"]);
+    let text = TextRasterRequest {
+        font_family: Some(STYLES.into()),
+        font_weight: 700,
+        ..request("HI HI", 64.0)
+    };
+    let spanned = with(
+        &text,
+        vec![TextSpan {
+            synthesize_bold: true,
+            ..span(&text, 3..5)
+        }],
+    );
+    let plain = rasterizer.layout_with_ink(&text).expect("lays out");
+    let mixed = rasterizer.layout_with_ink(&spanned).expect("lays out");
+    let width = |ink: Option<[f32; 4]>| ink.map_or(0.0, |ink| ink[2] - ink[0]);
+    assert_eq!(width(mixed.clusters[0].ink), width(plain.clusters[0].ink));
+    assert!(width(mixed.clusters[3].ink) > width(plain.clusters[3].ink));
+    assert_eq!(
+        mixed
+            .clusters
+            .iter()
+            .map(|cluster| cluster.x)
+            .collect::<Vec<_>>(),
+        plain
+            .clusters
+            .iter()
+            .map(|cluster| cluster.x)
+            .collect::<Vec<_>>()
     );
 }

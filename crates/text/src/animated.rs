@@ -88,11 +88,22 @@ pub struct ColorMix {
     pub add: [f32; 4],
 }
 
+/// A change of the reach of a cluster's strokes together, `base * keep + add` pixels, each stroke
+/// scaled in proportion. Mixing toward a reach by `w` is `keep = 1 - w`, `add = w * reach`; mixes
+/// compose.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct StrokeWidthMix {
+    /// Factor on the base reach, in `[0, 1]`.
+    pub keep: f32,
+    /// Pixels added, at least 0.
+    pub add: f32,
+}
+
 /// Largest scale of a [`ClusterState`] on either axis.
 pub const MAX_CLUSTER_SCALE: f32 = 10.0;
 
 /// Most reveal edges a [`ClusterState`] takes.
-pub const MAX_REVEAL_EDGES: usize = 8;
+pub const MAX_REVEAL_EDGES: usize = 16;
 
 /// A straight edge that shows a cluster's unit (its group's box, outset by the text's strokes) up
 /// to it, as a linear wipe. In the unit's own frame, before its transform, the edge's centre lies
@@ -184,6 +195,8 @@ pub struct ClusterState {
     pub fill: Option<ColorMix>,
     /// Stroke color change; `None` keeps them.
     pub stroke: Option<ColorMix>,
+    /// Stroke reach change, at most the request's stroke limit; `None` keeps them.
+    pub stroke_width: Option<StrokeWidthMix>,
     /// Extra space after the cluster in pixels, like letter spacing.
     pub tracking: f32,
     /// How much its advance widens, in `[0, MAX_CLUSTER_SCALE]`: mapped about its group's pivot,
@@ -202,6 +215,7 @@ impl ClusterState {
         opacity: 1.0,
         fill: None,
         stroke: None,
+        stroke_width: None,
         tracking: 0.0,
         advance_scale: 1.0,
         reveals: [None; MAX_REVEAL_EDGES],
@@ -244,6 +258,9 @@ impl ClusterState {
             && self.reveals.iter().flatten().all(RevealEdge::is_valid)
             && mix(&self.fill)
             && mix(&self.stroke)
+            && self.stroke_width.is_none_or(|mix| {
+                (0.0..=1.0).contains(&mix.keep) && mix.add.is_finite() && mix.add >= 0.0
+            })
     }
 }
 
@@ -721,10 +738,21 @@ impl TextRasterizer {
         let mut drawings = HashMap::<DrawingKey, Drawing>::new();
         let (mut ink_ascent, mut ink_descent) = (layout.ascent, layout.descent);
         let pushed = Pushed::of(&layout, &shaping, request, states);
+        let sized_strokes = states
+            .iter()
+            .zip(&layout.clusters)
+            .map(|(state, cluster)| {
+                state.stroke_width.map(|mix| {
+                    sized_strokes(&shaping.looks[usize::from(cluster.look)].strokes, mix)
+                })
+            })
+            .collect::<Vec<_>>();
         let outset = shaping
             .looks
             .iter()
-            .filter_map(|look| stroke_radius(&look.strokes))
+            .map(|look| look.strokes.as_slice())
+            .chain(sized_strokes.iter().flatten().map(Vec::as_slice))
+            .filter_map(stroke_radius)
             .fold(0.0_f32, f32::max);
         let revealing = request
             .background
@@ -795,7 +823,9 @@ impl TextRasterizer {
         let run_boxes = std::mem::take(&mut decorations.boxes);
         let fragments = std::mem::take(&mut decorations.fragments);
         let cluster_strokes = |cluster: usize| -> &[TextStroke] {
-            &shaping.looks[usize::from(layout.clusters[cluster].look)].strokes
+            sized_strokes[cluster]
+                .as_deref()
+                .unwrap_or(&shaping.looks[usize::from(layout.clusters[cluster].look)].strokes)
         };
         let decorations = decorations
             .decorations
@@ -834,13 +864,12 @@ impl TextRasterizer {
                 affine[5] - whole[1],
             ];
             let (bounds, color) = cluster_box(&drawings, glyphs, local);
+            let look_key = sized_strokes[cluster].as_ref().map_or_else(
+                || look_keys[usize::from(layout.clusters[cluster].look)],
+                |strokes| look_key(request, strokes),
+            );
             planned.push(Some(PlannedCluster {
-                key: cluster_key(
-                    look_keys[usize::from(layout.clusters[cluster].look)],
-                    &faces,
-                    glyphs,
-                    local,
-                ),
+                key: cluster_key(look_key, &faces, glyphs, local),
                 whole: [whole[0] as i64, whole[1] as i64],
                 local,
                 bounds,
@@ -852,7 +881,9 @@ impl TextRasterizer {
         let outline = shaping
             .looks
             .iter()
-            .filter_map(|look| stroke_radius(&look.strokes).map(disc_extent))
+            .map(|look| look.strokes.as_slice())
+            .chain(sized_strokes.iter().flatten().map(Vec::as_slice))
+            .filter_map(|strokes| stroke_radius(strokes).map(disc_extent))
             .max()
             .unwrap_or(0);
         let band_count = shaping
@@ -1458,6 +1489,10 @@ fn box_pieces(
 }
 
 /// How much of a cluster's tiles its reveal edges keep.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one short-lived value per drawn cluster"
+)]
 enum Keep {
     /// All of them: no edge cuts its unit.
     Whole,
@@ -2040,6 +2075,23 @@ impl TileCache {
     }
 }
 
+fn sized_strokes(strokes: &[TextStroke], mix: StrokeWidthMix) -> Vec<TextStroke> {
+    let Some(base) = stroke_radius(strokes) else {
+        return Vec::new();
+    };
+    let reach = (base * mix.keep + mix.add).min(super::MAX_STROKE_EXTENT);
+    if reach <= 0.0 {
+        return Vec::new();
+    }
+    strokes
+        .iter()
+        .map(|stroke| TextStroke {
+            color: stroke.color,
+            width: (stroke.width * reach / base).max(f32::MIN_POSITIVE),
+        })
+        .collect()
+}
+
 /// FNV-1a over the request fields that affect cluster drawing besides glyphs and maps.
 fn look_key(request: &TextRasterRequest, strokes: &[TextStroke]) -> u64 {
     let mut hash = Fnv::default();
@@ -2060,6 +2112,9 @@ fn cluster_key(look: u64, faces: &Faces<'_>, glyphs: &[Placed], affine: Affine) 
         hash.feed(&font.to_le_bytes());
         hash.feed(&weight.to_le_bytes());
         hash.feed(&[u8::from(italic), u8::from(glyph.key.shear)]);
+        if glyph.key.bold {
+            hash.feed(&[0xb0]);
+        }
         hash.feed(&glyph.key.size.to_le_bytes());
         hash.feed(&glyph.key.foreground);
         hash.feed(&glyph.key.glyph.to_le_bytes());

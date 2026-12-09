@@ -12,6 +12,7 @@ pub mod layout;
 mod report;
 mod text;
 pub mod text_animation;
+mod text_selectors;
 
 use std::fmt;
 use std::path::{Path, PathBuf};

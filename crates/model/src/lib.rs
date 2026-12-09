@@ -70,9 +70,9 @@ pub use audio_routing::{
     AudioAlignment, AudioEdge, AudioEdgeKind, AudioLiveness, AudioNode, AudioRouting, AudioSink,
 };
 pub use caption::{
-    CaptionCue, Captions, MAX_CAPTION_FONT_SIZE, MAX_CAPTION_NAME_BYTES, MAX_CAPTION_STYLES,
-    MAX_DERIVED_CUES, TextStylePatch, WORD_PAUSE_TICKS, clip_runs, end_cues_where_the_next_starts,
-    group_words,
+    CaptionCue, Captions, LabelPlacement, LabelWhen, MAX_CAPTION_FONT_SIZE, MAX_CAPTION_NAME_BYTES,
+    MAX_CAPTION_STYLES, MAX_DERIVED_CUES, MAX_SPEAKER_LABEL_BYTES, SpeakerLabel, TextStylePatch,
+    WORD_PAUSE_TICKS, clip_runs, end_cues_where_the_next_starts, group_words,
 };
 pub use caption_import::{
     CaptionImportError, ImportNotes, ImportedCaptions, MAX_CAPTION_FILE_BYTES,
@@ -81,17 +81,18 @@ pub use caption_import::{
 pub use composition::{
     ClipComposition, Composition, CompositionControl, CompositionNode, CompositionReads,
     MAX_COMPOSITION_CONTROLS, MAX_COMPOSITION_DEPTH, MAX_COMPOSITION_NODES, MAX_COMPOSITIONS,
-    MAX_EFFECT_INPUTS, MAX_FRAME_INLINED_NODES, MAX_GROUP_INPUTS, MAX_INLINED_NODES,
-    MAX_MERGE_LAYERS, MergeLayer, NodeInput, NodeOp, TimeScale,
+    MAX_EFFECT_INPUTS, MAX_FRAME_INLINED_NODES, MAX_GENERATOR_INPUTS, MAX_GROUP_INPUTS,
+    MAX_INLINED_NODES, MAX_MERGE_LAYERS, MergeLayer, NodeInput, NodeOp, TimeScale,
 };
 pub use data::{
     BindingProblem, CaptionsFromWords, CorrectionRef, DataAnchor, DataBinding, DataInterpolation,
-    DataInterval, DataKind, DataProblem, DataRemap, DataSamples, DataSet, DataSpace, DataValues,
-    DataVia, DataWord, MAX_DATA_CHANNELS, MAX_DATA_COORDINATE, MAX_DATA_ID_BYTES,
+    DataInterval, DataKind, DataMeasure, DataProblem, DataRemap, DataSamples, DataSet, DataSpace,
+    DataValues, DataVia, DataWord, MAX_DATA_CHANNELS, MAX_DATA_COORDINATE, MAX_DATA_ID_BYTES,
     MAX_DATA_INTERVALS, MAX_DATA_LABEL_BYTES, MAX_DATA_ROTATION_DEGREES, MAX_DATA_SCALAR,
     MAX_DATA_SCALE, MAX_DATA_SETS, MAX_DATA_VALUES, MAX_DATA_WORDS, MAX_FOLLOW_DEPTH,
-    MAX_SUPPLIED_FILES, MAX_SUPPLIED_NAME_BYTES, MadeBy, MadeByPlugin, SIMILARITY_ARITY,
-    SuppliedFile, valid_interval, valid_word, value_in_bounds,
+    MAX_PATH_CHANNELS, MAX_SUPPLIED_FILES, MAX_SUPPLIED_NAME_BYTES, MIN_PATH_CHANNELS, MadeBy,
+    MadeByPlugin, PathBinding, SIMILARITY_ARITY, SuppliedFile, valid_interval, valid_word,
+    value_in_bounds,
 };
 pub use diagnose::{DiagnoseOptions, diagnose_project};
 pub use domain::Domain;
@@ -118,9 +119,10 @@ pub use ids::{
 pub use layout::{
     ASPECT_RATIO_RANGE, AlignContent, AlignItems, Display, FlexDirection, FlexWrap, GeneratorIssue,
     GridAutoFlow, JustifyContent, LAYOUT_TEXT_DEFAULTS, LayoutBorder, LayoutClipPath,
-    LayoutFontSizeFit, LayoutInset, LayoutIssue, LayoutNode, LayoutProblem, LayoutShape,
-    LayoutTextStyle, MAX_FLEX_FACTOR, MAX_GRID_TRACKS, MAX_LAYOUT_DEPTH, MAX_LAYOUT_FONT_SIZE,
-    MAX_LAYOUT_ISOLATED, MAX_LAYOUT_NODES, MAX_LAYOUT_TEXTS, Overflow, Position,
+    LayoutFontSizeFit, LayoutImage, LayoutInset, LayoutIssue, LayoutNode, LayoutProblem,
+    LayoutShape, LayoutTextStyle, MAX_FLEX_FACTOR, MAX_GRID_TRACKS, MAX_LAYOUT_DEPTH,
+    MAX_LAYOUT_FONT_SIZE, MAX_LAYOUT_ISOLATED, MAX_LAYOUT_NODES, MAX_LAYOUT_TEXTS, ObjectFit,
+    Overflow, Position,
 };
 pub use layout_values::{
     GridEdge, GridPlacement, Insets, LayoutLength, LayoutOffset, LayoutSize, MAX_LAYOUT_FRACTION,
@@ -161,7 +163,7 @@ pub use source::{MediaKind, MediaSource};
 pub use styled::Styled;
 pub use text::{
     BlockEllipsis, FONT_SCALE_RANGE, FONT_SIZE_FIT_STEPS, FONT_WEIGHT_RANGE, FontSizeFit,
-    FontStyle, HighlightGap, LETTER_SPACING_RANGE, LINE_HEIGHT_RANGE, LineClamp,
+    FontStyle, FontSynthesis, HighlightGap, LETTER_SPACING_RANGE, LINE_HEIGHT_RANGE, LineClamp,
     MAX_BLOCK_ELLIPSIS_BYTES, MAX_FONT_FAMILY_BYTES, MAX_HIGHLIGHT_TRANSITION,
     MAX_TEXT_BORDER_WIDTH, MAX_TEXT_BOX_MIN_SIZE, MAX_TEXT_BOX_OFFSET, MAX_TEXT_CONTENT_BYTES,
     MAX_TEXT_DASH_ENTRY, MAX_TEXT_DASH_OFFSET, MAX_TEXT_FONT_SELECTIONS,
@@ -172,13 +174,14 @@ pub use text::{
 };
 pub use text_animation::{
     ANIMATOR_SCALE_RANGE, AnimatorGrouping, MAX_ANIMATOR_OFFSET, MAX_CLASS_NAME_BYTES,
-    MAX_RANGE_INDEX, MAX_REVEAL_FEATHER, MAX_RUN_CLASSES, MAX_TEXT_ANIMATORS, MAX_TEXT_RUNS,
-    RANGE_PERCENT, RangeShape, RangeUnits, RunState, RunTime, TextAnimator, TextAnimatorProperties,
-    TextContent, TextReveal, TextRun, TextRunStyle, TextSelector, TextUnit, valid_class_name,
+    MAX_NTH_STEP, MAX_RANGE_INDEX, MAX_REVEAL_FEATHER, MAX_RUN_CLASSES, MAX_TEXT_ANIMATORS,
+    MAX_TEXT_RUNS, MAX_WIGGLES_PER_SECOND, RANGE_PERCENT, RangeOrder, RangeShape, RangeUnits,
+    RunState, RunTime, TextAnimator, TextAnimatorProperties, TextContent, TextReveal, TextRun,
+    TextRunStyle, TextSelector, TextUnit, TextWaveform, valid_class_name,
 };
 pub use time_map::{
-    LOOP_FADE_SECONDS, LoopMode, MAX_LOOP_PASSES, TimeKeyframe, TimeMap, TimeMapProblem,
-    loop_passes,
+    LOOP_FADE_SECONDS, LoopMode, MAX_LOOP_PASSES, NodeTimeMap, NodeTimeMapProblem, TimeKeyframe,
+    TimeMap, TimeMapProblem, loop_passes,
 };
 pub use time_offset::TimeOffsetProblem;
 pub use timeline::{

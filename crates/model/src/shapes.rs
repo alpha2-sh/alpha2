@@ -174,16 +174,165 @@ pub enum PolystarKind {
     Polygon,
 }
 
-/// A path, animated as one value.
+/// A path, animated as one value, or in a mask following channels of a `points` data set.
 ///
 /// Keyframes must agree in structure: the same subpath count, each closed or open alike with
 /// the same vertex count. Between keyframes every point and tangent moves linearly.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PathGeometry {
-    /// The path.
+    /// The path. Empty and unread while `data` is set.
     pub path: Animated<Path>,
+    /// The channels the path follows instead, written in place of `path` (masks only).
+    pub data: Option<Box<crate::PathBinding>>,
+}
+
+impl Serialize for PathGeometry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Wire<'a> {
+            path: PathRef<'a>,
+        }
+        #[derive(Serialize)]
+        #[serde(untagged)]
+        enum PathRef<'a> {
+            Data(DataRef<'a>),
+            Animated(&'a Animated<Path>),
+        }
+        #[derive(Serialize)]
+        #[serde(tag = "mode", rename_all = "snake_case")]
+        enum DataRef<'a> {
+            Data(&'a crate::PathBinding),
+        }
+        Wire {
+            path: match &self.data {
+                Some(binding) => PathRef::Data(DataRef::Data(binding)),
+                None => PathRef::Animated(&self.path),
+            },
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for PathGeometry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            path: serde_json::Value,
+        }
+        let Wire { mut path } = Wire::deserialize(deserializer)?;
+        let data = path
+            .as_object_mut()
+            .filter(|path| path.get("mode").and_then(serde_json::Value::as_str) == Some("data"))
+            .map(|path| path.remove("mode"));
+        let geometry = if data.is_some() {
+            Self {
+                path: Animated::Constant {
+                    value: Path::default(),
+                },
+                data: Some(Box::new(
+                    crate::PathBinding::deserialize(path).map_err(serde::de::Error::custom)?,
+                )),
+            }
+        } else {
+            Self {
+                path: Animated::deserialize(path).map_err(serde::de::Error::custom)?,
+                data: None,
+            }
+        };
+        Ok(geometry)
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for PathGeometry {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "PathGeometry".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        "alpha2_model::PathGeometry".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut path = generator.subschema_for::<AnimatedPath>();
+        path.insert("description".to_owned(), "The path.".into());
+        schemars::json_schema!({
+            "type": "object",
+            "properties": { "path": path },
+            "required": ["path"],
+            "additionalProperties": false,
+        })
+    }
+}
+
+/// The schema of a path geometry's `path`: an animated path's forms and the data form.
+#[cfg(feature = "schema")]
+struct AnimatedPath;
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for AnimatedPath {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "AnimatedPath".into()
+    }
+
+    fn schema_id() -> std::borrow::Cow<'static, str> {
+        "alpha2_model::AnimatedPath".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = <Animated<Path> as schemars::JsonSchema>::json_schema(generator);
+        let mut data = <crate::PathBinding as schemars::JsonSchema>::json_schema(generator);
+        if let Some(properties) = data
+            .get_mut("properties")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            properties.insert(
+                "mode".to_owned(),
+                serde_json::json!({ "const": "data", "type": "string" }),
+            );
+        }
+        if let Some(required) = data
+            .get_mut("required")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            required.insert(0, "mode".into());
+        }
+        if let Some(forms) = schema
+            .get_mut("oneOf")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            forms.push(data.into());
+        }
+        schema.insert(
+            "description".to_owned(),
+            "A path that is constant, controlled by sorted keyframes, or (in a mask) following \
+             one `points` channel per vertex."
+                .into(),
+        );
+        schema
+    }
+}
+
+impl PathGeometry {
+    /// Calls `visit` with its path's keyframe times or binding, by path below `at`.
+    pub(crate) fn for_each_keyed(
+        &self,
+        at: &str,
+        visit: &mut impl FnMut(&str, crate::animation::Keyed<'_>),
+    ) {
+        let at = format!("{at}.path");
+        match &self.data {
+            Some(binding) => visit(&at, crate::animation::Keyed::Path(binding)),
+            None => visit_keyed(&at, &self.path, visit),
+        }
+    }
+
+    /// Whether the path changes over time.
+    #[must_use]
+    pub fn is_animated(&self) -> bool {
+        self.data.is_some() || keyed(&self.path)
+    }
 }
 
 /// One or more subpaths.
@@ -407,6 +556,10 @@ pub enum ShapeProblem {
     PathKeyframesDiffer,
     /// Paint keyframes that differ in kind, stop count, or spread.
     PaintKeyframesDiffer,
+    /// A path following data outside a mask.
+    PathDataOutsideMask,
+    /// A path following data that names a channel for more than one vertex.
+    PathRepeatsAChannel,
 }
 
 impl fmt::Display for ShapeProblem {
@@ -420,6 +573,8 @@ impl fmt::Display for ShapeProblem {
             Self::OutOfRange => "has a value out of range",
             Self::PathKeyframesDiffer => "has path keyframes that differ in structure",
             Self::PaintKeyframesDiffer => "has paint keyframes that differ in kind or stops",
+            Self::PathDataOutsideMask => "follows data, which only a mask's path may",
+            Self::PathRepeatsAChannel => "names a vertex's channel more than once",
         })
     }
 }
@@ -491,6 +646,12 @@ pub(crate) fn validate_items(
             ShapeItem::Rectangle(geometry) => validate_rectangle(geometry, &at)?,
             ShapeItem::Ellipse(geometry) => validate_ellipse(geometry, &at)?,
             ShapeItem::Polystar(geometry) => validate_polystar(geometry, &at)?,
+            ShapeItem::Path(PathGeometry { data: Some(_), .. }) => {
+                return Err(ShapeIssue::new(
+                    format!("{at}.path"),
+                    ShapeProblem::PathDataOutsideMask,
+                ));
+            }
             ShapeItem::Path(geometry) => validate_path(&geometry.path, &format!("{at}.path"))?,
             ShapeItem::Fill { paint, opacity, .. } => {
                 validate_paint(paint, &format!("{at}.paint"))?;
@@ -517,6 +678,10 @@ impl ShapeGeometry {
             Self::Rectangle(geometry) => validate_rectangle(geometry, at),
             Self::Ellipse(geometry) => validate_ellipse(geometry, at),
             Self::Polystar(geometry) => validate_polystar(geometry, at),
+            Self::Path(PathGeometry {
+                data: Some(binding),
+                ..
+            }) => validate_path_data(binding, &format!("{at}.path")),
             Self::Path(geometry) => validate_path(&geometry.path, &format!("{at}.path")),
         }
     }
@@ -639,6 +804,18 @@ fn validate_stroke(stroke: &StrokeItem, at: &str) -> Checked {
     Ok(())
 }
 
+fn validate_path_data(binding: &crate::PathBinding, at: &str) -> Checked {
+    let channels = &binding.channels;
+    if channels
+        .iter()
+        .enumerate()
+        .any(|(index, channel)| channels[..index].contains(channel))
+    {
+        return Err(ShapeIssue::new(at, ShapeProblem::PathRepeatsAChannel));
+    }
+    Ok(())
+}
+
 fn validate_path(path: &Animated<Path>, at: &str) -> Checked {
     let check_one = |path: &Path| -> Checked {
         let vertices: usize = path
@@ -715,7 +892,7 @@ impl ShapeItem {
             Self::Rectangle(geometry) => geometry.is_animated(),
             Self::Ellipse(geometry) => geometry.is_animated(),
             Self::Polystar(geometry) => geometry.is_animated(),
-            Self::Path(geometry) => keyed(&geometry.path),
+            Self::Path(geometry) => geometry.is_animated(),
             Self::Fill { paint, opacity, .. } => keyed(paint) || keyed(opacity),
             Self::Stroke(stroke) => {
                 keyed(&stroke.paint)
@@ -775,7 +952,7 @@ impl ShapeItem {
             Self::Rectangle(geometry) => geometry.for_each_keyed(at, visit),
             Self::Ellipse(geometry) => geometry.for_each_keyed(at, visit),
             Self::Polystar(geometry) => geometry.for_each_keyed(at, visit),
-            Self::Path(geometry) => visit_keyed(&format!("{at}.path"), &geometry.path, visit),
+            Self::Path(geometry) => geometry.for_each_keyed(at, visit),
             Self::Fill { paint, opacity, .. } => {
                 visit_keyed(&format!("{at}.paint"), paint, visit);
                 visit_keyed(&format!("{at}.opacity"), opacity, visit);
@@ -811,7 +988,7 @@ impl ShapeGeometry {
             Self::Rectangle(geometry) => geometry.for_each_keyed(at, visit),
             Self::Ellipse(geometry) => geometry.for_each_keyed(at, visit),
             Self::Polystar(geometry) => geometry.for_each_keyed(at, visit),
-            Self::Path(geometry) => visit_keyed(&format!("{at}.path"), &geometry.path, visit),
+            Self::Path(geometry) => geometry.for_each_keyed(at, visit),
         }
     }
 
@@ -822,7 +999,7 @@ impl ShapeGeometry {
             Self::Rectangle(geometry) => geometry.is_animated(),
             Self::Ellipse(geometry) => geometry.is_animated(),
             Self::Polystar(geometry) => geometry.is_animated(),
-            Self::Path(geometry) => keyed(&geometry.path),
+            Self::Path(geometry) => geometry.is_animated(),
         }
     }
 }

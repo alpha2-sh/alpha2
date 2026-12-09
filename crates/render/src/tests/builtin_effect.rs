@@ -318,6 +318,42 @@ fn color_controls_grade_in_linear_light_around_middle_grey() {
 }
 
 #[test]
+fn shadows_highlights_move_only_their_tonal_range_and_keep_hue() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(3, 1).expect("non-zero size");
+    let pixels = [40, 40, 40, 255, 230, 230, 230, 255, 90, 30, 15, 255];
+    let render = |shadows: f32, highlights: f32| {
+        render_builtin_effect(
+            &renderer,
+            "alpha2.effect.shadows-highlights",
+            size,
+            &pixels,
+            &EffectParams::new()
+                .with("shadows", ParamValue::Float(shadows))
+                .with("highlights", ParamValue::Float(highlights)),
+        )
+    };
+    assert_eq!(render(0.0, 0.0), pixels, "zero amounts change nothing");
+    let lifted = render(1.0, 0.0);
+    assert!(lifted[0] > 55, "a dark grey is lifted: {lifted:?}");
+    assert_eq!(&lifted[4..8], &pixels[4..8], "a bright grey is untouched");
+    assert!(lifted[8] > 120, "a dark colour is lifted: {lifted:?}");
+    let ratio = |pixel: &[u8]| f32::from(pixel[0]) / f32::from(pixel[1]);
+    assert!(
+        (ratio(&lifted[8..]) - 3.0).abs() < 0.1,
+        "the hue is kept: {lifted:?}"
+    );
+    let recovered = render(0.0, -1.0);
+    assert!(
+        recovered[4] < 220,
+        "a bright grey is darkened: {recovered:?}"
+    );
+    assert_eq!(&recovered[0..4], &pixels[0..4], "a dark grey is untouched");
+    assert!(render(-1.0, 0.0)[0] < 30, "negative shadows darken");
+}
+
+#[test]
 fn colour_distance_ramps_across_a_fixed_width_of_color_distance() {
     let _lock = gpu_test_lock();
     let renderer = builtin_renderer();
@@ -444,6 +480,249 @@ fn vignette_darkens_the_corners_and_leaves_the_centre() {
 }
 
 #[test]
+fn vignette_round_off_centre_and_coloured() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(64, 32).expect("non-zero size");
+    let grey = solid(size, [200, 200, 200, 255]);
+    let render = |center: [f32; 2], roundness: f32, color: [f32; 4]| {
+        render_builtin_effect(
+            &renderer,
+            "alpha2.effect.vignette",
+            size,
+            &grey,
+            &EffectParams::new()
+                .with("amount", ParamValue::Float(0.75))
+                .with("radius", ParamValue::Float(0.4))
+                .with("softness", ParamValue::Float(0.3))
+                .with("center", ParamValue::Vec2(center))
+                .with("roundness", ParamValue::Float(roundness))
+                .with("color", ParamValue::Color(color)),
+        )
+    };
+    let at = |out: &[u8], x: u32, y: u32| {
+        let index = ((y * size.width + x) * 4) as usize;
+        [out[index], out[index + 1], out[index + 2], out[index + 3]]
+    };
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let frame = render([0.5, 0.5], 0.0, black);
+    let round = render([0.5, 0.5], 1.0, black);
+    let (right, below) = ((44, 16), (32, 28));
+    assert!(
+        at(&frame, right.0, right.1)[0] > at(&frame, below.0, below.1)[0] + 10,
+        "the frame's aspect shades less across a wide frame"
+    );
+    assert!(
+        at(&round, right.0, right.1)[0].abs_diff(at(&round, below.0, below.1)[0]) <= 1,
+        "a round vignette shades alike at the same distance in pixels"
+    );
+    let moved = render([0.0, 0.0], 0.0, black);
+    assert_eq!(at(&moved, 0, 0)[0], 200, "the moved centre is untouched");
+    assert!(at(&moved, 63, 31)[0] < 100, "the far corner is shaded");
+    let red = render([0.5, 0.5], 0.0, [1.0, 0.0, 0.0, 1.0]);
+    let corner = at(&red, 0, 0);
+    assert!(
+        corner[0] > 200 && corner[1] < 100 && corner[3] == 255,
+        "a corner turns toward red, alpha kept: {corner:?}"
+    );
+    assert_eq!(
+        at(&red, 32, 16),
+        [200, 200, 200, 255],
+        "the centre is untouched"
+    );
+}
+
+#[test]
+fn film_grain_colored_parts_the_channels_and_response_spares_the_ends() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(32, 1).expect("non-zero size");
+    let pixels: Vec<u8> = (0..32)
+        .flat_map(|x| match x / 8 {
+            0 => [128, 128, 128, 255],
+            1 => [0, 0, 0, 255],
+            2 => [255, 255, 255, 255],
+            _ => [100, 100, 100, 255],
+        })
+        .collect();
+    let render = |colored: f32, response: f32| {
+        render_builtin_effect(
+            &renderer,
+            "alpha2.effect.film-grain",
+            size,
+            &pixels,
+            &EffectParams::new()
+                .with("amount", ParamValue::Float(0.6))
+                .with("size", ParamValue::Float(1.0))
+                .with("colored", ParamValue::Float(colored))
+                .with("response", ParamValue::Float(response)),
+        )
+    };
+    let grey =
+        |out: &[u8], x: usize| out[x * 4] == out[x * 4 + 1] && out[x * 4 + 1] == out[x * 4 + 2];
+    let mono = render(0.0, 0.0);
+    assert!((0..32).all(|x| grey(&mono, x)), "mono grain stays grey");
+    let colored = render(1.0, 0.0);
+    assert!(
+        (0..8).filter(|&x| !grey(&colored, x)).count() >= 6,
+        "coloured grain parts the channels: {colored:?}"
+    );
+    let midtones = render(0.0, 1.0);
+    assert_eq!(
+        &midtones[32..96],
+        &pixels[32..96],
+        "black and white keep no grain"
+    );
+    assert!(
+        (0..8).any(|x| midtones[x * 4] != 128),
+        "mid grey keeps its grain"
+    );
+}
+
+#[test]
+fn halftone_prints_ink_on_paper() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(32, 32).expect("non-zero size");
+    let pixels: Vec<u8> = (0..32 * 32)
+        .flat_map(|index| {
+            if index % 32 < 16 {
+                [0, 0, 0, 255]
+            } else {
+                [255, 255, 255, 255]
+            }
+        })
+        .collect();
+    let out = render_builtin_effect(
+        &renderer,
+        "alpha2.effect.halftone",
+        size,
+        &pixels,
+        &EffectParams::new()
+            .with("cells", ParamValue::Float(10.0))
+            .with("angle", ParamValue::Float(0.0))
+            .with("ink", ParamValue::Color([1.0, 0.0, 0.0, 1.0]))
+            .with("paper", ParamValue::Color([0.0, 0.0, 0.0, 0.0])),
+    );
+    let at = |x: u32, y: u32| {
+        let index = ((y * 32 + x) * 4) as usize;
+        [out[index], out[index + 1], out[index + 2], out[index + 3]]
+    };
+    let dark_cell_centre = at(4, 16);
+    assert_eq!(
+        dark_cell_centre,
+        [255, 0, 0, 255],
+        "ink prints where it is dark"
+    );
+    assert_eq!(
+        at(27, 16),
+        [0, 0, 0, 0],
+        "transparent paper where it is light"
+    );
+}
+
+#[test]
+fn wave_warp_square_and_noise_shift_whole_bands() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(64, 64).expect("non-zero size");
+    let pixels: Vec<u8> = (0..64 * 64)
+        .flat_map(|index| {
+            let x = u8::try_from(index % 64).expect("a column");
+            [x * 4, 0, 0, 255]
+        })
+        .collect();
+    let render = |wave: u32| {
+        render_builtin_effect(
+            &renderer,
+            "alpha2.effect.wave-warp",
+            size,
+            &pixels,
+            &EffectParams::new()
+                .with("wave", ParamValue::Enum(wave))
+                .with("amplitude", ParamValue::Float(0.0625))
+                .with("wavelength", ParamValue::Float(0.5))
+                .with("angle", ParamValue::Float(90.0))
+                .with("edge", ParamValue::Enum(1)),
+        )
+    };
+    let row = |out: &[u8], y: usize| out[y * 256..(y + 1) * 256].to_vec();
+    let square = render(1);
+    assert_eq!(
+        row(&square, 20),
+        row(&square, 27),
+        "rows of one band shift alike"
+    );
+    assert_eq!(
+        row(&square, 36),
+        row(&square, 43),
+        "rows of one band shift alike"
+    );
+    assert_ne!(
+        row(&square, 20),
+        row(&square, 36),
+        "neighbouring bands shift apart"
+    );
+    assert_eq!(
+        square[20 * 256 + 32 * 4],
+        4 * 36,
+        "a band shifts by the full amplitude"
+    );
+    let noise = render(4);
+    assert_eq!(
+        row(&noise, 20),
+        row(&noise, 27),
+        "noise holds within a band"
+    );
+    assert_eq!(noise, render(4), "noise is the same every time");
+}
+
+#[test]
+fn glint_streaks_a_bright_point_along_its_arms_only() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(64, 64).expect("non-zero size");
+    let mut pixels = solid(size, [0, 0, 0, 255]);
+    for (x, y) in (31..33_u32).flat_map(|x| (31..33_u32).map(move |y| (x, y))) {
+        let index = ((y * 64 + x) * 4) as usize;
+        pixels[index..index + 3].copy_from_slice(&[255; 3]);
+    }
+    let glint = |arms: u32, angle: f32| {
+        render_builtin_effect(
+            &renderer,
+            "alpha2.effect.glint",
+            size,
+            &pixels,
+            &EffectParams::new()
+                .with("threshold", ParamValue::Float(0.5))
+                .with("arms", ParamValue::Enum(arms))
+                .with("length", ParamValue::Float(0.2))
+                .with("angle", ParamValue::Float(angle))
+                .with("intensity", ParamValue::Float(10.0))
+                .with("color", ParamValue::Color([1.0, 0.0, 0.0, 1.0])),
+        )
+    };
+    let at = |out: &[u8], x: u32, y: u32| {
+        let index = ((y * 64 + x) * 4) as usize;
+        [out[index], out[index + 1], out[index + 2], out[index + 3]]
+    };
+    let two = glint(0, 0.0);
+    assert!(at(&two, 40, 32)[0] > 0, "a streak to the right");
+    assert!(at(&two, 23, 32)[0] > 0, "and one to the left");
+    assert_eq!(at(&two, 32, 40), [0, 0, 0, 255], "none downward");
+    assert_eq!(&at(&two, 40, 32)[1..3], [0, 0], "the streak takes the tint");
+    let four = glint(1, 0.0);
+    assert!(at(&four, 32, 40)[0] > 0, "four arms add a vertical pair");
+    assert_eq!(at(&four, 40, 40), [0, 0, 0, 255], "but not the diagonals");
+    let turned = glint(0, 90.0);
+    assert!(
+        at(&turned, 32, 40)[0] > 0,
+        "90 degrees turns the pair upright"
+    );
+    assert_eq!(at(&turned, 40, 32), [0, 0, 0, 255], "leaving the row dark");
+}
+
+#[test]
 fn pixelate_fills_each_square_block_with_its_centre() {
     let _lock = gpu_test_lock();
     let renderer = builtin_renderer();
@@ -515,6 +794,52 @@ fn glow_spreads_light_alike_across_and_down_a_wide_frame() {
     }
     assert_eq!(at(20, 32), 100, "below the threshold nothing glows");
     assert_eq!(at(19, 32), 0);
+}
+
+#[test]
+fn glow_knee_lets_light_below_the_threshold_glow_and_color_tints_the_halo() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(64, 32).expect("non-zero size");
+    let mut pixels = solid(size, [0, 0, 0, 255]);
+    for (x, y, value) in (0..3_u32)
+        .flat_map(|dx| (0..3_u32).map(move |dy| (dx, dy)))
+        .flat_map(|(dx, dy)| [(15 + dx, 15 + dy, 255), (47 + dx, 15 + dy, 140)])
+    {
+        let index = ((y * 64 + x) * 4) as usize;
+        pixels[index..index + 3].copy_from_slice(&[value; 3]);
+    }
+    let glow = |knee: f32, color: [f32; 4]| {
+        render_builtin_effect(
+            &renderer,
+            "alpha2.effect.glow",
+            size,
+            &pixels,
+            &EffectParams::new()
+                .with("threshold", ParamValue::Float(0.6))
+                .with("intensity", ParamValue::Float(3.0))
+                .with("radius", ParamValue::Float(0.06))
+                .with("knee", ParamValue::Float(knee))
+                .with("color", ParamValue::Color(color)),
+        )
+    };
+    let at = |out: &[u8], x: u32, y: u32| {
+        let index = ((y * 64 + x) * 4) as usize;
+        [out[index], out[index + 1], out[index + 2]]
+    };
+    let hard = glow(0.0, [1.0; 4]);
+    assert_eq!(
+        at(&hard, 48, 16),
+        [140; 3],
+        "below a hard threshold nothing glows"
+    );
+    let soft = glow(0.3, [1.0; 4]);
+    assert!(at(&soft, 48, 16)[0] > 140, "the knee lets it glow a little");
+    assert!(at(&soft, 51, 16)[0] > 0, "and spreads that glow");
+    let red = glow(0.0, [1.0, 0.0, 0.0, 1.0]);
+    let halo = at(&red, 19, 16);
+    assert!(halo[0] > 0, "the halo is red: {halo:?}");
+    assert_eq!(&halo[1..], [0, 0], "and only red: {halo:?}");
 }
 
 #[test]
@@ -994,6 +1319,136 @@ fn contact_sheet_effects() -> Vec<(&'static str, EffectParams<'static>)> {
                 .with("tiles", ParamValue::Vec2([3.0, 2.0]))
                 .with("mirror", ParamValue::Bool(true)),
         ),
+        (
+            "alpha2.effect.shadows-highlights",
+            EffectParams::new()
+                .with("shadows", ParamValue::Float(0.8))
+                .with("highlights", ParamValue::Float(-0.7))
+                .with("tonal_width", ParamValue::Float(0.6)),
+        ),
+    ]
+}
+
+#[allow(clippy::too_many_lines)]
+fn contact_sheet_extensions() -> Vec<(&'static str, &'static str, EffectParams<'static>)> {
+    vec![
+        (
+            "alpha2.effect.glow knee color",
+            "alpha2.effect.glow",
+            EffectParams::new()
+                .with("threshold", ParamValue::Float(0.4))
+                .with("intensity", ParamValue::Float(1.5))
+                .with("radius", ParamValue::Float(0.05))
+                .with("knee", ParamValue::Float(0.4))
+                .with("color", ParamValue::Color([1.0, 0.6, 0.2, 1.0])),
+        ),
+        (
+            "alpha2.effect.vignette center roundness color",
+            "alpha2.effect.vignette",
+            EffectParams::new()
+                .with("amount", ParamValue::Float(0.8))
+                .with("radius", ParamValue::Float(0.3))
+                .with("softness", ParamValue::Float(0.3))
+                .with("center", ParamValue::Vec2([0.35, 0.6]))
+                .with("roundness", ParamValue::Float(1.0))
+                .with("color", ParamValue::Color([0.1, 0.2, 0.6, 1.0])),
+        ),
+        (
+            "alpha2.effect.film-grain colored response",
+            "alpha2.effect.film-grain",
+            EffectParams::new()
+                .with("amount", ParamValue::Float(0.5))
+                .with("size", ParamValue::Float(1.0))
+                .with("colored", ParamValue::Float(1.0))
+                .with("response", ParamValue::Float(0.7)),
+        ),
+        (
+            "alpha2.effect.halftone ink paper",
+            "alpha2.effect.halftone",
+            EffectParams::new()
+                .with("cells", ParamValue::Float(10.0))
+                .with("angle", ParamValue::Float(0.0))
+                .with("ink", ParamValue::Color([0.1, 0.2, 0.7, 1.0]))
+                .with("paper", ParamValue::Color([1.0, 0.9, 0.6, 1.0])),
+        ),
+        (
+            "alpha2.effect.wave-warp square",
+            "alpha2.effect.wave-warp",
+            EffectParams::new()
+                .with("wave", ParamValue::Enum(1))
+                .with("amplitude", ParamValue::Float(0.05))
+                .with("wavelength", ParamValue::Float(0.5))
+                .with("angle", ParamValue::Float(90.0)),
+        ),
+        (
+            "alpha2.effect.wave-warp triangle",
+            "alpha2.effect.wave-warp",
+            EffectParams::new()
+                .with("wave", ParamValue::Enum(2))
+                .with("amplitude", ParamValue::Float(0.05))
+                .with("wavelength", ParamValue::Float(0.3))
+                .with("angle", ParamValue::Float(30.0)),
+        ),
+        (
+            "alpha2.effect.wave-warp sawtooth",
+            "alpha2.effect.wave-warp",
+            EffectParams::new()
+                .with("wave", ParamValue::Enum(3))
+                .with("amplitude", ParamValue::Float(0.05))
+                .with("wavelength", ParamValue::Float(0.5))
+                .with("angle", ParamValue::Float(0.0)),
+        ),
+        (
+            "alpha2.effect.wave-warp noise",
+            "alpha2.effect.wave-warp",
+            EffectParams::new()
+                .with("wave", ParamValue::Enum(4))
+                .with("amplitude", ParamValue::Float(0.08))
+                .with("wavelength", ParamValue::Float(0.25))
+                .with("angle", ParamValue::Float(90.0)),
+        ),
+        (
+            "alpha2.effect.glint",
+            "alpha2.effect.glint",
+            EffectParams::new()
+                .with("threshold", ParamValue::Float(0.5))
+                .with("arms", ParamValue::Enum(1))
+                .with("length", ParamValue::Float(0.5))
+                .with("angle", ParamValue::Float(30.0))
+                .with("intensity", ParamValue::Float(6.0))
+                .with("color", ParamValue::Color([1.0, 0.8, 0.5, 1.0])),
+        ),
+        (
+            "alpha2.effect.lens-flare",
+            "alpha2.effect.lens-flare",
+            EffectParams::new()
+                .with("center", ParamValue::Vec2([0.35, 0.4]))
+                .with("intensity", ParamValue::Float(1.5))
+                .with("size", ParamValue::Float(0.6))
+                .with("streak", ParamValue::Float(0.8))
+                .with("ghosts", ParamValue::Float(8.0)),
+        ),
+        (
+            "alpha2.effect.light-sweep",
+            "alpha2.effect.light-sweep",
+            EffectParams::new()
+                .with("width", ParamValue::Float(0.4))
+                .with("shape", ParamValue::Enum(0))
+                .with("edge_intensity", ParamValue::Float(3.0))
+                .with("edge_thickness", ParamValue::Float(0.05))
+                .with("color", ParamValue::Color([1.0, 0.8, 0.4, 1.0])),
+        ),
+        (
+            "alpha2.effect.fracture",
+            "alpha2.effect.fracture",
+            EffectParams::new()
+                .with("cells", ParamValue::Float(3.0))
+                .with("displacement", ParamValue::Float(0.08))
+                .with("shade", ParamValue::Float(0.5))
+                .with("edge_width", ParamValue::Float(0.05))
+                .with("edge_color", ParamValue::Color([0.1, 0.1, 0.1, 1.0]))
+                .with("seed", ParamValue::Float(4.0)),
+        ),
     ]
 }
 
@@ -1003,7 +1458,11 @@ fn every_builtin_effect_draws_its_reviewed_picture() {
     let renderer = builtin_renderer();
     let size = RenderSize::new(16, 16).expect("non-zero size");
     let pixels = effect_test_image(size);
-    let effects = contact_sheet_effects();
+    let effects: Vec<_> = contact_sheet_effects()
+        .into_iter()
+        .map(|(id, params)| (id, id, params))
+        .chain(contact_sheet_extensions())
+        .collect();
     let catalog: Vec<String> = crate::builtin_effect_definitions()
         .into_iter()
         .map(|definition| definition.id)
@@ -1011,13 +1470,13 @@ fn every_builtin_effect_draws_its_reviewed_picture() {
         .collect();
     for id in &catalog {
         assert!(
-            effects.iter().any(|(effect, _)| effect == id),
+            effects.iter().any(|(_, effect, _)| effect == id),
             "{id} is missing from the contact sheet"
         );
     }
     let frames: Vec<Vec<u8>> = effects
         .iter()
-        .map(|(id, params)| render_builtin_effect(&renderer, id, size, &pixels, params))
+        .map(|(_, id, params)| render_builtin_effect(&renderer, id, size, &pixels, params))
         .collect();
     let row_bytes = size.width as usize * 4;
     let mut sheet = Vec::with_capacity(row_bytes * frames.len() * size.height as usize);
@@ -1026,7 +1485,7 @@ fn every_builtin_effect_draws_its_reviewed_picture() {
             sheet.extend_from_slice(&frame[row * row_bytes..(row + 1) * row_bytes]);
         }
     }
-    let labels: Vec<&str> = effects.iter().map(|(id, _)| *id).collect();
+    let labels: Vec<&str> = effects.iter().map(|(label, _, _)| *label).collect();
     assert_rgba8_golden_tiles(
         // Thresholds (solarize, halftone, VHS) land on either side of a step on other GPUs: Metal
         // uses fast math, GL is a few levels off, and paravirtual Metal moves halftone dot edges.

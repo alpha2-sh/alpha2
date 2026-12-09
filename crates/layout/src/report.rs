@@ -64,6 +64,9 @@ pub struct ClusterReport {
     pub space: bool,
     /// Whether it is the ellipsis of a clamped text.
     pub ellipsis: bool,
+    /// Whether the engine made it rather than the text: a caption's speaker label
+    /// ([`alpha2_model::TextRun::generated`]).
+    pub generated: bool,
     /// Its size, a fraction of the canvas's shorter side.
     pub font_size: f32,
     /// Its line's baseline, a fraction of the canvas height.
@@ -106,17 +109,19 @@ pub fn text_layout(
         .iter()
         .map(|cluster| {
             let [top, bottom] = em(cluster.baseline, cluster.font_size);
+            let run = (!run_ends.is_empty()).then(|| {
+                run_ends
+                    .partition_point(|end| *end <= cluster.bytes.start)
+                    .min(run_ends.len() - 1)
+            });
             ClusterReport {
                 bytes: cluster.bytes.clone(),
-                run: (!run_ends.is_empty()).then(|| {
-                    run_ends
-                        .partition_point(|end| *end <= cluster.bytes.start)
-                        .min(run_ends.len() - 1)
-                }),
+                run,
                 word: cluster.word,
                 line: cluster.line,
                 space: cluster.is_space,
                 ellipsis: cluster.ellipsis,
+                generated: run.is_some_and(|run| text.content.runs()[run].generated),
                 font_size: cluster.font_size / unit,
                 baseline: baseline(cluster.baseline),
                 cluster_box: rect([cluster.x, top, cluster.x + cluster.advance, bottom]),

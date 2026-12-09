@@ -2120,6 +2120,7 @@ impl<'a> Context<'a> {
                         color: Rgba::new(1.0, 1.0, 1.0, 1.0),
                     },
                 },
+                inputs: BTreeMap::new(),
             });
             graph.add(NodeOp::ShapeMask {
                 input: Some(frame),
@@ -2182,6 +2183,7 @@ impl<'a> Context<'a> {
                 } else {
                     clip.frame_interpolation
                 },
+                time_map: None,
             })
         };
         let mut node = picture.clone();
@@ -3094,6 +3096,7 @@ impl<'a> Context<'a> {
             let mut lane = Lane::new(TrackKind::Caption, &slot.owners, self.here());
             lane.captions = Some(Captions {
                 from_words: None,
+                speaker_label: None,
                 style: captions.style.clone(),
                 styles: captions.styles.clone(),
                 cues: row,
@@ -3975,6 +3978,7 @@ impl Placement {
                 rotation_degrees: animated(rotation, clip),
             }),
             GeometryPrim::Path(path) => ShapeGeometry::Path(PathGeometry {
+                data: None,
                 path: constant(self.path(path)),
             }),
         }
@@ -4323,6 +4327,9 @@ fn reveal_animator(reveal: RevealPrim, font_px: f32, len: i64) -> TextAnimator {
             ]),
             shape: RangeShape::RampUp,
             amount: constant(1.0),
+            easing: alpha2_model::Easing::Linear,
+            order: alpha2_model::RangeOrder::Forward,
+            seed: 0,
         },
         properties: TextAnimatorProperties {
             opacity: Some(constant(0.0)),

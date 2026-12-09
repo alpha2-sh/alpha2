@@ -1,7 +1,7 @@
 use super::fixtures::{Digest, Scripted, audio_input, digest_values, fnv1a, video_input};
 use super::*;
 use alpha2_model::{DataInterval, DataKind, DataValues, DataWord, Project};
-use alpha2_time::{MediaTime, TimeRange};
+use alpha2_time::{FrameRate, MediaTime, TimeRange};
 
 fn project() -> Project {
     Project::from_json(
@@ -1387,4 +1387,81 @@ fn a_node_or_tap_the_input_cannot_take_is_refused() {
         ),
         "video input takes no audio fields"
     );
+}
+
+fn gridded(range: TimeRange, passes: Vec<Pass>, rate: (u32, u32)) -> (Digest, ExtractSession) {
+    let digest = Digest::new(video_input(VideoFormat::Rgba8, 960));
+    let descriptor = digest.describe().clone();
+    let mut request = request(&descriptor, InputFrom::Source, range, passes);
+    request.input.frame_rate = Some(FrameRate::new(rate.0, rate.1).expect("rate"));
+    let session = ExtractSession::new(&project(), &descriptor, request).expect("session");
+    (digest, session)
+}
+
+fn starts(fake: &Fake) -> Vec<i64> {
+    fake.asked
+        .iter()
+        .map(|need| match need {
+            Need::SourceFrame {
+                from: FrameFrom::Start(time),
+                ..
+            } => time.ticks(),
+            other => panic!("a grid asks for the frame shown at a time, not {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_source_read_at_a_frame_rate_delivers_the_frame_shown_at_each_grid_time() {
+    let thirty = (0..30).map(|frame| frame * 4_000).collect::<Vec<_>>();
+    let (digest, session) = gridded(range(0, 120_000), vec![], (5, 1));
+    assert_eq!(
+        session.context().frame_rate.map(FrameRate::numerator),
+        Some(5)
+    );
+    assert_eq!(session.progress()[0].total, Some(5));
+    let mut fake = Fake::new(thirty.clone());
+    let sets = drive(session, &mut digest.clone(), &mut fake).expect("run");
+    assert_eq!(digest_times(&sets), vec![0, 24_000, 48_000, 72_000, 96_000]);
+    assert_eq!(starts(&fake), vec![0, 24_000, 48_000, 72_000, 96_000]);
+
+    let backward = vec![Pass {
+        start: MediaTime(119_999),
+        direction: Direction::Backward,
+    }];
+    let (digest, session) = gridded(range(0, 120_000), backward, (5, 1));
+    let mut fake = Fake::new(thirty);
+    let sets = drive(session, &mut digest.clone(), &mut fake).expect("run");
+    assert_eq!(digest_times(&sets), vec![0, 24_000, 48_000, 72_000, 96_000]);
+    assert_eq!(starts(&fake), vec![96_000, 72_000, 48_000, 24_000, 0]);
+}
+
+#[test]
+fn a_frame_shown_at_several_grid_times_is_delivered_once_at_its_own_time() {
+    let uneven = vec![0, 1_000, 9_000, 10_000, 30_000, 31_000, 50_000, 70_000];
+    let (digest, session) = gridded(range(0, 60_000), vec![], (10, 1));
+    let mut fake = Fake::new(uneven.clone());
+    let sets = drive(session, &mut digest.clone(), &mut fake).expect("run");
+    assert_eq!(digest_times(&sets), vec![0, 10_000, 31_000]);
+    assert_eq!(starts(&fake), vec![0, 12_000, 24_000, 36_000, 48_000]);
+
+    let backward = vec![Pass {
+        start: MediaTime(59_999),
+        direction: Direction::Backward,
+    }];
+    let (digest, session) = gridded(range(0, 60_000), backward, (10, 1));
+    let mut fake = Fake::new(uneven);
+    let sets = drive(session, &mut digest.clone(), &mut fake).expect("run");
+    assert_eq!(digest_times(&sets), vec![0, 10_000, 31_000]);
+    assert_eq!(starts(&fake), vec![48_000, 24_000, 0]);
+}
+
+#[test]
+fn a_grid_before_the_first_frame_waits_for_it_and_ends_at_the_range_end() {
+    let late = vec![30_000, 34_000, 38_000, 130_000];
+    let (digest, session) = gridded(range(0, 120_000), vec![], (5, 1));
+    let mut fake = Fake::new(late);
+    let sets = drive(session, &mut digest.clone(), &mut fake).expect("run");
+    assert_eq!(digest_times(&sets), vec![30_000, 38_000]);
+    assert_eq!(starts(&fake), vec![0, 48_000, 72_000, 96_000]);
 }

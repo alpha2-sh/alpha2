@@ -887,6 +887,57 @@
       "version": 1
     },
     {
+      "description": "Brightens or darkens the dark and bright tones separately, like the Shadows and Highlights controls of photo editors. Each pixel's sRGB-encoded color is scaled, so hue and saturation stay and pure black and white do not move. Alpha is kept.",
+      "group": "Color",
+      "id": "alpha2.effect.shadows-highlights",
+      "inputs": [],
+      "kind": "effect",
+      "label": "Shadows/Highlights",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.0,
+          "description": "Positive lifts the dark tones, negative deepens them; 0 leaves them.",
+          "enumValues": [],
+          "label": "Shadows",
+          "max": 1.0,
+          "min": -1.0,
+          "name": "shadows",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "description": "Positive brightens the bright tones, negative pulls them down to recover detail; 0 leaves them.",
+          "enumValues": [],
+          "label": "Highlights",
+          "max": 1.0,
+          "min": -1.0,
+          "name": "highlights",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.5,
+          "description": "How far from each end of the luma range the adjustment reaches: small values touch only the deepest shadows and brightest highlights.",
+          "enumValues": [],
+          "label": "Tonal Width",
+          "max": 1.0,
+          "min": 0.05000000074505806,
+          "name": "tonal_width",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        }
+      ],
+      "resources": [],
+      "version": 1
+    },
+    {
       "description": "Makes pixels close to `key_color` transparent, for green and blue screens, comparing straight sRGB-encoded colors; edge pixels fade over `softness` and lose the screen's tint.",
       "group": "Keying",
       "id": "alpha2.effect.chroma-key",
@@ -1576,7 +1627,7 @@
       "version": 1
     },
     {
-      "description": "Darkens the picture toward its edges and corners by scaling its sRGB-encoded color down. The shape follows the picture's aspect, so it is oval on a wide picture. Alpha is kept.",
+      "description": "Darkens the picture toward its edges and corners by scaling its sRGB-encoded color down, or fades it toward `color`. By default the shape follows the picture's aspect, so it is oval on a wide picture; `roundness` makes it a circle and `center` moves it. Alpha is kept.",
       "group": "Stylize",
       "id": "alpha2.effect.vignette",
       "inputs": [],
@@ -1621,13 +1672,60 @@
           "step": 0.009999999776482582,
           "type": "float",
           "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            0.5,
+            0.5
+          ],
+          "description": "The vignette's centre in picture fractions, (0, 0) top-left and (1, 1) bottom-right; distances are measured from it.",
+          "enumValues": [],
+          "label": "Center",
+          "max": 1.5,
+          "min": -0.5,
+          "name": "center",
+          "step": 0.009999999776482582,
+          "type": "vec2",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "description": "Shape of the vignette: 0 follows the picture's aspect (oval on a wide picture), 1 is a circle; between blends the two.",
+          "enumValues": [],
+          "label": "Roundness",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "roundness",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "description": "Colour the outside fades toward, its alpha a strength; black darkens as without it.",
+          "enumValues": [],
+          "label": "Color",
+          "max": null,
+          "min": null,
+          "name": "color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
         }
       ],
       "resources": [],
       "version": 1
     },
     {
-      "description": "Adds a soft glow around the bright parts: what each sRGB-encoded channel has above `threshold` is blurred and added back. Alpha is kept, so the glow does not spread into transparent areas.",
+      "description": "Adds a soft glow around the bright parts: what each sRGB-encoded channel has above `threshold` is blurred, tinted by `color` and added back. Alpha is kept, so the glow does not spread into transparent areas.",
       "group": "Stylize",
       "id": "alpha2.effect.glow",
       "inputs": [],
@@ -1672,13 +1770,44 @@
           "step": 0.0010000000474974513,
           "type": "float",
           "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "description": "Width of brightness over which the glow fades in around `threshold`, starting half of it below; 0 is a hard threshold.",
+          "enumValues": [],
+          "label": "Knee",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "knee",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "description": "Tint of the glow added back, its alpha a strength; white keeps the picture's own colours.",
+          "enumValues": [],
+          "label": "Color",
+          "max": null,
+          "min": null,
+          "name": "color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
         }
       ],
       "resources": [],
       "version": 1
     },
     {
-      "description": "Adds monochrome random grain over the picture, with a new pattern at every point in time. Works on straight sRGB-encoded color; alpha is kept and fully transparent pixels stay clear.",
+      "description": "Adds random grain over the picture, monochrome unless `colored` is set, with a new pattern at every point in time. Works on straight sRGB-encoded color; alpha is kept and fully transparent pixels stay clear.",
       "group": "Stylize",
       "id": "alpha2.effect.film-grain",
       "inputs": [],
@@ -1707,6 +1836,32 @@
           "max": 6.0,
           "min": 0.5,
           "name": "size",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "description": "How far each channel takes its own grain: 0 is monochrome grain, 1 independent grain per channel.",
+          "enumValues": [],
+          "label": "Colored",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "colored",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "description": "How far the grain follows the tones: 0 is uniform, 1 strongest in the mid-tones and none in pure black and white.",
+          "enumValues": [],
+          "label": "Response",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "response",
           "step": 0.009999999776482582,
           "type": "float",
           "unit": "normalized"
@@ -2001,7 +2156,7 @@
       "version": 1
     },
     {
-      "description": "Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre. The source's alpha is kept.",
+      "description": "Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre; `mono` mode prints `ink` on `paper`. The source's alpha is kept, scaled by the ink and paper alphas.",
       "group": "Stylize",
       "id": "alpha2.effect.halftone",
       "inputs": [],
@@ -2049,6 +2204,42 @@
           "step": 1.0,
           "type": "float",
           "unit": "degrees"
+        },
+        {
+          "animatable": true,
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "description": "Colour of the dots in `mono` mode; its alpha is the dots' opacity.",
+          "enumValues": [],
+          "label": "Ink",
+          "max": null,
+          "min": null,
+          "name": "ink",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "description": "Colour between the dots in `mono` mode; alpha 0 leaves only the dots.",
+          "enumValues": [],
+          "label": "Paper",
+          "max": null,
+          "min": null,
+          "name": "paper",
+          "step": null,
+          "type": "color",
+          "unit": "color"
         }
       ],
       "resources": [],
@@ -2487,6 +2678,345 @@
       "version": 1
     },
     {
+      "description": "Adds star-shaped streaks of light across the bright parts, like a star filter on a lens: what each sRGB-encoded channel has above `threshold` is blurred along each arm's line, tinted by `color` and added back. Alpha is kept, so the streaks do not spread into transparent areas.",
+      "group": "Stylize",
+      "id": "alpha2.effect.glint",
+      "inputs": [],
+      "kind": "effect",
+      "label": "Glint",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.699999988079071,
+          "description": "Channel value, from 0 to 1 on sRGB-encoded values, above which a channel throws streaks; 0 makes the whole picture streak, 1 none of it.",
+          "enumValues": [],
+          "label": "Threshold",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "threshold",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.10000000149011612,
+          "description": "Width of brightness over which the streaks fade in around `threshold`, starting half of it below; 0 is a hard threshold.",
+          "enumValues": [],
+          "label": "Knee",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "knee",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": false,
+          "default": 1,
+          "description": "Number of streaks from each bright point, in opposite pairs spaced evenly around the circle.",
+          "enumValues": [
+            "two",
+            "four",
+            "six",
+            "eight"
+          ],
+          "label": "Arms",
+          "max": null,
+          "min": null,
+          "name": "arms",
+          "step": null,
+          "type": "enum",
+          "unit": "enum"
+        },
+        {
+          "animatable": true,
+          "default": 0.15000000596046448,
+          "description": "Twice the standard deviation of each streak's falloff, as a fraction of the picture's shorter side; 0 adds the bright parts without streaks.",
+          "enumValues": [],
+          "label": "Length",
+          "max": 0.5,
+          "min": 0.0,
+          "name": "length",
+          "step": 0.0010000000474974513,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "description": "Direction of the first pair of streaks in degrees, counter-clockwise on screen from horizontal: 0 is horizontal, 45 a diagonal.",
+          "enumValues": [],
+          "label": "Angle",
+          "max": 360.0,
+          "min": -360.0,
+          "name": "angle",
+          "step": 1.0,
+          "type": "float",
+          "unit": "degrees"
+        },
+        {
+          "animatable": true,
+          "default": 2.0,
+          "description": "Strength of the streaks added back: 0 adds nothing, higher values brighten them, clipped at white.",
+          "enumValues": [],
+          "label": "Intensity",
+          "max": 10.0,
+          "min": 0.0,
+          "name": "intensity",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "description": "Tint of the streaks, its alpha a strength; white keeps the picture's own colours.",
+          "enumValues": [],
+          "label": "Color",
+          "max": null,
+          "min": null,
+          "name": "color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        }
+      ],
+      "resources": [],
+      "version": 1
+    },
+    {
+      "description": "A camera lens flare: a bright core and halo, a faint ring, a horizontal streak and up to eight ghosts along the line from the source through the frame's centre, screened over the picture. Alpha is kept, so the flare shows only where the picture is.",
+      "group": "Stylize",
+      "id": "alpha2.effect.lens-flare",
+      "inputs": [],
+      "kind": "effect",
+      "label": "Lens Flare",
+      "params": [
+        {
+          "animatable": true,
+          "default": [
+            0.30000001192092896,
+            0.30000001192092896
+          ],
+          "description": "Where the light source is, as [x, y] fractions of the picture from (0, 0) at the top-left corner to (1, 1) at the bottom-right; outside 0..1 the source is off the frame and its ghosts still cross it.",
+          "enumValues": [],
+          "label": "Center",
+          "max": 2.0,
+          "min": -1.0,
+          "name": "center",
+          "step": 0.009999999776482582,
+          "type": "vec2",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 1.0,
+          "description": "Brightness of the whole flare; 0 draws nothing.",
+          "enumValues": [],
+          "label": "Intensity",
+          "max": 2.0,
+          "min": 0.0,
+          "name": "intensity",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.30000001192092896,
+          "description": "Scale of every part of the flare; at 1 the halo fades out over about a third of the picture's height from the source.",
+          "enumValues": [],
+          "label": "Size",
+          "max": 1.0,
+          "min": 0.009999999776482582,
+          "name": "size",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            0.8999999761581421,
+            0.75,
+            1.0
+          ],
+          "description": "Tint multiplied into every part of the flare; its alpha scales the brightness.",
+          "enumValues": [],
+          "label": "Color",
+          "max": null,
+          "min": null,
+          "name": "color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        },
+        {
+          "animatable": true,
+          "default": 0.30000001192092896,
+          "description": "Brightness of the horizontal streak through the source; 0 draws none.",
+          "enumValues": [],
+          "label": "Streak",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "streak",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 5.0,
+          "description": "How many of the eight ghosts are drawn, nearest the source first; a fraction fades the last one in.",
+          "enumValues": [],
+          "label": "Ghosts",
+          "max": 8.0,
+          "min": 0.0,
+          "name": "ghosts",
+          "step": 1.0,
+          "type": "float",
+          "unit": "normalized"
+        }
+      ],
+      "resources": [],
+      "version": 1
+    },
+    {
+      "description": "A band of light through `center` at `angle`, added to the picture inside its alpha and brighter on the alpha's inner edges, like a glint passing over a logo. Alpha is kept.",
+      "group": "Stylize",
+      "id": "alpha2.effect.light-sweep",
+      "inputs": [],
+      "kind": "effect",
+      "label": "Light Sweep",
+      "params": [
+        {
+          "animatable": true,
+          "default": [
+            0.5,
+            0.5
+          ],
+          "description": "A point the middle of the band passes through, as [x, y] fractions of the picture from (0, 0) at the top-left corner; outside 0..1 the band starts or ends off the frame. Key it to sweep the band across.",
+          "enumValues": [],
+          "label": "Center",
+          "max": 2.0,
+          "min": -1.0,
+          "name": "center",
+          "step": 0.009999999776482582,
+          "type": "vec2",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 30.0,
+          "description": "Turn of the band in degrees, clockwise; at 0 the band is upright and moves sideways with `center`'s x.",
+          "enumValues": [],
+          "label": "Angle",
+          "max": 360.0,
+          "min": -360.0,
+          "name": "angle",
+          "step": 1.0,
+          "type": "float",
+          "unit": "degrees"
+        },
+        {
+          "animatable": true,
+          "default": 0.20000000298023224,
+          "description": "Width of the band across, as a fraction of the picture's height.",
+          "enumValues": [],
+          "label": "Width",
+          "max": 2.0,
+          "min": 0.0010000000474974513,
+          "name": "width",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": false,
+          "default": 1,
+          "description": "Profile across the band: `linear` falls off evenly to its sides, `smooth` eases out, `sharp` is a solid band with antialiased sides.",
+          "enumValues": [
+            "linear",
+            "smooth",
+            "sharp"
+          ],
+          "label": "Shape",
+          "max": null,
+          "min": null,
+          "name": "shape",
+          "step": null,
+          "type": "enum",
+          "unit": "enum"
+        },
+        {
+          "animatable": true,
+          "default": 0.6000000238418579,
+          "description": "Light added in the middle of the band; 0 adds none.",
+          "enumValues": [],
+          "label": "Intensity",
+          "max": 2.0,
+          "min": 0.0,
+          "name": "intensity",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 1.0,
+          "description": "Extra light on the inner edges of the picture's alpha inside the band; an opaque full-frame picture has no such edges.",
+          "enumValues": [],
+          "label": "Edge Intensity",
+          "max": 4.0,
+          "min": 0.0,
+          "name": "edge_intensity",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.004999999888241291,
+          "description": "How far inside the alpha's edges the extra light reaches, as a fraction of the picture's height; 0 lights no edges.",
+          "enumValues": [],
+          "label": "Edge Thickness",
+          "max": 0.05000000074505806,
+          "min": 0.0,
+          "name": "edge_thickness",
+          "step": 0.0005000000237487257,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "description": "Color of the light; its alpha scales it.",
+          "enumValues": [],
+          "label": "Color",
+          "max": null,
+          "min": null,
+          "name": "color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        }
+      ],
+      "resources": [],
+      "version": 1
+    },
+    {
       "description": "Breaks the picture into flat blocks, each filled with the color at its centre, as squares or hexagons.",
       "group": "Distort",
       "id": "alpha2.effect.pixelate",
@@ -2770,7 +3300,7 @@
       "version": 1
     },
     {
-      "description": "Bends the picture with a sine wave travelling in one direction, shifting pixels across it. Reads the time: the wave moves when `speed` is not 0.",
+      "description": "Bends the picture with a wave travelling in one direction, shifting pixels across it; the wave is a sine unless `wave` names another shape. Reads the time: the wave moves when `speed` is not 0.",
       "group": "Distort",
       "id": "alpha2.effect.wave-warp",
       "inputs": [],
@@ -2856,6 +3386,25 @@
           "max": null,
           "min": null,
           "name": "edge",
+          "step": null,
+          "type": "enum",
+          "unit": "enum"
+        },
+        {
+          "animatable": false,
+          "default": 0,
+          "description": "Shape of the wave, as After Effects' Wave Warp offers: `square` shifts whole half-wavelength bands one way then the other, `sawtooth` ramps and drops back, `noise` shifts each half-wavelength band by its own random amount. Band edges are smoothed over one pixel.",
+          "enumValues": [
+            "sine",
+            "square",
+            "triangle",
+            "sawtooth",
+            "noise"
+          ],
+          "label": "Wave",
+          "max": null,
+          "min": null,
+          "name": "wave",
           "step": null,
           "type": "enum",
           "unit": "enum"
@@ -3628,6 +4177,119 @@
       ],
       "resources": [],
       "version": 1
+    },
+    {
+      "description": "Breaks the picture into irregular shards (Voronoi cells), each moved, shaded and outlined on its own, like a shattered pane. Key `displacement` to break it apart.",
+      "group": "Distort",
+      "id": "alpha2.effect.fracture",
+      "inputs": [],
+      "kind": "effect",
+      "label": "Fracture",
+      "params": [
+        {
+          "animatable": true,
+          "default": 8.0,
+          "description": "How many shards fit across the picture's width; the shards are about as tall as they are wide.",
+          "enumValues": [],
+          "label": "Cells",
+          "max": 64.0,
+          "min": 2.0,
+          "name": "cells",
+          "step": 1.0,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.029999999329447746,
+          "description": "How far, at most, each shard moves in its own direction, as a fraction of the picture's height; 0 keeps every shard in place.",
+          "enumValues": [],
+          "label": "Displacement",
+          "max": 0.5,
+          "min": 0.0,
+          "name": "displacement",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.25,
+          "description": "How much each shard is brightened or darkened at random, as a share of its color: 0 keeps the colors, 1 ranges from black to twice as bright.",
+          "enumValues": [],
+          "label": "Shade",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "shade",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.003000000026077032,
+          "description": "Width of the lines drawn along the cracks, as a fraction of the picture's height; 0 draws none.",
+          "enumValues": [],
+          "label": "Edge Width",
+          "max": 0.05000000074505806,
+          "min": 0.0,
+          "name": "edge_width",
+          "step": 0.0005000000237487257,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "description": "Color of the crack lines; its alpha sets how much they cover.",
+          "enumValues": [],
+          "label": "Edge Color",
+          "max": null,
+          "min": null,
+          "name": "edge_color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "description": "Picks a different shard pattern, with different moves and shades, for each whole number.",
+          "enumValues": [],
+          "label": "Seed",
+          "max": 1000.0,
+          "min": 0.0,
+          "name": "seed",
+          "step": 1.0,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": false,
+          "default": 0,
+          "description": "What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped.",
+          "enumValues": [
+            "transparent",
+            "clamp",
+            "repeat",
+            "mirror"
+          ],
+          "label": "Edge",
+          "max": null,
+          "min": null,
+          "name": "edge",
+          "step": null,
+          "type": "enum",
+          "unit": "enum"
+        }
+      ],
+      "resources": [],
+      "version": 1
     }
   ],
   "generators": [
@@ -4119,6 +4781,156 @@
           "step": 1.0,
           "type": "float",
           "unit": "degrees"
+        }
+      ],
+      "resources": [],
+      "version": 1
+    },
+    {
+      "description": "Speed lines: thin wedges converging on `center`, one per sector of the turn, each tapering to a point at its inner end. Which sectors draw, where each line sits in its sector and where it starts come from `seed` and `evolution`.",
+      "group": "Patterns",
+      "id": "alpha2.generator.radial-lines",
+      "inputs": [],
+      "kind": "generator",
+      "label": "Radial Lines",
+      "params": [
+        {
+          "animatable": true,
+          "default": [
+            0.5,
+            0.5
+          ],
+          "description": "The point the lines converge on, as [x, y] fractions of the picture from (0, 0) at the top-left corner to (1, 1) at the bottom-right; outside 0..1 it lies off the frame.",
+          "enumValues": [],
+          "label": "Center",
+          "max": 2.0,
+          "min": -1.0,
+          "name": "center",
+          "step": 0.009999999776482582,
+          "type": "vec2",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 48.0,
+          "description": "How many equal sectors the full turn is split into; each holds at most one line. Rounded to a whole number.",
+          "enumValues": [],
+          "label": "Count",
+          "max": 256.0,
+          "min": 4.0,
+          "name": "count",
+          "step": 1.0,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.25,
+          "description": "Distance from `center` where the lines start, as a fraction of the picture's shorter side; the area inside stays clear.",
+          "enumValues": [],
+          "label": "Inner Radius",
+          "max": 2.0,
+          "min": 0.0,
+          "name": "inner_radius",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.15000000596046448,
+          "description": "How much further out, at most, a line may start than `inner_radius`, in the same units; 0 starts every line on one circle.",
+          "enumValues": [],
+          "label": "Length Jitter",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "length_jitter",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.30000001192092896,
+          "description": "Width of a line as a share of its sector far from `center`; each line widens from a point at its start toward it. 0 draws nothing.",
+          "enumValues": [],
+          "label": "Thickness",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "thickness",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.6000000238418579,
+          "description": "Share of the sectors that draw a line: 1 every sector, 0 none.",
+          "enumValues": [],
+          "label": "Density",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "density",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "description": "Color of the lines; the space between them is transparent.",
+          "enumValues": [],
+          "label": "Color",
+          "max": null,
+          "min": null,
+          "name": "color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "description": "Turns the lines clockwise about `center`, in degrees; negative turns them counter-clockwise.",
+          "enumValues": [],
+          "label": "Rotation",
+          "max": 3600.0,
+          "min": -3600.0,
+          "name": "rotation",
+          "step": 1.0,
+          "type": "float",
+          "unit": "degrees"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "description": "Redraws the lines, in degrees: each turn of 360 picks a new set of sectors, positions and starts, so keying it in whole turns makes the lines flicker.",
+          "enumValues": [],
+          "label": "Evolution",
+          "max": 360000.0,
+          "min": -360000.0,
+          "name": "evolution",
+          "step": 1.0,
+          "type": "float",
+          "unit": "degrees"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "description": "Picks a different random pattern for each whole number.",
+          "enumValues": [],
+          "label": "Seed",
+          "max": 65535.0,
+          "min": 0.0,
+          "name": "seed",
+          "step": 1.0,
+          "type": "float",
+          "unit": "normalized"
         }
       ],
       "resources": [],

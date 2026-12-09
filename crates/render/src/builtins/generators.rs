@@ -3,6 +3,7 @@
 use alpha2_gpu::CapabilityTier;
 use alpha2_shaders::{
     CELLULAR_NOISE, CHECKERBOARD, EFFECT_HELPERS, FRACTAL_NOISE, GENERATOR_HELPERS, GRID,
+    RADIAL_LINES,
 };
 
 use super::{
@@ -193,6 +194,51 @@ pub(super) fn pattern_definitions() -> Vec<EffectDef> {
         .describe(
             "Draws an antialiased grid of `color` lines over `background`, one line crossing at \
              the pattern's origin. Does not read the time.",
+        ),
+        generator(
+            "radial-lines",
+            RADIAL_LINES,
+            vec![
+                vec2_range("center", [0.5, 0.5], -1.0, 2.0, 0.01).describe(
+                    "The point the lines converge on, as [x, y] fractions of the picture from \
+                     (0, 0) at the top-left corner to (1, 1) at the bottom-right; outside 0..1 \
+                     it lies off the frame.",
+                ),
+                float_step("count", 48.0, 4.0, 256.0, 1.0).describe(
+                    "How many equal sectors the full turn is split into; each holds at most one \
+                     line. Rounded to a whole number.",
+                ),
+                float("inner_radius", 0.25, 0.0, 2.0).describe(
+                    "Distance from `center` where the lines start, as a fraction of the \
+                     picture's shorter side; the area inside stays clear.",
+                ),
+                float("length_jitter", 0.15, 0.0, 1.0).describe(
+                    "How much further out, at most, a line may start than `inner_radius`, in \
+                     the same units; 0 starts every line on one circle.",
+                ),
+                float("thickness", 0.3, 0.0, 1.0).describe(
+                    "Width of a line as a share of its sector far from `center`; each line \
+                     widens from a point at its start toward it. 0 draws nothing.",
+                ),
+                float("density", 0.6, 0.0, 1.0)
+                    .describe("Share of the sectors that draw a line: 1 every sector, 0 none."),
+                color("color", [1.0, 1.0, 1.0, 1.0])
+                    .describe("Color of the lines; the space between them is transparent."),
+                degrees("rotation", 0.0, -3600.0, 3600.0).describe(
+                    "Turns the lines clockwise about `center`, in degrees; negative turns them \
+                     counter-clockwise.",
+                ),
+                evolution().describe(
+                    "Redraws the lines, in degrees: each turn of 360 picks a new set of sectors, \
+                     positions and starts, so keying it in whole turns makes the lines flicker.",
+                ),
+                seed(),
+            ],
+        )
+        .describe(
+            "Speed lines: thin wedges converging on `center`, one per sector of the turn, each \
+             tapering to a point at its inner end. Which sectors draw, where each line sits in \
+             its sector and where it starts come from `seed` and `evolution`.",
         ),
     ]
 }

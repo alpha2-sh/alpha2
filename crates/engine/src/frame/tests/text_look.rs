@@ -693,3 +693,66 @@ fn a_box_that_follows_units_drops_with_them() {
         .unwrap_or(0);
     assert!(largest <= 8, "CPU and GPU differ by {largest}");
 }
+
+/// A caption of `Ada`'s line with a speaker label drawn in `label_style`.
+fn labelled_project(label_style: &str) -> crate::EngineProject {
+    let tracks = format!(
+        r##", {{ "id": "subs", "name": "Subtitles", "kind": "caption", "captions": {{
+            "speaker_label": {{ "style": {label_style} }},
+            "style": {{ "font_size": 0.12, "position": {{ "x": 0.5, "y": 0.5 }},
+                        "anchor": {{ "x": 0.5, "y": 0.5 }}, "fill": "#ffffff" }},
+            "cues": [ {{ "timeline_range": {{ "start": 0, "end": 240000 }}, "text": "HHH",
+                         "speaker": "Ada" }} ] }} }}"##
+    );
+    text_project("", "", &tracks)
+}
+
+fn columns(pixels: &[u8], width: usize, keep: impl Fn(&[u8]) -> bool) -> Option<(usize, usize)> {
+    pixels
+        .chunks(4)
+        .enumerate()
+        .filter(|(_, pixel)| keep(pixel))
+        .map(|(index, _)| index % width)
+        .fold(None, |span, x| {
+            Some(span.map_or((x, x), |(low, high): (usize, usize)| {
+                (low.min(x), high.max(x))
+            }))
+        })
+}
+
+#[test]
+fn a_speaker_label_takes_its_own_box_and_shadows() {
+    let _lock = gpu_test_lock();
+    let style = r##"{ "background": { "color": "#0000ff", "padding": 0.05 },
+                      "shadows": [ { "color": "#ff0000", "offset": { "x": 0.15, "y": 0.15 } } ] }"##;
+    let project = labelled_project(style);
+    let cpu = cpu_pixels(&alpha2_render::CpuRenderer::new(2), &project, size());
+    let gpu = gpu_pixels(&look_renderer(), &project, size());
+    let plain = cpu_pixels(
+        &alpha2_render::CpuRenderer::new(2),
+        &labelled_project("{}"),
+        size(),
+    );
+    let blue = |pixel: &[u8]| pixel[2] > 200 && pixel[0] < 60 && pixel[1] < 60;
+    let red = |pixel: &[u8]| pixel[0] > 150 && pixel[1] < 60;
+    let white = |pixel: &[u8]| pixel[..3].iter().all(|channel| *channel > 200);
+    assert_eq!(columns(&plain, 160, blue), None);
+    assert_eq!(columns(&plain, 160, red), None);
+    let (_, text_right) = columns(&plain, 160, white).expect("text");
+    for pixels in [&cpu, &gpu] {
+        let (box_left, box_right) = columns(pixels, 160, blue).expect("the label's box");
+        let (shadow_left, _) = columns(pixels, 160, red).expect("the label's shadow");
+        assert!(
+            box_right + 10 < text_right,
+            "the box holds the label, not the cue: {box_left}..{box_right} in ..{text_right}"
+        );
+        assert!(shadow_left > box_left, "{shadow_left} {box_left}");
+    }
+    let largest = cpu
+        .iter()
+        .zip(&gpu)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(largest <= 8, "CPU and GPU differ by {largest}");
+}

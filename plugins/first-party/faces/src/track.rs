@@ -3,10 +3,12 @@
 use alpha2_plugin_sdk::TICKS_PER_SECOND;
 
 use crate::detect::{Detection, LANDMARKS};
+use crate::mesh::OUTLINE_POINTS;
 
 pub const MAX_GAP_TICKS: i64 = TICKS_PER_SECOND;
 pub const SLOTS: usize = 8;
-const VALUES_PER_DETECTION: usize = 2 * (2 + LANDMARKS);
+const OUTLINE_AT: usize = 2 * (2 + LANDMARKS);
+const VALUES_PER_DETECTION: usize = OUTLINE_AT + 2 * OUTLINE_POINTS;
 const MIN_CUTOFF_HZ_UNSMOOTHED: f32 = 4.0;
 const MIN_CUTOFF_HZ_FULLY_SMOOTHED: f32 = 0.2;
 const CUTOFF_HZ_PER_FACE_HEIGHT_PER_SECOND: f32 = 1.0;
@@ -160,6 +162,9 @@ fn values(face: &Detection) -> [f32; VALUES_PER_DETECTION] {
     for (index, landmark) in face.landmarks.iter().enumerate() {
         out[4 + 2 * index..6 + 2 * index].copy_from_slice(landmark);
     }
+    for (index, point) in face.outline.iter().flatten().enumerate() {
+        out[OUTLINE_AT + 2 * index..OUTLINE_AT + 2 + 2 * index].copy_from_slice(point);
+    }
     out
 }
 
@@ -173,6 +178,14 @@ fn with_values(face: &Detection, values: &[f32; VALUES_PER_DETECTION]) -> Detect
         size: [values[2], values[3]],
         landmarks,
         score: face.score,
+        outline: face.outline.map(|_| {
+            std::array::from_fn(|index| {
+                [
+                    values[OUTLINE_AT + 2 * index],
+                    values[OUTLINE_AT + 1 + 2 * index],
+                ]
+            })
+        }),
     }
 }
 
@@ -254,6 +267,7 @@ mod tests {
             size: [0.1, 0.1],
             landmarks: [[x, y]; LANDMARKS],
             score,
+            outline: None,
         }
     }
 
@@ -386,5 +400,58 @@ mod tests {
                 .iter()
                 .all(|(_, face)| face.center == [0.3, 0.6])
         );
+    }
+
+    #[test]
+    fn an_outline_is_smoothed_with_its_face_and_changes_nothing_else() {
+        let jitter = [0.0, 0.006, -0.005, 0.004, -0.006, 0.005, 0.0, -0.003];
+        let offset = |index: usize| {
+            [
+                0.01 * (index % 7) as f32 - 0.03,
+                0.005 * (index % 5) as f32 - 0.01,
+            ]
+        };
+        let traced = |shift: f32| {
+            let mut traced = face(0.5 + shift, 0.4 - shift, 0.9);
+            traced.outline = Some(std::array::from_fn(|index| {
+                let [x, y] = offset(index);
+                [traced.center[0] + x, traced.center[1] + y]
+            }));
+            traced
+        };
+        let samples: Vec<Sample> = jitter
+            .iter()
+            .enumerate()
+            .map(|(step, &shift)| at(step as i64, vec![traced(shift)]))
+            .collect();
+        let track = &link(&samples, 1.0)[0];
+        let smoothed = smooth(track, &samples, 0.7, 1.0);
+        let untraced = Track {
+            points: track
+                .points
+                .iter()
+                .map(|&(index, face)| {
+                    let outline = None;
+                    (index, Detection { outline, ..face })
+                })
+                .collect(),
+        };
+        let smoothed_untraced = smooth(&untraced, &samples, 0.7, 1.0);
+        for ((_, with), (_, without)) in smoothed.points.iter().zip(&smoothed_untraced.points) {
+            assert_eq!(
+                Detection {
+                    outline: None,
+                    ..*with
+                },
+                *without
+            );
+            let outline = with.outline.expect("an outline");
+            for (index, point) in outline.iter().enumerate() {
+                let [x, y] = offset(index);
+                assert!((point[0] - with.center[0] - x).abs() < 1e-5, "{point:?}");
+                assert!((point[1] - with.center[1] - y).abs() < 1e-5, "{point:?}");
+            }
+        }
+        assert_ne!(smoothed.points[1].1.center, track.points[1].1.center);
     }
 }

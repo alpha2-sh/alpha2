@@ -130,6 +130,7 @@ const LABELS: &[(&str, &str)] = &[
     ("hsv-fade", "HSV Fade"),
     ("tv-static", "TV Static"),
     ("old-tv-lost-signal", "Old TV Lost Signal"),
+    ("shadows-highlights", "Shadows/Highlights"),
 ];
 
 fn label(id: &str) -> String {
@@ -272,6 +273,7 @@ mod tests {
                 "alpha2.generator.cellular-noise",
                 "alpha2.generator.checkerboard",
                 "alpha2.generator.grid",
+                "alpha2.generator.radial-lines",
             ]
         );
     }

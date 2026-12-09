@@ -150,6 +150,38 @@ fn text_inherits_its_ancestors_style_and_overrides_it_where_it_sets_it() {
 }
 
 #[test]
+fn font_synthesis_inherits_and_a_box_turns_it_off() {
+    use alpha2_model::FontSynthesis;
+    let layout = plan(
+        r#"{"font_synthesis_weight":"auto","children":[
+              {"text":{"mode":"constant","value":"inherits"}},
+              {"text":{"mode":"constant","value":"overrides"},"font_synthesis_weight":"none"}]}"#,
+    )
+    .evaluate(MediaTime::ZERO);
+    assert_eq!(
+        text(child(&layout, 0)).font_synthesis_weight,
+        FontSynthesis::Auto
+    );
+    assert_eq!(
+        text(child(&layout, 1)).font_synthesis_weight,
+        FontSynthesis::None
+    );
+    let keyed = |root: &str| {
+        plan(&format!(
+            r#"{{{root}"children":[{{"text":{{"mode":"constant","value":"a"}}}}]}}"#
+        ))
+        .evaluate(MediaTime::ZERO)
+    };
+    let initial = keyed("");
+    assert_eq!(
+        text(child(&initial, 0)).font_synthesis_weight,
+        FontSynthesis::None
+    );
+    assert_eq!(keyed(r#""font_synthesis_weight":"none","#).key, initial.key);
+    assert_ne!(keyed(r#""font_synthesis_weight":"auto","#).key, initial.key);
+}
+
+#[test]
 fn a_text_without_style_draws_in_the_initial_style() {
     let layout = plan(r#"{"children":[{"text":{"mode":"constant","value":"a"}}]}"#)
         .evaluate(MediaTime::ZERO);
@@ -331,6 +363,7 @@ fn a_layout_is_planned_for_its_source_its_generator_node_and_a_media_node() {
                 generator: Generator::Layout { .. },
                 start,
                 plan,
+                ..
             } => {
                 assert!(plan.as_deref().and_then(GeneratorPlan::layout).is_some());
                 Some(start.ticks())

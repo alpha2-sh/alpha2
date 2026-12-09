@@ -112,8 +112,6 @@ pub struct NodeBounds {
     pub advance_headroom: Option<f32>,
 }
 
-/// The text host request for a layout's text at `font_size` pixels, wrapped at `max_width`
-/// and cut by `clamp`.
 /// The text style a layout text's runs apply over.
 fn run_base(text: &EvaluatedText) -> alpha2_model::TextStyle {
     alpha2_model::TextStyle {
@@ -121,12 +119,15 @@ fn run_base(text: &EvaluatedText) -> alpha2_model::TextStyle {
         fill: text.fill.clone().into(),
         letter_spacing: text.letter_spacing,
         font_weight: text.font_weight,
+        font_synthesis_weight: text.font_synthesis_weight,
         strokes: text.strokes.clone(),
         shadows: text.shadows.clone(),
         ..alpha2_model::TextStyle::default()
     }
 }
 
+/// The text host request for a layout's text at `font_size` pixels, wrapped at `max_width`
+/// and cut by `clamp`.
 pub(crate) fn text_request(
     text: &EvaluatedText,
     font_size: f32,
@@ -158,6 +159,7 @@ pub(crate) fn text_request(
         font_family: text.font_family.clone(),
         letter_spacing: text.letter_spacing * font_size,
         font_weight: text.font_weight,
+        synthesize_bold: !text.font_synthesis_weight.is_none(),
         clamp,
         spans,
         advance_headroom: text.advance_headroom,
@@ -243,7 +245,7 @@ fn text_nodes<'a>(
                 text_nodes(child, index, out);
             }
         }
-        NodeContent::Empty | NodeContent::Shape(_) => {}
+        NodeContent::Empty | NodeContent::Shape(_) | NodeContent::Image(_) => {}
     }
 }
 
@@ -257,7 +259,7 @@ pub(crate) fn texts<'a>(node: &'a EvaluatedNode, out: &mut Vec<Option<&'a Evalua
                 texts(child, out);
             }
         }
-        NodeContent::Empty | NodeContent::Shape(_) => {}
+        NodeContent::Empty | NodeContent::Shape(_) | NodeContent::Image(_) => {}
     }
 }
 

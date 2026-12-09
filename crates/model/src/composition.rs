@@ -34,6 +34,8 @@ pub const MAX_COMPOSITION_NODES: usize = 256;
 /// The most named inputs an effect node gives its effect, matching what an effect definition
 /// may declare.
 pub const MAX_EFFECT_INPUTS: usize = 8;
+/// The most named inputs a generator node gives the images of its layout.
+pub const MAX_GENERATOR_INPUTS: usize = 8;
 /// Most layers in one merge node.
 pub const MAX_MERGE_LAYERS: usize = 32;
 /// Most inputs a composition takes as a group.
@@ -146,7 +148,7 @@ impl CompositionNode {
 
     /// The inputs drawing the node reads, in input order: only its [`NodeOp::bypass_input`] when
     /// bypassed (none for a merge without layers), every input otherwise except an unconnected
-    /// key mix mask.
+    /// key mix mask and a generator node's inputs no image box shows.
     #[must_use]
     pub fn needed_inputs(&self) -> Vec<NodeInput<'_>> {
         if self.bypass {
@@ -155,6 +157,13 @@ impl CompositionNode {
         let mut inputs = self.op.inputs();
         if let NodeOp::KeyMix { mask: None, .. } = self.op {
             inputs.retain(|input| *input != NodeInput::Named("mask", None));
+        }
+        if let NodeOp::Generator { generator, .. } = &self.op {
+            let shown = generator.image_inputs();
+            inputs.retain(|input| match input {
+                NodeInput::EffectInput(name, _) => shown.contains(name),
+                _ => true,
+            });
         }
         inputs
     }
@@ -171,22 +180,33 @@ pub enum NodeOp {
     /// time, or what its generated source draws. For an adjustment clip, the scene composited
     /// beneath it.
     Clip {},
-    /// Another visual source, read at `start` plus the composition time. Adds no sound to the
-    /// mix.
+    /// Another visual source, read at `start` plus the composition time, or at the source time
+    /// its `time_map` names. Adds no sound to the mix.
     Media {
         /// The source; a video, image, or generated source.
         source_id: SourceId,
-        /// Source time shown at composition time zero. Non-negative.
+        /// Source time shown at composition time zero. Non-negative; zero with a `time_map`.
         #[serde(default)]
         start: MediaTime,
         /// What the node shows at a source time between two frames of a video source.
         #[serde(default, skip_serializing_if = "crate::FrameInterpolation::is_hold")]
         frame_interpolation: crate::FrameInterpolation,
+        /// Source time keyed over composition time, in place of `start`; for a composition
+        /// source, the time its composition is drawn at.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        time_map: Option<crate::NodeTimeMap>,
     },
     /// A picture the engine draws.
     Generator {
         /// What is drawn.
         generator: Generator,
+        /// The images a layout generator's image boxes show, by the names the boxes give; at
+        /// most [`MAX_GENERATOR_INPUTS`]. Only the names an image box shows are drawn, so the
+        /// others may be left unconnected.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        #[serde(deserialize_with = "crate::bounded::map::<_, _, _, { MAX_GENERATOR_INPUTS }>")]
+        #[cfg_attr(feature = "schema", schemars(extend("maxProperties" = MAX_GENERATOR_INPUTS)))]
+        inputs: BTreeMap<String, Option<NodeId>>,
     },
     /// A registered effect: its input plus any named images it samples.
     Effect {
@@ -484,7 +504,7 @@ pub enum NodeInput<'a> {
     Layer(usize, Option<&'a NodeId>),
     /// An input of a group node, by port index.
     Port(usize, Option<&'a NodeId>),
-    /// A named input of an effect node.
+    /// A named input of an effect or generator node.
     EffectInput(&'a str, Option<&'a NodeId>),
 }
 
@@ -518,10 +538,11 @@ impl NodeOp {
     #[must_use]
     pub fn inputs(&self) -> Vec<NodeInput<'_>> {
         match self {
-            Self::Clip {}
-            | Self::Media { .. }
-            | Self::Generator { .. }
-            | Self::GroupInput { .. } => Vec::new(),
+            Self::Clip {} | Self::Media { .. } | Self::GroupInput { .. } => Vec::new(),
+            Self::Generator { inputs, .. } => inputs
+                .iter()
+                .map(|(name, node)| NodeInput::EffectInput(name, node.as_ref()))
+                .collect(),
             Self::Group { inputs, .. } => inputs
                 .iter()
                 .enumerate()
@@ -585,7 +606,8 @@ impl NodeOp {
         }
     }
 
-    /// Whether the operation takes inputs, and so can be bypassed.
+    /// Whether the operation takes an input it can pass through, and so can be bypassed. A
+    /// generator node never can.
     #[must_use]
     pub const fn has_inputs(&self) -> bool {
         match self {
@@ -1118,6 +1140,39 @@ fn check_builtin_effects(
     Ok(())
 }
 
+fn media_node_valid(
+    composition: &Composition,
+    node: &NodeId,
+    (source_id, source): (&SourceId, Option<&crate::MediaSource>),
+    start: MediaTime,
+    time_map: Option<&crate::NodeTimeMap>,
+) -> Result<bool, crate::ModelError> {
+    let visual = source.is_some_and(|source| {
+        matches!(
+            source.kind,
+            crate::MediaKind::Video
+                | crate::MediaKind::Image
+                | crate::MediaKind::Generated
+                | crate::MediaKind::Composition
+        )
+    });
+    if !visual {
+        return Err(crate::ModelError::InvalidNodeSource {
+            composition: composition.id.clone(),
+            node: node.clone(),
+            source: source_id.clone(),
+        });
+    }
+    if let Some(problem) = time_map.and_then(|map| map.problem(start)) {
+        return Err(crate::ModelError::InvalidNodeTimeMap {
+            composition: composition.id.clone(),
+            node: node.clone(),
+            problem,
+        });
+    }
+    Ok(start.ticks() >= 0)
+}
+
 fn validate_node(
     composition: &Composition,
     node: &CompositionNode,
@@ -1142,39 +1197,38 @@ fn validate_node(
     let valid = match &node.op {
         NodeOp::Clip {} | NodeOp::Matte { .. } | NodeOp::TimeOffset { .. } => true,
         NodeOp::Media {
-            source_id, start, ..
-        } => {
-            let visual = sources.get(source_id).is_some_and(|source| {
-                matches!(
-                    source.kind,
-                    crate::MediaKind::Video
-                        | crate::MediaKind::Image
-                        | crate::MediaKind::Generated
-                        | crate::MediaKind::Composition
-                )
-            });
-            if !visual {
-                return Err(ModelError::InvalidNodeSource {
-                    composition: composition.id.clone(),
-                    node: node.id.clone(),
-                    source: source_id.clone(),
-                });
-            }
-            start.ticks() >= 0
-        }
-        NodeOp::Generator { generator } => match generator.validate_on(canvas.0, canvas.1) {
-            Ok(()) => true,
-            Err(issue) => {
-                let owner = crate::project::GeneratorOwner::Node {
-                    composition: &composition.id,
-                    node: &node.id,
-                };
-                match crate::project::generator_error(owner, issue) {
+            source_id,
+            start,
+            time_map,
+            ..
+        } => media_node_valid(
+            composition,
+            &node.id,
+            (source_id, sources.get(source_id).copied()),
+            *start,
+            time_map.as_ref(),
+        )?,
+        NodeOp::Generator { generator, inputs } => {
+            let owner = crate::project::GeneratorOwner::Node {
+                composition: &composition.id,
+                node: &node.id,
+            };
+            let checked = generator
+                .validate_on(canvas.0, canvas.1)
+                .and_then(|()| generator.check_image_inputs(Some(inputs)));
+            match checked {
+                Ok(()) => {
+                    inputs.len() <= MAX_GENERATOR_INPUTS
+                        && inputs
+                            .keys()
+                            .all(|name| crate::effect::valid_binding_name(name))
+                }
+                Err(issue) => match crate::project::generator_error(owner, issue) {
                     Some(error) => return Err(error),
                     None => false,
-                }
+                },
             }
-        },
+        }
         NodeOp::Effect { effect, inputs, .. } => {
             effect.is_valid()
                 && inputs.len() <= MAX_EFFECT_INPUTS
@@ -1231,6 +1285,7 @@ fn ensure_node_resources_exist(
     let generated = match &node.op {
         NodeOp::Generator {
             generator: Generator::Effect { effect },
+            ..
         } => Some(effect),
         _ => None,
     };

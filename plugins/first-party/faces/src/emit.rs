@@ -3,12 +3,16 @@
 use alpha2_plugin_sdk::{Emitter, MAX_DATA_COORDINATE, MAX_DATA_VALUES};
 
 use crate::detect::{Detection, LANDMARKS};
+use crate::mesh::OUTLINE_POINTS;
 use crate::track::{SLOTS, Sample, Track};
 
 pub const POINTS_PER_SLOT: usize = 2 + LANDMARKS;
 pub const SCALARS_PER_SLOT: usize = 3;
 const FOUR_DECIMALS: f64 = 1e4;
 const NEVER_HELD_PLACE: [f32; 2] = [0.5, 0.5];
+pub const OUTLINE_OUTPUTS: [&str; SLOTS] = [
+    "oval0", "oval1", "oval2", "oval3", "oval4", "oval5", "oval6", "oval7",
+];
 
 fn round(value: f32) -> f32 {
     #[expect(clippy::cast_possible_truncation, reason = "rounded to four decimals")]
@@ -89,6 +93,7 @@ pub fn emit(
     tracks: &[Track],
     slots: &[Option<usize>],
     frame: (f32, f32),
+    outlines: bool,
 ) {
     let table = detections_by_slot(samples.len(), tracks, slots);
     let places: Vec<Vec<Option<Detection>>> = table
@@ -97,6 +102,7 @@ pub fn emit(
         .collect();
     let mut points = Vec::with_capacity(SLOTS * POINTS_PER_SLOT * 2);
     let mut scalars = Vec::with_capacity(SLOTS * SCALARS_PER_SLOT);
+    let mut outline = Vec::with_capacity(OUTLINE_POINTS * 2);
     for index in (0..samples.len()).step_by(samples_per_emitted(samples.len())) {
         points.clear();
         scalars.clear();
@@ -116,6 +122,13 @@ pub fn emit(
                 Some(round(present.map_or(0.0, |face| face.score))),
                 Some(round(roll)),
             ]);
+            if outlines {
+                outline.clear();
+                let collapsed = [center; OUTLINE_POINTS];
+                let held = present.and_then(|face| face.outline).unwrap_or(collapsed);
+                outline.extend(held.iter().flatten().map(|&v| Some(coordinate(v))));
+                out.sample(OUTLINE_OUTPUTS[slot], samples[index].time, &outline);
+            }
         }
         let time = samples[index].time;
         out.sample("faces", time, &points);
@@ -147,6 +160,7 @@ mod tests {
                 [0.55, 0.6],
             ],
             score: 0.9,
+            outline: None,
         };
         assert!(clockwise_roll_degrees(&face, 100.0, 100.0).abs() < 1e-4);
         face.landmarks[1] = [0.6, 0.7];

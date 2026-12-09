@@ -63,9 +63,8 @@ pub fn evaluate<'a>(
         .collect();
     let mut visual = Vec::with_capacity(visual_count);
     let mut audio = Vec::with_capacity(audio_count);
-    let frame_mirror = crate::Mirror::frame(project.settings.frame_rate);
     for entry in active {
-        let item = active_clip(entry, frame_mirror, time, aspect, &context)?;
+        let item = active_clip(entry, project.settings.frame_rate, time, aspect, &context)?;
         match entry.track_kind {
             TrackKind::Video => visual.push(item),
             TrackKind::Audio => audio.push(item),
@@ -111,7 +110,7 @@ pub fn evaluate<'a>(
 
 fn active_clip<'a>(
     entry: &'a crate::IndexedClip,
-    frame_mirror: crate::Mirror,
+    rate: alpha2_time::FrameRate,
     time: MediaTime,
     aspect: f64,
     context: &crate::SampleContext<'a>,
@@ -120,7 +119,7 @@ fn active_clip<'a>(
         entry.timeline_range,
         entry.source_range,
         &entry.time_map,
-        frame_mirror,
+        crate::Mirror::frame(rate),
         time,
     )
     .ok_or_else(|| EvalError::UnmappableClip {
@@ -135,8 +134,7 @@ fn active_clip<'a>(
             .then(|| sample_visual(&entry.visual, time, aspect, context)),
         motion: (entry.track_kind == TrackKind::Video && entry.motion_blur)
             .then_some(&entry.visual),
-        composition: active_composition(entry, frame_mirror, time)?
-            .map(|plan| plan.with_data(*context)),
+        composition: active_composition(entry, rate, time)?.map(|plan| plan.with_data(*context)),
         blend_mode: entry.blend_mode,
         cache: entry.cache,
         frame_interpolation: entry.frame_interpolation,
@@ -185,7 +183,7 @@ fn active_source_composition(
 
 fn active_composition(
     entry: &crate::IndexedClip,
-    frame_mirror: crate::Mirror,
+    rate: alpha2_time::FrameRate,
     time: MediaTime,
 ) -> Result<Option<ActiveComposition<'_>>, EvalError> {
     let Some(indexed) = entry
@@ -215,7 +213,7 @@ fn active_composition(
         timeline_range: entry.timeline_range,
         source_range: entry.source_range,
         time_map: &entry.time_map,
-        mirror: frame_mirror,
+        rate,
         scale: indexed.reference.scale,
         timeline_time: time,
     };

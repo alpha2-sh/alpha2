@@ -246,6 +246,7 @@ fn fixture_requests_match_the_pinned_rasters() {
             font_family: request["fontFamily"].as_str().map(Into::into),
             letter_spacing: request["letterSpacing"].as_f64().unwrap_or(0.0) as f32,
             font_weight: 400,
+            synthesize_bold: false,
             clamp: None,
             spans: Vec::new(),
             advance_headroom: request["advanceHeadroom"].as_f64().unwrap_or(1.0) as f32,
@@ -285,6 +286,7 @@ fn fixture_requests_match_the_pinned_rasters() {
                 font_weight: run["fontWeight"]
                     .as_u64()
                     .map_or(pinned.font_weight, |weight| weight as u16),
+                synthesize_bold: false,
                 font_style: match run["fontStyle"].as_str() {
                     Some("italic") => FontStyle::Italic,
                     Some("oblique") => FontStyle::Oblique,
@@ -413,6 +415,7 @@ fn metrics_pixels_cache_and_invalidation_are_stable() {
         font_family: None,
         letter_spacing: 0.0,
         font_weight: 400,
+        synthesize_bold: false,
         clamp: None,
         spans: Vec::new(),
         advance_headroom: 1.0,
@@ -793,6 +796,7 @@ fn caption(text: &str, outline: Option<TextStroke>, version: u64) -> TextRasterR
         font_family: None,
         letter_spacing: 0.0,
         font_weight: 400,
+        synthesize_bold: false,
         clamp: None,
         spans: Vec::new(),
         advance_headroom: 1.0,
@@ -1110,6 +1114,7 @@ fn plain(
             font_family: None,
             letter_spacing: 0.0,
             font_weight: 400,
+            synthesize_bold: false,
             clamp: None,
             spans: Vec::new(),
             advance_headroom: 1.0,
@@ -1400,6 +1405,7 @@ fn request(text: &str, size: f32) -> TextRasterRequest {
         font_family: None,
         letter_spacing: 0.0,
         font_weight: 400,
+        synthesize_bold: false,
         clamp: None,
         spans: Vec::new(),
         advance_headroom: 1.0,
@@ -3354,6 +3360,10 @@ fn cluster_state(value: &serde_json::Value) -> ClusterState {
         opacity: number("opacity", 1.0),
         fill: mix("fill"),
         stroke: mix("stroke"),
+        stroke_width: value.get("strokeWidth").map(|mix| StrokeWidthMix {
+            keep: mix["keep"].as_f64().expect("keep") as f32,
+            add: mix["add"].as_f64().expect("add") as f32,
+        }),
         tracking: number("tracking", 0.0),
         advance_scale: number("advanceScale", 1.0),
         reveals: std::array::from_fn(|index| {
@@ -3771,6 +3781,70 @@ fn the_default_grouping_and_pivot_draw_todays_bytes() {
     );
     assert_eq!(by_character.pixels.rgba8, by_word.pixels.rgba8);
     assert!(total_ink(&default) > 0);
+}
+
+#[test]
+fn a_stroke_width_mix_rescales_the_strokes_reach() {
+    let mut rasterizer = fixture();
+    let stroked = TextRasterRequest {
+        strokes: vec![
+            TextStroke {
+                color: [255, 0, 0, 255],
+                width: 2.0,
+            },
+            TextStroke {
+                color: [0, 0, 255, 255],
+                width: 2.0,
+            },
+        ],
+        ..request("HI", 40.0)
+    };
+    let reach = |keep: f32, add: f32| StrokeWidthMix { keep, add };
+    let base = animated_with(&mut rasterizer, &stroked, |states| {
+        states[0].offset = [0.25, 0.0];
+    });
+    let kept = animated_with(&mut rasterizer, &stroked, |states| {
+        states[0].offset = [0.25, 0.0];
+        for state in states.iter_mut() {
+            state.stroke_width = Some(reach(1.0, 0.0));
+        }
+    });
+    assert_eq!(base.pixels.rgba8, kept.pixels.rgba8);
+    assert_eq!(base.descriptor.layout_x, kept.descriptor.layout_x);
+    assert_eq!(base.descriptor.texture.width, kept.descriptor.texture.width);
+    let wider = animated_with(&mut rasterizer, &stroked, |states| {
+        for state in states.iter_mut() {
+            state.stroke_width = Some(reach(0.0, 10.0));
+        }
+    });
+    let stripped = animated_with(&mut rasterizer, &stroked, |states| {
+        for state in states.iter_mut() {
+            state.stroke_width = Some(reach(0.0, 0.0));
+        }
+    });
+    let unstroked = animated_with(&mut rasterizer, &request("HI", 40.0), |states| {
+        for state in states.iter_mut() {
+            state.stroke_width = Some(reach(1.0, 0.0));
+        }
+    });
+    assert!(total_ink(&wider) > total_ink(&base));
+    assert!(total_ink(&stripped) < total_ink(&base));
+    assert_eq!(total_ink(&stripped), total_ink(&unstroked));
+    assert!(wider.descriptor.texture.width > base.descriptor.texture.width);
+}
+
+#[test]
+fn a_stroke_width_mix_out_of_range_is_refused() {
+    let mut rasterizer = fixture();
+    let text = request("HI", 40.0);
+    let mut states = identity_states(&rasterizer, &text);
+    for (keep, add) in [(1.5, 0.0), (-0.1, 0.0), (1.0, -1.0), (1.0, f32::NAN)] {
+        states[0].stroke_width = Some(StrokeWidthMix { keep, add });
+        assert_eq!(
+            rasterizer.rasterize_animated(&text, &states).map(drop),
+            Err(TextRasterError::InvalidRequest),
+        );
+    }
 }
 
 fn edge(degrees: f32, progress: f32, feather: f32) -> RevealEdge {

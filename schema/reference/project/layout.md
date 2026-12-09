@@ -9,7 +9,8 @@ Generated from `schema/project.v1.schema.json`; see [the set's README](../README
 One box of a layout tree.
 
 A box lays its children out by flexbox (the default) or grid. It is a container with
-children, a leaf with text or shape content, and empty otherwise (a spacer or decoration).
+children, a leaf with text, shape or image content, and empty otherwise (a spacer or
+decoration).
 Each box draws background, then border, then content. Boxes draw in document order;
 reversed directions and grid placement move them but do not change paint order.
 
@@ -36,6 +37,7 @@ reversed directions and grid placement move them but do not change paint order.
 | `font_family` | `string \| null` | optional |  | The family the box's text draws in, as a text style's `font_family`. Inherited; the root's is the host's first font. |
 | `font_size` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutSize`](#layoutsize)`> \| null` | optional |  | Font size: positive, at most `MAX_LAYOUT_FONT_SIZE` (1) of the picture's shorter side. Inherited; the root's is 0.05. |
 | `font_size_fit` | [`LayoutFontSizeFit`](#layoutfontsizefit)` \| null` | optional |  | The range the font size of the box's own text is fitted in so the text fits its content box, as a text style's `font_size_fit`. The box is laid out at `font_size` first, and the fit never changes its size. Not inherited. |
+| `font_synthesis_weight` | [`FontSynthesis`](text.md#fontsynthesis)` \| null` | optional |  | Whether a bold the faces lack is drawn, as a text style's `font_synthesis_weight`. Inherited; the root's is `none`. |
 | `font_weight` | `integer \| null` | optional | format uint16 | The weight in `[1, 1000]` used to match the family's faces, as a text style's `font_weight`. Not animated. Inherited; the root's is 400. |
 | `gap` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutSize`](#layoutsize)`> \| null` | optional |  | Space between children, on both axes. At least 0; default 0. |
 | `grid_auto_columns` | [`TrackList`](#tracklist)` \| null` | optional |  | The size of a grid's implicit columns. Default `auto`. |
@@ -46,6 +48,7 @@ reversed directions and grid placement move them but do not change paint order.
 | `grid_template_columns` | [`TrackList`](#tracklist)` \| null` | optional |  | A grid's explicit columns, as CSS writes them (`"1fr 2fr"`, `"repeat(3, minmax(100px, 1fr))"`). Default none. |
 | `grid_template_rows` | [`TrackList`](#tracklist)` \| null` | optional |  | A grid's explicit rows. Default none. |
 | `height` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutLength`](#layoutlength)`> \| null` | optional |  | Border-box height. `None` is auto. |
+| `image` | [`LayoutImage`](#layoutimage)` \| null` | optional |  | A picture drawn in the box's content box, as CSS draws a replaced element such as an `<img>`. Not with `children`, `text` or `shape`, and no container field. |
 | `inset` | [`LayoutInset`](#layoutinset)` \| null` | optional |  | Where an `absolute` box lies in its parent's padding box. |
 | `justify_content` | [`JustifyContent`](#justifycontent)` \| null` | optional |  | Where children lie along the main (for a grid, inline) axis. Default `start`. |
 | `justify_items` | [`AlignItems`](#alignitems)` \| null` | optional |  | Where a grid's children lie in their grid areas' columns. Default `stretch`. |
@@ -72,7 +75,7 @@ reversed directions and grid placement move them but do not change paint order.
 | `text_align` | [`TextAlign`](text.md#textalign)` \| null` | optional |  | How lines align within the content width. Inherited; the root's is `start`. |
 | `text_animator_grouping` | [`AnimatorGrouping`](text.md#animatorgrouping)` \| null` | optional |  | The units whose characters `text_animators` scale and turn about one pivot, as a text style's `animator_grouping`. Not inherited. |
 | `text_animator_pivot` | [`Vec2`](animation.md#vec2)` \| null` | optional |  | Where in each group's box its pivot lies, as a text style's `animator_pivot`. Not inherited. |
-| `text_animators` | [`TextAnimator`](text.md#textanimator)`[]` | optional | items <= 8 | Per-character motion of the box's own text, Range selectors only (layout text has no runs). At most `MAX_TEXT_ANIMATORS` (8), keyed in picture time. Not inherited. They never change layout, except that one whose advance follows its scale makes the text wrap, and measure as wide, with room for its largest scale. |
+| `text_animators` | [`TextAnimator`](text.md#textanimator)`[]` | optional | items <= 16 | Per-character motion of the box's own text, Range selectors only (layout text has no runs). At most `MAX_TEXT_ANIMATORS` (16), keyed in picture time. Not inherited. They never change layout, except that one whose advance follows its scale makes the text wrap, and measure as wide, with room for its largest scale. |
 | `translate` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutOffset`](#layoutoffset)`> \| null` | optional |  | Offset of the box and everything in it after layout: the object, or one or two lengths as CSS `translate` writes them. |
 | `width` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutLength`](#layoutlength)`> \| null` | optional |  | Border-box width. `None` is auto. Like every item field, not on the root. |
 
@@ -214,6 +217,35 @@ y of its height, and a corner radius of its shorter side.
 |---|---|---|---|---|
 | `fill_rule` | [`FillRule`](generators.md#fillrule) | default `"nonzero"` |  | Which regions of the outline are inside it. |
 | `shape` | [`ShapeGeometry`](generators.md#shapegeometry) | required |  | The outline, as a shape mask's, keyed in picture time. |
+
+## LayoutImage
+
+A box's picture: an input of the generator node the layout belongs to, sized and placed in
+the box's content box as CSS `object-fit` and `object-position` place a replaced element's
+content, and cut off at the content box.
+
+The picture's natural size is its media source's displayed size in project pixels when the
+input is a `media` node of a video or image source whose fingerprint records it, and the
+canvas otherwise. A box with an auto width or height takes it from the natural size, through
+the natural aspect ratio when the other side is known.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `fit` | [`ObjectFit`](#objectfit)` \| null` | optional |  | How the picture is sized in the content box. Default `fill`. |
+| `input` | `string` | required |  | The name of the input of the generator node that is shown: a key of its `inputs`. |
+| `position` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`> \| null` | optional |  | Where the sized picture lies in the content box, as CSS `object-position` in fractions: the point at this fraction of the picture lies on the point at this fraction of the content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centred. |
+
+## ObjectFit
+
+How a box's picture is sized in its content box, as CSS `object-fit`.
+
+| Value | Text |
+|---|---|
+| `"fill"` | Stretched to the content box. |
+| `"contain"` | As large as fits inside the content box, keeping its aspect ratio. |
+| `"cover"` | As small as covers the content box, keeping its aspect ratio; the rest is cut off. |
+| `"none"` | At its natural size. |
+| `"scale_down"` | As `none` or `contain`, whichever is smaller. |
 
 ## LayoutInset
 

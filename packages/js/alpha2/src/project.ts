@@ -90,6 +90,7 @@ import {
   MAX_COMPOSITION_DEPTH,
   MAX_GROUP_INPUTS,
   MAX_EFFECT_INPUTS,
+  MAX_GENERATOR_INPUTS,
   MAX_FRAME_INLINED_NODES,
   MAX_INLINED_NODES,
   MAX_MERGE_LAYERS,
@@ -116,6 +117,7 @@ import {
   MAX_AUDIO_SENDS,
   MAX_CAPTION_FONT_SIZE,
   MAX_CAPTION_NAME_BYTES,
+  MAX_SPEAKER_LABEL_BYTES,
   MAX_CAPTION_STYLES,
   MAX_TEXT_GENERATOR_FONT_SIZE,
   MAX_FONT_WEIGHT,
@@ -131,11 +133,13 @@ import {
   MAX_TEXT_DASH_OFFSET,
   MAX_ANIMATOR_SCALE,
   MAX_CLASS_NAME_BYTES,
+  MAX_NTH_STEP,
   MAX_RANGE_INDEX,
   MAX_RANGE_PERCENT,
   MAX_RUN_CLASSES,
   MAX_TEXT_ANIMATORS,
   MAX_TEXT_RUNS,
+  MAX_WIGGLES_PER_SECOND,
   MAX_TEXT_FONT_SELECTIONS,
   MAX_TEXT_RUN_SHADOW_LISTS,
   MIN_FONT_SCALE,
@@ -666,12 +670,15 @@ function catalogOf(
     } else if (source.kind === "generated") {
       const issue = generatorShapeIssue(source.generator);
       const layout = generatorLayoutIssue(source.generator, canvas);
+      const image = generatorImageIssue(source.generator, undefined);
       const effect = generatorEffect(source.generator);
       const builtin = builtinEffectProblem(effect, "generator", undefined);
       if (issue) {
         problems.push(shapeProblem(`source ${sourceId}`, issue));
       } else if (layout) {
         problems.push(layoutProblem(`source ${sourceId}`, layout));
+      } else if (image) {
+        problems.push(layoutProblem(`source ${sourceId}`, image));
       } else if (generatorRunIssue(source.generator) !== undefined) {
         problems.push(
           `source ${sourceId} has text run ${generatorRunIssue(source.generator)} with a style out of range`,
@@ -2865,6 +2872,40 @@ function timeMapProblemOf(
   return `clip ${clipId}'s time curve plays ${reported} segments; the maximum is ${MAX_KEYFRAMES}`;
 }
 
+function nodeTimeMapProblem(
+  op: Record<string, unknown>,
+  nodeId: string,
+  compositionId: string,
+): string | undefined {
+  const map = op.time_map as Record<string, unknown>;
+  if (!Array.isArray(map.keyframes)) return undefined;
+  const node = `node ${nodeId} of composition ${compositionId}`;
+  const of = `the time map of node ${nodeId} in composition ${compositionId}`;
+  if (op.start !== undefined && op.start !== 0) {
+    return `${node} sets both start and time_map`;
+  }
+  const keys = map.keyframes as readonly unknown[];
+  if (keys.length < 1 || keys.length > MAX_KEYFRAMES) {
+    return `${of} takes 1 to ${MAX_KEYFRAMES} keyframes, not ${keys.length}`;
+  }
+  let previous: number | undefined;
+  for (const [index, key] of keys.entries()) {
+    if (!isRecord(key) || !safeInteger(key.time)) return undefined;
+    if (previous !== undefined && previous >= key.time) {
+      return `keyframe ${index} of ${of} is not after the one before it`;
+    }
+    previous = key.time;
+    if (!safeInteger(key.source_time)) return undefined;
+    if (key.source_time < 0) {
+      return `keyframe ${index} of ${of} has a negative source time`;
+    }
+    if (!validCurve(key.interpolation)) {
+      return `keyframe ${index} of ${of} has an invalid interpolation`;
+    }
+  }
+  return undefined;
+}
+
 /** Passes of a valid looping clip, rounded up, as `loop_passes`; else 0. */
 function loopPasses(clip: Record<string, unknown>): bigint {
   const map = clip.time_map;
@@ -3274,11 +3315,15 @@ function builtinEffectProblem(
 }
 
 function validEffectInputs(inputs: unknown): boolean {
+  return validNamedInputs(inputs, MAX_EFFECT_INPUTS);
+}
+
+function validNamedInputs(inputs: unknown, most: number): boolean {
   if (inputs === undefined) return true;
   if (!isRecord(inputs)) return false;
   const names = Object.keys(inputs);
   return (
-    names.length <= MAX_EFFECT_INPUTS &&
+    names.length <= most &&
     names.every((name) => EFFECT_BINDING_NAME.test(name))
   );
 }
@@ -3918,6 +3963,8 @@ function captionsProblem(
     !Array.isArray(cues) ||
     (captions.from_words != null && cues.length > 0) ||
     !validTextStyle(captions.style ?? {}, MAX_CAPTION_FONT_SIZE) ||
+    (captions.speaker_label != null &&
+      !validSpeakerLabel(captions.speaker_label)) ||
     !isRecord(styles) ||
     Object.keys(styles).length > MAX_CAPTION_STYLES ||
     !Object.keys(styles).every(name)
@@ -3954,15 +4001,36 @@ function captionsProblem(
           ? captions.style
           : {}
         : patchedStyle(captions.style ?? {}, styles[patchName]);
+    const label = captions.speaker_label;
+    const drawn =
+      isRecord(label) &&
+      typeof cue.speaker === "string" &&
+      Array.isArray(cue.text)
+        ? [{ text: "", style: label.style }, ...(cue.text as unknown[])]
+        : cue.text;
     if (
       (patchName !== undefined &&
         !validTextStyle(merged, MAX_CAPTION_FONT_SIZE)) ||
-      invalidRunStyle(cue.text, fontSelection(merged)) !== undefined
+      invalidRunStyle(drawn, fontSelection(merged)) !== undefined
     ) {
       return `cue ${index} of track ${trackId} has a style out of range once its patch is applied`;
     }
   }
   return undefined;
+}
+
+/** Mirrors `SpeakerLabel::is_valid`. */
+function validSpeakerLabel(label: unknown): boolean {
+  if (!isRecord(label)) return false;
+  const text = label.text;
+  return (
+    (text === undefined ||
+      (typeof text === "string" &&
+        text.length > 0 &&
+        new TextEncoder().encode(text).length <= MAX_SPEAKER_LABEL_BYTES &&
+        !text.includes("\n"))) &&
+    (label.style === undefined || validRunStyle(label.style))
+  );
 }
 
 function runTimesLieIn(text: unknown, duration: number): boolean {
@@ -4354,7 +4422,9 @@ function validTextAnimators(animators: unknown, rangeOnly: boolean): boolean {
         selected =
           [selector.start, selector.end, selector.offset].every((value) =>
             validScalarAnimation(value, low, high),
-          ) && validScalarAnimation(selector.amount, 0, 1);
+          ) &&
+          validScalarAnimation(selector.amount, 0, 1) &&
+          (selector.easing === undefined || validCurve(selector.easing));
         break;
       }
       case "timing":
@@ -4364,6 +4434,41 @@ function validTextAnimators(animators: unknown, rangeOnly: boolean): boolean {
         break;
       case "class":
         selected = validClassName(selector.class);
+        break;
+      case "nth":
+        selected =
+          safeInteger(selector.step) &&
+          selector.step >= 1 &&
+          selector.step <= MAX_NTH_STEP &&
+          (selector.offset === undefined ||
+            (safeInteger(selector.offset) &&
+              selector.offset < selector.step)) &&
+          validScalarAnimation(selector.amount, 0, 1);
+        break;
+      case "wave":
+        selected =
+          finiteNumber(selector.wavelength) &&
+          Math.fround(selector.wavelength) > 0 &&
+          Math.fround(selector.wavelength) <= MAX_RANGE_INDEX &&
+          validScalarAnimation(selector.phase) &&
+          validScalarAnimation(selector.min, -1, 1) &&
+          validScalarAnimation(selector.max, -1, 1);
+        break;
+      case "wiggly":
+        selected =
+          (selector.wiggles_per_second === undefined ||
+            (finiteNumber(selector.wiggles_per_second) &&
+              selector.wiggles_per_second >= 0 &&
+              Math.fround(selector.wiggles_per_second) <=
+                MAX_WIGGLES_PER_SECOND)) &&
+          (selector.correlation === undefined ||
+            (finiteNumber(selector.correlation) &&
+              selector.correlation >= 0 &&
+              Math.fround(selector.correlation) <= 1)) &&
+          validScalarAnimation(selector.min_amount, -1, 1) &&
+          validScalarAnimation(selector.max_amount, -1, 1) &&
+          validScalarAnimation(selector.temporal_phase) &&
+          validScalarAnimation(selector.spatial_phase);
         break;
       default:
         selected = false;
@@ -4407,6 +4512,7 @@ function validAnimatorProperties(properties: unknown): boolean {
     validScalarAnimation(properties.opacity, 0, 1) &&
     color(properties.fill) &&
     color(properties.stroke) &&
+    validScalarAnimation(properties.stroke_width, 0, MAX_TEXT_STROKE_EXTENT) &&
     validScalarAnimation(
       properties.tracking,
       MIN_LETTER_SPACING,
@@ -4692,6 +4798,8 @@ const SHAPE_PROBLEM = {
   outOfRange: "has a value out of range",
   pathKeyframesDiffer: "has path keyframes that differ in structure",
   paintKeyframesDiffer: "has paint keyframes that differ in kind or stops",
+  pathDataOutsideMask: "follows data, which only a mask's path may",
+  pathRepeatsAChannel: "names a vertex's channel more than once",
 } as const;
 
 function generatorShapeIssue(generator: unknown): ShapeIssue | undefined {
@@ -4737,6 +4845,12 @@ const LAYOUT_PROBLEM = {
   paintKeyframesDiffer: "has paint keyframes that differ in kind or stops",
   textKeyframesInterpolate: "has text keyframes that do not hold",
   textRunNotStatic: "has a run with a class, a time or a keyframed font scale",
+  imageWithOtherContent: "has an image and children, text, or shape",
+  containerFieldOnImage:
+    "sets display or a container field on a node with an image",
+  unknownImageInput: "shows an input its generator node does not name",
+  imageWithoutInputs:
+    "shows an image, which a generated source has no inputs to give",
 } as const;
 
 // Problems in a shape node's items (`shape` set) are reported as shape problems, like the engine.
@@ -4753,6 +4867,38 @@ function generatorLayoutIssue(
   return isRecord(generator) && generator.type === "layout"
     ? layoutIssue(generator.root, canvas)
     : undefined;
+}
+
+/** Mirrors `Generator::check_image_inputs`. */
+function generatorImageIssue(
+  generator: unknown,
+  inputs: Record<string, unknown> | undefined,
+): LayoutIssue | undefined {
+  if (!isRecord(generator) || generator.type !== "layout") return undefined;
+  const visit = (value: unknown, at: string): LayoutIssue | undefined => {
+    const node = isRecord(value) ? value : {};
+    if (isRecord(node.image)) {
+      if (inputs === undefined)
+        return {
+          at: `${at}.image`,
+          problem: LAYOUT_PROBLEM.imageWithoutInputs,
+        };
+      if (!Object.hasOwn(inputs, text(node.image.input)))
+        return {
+          at: `${at}.image.input`,
+          problem: LAYOUT_PROBLEM.unknownImageInput,
+        };
+    }
+    const children = Array.isArray(node.children)
+      ? (node.children as readonly unknown[])
+      : [];
+    for (const [index, child] of children.entries()) {
+      const issue = visit(child, `${at}.children[${index}]`);
+      if (issue) return issue;
+    }
+    return undefined;
+  };
+  return visit(generator.root, "root");
 }
 
 function layoutProblem(owner: string, issue: LayoutIssue): string {
@@ -4893,8 +5039,18 @@ function layoutNodeIssue(
     : [];
   const text = present(node.text);
   const shape = present(node.shape);
-  if (Number(children.length > 0) + Number(text) + Number(shape) > 1) {
+  const contents = Number(children.length > 0) + Number(text) + Number(shape);
+  if (contents > 1) {
     return issue(LAYOUT_PROBLEM.mixedContent);
+  }
+  if (present(node.image)) {
+    if (contents > 0) return issue(LAYOUT_PROBLEM.imageWithOtherContent);
+    if (
+      present(node.display) ||
+      LAYOUT_CONTAINER_FIELDS.some((field) => present(node[field]))
+    ) {
+      return issue(LAYOUT_PROBLEM.containerFieldOnImage);
+    }
   }
   if ((text || shape) && present(node.display)) {
     return issue(LAYOUT_PROBLEM.displayOnLeaf);
@@ -4973,6 +5129,17 @@ function layoutNodeIssue(
     const outline = isRecord(node.clip_path.shape) ? node.clip_path.shape : {};
     const clipIssue = shapeGeometryIssue(outline, `${at}.clip_path.shape`);
     if (clipIssue) return { ...clipIssue, shape: true };
+  }
+  if (isRecord(node.image)) {
+    const input = node.image.input;
+    if (typeof input !== "string" || !EFFECT_BINDING_NAME.test(input)) {
+      return { at: `${at}.image.input`, problem: LAYOUT_PROBLEM.outOfRange };
+    }
+    const position = layoutVec2Issue(
+      node.image.position,
+      `${at}.image.position`,
+    );
+    if (position) return position;
   }
   for (const [index, child] of children.entries()) {
     const childIssue = layoutNodeIssue(
@@ -5491,7 +5658,9 @@ function shapeItemIssue(
     case "ellipse":
     case "polystar":
     case "path":
-      return shapeGeometryIssue(item, at);
+      return isRecord(item.path) && item.path.mode === "data"
+        ? { at: `${at}.path`, problem: SHAPE_PROBLEM.pathDataOutsideMask }
+        : shapeGeometryIssue(item, at);
     case "fill":
       return (
         animatedPaintIssue(item.paint, `${at}.paint`) ??
@@ -5686,7 +5855,9 @@ function shapeGeometryIssue(
         )
       );
     case "path":
-      return animatedPathIssue(geometry.path, `${at}.path`);
+      return isRecord(geometry.path) && geometry.path.mode === "data"
+        ? pathDataIssue(geometry.path, `${at}.path`)
+        : animatedPathIssue(geometry.path, `${at}.path`);
     default:
       return { at, problem: SHAPE_PROBLEM.outOfRange };
   }
@@ -5746,6 +5917,16 @@ function strokeIssue(
   );
   if (!positive) return { at: patternAt, problem: SHAPE_PROBLEM.invalidDash };
   return shapeScalarIssue(dash.offset, `${at}.dash.offset`, anyValue);
+}
+
+function pathDataIssue(
+  path: Record<string, unknown>,
+  at: string,
+): ShapeIssue | undefined {
+  const channels = Array.isArray(path.channels) ? path.channels : [];
+  return new Set(channels).size === channels.length
+    ? undefined
+    : { at, problem: SHAPE_PROBLEM.pathRepeatsAChannel };
 }
 
 function pathIssue(path: unknown, at: string): ShapeIssue | undefined {
@@ -5917,6 +6098,12 @@ function nodeInputs(op: Record<string, unknown>): [string, unknown][] {
           .sort()
           .map((name): [string, unknown] => [`inputs.${name}`, named[name]]),
       ];
+    }
+    case "generator": {
+      const named = isRecord(op.inputs) ? op.inputs : {};
+      return Object.keys(named)
+        .sort()
+        .map((name): [string, unknown] => [`inputs.${name}`, named[name]]);
     }
     case "transform":
     case "shape_mask":
@@ -6444,6 +6631,9 @@ function compositionProblems(
           problems.push(
             `node ${nodeId} of composition ${id} cannot show source ${text(op.source_id)}`,
           );
+        } else if (isRecord(op.time_map)) {
+          const problem = nodeTimeMapProblem(op, nodeId, id);
+          if (problem !== undefined) problems.push(problem);
         } else if (op.start !== undefined && (op.start as number) < 0) {
           invalid();
         }
@@ -6452,6 +6642,10 @@ function compositionProblems(
       case "generator": {
         const issue = generatorShapeIssue(op.generator);
         const layout = generatorLayoutIssue(op.generator, canvas);
+        const image = generatorImageIssue(
+          op.generator,
+          isRecord(op.inputs) ? op.inputs : {},
+        );
         if (issue) {
           problems.push(
             shapeProblem(`node ${nodeId} of composition ${id}`, issue),
@@ -6464,7 +6658,14 @@ function compositionProblems(
           problems.push(
             `composition ${id} node ${nodeId} has text run ${generatorRunIssue(op.generator)} with a style out of range`,
           );
-        } else if (!validGenerator(op.generator)) {
+        } else if (image) {
+          problems.push(
+            layoutProblem(`node ${nodeId} of composition ${id}`, image),
+          );
+        } else if (
+          !validGenerator(op.generator) ||
+          !validNamedInputs(op.inputs, MAX_GENERATOR_INPUTS)
+        ) {
           invalid();
         } else {
           builtinProblem(generatorEffect(op.generator), "generator", undefined);

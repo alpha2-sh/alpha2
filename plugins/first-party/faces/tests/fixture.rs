@@ -3,9 +3,10 @@
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
+    clippy::cast_precision_loss,
     clippy::cast_sign_loss,
     clippy::float_cmp,
-    reason = "frame sizes and indices far inside every integer type; flags compared are exact"
+    reason = "frame sizes and indices far inside every number type; values compared are copied"
 )]
 
 use std::collections::HashMap;
@@ -19,6 +20,8 @@ use serde_json::{Value, json};
 const SLOTS: usize = 8;
 const POINTS_PER_SLOT: usize = 7;
 const SCALARS_PER_SLOT: usize = 3;
+const OUTLINE_POINTS: usize = 36;
+const FIRST_OUTLINE_OUTPUT: u16 = 2;
 const TICKS_PER_SECOND: i64 = 120_000;
 const FRAME_TICKS: i64 = TICKS_PER_SECOND / 10;
 const RGBA8: u32 = 0;
@@ -87,11 +90,15 @@ impl Picture {
 }
 
 fn instance() -> Instance {
-    let model = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/detector.onnx");
-    let resources = HashMap::from([(
-        "detector.onnx".to_owned(),
-        std::fs::read(model).expect("model"),
-    )]);
+    let resources = ["detector.onnx", "landmarks.tflite"]
+        .into_iter()
+        .map(|name| {
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("resources")
+                .join(name);
+            (name.to_owned(), std::fs::read(path).expect("model"))
+        })
+        .collect::<HashMap<_, _>>();
     // SAFETY: the table is this crate's own static.
     unsafe { Instance::new(alpha2_plugin_faces::alpha2_plugin_v1(), resources) }
 }
@@ -114,6 +121,7 @@ struct Slot {
     present: f32,
     score: f32,
     roll: f32,
+    outline: Option<Vec<[f32; 2]>>,
 }
 
 impl Slot {
@@ -128,6 +136,10 @@ impl Slot {
 type Timeline = Vec<(i64, Vec<Slot>)>;
 
 fn run(frames: &[Picture], params: &Value) -> Timeline {
+    run_records(frames, params).1
+}
+
+fn run_records(frames: &[Picture], params: &Value) -> (Vec<Record>, Timeline) {
     let mut plugin = instance();
     let size = frames
         .iter()
@@ -150,9 +162,11 @@ fn run(frames: &[Picture], params: &Value) -> Timeline {
         assert!(plugin.take().records.is_empty(), "values wait for the end");
     }
     assert_eq!(plugin.end(), status::OK, "{:?}", plugin.take().failure);
+    let records = plugin.take().records;
     let mut points: Vec<(i64, Vec<f32>)> = Vec::new();
     let mut scalars: Vec<(i64, Vec<f32>)> = Vec::new();
-    for record in plugin.take().records {
+    let mut outlines: HashMap<(usize, i64), Vec<[f32; 2]>> = HashMap::new();
+    for record in records.clone() {
         let Record::Sample {
             output,
             time,
@@ -168,11 +182,20 @@ fn run(frames: &[Picture], params: &Value) -> Timeline {
         match output {
             0 => points.push((time, values)),
             1 => scalars.push((time, values)),
+            outline
+                if (FIRST_OUTLINE_OUTPUT..FIRST_OUTLINE_OUTPUT + SLOTS as u16)
+                    .contains(&outline) =>
+            {
+                assert_eq!(values.len(), OUTLINE_POINTS * 2);
+                let slot = (outline - FIRST_OUTLINE_OUTPUT) as usize;
+                let at = values.chunks(2).map(|p| [p[0], p[1]]).collect();
+                assert!(outlines.insert((slot, time), at).is_none(), "one per time");
+            }
             other => panic!("output {other}"),
         }
     }
     assert_eq!(points.len(), scalars.len());
-    points
+    let timeline = points
         .into_iter()
         .zip(scalars)
         .map(|((time, points), (at, scalars))| {
@@ -192,12 +215,15 @@ fn run(frames: &[Picture], params: &Value) -> Timeline {
                         present: s[0],
                         score: s[1],
                         roll: s[2],
+                        outline: outlines.remove(&(slot, time)),
                     }
                 })
                 .collect();
             (time, slots)
         })
-        .collect()
+        .collect();
+    assert!(outlines.is_empty(), "outlines only at the faces' times");
+    (records, timeline)
 }
 
 fn near(a: [f32; 2], b: [f32; 2], tolerance: f32) -> bool {
@@ -384,6 +410,11 @@ fn params_outside_the_schema_fail_begin_naming_the_param() {
         (json!({ "min_score": 0.1 }), "params.min_score"),
         (json!({ "smoothing": "high" }), "params.smoothing"),
         (json!({ "faces": 2 }), "params.faces"),
+        (json!({ "contours": "yes" }), "params.contours"),
+        (
+            json!({ "contours": true, "smoothing": 2 }),
+            "params.smoothing",
+        ),
     ] {
         let mut plugin = instance();
         assert_eq!(
@@ -402,4 +433,108 @@ fn a_luma_frame_fails_the_run() {
     assert_eq!(plugin.begin(&context(1, 4, &json!({}))), status::OK);
     assert_eq!(plugin.pass(0, 0), status::OK);
     assert_eq!(plugin.video(0, 4, 4, LUMA8, &[0; 16]), status::FAILED);
+}
+
+fn outline_encloses(outline: &[[f32; 2]], point: [f32; 2]) -> bool {
+    let mut inside = false;
+    for (index, a) in outline.iter().enumerate() {
+        let b = outline[(index + 1) % outline.len()];
+        if (a[1] > point[1]) != (b[1] > point[1])
+            && point[0] < a[0] + (point[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+        {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+fn clockwise_area_on_the_picture(outline: &[[f32; 2]], aspect: f32) -> f32 {
+    let mut twice = 0.0;
+    for (index, a) in outline.iter().enumerate() {
+        let b = outline[(index + 1) % outline.len()];
+        twice += (a[0] * b[1] - b[0] * a[1]) * aspect;
+    }
+    0.5 * twice
+}
+
+#[test]
+fn without_contours_no_outline_is_emitted_and_with_them_the_other_values_are_the_same() {
+    let frames = panning(4, 6);
+    let (off, plain) = run_records(&frames, &json!({}));
+    let (explicit_off, _) = run_records(&frames, &json!({ "contours": false }));
+    let (on, traced) = run_records(&frames, &json!({ "contours": true }));
+    assert_eq!(off, explicit_off);
+    let faces_and_presence: Vec<Record> = on
+        .into_iter()
+        .filter(|record| matches!(record, Record::Sample { output: 0 | 1, .. }))
+        .collect();
+    assert_eq!(faces_and_presence, off);
+    for (_, slots) in &plain {
+        assert!(slots.iter().all(|slot| slot.outline.is_none()));
+    }
+    for (_, slots) in &traced {
+        assert!(slots.iter().all(|slot| slot.outline.is_some()));
+    }
+}
+
+#[test]
+fn each_face_outline_goes_round_the_face_clockwise_near_its_box() {
+    for name in ["one-face.jpg", "four-faces.jpg"] {
+        let picture = photo(name);
+        let aspect = picture.width as f32 / picture.height as f32;
+        let timeline = run(&[picture], &json!({ "contours": true }));
+        let slots = &timeline[0].1;
+        for slot in slots.iter().filter(|slot| slot.present == 1.0) {
+            let outline = slot.outline.as_ref().expect("an outline");
+            for inner in &slot.points[2..] {
+                assert!(outline_encloses(outline, *inner), "{name}: {slot:?}");
+            }
+            let (center, size) = (slot.center(), slot.size());
+            for point in outline {
+                for axis in 0..2 {
+                    assert!(
+                        (point[axis] - center[axis]).abs() <= size[axis],
+                        "{name}: {point:?} far outside the box of {slot:?}"
+                    );
+                }
+            }
+            let area = clockwise_area_on_the_picture(outline, aspect);
+            let box_area = size[0] * size[1] * aspect;
+            assert!(
+                area > 0.4 * box_area && area < 1.6 * box_area,
+                "{name}: area {area}, box {box_area}"
+            );
+            assert!(
+                outline[0][1] < slot.points[2][1] && outline[18][1] > slot.points[6][1],
+                "{name}: starts above the eyes and passes below the mouth"
+            );
+        }
+        for slot in slots.iter().filter(|slot| slot.present == 0.0) {
+            let outline = slot.outline.as_ref().expect("an outline");
+            assert!(outline.iter().all(|&point| point == slot.center()));
+        }
+    }
+}
+
+#[test]
+fn an_empty_slot_outline_sits_at_its_centre_between_faces() {
+    let one = photo("one-face.jpg").window(0, 0, 640, 512);
+    let mut frames = vec![one.clone(); 3];
+    frames.extend(vec![Picture::black(640, 512); 3]);
+    frames.extend(vec![one; 3]);
+    let timeline = run(&frames, &json!({ "contours": true }));
+    for (index, (_, slots)) in timeline.iter().enumerate() {
+        let slot = &slots[0];
+        let outline = slot.outline.as_ref().expect("an outline");
+        if (3..6).contains(&index) {
+            assert_eq!(slot.present, 0.0);
+            assert!(
+                outline.iter().all(|&point| point == slot.center()),
+                "{index}"
+            );
+        } else {
+            assert_eq!(slot.present, 1.0);
+            assert!(outline_encloses(outline, slot.center()), "{index}");
+        }
+    }
 }

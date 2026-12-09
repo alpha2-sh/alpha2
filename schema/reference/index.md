@@ -89,6 +89,7 @@ Effect invocations and the composition graphs that build a clip's picture.
 - [`CompositionNode`](project/effects.md#compositionnode): One image operation in a `Composition`.
 - [`NodeId`](project/effects.md#nodeid): A stable identifier of a node within one composition graph.
 - [`NodeOp`](project/effects.md#nodeop): The operation of a `CompositionNode`.
+- [`NodeTimeMap`](project/effects.md#nodetimemap): Source time keyed over composition time: a media node's time remap.
 - [`MergeLayer`](project/effects.md#mergelayer): One layer of a `NodeOp::Merge`.
 
 ### [Generators, shapes and paths](project/generators.md)
@@ -103,6 +104,7 @@ Generated sources, vector shapes and paths, and the paints that fill them.
 - [`ShapeGeometry`](project/generators.md#shapegeometry): A geometry alone, as a mask's outline is.
 - [`ShapeTransform`](project/generators.md#shapetransform): A group's placement.
 - [`PolystarKind`](project/generators.md#polystarkind): What kind of figure a polystar is.
+- [`AnimatedPath`](project/generators.md#animatedpath): A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.
 - [`Path`](project/generators.md#path): One or more subpaths.
 - [`Subpath`](project/generators.md#subpath): A run of vertices joined by cubic Bezier segments.
 - [`PathVertex`](project/generators.md#pathvertex): A path vertex and its tangents.
@@ -123,6 +125,7 @@ Text content, its style, its boxes and the animators that move it by unit.
 - [`TextStylePatch`](project/text.md#textstylepatch): Changes to a `TextStyle`.
 - [`TextAlign`](project/text.md#textalign): How lines of text align within it.
 - [`FontStyle`](project/text.md#fontstyle): Which faces of a family text prefers, as CSS `font-style`.
+- [`FontSynthesis`](project/text.md#fontsynthesis): Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.
 - [`FontSizeFit`](project/text.md#fontsizefit): The font sizes a text is fitted between, as fractions of the canvas's shorter side.
 - [`LineClamp`](project/text.md#lineclamp): Lines past a clamp point are discarded, as CSS Overflow 4 `line-clamp` discards them.
 - [`BlockEllipsis`](project/text.md#blockellipsis): What ends a line that a clamp cuts, as CSS `block-ellipsis`.
@@ -144,6 +147,8 @@ Text content, its style, its boxes and the animators that move it by unit.
 - [`TextAnimatorProperties`](project/text.md#textanimatorproperties): What an animator does to each character, in proportion to its selection.
 - [`TextSelector`](project/text.md#textselector): How an animator selects characters.
 - [`RangeShape`](project/text.md#rangeshape): How selection rises and falls across a Range selector's range.
+- [`RangeOrder`](project/text.md#rangeorder): The order a Range selector counts units in: each unit takes a rank, and the range runs over ranks, so units of one rank are selected alike.
+- [`TextWaveform`](project/text.md#textwaveform): The form of a Wave selector over one cycle, which starts at the trough.
 - [`RangeUnits`](project/text.md#rangeunits): What a Range selector's start, end and offset count in.
 - [`RunState`](project/text.md#runstate): Which runs a Timing selector selects.
 - [`RunTime`](project/text.md#runtime): A run's time span.
@@ -167,6 +172,8 @@ Boxes laid out by CSS flexbox and grid rules, and the lengths they take.
 - [`Overflow`](project/layout.md#overflow): Whether content past a box's padding box is drawn.
 - [`LayoutBorder`](project/layout.md#layoutborder): A border inside the border box, as wide on every side.
 - [`LayoutClipPath`](project/layout.md#layoutclippath): A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width, y of its height, and a corner radius of its shorter side.
+- [`LayoutImage`](project/layout.md#layoutimage): A box's picture: an input of the generator node the layout belongs to, sized and placed in the box's content box as CSS `object-fit` and `object-position` place a replaced element's content, and cut off at the content box.
+- [`ObjectFit`](project/layout.md#objectfit): How a box's picture is sized in its content box, as CSS `object-fit`.
 - [`LayoutInset`](project/layout.md#layoutinset): Where an absolute box lies in its parent's padding box.
 - [`LayoutFontSizeFit`](project/layout.md#layoutfontsizefit): The font sizes a layout text is fitted between, as a text style's `FontSizeFit`, in layout sizes.
 - [`LayoutLength`](project/layout.md#layoutlength): A length: a number is a fraction of the layout picture's shorter side, "<n>px" pixels of the project canvas, "<n>%" a percent of the parent's content box along the field's axis.
@@ -203,6 +210,9 @@ Caption cues and captions made from word times.
 - [`Captions`](project/captions.md#captions): What a caption track shows: its cues, in its style.
 - [`CaptionCue`](project/captions.md#captioncue): Text shown over one timeline interval.
 - [`CaptionsFromWords`](project/captions.md#captionsfromwords): Caption cues built from a `words` data set.
+- [`SpeakerLabel`](project/captions.md#speakerlabel): Text the engine puts before a cue's text naming its speaker, as CSS `::before` content with `attr()`.
+- [`LabelPlacement`](project/captions.md#labelplacement): Where a `SpeakerLabel` goes.
+- [`LabelWhen`](project/captions.md#labelwhen): Which cues a `SpeakerLabel` labels; a cue without a speaker never is.
 
 ### [Data sets](project/data.md)
 
@@ -213,6 +223,7 @@ Data sets that values follow, how they are anchored, and who made them.
 - [`DataAnchor`](project/data.md#dataanchor)
 - [`DataVia`](project/data.md#datavia): The reader whose clock maps time onto a source-anchored data set.
 - [`DataSpace`](project/data.md#dataspace): Where a bound point is read.
+- [`DataMeasure`](project/data.md#datameasure): What a bound point is read as.
 - [`DataRemap`](project/data.md#dataremap): A linear map from `input` to `output`, clamped to `output`.
 - [`DataInterpolation`](project/data.md#datainterpolation): How a sampled data set reads between its samples.
 - [`DataInterval`](project/data.md#datainterval): One timed range; `start == end` is an instant.
@@ -400,6 +411,7 @@ The built-in effects of the groups Color, Keying, Blur & Sharpen, Stylize, Disto
 - [`alpha2.effect.color-isolate`](effects/effects.md#alpha2effectcolor-isolate) (also `color-isolate`): Color Isolate (Color): Turns every color gray except hues near `hue`, for a color-pop look; nearly gray pixels are never kept.
 - [`alpha2.effect.solarize`](effects/effects.md#alpha2effectsolarize) (also `solarize`): Solarize (Color): Inverts every sRGB-encoded channel above `threshold` and leaves the rest, like a print exposed to light while developing.
 - [`alpha2.effect.fill`](effects/effects.md#alpha2effectfill) (also `fill`): Fill (Color): Paints the picture one flat color while keeping its alpha, so shapes and soft edges stay and only their color changes.
+- [`alpha2.effect.shadows-highlights`](effects/effects.md#alpha2effectshadows-highlights) (also `shadows-highlights`): Shadows/Highlights (Color): Brightens or darkens the dark and bright tones separately, like the Shadows and Highlights controls of photo editors.
 - [`alpha2.effect.chroma-key`](effects/effects.md#alpha2effectchroma-key) (also `chroma-key`): Chroma Key (Keying): Makes pixels close to `key_color` transparent, for green and blue screens, comparing straight sRGB-encoded colors; edge pixels fade over `softness` and lose the screen's tint.
 - [`alpha2.effect.luma-key`](effects/effects.md#alpha2effectluma-key) (also `luma-key`): Luma Key (Keying): Makes the dark or the bright parts of the picture transparent by their gray (BT.709 luminance, sRGB-encoded); colors are kept and only alpha falls.
 - [`alpha2.effect.spill-suppress`](effects/effects.md#alpha2effectspill-suppress) (also `spill-suppress`): Spill Suppress (Keying): Removes the green or blue cast a screen leaves on a keyed subject: the screen's channel is held at most at the average of the other two, on sRGB-encoded values.
@@ -414,14 +426,14 @@ The built-in effects of the groups Color, Keying, Blur & Sharpen, Stylize, Disto
 - [`alpha2.effect.tilt-shift`](effects/effects.md#alpha2effecttilt-shift) (also `tilt-shift`): Tilt Shift (Blur & Sharpen): Gives a miniature look: a straight band stays sharp and the picture blurs more and more with distance from it on both sides.
 - [`alpha2.effect.lens-blur`](effects/effects.md#alpha2effectlens-blur) (also `lens-blur`): Lens Blur (Blur & Sharpen): Blurs the picture over a round disc, like an out-of-focus camera lens, and can let bright spots bloom into bokeh discs.
 - [`alpha2.effect.surface-blur`](effects/effects.md#alpha2effectsurface-blur) (also `surface-blur`): Surface Blur (Blur & Sharpen): Smooths flat areas such as skin or sky while keeping edges sharp: each pixel is averaged only with nearby pixels of similar color and alpha.
-- [`alpha2.effect.vignette`](effects/effects.md#alpha2effectvignette) (also `vignette`): Vignette (Stylize): Darkens the picture toward its edges and corners by scaling its sRGB-encoded color down.
-- [`alpha2.effect.glow`](effects/effects.md#alpha2effectglow) (also `glow`): Glow (Stylize): Adds a soft glow around the bright parts: what each sRGB-encoded channel has above `threshold` is blurred and added back.
-- [`alpha2.effect.film-grain`](effects/effects.md#alpha2effectfilm-grain) (also `film-grain`): Film Grain (Stylize): Adds monochrome random grain over the picture, with a new pattern at every point in time.
+- [`alpha2.effect.vignette`](effects/effects.md#alpha2effectvignette) (also `vignette`): Vignette (Stylize): Darkens the picture toward its edges and corners by scaling its sRGB-encoded color down, or fades it toward `color`.
+- [`alpha2.effect.glow`](effects/effects.md#alpha2effectglow) (also `glow`): Glow (Stylize): Adds a soft glow around the bright parts: what each sRGB-encoded channel has above `threshold` is blurred, tinted by `color` and added back.
+- [`alpha2.effect.film-grain`](effects/effects.md#alpha2effectfilm-grain) (also `film-grain`): Film Grain (Stylize): Adds random grain over the picture, monochrome unless `colored` is set, with a new pattern at every point in time.
 - [`alpha2.effect.rgb-split`](effects/effects.md#alpha2effectrgb-split) (also `rgb-split`): RGB Split (Stylize): Separates the red and blue channels into offset copies, like chromatic aberration; green stays in place.
 - [`alpha2.effect.glitch`](effects/effects.md#alpha2effectglitch) (also `glitch`): Glitch (Stylize): Makes random horizontal rows of the picture jump sideways with their red and blue channels split apart, changing pattern over time like a damaged digital signal.
 - [`alpha2.effect.crt`](effects/effects.md#alpha2effectcrt) (also `crt`): CRT (Stylize): Makes the picture look like an old tube screen: curved glass, scanlines, an aperture mask and darkened corners.
 - [`alpha2.effect.vhs`](effects/effects.md#alpha2effectvhs) (also `vhs`): VHS (Stylize): Makes the picture look like worn video tape: wobbling rows, a rolling tracking band that tears rows, color bleeding to the right and flickering grain, all moving over time.
-- [`alpha2.effect.halftone`](effects/effects.md#alpha2effecthalftone) (also `halftone`): Halftone (Stylize): Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre.
+- [`alpha2.effect.halftone`](effects/effects.md#alpha2effecthalftone) (also `halftone`): Halftone (Stylize): Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre; `mono` mode prints `ink` on `paper`.
 - [`alpha2.effect.emboss`](effects/effects.md#alpha2effectemboss) (also `emboss`): Emboss (Stylize): Turns the picture into a gray relief by comparing the brightness on either side of each pixel along one direction; the edges of transparent areas stand out too.
 - [`alpha2.effect.edge-detect`](effects/effects.md#alpha2effectedge-detect) (also `edge-detect`): Edge Detect (Stylize): Draws the picture's edges as bright lines on black, using a Sobel filter that also finds the edges of transparent areas.
 - [`alpha2.effect.drop-shadow`](effects/effects.md#alpha2effectdrop-shadow) (also `drop-shadow`): Drop Shadow (Stylize): Draws a blurred, offset copy of the picture's alpha in a solid color under the picture.
@@ -429,12 +441,15 @@ The built-in effects of the groups Color, Keying, Blur & Sharpen, Stylize, Disto
 - [`alpha2.effect.light-leak`](effects/effects.md#alpha2effectlight-leak) (also `light-leak`): Light Leak (Stylize): Screens two soft blobs of colored light over the picture that drift slowly over time, like light leaking into a film camera.
 - [`alpha2.effect.letterbox`](effects/effects.md#alpha2effectletterbox) (also `letterbox`): Letterbox (Stylize): Covers the picture outside a centred window of a given aspect ratio with solid bars, transparent areas included.
 - [`alpha2.effect.oil-paint`](effects/effects.md#alpha2effectoil-paint) (also `oil-paint`): Oil Paint (Stylize): Repaints the picture in flat, painterly patches while keeping edges sharp, using a Kuwahara filter.
+- [`alpha2.effect.glint`](effects/effects.md#alpha2effectglint) (also `glint`): Glint (Stylize): Adds star-shaped streaks of light across the bright parts, like a star filter on a lens: what each sRGB-encoded channel has above `threshold` is blurred along each arm's line, tinted by `color` and added back.
+- [`alpha2.effect.lens-flare`](effects/effects.md#alpha2effectlens-flare) (also `lens-flare`): Lens Flare (Stylize): A camera lens flare: a bright core and halo, a faint ring, a horizontal streak and up to eight ghosts along the line from the source through the frame's centre, screened over the picture.
+- [`alpha2.effect.light-sweep`](effects/effects.md#alpha2effectlight-sweep) (also `light-sweep`): Light Sweep (Stylize): A band of light through `center` at `angle`, added to the picture inside its alpha and brighter on the alpha's inner edges, like a glint passing over a logo.
 - [`alpha2.effect.pixelate`](effects/effects.md#alpha2effectpixelate) (also `pixelate`): Pixelate (Distort): Breaks the picture into flat blocks, each filled with the color at its centre, as squares or hexagons.
 - [`alpha2.effect.crop`](effects/effects.md#alpha2effectcrop) (also `crop`): Crop (Distort): Cuts the picture's sides away to transparent, with a soft edge along each cut; the picture does not move or scale.
 - [`alpha2.effect.mirror`](effects/effects.md#alpha2effectmirror) (also `mirror`): Mirror (Distort): Reflects one half of the picture onto the other, making it symmetric about its vertical or horizontal centre line.
 - [`alpha2.effect.swirl`](effects/effects.md#alpha2effectswirl) (also `swirl`): Swirl (Distort): Twists the picture around a centre: most at the centre, easing smoothly to nothing at `radius`.
 - [`alpha2.effect.bulge`](effects/effects.md#alpha2effectbulge) (also `bulge`): Bulge (Distort): Magnifies or pinches the picture inside a circle around a centre, returning smoothly to normal at `radius`.
-- [`alpha2.effect.wave-warp`](effects/effects.md#alpha2effectwave-warp) (also `wave-warp`): Wave Warp (Distort): Bends the picture with a sine wave travelling in one direction, shifting pixels across it.
+- [`alpha2.effect.wave-warp`](effects/effects.md#alpha2effectwave-warp) (also `wave-warp`): Wave Warp (Distort): Bends the picture with a wave travelling in one direction, shifting pixels across it; the wave is a sine unless `wave` names another shape.
 - [`alpha2.effect.ripple`](effects/effects.md#alpha2effectripple) (also `ripple`): Ripple (Distort): Sends circular ripples out of a centre, pushing pixels toward and away from it, fading with distance.
 - [`alpha2.effect.lens-distortion`](effects/effects.md#alpha2effectlens-distortion) (also `lens-distortion`): Lens Distortion (Distort): Bends the picture about its centre like a camera lens (the Brown-Conrady radial model), as barrel or pincushion distortion, then zooms it.
 - [`alpha2.effect.polar-coordinates`](effects/effects.md#alpha2effectpolar-coordinates) (also `polar-coordinates`): Polar Coordinates (Distort): Wraps the picture around its centre into a disc, or unwraps a disc into a rectangle, by swapping rectangular and polar coordinates.
@@ -445,6 +460,7 @@ The built-in effects of the groups Color, Keying, Blur & Sharpen, Stylize, Disto
 - [`alpha2.effect.displacement-map`](effects/effects.md#alpha2effectdisplacement-map) (also `displacement-map`): Displacement Map (Distort): Moves each pixel by two channels of the `map` input, read at the same place in the frame; a value of 0.5 moves nothing.
 - [`alpha2.effect.kaleidoscope`](effects/effects.md#alpha2effectkaleidoscope) (also `kaleidoscope`): Kaleidoscope (Distort): Repeats one wedge of the picture around a centre, every other copy mirrored, like a kaleidoscope; neighbouring copies meet without seams.
 - [`alpha2.effect.tile`](effects/effects.md#alpha2effecttile) (also `tile`): Tile (Distort): Repeats the picture in a grid of scaled-down copies, one centred on the frame's centre.
+- [`alpha2.effect.fracture`](effects/effects.md#alpha2effectfracture) (also `fracture`): Fracture (Distort): Breaks the picture into irregular shards (Voronoi cells), each moved, shaded and outlined on its own, like a shattered pane.
 
 ### [Transitions](effects/transitions.md)
 
@@ -586,6 +602,7 @@ The built-in generators of the groups Noise, Patterns, with their parameters.
 - [`alpha2.generator.cellular-noise`](effects/generators.md#alpha2generatorcellular-noise) (also `cellular-noise`): Cellular Noise (Noise): Draws opaque grey cellular (Worley) noise as sRGB-encoded values: one random point per cell, shaded by the distance to the nearest points or flat per cell.
 - [`alpha2.generator.checkerboard`](effects/generators.md#alpha2generatorcheckerboard) (also `checkerboard`): Checkerboard (Patterns): Draws an antialiased checkerboard of `color_a` and `color_b` squares, a square corner at the pattern's origin.
 - [`alpha2.generator.grid`](effects/generators.md#alpha2generatorgrid) (also `grid`): Grid (Patterns): Draws an antialiased grid of `color` lines over `background`, one line crossing at the pattern's origin.
+- [`alpha2.generator.radial-lines`](effects/generators.md#alpha2generatorradial-lines) (also `radial-lines`): Radial Lines (Patterns): Speed lines: thin wedges converging on `center`, one per sector of the turn, each tapering to a point at its inner end.
 
 ## diagnostics
 
@@ -657,7 +674,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.invalid_audio_properties`](diagnostics/codes.md#modelinvalid_audio_properties): A clip has an invalid gain, pan, fade, or audio effect parameter.
 - [`model.invalid_audio_send`](diagnostics/codes.md#modelinvalid_audio_send): A send has an invalid gain.
 - [`model.invalid_background`](diagnostics/codes.md#modelinvalid_background): A background component is non-finite or outside `0..=1`.
-- [`model.invalid_caption_cue_style`](diagnostics/codes.md#modelinvalid_caption_cue_style): A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections or set more than `MAX_TEXT_RUN_SHADOW_LISTS` shadow lists.
+- [`model.invalid_caption_cue_style`](diagnostics/codes.md#modelinvalid_caption_cue_style): A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs and its speaker label draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections or set more than `MAX_TEXT_RUN_SHADOW_LISTS` shadow lists.
 - [`model.invalid_captions`](diagnostics/codes.md#modelinvalid_captions): A caption track has no captions, has clips or transitions, or has invalid cues or style; or another track has captions.
 - [`model.invalid_clip_composition`](diagnostics/codes.md#modelinvalid_clip_composition): A clip's composition has a non-positive scale, reaches a composition time past `MAX_SERIALIZED_TICKS` before the clip ends, or is on an audio clip.
 - [`model.invalid_clip_mask`](diagnostics/codes.md#modelinvalid_clip_mask): A clip has more than `MAX_CLIP_MASKS` masks, a mask with a negative or non-finite value, or masks on an audio track.
@@ -677,6 +694,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.invalid_node`](diagnostics/codes.md#modelinvalid_node): A node has an invalid setting: effect identity, version, parameter or value; transform, progress, opacity or mask out of range; too many merge layers or masks; or a bypass on a node without inputs.
 - [`model.invalid_node_id`](diagnostics/codes.md#modelinvalid_node_id): A node ID contains `/`, which is reserved for joining the IDs of inlined group and media nodes.
 - [`model.invalid_node_source`](diagnostics/codes.md#modelinvalid_node_source): A media node names an absent source or one that is not visual.
+- [`model.invalid_node_time_map`](diagnostics/codes.md#modelinvalid_node_time_map): A media node's time map cannot be played: a `start` beside it, or unusable keyframes.
 - [`model.invalid_provider`](diagnostics/codes.md#modelinvalid_provider): A source's provider does not fit it (wrong source kind, audio, or incoherent settings), or a generated source has one.
 - [`model.invalid_shape`](diagnostics/codes.md#modelinvalid_shape): A shapes content tree or mask outline breaks a limit, has a value out of range, or has keyframes that cannot interpolate.
 - [`model.invalid_shutter`](diagnostics/codes.md#modelinvalid_shutter): A field of the project's shutter is out of range.

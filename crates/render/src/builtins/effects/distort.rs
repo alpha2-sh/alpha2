@@ -1,12 +1,14 @@
 //! The "Distort" group: effects that move a picture's pixels.
 
 use alpha2_shaders::{
-    BULGE, CORNER_PIN, CROP, DISPLACEMENT_MAP, KALEIDOSCOPE_EFFECT, LENS_DISTORTION, MIRROR,
-    OFFSET, PIXELATE_EFFECT, POLAR_COORDINATES, RIPPLE_EFFECT, SHAKE, SWIRL_EFFECT, TILE,
+    BULGE, CORNER_PIN, CROP, DISPLACEMENT_MAP, FRACTURE, KALEIDOSCOPE_EFFECT, LENS_DISTORTION,
+    MIRROR, OFFSET, PIXELATE_EFFECT, POLAR_COORDINATES, RIPPLE_EFFECT, SHAKE, SWIRL_EFFECT, TILE,
     TURBULENT_DISPLACE, WAVE_WARP,
 };
 
-use crate::builtins::{boolean, choice, degrees, float, float_step, simple_effect, vec2_range};
+use crate::builtins::{
+    boolean, choice, color, degrees, float, float_step, simple_effect, vec2_range,
+};
 use crate::{EffectDef, InputSpec, ParamSpec};
 
 /// What a distortion shows where it reads past the source.
@@ -157,11 +159,23 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                      positive moves the crests back against `angle`.",
                 ),
                 edge(1),
+                choice(
+                    "wave",
+                    0,
+                    &["sine", "square", "triangle", "sawtooth", "noise"],
+                )
+                .describe(
+                    "Shape of the wave, as After Effects' Wave Warp offers: `square` shifts \
+                     whole half-wavelength bands one way then the other, `sawtooth` ramps and \
+                     drops back, `noise` shifts each half-wavelength band by its own random \
+                     amount. Band edges are smoothed over one pixel.",
+                ),
             ],
         )
         .describe(
-            "Bends the picture with a sine wave travelling in one direction, shifting pixels \
-             across it. Reads the time: the wave moves when `speed` is not 0.",
+            "Bends the picture with a wave travelling in one direction, shifting pixels across \
+             it; the wave is a sine unless `wave` names another shape. Reads the time: the wave \
+             moves when `speed` is not 0.",
         ),
         simple_effect(
             "ripple",
@@ -414,6 +428,39 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
         .describe(
             "Repeats the picture in a grid of scaled-down copies, one centred on the frame's \
              centre.",
+        ),
+        simple_effect(
+            "fracture",
+            FRACTURE,
+            vec![
+                float("cells", 8.0, 2.0, 64.0).describe(
+                    "How many shards fit across the picture's width; the shards are about as \
+                     tall as they are wide.",
+                ),
+                float("displacement", 0.03, 0.0, 0.5).describe(
+                    "How far, at most, each shard moves in its own direction, as a fraction of \
+                     the picture's height; 0 keeps every shard in place.",
+                ),
+                float("shade", 0.25, 0.0, 1.0).describe(
+                    "How much each shard is brightened or darkened at random, as a share of its \
+                     color: 0 keeps the colors, 1 ranges from black to twice as bright.",
+                ),
+                float_step("edge_width", 0.003, 0.0, 0.05, 0.0005).describe(
+                    "Width of the lines drawn along the cracks, as a fraction of the picture's \
+                     height; 0 draws none.",
+                ),
+                color("edge_color", [1.0, 1.0, 1.0, 1.0])
+                    .describe("Color of the crack lines; its alpha sets how much they cover."),
+                float_step("seed", 0.0, 0.0, 1000.0, 1.0).describe(
+                    "Picks a different shard pattern, with different moves and shades, for each \
+                     whole number.",
+                ),
+                edge(0),
+            ],
+        )
+        .describe(
+            "Breaks the picture into irregular shards (Voronoi cells), each moved, shaded and \
+             outlined on its own, like a shattered pane. Key `displacement` to break it apart.",
         ),
     ]
 }

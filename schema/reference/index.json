@@ -323,6 +323,7 @@
                 "Extrapolation",
                 "Keyframe",
                 "DataSetId",
+                "DataMeasure",
                 "DataRemap",
                 "DataSpace",
                 "DataVia",
@@ -343,7 +344,6 @@
                 "LayoutOffset",
                 "LayoutSize",
                 "Paint",
-                "Path",
                 "Rgba",
                 "TextContent",
                 "TextInsets",
@@ -391,6 +391,7 @@
                 "Animated",
                 "PathVertex",
                 "DataSetId",
+                "DataMeasure",
                 "DataRemap",
                 "DataSpace",
                 "DataVia"
@@ -542,9 +543,10 @@
                 "FrameInterpolation",
                 "SourceId",
                 "MediaTime",
+                "NodeTimeMap",
                 "Generator",
-                "ClipEffect",
                 "NodeId",
+                "ClipEffect",
                 "Animated",
                 "VisualProperties",
                 "MergeLayer",
@@ -552,6 +554,14 @@
                 "ShapeMask",
                 "CompositionId",
                 "EffectValue"
+              ]
+            },
+            {
+              "name": "NodeTimeMap",
+              "summary": "Source time keyed over composition time: a media node's time remap.",
+              "refers_to": [
+                "Extrapolation",
+                "TimeKeyframe"
               ]
             },
             {
@@ -614,8 +624,8 @@
                 "Animated",
                 "Vec2",
                 "PolystarKind",
+                "AnimatedPath",
                 "Keyframed",
-                "Path",
                 "Paint",
                 "FillRule",
                 "LineCap",
@@ -632,8 +642,7 @@
                 "Animated",
                 "Vec2",
                 "PolystarKind",
-                "Keyframed",
-                "Path"
+                "AnimatedPath"
               ]
             },
             {
@@ -649,6 +658,18 @@
               "name": "PolystarKind",
               "summary": "What kind of figure a polystar is.",
               "refers_to": []
+            },
+            {
+              "name": "AnimatedPath",
+              "summary": "A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.",
+              "refers_to": [
+                "Path",
+                "ExtrapolationWithoutOffset",
+                "Keyframe",
+                "DataSetId",
+                "DataSpace",
+                "DataVia"
+              ]
             },
             {
               "name": "Path",
@@ -731,6 +752,7 @@
                 "Paint",
                 "Animated",
                 "FontStyle",
+                "FontSynthesis",
                 "TextShadow",
                 "TextStroke"
               ]
@@ -748,6 +770,7 @@
                 "Paint",
                 "FontSizeFit",
                 "FontStyle",
+                "FontSynthesis",
                 "TextHighlight",
                 "LineClamp",
                 "TextShadow",
@@ -767,6 +790,7 @@
                 "Paint",
                 "FontSizeFit",
                 "FontStyle",
+                "FontSynthesis",
                 "TextHighlight",
                 "LineClamp",
                 "TextShadow",
@@ -781,6 +805,11 @@
             {
               "name": "FontStyle",
               "summary": "Which faces of a family text prefers, as CSS `font-style`.",
+              "refers_to": []
+            },
+            {
+              "name": "FontSynthesis",
+              "summary": "Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.",
               "refers_to": []
             },
             {
@@ -926,15 +955,28 @@
               "refers_to": [
                 "Animated",
                 "TextUnit",
+                "Easing",
+                "RangeOrder",
                 "RangeShape",
                 "RangeUnits",
                 "MediaTime",
-                "RunState"
+                "RunState",
+                "TextWaveform"
               ]
             },
             {
               "name": "RangeShape",
               "summary": "How selection rises and falls across a Range selector's range.",
+              "refers_to": []
+            },
+            {
+              "name": "RangeOrder",
+              "summary": "The order a Range selector counts units in: each unit takes a rank, and the range runs over ranks, so units of one rank are selected alike.",
+              "refers_to": []
+            },
+            {
+              "name": "TextWaveform",
+              "summary": "The form of a Wave selector over one cycle, which starts at the trough.",
               "refers_to": []
             },
             {
@@ -981,9 +1023,11 @@
                 "Animated",
                 "FlexWrap",
                 "LayoutFontSizeFit",
+                "FontSynthesis",
                 "TrackList",
                 "GridAutoFlow",
                 "GridPlacement",
+                "LayoutImage",
                 "LayoutInset",
                 "JustifyContent",
                 "LineClamp",
@@ -1079,6 +1123,20 @@
                 "FillRule",
                 "ShapeGeometry"
               ]
+            },
+            {
+              "name": "LayoutImage",
+              "summary": "A box's picture: an input of the generator node the layout belongs to, sized and placed in the box's content box as CSS `object-fit` and `object-position` place a replaced element's content, and cut off at the content box.",
+              "refers_to": [
+                "ObjectFit",
+                "Animated",
+                "Vec2"
+              ]
+            },
+            {
+              "name": "ObjectFit",
+              "summary": "How a box's picture is sized in its content box, as CSS `object-fit`.",
+              "refers_to": []
             },
             {
               "name": "LayoutInset",
@@ -1267,6 +1325,7 @@
               "refers_to": [
                 "CaptionCue",
                 "CaptionsFromWords",
+                "SpeakerLabel",
                 "TextStyle",
                 "TextStylePatch"
               ]
@@ -1286,6 +1345,25 @@
                 "DataSetId",
                 "TrackId"
               ]
+            },
+            {
+              "name": "SpeakerLabel",
+              "summary": "Text the engine puts before a cue's text naming its speaker, as CSS `::before` content with `attr()`.",
+              "refers_to": [
+                "LabelPlacement",
+                "TextRunStyle",
+                "LabelWhen"
+              ]
+            },
+            {
+              "name": "LabelPlacement",
+              "summary": "Where a `SpeakerLabel` goes.",
+              "refers_to": []
+            },
+            {
+              "name": "LabelWhen",
+              "summary": "Which cues a `SpeakerLabel` labels; a cue without a speaker never is.",
+              "refers_to": []
             }
           ]
         },
@@ -1332,6 +1410,11 @@
             {
               "name": "DataSpace",
               "summary": "Where a bound point is read.",
+              "refers_to": []
+            },
+            {
+              "name": "DataMeasure",
+              "summary": "What a bound point is read as.",
               "refers_to": []
             },
             {
@@ -2479,6 +2562,14 @@
               "refers_to": []
             },
             {
+              "name": "alpha2.effect.shadows-highlights",
+              "also": [
+                "shadows-highlights"
+              ],
+              "summary": "Shadows/Highlights (Color): Brightens or darkens the dark and bright tones separately, like the Shadows and Highlights controls of photo editors.",
+              "refers_to": []
+            },
+            {
               "name": "alpha2.effect.chroma-key",
               "also": [
                 "chroma-key"
@@ -2595,7 +2686,7 @@
               "also": [
                 "vignette"
               ],
-              "summary": "Vignette (Stylize): Darkens the picture toward its edges and corners by scaling its sRGB-encoded color down.",
+              "summary": "Vignette (Stylize): Darkens the picture toward its edges and corners by scaling its sRGB-encoded color down, or fades it toward `color`.",
               "refers_to": []
             },
             {
@@ -2603,7 +2694,7 @@
               "also": [
                 "glow"
               ],
-              "summary": "Glow (Stylize): Adds a soft glow around the bright parts: what each sRGB-encoded channel has above `threshold` is blurred and added back.",
+              "summary": "Glow (Stylize): Adds a soft glow around the bright parts: what each sRGB-encoded channel has above `threshold` is blurred, tinted by `color` and added back.",
               "refers_to": []
             },
             {
@@ -2611,7 +2702,7 @@
               "also": [
                 "film-grain"
               ],
-              "summary": "Film Grain (Stylize): Adds monochrome random grain over the picture, with a new pattern at every point in time.",
+              "summary": "Film Grain (Stylize): Adds random grain over the picture, monochrome unless `colored` is set, with a new pattern at every point in time.",
               "refers_to": []
             },
             {
@@ -2651,7 +2742,7 @@
               "also": [
                 "halftone"
               ],
-              "summary": "Halftone (Stylize): Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre.",
+              "summary": "Halftone (Stylize): Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre; `mono` mode prints `ink` on `paper`.",
               "refers_to": []
             },
             {
@@ -2711,6 +2802,30 @@
               "refers_to": []
             },
             {
+              "name": "alpha2.effect.glint",
+              "also": [
+                "glint"
+              ],
+              "summary": "Glint (Stylize): Adds star-shaped streaks of light across the bright parts, like a star filter on a lens: what each sRGB-encoded channel has above `threshold` is blurred along each arm's line, tinted by `color` and added back.",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.lens-flare",
+              "also": [
+                "lens-flare"
+              ],
+              "summary": "Lens Flare (Stylize): A camera lens flare: a bright core and halo, a faint ring, a horizontal streak and up to eight ghosts along the line from the source through the frame's centre, screened over the picture.",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.light-sweep",
+              "also": [
+                "light-sweep"
+              ],
+              "summary": "Light Sweep (Stylize): A band of light through `center` at `angle`, added to the picture inside its alpha and brighter on the alpha's inner edges, like a glint passing over a logo.",
+              "refers_to": []
+            },
+            {
               "name": "alpha2.effect.pixelate",
               "also": [
                 "pixelate"
@@ -2755,7 +2870,7 @@
               "also": [
                 "wave-warp"
               ],
-              "summary": "Wave Warp (Distort): Bends the picture with a sine wave travelling in one direction, shifting pixels across it.",
+              "summary": "Wave Warp (Distort): Bends the picture with a wave travelling in one direction, shifting pixels across it; the wave is a sine unless `wave` names another shape.",
               "refers_to": []
             },
             {
@@ -2836,6 +2951,14 @@
                 "tile"
               ],
               "summary": "Tile (Distort): Repeats the picture in a grid of scaled-down copies, one centred on the frame's centre.",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.fracture",
+              "also": [
+                "fracture"
+              ],
+              "summary": "Fracture (Distort): Breaks the picture into irregular shards (Voronoi cells), each moved, shaded and outlined on its own, like a shattered pane.",
               "refers_to": []
             }
           ]
@@ -3869,6 +3992,14 @@
               ],
               "summary": "Grid (Patterns): Draws an antialiased grid of `color` lines over `background`, one line crossing at the pattern's origin.",
               "refers_to": []
+            },
+            {
+              "name": "alpha2.generator.radial-lines",
+              "also": [
+                "radial-lines"
+              ],
+              "summary": "Radial Lines (Patterns): Speed lines: thin wedges converging on `center`, one per sector of the turn, each tapering to a point at its inner end.",
+              "refers_to": []
             }
           ]
         }
@@ -4205,7 +4336,7 @@
             },
             {
               "name": "model.invalid_caption_cue_style",
-              "summary": "A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections or set more than `MAX_TEXT_RUN_SHADOW_LISTS` shadow lists.",
+              "summary": "A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs and its speaker label draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections or set more than `MAX_TEXT_RUN_SHADOW_LISTS` shadow lists.",
               "refers_to": []
             },
             {
@@ -4301,6 +4432,11 @@
             {
               "name": "model.invalid_node_source",
               "summary": "A media node names an absent source or one that is not visual.",
+              "refers_to": []
+            },
+            {
+              "name": "model.invalid_node_time_map",
+              "summary": "A media node's time map cannot be played: a `start` beside it, or unusable keyframes.",
               "refers_to": []
             },
             {

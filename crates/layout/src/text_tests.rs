@@ -551,6 +551,45 @@ fn a_run_style_changes_the_text_key() {
     assert!(!keys.contains(&plain));
 }
 
+#[test]
+fn font_synthesis_reaches_the_request_and_its_spans_and_keys_the_text() {
+    use alpha2_model::FontSynthesis;
+    let size = PictureSize::new(1920, 1080).expect("size");
+    let plain = TextStyle {
+        font_weight: 700,
+        ..TextStyle::default()
+    };
+    let synthesized = TextStyle {
+        font_synthesis_weight: FontSynthesis::Auto,
+        ..plain.clone()
+    };
+    let hello = TextAt::from("Hello");
+    assert!(!text_request(&hello, &plain, size, 1).synthesize_bold);
+    assert!(text_request(&hello, &synthesized, size, 1).synthesize_bold);
+    assert_ne!(
+        text_key(&hello, &plain, size),
+        text_key(&hello, &synthesized, size)
+    );
+    let content = runs(serde_json::json!([
+        { "text": "Hel", "style": { "font_synthesis_weight": "none" } },
+        { "text": "lo" }
+    ]));
+    let spanned = text_request(
+        &TextAt::new(&content, MediaTime::ZERO),
+        &synthesized,
+        size,
+        1,
+    );
+    assert_eq!(
+        spanned
+            .spans
+            .iter()
+            .map(|span| span.synthesize_bold)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+}
+
 fn growing() -> alpha2_model::TextContent {
     runs(serde_json::json!([
         { "text": "small " },
@@ -942,5 +981,37 @@ fn runs_cast_from_a_plane_per_distinct_list_in_pixels() {
         crate::text_layout(&fonts, &text, &style, size).expect("report"),
         crate::text_layout(&fonts, &without, &style, size).expect("report"),
         "run shadows and boxes leave the layout report"
+    );
+}
+
+#[test]
+fn the_report_marks_a_generated_label() {
+    let rasterizer = fixture();
+    let size = PictureSize::new(640, 360).expect("size");
+    let mut content = runs(serde_json::json!([{ "text": "Ada: " }, { "text": "Hello" }]));
+    if let alpha2_model::TextContent::Runs(runs) = &mut content {
+        runs[0].generated = true;
+    }
+    let style = TextStyle {
+        font_family: Some("Alpha2 Fixture".into()),
+        ..TextStyle::default()
+    };
+    let report = crate::text_layout(
+        &rasterizer,
+        &TextAt::new(&content, MediaTime::ZERO),
+        &style,
+        size,
+    )
+    .expect("lays out");
+    let generated = report
+        .clusters
+        .iter()
+        .map(|cluster| cluster.generated)
+        .collect::<Vec<_>>();
+    assert_eq!(generated, [[true; 5].as_slice(), &[false; 5]].concat());
+    let plain = runs(serde_json::json!([{ "text": "Ada: " }, { "text": "Hello" }]));
+    assert_ne!(
+        text_key(&TextAt::new(&content, MediaTime::ZERO), &style, size),
+        text_key(&TextAt::new(&plain, MediaTime::ZERO), &style, size),
     );
 }

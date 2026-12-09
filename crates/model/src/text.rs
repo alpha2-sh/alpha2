@@ -115,10 +115,14 @@ pub struct TextStyle {
     #[serde(default)]
     pub letter_spacing: f32,
     /// The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches
-    /// `font-weight`. Variable faces draw at it, clamped to their `wght` axis; no face is
-    /// synthetically emboldened.
+    /// `font-weight`. Variable faces draw at it, clamped to their `wght` axis; a face is
+    /// synthetically emboldened only under `font_synthesis_weight`.
     #[serde(default = "default_font_weight")]
     pub font_weight: u16,
+    /// Whether a bold the faces lack is drawn, as CSS `font-synthesis-weight`. Default `none`
+    /// (CSS defaults to `auto`).
+    #[serde(default, skip_serializing_if = "FontSynthesis::is_none")]
+    pub font_synthesis_weight: FontSynthesis,
     /// The face style matched before weight, as CSS Fonts 4 matches `font-style`. A face that is
     /// neither italic nor oblique is sheared by 14 degrees when one is asked; bitmap glyphs stay
     /// upright. Default `normal`.
@@ -228,6 +232,7 @@ impl Default for TextStyle {
             line_height: default_line_height(),
             letter_spacing: 0.0,
             font_weight: default_font_weight(),
+            font_synthesis_weight: FontSynthesis::None,
             font_style: FontStyle::Normal,
             underline: false,
             line_through: false,
@@ -394,6 +399,29 @@ impl FontStyle {
     #[must_use]
     pub const fn is_normal(&self) -> bool {
         matches!(self, Self::Normal)
+    }
+}
+
+/// Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum FontSynthesis {
+    /// Faces draw as they are.
+    #[default]
+    None,
+    /// At a weight of 600 or more, a face whose weights (its `wght` axis, or its own weight)
+    /// stay under 600 draws its outlines emboldened by 1/48 em on each side, as
+    /// `FT_GlyphSlot_Embolden` emboldens. Advances, line breaks and the layout do not change;
+    /// color and bitmap glyphs draw as they are.
+    Auto,
+}
+
+impl FontSynthesis {
+    /// Whether this is `none`.
+    #[must_use]
+    pub const fn is_none(&self) -> bool {
+        matches!(self, Self::None)
     }
 }
 

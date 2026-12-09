@@ -29,6 +29,7 @@ mod effects_and_transitions;
 mod export_steps;
 mod frame_mix;
 mod generators;
+mod image_boxes;
 mod layers;
 mod layout;
 mod missing_sources;
@@ -79,6 +80,9 @@ fn chain(effects: &'static [ClipEffect], time: MediaTime) -> Option<ActiveCompos
         output: steps.len() - 1,
         steps,
         media: Vec::new(),
+        media_time_maps: Vec::new(),
+        mapped: Vec::new(),
+        clip_nodes: Vec::new(),
     });
     Some(ActiveComposition::new(plan, time))
 }

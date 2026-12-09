@@ -129,6 +129,7 @@ fn an_adjustment_clip_needs_no_source_frame_and_reports_its_media_steps() {
                     source_id: grain.clone(),
                     start: MediaTime(500),
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             ),
             CompositionNode::new(
@@ -978,6 +979,7 @@ fn each_caption_track_shows_its_cue_over_the_tracks_before_it() {
     let mut captions = Track::new(id(TrackId::new, "c1"), "captions", TrackKind::Caption);
     captions.captions = Some(Captions {
         from_words: None,
+        speaker_label: None,
         style: alpha2_model::TextStyle::default(),
         styles: std::collections::BTreeMap::new(),
         cues: vec![
@@ -1266,6 +1268,7 @@ fn the_planner_finds_each_composition_and_source_in_time_linear_in_the_plans() {
                         source_id: source.clone(),
                         start: MediaTime::ZERO,
                         frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                        time_map: None,
                     },
                 ),
                 node(
@@ -1366,6 +1369,7 @@ fn a_speaker_style_applies_to_each_of_their_cues() {
     let mut track = Track::new(id(TrackId::new, "c1"), "captions", TrackKind::Caption);
     track.captions = Some(Captions {
         from_words: None,
+        speaker_label: None,
         style: alpha2_model::TextStyle::default(),
         styles: [(
             "Ann".to_owned(),
@@ -1405,6 +1409,7 @@ fn animator_time_restarts_at_each_cue() {
     let mut track = Track::new(id(TrackId::new, "c1"), "captions", TrackKind::Caption);
     track.captions = Some(Captions {
         from_words: None,
+        speaker_label: None,
         style: alpha2_model::TextStyle::default(),
         styles: std::collections::BTreeMap::new(),
         cues: vec![
@@ -1565,6 +1570,7 @@ fn a_generator_effect_is_listed_with_the_projects_effects_where_it_is_drawn() {
                 color: alpha2_model::Rgba::new(1.0, 1.0, 1.0, 1.0),
             },
         },
+        inputs: std::collections::BTreeMap::new(),
     }));
     hidden.timeline.tracks[0].clips[0].composition = Some(shown.clone());
     assert_eq!(listed(&hidden), []);
@@ -1572,6 +1578,7 @@ fn a_generator_effect_is_listed_with_the_projects_effects_where_it_is_drawn() {
     let mut as_node = project();
     as_node.compositions.push(composition(NodeOp::Generator {
         generator: Generator::Effect { effect: sparkle() },
+        inputs: std::collections::BTreeMap::new(),
     }));
     as_node.timeline.tracks[0].clips[0].composition = Some(shown);
     assert_eq!(listed(&as_node), [("studio.sparkle".to_owned(), 2)]);
@@ -1596,8 +1603,8 @@ const CORPUS_PROJECTS: [(&str, u64, u64); 17] = [
     ),
     (
         "host-parity-effects-project.json",
-        989,
-        0x42a9_e3af_becf_712c,
+        1009,
+        0xf297_6014_24a1_181e,
     ),
     (
         "host-parity-extensions-project.json",

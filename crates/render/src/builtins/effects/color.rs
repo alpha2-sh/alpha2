@@ -2,8 +2,8 @@
 
 use alpha2_shaders::{
     BLACK_AND_WHITE, CHANNEL_MIXER, COLOR_CONTROLS, COLOR_ISOLATE, DUOTONE, FILL, GRADIENT_MAP,
-    HUE_SATURATION, INVERT, LEVELS, LIFT_GAMMA_GAIN, POSTERIZE, SEPIA, SOLARIZE, THRESHOLD,
-    VIBRANCE,
+    HUE_SATURATION, INVERT, LEVELS, LIFT_GAMMA_GAIN, POSTERIZE, SEPIA, SHADOWS_HIGHLIGHTS,
+    SOLARIZE, THRESHOLD, VIBRANCE,
 };
 
 use crate::builtins::{
@@ -345,6 +345,28 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
         .describe(
             "Paints the picture one flat color while keeping its alpha, so shapes and soft \
              edges stay and only their color changes.",
+        ),
+        simple_effect(
+            "shadows-highlights",
+            SHADOWS_HIGHLIGHTS,
+            vec![
+                float("shadows", 0.0, -1.0, 1.0).describe(
+                    "Positive lifts the dark tones, negative deepens them; 0 leaves them.",
+                ),
+                float("highlights", 0.0, -1.0, 1.0).describe(
+                    "Positive brightens the bright tones, negative pulls them down to recover \
+                     detail; 0 leaves them.",
+                ),
+                float("tonal_width", 0.5, 0.05, 1.0).describe(
+                    "How far from each end of the luma range the adjustment reaches: small \
+                     values touch only the deepest shadows and brightest highlights.",
+                ),
+            ],
+        )
+        .describe(
+            "Brightens or darkens the dark and bright tones separately, like the Shadows and \
+             Highlights controls of photo editors. Each pixel's sRGB-encoded color is scaled, so \
+             hue and saturation stay and pure black and white do not move. Alpha is kept.",
         ),
     ]
 }

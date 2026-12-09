@@ -190,7 +190,7 @@ A Bezier path.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `path` | [`Keyframed`](animation.md#keyframed)`<`[`Path`](#path)`>` | required |  | The path. |
+| `path` | [`AnimatedPath`](#animatedpath) | required |  | The path. |
 
 ### type: "fill"
 
@@ -274,7 +274,7 @@ A Bezier path.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `path` | [`Keyframed`](animation.md#keyframed)`<`[`Path`](#path)`>` | required |  | The path. |
+| `path` | [`AnimatedPath`](#animatedpath) | required |  | The path. |
 
 ## ShapeTransform
 
@@ -297,6 +297,44 @@ What kind of figure a polystar is.
 |---|---|
 | `"star"` | Points joined by inner corners. |
 | `"polygon"` | Points joined by straight sides. |
+
+## AnimatedPath
+
+A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.
+
+### mode: "constant"
+
+A value without animation.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `value` | [`Path`](#path) | required |  | Value used at every timestamp. |
+
+### mode: "keyframes"
+
+Values evaluated from their keyframe sequence.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `after` | [`ExtrapolationWithoutOffset`](animation.md#extrapolationwithoutoffset) | optional |  | What the value does after the last keyframe. |
+| `before` | [`ExtrapolationWithoutOffset`](animation.md#extrapolationwithoutoffset) | optional |  | What the value does before the first keyframe. |
+| `keyframes` | [`Keyframe`](animation.md#keyframe)`<`[`Path`](#path)`>[]` | required | items <= 100000 | Strictly ascending keyframes. |
+
+### mode: "data"
+
+A path that follows channels of a `points` data set at render time, one vertex per channel
+joined by straight segments: the `data` mode of a mask's path geometry.
+
+Each vertex reads its channel as a position bound with the same `data`, `via` and `space`
+would, so it holds through lost samples and follows the reader's time map.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `channels` | `string[]` | required | items >= 3, items <= 64 | The vertices' channels in order, distinct. |
+| `closed` | `boolean` | optional |  | Whether a segment joins the last vertex back to the first. |
+| `data` | [`DataSetId`](data.md#datasetid) | required |  | The data set, a `points` one. |
+| `space` | [`DataSpace`](data.md#dataspace)` \| null` | optional |  | Where the vertices are read, as for a point. |
+| `via` | [`DataVia`](data.md#datavia)` \| null` | optional |  | The reader whose time map gives source time, as for a point. |
 
 ## Path
 

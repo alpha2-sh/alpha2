@@ -1,6 +1,6 @@
 [package]
 name = "alpha2-plugin-faces"
-description = "Faces in video, boxes and five landmarks each, tracked in fixed slots, as an alpha2 plugin."
+description = "Faces in video, boxes, five landmarks and outlines, tracked in fixed slots, as an alpha2 plugin."
 version = "1.0.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +15,7 @@ alpha2-plugin-sdk.workspace = true
 libm = "0.2.16"
 serde_json.workspace = true
 tract-onnx = { version = "0.23.10", default-features = false }
+tract-tflite = { version = "0.23.10", default-features = false }
 
 [dev-dependencies]
 alpha2-plugin-abi.workspace = true

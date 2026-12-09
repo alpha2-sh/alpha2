@@ -438,6 +438,15 @@ pub enum ModelError {
         /// The source named.
         source: SourceId,
     },
+    /// A media node's time map cannot be played: a `start` beside it, or unusable keyframes.
+    InvalidNodeTimeMap {
+        /// The composition.
+        composition: CompositionId,
+        /// The node.
+        node: NodeId,
+        /// What is wrong with it.
+        problem: crate::NodeTimeMapProblem,
+    },
     /// A composition's group inputs are unnamed, repeated or too many, or a control names no
     /// effect setting of its nodes or repeats one.
     InvalidCompositionPorts {
@@ -559,7 +568,7 @@ pub enum ModelError {
         name: String,
     },
     /// A caption cue's style (its track's with the cue's patch applied), or the style of one of
-    /// its runs over it, is out of range, or its runs draw in more than
+    /// its runs over it, is out of range, or its runs and its speaker label draw in more than
     /// [`crate::MAX_TEXT_FONT_SELECTIONS`] font selections or set more than
     /// [`crate::MAX_TEXT_RUN_SHADOW_LISTS`] shadow lists.
     InvalidCaptionCueStyle {
@@ -879,6 +888,7 @@ impl ModelError {
             | Self::CompositionCycle { composition, .. }
             | Self::UnknownCompositionOutput { composition, .. }
             | Self::InvalidNodeSource { composition, .. }
+            | Self::InvalidNodeTimeMap { composition, .. }
             | Self::InvalidCompositionPorts { composition }
             | Self::UnknownGroupComposition { composition, .. }
             | Self::InvalidTimeOffset { composition, .. }
@@ -1171,6 +1181,37 @@ impl fmt::Display for ModelError {
                 formatter,
                 "cue {cue} of track {track} has a style out of range once its patch is applied"
             ),
+            Self::InvalidNodeTimeMap {
+                composition,
+                node,
+                problem,
+            } => {
+                use crate::NodeTimeMapProblem as Problem;
+                let map = format!("the time map of node {node} in composition {composition}");
+                match problem {
+                    Problem::WithStart => write!(
+                        formatter,
+                        "node {node} of composition {composition} sets both start and time_map"
+                    ),
+                    Problem::KeyframeCount { found } => write!(
+                        formatter,
+                        "{map} takes 1 to {} keyframes, not {found}",
+                        crate::MAX_KEYFRAMES
+                    ),
+                    Problem::TimeOrder { keyframe } => write!(
+                        formatter,
+                        "keyframe {keyframe} of {map} is not after the one before it"
+                    ),
+                    Problem::NegativeSource { keyframe } => write!(
+                        formatter,
+                        "keyframe {keyframe} of {map} has a negative source time"
+                    ),
+                    Problem::Interpolation { keyframe } => write!(
+                        formatter,
+                        "keyframe {keyframe} of {map} has an invalid interpolation"
+                    ),
+                }
+            }
             Self::InvalidTimeMap { clip, problem } => {
                 use crate::TimeMapProblem as Problem;
                 match problem {

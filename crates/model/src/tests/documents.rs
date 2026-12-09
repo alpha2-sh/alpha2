@@ -54,7 +54,10 @@ fn a_project_draws_text_through_a_caption_track_a_source_or_a_composition() {
             id: id(crate::CompositionId::new, "titles"),
             nodes: vec![crate::CompositionNode::new(
                 id(crate::NodeId::new, "title"),
-                crate::NodeOp::Generator { generator },
+                crate::NodeOp::Generator {
+                    generator,
+                    inputs: std::collections::BTreeMap::new(),
+                },
             )],
             output: Some(id(crate::NodeId::new, "title")),
             inputs: Vec::new(),

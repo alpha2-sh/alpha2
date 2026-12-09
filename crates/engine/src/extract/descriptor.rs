@@ -264,7 +264,9 @@ pub struct RequestInput {
     /// The longest edge of delivered frames; at most the descriptor's `max_size`, its default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u32>,
-    /// The frame rate of timeline frames; the project's by default.
+    /// The frame rate of timeline frames, the project's by default. For source frames, a grid
+    /// over the range: each frame shown at a grid time is delivered once, at its own pts; every
+    /// decoded frame by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame_rate: Option<FrameRate>,
     /// The source's audio stream ordinal, for source audio; the first by default.
