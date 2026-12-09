@@ -224,10 +224,12 @@ export function parseTestLog(text, { lane, step, suite: initial = step }) {
       const timed = HARNESS_SECONDS.exec(timedRest);
       const rest = timed ? timedRest.slice(0, timed.index) : timedRest;
       const name = (
-        status === "ok" ? rest.split(" ")[0] : rest.split(": ")[0].trim()
+        status === "ok"
+          ? rest.replace(/ \{.*\}$/, "").replace(/ \(.*\)$/, "")
+          : rest.split(": ")[0].trim()
       )
         .replace(CARGO_HASH, "")
-        .replace(/ on .*$/, "");
+        .replace(/^(\S+) on .*$/, "$1");
       add(
         step,
         name,

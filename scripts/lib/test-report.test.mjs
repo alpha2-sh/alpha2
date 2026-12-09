@@ -207,6 +207,20 @@ ok alpha2_render-0123456789abcdef on lavapipe (vulkan) (3 VUID-x) (4.00s)
   );
 });
 
+test("an ok line keeps a multi-word case name and drops its details", () => {
+  const output = `ok the export reports the GPU-resident path (0.50s)
+ok a frame drawn on the GPU matches (12 frames)
+FAIL a frame drawn on the GPU matches: off by 3
+ok shard 1/2 has none of the 7 test binaries
+`;
+  assert.deepEqual(brief(parseTestLog(output, { lane: "x", step: "gpu" })), [
+    "passed gpu the export reports the GPU-resident path",
+    "passed gpu a frame drawn on the GPU matches",
+    "failed gpu a frame drawn on the GPU matches",
+    "passed gpu shard 1/2 has none of the 7 test binaries",
+  ]);
+});
+
 test("the harness timing suffix round-trips through the parser", () => {
   assert.equal(harnessTiming(1234.5), " (1.23s)");
   const [record] = parseTestLog(`FAIL case: why${harnessTiming(61_250)}\n`, {
