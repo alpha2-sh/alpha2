@@ -468,3 +468,182 @@ fn a_mask_path_on_four_points_masks_the_square_they_outline_live_and_baked() {
         }
     }
 }
+
+const SKIN: [u8; 3] = [224, 172, 140];
+
+fn grained_skin(x: u32, y: u32) -> [u8; 4] {
+    let grain = u8::try_from((x * 7 + y * 13) % 5).expect("below five") * 6;
+    [
+        SKIN[0] - 12 + grain,
+        SKIN[1] - 12 + grain,
+        SKIN[2] - 12 + grain,
+        255,
+    ]
+}
+
+fn presented_head_and_hand() -> Vec<u8> {
+    (0..H)
+        .flat_map(|y| {
+            (0..W).flat_map(move |x| {
+                let head = (40..105).contains(&x) && (18..72).contains(&y);
+                let eye = (60..68).contains(&x) && (36..40).contains(&y);
+                let hand = (108..133).contains(&x) && (54..81).contains(&y);
+                if !(20..140).contains(&x) {
+                    [0, 0, 0, 0]
+                } else if eye {
+                    [40, 30, 30, 255]
+                } else if head || hand {
+                    grained_skin(x, y)
+                } else if (x / 5 + y / 5) % 2 == 0 {
+                    [30, 90, 160, 255]
+                } else {
+                    [20, 140, 130, 255]
+                }
+            })
+        })
+        .collect()
+}
+
+fn skin_smoothed_project(output: &str) -> crate::EngineProject {
+    let read = |channel: &str, measure: &str| {
+        serde_json::json!({ "mode": "data", "data": "faces", "channel": channel,
+                            "via": { "node": "clip" }, "space": "picture", "measure": measure })
+    };
+    let constant = |kind: &str, value: Value| serde_json::json!({ "mode": "constant", "value": { "type": kind, "value": value } });
+    let effect = |id: &str, input: &str, effect: &str, params: Value| {
+        serde_json::json!({ "id": id, "op": { "type": "effect", "input": input, "effect": {
+            "id": format!("alpha2.effect.{effect}"), "version": 1, "params": params } } })
+    };
+    let skin = SKIN.map(|channel| f32::from(channel) / 255.0);
+    let nodes = serde_json::json!([
+        { "id": "clip", "op": { "type": "clip" } },
+        effect("smooth", "clip", "surface-blur", serde_json::json!({
+            "radius": constant("float", 0.02.into()), "threshold": constant("float", 0.3.into()) })),
+        effect("range", "clip", "chroma-key", serde_json::json!({
+            "key_color": constant("color", serde_json::json!([skin[0], skin[1], skin[2], 1.0])),
+            "threshold": constant("float", 0.15.into()), "softness": constant("float", 0.05.into()),
+            "spill_suppression": constant("float", 0.0.into()) })),
+        effect("skin", "range", "alpha-adjust", serde_json::json!({
+            "invert": constant("bool", true.into()) })),
+        { "id": "faces", "op": { "type": "shape_mask", "input": "skin", "masks": [{ "shape": {
+            "type": "ellipse", "center": read("face0.center", "position"),
+            "size": read("face0.size", "extent") } }] } },
+        { "id": "out", "op": { "type": "key_mix", "backdrop": "clip", "input": "smooth",
+                               "mask": "faces" } }
+    ]);
+    let document = serde_json::json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": W, "height": H, "frame_rate": { "num": 30, "den": 1 },
+                      "sample_rate": 48000, "background": { "red": 0.0, "green": 0.0, "blue": 0.0 } },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4",
+                      "fingerprint": { "streams": { "video": { "width": BOXED.0, "height": BOXED.1 } } } }],
+        "data": [{ "id": "faces", "anchor": { "type": "source", "source_id": "v" }, "kind": "points",
+                   "channels": ["face0.center", "face0.size"], "interpolation": "hold", "times": [0],
+                   "values": [0.4375, 0.5, 0.375, 0.4] }],
+        "compositions": [{ "id": "skin", "output": output, "nodes": nodes }],
+        "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video",
+                                   "clips": [clip(&serde_json::json!({ "composition": { "id": "skin" } }))] }] }
+    });
+    let project = alpha2_model::Project::from_json(&document.to_string()).expect("project");
+    crate::EngineProject::new(project).expect("indexed")
+}
+
+struct Uploaded<'a>(&'a alpha2_render::UploadTexture);
+
+impl FrameProvider for Uploaded<'_> {
+    fn texture_for(&self, _: &SourceId, _: MediaTime) -> Option<SourceView<'_>> {
+        Some(SourceView::from(self.0))
+    }
+}
+
+/// Mirrors `Tolerance::Unstable` of the render crate's CPU parity tests.
+fn assert_unstable_parity(gpu: &[u8], cpu: &[u8]) {
+    const LOOSE_SHARE: usize = 500;
+    const CAP: u8 = 64;
+    assert_eq!(gpu.len(), cpu.len());
+    let differences: Vec<u8> = gpu.iter().zip(cpu).map(|(a, b)| a.abs_diff(*b)).collect();
+    let over_four = differences
+        .iter()
+        .filter(|&&difference| difference > 4)
+        .count();
+    let worst = differences.iter().copied().max().unwrap_or(0);
+    assert!(
+        over_four <= differences.len().div_ceil(LOOSE_SHARE) && worst <= CAP,
+        "{over_four} of {} samples differ by more than 4, the worst by {worst}",
+        differences.len()
+    );
+}
+
+#[test]
+fn skin_smoothed_inside_data_bound_face_ellipses_draws_alike_on_the_cpu_and_the_gpu() {
+    use alpha2_render::RenderControls;
+
+    let _lock = gpu_test_lock();
+    let gpu = look_renderer();
+    let cpu = alpha2_render::CpuRenderer::new(2);
+    cpu.set_quality_controls(gpu.quality_controls().max_filter_samples);
+    let canvas = RenderSize::new(W, H).expect("size");
+    let picture = presented_head_and_hand();
+    let uploaded = gpu.upload_rgba8(canvas, &picture).expect("upload");
+    let source = alpha2_render::CpuSource::image(Arc::new(
+        alpha2_render::CpuImage::from_premultiplied_rgba8(canvas, &picture).expect("picture"),
+    ));
+    let on_cpu = |project: &crate::EngineProject| {
+        let frame = project.evaluate(TIME).expect("frame");
+        cpu.render_frame(canvas, &frame, &Cpu(&source))
+            .expect("frame renders")
+            .texture
+            .expect("complete")
+            .read_rgba8()
+    };
+    let smoothed = skin_smoothed_project("out");
+    let plain = on_cpu(&skin_smoothed_project("clip"));
+    let drawn = on_cpu(&smoothed);
+    let frame = smoothed.evaluate(TIME).expect("frame");
+    let output = gpu
+        .render_frame(canvas, &frame, &Uploaded(&uploaded))
+        .expect("frame renders");
+    assert_unstable_parity(
+        &read_rgba8(&gpu, &output.texture.expect("complete")),
+        &drawn,
+    );
+
+    let face = (48..97, 25..65);
+    for y in 0..H {
+        for x in 0..W {
+            if !(face.0.contains(&x) && face.1.contains(&y)) {
+                let at = ((y * W + x) * 4) as usize;
+                assert_eq!(
+                    drawn[at..at + 4],
+                    plain[at..at + 4],
+                    "({x}, {y}) outside the face"
+                );
+            }
+        }
+    }
+    let eye = ((38 * W + 64) * 4) as usize;
+    assert_eq!(
+        drawn[eye..eye + 4],
+        plain[eye..eye + 4],
+        "the eye is not skin"
+    );
+    let roughness = |pixels: &[u8], (left, top): (u32, u32), (width, height): (u32, u32)| -> u32 {
+        (top..top + height)
+            .flat_map(|y| (left..left + width).map(move |x| ((y * W + x) * 4) as usize))
+            .map(|at| u32::from(pixels[at].abs_diff(pixels[at + 4])))
+            .sum()
+    };
+    for (corner, size) in [
+        ((66, 46), (16, 8)),
+        ((52, 43), (4, 4)),
+        ((89, 43), (4, 4)),
+        ((70, 29), (4, 4)),
+        ((70, 57), (4, 4)),
+    ] {
+        let [smoothed, sharp] = [&drawn, &plain].map(|pixels| roughness(pixels, corner, size));
+        assert!(
+            smoothed * 2 < sharp,
+            "skin at {corner:?} is smoothed: {smoothed} against {sharp}"
+        );
+    }
+}
