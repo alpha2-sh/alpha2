@@ -273,6 +273,7 @@ mod tests {
                 "alpha2.generator.cellular-noise",
                 "alpha2.generator.checkerboard",
                 "alpha2.generator.grid",
+                "alpha2.generator.radial-lines",
             ]
         );
     }

@@ -1,8 +1,8 @@
 //! The "Stylize" group: looks laid over a picture.
 
 use alpha2_shaders::{
-    CRT, EDGE_DETECT, EMBOSS, EXPANDED_EFFECT, FILM_GRAIN, GLITCH_EFFECT, HALFTONE, LETTERBOX,
-    LIGHT_LEAK, OIL_PAINT, OUTLINE, RGB_SPLIT, VHS, VIGNETTE,
+    CRT, EDGE_DETECT, EMBOSS, EXPANDED_EFFECT, FILM_GRAIN, GLITCH_EFFECT, HALFTONE, LENS_FLARE,
+    LETTERBOX, LIGHT_LEAK, LIGHT_SWEEP, OIL_PAINT, OUTLINE, RGB_SPLIT, VHS, VIGNETTE,
 };
 
 use crate::EffectDef;
@@ -277,7 +277,84 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
              Kuwahara filter. Alpha is filtered with the color.",
         ),
         glint_definition(),
+        lens_flare_definition(),
+        light_sweep_definition(),
     ]
+}
+
+fn lens_flare_definition() -> EffectDef {
+    simple_effect(
+        "lens-flare",
+        LENS_FLARE,
+        vec![
+            vec2_range("center", [0.3, 0.3], -1.0, 2.0, 0.01).describe(
+                "Where the light source is, as [x, y] fractions of the picture from (0, 0) at \
+                 the top-left corner to (1, 1) at the bottom-right; outside 0..1 the source is \
+                 off the frame and its ghosts still cross it.",
+            ),
+            float("intensity", 1.0, 0.0, 2.0)
+                .describe("Brightness of the whole flare; 0 draws nothing."),
+            float("size", 0.3, 0.01, 1.0).describe(
+                "Scale of every part of the flare; at 1 the halo fades out over about a third \
+                 of the picture's height from the source.",
+            ),
+            color("color", [1.0, 0.9, 0.75, 1.0]).describe(
+                "Tint multiplied into every part of the flare; its alpha scales the brightness.",
+            ),
+            float("streak", 0.3, 0.0, 1.0)
+                .describe("Brightness of the horizontal streak through the source; 0 draws none."),
+            float_step("ghosts", 5.0, 0.0, 8.0, 1.0).describe(
+                "How many of the eight ghosts are drawn, nearest the source first; a fraction \
+                 fades the last one in.",
+            ),
+        ],
+    )
+    .describe(
+        "A camera lens flare: a bright core and halo, a faint ring, a horizontal streak and up \
+         to eight ghosts along the line from the source through the frame's centre, screened \
+         over the picture. Alpha is kept, so the flare shows only where the picture is.",
+    )
+}
+
+fn light_sweep_definition() -> EffectDef {
+    simple_effect(
+        "light-sweep",
+        LIGHT_SWEEP,
+        vec![
+            vec2_range("center", [0.5, 0.5], -1.0, 2.0, 0.01).describe(
+                "A point the middle of the band passes through, as [x, y] fractions of the \
+                 picture from (0, 0) at the top-left corner; outside 0..1 the band starts or \
+                 ends off the frame. Key it to sweep the band across.",
+            ),
+            degrees("angle", 30.0, -360.0, 360.0).describe(
+                "Turn of the band in degrees, clockwise; at 0 the band is upright and moves \
+                 sideways with `center`'s x.",
+            ),
+            float("width", 0.2, 0.001, 2.0)
+                .describe("Width of the band across, as a fraction of the picture's height."),
+            choice("shape", 1, &["linear", "smooth", "sharp"]).describe(
+                "Profile across the band: `linear` falls off evenly to its sides, `smooth` \
+                 eases out, `sharp` is a solid band with antialiased sides.",
+            ),
+            float("intensity", 0.6, 0.0, 2.0)
+                .describe("Light added in the middle of the band; 0 adds none."),
+            float("edge_intensity", 1.0, 0.0, 4.0).describe(
+                "Extra light on the inner edges of the picture's alpha inside the band; an \
+                 opaque full-frame picture has no such edges.",
+            ),
+            float_step("edge_thickness", 0.005, 0.0, 0.05, 0.0005).describe(
+                "How far inside the alpha's edges the extra light reaches, as a fraction of \
+                 the picture's height; 0 lights no edges.",
+            ),
+            color("color", [1.0, 1.0, 1.0, 1.0])
+                .describe("Color of the light; its alpha scales it."),
+        ],
+    )
+    .describe(
+        "A band of light through `center` at `angle`, added to the picture inside its alpha \
+         and brighter on the alpha's inner edges, like a glint passing over a logo. Alpha is \
+         kept.",
+    )
 }
 
 fn crt_definition() -> EffectDef {

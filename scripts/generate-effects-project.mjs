@@ -255,6 +255,34 @@ const EFFECTS = [
       },
     },
   ],
+  [
+    "lens-flare",
+    {
+      params: {
+        center: vec2([0.7, 0.3]),
+        size: float(0.5),
+        streak: float(0.6),
+        ghosts: float(6),
+      },
+    },
+  ],
+  [
+    "light-sweep",
+    { params: { angle: float(-20), width: float(0.3), shape: choice(2) } },
+  ],
+  [
+    "fracture",
+    {
+      params: {
+        cells: float(6),
+        displacement: float(0.12),
+        shade: float(0.4),
+        edge_width: float(0.004),
+        seed: float(9),
+        edge: choice(1),
+      },
+    },
+  ],
 ];
 
 /** @type {[string, EffectSettings?][]} */

@@ -432,6 +432,8 @@ The built-in effects of the groups Color, Keying, Blur & Sharpen, Stylize, Disto
 - [`alpha2.effect.letterbox`](effects/effects.md#alpha2effectletterbox) (also `letterbox`): Letterbox (Stylize): Covers the picture outside a centred window of a given aspect ratio with solid bars, transparent areas included.
 - [`alpha2.effect.oil-paint`](effects/effects.md#alpha2effectoil-paint) (also `oil-paint`): Oil Paint (Stylize): Repaints the picture in flat, painterly patches while keeping edges sharp, using a Kuwahara filter.
 - [`alpha2.effect.glint`](effects/effects.md#alpha2effectglint) (also `glint`): Glint (Stylize): Adds star-shaped streaks of light across the bright parts, like a star filter on a lens: what each sRGB-encoded channel has above `threshold` is blurred along each arm's line, tinted by `color` and added back.
+- [`alpha2.effect.lens-flare`](effects/effects.md#alpha2effectlens-flare) (also `lens-flare`): Lens Flare (Stylize): A camera lens flare: a bright core and halo, a faint ring, a horizontal streak and up to eight ghosts along the line from the source through the frame's centre, screened over the picture.
+- [`alpha2.effect.light-sweep`](effects/effects.md#alpha2effectlight-sweep) (also `light-sweep`): Light Sweep (Stylize): A band of light through `center` at `angle`, added to the picture inside its alpha and brighter on the alpha's inner edges, like a glint passing over a logo.
 - [`alpha2.effect.pixelate`](effects/effects.md#alpha2effectpixelate) (also `pixelate`): Pixelate (Distort): Breaks the picture into flat blocks, each filled with the color at its centre, as squares or hexagons.
 - [`alpha2.effect.crop`](effects/effects.md#alpha2effectcrop) (also `crop`): Crop (Distort): Cuts the picture's sides away to transparent, with a soft edge along each cut; the picture does not move or scale.
 - [`alpha2.effect.mirror`](effects/effects.md#alpha2effectmirror) (also `mirror`): Mirror (Distort): Reflects one half of the picture onto the other, making it symmetric about its vertical or horizontal centre line.
@@ -448,6 +450,7 @@ The built-in effects of the groups Color, Keying, Blur & Sharpen, Stylize, Disto
 - [`alpha2.effect.displacement-map`](effects/effects.md#alpha2effectdisplacement-map) (also `displacement-map`): Displacement Map (Distort): Moves each pixel by two channels of the `map` input, read at the same place in the frame; a value of 0.5 moves nothing.
 - [`alpha2.effect.kaleidoscope`](effects/effects.md#alpha2effectkaleidoscope) (also `kaleidoscope`): Kaleidoscope (Distort): Repeats one wedge of the picture around a centre, every other copy mirrored, like a kaleidoscope; neighbouring copies meet without seams.
 - [`alpha2.effect.tile`](effects/effects.md#alpha2effecttile) (also `tile`): Tile (Distort): Repeats the picture in a grid of scaled-down copies, one centred on the frame's centre.
+- [`alpha2.effect.fracture`](effects/effects.md#alpha2effectfracture) (also `fracture`): Fracture (Distort): Breaks the picture into irregular shards (Voronoi cells), each moved, shaded and outlined on its own, like a shattered pane.
 
 ### [Transitions](effects/transitions.md)
 
@@ -589,6 +592,7 @@ The built-in generators of the groups Noise, Patterns, with their parameters.
 - [`alpha2.generator.cellular-noise`](effects/generators.md#alpha2generatorcellular-noise) (also `cellular-noise`): Cellular Noise (Noise): Draws opaque grey cellular (Worley) noise as sRGB-encoded values: one random point per cell, shaded by the distance to the nearest points or flat per cell.
 - [`alpha2.generator.checkerboard`](effects/generators.md#alpha2generatorcheckerboard) (also `checkerboard`): Checkerboard (Patterns): Draws an antialiased checkerboard of `color_a` and `color_b` squares, a square corner at the pattern's origin.
 - [`alpha2.generator.grid`](effects/generators.md#alpha2generatorgrid) (also `grid`): Grid (Patterns): Draws an antialiased grid of `color` lines over `background`, one line crossing at the pattern's origin.
+- [`alpha2.generator.radial-lines`](effects/generators.md#alpha2generatorradial-lines) (also `radial-lines`): Radial Lines (Patterns): Speed lines: thin wedges converging on `center`, one per sector of the turn, each tapering to a point at its inner end.
 
 ## diagnostics
 

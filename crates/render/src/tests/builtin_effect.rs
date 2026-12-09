@@ -1329,6 +1329,7 @@ fn contact_sheet_effects() -> Vec<(&'static str, EffectParams<'static>)> {
     ]
 }
 
+#[allow(clippy::too_many_lines)]
 fn contact_sheet_extensions() -> Vec<(&'static str, &'static str, EffectParams<'static>)> {
     vec![
         (
@@ -1416,6 +1417,37 @@ fn contact_sheet_extensions() -> Vec<(&'static str, &'static str, EffectParams<'
                 .with("angle", ParamValue::Float(30.0))
                 .with("intensity", ParamValue::Float(6.0))
                 .with("color", ParamValue::Color([1.0, 0.8, 0.5, 1.0])),
+        ),
+        (
+            "alpha2.effect.lens-flare",
+            "alpha2.effect.lens-flare",
+            EffectParams::new()
+                .with("center", ParamValue::Vec2([0.35, 0.4]))
+                .with("intensity", ParamValue::Float(1.5))
+                .with("size", ParamValue::Float(0.6))
+                .with("streak", ParamValue::Float(0.8))
+                .with("ghosts", ParamValue::Float(8.0)),
+        ),
+        (
+            "alpha2.effect.light-sweep",
+            "alpha2.effect.light-sweep",
+            EffectParams::new()
+                .with("width", ParamValue::Float(0.4))
+                .with("shape", ParamValue::Enum(0))
+                .with("edge_intensity", ParamValue::Float(3.0))
+                .with("edge_thickness", ParamValue::Float(0.05))
+                .with("color", ParamValue::Color([1.0, 0.8, 0.4, 1.0])),
+        ),
+        (
+            "alpha2.effect.fracture",
+            "alpha2.effect.fracture",
+            EffectParams::new()
+                .with("cells", ParamValue::Float(3.0))
+                .with("displacement", ParamValue::Float(0.08))
+                .with("shade", ParamValue::Float(0.5))
+                .with("edge_width", ParamValue::Float(0.05))
+                .with("edge_color", ParamValue::Color([0.1, 0.1, 0.1, 1.0]))
+                .with("seed", ParamValue::Float(4.0)),
         ),
     ]
 }

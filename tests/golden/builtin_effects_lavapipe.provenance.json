@@ -64,6 +64,16 @@
       "shaderCompiler": "",
       "stale": false
     },
+    "alpha2.effect.fracture": {
+      "adapter": "llvmpipe (LLVM 15.0.7, 256 bits)",
+      "backend": "Vulkan",
+      "driver": "llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
     "alpha2.effect.gaussian-blur": {
       "unrecorded": true
     },
@@ -124,6 +134,16 @@
     "alpha2.effect.lens-distortion": {
       "unrecorded": true
     },
+    "alpha2.effect.lens-flare": {
+      "adapter": "llvmpipe (LLVM 15.0.7, 256 bits)",
+      "backend": "Vulkan",
+      "driver": "llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
     "alpha2.effect.letterbox": {
       "unrecorded": true
     },
@@ -135,6 +155,16 @@
     },
     "alpha2.effect.light-leak": {
       "unrecorded": true
+    },
+    "alpha2.effect.light-sweep": {
+      "adapter": "llvmpipe (LLVM 15.0.7, 256 bits)",
+      "backend": "Vulkan",
+      "driver": "llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.luma-key": {
       "unrecorded": true

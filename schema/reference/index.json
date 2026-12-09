@@ -2739,6 +2739,22 @@
               "refers_to": []
             },
             {
+              "name": "alpha2.effect.lens-flare",
+              "also": [
+                "lens-flare"
+              ],
+              "summary": "Lens Flare (Stylize): A camera lens flare: a bright core and halo, a faint ring, a horizontal streak and up to eight ghosts along the line from the source through the frame's centre, screened over the picture.",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.light-sweep",
+              "also": [
+                "light-sweep"
+              ],
+              "summary": "Light Sweep (Stylize): A band of light through `center` at `angle`, added to the picture inside its alpha and brighter on the alpha's inner edges, like a glint passing over a logo.",
+              "refers_to": []
+            },
+            {
               "name": "alpha2.effect.pixelate",
               "also": [
                 "pixelate"
@@ -2864,6 +2880,14 @@
                 "tile"
               ],
               "summary": "Tile (Distort): Repeats the picture in a grid of scaled-down copies, one centred on the frame's centre.",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.fracture",
+              "also": [
+                "fracture"
+              ],
+              "summary": "Fracture (Distort): Breaks the picture into irregular shards (Voronoi cells), each moved, shaded and outlined on its own, like a shattered pane.",
               "refers_to": []
             }
           ]
@@ -3896,6 +3920,14 @@
                 "grid"
               ],
               "summary": "Grid (Patterns): Draws an antialiased grid of `color` lines over `background`, one line crossing at the pattern's origin.",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.generator.radial-lines",
+              "also": [
+                "radial-lines"
+              ],
+              "summary": "Radial Lines (Patterns): Speed lines: thin wedges converging on `center`, one per sector of the turn, each tapering to a point at its inner end.",
               "refers_to": []
             }
           ]

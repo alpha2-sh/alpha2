@@ -602,6 +602,38 @@ Adds star-shaped streaks of light across the bright parts, like a star filter on
 | `intensity` | Intensity | `float` | 0 to 10 | 0.01 | `2` | normalized | yes |  | Strength of the streaks added back: 0 adds nothing, higher values brighten them, clipped at white. |
 | `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  | Tint of the streaks, its alpha a strength; white keeps the picture's own colours. |
 
+## alpha2.effect.lens-flare
+
+Lens Flare, in the group Stylize, version 1. Compose name: `lens-flare`.
+
+A camera lens flare: a bright core and halo, a faint ring, a horizontal streak and up to eight ghosts along the line from the source through the frame's centre, screened over the picture. Alpha is kept, so the flare shows only where the picture is.
+
+| Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `center` | Center | `vec2` | -1 to 2 | 0.01 | `[0.3,0.3]` | normalized | yes |  | Where the light source is, as [x, y] fractions of the picture from (0, 0) at the top-left corner to (1, 1) at the bottom-right; outside 0..1 the source is off the frame and its ghosts still cross it. |
+| `intensity` | Intensity | `float` | 0 to 2 | 0.01 | `1` | normalized | yes |  | Brightness of the whole flare; 0 draws nothing. |
+| `size` | Size | `float` | 0.01 to 1 | 0.01 | `0.3` | normalized | yes |  | Scale of every part of the flare; at 1 the halo fades out over about a third of the picture's height from the source. |
+| `color` | Color | `color` |  |  | `[1,0.9,0.75,1]` | color | yes |  | Tint multiplied into every part of the flare; its alpha scales the brightness. |
+| `streak` | Streak | `float` | 0 to 1 | 0.01 | `0.3` | normalized | yes |  | Brightness of the horizontal streak through the source; 0 draws none. |
+| `ghosts` | Ghosts | `float` | 0 to 8 | 1 | `5` | normalized | yes |  | How many of the eight ghosts are drawn, nearest the source first; a fraction fades the last one in. |
+
+## alpha2.effect.light-sweep
+
+Light Sweep, in the group Stylize, version 1. Compose name: `light-sweep`.
+
+A band of light through `center` at `angle`, added to the picture inside its alpha and brighter on the alpha's inner edges, like a glint passing over a logo. Alpha is kept.
+
+| Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `center` | Center | `vec2` | -1 to 2 | 0.01 | `[0.5,0.5]` | normalized | yes |  | A point the middle of the band passes through, as [x, y] fractions of the picture from (0, 0) at the top-left corner; outside 0..1 the band starts or ends off the frame. Key it to sweep the band across. |
+| `angle` | Angle | `float` | -360 to 360 | 1 | `30` | degrees | yes |  | Turn of the band in degrees, clockwise; at 0 the band is upright and moves sideways with `center`'s x. |
+| `width` | Width | `float` | 0.001 to 2 | 0.01 | `0.2` | normalized | yes |  | Width of the band across, as a fraction of the picture's height. |
+| `shape` | Shape | `enum` |  |  | `1` | enum | no | `linear` (0), `smooth` (1), `sharp` (2) | Profile across the band: `linear` falls off evenly to its sides, `smooth` eases out, `sharp` is a solid band with antialiased sides. |
+| `intensity` | Intensity | `float` | 0 to 2 | 0.01 | `0.6` | normalized | yes |  | Light added in the middle of the band; 0 adds none. |
+| `edge_intensity` | Edge Intensity | `float` | 0 to 4 | 0.01 | `1` | normalized | yes |  | Extra light on the inner edges of the picture's alpha inside the band; an opaque full-frame picture has no such edges. |
+| `edge_thickness` | Edge Thickness | `float` | 0 to 0.05 | 0.0005 | `0.005` | normalized | yes |  | How far inside the alpha's edges the extra light reaches, as a fraction of the picture's height; 0 lights no edges. |
+| `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  | Color of the light; its alpha scales it. |
+
 ## alpha2.effect.pixelate
 
 Pixelate, in the group Distort, version 1. Compose name: `pixelate`.
@@ -812,3 +844,19 @@ Repeats the picture in a grid of scaled-down copies, one centred on the frame's 
 | `tiles` | Tiles | `vec2` | 0.1 to 32 | 0.1 | `[2,2]` | normalized | yes |  | Copies across (x) and down (y) the frame; values below 1 enlarge the picture instead. |
 | `offset` | Offset | `vec2` | -1 to 1 | 0.01 | `[0,0]` | normalized | yes |  | Moves the tiles, in fractions of the frame's width (x, positive right) and height (y, positive down). |
 | `mirror` | Mirror | `bool` |  |  | `false` | bool | no |  | When true, every other copy is flipped so neighbours meet seamlessly; when false, copies repeat and can show seams where opposite edges differ. |
+
+## alpha2.effect.fracture
+
+Fracture, in the group Distort, version 1. Compose name: `fracture`.
+
+Breaks the picture into irregular shards (Voronoi cells), each moved, shaded and outlined on its own, like a shattered pane. Key `displacement` to break it apart.
+
+| Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `cells` | Cells | `float` | 2 to 64 | 1 | `8` | normalized | yes |  | How many shards fit across the picture's width; the shards are about as tall as they are wide. |
+| `displacement` | Displacement | `float` | 0 to 0.5 | 0.01 | `0.03` | normalized | yes |  | How far, at most, each shard moves in its own direction, as a fraction of the picture's height; 0 keeps every shard in place. |
+| `shade` | Shade | `float` | 0 to 1 | 0.01 | `0.25` | normalized | yes |  | How much each shard is brightened or darkened at random, as a share of its color: 0 keeps the colors, 1 ranges from black to twice as bright. |
+| `edge_width` | Edge Width | `float` | 0 to 0.05 | 0.0005 | `0.003` | normalized | yes |  | Width of the lines drawn along the cracks, as a fraction of the picture's height; 0 draws none. |
+| `edge_color` | Edge Color | `color` |  |  | `[1,1,1,1]` | color | yes |  | Color of the crack lines; its alpha sets how much they cover. |
+| `seed` | Seed | `float` | 0 to 1000 | 1 | `0` | normalized | yes |  | Picks a different shard pattern, with different moves and shades, for each whole number. |
+| `edge` | Edge | `enum` |  |  | `0` | enum | no | `transparent` (0), `clamp` (1), `repeat` (2), `mirror` (3) | What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped. |

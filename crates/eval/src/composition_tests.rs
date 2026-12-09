@@ -1428,5 +1428,5 @@ fn the_largest_parity_fixture_plans_into_the_bytes_it_always_did() {
     for composition in &project.compositions {
         plan_composition_within(composition, &lookup, &mut budget).expect("plans");
     }
-    assert_eq!(MAX_PLAN_BYTES - budget.left, 37_776);
+    assert_eq!(MAX_PLAN_BYTES - budget.left, 39_666);
 }

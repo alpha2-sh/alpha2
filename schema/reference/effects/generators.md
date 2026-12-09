@@ -74,3 +74,22 @@ Draws an antialiased grid of `color` lines over `background`, one line crossing 
 | `background` | Background | `color` |  |  | `[0,0,0,0]` | color | yes |  | Color between the lines, straight sRGB with alpha; transparent by default. |
 | `offset` | Offset | `vec2` |  |  | `[0,0]` | normalized | yes |  | Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down. |
 | `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  | Turns the pattern clockwise about its origin (the picture's centre moved by `offset`), in degrees; negative turns it counter-clockwise. |
+
+## alpha2.generator.radial-lines
+
+Radial Lines, in the group Patterns, version 1. Compose name: `radial-lines`.
+
+Speed lines: thin wedges converging on `center`, one per sector of the turn, each tapering to a point at its inner end. Which sectors draw, where each line sits in its sector and where it starts come from `seed` and `evolution`.
+
+| Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `center` | Center | `vec2` | -1 to 2 | 0.01 | `[0.5,0.5]` | normalized | yes |  | The point the lines converge on, as [x, y] fractions of the picture from (0, 0) at the top-left corner to (1, 1) at the bottom-right; outside 0..1 it lies off the frame. |
+| `count` | Count | `float` | 4 to 256 | 1 | `48` | normalized | yes |  | How many equal sectors the full turn is split into; each holds at most one line. Rounded to a whole number. |
+| `inner_radius` | Inner Radius | `float` | 0 to 2 | 0.01 | `0.25` | normalized | yes |  | Distance from `center` where the lines start, as a fraction of the picture's shorter side; the area inside stays clear. |
+| `length_jitter` | Length Jitter | `float` | 0 to 1 | 0.01 | `0.15` | normalized | yes |  | How much further out, at most, a line may start than `inner_radius`, in the same units; 0 starts every line on one circle. |
+| `thickness` | Thickness | `float` | 0 to 1 | 0.01 | `0.3` | normalized | yes |  | Width of a line as a share of its sector far from `center`; each line widens from a point at its start toward it. 0 draws nothing. |
+| `density` | Density | `float` | 0 to 1 | 0.01 | `0.6` | normalized | yes |  | Share of the sectors that draw a line: 1 every sector, 0 none. |
+| `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  | Color of the lines; the space between them is transparent. |
+| `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  | Turns the lines clockwise about `center`, in degrees; negative turns them counter-clockwise. |
+| `evolution` | Evolution | `float` | -360000 to 360000 | 1 | `0` | degrees | yes |  | Redraws the lines, in degrees: each turn of 360 picks a new set of sectors, positions and starts, so keying it in whole turns makes the lines flicker. |
+| `seed` | Seed | `float` | 0 to 65535 | 1 | `0` | normalized | yes |  | Picks a different random pattern for each whole number. |

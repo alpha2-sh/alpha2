@@ -366,6 +366,21 @@ fn contact_sheet_generators() -> Vec<(&'static str, EffectParams<'static>)> {
                 .with("offset", ParamValue::Vec2([0.05, -0.1]))
                 .with("rotation", ParamValue::Float(-15.0)),
         ),
+        ("radial-lines", EffectParams::new()),
+        (
+            "radial-lines",
+            EffectParams::new()
+                .with("center", ParamValue::Vec2([0.3, 0.6]))
+                .with("count", ParamValue::Float(20.0))
+                .with("inner_radius", ParamValue::Float(0.1))
+                .with("length_jitter", ParamValue::Float(0.4))
+                .with("thickness", ParamValue::Float(0.6))
+                .with("density", ParamValue::Float(0.8))
+                .with("color", ParamValue::Color([1.0, 0.6, 0.2, 0.8]))
+                .with("rotation", ParamValue::Float(12.0))
+                .with("evolution", ParamValue::Float(720.0))
+                .with("seed", ParamValue::Float(5.0)),
+        ),
     ]
 }
 
@@ -439,6 +454,13 @@ fn a_generator_is_the_same_picture_at_half_the_render_size() {
                 .with("offset", ParamValue::Vec2([0.07, 0.11]))
                 .with("color", ParamValue::Color([0.9, 0.9, 0.9, 1.0]))
                 .with("background", ParamValue::Color([0.2, 0.2, 0.2, 1.0])),
+        ),
+        (
+            "radial-lines",
+            EffectParams::new()
+                .with("count", ParamValue::Float(12.0))
+                .with("thickness", ParamValue::Float(0.5))
+                .with("density", ParamValue::Float(1.0)),
         ),
     ];
     for (name, params) in cases {
@@ -515,6 +537,8 @@ fn every_builtin_generator_draws_its_reviewed_picture() {
         "checkerboard-turned",
         "grid",
         "grid-turned",
+        "radial-lines",
+        "radial-lines-dense",
     ];
     assert_eq!(labels.len(), generators.len());
     assert_rgba8_golden_tiles(

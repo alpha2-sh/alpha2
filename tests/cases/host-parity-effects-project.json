@@ -3329,6 +3329,175 @@
         }
       ],
       "output": "effect"
+    },
+    {
+      "id": "lens-flare-look",
+      "nodes": [
+        {
+          "id": "clip",
+          "op": {
+            "type": "clip"
+          }
+        },
+        {
+          "id": "effect",
+          "op": {
+            "type": "effect",
+            "input": "clip",
+            "effect": {
+              "id": "alpha2.effect.lens-flare",
+              "version": 1,
+              "params": {
+                "center": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "vec2",
+                    "value": [
+                      0.7,
+                      0.3
+                    ]
+                  }
+                },
+                "size": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.5
+                  }
+                },
+                "streak": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.6
+                  }
+                },
+                "ghosts": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 6
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "output": "effect"
+    },
+    {
+      "id": "light-sweep-look",
+      "nodes": [
+        {
+          "id": "clip",
+          "op": {
+            "type": "clip"
+          }
+        },
+        {
+          "id": "effect",
+          "op": {
+            "type": "effect",
+            "input": "clip",
+            "effect": {
+              "id": "alpha2.effect.light-sweep",
+              "version": 1,
+              "params": {
+                "angle": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": -20
+                  }
+                },
+                "width": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.3
+                  }
+                },
+                "shape": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "enum",
+                    "value": 2
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "output": "effect"
+    },
+    {
+      "id": "fracture-look",
+      "nodes": [
+        {
+          "id": "clip",
+          "op": {
+            "type": "clip"
+          }
+        },
+        {
+          "id": "effect",
+          "op": {
+            "type": "effect",
+            "input": "clip",
+            "effect": {
+              "id": "alpha2.effect.fracture",
+              "version": 1,
+              "params": {
+                "cells": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 6
+                  }
+                },
+                "displacement": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.12
+                  }
+                },
+                "shade": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.4
+                  }
+                },
+                "edge_width": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.004
+                  }
+                },
+                "seed": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 9
+                  }
+                },
+                "edge": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "enum",
+                    "value": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "output": "effect"
     }
   ],
   "timeline": {
@@ -4374,11 +4543,56 @@
             }
           },
           {
-            "id": "chain-0",
+            "id": "effect-lens-flare",
             "source_id": "video",
             "timeline_range": {
               "start": 690000,
-              "end": 725000
+              "end": 700000
+            },
+            "source_range": {
+              "start": 80000,
+              "end": 90000
+            },
+            "composition": {
+              "id": "lens-flare-look"
+            }
+          },
+          {
+            "id": "effect-light-sweep",
+            "source_id": "video",
+            "timeline_range": {
+              "start": 700000,
+              "end": 710000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 10000
+            },
+            "composition": {
+              "id": "light-sweep-look"
+            }
+          },
+          {
+            "id": "effect-fracture",
+            "source_id": "video",
+            "timeline_range": {
+              "start": 710000,
+              "end": 720000
+            },
+            "source_range": {
+              "start": 20000,
+              "end": 30000
+            },
+            "composition": {
+              "id": "fracture-look"
+            }
+          },
+          {
+            "id": "chain-0",
+            "source_id": "video",
+            "timeline_range": {
+              "start": 720000,
+              "end": 755000
             },
             "source_range": {
               "start": 0,
@@ -4389,8 +4603,8 @@
             "id": "chain-1",
             "source_id": "still",
             "timeline_range": {
-              "start": 710000,
-              "end": 745000
+              "start": 740000,
+              "end": 775000
             },
             "source_range": {
               "start": 0,
@@ -4401,8 +4615,8 @@
             "id": "chain-2",
             "source_id": "video",
             "timeline_range": {
-              "start": 730000,
-              "end": 765000
+              "start": 760000,
+              "end": 795000
             },
             "source_range": {
               "start": 20000,
@@ -4413,8 +4627,8 @@
             "id": "chain-3",
             "source_id": "still",
             "timeline_range": {
-              "start": 750000,
-              "end": 785000
+              "start": 780000,
+              "end": 815000
             },
             "source_range": {
               "start": 0,
@@ -4425,8 +4639,8 @@
             "id": "chain-4",
             "source_id": "video",
             "timeline_range": {
-              "start": 770000,
-              "end": 805000
+              "start": 800000,
+              "end": 835000
             },
             "source_range": {
               "start": 40000,
@@ -4437,8 +4651,8 @@
             "id": "chain-5",
             "source_id": "still",
             "timeline_range": {
-              "start": 790000,
-              "end": 825000
+              "start": 820000,
+              "end": 855000
             },
             "source_range": {
               "start": 0,
@@ -4449,8 +4663,8 @@
             "id": "chain-6",
             "source_id": "video",
             "timeline_range": {
-              "start": 810000,
-              "end": 845000
+              "start": 840000,
+              "end": 875000
             },
             "source_range": {
               "start": 60000,
@@ -4461,8 +4675,8 @@
             "id": "chain-7",
             "source_id": "still",
             "timeline_range": {
-              "start": 830000,
-              "end": 865000
+              "start": 860000,
+              "end": 895000
             },
             "source_range": {
               "start": 0,
@@ -4473,8 +4687,8 @@
             "id": "chain-8",
             "source_id": "video",
             "timeline_range": {
-              "start": 850000,
-              "end": 885000
+              "start": 880000,
+              "end": 915000
             },
             "source_range": {
               "start": 0,
@@ -4485,8 +4699,8 @@
             "id": "chain-9",
             "source_id": "still",
             "timeline_range": {
-              "start": 870000,
-              "end": 905000
+              "start": 900000,
+              "end": 935000
             },
             "source_range": {
               "start": 0,
@@ -4497,8 +4711,8 @@
             "id": "chain-10",
             "source_id": "video",
             "timeline_range": {
-              "start": 890000,
-              "end": 925000
+              "start": 920000,
+              "end": 955000
             },
             "source_range": {
               "start": 20000,
@@ -4509,8 +4723,8 @@
             "id": "chain-11",
             "source_id": "still",
             "timeline_range": {
-              "start": 910000,
-              "end": 945000
+              "start": 940000,
+              "end": 975000
             },
             "source_range": {
               "start": 0,
@@ -4521,8 +4735,8 @@
             "id": "chain-12",
             "source_id": "video",
             "timeline_range": {
-              "start": 930000,
-              "end": 965000
+              "start": 960000,
+              "end": 995000
             },
             "source_range": {
               "start": 40000,
@@ -4533,8 +4747,8 @@
             "id": "chain-13",
             "source_id": "still",
             "timeline_range": {
-              "start": 950000,
-              "end": 985000
+              "start": 980000,
+              "end": 1015000
             },
             "source_range": {
               "start": 0,
@@ -4545,8 +4759,8 @@
             "id": "chain-14",
             "source_id": "video",
             "timeline_range": {
-              "start": 970000,
-              "end": 1005000
+              "start": 1000000,
+              "end": 1035000
             },
             "source_range": {
               "start": 60000,
@@ -4557,8 +4771,8 @@
             "id": "chain-15",
             "source_id": "still",
             "timeline_range": {
-              "start": 990000,
-              "end": 1025000
+              "start": 1020000,
+              "end": 1055000
             },
             "source_range": {
               "start": 0,
@@ -4569,8 +4783,8 @@
             "id": "chain-16",
             "source_id": "video",
             "timeline_range": {
-              "start": 1010000,
-              "end": 1045000
+              "start": 1040000,
+              "end": 1075000
             },
             "source_range": {
               "start": 0,
@@ -4581,8 +4795,8 @@
             "id": "chain-17",
             "source_id": "still",
             "timeline_range": {
-              "start": 1030000,
-              "end": 1065000
+              "start": 1060000,
+              "end": 1095000
             },
             "source_range": {
               "start": 0,
@@ -4593,8 +4807,8 @@
             "id": "chain-18",
             "source_id": "video",
             "timeline_range": {
-              "start": 1050000,
-              "end": 1085000
+              "start": 1080000,
+              "end": 1115000
             },
             "source_range": {
               "start": 20000,
@@ -4605,8 +4819,8 @@
             "id": "chain-19",
             "source_id": "still",
             "timeline_range": {
-              "start": 1070000,
-              "end": 1105000
+              "start": 1100000,
+              "end": 1135000
             },
             "source_range": {
               "start": 0,
@@ -4617,8 +4831,8 @@
             "id": "chain-20",
             "source_id": "video",
             "timeline_range": {
-              "start": 1090000,
-              "end": 1125000
+              "start": 1120000,
+              "end": 1155000
             },
             "source_range": {
               "start": 40000,
@@ -4629,8 +4843,8 @@
             "id": "chain-21",
             "source_id": "still",
             "timeline_range": {
-              "start": 1110000,
-              "end": 1145000
+              "start": 1140000,
+              "end": 1175000
             },
             "source_range": {
               "start": 0,
@@ -4641,8 +4855,8 @@
             "id": "chain-22",
             "source_id": "video",
             "timeline_range": {
-              "start": 1130000,
-              "end": 1165000
+              "start": 1160000,
+              "end": 1195000
             },
             "source_range": {
               "start": 60000,
@@ -4653,8 +4867,8 @@
             "id": "chain-23",
             "source_id": "still",
             "timeline_range": {
-              "start": 1150000,
-              "end": 1185000
+              "start": 1180000,
+              "end": 1215000
             },
             "source_range": {
               "start": 0,
@@ -4665,8 +4879,8 @@
             "id": "chain-24",
             "source_id": "video",
             "timeline_range": {
-              "start": 1170000,
-              "end": 1205000
+              "start": 1200000,
+              "end": 1235000
             },
             "source_range": {
               "start": 0,
@@ -4677,8 +4891,8 @@
             "id": "chain-25",
             "source_id": "still",
             "timeline_range": {
-              "start": 1190000,
-              "end": 1225000
+              "start": 1220000,
+              "end": 1255000
             },
             "source_range": {
               "start": 0,
@@ -4689,8 +4903,8 @@
             "id": "chain-26",
             "source_id": "video",
             "timeline_range": {
-              "start": 1210000,
-              "end": 1245000
+              "start": 1240000,
+              "end": 1275000
             },
             "source_range": {
               "start": 20000,
@@ -4701,8 +4915,8 @@
             "id": "chain-27",
             "source_id": "still",
             "timeline_range": {
-              "start": 1230000,
-              "end": 1265000
+              "start": 1260000,
+              "end": 1295000
             },
             "source_range": {
               "start": 0,
@@ -4713,8 +4927,8 @@
             "id": "chain-28",
             "source_id": "video",
             "timeline_range": {
-              "start": 1250000,
-              "end": 1285000
+              "start": 1280000,
+              "end": 1315000
             },
             "source_range": {
               "start": 40000,
@@ -4725,8 +4939,8 @@
             "id": "chain-29",
             "source_id": "still",
             "timeline_range": {
-              "start": 1270000,
-              "end": 1305000
+              "start": 1300000,
+              "end": 1335000
             },
             "source_range": {
               "start": 0,
@@ -4737,8 +4951,8 @@
             "id": "chain-30",
             "source_id": "video",
             "timeline_range": {
-              "start": 1290000,
-              "end": 1325000
+              "start": 1320000,
+              "end": 1355000
             },
             "source_range": {
               "start": 60000,
@@ -4749,8 +4963,8 @@
             "id": "chain-31",
             "source_id": "still",
             "timeline_range": {
-              "start": 1310000,
-              "end": 1345000
+              "start": 1340000,
+              "end": 1375000
             },
             "source_range": {
               "start": 0,
@@ -4761,8 +4975,8 @@
             "id": "chain-32",
             "source_id": "video",
             "timeline_range": {
-              "start": 1330000,
-              "end": 1365000
+              "start": 1360000,
+              "end": 1395000
             },
             "source_range": {
               "start": 0,
@@ -4773,8 +4987,8 @@
             "id": "chain-33",
             "source_id": "still",
             "timeline_range": {
-              "start": 1350000,
-              "end": 1385000
+              "start": 1380000,
+              "end": 1415000
             },
             "source_range": {
               "start": 0,
@@ -4785,8 +4999,8 @@
             "id": "chain-34",
             "source_id": "video",
             "timeline_range": {
-              "start": 1370000,
-              "end": 1405000
+              "start": 1400000,
+              "end": 1435000
             },
             "source_range": {
               "start": 20000,
@@ -4797,8 +5011,8 @@
             "id": "chain-35",
             "source_id": "still",
             "timeline_range": {
-              "start": 1390000,
-              "end": 1425000
+              "start": 1420000,
+              "end": 1455000
             },
             "source_range": {
               "start": 0,
@@ -4809,8 +5023,8 @@
             "id": "chain-36",
             "source_id": "video",
             "timeline_range": {
-              "start": 1410000,
-              "end": 1445000
+              "start": 1440000,
+              "end": 1475000
             },
             "source_range": {
               "start": 40000,
@@ -4821,8 +5035,8 @@
             "id": "chain-37",
             "source_id": "still",
             "timeline_range": {
-              "start": 1430000,
-              "end": 1465000
+              "start": 1460000,
+              "end": 1495000
             },
             "source_range": {
               "start": 0,
@@ -4833,8 +5047,8 @@
             "id": "chain-38",
             "source_id": "video",
             "timeline_range": {
-              "start": 1450000,
-              "end": 1485000
+              "start": 1480000,
+              "end": 1515000
             },
             "source_range": {
               "start": 60000,
@@ -4845,8 +5059,8 @@
             "id": "chain-39",
             "source_id": "still",
             "timeline_range": {
-              "start": 1470000,
-              "end": 1505000
+              "start": 1500000,
+              "end": 1535000
             },
             "source_range": {
               "start": 0,
@@ -4857,8 +5071,8 @@
             "id": "chain-40",
             "source_id": "video",
             "timeline_range": {
-              "start": 1490000,
-              "end": 1525000
+              "start": 1520000,
+              "end": 1555000
             },
             "source_range": {
               "start": 0,
@@ -4869,8 +5083,8 @@
             "id": "chain-41",
             "source_id": "still",
             "timeline_range": {
-              "start": 1510000,
-              "end": 1545000
+              "start": 1540000,
+              "end": 1575000
             },
             "source_range": {
               "start": 0,
@@ -4881,8 +5095,8 @@
             "id": "chain-42",
             "source_id": "video",
             "timeline_range": {
-              "start": 1530000,
-              "end": 1565000
+              "start": 1560000,
+              "end": 1595000
             },
             "source_range": {
               "start": 20000,
@@ -4893,8 +5107,8 @@
             "id": "chain-43",
             "source_id": "still",
             "timeline_range": {
-              "start": 1550000,
-              "end": 1585000
+              "start": 1580000,
+              "end": 1615000
             },
             "source_range": {
               "start": 0,
@@ -4905,8 +5119,8 @@
             "id": "chain-44",
             "source_id": "video",
             "timeline_range": {
-              "start": 1570000,
-              "end": 1605000
+              "start": 1600000,
+              "end": 1635000
             },
             "source_range": {
               "start": 40000,
@@ -4917,8 +5131,8 @@
             "id": "chain-45",
             "source_id": "still",
             "timeline_range": {
-              "start": 1590000,
-              "end": 1625000
+              "start": 1620000,
+              "end": 1655000
             },
             "source_range": {
               "start": 0,
@@ -4929,8 +5143,8 @@
             "id": "chain-46",
             "source_id": "video",
             "timeline_range": {
-              "start": 1610000,
-              "end": 1645000
+              "start": 1640000,
+              "end": 1675000
             },
             "source_range": {
               "start": 60000,
@@ -4941,8 +5155,8 @@
             "id": "chain-47",
             "source_id": "still",
             "timeline_range": {
-              "start": 1630000,
-              "end": 1665000
+              "start": 1660000,
+              "end": 1695000
             },
             "source_range": {
               "start": 0,
@@ -4953,8 +5167,8 @@
             "id": "chain-48",
             "source_id": "video",
             "timeline_range": {
-              "start": 1650000,
-              "end": 1685000
+              "start": 1680000,
+              "end": 1715000
             },
             "source_range": {
               "start": 0,
@@ -4965,8 +5179,8 @@
             "id": "chain-49",
             "source_id": "still",
             "timeline_range": {
-              "start": 1670000,
-              "end": 1705000
+              "start": 1700000,
+              "end": 1735000
             },
             "source_range": {
               "start": 0,
@@ -4977,8 +5191,8 @@
             "id": "chain-50",
             "source_id": "video",
             "timeline_range": {
-              "start": 1690000,
-              "end": 1725000
+              "start": 1720000,
+              "end": 1755000
             },
             "source_range": {
               "start": 20000,
@@ -4989,8 +5203,8 @@
             "id": "chain-51",
             "source_id": "still",
             "timeline_range": {
-              "start": 1710000,
-              "end": 1745000
+              "start": 1740000,
+              "end": 1775000
             },
             "source_range": {
               "start": 0,
@@ -5001,8 +5215,8 @@
             "id": "chain-52",
             "source_id": "video",
             "timeline_range": {
-              "start": 1730000,
-              "end": 1765000
+              "start": 1760000,
+              "end": 1795000
             },
             "source_range": {
               "start": 40000,
@@ -5013,8 +5227,8 @@
             "id": "chain-53",
             "source_id": "still",
             "timeline_range": {
-              "start": 1750000,
-              "end": 1785000
+              "start": 1780000,
+              "end": 1815000
             },
             "source_range": {
               "start": 0,
@@ -5025,8 +5239,8 @@
             "id": "chain-54",
             "source_id": "video",
             "timeline_range": {
-              "start": 1770000,
-              "end": 1805000
+              "start": 1800000,
+              "end": 1835000
             },
             "source_range": {
               "start": 60000,
@@ -5037,8 +5251,8 @@
             "id": "chain-55",
             "source_id": "still",
             "timeline_range": {
-              "start": 1790000,
-              "end": 1825000
+              "start": 1820000,
+              "end": 1855000
             },
             "source_range": {
               "start": 0,
@@ -5049,8 +5263,8 @@
             "id": "chain-56",
             "source_id": "video",
             "timeline_range": {
-              "start": 1810000,
-              "end": 1845000
+              "start": 1840000,
+              "end": 1875000
             },
             "source_range": {
               "start": 0,
@@ -5061,8 +5275,8 @@
             "id": "chain-57",
             "source_id": "still",
             "timeline_range": {
-              "start": 1830000,
-              "end": 1865000
+              "start": 1860000,
+              "end": 1895000
             },
             "source_range": {
               "start": 0,
@@ -5073,8 +5287,8 @@
             "id": "chain-58",
             "source_id": "video",
             "timeline_range": {
-              "start": 1850000,
-              "end": 1885000
+              "start": 1880000,
+              "end": 1915000
             },
             "source_range": {
               "start": 20000,
@@ -5085,8 +5299,8 @@
             "id": "chain-59",
             "source_id": "still",
             "timeline_range": {
-              "start": 1870000,
-              "end": 1905000
+              "start": 1900000,
+              "end": 1935000
             },
             "source_range": {
               "start": 0,
@@ -5097,8 +5311,8 @@
             "id": "chain-60",
             "source_id": "video",
             "timeline_range": {
-              "start": 1890000,
-              "end": 1925000
+              "start": 1920000,
+              "end": 1955000
             },
             "source_range": {
               "start": 40000,
@@ -5109,8 +5323,8 @@
             "id": "chain-61",
             "source_id": "still",
             "timeline_range": {
-              "start": 1910000,
-              "end": 1945000
+              "start": 1940000,
+              "end": 1975000
             },
             "source_range": {
               "start": 0,
@@ -5121,8 +5335,8 @@
             "id": "chain-62",
             "source_id": "video",
             "timeline_range": {
-              "start": 1930000,
-              "end": 1965000
+              "start": 1960000,
+              "end": 1995000
             },
             "source_range": {
               "start": 60000,
@@ -5133,8 +5347,8 @@
             "id": "chain-63",
             "source_id": "still",
             "timeline_range": {
-              "start": 1950000,
-              "end": 1985000
+              "start": 1980000,
+              "end": 2015000
             },
             "source_range": {
               "start": 0,
@@ -5145,8 +5359,8 @@
             "id": "chain-64",
             "source_id": "video",
             "timeline_range": {
-              "start": 1970000,
-              "end": 2005000
+              "start": 2000000,
+              "end": 2035000
             },
             "source_range": {
               "start": 0,
@@ -5157,8 +5371,8 @@
             "id": "chain-65",
             "source_id": "still",
             "timeline_range": {
-              "start": 1990000,
-              "end": 2025000
+              "start": 2020000,
+              "end": 2055000
             },
             "source_range": {
               "start": 0,
@@ -5169,8 +5383,8 @@
             "id": "chain-66",
             "source_id": "video",
             "timeline_range": {
-              "start": 2010000,
-              "end": 2045000
+              "start": 2040000,
+              "end": 2075000
             },
             "source_range": {
               "start": 20000,
@@ -5181,8 +5395,8 @@
             "id": "chain-67",
             "source_id": "still",
             "timeline_range": {
-              "start": 2030000,
-              "end": 2065000
+              "start": 2060000,
+              "end": 2095000
             },
             "source_range": {
               "start": 0,
@@ -5193,8 +5407,8 @@
             "id": "chain-68",
             "source_id": "video",
             "timeline_range": {
-              "start": 2050000,
-              "end": 2085000
+              "start": 2080000,
+              "end": 2115000
             },
             "source_range": {
               "start": 40000,
@@ -5205,8 +5419,8 @@
             "id": "chain-69",
             "source_id": "still",
             "timeline_range": {
-              "start": 2070000,
-              "end": 2105000
+              "start": 2100000,
+              "end": 2135000
             },
             "source_range": {
               "start": 0,
@@ -5217,8 +5431,8 @@
             "id": "chain-70",
             "source_id": "video",
             "timeline_range": {
-              "start": 2090000,
-              "end": 2125000
+              "start": 2120000,
+              "end": 2155000
             },
             "source_range": {
               "start": 60000,
@@ -5229,8 +5443,8 @@
             "id": "chain-71",
             "source_id": "still",
             "timeline_range": {
-              "start": 2110000,
-              "end": 2145000
+              "start": 2140000,
+              "end": 2175000
             },
             "source_range": {
               "start": 0,
@@ -5241,8 +5455,8 @@
             "id": "chain-72",
             "source_id": "video",
             "timeline_range": {
-              "start": 2130000,
-              "end": 2165000
+              "start": 2160000,
+              "end": 2195000
             },
             "source_range": {
               "start": 0,
@@ -5253,8 +5467,8 @@
             "id": "chain-73",
             "source_id": "still",
             "timeline_range": {
-              "start": 2150000,
-              "end": 2185000
+              "start": 2180000,
+              "end": 2215000
             },
             "source_range": {
               "start": 0,
@@ -5265,8 +5479,8 @@
             "id": "chain-74",
             "source_id": "video",
             "timeline_range": {
-              "start": 2170000,
-              "end": 2205000
+              "start": 2200000,
+              "end": 2235000
             },
             "source_range": {
               "start": 20000,
@@ -5277,8 +5491,8 @@
             "id": "chain-75",
             "source_id": "still",
             "timeline_range": {
-              "start": 2190000,
-              "end": 2225000
+              "start": 2220000,
+              "end": 2255000
             },
             "source_range": {
               "start": 0,
@@ -5289,8 +5503,8 @@
             "id": "chain-76",
             "source_id": "video",
             "timeline_range": {
-              "start": 2210000,
-              "end": 2245000
+              "start": 2240000,
+              "end": 2275000
             },
             "source_range": {
               "start": 40000,
@@ -5301,8 +5515,8 @@
             "id": "chain-77",
             "source_id": "still",
             "timeline_range": {
-              "start": 2230000,
-              "end": 2265000
+              "start": 2260000,
+              "end": 2295000
             },
             "source_range": {
               "start": 0,
@@ -5313,8 +5527,8 @@
             "id": "chain-78",
             "source_id": "video",
             "timeline_range": {
-              "start": 2250000,
-              "end": 2285000
+              "start": 2280000,
+              "end": 2315000
             },
             "source_range": {
               "start": 60000,
@@ -5325,8 +5539,8 @@
             "id": "chain-79",
             "source_id": "still",
             "timeline_range": {
-              "start": 2270000,
-              "end": 2305000
+              "start": 2300000,
+              "end": 2335000
             },
             "source_range": {
               "start": 0,
@@ -5337,8 +5551,8 @@
             "id": "chain-80",
             "source_id": "video",
             "timeline_range": {
-              "start": 2290000,
-              "end": 2325000
+              "start": 2320000,
+              "end": 2355000
             },
             "source_range": {
               "start": 0,
@@ -5349,8 +5563,8 @@
             "id": "chain-81",
             "source_id": "still",
             "timeline_range": {
-              "start": 2310000,
-              "end": 2345000
+              "start": 2340000,
+              "end": 2375000
             },
             "source_range": {
               "start": 0,
@@ -5361,8 +5575,8 @@
             "id": "chain-82",
             "source_id": "video",
             "timeline_range": {
-              "start": 2330000,
-              "end": 2365000
+              "start": 2360000,
+              "end": 2395000
             },
             "source_range": {
               "start": 20000,
@@ -5373,8 +5587,8 @@
             "id": "chain-83",
             "source_id": "still",
             "timeline_range": {
-              "start": 2350000,
-              "end": 2385000
+              "start": 2380000,
+              "end": 2415000
             },
             "source_range": {
               "start": 0,
@@ -5385,8 +5599,8 @@
             "id": "chain-84",
             "source_id": "video",
             "timeline_range": {
-              "start": 2370000,
-              "end": 2405000
+              "start": 2400000,
+              "end": 2435000
             },
             "source_range": {
               "start": 40000,
@@ -5397,8 +5611,8 @@
             "id": "chain-85",
             "source_id": "still",
             "timeline_range": {
-              "start": 2390000,
-              "end": 2425000
+              "start": 2420000,
+              "end": 2455000
             },
             "source_range": {
               "start": 0,
@@ -5409,8 +5623,8 @@
             "id": "chain-86",
             "source_id": "video",
             "timeline_range": {
-              "start": 2410000,
-              "end": 2445000
+              "start": 2440000,
+              "end": 2475000
             },
             "source_range": {
               "start": 60000,
@@ -5421,8 +5635,8 @@
             "id": "chain-87",
             "source_id": "still",
             "timeline_range": {
-              "start": 2430000,
-              "end": 2465000
+              "start": 2460000,
+              "end": 2495000
             },
             "source_range": {
               "start": 0,
@@ -5433,8 +5647,8 @@
             "id": "chain-88",
             "source_id": "video",
             "timeline_range": {
-              "start": 2450000,
-              "end": 2485000
+              "start": 2480000,
+              "end": 2515000
             },
             "source_range": {
               "start": 0,
@@ -5445,8 +5659,8 @@
             "id": "chain-89",
             "source_id": "still",
             "timeline_range": {
-              "start": 2470000,
-              "end": 2505000
+              "start": 2500000,
+              "end": 2535000
             },
             "source_range": {
               "start": 0,
@@ -5457,8 +5671,8 @@
             "id": "chain-90",
             "source_id": "video",
             "timeline_range": {
-              "start": 2490000,
-              "end": 2525000
+              "start": 2520000,
+              "end": 2555000
             },
             "source_range": {
               "start": 20000,
@@ -5469,8 +5683,8 @@
             "id": "chain-91",
             "source_id": "still",
             "timeline_range": {
-              "start": 2510000,
-              "end": 2545000
+              "start": 2540000,
+              "end": 2575000
             },
             "source_range": {
               "start": 0,
@@ -5481,8 +5695,8 @@
             "id": "chain-92",
             "source_id": "video",
             "timeline_range": {
-              "start": 2530000,
-              "end": 2565000
+              "start": 2560000,
+              "end": 2595000
             },
             "source_range": {
               "start": 40000,
@@ -5493,8 +5707,8 @@
             "id": "chain-93",
             "source_id": "still",
             "timeline_range": {
-              "start": 2550000,
-              "end": 2585000
+              "start": 2580000,
+              "end": 2615000
             },
             "source_range": {
               "start": 0,
@@ -5505,8 +5719,8 @@
             "id": "chain-94",
             "source_id": "video",
             "timeline_range": {
-              "start": 2570000,
-              "end": 2605000
+              "start": 2600000,
+              "end": 2635000
             },
             "source_range": {
               "start": 60000,
@@ -5517,8 +5731,8 @@
             "id": "chain-95",
             "source_id": "still",
             "timeline_range": {
-              "start": 2590000,
-              "end": 2625000
+              "start": 2620000,
+              "end": 2655000
             },
             "source_range": {
               "start": 0,
@@ -5529,8 +5743,8 @@
             "id": "chain-96",
             "source_id": "video",
             "timeline_range": {
-              "start": 2610000,
-              "end": 2645000
+              "start": 2640000,
+              "end": 2675000
             },
             "source_range": {
               "start": 0,
@@ -5541,8 +5755,8 @@
             "id": "chain-97",
             "source_id": "still",
             "timeline_range": {
-              "start": 2630000,
-              "end": 2665000
+              "start": 2660000,
+              "end": 2695000
             },
             "source_range": {
               "start": 0,
@@ -5553,8 +5767,8 @@
             "id": "chain-98",
             "source_id": "video",
             "timeline_range": {
-              "start": 2650000,
-              "end": 2685000
+              "start": 2680000,
+              "end": 2715000
             },
             "source_range": {
               "start": 20000,
@@ -5565,8 +5779,8 @@
             "id": "chain-99",
             "source_id": "still",
             "timeline_range": {
-              "start": 2670000,
-              "end": 2705000
+              "start": 2700000,
+              "end": 2735000
             },
             "source_range": {
               "start": 0,
@@ -5577,8 +5791,8 @@
             "id": "chain-100",
             "source_id": "video",
             "timeline_range": {
-              "start": 2690000,
-              "end": 2725000
+              "start": 2720000,
+              "end": 2755000
             },
             "source_range": {
               "start": 40000,
@@ -5589,8 +5803,8 @@
             "id": "chain-101",
             "source_id": "still",
             "timeline_range": {
-              "start": 2710000,
-              "end": 2745000
+              "start": 2740000,
+              "end": 2775000
             },
             "source_range": {
               "start": 0,
@@ -5601,8 +5815,8 @@
             "id": "chain-102",
             "source_id": "video",
             "timeline_range": {
-              "start": 2730000,
-              "end": 2765000
+              "start": 2760000,
+              "end": 2795000
             },
             "source_range": {
               "start": 60000,
@@ -5613,8 +5827,8 @@
             "id": "chain-103",
             "source_id": "still",
             "timeline_range": {
-              "start": 2750000,
-              "end": 2785000
+              "start": 2780000,
+              "end": 2815000
             },
             "source_range": {
               "start": 0,
@@ -5625,8 +5839,8 @@
             "id": "chain-104",
             "source_id": "video",
             "timeline_range": {
-              "start": 2770000,
-              "end": 2805000
+              "start": 2800000,
+              "end": 2835000
             },
             "source_range": {
               "start": 0,
@@ -5637,8 +5851,8 @@
             "id": "chain-105",
             "source_id": "still",
             "timeline_range": {
-              "start": 2790000,
-              "end": 2825000
+              "start": 2820000,
+              "end": 2855000
             },
             "source_range": {
               "start": 0,
@@ -5649,8 +5863,8 @@
             "id": "chain-106",
             "source_id": "video",
             "timeline_range": {
-              "start": 2810000,
-              "end": 2845000
+              "start": 2840000,
+              "end": 2875000
             },
             "source_range": {
               "start": 20000,
@@ -5661,8 +5875,8 @@
             "id": "chain-107",
             "source_id": "still",
             "timeline_range": {
-              "start": 2830000,
-              "end": 2865000
+              "start": 2860000,
+              "end": 2895000
             },
             "source_range": {
               "start": 0,
@@ -5673,8 +5887,8 @@
             "id": "chain-108",
             "source_id": "video",
             "timeline_range": {
-              "start": 2850000,
-              "end": 2885000
+              "start": 2880000,
+              "end": 2915000
             },
             "source_range": {
               "start": 40000,
@@ -5685,8 +5899,8 @@
             "id": "chain-109",
             "source_id": "still",
             "timeline_range": {
-              "start": 2870000,
-              "end": 2905000
+              "start": 2900000,
+              "end": 2935000
             },
             "source_range": {
               "start": 0,
@@ -5697,8 +5911,8 @@
             "id": "chain-110",
             "source_id": "video",
             "timeline_range": {
-              "start": 2890000,
-              "end": 2925000
+              "start": 2920000,
+              "end": 2955000
             },
             "source_range": {
               "start": 60000,
@@ -5709,8 +5923,8 @@
             "id": "chain-111",
             "source_id": "still",
             "timeline_range": {
-              "start": 2910000,
-              "end": 2945000
+              "start": 2940000,
+              "end": 2975000
             },
             "source_range": {
               "start": 0,
@@ -5721,8 +5935,8 @@
             "id": "chain-112",
             "source_id": "video",
             "timeline_range": {
-              "start": 2930000,
-              "end": 2965000
+              "start": 2960000,
+              "end": 2995000
             },
             "source_range": {
               "start": 0,
@@ -5733,8 +5947,8 @@
             "id": "chain-113",
             "source_id": "still",
             "timeline_range": {
-              "start": 2950000,
-              "end": 2985000
+              "start": 2980000,
+              "end": 3015000
             },
             "source_range": {
               "start": 0,
@@ -5745,8 +5959,8 @@
             "id": "chain-114",
             "source_id": "video",
             "timeline_range": {
-              "start": 2970000,
-              "end": 3005000
+              "start": 3000000,
+              "end": 3035000
             },
             "source_range": {
               "start": 20000,
@@ -5757,8 +5971,8 @@
             "id": "chain-115",
             "source_id": "still",
             "timeline_range": {
-              "start": 2990000,
-              "end": 3025000
+              "start": 3020000,
+              "end": 3055000
             },
             "source_range": {
               "start": 0,
@@ -5769,8 +5983,8 @@
             "id": "chain-116",
             "source_id": "video",
             "timeline_range": {
-              "start": 3010000,
-              "end": 3045000
+              "start": 3040000,
+              "end": 3075000
             },
             "source_range": {
               "start": 40000,
@@ -5781,8 +5995,8 @@
             "id": "chain-117",
             "source_id": "still",
             "timeline_range": {
-              "start": 3030000,
-              "end": 3065000
+              "start": 3060000,
+              "end": 3095000
             },
             "source_range": {
               "start": 0,
@@ -5793,8 +6007,8 @@
             "id": "chain-118",
             "source_id": "video",
             "timeline_range": {
-              "start": 3050000,
-              "end": 3085000
+              "start": 3080000,
+              "end": 3115000
             },
             "source_range": {
               "start": 60000,
@@ -5805,8 +6019,8 @@
             "id": "chain-119",
             "source_id": "still",
             "timeline_range": {
-              "start": 3070000,
-              "end": 3105000
+              "start": 3100000,
+              "end": 3135000
             },
             "source_range": {
               "start": 0,
@@ -5817,8 +6031,8 @@
             "id": "chain-120",
             "source_id": "video",
             "timeline_range": {
-              "start": 3090000,
-              "end": 3125000
+              "start": 3120000,
+              "end": 3155000
             },
             "source_range": {
               "start": 0,
@@ -5829,8 +6043,8 @@
             "id": "chain-121",
             "source_id": "still",
             "timeline_range": {
-              "start": 3110000,
-              "end": 3145000
+              "start": 3140000,
+              "end": 3175000
             },
             "source_range": {
               "start": 0,
@@ -5841,8 +6055,8 @@
             "id": "chain-122",
             "source_id": "video",
             "timeline_range": {
-              "start": 3130000,
-              "end": 3165000
+              "start": 3160000,
+              "end": 3195000
             },
             "source_range": {
               "start": 20000,
@@ -5853,8 +6067,8 @@
             "id": "generator-0",
             "source_id": "generator-0",
             "timeline_range": {
-              "start": 3165000,
-              "end": 3175000
+              "start": 3195000,
+              "end": 3205000
             },
             "source_range": {
               "start": 0,
@@ -5865,8 +6079,8 @@
             "id": "generator-1",
             "source_id": "generator-1",
             "timeline_range": {
-              "start": 3175000,
-              "end": 3185000
+              "start": 3205000,
+              "end": 3215000
             },
             "source_range": {
               "start": 0,
@@ -5877,8 +6091,8 @@
             "id": "generator-2",
             "source_id": "generator-2",
             "timeline_range": {
-              "start": 3185000,
-              "end": 3195000
+              "start": 3215000,
+              "end": 3225000
             },
             "source_range": {
               "start": 0,
@@ -5889,8 +6103,8 @@
             "id": "generator-3",
             "source_id": "generator-3",
             "timeline_range": {
-              "start": 3195000,
-              "end": 3205000
+              "start": 3225000,
+              "end": 3235000
             },
             "source_range": {
               "start": 0,
@@ -5901,8 +6115,8 @@
             "id": "generator-4",
             "source_id": "generator-4",
             "timeline_range": {
-              "start": 3205000,
-              "end": 3215000
+              "start": 3235000,
+              "end": 3245000
             },
             "source_range": {
               "start": 0,
@@ -5913,8 +6127,8 @@
             "id": "generator-5",
             "source_id": "generator-5",
             "timeline_range": {
-              "start": 3215000,
-              "end": 3225000
+              "start": 3245000,
+              "end": 3255000
             },
             "source_range": {
               "start": 0,
@@ -5925,8 +6139,8 @@
             "id": "generator-6",
             "source_id": "generator-6",
             "timeline_range": {
-              "start": 3225000,
-              "end": 3235000
+              "start": 3255000,
+              "end": 3265000
             },
             "source_range": {
               "start": 0,
@@ -5939,8 +6153,8 @@
             "from_clip": "chain-0",
             "to_clip": "chain-1",
             "timeline_range": {
-              "start": 710000,
-              "end": 725000
+              "start": 740000,
+              "end": 755000
             },
             "easing": {
               "type": "linear"
@@ -5954,8 +6168,8 @@
             "from_clip": "chain-1",
             "to_clip": "chain-2",
             "timeline_range": {
-              "start": 730000,
-              "end": 745000
+              "start": 760000,
+              "end": 775000
             },
             "easing": {
               "type": "linear"
@@ -5969,8 +6183,8 @@
             "from_clip": "chain-2",
             "to_clip": "chain-3",
             "timeline_range": {
-              "start": 750000,
-              "end": 765000
+              "start": 780000,
+              "end": 795000
             },
             "easing": {
               "type": "linear"
@@ -5984,8 +6198,8 @@
             "from_clip": "chain-3",
             "to_clip": "chain-4",
             "timeline_range": {
-              "start": 770000,
-              "end": 785000
+              "start": 800000,
+              "end": 815000
             },
             "easing": {
               "type": "linear"
@@ -5999,8 +6213,8 @@
             "from_clip": "chain-4",
             "to_clip": "chain-5",
             "timeline_range": {
-              "start": 790000,
-              "end": 805000
+              "start": 820000,
+              "end": 835000
             },
             "easing": {
               "type": "linear"
@@ -6014,8 +6228,8 @@
             "from_clip": "chain-5",
             "to_clip": "chain-6",
             "timeline_range": {
-              "start": 810000,
-              "end": 825000
+              "start": 840000,
+              "end": 855000
             },
             "easing": {
               "type": "linear"
@@ -6029,8 +6243,8 @@
             "from_clip": "chain-6",
             "to_clip": "chain-7",
             "timeline_range": {
-              "start": 830000,
-              "end": 845000
+              "start": 860000,
+              "end": 875000
             },
             "easing": {
               "type": "linear"
@@ -6044,8 +6258,8 @@
             "from_clip": "chain-7",
             "to_clip": "chain-8",
             "timeline_range": {
-              "start": 850000,
-              "end": 865000
+              "start": 880000,
+              "end": 895000
             },
             "easing": {
               "type": "linear"
@@ -6059,8 +6273,8 @@
             "from_clip": "chain-8",
             "to_clip": "chain-9",
             "timeline_range": {
-              "start": 870000,
-              "end": 885000
+              "start": 900000,
+              "end": 915000
             },
             "easing": {
               "type": "linear"
@@ -6074,8 +6288,8 @@
             "from_clip": "chain-9",
             "to_clip": "chain-10",
             "timeline_range": {
-              "start": 890000,
-              "end": 905000
+              "start": 920000,
+              "end": 935000
             },
             "easing": {
               "type": "linear"
@@ -6089,8 +6303,8 @@
             "from_clip": "chain-10",
             "to_clip": "chain-11",
             "timeline_range": {
-              "start": 910000,
-              "end": 925000
+              "start": 940000,
+              "end": 955000
             },
             "easing": {
               "type": "linear"
@@ -6104,8 +6318,8 @@
             "from_clip": "chain-11",
             "to_clip": "chain-12",
             "timeline_range": {
-              "start": 930000,
-              "end": 945000
+              "start": 960000,
+              "end": 975000
             },
             "easing": {
               "type": "linear"
@@ -6119,8 +6333,8 @@
             "from_clip": "chain-12",
             "to_clip": "chain-13",
             "timeline_range": {
-              "start": 950000,
-              "end": 965000
+              "start": 980000,
+              "end": 995000
             },
             "easing": {
               "type": "linear"
@@ -6134,8 +6348,8 @@
             "from_clip": "chain-13",
             "to_clip": "chain-14",
             "timeline_range": {
-              "start": 970000,
-              "end": 985000
+              "start": 1000000,
+              "end": 1015000
             },
             "easing": {
               "type": "linear"
@@ -6149,8 +6363,8 @@
             "from_clip": "chain-14",
             "to_clip": "chain-15",
             "timeline_range": {
-              "start": 990000,
-              "end": 1005000
+              "start": 1020000,
+              "end": 1035000
             },
             "easing": {
               "type": "linear"
@@ -6164,8 +6378,8 @@
             "from_clip": "chain-15",
             "to_clip": "chain-16",
             "timeline_range": {
-              "start": 1010000,
-              "end": 1025000
+              "start": 1040000,
+              "end": 1055000
             },
             "easing": {
               "type": "linear"
@@ -6179,8 +6393,8 @@
             "from_clip": "chain-16",
             "to_clip": "chain-17",
             "timeline_range": {
-              "start": 1030000,
-              "end": 1045000
+              "start": 1060000,
+              "end": 1075000
             },
             "easing": {
               "type": "linear"
@@ -6194,8 +6408,8 @@
             "from_clip": "chain-17",
             "to_clip": "chain-18",
             "timeline_range": {
-              "start": 1050000,
-              "end": 1065000
+              "start": 1080000,
+              "end": 1095000
             },
             "easing": {
               "type": "linear"
@@ -6209,8 +6423,8 @@
             "from_clip": "chain-18",
             "to_clip": "chain-19",
             "timeline_range": {
-              "start": 1070000,
-              "end": 1085000
+              "start": 1100000,
+              "end": 1115000
             },
             "easing": {
               "type": "linear"
@@ -6224,8 +6438,8 @@
             "from_clip": "chain-19",
             "to_clip": "chain-20",
             "timeline_range": {
-              "start": 1090000,
-              "end": 1105000
+              "start": 1120000,
+              "end": 1135000
             },
             "easing": {
               "type": "linear"
@@ -6239,8 +6453,8 @@
             "from_clip": "chain-20",
             "to_clip": "chain-21",
             "timeline_range": {
-              "start": 1110000,
-              "end": 1125000
+              "start": 1140000,
+              "end": 1155000
             },
             "easing": {
               "type": "linear"
@@ -6254,8 +6468,8 @@
             "from_clip": "chain-21",
             "to_clip": "chain-22",
             "timeline_range": {
-              "start": 1130000,
-              "end": 1145000
+              "start": 1160000,
+              "end": 1175000
             },
             "easing": {
               "type": "linear"
@@ -6269,8 +6483,8 @@
             "from_clip": "chain-22",
             "to_clip": "chain-23",
             "timeline_range": {
-              "start": 1150000,
-              "end": 1165000
+              "start": 1180000,
+              "end": 1195000
             },
             "easing": {
               "type": "linear"
@@ -6284,8 +6498,8 @@
             "from_clip": "chain-23",
             "to_clip": "chain-24",
             "timeline_range": {
-              "start": 1170000,
-              "end": 1185000
+              "start": 1200000,
+              "end": 1215000
             },
             "easing": {
               "type": "linear"
@@ -6299,8 +6513,8 @@
             "from_clip": "chain-24",
             "to_clip": "chain-25",
             "timeline_range": {
-              "start": 1190000,
-              "end": 1205000
+              "start": 1220000,
+              "end": 1235000
             },
             "easing": {
               "type": "linear"
@@ -6314,8 +6528,8 @@
             "from_clip": "chain-25",
             "to_clip": "chain-26",
             "timeline_range": {
-              "start": 1210000,
-              "end": 1225000
+              "start": 1240000,
+              "end": 1255000
             },
             "easing": {
               "type": "linear"
@@ -6329,8 +6543,8 @@
             "from_clip": "chain-26",
             "to_clip": "chain-27",
             "timeline_range": {
-              "start": 1230000,
-              "end": 1245000
+              "start": 1260000,
+              "end": 1275000
             },
             "easing": {
               "type": "linear"
@@ -6344,8 +6558,8 @@
             "from_clip": "chain-27",
             "to_clip": "chain-28",
             "timeline_range": {
-              "start": 1250000,
-              "end": 1265000
+              "start": 1280000,
+              "end": 1295000
             },
             "easing": {
               "type": "linear"
@@ -6359,8 +6573,8 @@
             "from_clip": "chain-28",
             "to_clip": "chain-29",
             "timeline_range": {
-              "start": 1270000,
-              "end": 1285000
+              "start": 1300000,
+              "end": 1315000
             },
             "easing": {
               "type": "linear"
@@ -6374,8 +6588,8 @@
             "from_clip": "chain-29",
             "to_clip": "chain-30",
             "timeline_range": {
-              "start": 1290000,
-              "end": 1305000
+              "start": 1320000,
+              "end": 1335000
             },
             "easing": {
               "type": "linear"
@@ -6389,8 +6603,8 @@
             "from_clip": "chain-30",
             "to_clip": "chain-31",
             "timeline_range": {
-              "start": 1310000,
-              "end": 1325000
+              "start": 1340000,
+              "end": 1355000
             },
             "easing": {
               "type": "linear"
@@ -6404,8 +6618,8 @@
             "from_clip": "chain-31",
             "to_clip": "chain-32",
             "timeline_range": {
-              "start": 1330000,
-              "end": 1345000
+              "start": 1360000,
+              "end": 1375000
             },
             "easing": {
               "type": "linear"
@@ -6419,8 +6633,8 @@
             "from_clip": "chain-32",
             "to_clip": "chain-33",
             "timeline_range": {
-              "start": 1350000,
-              "end": 1365000
+              "start": 1380000,
+              "end": 1395000
             },
             "easing": {
               "type": "linear"
@@ -6434,8 +6648,8 @@
             "from_clip": "chain-33",
             "to_clip": "chain-34",
             "timeline_range": {
-              "start": 1370000,
-              "end": 1385000
+              "start": 1400000,
+              "end": 1415000
             },
             "easing": {
               "type": "linear"
@@ -6449,8 +6663,8 @@
             "from_clip": "chain-34",
             "to_clip": "chain-35",
             "timeline_range": {
-              "start": 1390000,
-              "end": 1405000
+              "start": 1420000,
+              "end": 1435000
             },
             "easing": {
               "type": "linear"
@@ -6464,8 +6678,8 @@
             "from_clip": "chain-35",
             "to_clip": "chain-36",
             "timeline_range": {
-              "start": 1410000,
-              "end": 1425000
+              "start": 1440000,
+              "end": 1455000
             },
             "easing": {
               "type": "linear"
@@ -6479,8 +6693,8 @@
             "from_clip": "chain-36",
             "to_clip": "chain-37",
             "timeline_range": {
-              "start": 1430000,
-              "end": 1445000
+              "start": 1460000,
+              "end": 1475000
             },
             "easing": {
               "type": "linear"
@@ -6494,8 +6708,8 @@
             "from_clip": "chain-37",
             "to_clip": "chain-38",
             "timeline_range": {
-              "start": 1450000,
-              "end": 1465000
+              "start": 1480000,
+              "end": 1495000
             },
             "easing": {
               "type": "linear"
@@ -6509,8 +6723,8 @@
             "from_clip": "chain-38",
             "to_clip": "chain-39",
             "timeline_range": {
-              "start": 1470000,
-              "end": 1485000
+              "start": 1500000,
+              "end": 1515000
             },
             "easing": {
               "type": "linear"
@@ -6524,8 +6738,8 @@
             "from_clip": "chain-39",
             "to_clip": "chain-40",
             "timeline_range": {
-              "start": 1490000,
-              "end": 1505000
+              "start": 1520000,
+              "end": 1535000
             },
             "easing": {
               "type": "linear"
@@ -6539,8 +6753,8 @@
             "from_clip": "chain-40",
             "to_clip": "chain-41",
             "timeline_range": {
-              "start": 1510000,
-              "end": 1525000
+              "start": 1540000,
+              "end": 1555000
             },
             "easing": {
               "type": "linear"
@@ -6554,8 +6768,8 @@
             "from_clip": "chain-41",
             "to_clip": "chain-42",
             "timeline_range": {
-              "start": 1530000,
-              "end": 1545000
+              "start": 1560000,
+              "end": 1575000
             },
             "easing": {
               "type": "linear"
@@ -6569,8 +6783,8 @@
             "from_clip": "chain-42",
             "to_clip": "chain-43",
             "timeline_range": {
-              "start": 1550000,
-              "end": 1565000
+              "start": 1580000,
+              "end": 1595000
             },
             "easing": {
               "type": "linear"
@@ -6584,8 +6798,8 @@
             "from_clip": "chain-43",
             "to_clip": "chain-44",
             "timeline_range": {
-              "start": 1570000,
-              "end": 1585000
+              "start": 1600000,
+              "end": 1615000
             },
             "easing": {
               "type": "linear"
@@ -6599,8 +6813,8 @@
             "from_clip": "chain-44",
             "to_clip": "chain-45",
             "timeline_range": {
-              "start": 1590000,
-              "end": 1605000
+              "start": 1620000,
+              "end": 1635000
             },
             "easing": {
               "type": "linear"
@@ -6614,8 +6828,8 @@
             "from_clip": "chain-45",
             "to_clip": "chain-46",
             "timeline_range": {
-              "start": 1610000,
-              "end": 1625000
+              "start": 1640000,
+              "end": 1655000
             },
             "easing": {
               "type": "linear"
@@ -6629,8 +6843,8 @@
             "from_clip": "chain-46",
             "to_clip": "chain-47",
             "timeline_range": {
-              "start": 1630000,
-              "end": 1645000
+              "start": 1660000,
+              "end": 1675000
             },
             "easing": {
               "type": "linear"
@@ -6644,8 +6858,8 @@
             "from_clip": "chain-47",
             "to_clip": "chain-48",
             "timeline_range": {
-              "start": 1650000,
-              "end": 1665000
+              "start": 1680000,
+              "end": 1695000
             },
             "easing": {
               "type": "linear"
@@ -6659,8 +6873,8 @@
             "from_clip": "chain-48",
             "to_clip": "chain-49",
             "timeline_range": {
-              "start": 1670000,
-              "end": 1685000
+              "start": 1700000,
+              "end": 1715000
             },
             "easing": {
               "type": "linear"
@@ -6674,8 +6888,8 @@
             "from_clip": "chain-49",
             "to_clip": "chain-50",
             "timeline_range": {
-              "start": 1690000,
-              "end": 1705000
+              "start": 1720000,
+              "end": 1735000
             },
             "easing": {
               "type": "linear"
@@ -6689,8 +6903,8 @@
             "from_clip": "chain-50",
             "to_clip": "chain-51",
             "timeline_range": {
-              "start": 1710000,
-              "end": 1725000
+              "start": 1740000,
+              "end": 1755000
             },
             "easing": {
               "type": "linear"
@@ -6704,8 +6918,8 @@
             "from_clip": "chain-51",
             "to_clip": "chain-52",
             "timeline_range": {
-              "start": 1730000,
-              "end": 1745000
+              "start": 1760000,
+              "end": 1775000
             },
             "easing": {
               "type": "linear"
@@ -6719,8 +6933,8 @@
             "from_clip": "chain-52",
             "to_clip": "chain-53",
             "timeline_range": {
-              "start": 1750000,
-              "end": 1765000
+              "start": 1780000,
+              "end": 1795000
             },
             "easing": {
               "type": "linear"
@@ -6734,8 +6948,8 @@
             "from_clip": "chain-53",
             "to_clip": "chain-54",
             "timeline_range": {
-              "start": 1770000,
-              "end": 1785000
+              "start": 1800000,
+              "end": 1815000
             },
             "easing": {
               "type": "linear"
@@ -6749,8 +6963,8 @@
             "from_clip": "chain-54",
             "to_clip": "chain-55",
             "timeline_range": {
-              "start": 1790000,
-              "end": 1805000
+              "start": 1820000,
+              "end": 1835000
             },
             "easing": {
               "type": "linear"
@@ -6764,8 +6978,8 @@
             "from_clip": "chain-55",
             "to_clip": "chain-56",
             "timeline_range": {
-              "start": 1810000,
-              "end": 1825000
+              "start": 1840000,
+              "end": 1855000
             },
             "easing": {
               "type": "linear"
@@ -6779,8 +6993,8 @@
             "from_clip": "chain-56",
             "to_clip": "chain-57",
             "timeline_range": {
-              "start": 1830000,
-              "end": 1845000
+              "start": 1860000,
+              "end": 1875000
             },
             "easing": {
               "type": "linear"
@@ -6794,8 +7008,8 @@
             "from_clip": "chain-57",
             "to_clip": "chain-58",
             "timeline_range": {
-              "start": 1850000,
-              "end": 1865000
+              "start": 1880000,
+              "end": 1895000
             },
             "easing": {
               "type": "linear"
@@ -6809,8 +7023,8 @@
             "from_clip": "chain-58",
             "to_clip": "chain-59",
             "timeline_range": {
-              "start": 1870000,
-              "end": 1885000
+              "start": 1900000,
+              "end": 1915000
             },
             "easing": {
               "type": "linear"
@@ -6824,8 +7038,8 @@
             "from_clip": "chain-59",
             "to_clip": "chain-60",
             "timeline_range": {
-              "start": 1890000,
-              "end": 1905000
+              "start": 1920000,
+              "end": 1935000
             },
             "easing": {
               "type": "linear"
@@ -6839,8 +7053,8 @@
             "from_clip": "chain-60",
             "to_clip": "chain-61",
             "timeline_range": {
-              "start": 1910000,
-              "end": 1925000
+              "start": 1940000,
+              "end": 1955000
             },
             "easing": {
               "type": "linear"
@@ -6854,8 +7068,8 @@
             "from_clip": "chain-61",
             "to_clip": "chain-62",
             "timeline_range": {
-              "start": 1930000,
-              "end": 1945000
+              "start": 1960000,
+              "end": 1975000
             },
             "easing": {
               "type": "linear"
@@ -6869,8 +7083,8 @@
             "from_clip": "chain-62",
             "to_clip": "chain-63",
             "timeline_range": {
-              "start": 1950000,
-              "end": 1965000
+              "start": 1980000,
+              "end": 1995000
             },
             "easing": {
               "type": "linear"
@@ -6884,8 +7098,8 @@
             "from_clip": "chain-63",
             "to_clip": "chain-64",
             "timeline_range": {
-              "start": 1970000,
-              "end": 1985000
+              "start": 2000000,
+              "end": 2015000
             },
             "easing": {
               "type": "linear"
@@ -6899,8 +7113,8 @@
             "from_clip": "chain-64",
             "to_clip": "chain-65",
             "timeline_range": {
-              "start": 1990000,
-              "end": 2005000
+              "start": 2020000,
+              "end": 2035000
             },
             "easing": {
               "type": "linear"
@@ -6914,8 +7128,8 @@
             "from_clip": "chain-65",
             "to_clip": "chain-66",
             "timeline_range": {
-              "start": 2010000,
-              "end": 2025000
+              "start": 2040000,
+              "end": 2055000
             },
             "easing": {
               "type": "linear"
@@ -6929,8 +7143,8 @@
             "from_clip": "chain-66",
             "to_clip": "chain-67",
             "timeline_range": {
-              "start": 2030000,
-              "end": 2045000
+              "start": 2060000,
+              "end": 2075000
             },
             "easing": {
               "type": "linear"
@@ -6944,8 +7158,8 @@
             "from_clip": "chain-67",
             "to_clip": "chain-68",
             "timeline_range": {
-              "start": 2050000,
-              "end": 2065000
+              "start": 2080000,
+              "end": 2095000
             },
             "easing": {
               "type": "linear"
@@ -6959,8 +7173,8 @@
             "from_clip": "chain-68",
             "to_clip": "chain-69",
             "timeline_range": {
-              "start": 2070000,
-              "end": 2085000
+              "start": 2100000,
+              "end": 2115000
             },
             "easing": {
               "type": "linear"
@@ -6974,8 +7188,8 @@
             "from_clip": "chain-69",
             "to_clip": "chain-70",
             "timeline_range": {
-              "start": 2090000,
-              "end": 2105000
+              "start": 2120000,
+              "end": 2135000
             },
             "easing": {
               "type": "linear"
@@ -6989,8 +7203,8 @@
             "from_clip": "chain-70",
             "to_clip": "chain-71",
             "timeline_range": {
-              "start": 2110000,
-              "end": 2125000
+              "start": 2140000,
+              "end": 2155000
             },
             "easing": {
               "type": "linear"
@@ -7004,8 +7218,8 @@
             "from_clip": "chain-71",
             "to_clip": "chain-72",
             "timeline_range": {
-              "start": 2130000,
-              "end": 2145000
+              "start": 2160000,
+              "end": 2175000
             },
             "easing": {
               "type": "linear"
@@ -7019,8 +7233,8 @@
             "from_clip": "chain-72",
             "to_clip": "chain-73",
             "timeline_range": {
-              "start": 2150000,
-              "end": 2165000
+              "start": 2180000,
+              "end": 2195000
             },
             "easing": {
               "type": "linear"
@@ -7034,8 +7248,8 @@
             "from_clip": "chain-73",
             "to_clip": "chain-74",
             "timeline_range": {
-              "start": 2170000,
-              "end": 2185000
+              "start": 2200000,
+              "end": 2215000
             },
             "easing": {
               "type": "linear"
@@ -7049,8 +7263,8 @@
             "from_clip": "chain-74",
             "to_clip": "chain-75",
             "timeline_range": {
-              "start": 2190000,
-              "end": 2205000
+              "start": 2220000,
+              "end": 2235000
             },
             "easing": {
               "type": "linear"
@@ -7064,8 +7278,8 @@
             "from_clip": "chain-75",
             "to_clip": "chain-76",
             "timeline_range": {
-              "start": 2210000,
-              "end": 2225000
+              "start": 2240000,
+              "end": 2255000
             },
             "easing": {
               "type": "linear"
@@ -7079,8 +7293,8 @@
             "from_clip": "chain-76",
             "to_clip": "chain-77",
             "timeline_range": {
-              "start": 2230000,
-              "end": 2245000
+              "start": 2260000,
+              "end": 2275000
             },
             "easing": {
               "type": "linear"
@@ -7094,8 +7308,8 @@
             "from_clip": "chain-77",
             "to_clip": "chain-78",
             "timeline_range": {
-              "start": 2250000,
-              "end": 2265000
+              "start": 2280000,
+              "end": 2295000
             },
             "easing": {
               "type": "linear"
@@ -7109,8 +7323,8 @@
             "from_clip": "chain-78",
             "to_clip": "chain-79",
             "timeline_range": {
-              "start": 2270000,
-              "end": 2285000
+              "start": 2300000,
+              "end": 2315000
             },
             "easing": {
               "type": "linear"
@@ -7124,8 +7338,8 @@
             "from_clip": "chain-79",
             "to_clip": "chain-80",
             "timeline_range": {
-              "start": 2290000,
-              "end": 2305000
+              "start": 2320000,
+              "end": 2335000
             },
             "easing": {
               "type": "linear"
@@ -7139,8 +7353,8 @@
             "from_clip": "chain-80",
             "to_clip": "chain-81",
             "timeline_range": {
-              "start": 2310000,
-              "end": 2325000
+              "start": 2340000,
+              "end": 2355000
             },
             "easing": {
               "type": "linear"
@@ -7154,8 +7368,8 @@
             "from_clip": "chain-81",
             "to_clip": "chain-82",
             "timeline_range": {
-              "start": 2330000,
-              "end": 2345000
+              "start": 2360000,
+              "end": 2375000
             },
             "easing": {
               "type": "linear"
@@ -7169,8 +7383,8 @@
             "from_clip": "chain-82",
             "to_clip": "chain-83",
             "timeline_range": {
-              "start": 2350000,
-              "end": 2365000
+              "start": 2380000,
+              "end": 2395000
             },
             "easing": {
               "type": "linear"
@@ -7184,8 +7398,8 @@
             "from_clip": "chain-83",
             "to_clip": "chain-84",
             "timeline_range": {
-              "start": 2370000,
-              "end": 2385000
+              "start": 2400000,
+              "end": 2415000
             },
             "easing": {
               "type": "linear"
@@ -7199,8 +7413,8 @@
             "from_clip": "chain-84",
             "to_clip": "chain-85",
             "timeline_range": {
-              "start": 2390000,
-              "end": 2405000
+              "start": 2420000,
+              "end": 2435000
             },
             "easing": {
               "type": "linear"
@@ -7214,8 +7428,8 @@
             "from_clip": "chain-85",
             "to_clip": "chain-86",
             "timeline_range": {
-              "start": 2410000,
-              "end": 2425000
+              "start": 2440000,
+              "end": 2455000
             },
             "easing": {
               "type": "linear"
@@ -7229,8 +7443,8 @@
             "from_clip": "chain-86",
             "to_clip": "chain-87",
             "timeline_range": {
-              "start": 2430000,
-              "end": 2445000
+              "start": 2460000,
+              "end": 2475000
             },
             "easing": {
               "type": "linear"
@@ -7244,8 +7458,8 @@
             "from_clip": "chain-87",
             "to_clip": "chain-88",
             "timeline_range": {
-              "start": 2450000,
-              "end": 2465000
+              "start": 2480000,
+              "end": 2495000
             },
             "easing": {
               "type": "linear"
@@ -7268,8 +7482,8 @@
             "from_clip": "chain-88",
             "to_clip": "chain-89",
             "timeline_range": {
-              "start": 2470000,
-              "end": 2485000
+              "start": 2500000,
+              "end": 2515000
             },
             "easing": {
               "type": "linear"
@@ -7283,8 +7497,8 @@
             "from_clip": "chain-89",
             "to_clip": "chain-90",
             "timeline_range": {
-              "start": 2490000,
-              "end": 2505000
+              "start": 2520000,
+              "end": 2535000
             },
             "easing": {
               "type": "linear"
@@ -7298,8 +7512,8 @@
             "from_clip": "chain-90",
             "to_clip": "chain-91",
             "timeline_range": {
-              "start": 2510000,
-              "end": 2525000
+              "start": 2540000,
+              "end": 2555000
             },
             "easing": {
               "type": "linear"
@@ -7322,8 +7536,8 @@
             "from_clip": "chain-91",
             "to_clip": "chain-92",
             "timeline_range": {
-              "start": 2530000,
-              "end": 2545000
+              "start": 2560000,
+              "end": 2575000
             },
             "easing": {
               "type": "linear"
@@ -7337,8 +7551,8 @@
             "from_clip": "chain-92",
             "to_clip": "chain-93",
             "timeline_range": {
-              "start": 2550000,
-              "end": 2565000
+              "start": 2580000,
+              "end": 2595000
             },
             "easing": {
               "type": "linear"
@@ -7352,8 +7566,8 @@
             "from_clip": "chain-93",
             "to_clip": "chain-94",
             "timeline_range": {
-              "start": 2570000,
-              "end": 2585000
+              "start": 2600000,
+              "end": 2615000
             },
             "easing": {
               "type": "linear"
@@ -7367,8 +7581,8 @@
             "from_clip": "chain-94",
             "to_clip": "chain-95",
             "timeline_range": {
-              "start": 2590000,
-              "end": 2605000
+              "start": 2620000,
+              "end": 2635000
             },
             "easing": {
               "type": "linear"
@@ -7382,8 +7596,8 @@
             "from_clip": "chain-95",
             "to_clip": "chain-96",
             "timeline_range": {
-              "start": 2610000,
-              "end": 2625000
+              "start": 2640000,
+              "end": 2655000
             },
             "easing": {
               "type": "linear"
@@ -7397,8 +7611,8 @@
             "from_clip": "chain-96",
             "to_clip": "chain-97",
             "timeline_range": {
-              "start": 2630000,
-              "end": 2645000
+              "start": 2660000,
+              "end": 2675000
             },
             "easing": {
               "type": "linear"
@@ -7412,8 +7626,8 @@
             "from_clip": "chain-97",
             "to_clip": "chain-98",
             "timeline_range": {
-              "start": 2650000,
-              "end": 2665000
+              "start": 2680000,
+              "end": 2695000
             },
             "easing": {
               "type": "linear"
@@ -7427,8 +7641,8 @@
             "from_clip": "chain-98",
             "to_clip": "chain-99",
             "timeline_range": {
-              "start": 2670000,
-              "end": 2685000
+              "start": 2700000,
+              "end": 2715000
             },
             "easing": {
               "type": "linear"
@@ -7442,8 +7656,8 @@
             "from_clip": "chain-99",
             "to_clip": "chain-100",
             "timeline_range": {
-              "start": 2690000,
-              "end": 2705000
+              "start": 2720000,
+              "end": 2735000
             },
             "easing": {
               "type": "linear"
@@ -7466,8 +7680,8 @@
             "from_clip": "chain-100",
             "to_clip": "chain-101",
             "timeline_range": {
-              "start": 2710000,
-              "end": 2725000
+              "start": 2740000,
+              "end": 2755000
             },
             "easing": {
               "type": "linear"
@@ -7481,8 +7695,8 @@
             "from_clip": "chain-101",
             "to_clip": "chain-102",
             "timeline_range": {
-              "start": 2730000,
-              "end": 2745000
+              "start": 2760000,
+              "end": 2775000
             },
             "easing": {
               "type": "linear"
@@ -7496,8 +7710,8 @@
             "from_clip": "chain-102",
             "to_clip": "chain-103",
             "timeline_range": {
-              "start": 2750000,
-              "end": 2765000
+              "start": 2780000,
+              "end": 2795000
             },
             "easing": {
               "type": "linear"
@@ -7511,8 +7725,8 @@
             "from_clip": "chain-103",
             "to_clip": "chain-104",
             "timeline_range": {
-              "start": 2770000,
-              "end": 2785000
+              "start": 2800000,
+              "end": 2815000
             },
             "easing": {
               "type": "linear"
@@ -7526,8 +7740,8 @@
             "from_clip": "chain-104",
             "to_clip": "chain-105",
             "timeline_range": {
-              "start": 2790000,
-              "end": 2805000
+              "start": 2820000,
+              "end": 2835000
             },
             "easing": {
               "type": "linear"
@@ -7541,8 +7755,8 @@
             "from_clip": "chain-105",
             "to_clip": "chain-106",
             "timeline_range": {
-              "start": 2810000,
-              "end": 2825000
+              "start": 2840000,
+              "end": 2855000
             },
             "easing": {
               "type": "linear"
@@ -7556,8 +7770,8 @@
             "from_clip": "chain-106",
             "to_clip": "chain-107",
             "timeline_range": {
-              "start": 2830000,
-              "end": 2845000
+              "start": 2860000,
+              "end": 2875000
             },
             "easing": {
               "type": "linear"
@@ -7571,8 +7785,8 @@
             "from_clip": "chain-107",
             "to_clip": "chain-108",
             "timeline_range": {
-              "start": 2850000,
-              "end": 2865000
+              "start": 2880000,
+              "end": 2895000
             },
             "easing": {
               "type": "linear"
@@ -7586,8 +7800,8 @@
             "from_clip": "chain-108",
             "to_clip": "chain-109",
             "timeline_range": {
-              "start": 2870000,
-              "end": 2885000
+              "start": 2900000,
+              "end": 2915000
             },
             "easing": {
               "type": "linear"
@@ -7601,8 +7815,8 @@
             "from_clip": "chain-109",
             "to_clip": "chain-110",
             "timeline_range": {
-              "start": 2890000,
-              "end": 2905000
+              "start": 2920000,
+              "end": 2935000
             },
             "easing": {
               "type": "linear"
@@ -7616,8 +7830,8 @@
             "from_clip": "chain-110",
             "to_clip": "chain-111",
             "timeline_range": {
-              "start": 2910000,
-              "end": 2925000
+              "start": 2940000,
+              "end": 2955000
             },
             "easing": {
               "type": "linear"
@@ -7631,8 +7845,8 @@
             "from_clip": "chain-111",
             "to_clip": "chain-112",
             "timeline_range": {
-              "start": 2930000,
-              "end": 2945000
+              "start": 2960000,
+              "end": 2975000
             },
             "easing": {
               "type": "linear"
@@ -7646,8 +7860,8 @@
             "from_clip": "chain-112",
             "to_clip": "chain-113",
             "timeline_range": {
-              "start": 2950000,
-              "end": 2965000
+              "start": 2980000,
+              "end": 2995000
             },
             "easing": {
               "type": "linear"
@@ -7661,8 +7875,8 @@
             "from_clip": "chain-113",
             "to_clip": "chain-114",
             "timeline_range": {
-              "start": 2970000,
-              "end": 2985000
+              "start": 3000000,
+              "end": 3015000
             },
             "easing": {
               "type": "linear"
@@ -7676,8 +7890,8 @@
             "from_clip": "chain-114",
             "to_clip": "chain-115",
             "timeline_range": {
-              "start": 2990000,
-              "end": 3005000
+              "start": 3020000,
+              "end": 3035000
             },
             "easing": {
               "type": "linear"
@@ -7691,8 +7905,8 @@
             "from_clip": "chain-115",
             "to_clip": "chain-116",
             "timeline_range": {
-              "start": 3010000,
-              "end": 3025000
+              "start": 3040000,
+              "end": 3055000
             },
             "easing": {
               "type": "linear"
@@ -7706,8 +7920,8 @@
             "from_clip": "chain-116",
             "to_clip": "chain-117",
             "timeline_range": {
-              "start": 3030000,
-              "end": 3045000
+              "start": 3060000,
+              "end": 3075000
             },
             "easing": {
               "type": "linear"
@@ -7721,8 +7935,8 @@
             "from_clip": "chain-117",
             "to_clip": "chain-118",
             "timeline_range": {
-              "start": 3050000,
-              "end": 3065000
+              "start": 3080000,
+              "end": 3095000
             },
             "easing": {
               "type": "linear"
@@ -7736,8 +7950,8 @@
             "from_clip": "chain-118",
             "to_clip": "chain-119",
             "timeline_range": {
-              "start": 3070000,
-              "end": 3085000
+              "start": 3100000,
+              "end": 3115000
             },
             "easing": {
               "type": "linear"
@@ -7751,8 +7965,8 @@
             "from_clip": "chain-119",
             "to_clip": "chain-120",
             "timeline_range": {
-              "start": 3090000,
-              "end": 3105000
+              "start": 3120000,
+              "end": 3135000
             },
             "easing": {
               "type": "linear"
@@ -7766,8 +7980,8 @@
             "from_clip": "chain-120",
             "to_clip": "chain-121",
             "timeline_range": {
-              "start": 3110000,
-              "end": 3125000
+              "start": 3140000,
+              "end": 3155000
             },
             "easing": {
               "type": "linear"
@@ -7781,8 +7995,8 @@
             "from_clip": "chain-121",
             "to_clip": "chain-122",
             "timeline_range": {
-              "start": 3130000,
-              "end": 3145000
+              "start": 3160000,
+              "end": 3175000
             },
             "easing": {
               "type": "linear"

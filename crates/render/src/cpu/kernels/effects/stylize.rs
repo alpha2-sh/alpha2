@@ -28,6 +28,8 @@ pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
         "alpha2.effect.light-leak" => &LightLeak,
         "alpha2.effect.letterbox" => &Letterbox,
         "alpha2.effect.oil-paint" => &OilPaint,
+        "alpha2.effect.lens-flare" => &LensFlare,
+        "alpha2.effect.light-sweep" => &LightSweep,
         _ => return None,
     })
 }
@@ -718,6 +720,145 @@ impl CpuKernel for OilPaint {
                 total += weight;
             }
             weighted.map(|value| value / total)
+        });
+    }
+}
+
+struct Ghost {
+    along: f32,
+    radius: f32,
+    weight: f32,
+    tint: [f32; 3],
+}
+
+const fn ghost(along: f32, radius: f32, weight: f32, tint: [f32; 3]) -> Ghost {
+    Ghost {
+        along,
+        radius,
+        weight,
+        tint,
+    }
+}
+
+/// Mirrors the ghosts of lens-flare.wgsl, in its order.
+const LENS_FLARE_GHOSTS: [Ghost; 8] = [
+    ghost(0.35, 0.1, 0.3, [1.0, 0.8, 0.5]),
+    ghost(0.65, 0.2, 0.15, [0.6, 1.0, 0.7]),
+    ghost(1.2, 0.08, 0.35, [0.6, 0.8, 1.0]),
+    ghost(1.45, 0.28, 0.12, [1.0, 0.6, 0.8]),
+    ghost(1.7, 0.14, 0.22, [0.8, 1.0, 0.6]),
+    ghost(2.0, 0.4, 0.08, [0.5, 0.7, 1.0]),
+    ghost(2.4, 0.18, 0.18, [1.0, 0.7, 0.4]),
+    ghost(2.9, 0.56, 0.06, [0.7, 0.6, 1.0]),
+];
+
+/// Mirrors `lens_flare_ghost`.
+fn lens_flare_ghost(
+    p: [f32; 2],
+    axis: [f32; 2],
+    along: f32,
+    radius: f32,
+    count: f32,
+    index: f32,
+) -> f32 {
+    let weight = (count - index).clamp(0.0, 1.0);
+    let dx = p[0] - axis[0] * along;
+    let dy = p[1] - axis[1] * along;
+    let distance = (dx * dx + dy * dy).sqrt();
+    weight * (1.0 - builtin_smoothstep(radius * 0.5, radius, distance))
+}
+
+/// lens-flare.wgsl.
+struct LensFlare;
+
+impl CpuKernel for LensFlare {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        context.source_a.bounds()
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+        let aspect = aspect(context);
+        let center = context.vec2("center");
+        let axis = [(0.5 - center[0]) * aspect[0], (0.5 - center[1]) * aspect[1]];
+        let s = context.float("size");
+        let streak = context.float("streak");
+        let count = context.float("ghosts");
+        let color = context.vec4("color");
+        let gain = context.float("intensity") * color[3];
+        effect_row(context, y, x0, out, |_, uv, src| {
+            let p = [
+                (uv[0] - center[0]) * aspect[0],
+                (uv[1] - center[1]) * aspect[1],
+            ];
+            let squared = p[0] * p[0] + p[1] * p[1];
+            let core = libm::expf(-squared / (0.0016 * s * s));
+            let halo = 0.4 * libm::expf(-squared / (0.09 * s * s));
+            let ring_offset = (squared.sqrt() - 0.6 * s) / (0.03 * s);
+            let ring = 0.12 * libm::expf(-ring_offset * ring_offset);
+            let thin = p[1] / (0.01 * s);
+            let streak = streak * libm::expf(-p[0].abs() / (1.5 * s)) * libm::expf(-thin * thin);
+            let mut ghosts = [0.0_f32; 3];
+            for (index, ghost) in LENS_FLARE_GHOSTS.iter().enumerate() {
+                let shape =
+                    lens_flare_ghost(p, axis, ghost.along, ghost.radius * s, count, index as f32);
+                let lit = ghost.weight * shape;
+                for (sum, tint) in ghosts.iter_mut().zip(ghost.tint) {
+                    *sum += tint * lit;
+                }
+            }
+            let glow = core + halo + ring + streak;
+            let rgb = straight(src, 0.0001);
+            let screened = [0, 1, 2].map(|c| {
+                let flare = saturate(color[c] * (glow + ghosts[c]) * gain);
+                1.0 - (1.0 - rgb[c]) * (1.0 - flare)
+            });
+            output(screened, src[3])
+        });
+    }
+}
+
+/// light-sweep.wgsl.
+struct LightSweep;
+
+impl CpuKernel for LightSweep {
+    fn bounds(&self, context: &KernelContext<'_>) -> PixelBox {
+        context.source_a.bounds()
+    }
+
+    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+        let aspect = aspect(context);
+        let turned = context.float("angle").to_radians();
+        let normal = [libm::cosf(turned), libm::sinf(turned)];
+        let center = context.vec2("center");
+        let half_width = context.float("width") * 0.5;
+        let shape = context.choice("shape");
+        let footprint = (normal[0].abs() + normal[1].abs()) / context.resolution()[1];
+        let thickness = context.float("edge_thickness");
+        let reach = [thickness / aspect[0], thickness / aspect[1]];
+        let intensity = context.float("intensity");
+        let edge_intensity = context.float("edge_intensity");
+        let color = context.vec4("color");
+        effect_row(context, y, x0, out, |_, uv, src| {
+            let offset = [
+                (uv[0] - center[0]) * aspect[0],
+                (uv[1] - center[1]) * aspect[1],
+            ];
+            let across = (offset[0] * normal[0] + offset[1] * normal[1]).abs();
+            let mut band = (1.0 - across / half_width).max(0.0);
+            if shape == 1 {
+                band = band * band * (3.0 - 2.0 * band);
+            } else if shape == 2 {
+                band = saturate((half_width - across) / footprint + 0.5);
+            }
+            let alpha = |du: f32, dv: f32| context.sample_src([uv[0] + du, uv[1] + dv])[3];
+            let inner = alpha(reach[0], 0.0)
+                .min(alpha(-reach[0], 0.0))
+                .min(alpha(0.0, reach[1]).min(alpha(0.0, -reach[1])));
+            let edge = saturate(src[3] - inner);
+            let strength = band * (intensity + edge_intensity * edge) * color[3];
+            let rgb = straight(src, 0.0001);
+            output([0, 1, 2].map(|c| rgb[c] + color[c] * strength), src[3])
         });
     }
 }
