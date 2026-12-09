@@ -6,8 +6,8 @@
 
 use crate::time_curve::Motion;
 use alpha2_model::{
-    Clip, ClipId, DataAnchor, DataBinding, DataInterpolation, DataKind, DataSamples, DataSet,
-    DataSetId, DataSpace, DataValues, DataVia, NodeId, Project, TimeMap, Vec2,
+    Clip, ClipId, DataAnchor, DataBinding, DataInterpolation, DataKind, DataMeasure, DataSamples,
+    DataSet, DataSetId, DataSpace, DataValues, DataVia, NodeId, Project, TimeMap, Vec2,
 };
 use alpha2_time::MediaTime;
 use std::collections::HashMap;
@@ -480,13 +480,21 @@ pub fn bound_vec2(
                     let aspect = context.canvas_aspect();
                     let picture = scope.index.picture_sizes[index]
                         .map_or(Vec2::new(1.0, 1.0), |size| contained_picture(size, aspect));
-                    let layer = picture_to_layer(point, picture);
-                    match (space, &binding.via) {
+                    let canvas_clip = match (space, &binding.via) {
                         (DataSpace::Canvas, Some(DataVia::Clip(clip))) => {
-                            let clip = scope.index.clip(scope.project, clip)?;
-                            layer_to_canvas(clip, layer, time, context)
+                            Some(scope.index.clip(scope.project, clip)?)
                         }
-                        _ => layer,
+                        _ => None,
+                    };
+                    match (binding.measure, canvas_clip) {
+                        (DataMeasure::Position, None) => picture_to_layer(point, picture),
+                        (DataMeasure::Position, Some(clip)) => {
+                            layer_to_canvas(clip, picture_to_layer(point, picture), time, context)
+                        }
+                        (DataMeasure::Extent, None) => extent_on_layer(point, picture),
+                        (DataMeasure::Extent, Some(clip)) => {
+                            extent_on_canvas(clip, extent_on_layer(point, picture), time, context)
+                        }
                     }
                 }
             };
@@ -495,6 +503,32 @@ pub fn bound_vec2(
         }
         DataValues::Similarity(_) | DataValues::Words(_) | DataValues::Intervals(_) => None,
     }
+}
+
+/// A width and height normalized to the displayed picture, in the normalized units of the layer
+/// the picture is contain-fitted into.
+fn extent_on_layer(extent: Vec2, picture: Vec2) -> Vec2 {
+    Vec2::new(
+        finite(f64::from(extent.x) * f64::from(picture.x)),
+        finite(f64::from(extent.y) * f64::from(picture.y)),
+    )
+}
+
+/// A width and height of `clip`'s layer at `time` in normalized canvas units: scaled by the
+/// absolute scale of its correction and of its evaluated visual, never rotated.
+fn extent_on_canvas(
+    clip: &Clip,
+    extent: Vec2,
+    time: MediaTime,
+    context: &SampleContext<'_>,
+) -> Vec2 {
+    let corrected = correction_at(clip, time, context)
+        .map_or(1.0, |correction| f64::from(correction.scale).abs());
+    let visual = crate::sample_visual(&clip.visual, time, context.canvas_aspect(), context);
+    Vec2::new(
+        finite(f64::from(extent.x) * corrected * f64::from(visual.scale.x).abs()),
+        finite(f64::from(extent.y) * corrected * f64::from(visual.scale.y).abs()),
+    )
 }
 
 /// A point of `clip`'s layer at `time` in normalized canvas coordinates: through its correction,

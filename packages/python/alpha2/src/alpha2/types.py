@@ -467,6 +467,9 @@ COLOR_RANGE_VALUES: tuple[ColorRange, ...] = ("limited", "full")
 DATA_INTERPOLATION_VALUES: tuple[DataInterpolation, ...] = ("hold", "linear")
 """Every `DataInterpolation`, in the model's order."""
 
+DATA_MEASURE_VALUES: tuple[DataMeasure, ...] = ("position", "extent")
+"""Every `DataMeasure`, in the model's order."""
+
 DATA_SPACE_VALUES: tuple[DataSpace, ...] = ("picture", "canvas")
 """Every `DataSpace`, in the model's order."""
 
@@ -661,6 +664,10 @@ class AnimatedData(TypedDict):
     """The channel followed."""
     data: DataSetId
     """The data set, a `points` or `scalars` one."""
+    measure: NotRequired[DataMeasure]
+    """Whether a point is read as a position or as a width and height (points only; an extent
+    takes no `offset`).
+    """
     mode: Literal["data"]
     offset: NotRequired[list[float] | None]
     """`[x, y]` added after the space mapping, in that space's normalized units (points only)."""
@@ -756,6 +763,10 @@ class AnimatedPointData(TypedDict):
     """The channel followed."""
     data: DataSetId
     """The data set, a `points` or `scalars` one."""
+    measure: NotRequired[DataMeasure]
+    """Whether a point is read as a position or as a width and height (points only; an extent
+    takes no `offset`).
+    """
     mode: Literal["data"]
     offset: NotRequired[list[float] | None]
     """`[x, y]` added after the space mapping, in that space's normalized units (points only)."""
@@ -1517,6 +1528,10 @@ class DataInterval(TypedDict):
     """A free, finite score of at most `MAX_DATA_SCALAR` in magnitude; edit operations ignore it."""
     start: MediaTime
     """When it starts, in ticks on the anchor's clock."""
+
+
+DataMeasure: TypeAlias = Literal["position", "extent"]
+"""What a bound point is read as."""
 
 
 class DataRemap(TypedDict):

@@ -42,6 +42,7 @@ from .types import (
     CompositionNode,
     CorrectionRef,
     Dash,
+    DataMeasure,
     DataRemap,
     DataSetId,
     DataSpace,

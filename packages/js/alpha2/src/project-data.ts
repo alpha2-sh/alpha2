@@ -909,6 +909,10 @@ export function dataProblems(
       return "has `offset` where it does not apply";
     if (!points && binding.space != null)
       return "has `space` where it does not apply";
+    if (binding.measure === "extent") {
+      if (!points) return "has `measure` where it does not apply";
+      if (offset != null) return "has `offset` where it does not apply";
+    }
     const anchor = isRecord(set.anchor) ? set.anchor : {};
     if (
       clock.kind === "picture" ||

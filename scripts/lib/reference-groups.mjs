@@ -242,6 +242,7 @@ export const PROJECT_REFERENCE = {
         "DataAnchor",
         "DataVia",
         "DataSpace",
+        "DataMeasure",
         "DataRemap",
         "DataInterpolation",
         "DataInterval",

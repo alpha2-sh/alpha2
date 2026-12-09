@@ -103,6 +103,7 @@ export const PROJECT_SHAPE: unknown = {
           properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
+            measure: { $ref: "#/$defs/DataMeasure" },
             mode: { const: "data", type: "string" },
             offset: {
               items: { format: "float", type: "number" },
@@ -164,6 +165,7 @@ export const PROJECT_SHAPE: unknown = {
           properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
+            measure: { $ref: "#/$defs/DataMeasure" },
             mode: { const: "data", type: "string" },
             offset: {
               items: { format: "float", type: "number" },
@@ -225,6 +227,7 @@ export const PROJECT_SHAPE: unknown = {
           properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
+            measure: { $ref: "#/$defs/DataMeasure" },
             mode: { const: "data", type: "string" },
             offset: {
               items: { format: "float", type: "number" },
@@ -272,6 +275,7 @@ export const PROJECT_SHAPE: unknown = {
           properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
+            measure: { $ref: "#/$defs/DataMeasure" },
             mode: { const: "data", type: "string" },
             offset: {
               items: { format: "float", type: "number" },
@@ -945,6 +949,12 @@ export const PROJECT_SHAPE: unknown = {
       },
       required: ["start", "end"],
       type: "object",
+    },
+    DataMeasure: {
+      oneOf: [
+        { const: "position", type: "string" },
+        { const: "extent", type: "string" },
+      ],
     },
     DataRemap: {
       additionalProperties: false,

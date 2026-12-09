@@ -323,6 +323,7 @@
                 "Extrapolation",
                 "Keyframe",
                 "DataSetId",
+                "DataMeasure",
                 "DataRemap",
                 "DataSpace",
                 "DataVia",
@@ -376,6 +377,7 @@
                 "Animated",
                 "PathVertex",
                 "DataSetId",
+                "DataMeasure",
                 "DataRemap",
                 "DataSpace",
                 "DataVia"
@@ -1291,6 +1293,11 @@
             {
               "name": "DataSpace",
               "summary": "Where a bound point is read.",
+              "refers_to": []
+            },
+            {
+              "name": "DataMeasure",
+              "summary": "What a bound point is read as.",
               "refers_to": []
             },
             {

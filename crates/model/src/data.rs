@@ -679,6 +679,10 @@ pub struct DataBinding {
     /// A linear map of the value (scalars only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remap: Option<DataRemap>,
+    /// Whether a point is read as a position or as a width and height (points only; an extent
+    /// takes no `offset`).
+    #[serde(default, skip_serializing_if = "DataMeasure::is_position")]
+    pub measure: DataMeasure,
 }
 
 /// The reader whose clock maps time onto a source-anchored data set.
@@ -707,6 +711,28 @@ pub enum DataSpace {
     /// Normalized canvas coordinates through the `via` clip's presentation and evaluated
     /// visual: another clip's position.
     Canvas,
+}
+
+/// What a bound point is read as.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Hash, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DataMeasure {
+    /// A position, mapped into its space with the space's scale and translation.
+    #[default]
+    Position,
+    /// A width and height, mapped with the space's scale only: the contained picture's size,
+    /// and with `space: canvas` through a clip also the absolute scale of the clip's correction
+    /// and visual. Never rotated; a rotation follows its own channel.
+    Extent,
+}
+
+impl DataMeasure {
+    /// Whether this is the default, a position.
+    #[must_use]
+    pub const fn is_position(&self) -> bool {
+        matches!(self, Self::Position)
+    }
 }
 
 /// A linear map from `input` to `output`, clamped to `output`.

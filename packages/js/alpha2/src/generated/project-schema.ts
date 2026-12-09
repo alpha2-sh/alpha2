@@ -514,6 +514,12 @@ export const DATA_INTERPOLATION_VALUES: readonly DataInterpolation[] = [
   "linear",
 ];
 
+/** Every {@link DataMeasure}, in the model's order. */
+export const DATA_MEASURE_VALUES: readonly DataMeasure[] = [
+  "position",
+  "extent",
+];
+
 /** Every {@link DataSpace}, in the model's order. */
 export const DATA_SPACE_VALUES: readonly DataSpace[] = ["picture", "canvas"];
 
@@ -899,6 +905,11 @@ export type Animated<T> =
        */
       readonly data: DataSetId;
       /**
+       * Whether a point is read as a position or as a width and height (points only; an extent
+       * takes no `offset`).
+       */
+      readonly measure?: DataMeasure;
+      /**
        * A channel of a data set, followed at render time.
        */
       readonly mode: "data";
@@ -1016,6 +1027,11 @@ export type AnimatedPoint =
        * The data set, a `points` or `scalars` one.
        */
       readonly data: DataSetId;
+      /**
+       * Whether a point is read as a position or as a width and height (points only; an extent
+       * takes no `offset`).
+       */
+      readonly measure?: DataMeasure;
       /**
        * A channel of a data set, followed at render time.
        */
@@ -1996,6 +2012,11 @@ export interface DataInterval {
    */
   readonly start: MediaTime;
 }
+
+/**
+ * What a bound point is read as.
+ */
+export type DataMeasure = "position" | "extent";
 
 /**
  * A linear map from `input` to `output`, clamped to `output`.

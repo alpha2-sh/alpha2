@@ -130,6 +130,15 @@ Where a bound point is read.
 | `"picture"` | The normalized source picture, unchanged: effect params and the clip's own masks. |
 | `"canvas"` | Normalized canvas coordinates through the `via` clip's presentation and evaluated visual: another clip's position. |
 
+## DataMeasure
+
+What a bound point is read as.
+
+| Value | Text |
+|---|---|
+| `"position"` | A position, mapped into its space with the space's scale and translation. |
+| `"extent"` | A width and height, mapped with the space's scale only: the contained picture's size, and with `space: canvas` through a clip also the absolute scale of the clip's correction and visual. Never rotated; a rotation follows its own channel. |
+
 ## DataRemap
 
 A linear map from `input` to `output`, clamped to `output`.

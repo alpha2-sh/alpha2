@@ -1357,3 +1357,53 @@ fn a_composition_value_reads_through_the_clip_node_of_every_clip_showing_it() {
          clip-c shows the composition from another source"
     );
 }
+
+#[test]
+fn a_point_may_be_read_as_an_extent_and_nothing_else_may() {
+    let mut project = with_data(vec![
+        points("face", &source("source-a")),
+        scalars("loud", &source("source-a")),
+    ]);
+    project["timeline"]["tracks"][0]["clips"][0]["visual"] = json!({
+        "scale": { "mode": "data", "data": "face", "channel": "nose", "via": { "clip": "clip-a" },
+                   "space": "picture", "measure": "extent" } });
+    let loaded = Project::from_json(&project.to_string()).expect("valid");
+    let written = serde_json::to_value(&loaded).expect("serializes");
+    assert_eq!(
+        written["timeline"]["tracks"][0]["clips"][0]["visual"]["scale"]["measure"],
+        "extent"
+    );
+
+    let mut position = project.clone();
+    position["timeline"]["tracks"][0]["clips"][0]["visual"]["scale"]["measure"] = json!("position");
+    let written = serde_json::to_value(Project::from_json(&position.to_string()).expect("valid"))
+        .expect("serializes");
+    assert!(
+        written["timeline"]["tracks"][0]["clips"][0]["visual"]["scale"]
+            .get("measure")
+            .is_none()
+    );
+
+    let mut with_offset = project.clone();
+    with_offset["timeline"]["tracks"][0]["clips"][0]["visual"]["scale"]["offset"] =
+        json!([0.1, 0.1]);
+    assert_eq!(
+        binding_problem(&with_offset),
+        (
+            "visual.scale".to_owned(),
+            BindingProblem::FieldNotApplicable("offset")
+        )
+    );
+
+    let mut of_scalars = project;
+    of_scalars["timeline"]["tracks"][0]["clips"][0]["visual"]["scale"] = json!({
+        "mode": "data", "data": "loud", "channel": "rms", "via": { "clip": "clip-a" },
+        "measure": "extent" });
+    assert_eq!(
+        binding_problem(&of_scalars),
+        (
+            "visual.scale".to_owned(),
+            BindingProblem::FieldNotApplicable("measure")
+        )
+    );
+}

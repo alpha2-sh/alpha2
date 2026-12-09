@@ -4,8 +4,8 @@
 use crate::animation::{Keyed, PlaceType, bindings_of, point_bindings_of, visit_keyed};
 use crate::{
     BindingProblem, Clip, ClipId, Composition, CompositionId, DataAnchor, DataBinding, DataKind,
-    DataOwner, DataSet, DataSetId, DataSpace, DataVia, EffectParamType, Generator, MediaKind,
-    MediaSource, ModelError, NodeOp, Project, TrackKind, VisualProperties,
+    DataMeasure, DataOwner, DataSet, DataSetId, DataSpace, DataVia, EffectParamType, Generator,
+    MediaKind, MediaSource, ModelError, NodeOp, Project, TrackKind, VisualProperties,
 };
 use alpha2_media::SourceId;
 use std::collections::{BTreeSet, HashMap};
@@ -498,6 +498,14 @@ impl<'a> Places<'a> {
         }
         if !points && binding.space.is_some() {
             return Err(refuse(BindingProblem::FieldNotApplicable("space")));
+        }
+        if binding.measure == DataMeasure::Extent {
+            if !points {
+                return Err(refuse(BindingProblem::FieldNotApplicable("measure")));
+            }
+            if binding.offset.is_some() {
+                return Err(refuse(BindingProblem::FieldNotApplicable("offset")));
+            }
         }
         let source = match (&set.anchor, clock) {
             (_, Clock::Picture) | (DataAnchor::Timeline, Clock::Composition(_)) => {

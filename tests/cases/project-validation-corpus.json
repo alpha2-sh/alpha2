@@ -79839,6 +79839,435 @@
     }
   },
   {
+    "name": "data-extent-follows-picture",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "visual": {
+                  "scale": {
+                    "mode": "data",
+                    "data": "p",
+                    "channel": "nose",
+                    "via": {
+                      "clip": "c1"
+                    },
+                    "space": "picture",
+                    "measure": "extent"
+                  }
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "p",
+          "anchor": {
+            "type": "source",
+            "source_id": "v1"
+          },
+          "kind": "points",
+          "interpolation": "hold",
+          "channels": [
+            "nose"
+          ],
+          "times": [
+            0,
+            4000
+          ],
+          "values": [
+            0.4,
+            0.3,
+            null,
+            null
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "data-extent-with-offset",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "clip c1 visual.scale has `offset` where it does not apply"
+    ],
+    "error": "clip c1 visual.scale has `offset` where it does not apply",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "visual": {
+                  "scale": {
+                    "mode": "data",
+                    "data": "p",
+                    "channel": "nose",
+                    "via": {
+                      "clip": "c1"
+                    },
+                    "space": "picture",
+                    "measure": "extent",
+                    "offset": [
+                      0.1,
+                      0
+                    ]
+                  }
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "p",
+          "anchor": {
+            "type": "source",
+            "source_id": "v1"
+          },
+          "kind": "points",
+          "interpolation": "hold",
+          "channels": [
+            "nose"
+          ],
+          "times": [
+            0,
+            4000
+          ],
+          "values": [
+            0.4,
+            0.3,
+            null,
+            null
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "name": "data-extent-of-scalars",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "clip c1 visual.scale has `measure` where it does not apply"
+    ],
+    "error": "clip c1 visual.scale has `measure` where it does not apply",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "visual": {
+                  "scale": {
+                    "mode": "data",
+                    "data": "level",
+                    "channel": "rms",
+                    "via": {
+                      "clip": "c1"
+                    },
+                    "measure": "extent"
+                  }
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      },
+      "data": [
+        {
+          "id": "p",
+          "anchor": {
+            "type": "source",
+            "source_id": "v1"
+          },
+          "kind": "points",
+          "interpolation": "hold",
+          "channels": [
+            "nose"
+          ],
+          "times": [
+            0,
+            4000
+          ],
+          "values": [
+            0.4,
+            0.3,
+            null,
+            null
+          ]
+        },
+        {
+          "id": "level",
+          "anchor": {
+            "type": "source",
+            "source_id": "v1"
+          },
+          "kind": "scalars",
+          "interpolation": "linear",
+          "channels": [
+            "rms"
+          ],
+          "times": [
+            0,
+            4000
+          ],
+          "values": [
+            0.5,
+            1.0
+          ]
+        }
+      ]
+    }
+  },
+  {
     "name": "data-unknown-data",
     "valid": false,
     "rejected_by": "model",

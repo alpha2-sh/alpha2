@@ -210,6 +210,7 @@ Data sets that values follow, how they are anchored, and who made them.
 - [`DataAnchor`](project/data.md#dataanchor)
 - [`DataVia`](project/data.md#datavia): The reader whose clock maps time onto a source-anchored data set.
 - [`DataSpace`](project/data.md#dataspace): Where a bound point is read.
+- [`DataMeasure`](project/data.md#datameasure): What a bound point is read as.
 - [`DataRemap`](project/data.md#dataremap): A linear map from `input` to `output`, clamped to `output`.
 - [`DataInterpolation`](project/data.md#datainterpolation): How a sampled data set reads between its samples.
 - [`DataInterval`](project/data.md#datainterval): One timed range; `start == end` is an instant.

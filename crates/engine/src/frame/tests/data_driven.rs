@@ -254,3 +254,91 @@ fn a_baked_parameter_at_its_bound_renders_as_the_live_binding() {
         assert!(live == baked, "tick {tick}");
     }
 }
+
+const BOXED: (u32, u32) = (96, 72);
+
+/// A red 4:3 picture with a green box over x 0.25..0.625 and y 0.3..0.7 of it.
+fn boxed_picture() -> Vec<u8> {
+    let (width, height) = BOXED;
+    (0..height)
+        .flat_map(|y| {
+            (0..width).flat_map(move |x| {
+                let inside = (24..60).contains(&x) && (21..50).contains(&y);
+                if inside {
+                    [40, 180, 60, 255]
+                } else {
+                    [200, 30, 30, 255]
+                }
+            })
+        })
+        .collect()
+}
+
+/// A clip scaled by `scale` whose ellipse mask is centred on the box and sized to it by data.
+fn boxed_project(scale: f32) -> crate::EngineProject {
+    let read = |channel: &str, measure: &str| {
+        serde_json::json!({ "mode": "data", "data": "box", "channel": channel,
+                            "via": { "clip": "c" }, "space": "picture", "measure": measure })
+    };
+    let document = serde_json::json!({
+        "schema_version": 1, "id": "p", "name": "P",
+        "settings": { "width": W, "height": H, "frame_rate": { "num": 30, "den": 1 },
+                      "sample_rate": 48000, "background": { "red": 0.0, "green": 0.0, "blue": 0.0 } },
+        "sources": [{ "id": "v", "kind": "video", "locator": "v.mp4",
+                      "fingerprint": { "streams": { "video": { "width": BOXED.0, "height": BOXED.1 } } } }],
+        "data": [{ "id": "box", "anchor": { "type": "source", "source_id": "v" }, "kind": "points",
+                   "channels": ["center", "size"], "interpolation": "hold", "times": [0],
+                   "values": [0.4375, 0.5, 0.375, 0.4] }],
+        "timeline": { "tracks": [{ "id": "t", "name": "T", "kind": "video", "clips": [clip(&serde_json::json!({
+            "visual": { "scale": { "mode": "constant", "value": { "x": scale, "y": scale } } },
+            "masks": [{ "shape": { "type": "ellipse", "center": read("center", "position"),
+                                   "size": read("size", "extent") } }]
+        }))] }] }
+    });
+    let project = alpha2_model::Project::from_json(&document.to_string()).expect("project");
+    crate::EngineProject::new(project).expect("indexed")
+}
+
+#[test]
+fn an_ellipse_sized_by_an_extent_meets_the_box_it_was_measured_on() {
+    let renderer = alpha2_render::CpuRenderer::new(2);
+    let size = RenderSize::new(BOXED.0, BOXED.1).expect("size");
+    let source = alpha2_render::CpuSource::image(Arc::new(
+        alpha2_render::CpuImage::from_premultiplied_rgba8(size, &boxed_picture()).expect("picture"),
+    ));
+    let canvas = RenderSize::new(W, H).expect("size");
+    for scale in [0.5_f32, 2.0] {
+        let project = boxed_project(scale);
+        let frame = project.evaluate(TIME).expect("frame");
+        let pixels = renderer
+            .render_frame(canvas, &frame, &Cpu(&source))
+            .expect("frame renders")
+            .texture
+            .expect("complete")
+            .read_rgba8();
+        let green = |x: f64, y: f64| {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let at = ((y.floor() as usize) * W as usize + x.floor() as usize) * 4;
+            pixels[at + 1] > 120 && pixels[at] < 100
+        };
+        let scale = f64::from(scale);
+        let x = |u: f64| 80.0 + (20.0 + u * 120.0 - 80.0) * scale;
+        let y = |v: f64| 45.0 + (v * 90.0 - 45.0) * scale;
+        let (center_x, center_y) = (x(0.4375), y(0.5));
+        for (edge_x, edge_y, inward_x, inward_y) in [
+            (x(0.25), center_y, 1.0, 0.0),
+            (x(0.625), center_y, -1.0, 0.0),
+            (center_x, y(0.3), 0.0, 1.0),
+            (center_x, y(0.7), 0.0, -1.0),
+        ] {
+            assert!(
+                green(edge_x + 1.5 * inward_x, edge_y + 1.5 * inward_y),
+                "scale {scale}: inside the edge at ({edge_x}, {edge_y})"
+            );
+            assert!(
+                !green(edge_x - 1.5 * inward_x, edge_y - 1.5 * inward_y),
+                "scale {scale}: outside the edge at ({edge_x}, {edge_y})"
+            );
+        }
+    }
+}

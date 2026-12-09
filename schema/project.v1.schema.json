@@ -213,6 +213,10 @@
               "$ref": "#/$defs/DataSetId",
               "description": "The data set, a `points` or `scalars` one."
             },
+            "measure": {
+              "$ref": "#/$defs/DataMeasure",
+              "description": "Whether a point is read as a position or as a width and height (points only; an extent\ntakes no `offset`)."
+            },
             "mode": {
               "const": "data",
               "type": "string"
@@ -361,6 +365,10 @@
             "data": {
               "$ref": "#/$defs/DataSetId",
               "description": "The data set, a `points` or `scalars` one."
+            },
+            "measure": {
+              "$ref": "#/$defs/DataMeasure",
+              "description": "Whether a point is read as a position or as a width and height (points only; an extent\ntakes no `offset`)."
             },
             "mode": {
               "const": "data",
@@ -511,6 +519,10 @@
               "$ref": "#/$defs/DataSetId",
               "description": "The data set, a `points` or `scalars` one."
             },
+            "measure": {
+              "$ref": "#/$defs/DataMeasure",
+              "description": "Whether a point is read as a position or as a width and height (points only; an extent\ntakes no `offset`)."
+            },
             "mode": {
               "const": "data",
               "type": "string"
@@ -636,6 +648,10 @@
             "data": {
               "$ref": "#/$defs/DataSetId",
               "description": "The data set, a `points` or `scalars` one."
+            },
+            "measure": {
+              "$ref": "#/$defs/DataMeasure",
+              "description": "Whether a point is read as a position or as a width and height (points only; an extent\ntakes no `offset`)."
             },
             "mode": {
               "const": "data",
@@ -2221,6 +2237,21 @@
         "end"
       ],
       "type": "object"
+    },
+    "DataMeasure": {
+      "description": "What a bound point is read as.",
+      "oneOf": [
+        {
+          "const": "position",
+          "description": "A position, mapped into its space with the space's scale and translation.",
+          "type": "string"
+        },
+        {
+          "const": "extent",
+          "description": "A width and height, mapped with the space's scale only: the contained picture's size,\nand with `space: canvas` through a clip also the absolute scale of the clip's correction\nand visual. Never rotated; a rotation follows its own channel.",
+          "type": "string"
+        }
+      ]
     },
     "DataRemap": {
       "additionalProperties": false,
