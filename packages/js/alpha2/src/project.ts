@@ -4779,6 +4779,7 @@ function layoutNodeIssue(
   if (
     LAYOUT_VISUAL_FIELDS.some((field) => present(node[field])) ||
     present(node.blend_mode) ||
+    present(node.clip_path) ||
     node.overflow === "hidden"
   ) {
     counts.isolated += 1;
@@ -4812,6 +4813,11 @@ function layoutNodeIssue(
       counts.shapes,
     );
     if (shapeIssue) return { ...shapeIssue, shape: true };
+  }
+  if (isRecord(node.clip_path)) {
+    const outline = isRecord(node.clip_path.shape) ? node.clip_path.shape : {};
+    const clipIssue = shapeGeometryIssue(outline, `${at}.clip_path.shape`);
+    if (clipIssue) return { ...clipIssue, shape: true };
   }
   for (const [index, child] of children.entries()) {
     const childIssue = layoutNodeIssue(

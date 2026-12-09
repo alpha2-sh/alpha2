@@ -4554,6 +4554,25 @@
       ],
       "type": "object"
     },
+    "LayoutClipPath": {
+      "additionalProperties": false,
+      "description": "A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width,\ny of its height, and a corner radius of its shorter side.",
+      "properties": {
+        "fill_rule": {
+          "$ref": "#/$defs/FillRule",
+          "default": "nonzero",
+          "description": "Which regions of the outline are inside it."
+        },
+        "shape": {
+          "$ref": "#/$defs/ShapeGeometry",
+          "description": "The outline, as a shape mask's, keyed in picture time."
+        }
+      },
+      "required": [
+        "shape"
+      ],
+      "type": "object"
+    },
     "LayoutFontSizeFit": {
       "additionalProperties": false,
       "description": "The font sizes a layout text is fitted between, as a text style's\n[`crate::FontSizeFit`], in layout sizes. A `min` above `max` wins.",
@@ -4739,6 +4758,17 @@
           },
           "maxItems": 256,
           "type": "array"
+        },
+        "clip_path": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayoutClipPath"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The outline outside which the box and everything in it are not drawn, as CSS\n`clip-path: <shape> padding-box`; it moves with the box's translate, scale and rotation."
         },
         "column_gap": {
           "anyOf": [

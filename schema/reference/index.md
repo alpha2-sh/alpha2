@@ -163,6 +163,7 @@ Boxes laid out by CSS flexbox and grid rules, and the lengths they take.
 - [`TrackList`](project/layout.md#tracklist): A grid track list as CSS writes it: "1fr 2fr 120px", "repeat(3, minmax(100px, 1fr))", "repeat(auto-fill, 160px)", "auto min-content max-content", "fit-content(200px)".
 - [`Overflow`](project/layout.md#overflow): Whether content past a box's padding box is drawn.
 - [`LayoutBorder`](project/layout.md#layoutborder): A border inside the border box, as wide on every side.
+- [`LayoutClipPath`](project/layout.md#layoutclippath): A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width, y of its height, and a corner radius of its shorter side.
 - [`LayoutInset`](project/layout.md#layoutinset): Where an absolute box lies in its parent's padding box.
 - [`LayoutFontSizeFit`](project/layout.md#layoutfontsizefit): The font sizes a layout text is fitted between, as a text style's `FontSizeFit`, in layout sizes.
 - [`LayoutLength`](project/layout.md#layoutlength): A length: a number is a fraction of the layout picture's shorter side, "<n>px" pixels of the project canvas, "<n>%" a percent of the parent's content box along the field's axis.

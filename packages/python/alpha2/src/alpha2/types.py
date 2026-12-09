@@ -2175,6 +2175,20 @@ class LayoutBorder(TypedDict):
     """Width. At least 0."""
 
 
+class LayoutClipPath(TypedDict):
+    """A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width,
+    y of its height, and a corner radius of its shorter side.
+    """
+
+    fill_rule: NotRequired[FillRule]
+    """Which regions of the outline are inside it.
+
+    Default: `"nonzero"`.
+    """
+    shape: ShapeGeometry
+    """The outline, as a shape mask's, keyed in picture time."""
+
+
 class LayoutFontSizeFit(TypedDict):
     """The font sizes a layout text is fitted between, as a text style's
     `FontSizeFit`, in layout sizes. A `min` above `max` wins.
@@ -2242,6 +2256,10 @@ class LayoutNode(TypedDict):
     """
     children: NotRequired[list[LayoutNode]]
     """Boxes laid out in this one, in document (and paint) order. Not with `text` or `shape`."""
+    clip_path: NotRequired[LayoutClipPath | None]
+    """The outline outside which the box and everything in it are not drawn, as CSS
+    `clip-path: <shape> padding-box`; it moves with the box's translate, scale and rotation.
+    """
     column_gap: NotRequired[Keyframed[LayoutSize] | None]
     """Space between columns, in place of `gap`. At least 0."""
     display: NotRequired[Display | None]

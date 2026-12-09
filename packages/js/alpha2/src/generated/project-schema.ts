@@ -2858,6 +2858,23 @@ export interface LayoutBorder {
 }
 
 /**
+ * A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width,
+ * y of its height, and a corner radius of its shorter side.
+ */
+export interface LayoutClipPath {
+  /**
+   * Which regions of the outline are inside it.
+   *
+   * @defaultValue `"nonzero"`
+   */
+  readonly fill_rule?: FillRule;
+  /**
+   * The outline, as a shape mask's, keyed in picture time.
+   */
+  readonly shape: ShapeGeometry;
+}
+
+/**
  * The font sizes a layout text is fitted between, as a text style's
  * `FontSizeFit`, in layout sizes. A `min` above `max` wins.
  */
@@ -2950,6 +2967,11 @@ export interface LayoutNode {
    * Boxes laid out in this one, in document (and paint) order. Not with `text` or `shape`.
    */
   readonly children?: readonly LayoutNode[];
+  /**
+   * The outline outside which the box and everything in it are not drawn, as CSS
+   * `clip-path: <shape> padding-box`; it moves with the box's translate, scale and rotation.
+   */
+  readonly clip_path?: LayoutClipPath | null;
   /**
    * Space between columns, in place of `gap`. At least 0.
    */

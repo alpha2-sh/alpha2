@@ -43,6 +43,7 @@ if TYPE_CHECKING:
         GridAutoFlow,
         JustifyContent,
         Keyframed,
+        LayoutClipPath,
         LayoutNode,
         Overflow,
         Paint,
@@ -121,6 +122,7 @@ class ItemProps(TypedDict, total=False):
     scale: float | tuple[float, float] | Vec2 | Keyframed[Any]
     rotation_degrees: float | Keyframed[float]
     blend_mode: ClipBlendMode
+    clip_path: LayoutClipPath
 
 
 class BoxProps(ItemProps, total=False):

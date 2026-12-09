@@ -24,6 +24,7 @@ reversed directions and grid placement move them but do not change paint order.
 | `border` | [`LayoutBorder`](#layoutborder)` \| null` | optional |  | A border inside the border box. |
 | `border_radius` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutSize`](#layoutsize)`> \| null` | optional |  | The corner radius of the border box. At least 0; default 0. Capped at half the box's shorter side. |
 | `children` | [`LayoutNode`](#layoutnode)`[]` | optional | items <= 256 | Boxes laid out in this one, in document (and paint) order. Not with `text` or `shape`. |
+| `clip_path` | [`LayoutClipPath`](#layoutclippath)` \| null` | optional |  | The outline outside which the box and everything in it are not drawn, as CSS `clip-path: <shape> padding-box`; it moves with the box's translate, scale and rotation. |
 | `column_gap` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutSize`](#layoutsize)`> \| null` | optional |  | Space between columns, in place of `gap`. At least 0. |
 | `display` | [`Display`](#display)` \| null` | optional |  | How the box lays its children out. Default `flex`. Like every container field, not on a box with text or shape content. |
 | `fill` | [`Paint`](generators.md#paint)` \| null` | optional |  | What paints the text's glyphs, as a text style's `fill`. Inherited; the root's is white. |
@@ -203,6 +204,16 @@ A border inside the border box, as wide on every side.
 |---|---|---|---|---|
 | `paint` | [`Keyframed`](animation.md#keyframed)`<`[`Paint`](generators.md#paint)`>` | required |  | What covers the border. Positions are normalized to the border box. |
 | `width` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutSize`](#layoutsize)`>` | required |  | Width. At least 0. |
+
+## LayoutClipPath
+
+A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width,
+y of its height, and a corner radius of its shorter side.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `fill_rule` | [`FillRule`](generators.md#fillrule) | default `"nonzero"` |  | Which regions of the outline are inside it. |
+| `shape` | [`ShapeGeometry`](generators.md#shapegeometry) | required |  | The outline, as a shape mask's, keyed in picture time. |
 
 ## LayoutInset
 

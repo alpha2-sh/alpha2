@@ -2,7 +2,7 @@
 //! ordering allows, texts are textures placed 1:1 at whole pixels, isolated nodes are groups.
 
 use super::unit_of;
-use alpha2_eval::{EvaluatedLayout, EvaluatedNode, NodeContent};
+use alpha2_eval::{EvaluatedLayout, EvaluatedNode, NodeContent, ShapesPlan};
 use alpha2_geometry::kurbo::{Affine, BezPath, Point, Vec2};
 use alpha2_geometry::{CanvasSize, IRect, VectorOp, VectorScene, build_scene_in, scene_paint};
 use alpha2_layout::{NodeRects, ResolvedLayout};
@@ -167,12 +167,13 @@ impl Builder<'_> {
             }
         });
         let blend_mode = node.blend_mode.map(crate::frame::blend_mode);
+        let clip_path = node
+            .clip_path
+            .as_ref()
+            .map(|plan| self.clip_path(plan, rects.padding));
+        let grouped = placed.is_some() || blend_mode.is_some() || clip_path.is_some();
         let mut own = Vec::new();
-        let target = if placed.is_some() || blend_mode.is_some() {
-            &mut own
-        } else {
-            &mut *out
-        };
+        let target = if grouped { &mut own } else { &mut *out };
         if let Some(paint) = &node.paint.background {
             let path = rounded(border, radius);
             self.fill(target, path, FillRule::Nonzero, paint, border);
@@ -211,10 +212,10 @@ impl Builder<'_> {
                 blend_mode: BlendMode::Normal,
             });
         }
-        if placed.is_some() || blend_mode.is_some() {
+        if grouped {
             out.push(Building::Group {
                 items: own,
-                clip: None,
+                clip: clip_path,
                 place: placed.unwrap_or(Placement::IDENTITY),
                 blend_mode: blend_mode.unwrap_or_default(),
             });
@@ -277,6 +278,23 @@ impl Builder<'_> {
                 add_vector(out, ops, bounds);
             }
         }
+    }
+
+    fn clip_path(&self, plan: &ShapesPlan, padding: [f32; 4]) -> Vec<VectorOp> {
+        let [left, top, right, bottom] = padding;
+        let (width, height) = (right - left, bottom - top);
+        if width < 1.0 || height < 1.0 {
+            return Vec::new();
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let space = CanvasSize::new(width as u32, height as u32);
+        let items = plan.evaluate(self.time, f64::from(width) / f64::from(height));
+        build_scene_in(
+            &items,
+            space,
+            Vec2::new(f64::from(left), f64::from(top)),
+            self.canvas,
+        )
     }
 
     fn fill(
