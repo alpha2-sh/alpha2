@@ -74,7 +74,7 @@ jobs:
 
       - name: Build Python wheels, install them and find the host
         run: |
-          pipx install uv==0.9.17
+          pipx install uv==0.13.3
           check="$RUNNER_TEMP/wheel-check"
           scripts/release/build-wheels.sh target/alpha2-native-release/archives/alpha2-*-bundled.* \
             target/python-wheels "$check"
@@ -164,6 +164,6 @@ jobs:
 
       - name: Install journeys in containers
         run: |
-          pipx install uv==0.9.17
+          pipx install uv==0.13.3
           node --test scripts/packaging/*.test.mjs
           scripts/packaging/install-journeys.sh "$RUNNER_TEMP/journeys"

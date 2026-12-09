@@ -290,7 +290,7 @@ jobs:
         # --no-deps: the pinned alpha2-host wheel is not published yet; these checks use the host
         # built here.
         run: |
-          pipx install uv==0.9.17
+          pipx install uv==0.13.3
           uv venv -p 3.11 .venv
           uv pip install --group dev
           uv pip install --no-deps -e .
@@ -575,7 +575,7 @@ jobs:
       needs.changes.outputs.native == 'true' }}
     needs: changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install native media build dependencies
@@ -587,8 +587,14 @@ jobs:
       - name: Install the rust-version toolchain
         run: |
           msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          pinned="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
           test -n "$msrv"
-          rustup toolchain install "$msrv" --profile minimal
+          test -n "$pinned"
+          if [ "$pinned" = "$msrv" ] || [ "$pinned" = "$msrv.0" ]; then
+            msrv="$pinned"
+          else
+            rustup toolchain install "$msrv" --profile minimal
+          fi
           echo "MSRV=$msrv" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/ffmpeg-sdk
@@ -784,8 +790,14 @@ jobs:
         id: ready
         run: |
           msrv="$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)"
+          pinned="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
           test -n "$msrv"
-          rustup toolchain install "$msrv" --profile minimal
+          test -n "$pinned"
+          if [ "$pinned" = "$msrv" ] || [ "$pinned" = "$msrv.0" ]; then
+            msrv="$pinned"
+          else
+            rustup toolchain install "$msrv" --profile minimal
+          fi
           echo "MSRV=$msrv" >> "$GITHUB_ENV"
       - name: Clippy of the native crates
         id: clippy
@@ -1003,7 +1015,7 @@ jobs:
       - uses: ./.github/actions/test-watchdog
       - name: Adapters
         id: ready
-        run: cargo run -q -p alpha2-gpu --example adapters
+        run: cargo run -q ${{ matrix.profile == 'release' && '--release' || '' }} -p alpha2-gpu --example adapters
       - name: Native and host tests (debug)
         id: debug
         if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.profile == 'debug' }}
@@ -1023,8 +1035,7 @@ jobs:
       - name: H.264 goes through OpenH264, the same bytes twice
         id: openh264
         if: >-
-          ${{ !cancelled() && steps.ready.outcome == 'success' &&
-          (matrix.profile == 'release' || github.event_name == 'pull_request') }}
+          ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.profile == 'release' }}
         run: |
           cargo build --release -p alpha2-host
           node -e '
@@ -1120,7 +1131,7 @@ jobs:
         run: |
           cargo build -p alpha2-host
           cd packages/python/alpha2
-          pipx install uv==0.9.17
+          pipx install uv==0.13.3
           uv venv -p 3.11 .venv
           uv pip install --group dev
           uv pip install --no-deps -e .

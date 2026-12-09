@@ -275,7 +275,7 @@ jobs:
         with:
           node-version: 22
 
-      - run: pipx install uv==0.9.17
+      - run: pipx install uv==0.13.3
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -356,7 +356,7 @@ jobs:
           path: ${{ runner.temp }}/journeys
       - name: Install journeys in containers
         run: |
-          pipx install uv==0.9.17
+          pipx install uv==0.13.3
           mv "$RUNNER_TEMP"/journeys/wheels/*.whl "$RUNNER_TEMP/journeys/"
           scripts/packaging/install-journeys.sh "$RUNNER_TEMP/journeys"
 
@@ -497,7 +497,7 @@ jobs:
       - name: Publish the wheels not on PyPI at this version
         working-directory: dist
         run: |
-          pipx install uv==0.9.17
+          pipx install uv==0.13.3
           ls -l wheels
           # All wheels or none: alpha2 pins the same-version host on these four platforms.
           test "$(ls wheels/alpha2_host-*.whl | wc -l)" -eq 4
