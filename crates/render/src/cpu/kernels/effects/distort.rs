@@ -5,7 +5,10 @@ use super::{
     sample_edge, saturate, seed, straight, uv_width, wrap,
 };
 use crate::cpu::image::PixelBox;
-use crate::cpu::kernels::{builtin_value_noise, fract, mix, shade_row, smoothstep};
+use crate::cpu::kernels::{
+    builtin_cell, builtin_hash, builtin_hash3, builtin_premultiply, builtin_unit,
+    builtin_value_noise, fract, mix, shade_row, smoothstep,
+};
 use libm::{atan2f, cosf, expf, sinf};
 use std::f32::consts::TAU;
 
@@ -28,6 +31,7 @@ pub(super) fn kernel(id: &str) -> Option<&'static dyn CpuKernel> {
         "alpha2.effect.displacement-map" => &DisplacementMap,
         "alpha2.effect.kaleidoscope" => &Kaleidoscope,
         "alpha2.effect.tile" => &Tile,
+        "alpha2.effect.fracture" => &Fracture,
         _ => return None,
     })
 }
@@ -688,6 +692,124 @@ impl CpuKernel for Tile {
                 (uv[1] - 0.5 - offset[1]) * tiles[1] + 0.5,
             ];
             context.sample_src(wrap(p, mode))
+        });
+    }
+}
+
+/// Mirrors `FRACTURE_JITTER`.
+const FRACTURE_JITTER: f32 = 0.6;
+
+#[derive(Copy, Clone)]
+struct Shard {
+    offset: [f32; 2],
+    squared: f32,
+    key: u32,
+}
+
+/// Mirrors `fracture_site`.
+fn fracture_site(neighbour: [f32; 2], cell: [f32; 2], within: [f32; 2], seed: u32) -> Shard {
+    let first = builtin_hash3(
+        builtin_cell(cell[0] + neighbour[0]),
+        builtin_cell(cell[1] + neighbour[1]),
+        seed,
+    );
+    let second = builtin_hash(first);
+    let jitter = [builtin_unit(first) - 0.5, builtin_unit(second) - 0.5];
+    let offset =
+        [0, 1].map(|axis| neighbour[axis] + 0.5 + jitter[axis] * FRACTURE_JITTER - within[axis]);
+    Shard {
+        offset,
+        squared: offset[0] * offset[0] + offset[1] * offset[1],
+        key: builtin_hash(second),
+    }
+}
+
+/// fracture.wgsl.
+struct Fracture;
+
+impl Fracture {
+    /// Mirrors `fracture_shard`.
+    fn shard(
+        context: &KernelContext<'_>,
+        uv: [f32; 2],
+        key: u32,
+        reach: [f32; 2],
+        width: [f32; 2],
+        edge: u32,
+        shade: f32,
+    ) -> [f32; 4] {
+        let first = builtin_hash(key);
+        let second = builtin_hash(first);
+        let third = builtin_hash(second);
+        let turn = builtin_unit(first) * TAU;
+        let amount = builtin_unit(second);
+        let shift = [
+            cosf(turn) * (amount * reach[0]),
+            sinf(turn) * (amount * reach[1]),
+        ];
+        let picture = sample_edge(context, [uv[0] + shift[0], uv[1] + shift[1]], width, edge);
+        let factor = 1.0 + (builtin_unit(third) * 2.0 - 1.0) * shade;
+        [
+            (picture[0] * factor).max(0.0).min(picture[3]),
+            (picture[1] * factor).max(0.0).min(picture[3]),
+            (picture[2] * factor).max(0.0).min(picture[3]),
+            picture[3],
+        ]
+    }
+}
+
+impl CpuKernel for Fracture {
+    fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
+        let aspect = aspect(context);
+        let resolution = context.resolution();
+        let cells = context.float("cells");
+        let scale = [cells, cells / aspect[0]];
+        let seed = seed(context.float("seed"));
+        let pixels_per_cell = resolution[0] / cells;
+        let displacement = context.float("displacement");
+        let reach = [displacement / aspect[0], displacement / aspect[1]];
+        let width = [1.0 / resolution[0], 1.0 / resolution[1]];
+        let edge = context.choice("edge");
+        let shade = context.float("shade");
+        let half_width = context.float("edge_width") * 0.5 * resolution[1];
+        let ink = builtin_premultiply(context.vec4("edge_color"));
+        shade_row(context, y, x0, out, |_, uv| {
+            let q = [uv[0] * scale[0], uv[1] * scale[1]];
+            let cell = q.map(f32::floor);
+            let within = [q[0] - cell[0], q[1] - cell[1]];
+            let far = Shard {
+                offset: [0.0; 2],
+                squared: 64.0,
+                key: 0,
+            };
+            let (mut nearest, mut second) = (far, far);
+            for row in [-1.0, 0.0, 1.0] {
+                for column in [-1.0, 0.0, 1.0] {
+                    let site = fracture_site([column, row], cell, within, seed);
+                    if site.squared < nearest.squared {
+                        second = nearest;
+                        nearest = site;
+                    } else if site.squared < second.squared {
+                        second = site;
+                    }
+                }
+            }
+            let between = [
+                second.offset[0] - nearest.offset[0],
+                second.offset[1] - nearest.offset[1],
+            ];
+            let apart = (between[0] * between[0] + between[1] * between[1])
+                .sqrt()
+                .max(0.000_000_1);
+            let to_border = (second.squared - nearest.squared) / (2.0 * apart);
+            let border = to_border * pixels_per_cell;
+            let near = Self::shard(context, uv, nearest.key, reach, width, edge, shade);
+            let other = Self::shard(context, uv, second.key, reach, width, edge, shade);
+            let weight = saturate(0.5 - border);
+            let picture = [0, 1, 2, 3].map(|c| near[c] + (other[c] - near[c]) * weight);
+            let line = saturate(half_width - border + 0.5) - saturate(-half_width - border + 0.5);
+            let rest = 1.0 - ink[3] * line;
+            [0, 1, 2, 3].map(|c| ink[c] * line + picture[c] * rest)
         });
     }
 }

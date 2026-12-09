@@ -1178,7 +1178,20 @@ class EffectUseTile(TypedDict):
     """The built-in's version."""
 
 
-EffectUse: TypeAlias = "EffectUseColorControls | EffectUseLut3d | EffectUseInvert | EffectUseBlackAndWhite | EffectUseSepia | EffectUseDuotone | EffectUseGradientMap | EffectUsePosterize | EffectUseThreshold | EffectUseLevels | EffectUseHueSaturation | EffectUseVibrance | EffectUseChannelMixer | EffectUseLiftGammaGain | EffectUseColorIsolate | EffectUseSolarize | EffectUseFill | EffectUseChromaKey | EffectUseLumaKey | EffectUseSpillSuppress | EffectUseAlphaAdjust | EffectUseMatteChoker | EffectUseSetMatte | EffectUseGaussianBlur | EffectUseSharpen | EffectUseDirectionalBlur | EffectUseRadialBlur | EffectUseUnsharpMask | EffectUseTiltShift | EffectUseLensBlur | EffectUseSurfaceBlur | EffectUseVignette | EffectUseGlow | EffectUseFilmGrain | EffectUseRgbSplit | EffectUseGlitch | EffectUseCrt | EffectUseVhs | EffectUseHalftone | EffectUseEmboss | EffectUseEdgeDetect | EffectUseDropShadow | EffectUseOutline | EffectUseLightLeak | EffectUseLetterbox | EffectUseOilPaint | EffectUseLensFlare | EffectUseLightSweep | EffectUsePixelate | EffectUseCrop | EffectUseMirror | EffectUseSwirl | EffectUseBulge | EffectUseWaveWarp | EffectUseRipple | EffectUseLensDistortion | EffectUsePolarCoordinates | EffectUseOffset | EffectUseCornerPin | EffectUseShake | EffectUseTurbulentDisplace | EffectUseDisplacementMap | EffectUseKaleidoscope | EffectUseTile | dict[str, Any]"
+class EffectUseFracture(TypedDict):
+    cells: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    displacement: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    edge: NotRequired[Literal["transparent", "clamp", "repeat", "mirror"] | EffectRamp_choice | EffectKeys_choice]
+    edge_color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    edge_width: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    effect: Literal["fracture"]
+    seed: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    shade: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
+EffectUse: TypeAlias = "EffectUseColorControls | EffectUseLut3d | EffectUseInvert | EffectUseBlackAndWhite | EffectUseSepia | EffectUseDuotone | EffectUseGradientMap | EffectUsePosterize | EffectUseThreshold | EffectUseLevels | EffectUseHueSaturation | EffectUseVibrance | EffectUseChannelMixer | EffectUseLiftGammaGain | EffectUseColorIsolate | EffectUseSolarize | EffectUseFill | EffectUseChromaKey | EffectUseLumaKey | EffectUseSpillSuppress | EffectUseAlphaAdjust | EffectUseMatteChoker | EffectUseSetMatte | EffectUseGaussianBlur | EffectUseSharpen | EffectUseDirectionalBlur | EffectUseRadialBlur | EffectUseUnsharpMask | EffectUseTiltShift | EffectUseLensBlur | EffectUseSurfaceBlur | EffectUseVignette | EffectUseGlow | EffectUseFilmGrain | EffectUseRgbSplit | EffectUseGlitch | EffectUseCrt | EffectUseVhs | EffectUseHalftone | EffectUseEmboss | EffectUseEdgeDetect | EffectUseDropShadow | EffectUseOutline | EffectUseLightLeak | EffectUseLetterbox | EffectUseOilPaint | EffectUseLensFlare | EffectUseLightSweep | EffectUsePixelate | EffectUseCrop | EffectUseMirror | EffectUseSwirl | EffectUseBulge | EffectUseWaveWarp | EffectUseRipple | EffectUseLensDistortion | EffectUsePolarCoordinates | EffectUseOffset | EffectUseCornerPin | EffectUseShake | EffectUseTurbulentDisplace | EffectUseDisplacementMap | EffectUseKaleidoscope | EffectUseTile | EffectUseFracture | dict[str, Any]"
 """One effect: a built-in by its short name, or any effect by its full id, with its parameters by name. A parameter is a constant, a ramp or keys; a named image input is a node."""
 
 

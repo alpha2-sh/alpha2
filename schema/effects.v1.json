@@ -3854,6 +3854,119 @@
       ],
       "resources": [],
       "version": 1
+    },
+    {
+      "description": "Breaks the picture into irregular shards (Voronoi cells), each moved, shaded and outlined on its own, like a shattered pane. Key `displacement` to break it apart.",
+      "group": "Distort",
+      "id": "alpha2.effect.fracture",
+      "inputs": [],
+      "kind": "effect",
+      "label": "Fracture",
+      "params": [
+        {
+          "animatable": true,
+          "default": 8.0,
+          "description": "How many shards fit across the picture's width; the shards are about as tall as they are wide.",
+          "enumValues": [],
+          "label": "Cells",
+          "max": 64.0,
+          "min": 2.0,
+          "name": "cells",
+          "step": 1.0,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.029999999329447746,
+          "description": "How far, at most, each shard moves in its own direction, as a fraction of the picture's height; 0 keeps every shard in place.",
+          "enumValues": [],
+          "label": "Displacement",
+          "max": 0.5,
+          "min": 0.0,
+          "name": "displacement",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.25,
+          "description": "How much each shard is brightened or darkened at random, as a share of its color: 0 keeps the colors, 1 ranges from black to twice as bright.",
+          "enumValues": [],
+          "label": "Shade",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "shade",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.003000000026077032,
+          "description": "Width of the lines drawn along the cracks, as a fraction of the picture's height; 0 draws none.",
+          "enumValues": [],
+          "label": "Edge Width",
+          "max": 0.05000000074505806,
+          "min": 0.0,
+          "name": "edge_width",
+          "step": 0.0005000000237487257,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "description": "Color of the crack lines; its alpha sets how much they cover.",
+          "enumValues": [],
+          "label": "Edge Color",
+          "max": null,
+          "min": null,
+          "name": "edge_color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "description": "Picks a different shard pattern, with different moves and shades, for each whole number.",
+          "enumValues": [],
+          "label": "Seed",
+          "max": 1000.0,
+          "min": 0.0,
+          "name": "seed",
+          "step": 1.0,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": false,
+          "default": 0,
+          "description": "What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped.",
+          "enumValues": [
+            "transparent",
+            "clamp",
+            "repeat",
+            "mirror"
+          ],
+          "label": "Edge",
+          "max": null,
+          "min": null,
+          "name": "edge",
+          "step": null,
+          "type": "enum",
+          "unit": "enum"
+        }
+      ],
+      "resources": [],
+      "version": 1
     }
   ],
   "generators": [

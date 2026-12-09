@@ -443,6 +443,7 @@ The built-in effects of the groups Color, Keying, Blur & Sharpen, Stylize, Disto
 - [`alpha2.effect.displacement-map`](effects/effects.md#alpha2effectdisplacement-map) (also `displacement-map`): Displacement Map (Distort): Moves each pixel by two channels of the `map` input, read at the same place in the frame; a value of 0.5 moves nothing.
 - [`alpha2.effect.kaleidoscope`](effects/effects.md#alpha2effectkaleidoscope) (also `kaleidoscope`): Kaleidoscope (Distort): Repeats one wedge of the picture around a centre, every other copy mirrored, like a kaleidoscope; neighbouring copies meet without seams.
 - [`alpha2.effect.tile`](effects/effects.md#alpha2effecttile) (also `tile`): Tile (Distort): Repeats the picture in a grid of scaled-down copies, one centred on the frame's centre.
+- [`alpha2.effect.fracture`](effects/effects.md#alpha2effectfracture) (also `fracture`): Fracture (Distort): Breaks the picture into irregular shards (Voronoi cells), each moved, shaded and outlined on its own, like a shattered pane.
 
 ### [Transitions](effects/transitions.md)
 

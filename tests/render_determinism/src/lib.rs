@@ -35,7 +35,7 @@ pub const PINNED_GRAPH_HASH: u64 = 2_317_355_044_482_758_383;
 pub const PINNED_BLUR_AND_STROKE_HASH: u64 = 12_577_264_159_863_466_608;
 
 /// [`project_hash`] on linux-x64.
-pub const PINNED_PROJECT_HASH: u64 = 9_356_900_651_454_555_554;
+pub const PINNED_PROJECT_HASH: u64 = 10_596_515_325_043_992_098;
 
 /// [`text_fit_hash`] on linux-x64.
 pub const PINNED_TEXT_FIT_HASH: u64 = 13_886_038_456_557_030_929;

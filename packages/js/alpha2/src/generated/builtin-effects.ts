@@ -731,6 +731,21 @@ export const BUILTIN_EFFECT_RULES: Readonly<
       mirror: { type: "bool" },
     },
   },
+  "alpha2.effect.fracture": {
+    version: 1,
+    kind: "effect",
+    inputs: [],
+    resources: [],
+    params: {
+      cells: { type: "float", min: 2, max: 64 },
+      displacement: { type: "float", min: 0, max: 0.5 },
+      shade: { type: "float", min: 0, max: 1 },
+      edge_width: { type: "float", min: 0, max: 0.05000000074505806 },
+      edge_color: { type: "color" },
+      seed: { type: "float", min: 0, max: 1000 },
+      edge: { type: "enum", choices: 4 },
+    },
+  },
   "alpha2.transition.fade": {
     version: 1,
     kind: "transition",

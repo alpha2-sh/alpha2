@@ -101297,5 +101297,341 @@
         ]
       }
     }
+  },
+  {
+    "name": "builtin-effect-fracture-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "effect-0",
+              "op": {
+                "type": "effect",
+                "input": "clip",
+                "effect": {
+                  "id": "alpha2.effect.fracture",
+                  "version": 1,
+                  "params": {
+                    "cells": {
+                      "mode": "constant",
+                      "value": {
+                        "type": "float",
+                        "value": 12
+                      }
+                    },
+                    "displacement": {
+                      "mode": "keyframes",
+                      "keyframes": [
+                        {
+                          "time": 0,
+                          "value": {
+                            "type": "float",
+                            "value": 0
+                          },
+                          "interpolation": {
+                            "type": "linear"
+                          }
+                        },
+                        {
+                          "time": 120000,
+                          "value": {
+                            "type": "float",
+                            "value": 0.3
+                          },
+                          "interpolation": {
+                            "type": "hold"
+                          }
+                        }
+                      ]
+                    },
+                    "shade": {
+                      "mode": "constant",
+                      "value": {
+                        "type": "float",
+                        "value": 0.3
+                      }
+                    },
+                    "edge_width": {
+                      "mode": "constant",
+                      "value": {
+                        "type": "float",
+                        "value": 0.002
+                      }
+                    },
+                    "edge_color": {
+                      "mode": "constant",
+                      "value": {
+                        "type": "color",
+                        "value": [
+                          1,
+                          1,
+                          1,
+                          0.8
+                        ]
+                      }
+                    },
+                    "seed": {
+                      "mode": "constant",
+                      "value": {
+                        "type": "float",
+                        "value": 17
+                      }
+                    },
+                    "edge": {
+                      "mode": "constant",
+                      "value": {
+                        "type": "enum",
+                        "value": 1
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "effect-0"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "builtin-effect-fracture-too-many-cells",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "effect alpha2.effect.fracture in composition c1-look node effect-0 has a parameter cells of the wrong type or out of range"
+    ],
+    "error": "effect alpha2.effect.fracture in composition c1-look node effect-0 has a parameter cells of the wrong type or out of range",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "v2",
+          "kind": "video",
+          "locator": "b.mp4"
+        },
+        {
+          "id": "a1",
+          "kind": "audio",
+          "locator": "c.m4a"
+        },
+        {
+          "id": "i1",
+          "kind": "image",
+          "locator": "d.png"
+        }
+      ],
+      "compositions": [
+        {
+          "id": "c1-look",
+          "nodes": [
+            {
+              "id": "clip",
+              "op": {
+                "type": "clip"
+              }
+            },
+            {
+              "id": "effect-0",
+              "op": {
+                "type": "effect",
+                "input": "clip",
+                "effect": {
+                  "id": "alpha2.effect.fracture",
+                  "version": 1,
+                  "params": {
+                    "cells": {
+                      "mode": "constant",
+                      "value": {
+                        "type": "float",
+                        "value": 65
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ],
+          "output": "effect-0"
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "composition": {
+                  "id": "c1-look"
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "v2",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          },
+          {
+            "id": "t2",
+            "name": "T2",
+            "kind": "audio",
+            "clips": [
+              {
+                "id": "c3",
+                "source_id": "a1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
   }
 ]

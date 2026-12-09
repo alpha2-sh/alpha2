@@ -1012,6 +1012,16 @@ fn contact_sheet_effects() -> Vec<(&'static str, EffectParams<'static>)> {
                 .with("edge_thickness", ParamValue::Float(0.05))
                 .with("color", ParamValue::Color([1.0, 0.8, 0.4, 1.0])),
         ),
+        (
+            "alpha2.effect.fracture",
+            EffectParams::new()
+                .with("cells", ParamValue::Float(3.0))
+                .with("displacement", ParamValue::Float(0.08))
+                .with("shade", ParamValue::Float(0.5))
+                .with("edge_width", ParamValue::Float(0.05))
+                .with("edge_color", ParamValue::Color([0.1, 0.1, 0.1, 1.0]))
+                .with("seed", ParamValue::Float(4.0)),
+        ),
     ]
 }
 

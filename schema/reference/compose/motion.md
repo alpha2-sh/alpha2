@@ -136,7 +136,7 @@ The tag of a `SpringChoice`.
 
 One effect: a built-in by its short name, or any effect by its full id, with its parameters by name. A parameter is a constant, a ramp or keys; a named image input is a node.
 
-A built-in effect is written by its short name as `effect`, with its parameters and image inputs by name, as [the built-in effects](../effects/effects.md) list them (64 of them). A parameter takes a value of its type, or an [`EffectRamp`](#effectramp) or [`EffectKeys`](#effectkeys) of that type; an image input takes a [`Node`](spec.md#node).
+A built-in effect is written by its short name as `effect`, with its parameters and image inputs by name, as [the built-in effects](../effects/effects.md) list them (65 of them). A parameter takes a value of its type, or an [`EffectRamp`](#effectramp) or [`EffectKeys`](#effectkeys) of that type; an image input takes a [`Node`](spec.md#node).
 
 Any other effect, by its full id:
 

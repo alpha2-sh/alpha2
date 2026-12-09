@@ -806,3 +806,19 @@ Repeats the picture in a grid of scaled-down copies, one centred on the frame's 
 | `tiles` | Tiles | `vec2` | 0.1 to 32 | 0.1 | `[2,2]` | normalized | yes |  | Copies across (x) and down (y) the frame; values below 1 enlarge the picture instead. |
 | `offset` | Offset | `vec2` | -1 to 1 | 0.01 | `[0,0]` | normalized | yes |  | Moves the tiles, in fractions of the frame's width (x, positive right) and height (y, positive down). |
 | `mirror` | Mirror | `bool` |  |  | `false` | bool | no |  | When true, every other copy is flipped so neighbours meet seamlessly; when false, copies repeat and can show seams where opposite edges differ. |
+
+## alpha2.effect.fracture
+
+Fracture, in the group Distort, version 1. Compose name: `fracture`.
+
+Breaks the picture into irregular shards (Voronoi cells), each moved, shaded and outlined on its own, like a shattered pane. Key `displacement` to break it apart.
+
+| Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |
+|---|---|---|---|---|---|---|---|---|---|
+| `cells` | Cells | `float` | 2 to 64 | 1 | `8` | normalized | yes |  | How many shards fit across the picture's width; the shards are about as tall as they are wide. |
+| `displacement` | Displacement | `float` | 0 to 0.5 | 0.01 | `0.03` | normalized | yes |  | How far, at most, each shard moves in its own direction, as a fraction of the picture's height; 0 keeps every shard in place. |
+| `shade` | Shade | `float` | 0 to 1 | 0.01 | `0.25` | normalized | yes |  | How much each shard is brightened or darkened at random, as a share of its color: 0 keeps the colors, 1 ranges from black to twice as bright. |
+| `edge_width` | Edge Width | `float` | 0 to 0.05 | 0.0005 | `0.003` | normalized | yes |  | Width of the lines drawn along the cracks, as a fraction of the picture's height; 0 draws none. |
+| `edge_color` | Edge Color | `color` |  |  | `[1,1,1,1]` | color | yes |  | Color of the crack lines; its alpha sets how much they cover. |
+| `seed` | Seed | `float` | 0 to 1000 | 1 | `0` | normalized | yes |  | Picks a different shard pattern, with different moves and shades, for each whole number. |
+| `edge` | Edge | `enum` |  |  | `0` | enum | no | `transparent` (0), `clamp` (1), `repeat` (2), `mirror` (3) | What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped. |

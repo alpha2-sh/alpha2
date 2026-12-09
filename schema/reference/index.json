@@ -2803,6 +2803,14 @@
               ],
               "summary": "Tile (Distort): Repeats the picture in a grid of scaled-down copies, one centred on the frame's centre.",
               "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.fracture",
+              "also": [
+                "fracture"
+              ],
+              "summary": "Fracture (Distort): Breaks the picture into irregular shards (Voronoi cells), each moved, shaded and outlined on its own, like a shattered pane.",
+              "refers_to": []
             }
           ]
         },
