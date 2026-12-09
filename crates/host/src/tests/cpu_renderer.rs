@@ -35,7 +35,7 @@ fn complex_export_with(
     let end = project["timeline"]["tracks"][0]["clips"][1]["timeline_range"]["end"]
         .as_i64()
         .expect("the project's end");
-    let mut host = crate::create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
+    let mut host = create_host_with(VideoDecodePolicy::Software, renderer).expect("host");
     host.export(
         &project.to_string(),
         &crate::tests::locations(&assets),
@@ -162,7 +162,7 @@ fn a_runtime_effect_is_refused_on_the_cpu_and_names_the_way_out() {
 #[test]
 fn capabilities_say_which_renderer_draws() {
     let _gpu = gpu_test_lock();
-    let host = crate::create_host_with(
+    let host = create_host_with(
         VideoDecodePolicy::Software,
         crate::config::RendererPolicy::Cpu,
     )

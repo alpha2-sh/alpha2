@@ -110,7 +110,171 @@ pub(crate) fn gpu_test_lock()
 }
 
 fn create_gpu_test_host(policy: VideoDecodePolicy) -> Result<Host, HostError> {
-    crate::create_host_with(policy, crate::config::RendererPolicy::Gpu)
+    create_host_with(policy, crate::config::RendererPolicy::Gpu)
+}
+
+fn create_host(policy: VideoDecodePolicy) -> Result<Host, HostError> {
+    let renderer = crate::config::RendererPolicy::from_env().map_err(HostError::invalid_input)?;
+    create_host_with(policy, renderer)
+}
+
+fn create_host_with(
+    policy: VideoDecodePolicy,
+    renderer: crate::config::RendererPolicy,
+) -> Result<Host, HostError> {
+    #[cfg(all(target_os = "windows", feature = "hwencode"))]
+    if crate::d3d12va_probe::injected() {
+        return crate::create_host_with(policy, renderer);
+    }
+    if renderer == crate::config::RendererPolicy::Cpu {
+        return crate::create_host_with(policy, renderer);
+    }
+    let mut seeds = SHARED_HOST_DEVICES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (lost, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *seeds)
+        .into_iter()
+        .partition(|seed| seed.lost.load(std::sync::atomic::Ordering::Acquire));
+    *seeds = kept;
+    // `wgpu`'s queue drop waits in `vkQueueWaitIdle` without a timeout.
+    std::mem::forget(lost);
+    if let Some(seed) = seeds
+        .iter()
+        .find(|seed| seed.policy == policy && seed.renderer == renderer)
+    {
+        return host_on_shared_device(seed);
+    }
+    let rgba8 = crate::INJECT_RGBA8_INTERMEDIATE.with(std::cell::Cell::take);
+    let host = crate::create_host_with(policy, renderer)?;
+    crate::INJECT_RGBA8_INTERMEDIATE.with(|inject| inject.set(rgba8));
+    if shared_gpu(&host).is_none() {
+        return if rgba8 {
+            crate::create_host_with(policy, renderer)
+        } else {
+            Ok(host)
+        };
+    }
+    let seed = SharedHostDevice {
+        policy,
+        renderer,
+        host,
+        lost: Arc::default(),
+    };
+    let fresh = host_on_shared_device(&seed);
+    seeds.push(seed);
+    fresh
+}
+
+struct SharedHostDevice {
+    policy: VideoDecodePolicy,
+    renderer: crate::config::RendererPolicy,
+    host: Host,
+    lost: Arc<std::sync::atomic::AtomicBool>,
+}
+
+static SHARED_HOST_DEVICES: Mutex<Vec<SharedHostDevice>> = Mutex::new(Vec::new());
+
+#[cfg_attr(
+    not(any(
+        all(target_os = "linux", feature = "hwdevice"),
+        all(target_os = "macos", feature = "hwdevice"),
+        all(target_os = "windows", feature = "hwdevice")
+    )),
+    expect(clippy::unnecessary_wraps, reason = "no shared device on this target")
+)]
+fn shared_gpu(host: &Host) -> Option<alpha2_gpu::GpuContext> {
+    #[cfg(all(target_os = "linux", feature = "hwdevice"))]
+    return host
+        .shared_vulkan
+        .as_ref()
+        .map(alpha2_native_gpu::SharedVulkanContext::gpu);
+    #[cfg(all(target_os = "macos", feature = "hwdevice"))]
+    return host
+        .shared_metal
+        .as_ref()
+        .map(alpha2_native_gpu::SharedMetalContext::gpu);
+    #[cfg(all(target_os = "windows", feature = "hwdevice"))]
+    return host
+        .shared_d3d12
+        .as_ref()
+        .map(alpha2_native_gpu::SharedD3D12Context::gpu);
+    #[cfg(not(any(
+        all(target_os = "linux", feature = "hwdevice"),
+        all(target_os = "macos", feature = "hwdevice"),
+        all(target_os = "windows", feature = "hwdevice")
+    )))]
+    {
+        let _ = host;
+        None
+    }
+}
+
+/// Mirrors the end of `create_gpu_host_with_adapter`.
+fn host_on_shared_device(seed: &SharedHostDevice) -> Result<Host, HostError> {
+    let shared = &seed.host;
+    let gpu = shared_gpu(shared).expect("a seed host has a shared device");
+    let gpu = if crate::INJECT_RGBA8_INTERMEDIATE.with(std::cell::Cell::take) {
+        gpu.with_rgba8_intermediate()
+    } else {
+        gpu
+    };
+    let gpu_log = Arc::new(alpha2_gpu::GpuDiagnosticLog::default());
+    let logged = Arc::clone(&gpu_log);
+    let lost = Arc::clone(&seed.lost);
+    gpu.set_diagnostic_handler(move |diagnostic: GpuDiagnostic| {
+        alpha2_os::diagnostic!("alpha2-host {diagnostic}");
+        logged.push(diagnostic);
+        if logged.device_lost() {
+            lost.store(true, std::sync::atomic::Ordering::Release);
+        }
+    });
+    alpha2_os::diagnostic!("gpu tests on {}", gpu.capabilities().summary());
+    let mut renderer = Renderer::new(gpu);
+    renderer.set_gpu_memory_budget(
+        shared
+            .renderer
+            .gpu()
+            .and_then(alpha2_render::Renderer::gpu_memory_budget),
+    );
+    renderer.set_gpu_wait_timeout(crate::config::configured_gpu_wait_timeout());
+    let builtins = renderer
+        .register_builtins()
+        .map_err(|diagnostics| {
+            HostError::new(
+                "EFFECT_ERROR",
+                format!("built-in effect registration failed: {diagnostics:?}"),
+            )
+        })?
+        .into_iter()
+        .map(|id| (id.as_str().to_owned(), id.version()))
+        .collect::<HashSet<_>>();
+    #[cfg(all(target_os = "linux", feature = "hwdevice"))]
+    let mut host = Host::new_with_vulkan(
+        renderer,
+        builtins,
+        shared.shared_vulkan.clone(),
+        seed.policy,
+    );
+    #[cfg(all(target_os = "macos", feature = "hwdevice"))]
+    let mut host =
+        Host::new_with_metal(renderer, builtins, shared.shared_metal.clone(), seed.policy);
+    #[cfg(all(target_os = "windows", feature = "hwdevice"))]
+    let mut host =
+        Host::new_with_d3d12(renderer, builtins, shared.shared_d3d12.clone(), seed.policy);
+    #[cfg(not(any(
+        all(target_os = "linux", feature = "hwdevice"),
+        all(target_os = "macos", feature = "hwdevice"),
+        all(target_os = "windows", feature = "hwdevice")
+    )))]
+    let mut host = Host::new(renderer, builtins, seed.policy);
+    let device = host.device_mut();
+    device
+        .hardware_decode_unavailable
+        .clone_from(&shared.hardware_decode_unavailable);
+    device.encode_adapters = shared.encode_adapters.clone();
+    device.adapter_choice.clone_from(&shared.adapter_choice);
+    device.gpu_log = gpu_log;
+    Ok(host)
 }
 
 /// Asserts that `budget` is the default, possibly fitted to a small machine or the device memory.

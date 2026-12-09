@@ -1019,6 +1019,7 @@ fn a_hardware_decode_session_opens_with_the_fixed_worker_count() {
 #[test]
 #[ignore = "run by the_synchronous_comparison_path_reports_and_refuses_as_a_software_decode with ALPHA2_EXPORT_PIPELINE=off"]
 fn a_synchronous_export_decodes_in_software() {
+    let _gpu = gpu_test_lock();
     assert!(!crate::config::configured_pipeline_enabled());
     let directory = scratch_directory("pipeline-off-decode");
     let request = |name: &str| {

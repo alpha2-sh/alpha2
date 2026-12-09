@@ -640,6 +640,7 @@ fn a_cleanup_failure_after_the_output_is_written_does_not_fail_the_export() {
 #[test]
 #[ignore = "run by the_synchronous_comparison_switch_is_not_ignored_on_the_gpu with ALPHA2_EXPORT_PIPELINE=off"]
 fn a_gpu_required_export_with_the_pipeline_off() {
+    let _gpu = gpu_test_lock();
     assert!(!crate::config::configured_pipeline_enabled());
     let Some((mut host, _)) = gpu_output_host(VideoDecodePolicy::Software) else {
         return;
