@@ -28,6 +28,7 @@ import {
   videoImportCases,
 } from "./lib/wasm-browser/cases.mjs";
 import { IMPORTS, page } from "./lib/wasm-browser/page.mjs";
+import { harnessTiming } from "./lib/test-report.mjs";
 import { runCases } from "./lib/wasm-browser/run-cases.mjs";
 
 const root = resolve(import.meta.dirname, "..");
@@ -232,8 +233,11 @@ try {
   await probeRun("wasm-browser", browser, {
     engineModule: "/packages/js/alpha2/wasm/alpha2_wasm.js",
   });
-  const runPage = (name) =>
-    runWithGpuProcessRerun(
+  /** @type {Map<string, number>} */
+  const started = new Map();
+  const runPage = (name) => {
+    started.set(name, performance.now());
+    return runWithGpuProcessRerun(
       async () => {
         let gpuProcess;
         try {
@@ -270,7 +274,13 @@ try {
       // Exits the case causes itself (a Windows session 0 restarts it at launch) are no restart.
       caseLaunch[name]?.gpuProcessExits,
     );
+  };
   const report = (name, outcome) => {
+    const timing = started.has(name)
+      ? harnessTiming(
+          performance.now() - /** @type {number} */ (started.get(name)),
+        )
+      : "";
     const stalled =
       outcome.ok === true ? null : virtualMachineEncoderStall(outcome);
     const result =
@@ -280,7 +290,7 @@ try {
     if (result.skipped && !result.capability) {
       failures += 1;
       process.stdout.write(
-        `FAIL ${name}: a case skipped without naming its capability: ${result.skipped}\n`,
+        `FAIL ${name}: a case skipped without naming its capability: ${result.skipped}${timing}\n`,
       );
     } else if (result.skipped) {
       try {
@@ -292,21 +302,21 @@ try {
         });
         skipped.push({ name, reason: result.skipped });
         process.stdout.write(
-          `skip ${name}: [${result.capability}] ${result.skipped}${result.page === undefined ? "" : ` (the page: ${JSON.stringify(result.page)})`}\n`,
+          `skip ${name}: [${result.capability}] ${result.skipped}${result.page === undefined ? "" : ` (the page: ${JSON.stringify(result.page)})`}${timing}\n`,
         );
       } catch (error) {
         failures += 1;
-        process.stdout.write(`FAIL ${name}: ${error.message}\n`);
+        process.stdout.write(`FAIL ${name}: ${error.message}${timing}\n`);
       }
     } else if (result.error || result.ok !== true) {
       failures += 1;
       process.stdout.write(
-        `FAIL ${name}: ${result.error ?? JSON.stringify(result)}\n`,
+        `FAIL ${name}: ${result.error ?? JSON.stringify(result)}${timing}\n`,
       );
     } else {
       const { ok: _, ...details } = result;
       process.stdout.write(
-        `ok ${name}${Object.keys(details).length ? ` ${JSON.stringify(details)}` : ""}\n`,
+        `ok ${name}${Object.keys(details).length ? ` ${JSON.stringify(details)}` : ""}${timing}\n`,
       );
     }
   };

@@ -10,6 +10,7 @@ import { resolve } from "node:path";
 import { browserForRun, runBrowserPage } from "./lib/browser-page.mjs";
 import { probeRun } from "./lib/browser-probe.mjs";
 import { reportSkippedBrowser } from "./lib/chrome-cdp.mjs";
+import { harnessTiming } from "./lib/test-report.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 let browser;
@@ -54,6 +55,7 @@ await /** @type {Promise<void>} */ (
   new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen))
 );
 let result;
+const started = performance.now();
 try {
   const address = server.address();
   if (typeof address !== "object" || address === null)
@@ -68,10 +70,13 @@ try {
   await new Promise((resolveClose) => server.close(resolveClose));
 }
 
+const timing = harnessTiming(performance.now() - started);
 if (result.error) {
   process.stdout.write(`FAIL ${result.error}\n`);
   process.exit(1);
 }
+if (result.failures.length === 0)
+  process.stdout.write(`ok wgsl-modules${timing}\n`);
 for (const failure of result.failures) {
   process.stdout.write(`FAIL ${failure.label}\n`);
   for (const message of failure.messages)

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// usage: test-report-summary.mjs --lane <lane> [--observe <ledger.json>] [--release]
+// usage: test-report-summary.mjs --lane <lane> [--observe <ledger.json>] [--release] [--logs <dir>] [--out <file>]
 
 import {
   appendFileSync,
@@ -20,13 +20,15 @@ import {
 
 const root = resolve(import.meta.dirname, "..");
 const USAGE =
-  "usage: test-report-summary.mjs --lane <lane> [--observe <ledger.json>] [--release]\n";
+  "usage: test-report-summary.mjs --lane <lane> [--observe <ledger.json>] [--release] [--logs <dir>] [--out <file>]\n";
 
 const { values } = parseArgs({
   options: {
     lane: { type: "string" },
     observe: { type: "string" },
     release: { type: "boolean", default: false },
+    logs: { type: "string" },
+    out: { type: "string" },
   },
 });
 if (!values.lane) {
@@ -35,8 +37,13 @@ if (!values.lane) {
 }
 const lane = values.lane;
 
-const records = collectRecords({ lane });
-const reportPath = join(root, "target", "test-report.jsonl");
+const records = collectRecords({
+  lane,
+  ...(values.logs ? { logsDir: resolve(values.logs) } : {}),
+});
+const reportPath = values.out
+  ? resolve(values.out)
+  : join(root, "target", "test-report.jsonl");
 mkdirSync(dirname(reportPath), { recursive: true });
 writeFileSync(
   reportPath,
