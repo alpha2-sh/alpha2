@@ -314,6 +314,7 @@ fn the_catalog_lists_generators_and_none_declares_inputs() {
             "alpha2.generator.cellular-noise",
             "alpha2.generator.checkerboard",
             "alpha2.generator.grid",
+            "alpha2.generator.radial-lines",
         ]
     );
     for entry in generators {

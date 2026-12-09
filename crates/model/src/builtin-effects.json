@@ -4033,6 +4033,145 @@
       ],
       "resources": [],
       "version": 1
+    },
+    {
+      "group": "Patterns",
+      "id": "alpha2.generator.radial-lines",
+      "inputs": [],
+      "kind": "generator",
+      "label": "Radial Lines",
+      "params": [
+        {
+          "animatable": true,
+          "default": [
+            0.5,
+            0.5
+          ],
+          "enumValues": [],
+          "label": "Center",
+          "max": 2.0,
+          "min": -1.0,
+          "name": "center",
+          "step": 0.009999999776482582,
+          "type": "vec2",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 48.0,
+          "enumValues": [],
+          "label": "Count",
+          "max": 256.0,
+          "min": 4.0,
+          "name": "count",
+          "step": 1.0,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.25,
+          "enumValues": [],
+          "label": "Inner Radius",
+          "max": 2.0,
+          "min": 0.0,
+          "name": "inner_radius",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.15000000596046448,
+          "enumValues": [],
+          "label": "Length Jitter",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "length_jitter",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.30000001192092896,
+          "enumValues": [],
+          "label": "Thickness",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "thickness",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.6000000238418579,
+          "enumValues": [],
+          "label": "Density",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "density",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "enumValues": [],
+          "label": "Color",
+          "max": null,
+          "min": null,
+          "name": "color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Rotation",
+          "max": 3600.0,
+          "min": -3600.0,
+          "name": "rotation",
+          "step": 1.0,
+          "type": "float",
+          "unit": "degrees"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Evolution",
+          "max": 360000.0,
+          "min": -360000.0,
+          "name": "evolution",
+          "step": 1.0,
+          "type": "float",
+          "unit": "degrees"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Seed",
+          "max": 65535.0,
+          "min": 0.0,
+          "name": "seed",
+          "step": 1.0,
+          "type": "float",
+          "unit": "normalized"
+        }
+      ],
+      "resources": [],
+      "version": 1
     }
   ],
   "transitions": [

@@ -151,7 +151,7 @@ Other fields are allowed.
 
 One generator: a built-in by its short name, or any generator by its full id, with its parameters by name. A parameter is a constant, a ramp or keys.
 
-A built-in generator is written by its short name as `effect`, with its parameters by name, as [the built-in generators](../effects/generators.md) list them (4 of them). A parameter takes a value of its type, or an [`EffectRamp`](#effectramp) or [`EffectKeys`](#effectkeys) of that type.
+A built-in generator is written by its short name as `effect`, with its parameters by name, as [the built-in generators](../effects/generators.md) list them (5 of them). A parameter takes a value of its type, or an [`EffectRamp`](#effectramp) or [`EffectKeys`](#effectkeys) of that type.
 
 Any other generator, by its full id:
 

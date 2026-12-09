@@ -1899,4 +1899,22 @@ export const BUILTIN_EFFECT_RULES: Readonly<
       rotation: { type: "float", min: -3600, max: 3600 },
     },
   },
+  "alpha2.generator.radial-lines": {
+    version: 1,
+    kind: "generator",
+    inputs: [],
+    resources: [],
+    params: {
+      center: { type: "vec2", min: -1, max: 2 },
+      count: { type: "float", min: 4, max: 256 },
+      inner_radius: { type: "float", min: 0, max: 2 },
+      length_jitter: { type: "float", min: 0, max: 1 },
+      thickness: { type: "float", min: 0, max: 1 },
+      density: { type: "float", min: 0, max: 1 },
+      color: { type: "color" },
+      rotation: { type: "float", min: -3600, max: 3600 },
+      evolution: { type: "float", min: -360000, max: 360000 },
+      seed: { type: "float", min: 0, max: 65535 },
+    },
+  },
 };

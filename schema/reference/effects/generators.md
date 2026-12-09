@@ -64,3 +64,20 @@ Grid, in the group Patterns, version 1. Compose name: `grid`.
 | `background` | Background | `color` |  |  | `[0,0,0,0]` | color | yes |  |
 | `offset` | Offset | `vec2` |  |  | `[0,0]` | normalized | yes |  |
 | `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  |
+
+## alpha2.generator.radial-lines
+
+Radial Lines, in the group Patterns, version 1. Compose name: `radial-lines`.
+
+| Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices |
+|---|---|---|---|---|---|---|---|---|
+| `center` | Center | `vec2` | -1 to 2 | 0.01 | `[0.5,0.5]` | normalized | yes |  |
+| `count` | Count | `float` | 4 to 256 | 1 | `48` | normalized | yes |  |
+| `inner_radius` | Inner Radius | `float` | 0 to 2 | 0.01 | `0.25` | normalized | yes |  |
+| `length_jitter` | Length Jitter | `float` | 0 to 1 | 0.01 | `0.15` | normalized | yes |  |
+| `thickness` | Thickness | `float` | 0 to 1 | 0.01 | `0.3` | normalized | yes |  |
+| `density` | Density | `float` | 0 to 1 | 0.01 | `0.6` | normalized | yes |  |
+| `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  |
+| `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  |
+| `evolution` | Evolution | `float` | -360000 to 360000 | 1 | `0` | degrees | yes |  |
+| `seed` | Seed | `float` | 0 to 65535 | 1 | `0` | normalized | yes |  |

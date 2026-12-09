@@ -35,7 +35,7 @@ pub const PINNED_GRAPH_HASH: u64 = 2_317_355_044_482_758_383;
 pub const PINNED_BLUR_AND_STROKE_HASH: u64 = 12_577_264_159_863_466_608;
 
 /// [`project_hash`] on linux-x64.
-pub const PINNED_PROJECT_HASH: u64 = 5_987_384_407_712_950_593;
+pub const PINNED_PROJECT_HASH: u64 = 9_356_900_651_454_555_554;
 
 /// [`text_fit_hash`] on linux-x64.
 pub const PINNED_TEXT_FIT_HASH: u64 = 13_886_038_456_557_030_929;
@@ -74,7 +74,7 @@ pub const RICH_TEXT_TIMES: [i64; 3] = [0, 30_000, 90_000];
 pub const PINNED_SOURCES_HASH: u64 = 13_512_731_293_498_072_585;
 
 /// [`generators_hash`] on linux-x64.
-pub const PINNED_GENERATORS_HASH: u64 = 17_400_736_031_180_947_340;
+pub const PINNED_GENERATORS_HASH: u64 = 11_367_061_629_621_956_686;
 
 /// Captions, text generators and a layout with fitted font sizes and clamped lines.
 pub const TEXT_FIT_PROJECT_JSON: &str = include_str!("../../cases/text-fit-project.json");
@@ -912,6 +912,21 @@ pub fn generators_hash() -> u64 {
                 .with("background", ParamValue::Color([0.4, 0.1, 0.3, 0.6]))
                 .with("offset", ParamValue::Vec2([0.05, -0.1]))
                 .with("rotation", float(-15.0)),
+        ),
+        ("radial-lines", EffectParams::new()),
+        (
+            "radial-lines",
+            EffectParams::new()
+                .with("center", ParamValue::Vec2([0.35, 0.55]))
+                .with("count", float(37.0))
+                .with("inner_radius", float(0.15))
+                .with("length_jitter", float(0.3))
+                .with("thickness", float(0.45))
+                .with("density", float(0.7))
+                .with("color", ParamValue::Color([0.9, 0.8, 0.2, 0.9]))
+                .with("rotation", float(-30.0))
+                .with("evolution", float(1080.0))
+                .with("seed", float(8.0)),
         ),
     ];
     let mut hash = FNV_OFFSET;

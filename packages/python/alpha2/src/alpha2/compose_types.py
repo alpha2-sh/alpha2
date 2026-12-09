@@ -1253,7 +1253,23 @@ class GeneratorUseGrid(TypedDict):
     """The built-in's version."""
 
 
-GeneratorUse: TypeAlias = "GeneratorUseFractalNoise | GeneratorUseCellularNoise | GeneratorUseCheckerboard | GeneratorUseGrid | dict[str, Any]"
+class GeneratorUseRadialLines(TypedDict):
+    center: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    count: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    density: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    effect: Literal["radial-lines"]
+    evolution: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    inner_radius: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    length_jitter: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    rotation: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    seed: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    thickness: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
+GeneratorUse: TypeAlias = "GeneratorUseFractalNoise | GeneratorUseCellularNoise | GeneratorUseCheckerboard | GeneratorUseGrid | GeneratorUseRadialLines | dict[str, Any]"
 """One generator: a built-in by its short name, or any generator by its full id, with its parameters by name. A parameter is a constant, a ramp or keys."""
 
 

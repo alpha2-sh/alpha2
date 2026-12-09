@@ -3,6 +3,7 @@
 use alpha2_gpu::CapabilityTier;
 use alpha2_shaders::{
     CELLULAR_NOISE, CHECKERBOARD, EFFECT_HELPERS, FRACTAL_NOISE, GENERATOR_HELPERS, GRID,
+    RADIAL_LINES,
 };
 
 use super::{
@@ -104,6 +105,22 @@ pub(super) fn pattern_definitions() -> Vec<EffectDef> {
                 color("background", [0.0, 0.0, 0.0, 0.0]),
                 vec2("offset", [0.0, 0.0]),
                 rotation(),
+            ],
+        ),
+        generator(
+            "radial-lines",
+            RADIAL_LINES,
+            vec![
+                vec2_range("center", [0.5, 0.5], -1.0, 2.0, 0.01),
+                float_step("count", 48.0, 4.0, 256.0, 1.0),
+                float("inner_radius", 0.25, 0.0, 2.0),
+                float("length_jitter", 0.15, 0.0, 1.0),
+                float("thickness", 0.3, 0.0, 1.0),
+                float("density", 0.6, 0.0, 1.0),
+                color("color", [1.0, 1.0, 1.0, 1.0]),
+                rotation(),
+                evolution(),
+                seed(),
             ],
         ),
     ]

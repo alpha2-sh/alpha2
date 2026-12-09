@@ -584,6 +584,7 @@ The built-in generators of the groups Noise, Patterns, with their parameters.
 - [`alpha2.generator.cellular-noise`](effects/generators.md#alpha2generatorcellular-noise) (also `cellular-noise`): Cellular Noise (Noise).
 - [`alpha2.generator.checkerboard`](effects/generators.md#alpha2generatorcheckerboard) (also `checkerboard`): Checkerboard (Patterns).
 - [`alpha2.generator.grid`](effects/generators.md#alpha2generatorgrid) (also `grid`): Grid (Patterns).
+- [`alpha2.generator.radial-lines`](effects/generators.md#alpha2generatorradial-lines) (also `radial-lines`): Radial Lines (Patterns).
 
 ## diagnostics
 
