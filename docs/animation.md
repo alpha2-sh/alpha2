@@ -16,6 +16,8 @@ An animated value is an object with a `mode`:
 
 A mask's path (a clip's `masks` or a `shape_mask` node's) also takes a `data` form that names `channels` instead of one `channel`: 3 to 64 distinct channels of a `points` set, one vertex each, joined by straight segments and joined back to the first when `closed`. Each vertex reads its channel as a position bound with the path's `data`, `via` and `space` would, and `bake` writes the path as path keyframes.
 
+A text style value (a text's or a caption's `fill`, a stroke's `color` and `width`, a shadow's `color`, `offset` and `blur`, a text box's `color`, `padding`, `radius`, `offset` and border, a layout box's `fill`, `strokes` and `shadows`) is written bare when it is constant, or as a `constant` or `keyframes` value, told apart by its `mode` key. Its keyframes are on the clock of the text that holds it, as the text's animators are, and it takes no `split` or `data` mode. A run of a layout text takes constant ones only.
+
 A keyframe is `{ "time", "value", "interpolation" }`. `time` is in ticks on the clock of whatever holds the value: timeline time for a clip's `visual`, masks and transitions and for bus settings, composition time for an effect node's parameters, picture time for shapes and layout generators. On a keyframe the value is exactly the keyframe's `value`, whatever the curve.
 
 ## Interpolation
@@ -116,6 +118,10 @@ Three curves are the other time maps exactly: two `linear` keyframes from the ti
 Decoding a falling stretch costs what a reversed clip costs: the native host and the mediabunny adapter decode backward a window at a time, while the mobile streams and the WebCodecs adapter seek for every frame played backward, and a curve that turns often seeks at each turn.
 
 The curve is a function of timeline time and does not read the clip's ranges. Trimming a clip changes its timeline range only, a split gives each part the keyframes that decide it, and a move shifts the keyframes, so the parts show and sound what the whole did. The clip's `source_range` is the window the curve may name and what the clip asks of its source.
+
+### On a media node
+
+A `media` node of a composition takes a `time_map` in place of its `start`: `{ "keyframes", "before", "after" }`, with 1 to `MAX_KEYFRAMES` time keyframes as above, `time` in ticks of the composition's time and `source_time` in ticks of the source from its beginning, zero or later. It is After Effects' time remap. One keyframe is a freeze. The node shows the curve's value rounded down to a tick and held at zero or later, with no source range to hold it inside; for a composition source it is the time that composition is drawn at. A value bound to data read through the node follows the curve, and `bake` writes it over the composition times the node shows. A `time_map` beside a non-zero `start` is refused.
 
 ### Between two frames
 
