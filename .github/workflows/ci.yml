@@ -74,6 +74,9 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install --yes
           libasound2-dev pkg-config clang mesa-vulkan-drivers
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-dev
+          save-cache: "false"
       - uses: ./.github/actions/ffmpeg-sdk
         with:
           target: linux-x64
@@ -152,10 +155,9 @@ jobs:
           libasound2-dev pkg-config clang mesa-vulkan-drivers
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: ${{ matrix.features }}
-          cache-workspaces: |
-            . -> target
-            plugins -> target
+          shared-key: linux-x64-dev
+          save-cache: ${{ matrix.features == 'all-features' && 'auto' || 'false' }}
+          plugins-cache: "true"
       - uses: ./.github/actions/ffmpeg-sdk
         with:
           target: linux-x64
@@ -279,6 +281,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-wasm
+          save-cache: "false"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -319,6 +324,9 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install --yes
           libasound2-dev pkg-config clang mesa-vulkan-drivers
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-dev
+          save-cache: "false"
       - uses: ./.github/actions/ffmpeg-sdk
         with:
           target: linux-x64
@@ -404,7 +412,8 @@ jobs:
           libasound2-dev pkg-config clang mesa-vulkan-drivers bzip2
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: openh264
+          shared-key: ${{ matrix.target == 'linux-arm64' && 'linux-arm64' || 'linux-x64-release' }}
+          save-cache: ${{ matrix.target == 'linux-arm64' && 'auto' || 'false' }}
       - uses: ./.github/actions/test-watchdog
       - uses: ./.github/actions/ffmpeg-sdk
         with:
@@ -522,10 +531,9 @@ jobs:
           libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: cpu-renderer
-          cache-workspaces: |
-            . -> target
-            plugins -> target
+          shared-key: linux-x64-release
+          save-cache: "auto"
+          plugins-cache: "true"
       - uses: ./.github/actions/ffmpeg-sdk
         with:
           target: linux-x64
@@ -617,6 +625,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-wasm
+          save-cache: "false"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -659,6 +670,9 @@ jobs:
           fi
           echo "MSRV=$msrv" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-dev
+          save-cache: "false"
       - uses: ./.github/actions/ffmpeg-sdk
         with:
           target: linux-x64
@@ -689,6 +703,9 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install --yes
           libasound2-dev pkg-config clang valgrind libvulkan-dev
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-dev
+          save-cache: "false"
       - id: ready
         uses: ./.github/actions/ffmpeg-sdk
         with:
@@ -725,6 +742,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-wasm
+          save-cache: "false"
       - id: clippy
         run: scripts/preflight.sh wasm-clippy
       - if: always()
@@ -746,7 +766,9 @@ jobs:
       - id: ready
         uses: ./.github/actions/setup-rust
         with:
+          shared-key: linux-x64-fuzz
           cache-workspaces: fuzz
+          save-cache: "auto"
       - id: fmt
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh fuzz-fmt
@@ -789,7 +811,9 @@ jobs:
       - id: ready
         uses: ./.github/actions/setup-rust
         with:
-          cache-workspaces: plugins
+          shared-key: plugins-${{ runner.os }}
+          cache-workspaces: plugins -> target
+          save-cache: "auto"
       - id: fmt
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh plugins-fmt
@@ -833,6 +857,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: ${{ matrix.target }}-dev
+          save-cache: "false"
       - name: Install macOS build tools
         if: runner.os == 'macOS'
         timeout-minutes: 15
@@ -948,7 +975,8 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           targets: ${{ matrix.targets }}
-          cache-key: ${{ matrix.platform }}
+          shared-key: ${{ matrix.platform == 'android' && 'linux-x64-android' || 'macos-arm64-ios' }}
+          save-cache: "false"
       - if: matrix.platform == 'android'
         uses: ./.github/actions/android-ndk
         with:
@@ -1040,10 +1068,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: ${{ matrix.profile }}
-          cache-workspaces: |
-            . -> target
-            plugins -> target
+          shared-key: ${{ matrix.target }}-${{ matrix.profile == 'debug' && 'dev' || 'release' }}
+          save-cache: "auto"
+          plugins-cache: "true"
+          save-plugins-cache: ${{ matrix.profile == 'debug' && 'auto' || 'false' }}
       - name: Install macOS build tools
         if: runner.os == 'macOS'
         timeout-minutes: 15
@@ -1164,9 +1192,9 @@ jobs:
           libasound2-dev pkg-config clang
       - uses: ./.github/actions/setup-rust
         with:
-          cache-workspaces: |
-            . -> target
-            plugins -> target
+          shared-key: ${{ matrix.target }}-dev
+          save-cache: "false"
+          plugins-cache: "true"
       - name: Install macOS build tools
         if: runner.os == 'macOS'
         timeout-minutes: 15
@@ -1245,6 +1273,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: ${{ runner.os == 'Linux' && 'linux-x64-dev' || (runner.os == 'macOS' && 'macos-arm64-dev' || 'win-x64-dev') }}
+          save-cache: "false"
       # uv 0.13.3 is the first uv that installs CPython 3.15.0.
       - name: Build the package into a Python ${{ matrix.python }} environment
         id: ready
@@ -1297,6 +1328,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: ready
         uses: ./.github/actions/setup-rust
+        with:
+          shared-key: ${{ fromJSON('{"linux-x64":"linux-x64-u22-dev","linux-arm64":"linux-arm64","macos-arm64":"macos-arm64-dev","win-x64":"win-x64-dev"}')[matrix.target] }}
+          save-cache: ${{ matrix.target == 'linux-x64' && 'auto' || 'false' }}
       - uses: ./.github/actions/test-watchdog
       - id: pins
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -1368,6 +1402,8 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          shared-key: linux-x64-wasm
+          save-cache: "auto"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -1443,6 +1479,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: ${{ runner.os == 'Linux' && 'linux-x64-dev' || (runner.os == 'macOS' && 'macos-arm64-dev' || 'win-x64-dev') }}
+          save-cache: "false"
       - uses: ./.github/actions/test-watchdog
       - name: Install Mesa software GPU drivers
         if: runner.os == 'Linux'
@@ -1516,9 +1555,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
         with:
-          cache-workspaces: |
-            . -> target
-            plugins -> target
+          shared-key: plugins-${{ runner.os }}
+          cache-workspaces: plugins -> target
+          save-cache: "false"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
