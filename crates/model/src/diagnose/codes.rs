@@ -96,7 +96,7 @@ variant_codes! {
     InvalidLayout: MODEL_INVALID_LAYOUT = "model.invalid_layout",
         "A layout tree breaks a limit or structure rule, has a value out of range, or has keyframes that cannot interpolate.";
     InvalidTextRunStyle: MODEL_INVALID_TEXT_RUN_STYLE = "model.invalid_text_run_style",
-        "A text generator's run has a style out of range once applied, or the runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections from this run on.";
+        "A text generator's run has a style out of range once applied, or the runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections or set more than `MAX_TEXT_RUN_SHADOW_LISTS` shadow lists from this run on.";
     EmptyEffectResourceLocator: MODEL_EMPTY_EFFECT_RESOURCE_LOCATOR = "model.empty_effect_resource_locator",
         "An effect resource locator was empty.";
     UnknownEffectResource: MODEL_UNKNOWN_EFFECT_RESOURCE = "model.unknown_effect_resource",
@@ -188,7 +188,7 @@ variant_codes! {
     UnknownCaptionStyle: MODEL_UNKNOWN_CAPTION_STYLE = "model.unknown_caption_style",
         "A caption cue names a style its track does not have.";
     InvalidCaptionCueStyle: MODEL_INVALID_CAPTION_CUE_STYLE = "model.invalid_caption_cue_style",
-        "A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections.";
+        "A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections or set more than `MAX_TEXT_RUN_SHADOW_LISTS` shadow lists.";
     InvalidTimeMap: MODEL_INVALID_TIME_MAP = "model.invalid_time_map",
         "A clip's time map cannot be played: a freeze outside the source range, or a curve with unusable keyframes.";
     TooManyLoopPasses: MODEL_TOO_MANY_LOOP_PASSES = "model.too_many_loop_passes",

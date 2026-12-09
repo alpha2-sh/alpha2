@@ -655,7 +655,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.invalid_audio_properties`](diagnostics/codes.md#modelinvalid_audio_properties): A clip has an invalid gain, pan, fade, or audio effect parameter.
 - [`model.invalid_audio_send`](diagnostics/codes.md#modelinvalid_audio_send): A send has an invalid gain.
 - [`model.invalid_background`](diagnostics/codes.md#modelinvalid_background): A background component is non-finite or outside `0..=1`.
-- [`model.invalid_caption_cue_style`](diagnostics/codes.md#modelinvalid_caption_cue_style): A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections.
+- [`model.invalid_caption_cue_style`](diagnostics/codes.md#modelinvalid_caption_cue_style): A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections or set more than `MAX_TEXT_RUN_SHADOW_LISTS` shadow lists.
 - [`model.invalid_captions`](diagnostics/codes.md#modelinvalid_captions): A caption track has no captions, has clips or transitions, or has invalid cues or style; or another track has captions.
 - [`model.invalid_clip_composition`](diagnostics/codes.md#modelinvalid_clip_composition): A clip's composition has a non-positive scale, reaches a composition time past `MAX_SERIALIZED_TICKS` before the clip ends, or is on an audio clip.
 - [`model.invalid_clip_mask`](diagnostics/codes.md#modelinvalid_clip_mask): A clip has more than `MAX_CLIP_MASKS` masks, a mask with a negative or non-finite value, or masks on an audio track.
@@ -678,7 +678,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.invalid_provider`](diagnostics/codes.md#modelinvalid_provider): A source's provider does not fit it (wrong source kind, audio, or incoherent settings), or a generated source has one.
 - [`model.invalid_shape`](diagnostics/codes.md#modelinvalid_shape): A shapes content tree or mask outline breaks a limit, has a value out of range, or has keyframes that cannot interpolate.
 - [`model.invalid_shutter`](diagnostics/codes.md#modelinvalid_shutter): A field of the project's shutter is out of range.
-- [`model.invalid_text_run_style`](diagnostics/codes.md#modelinvalid_text_run_style): A text generator's run has a style out of range once applied, or the runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections from this run on.
+- [`model.invalid_text_run_style`](diagnostics/codes.md#modelinvalid_text_run_style): A text generator's run has a style out of range once applied, or the runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections or set more than `MAX_TEXT_RUN_SHADOW_LISTS` shadow lists from this run on.
 - [`model.invalid_time_map`](diagnostics/codes.md#modelinvalid_time_map): A clip's time map cannot be played: a freeze outside the source range, or a curve with unusable keyframes.
 - [`model.invalid_time_offset`](diagnostics/codes.md#modelinvalid_time_offset): A time offset node reads what has no other time.
 - [`model.invalid_track_audio`](diagnostics/codes.md#modelinvalid_track_audio): A track bus has an invalid gain, pan or effect parameter, or too many sends.

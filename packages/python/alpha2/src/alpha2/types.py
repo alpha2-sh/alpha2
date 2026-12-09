@@ -376,6 +376,9 @@ MAX_TEXT_POSITION = 1024
 MAX_TEXT_RUNS = 512
 """Mirrors `alpha2_model::MAX_TEXT_RUNS`."""
 
+MAX_TEXT_RUN_SHADOW_LISTS = 4
+"""Mirrors `alpha2_model::MAX_TEXT_RUN_SHADOW_LISTS`."""
+
 MAX_TEXT_SHADOWS = 4
 """Mirrors `alpha2_model::MAX_TEXT_SHADOWS`."""
 
@@ -3849,6 +3852,12 @@ class TextRunStyle(TypedDict):
     line breaks; fill, strokes, background and decorations only paint.
     """
 
+    background: NotRequired[TextBackground | None]
+    """A box behind the run on each line over its advances and em box, padded, moved, rounded,
+    bordered and painted as a text style's `background`, lengths in fractions of the run's
+    size, as CSS paints an inline box's background, padding and border. Its `extent` is
+    `line`; not with `background_color`. It moves nothing: padding paints over neighbours.
+    """
     background_color: NotRequired[Rgba | None]
     """A box behind the run on each line, its advances wide and its em box tall, as CSS
     `background-color` paints an inline box.
@@ -3872,6 +3881,13 @@ class TextRunStyle(TypedDict):
     """Space after each character, as a fraction of the run's size, in `[-0.5, 1]`."""
     line_through: NotRequired[bool | None]
     """See `TextStyle::line_through`."""
+    shadows: NotRequired[list[TextShadow] | None]
+    """Shadows of the run's glyphs in place of the text's, as CSS `text-shadow` set on an
+    inline box, lengths in fractions of the run's size; empty casts none. At most
+    `MAX_TEXT_SHADOWS`; a text's runs set at most
+    `MAX_TEXT_RUN_SHADOW_LISTS` distinct lists, a list counted once per distinct
+    `font_scale`. Every shadow lies beneath every glyph.
+    """
     strokes: NotRequired[list[TextStroke] | None]
     """The run's bands, as a text style's `strokes`, widths in fractions of the run's size."""
     underline: NotRequired[bool | None]

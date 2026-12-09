@@ -10,8 +10,8 @@
 //! bilinearly in fixed point. Integer and `libm` arithmetic keep native and wasm output identical.
 
 use super::{
-    BoxExtent, Drawing, DrawingKey, Faces, HashMap, HostTexture, HostTexturePixels, Layout,
-    PixelBox, PixelLook, Premultiplication, RasterColorSpace, RequestLook, TextFill,
+    BoxExtent, Drawing, DrawingKey, Faces, GlyphLayer, HashMap, HostTexture, HostTexturePixels,
+    Layout, PixelBox, PixelLook, Premultiplication, RasterColorSpace, RequestLook, TextFill,
     TextRasterError, TextRasterRequest, TextRasterResult, TextRasterizer, TextStroke, TextTexture,
     decoration_extents, dilate, disc_extent, drawing_key, gradient, normalize_mapped, over, paint,
     point, raster_bytes_per_pixel, raster_pixels, stroke_radius, validate_request,
@@ -486,6 +486,15 @@ struct ClusterLook<'a> {
     color_owner: Vec<u32>,
     solid: Vec<Option<[u8; 4]>>,
     strokes: Vec<Vec<[u8; 4]>>,
+    /// The caster plane of each look.
+    casters: Vec<u8>,
+}
+
+impl ClusterLook<'_> {
+    fn caster_of(&self, owner: u32) -> Option<u8> {
+        let look = self.cluster_looks.get(owner as usize)?;
+        self.casters.get(usize::from(*look)).copied()
+    }
 }
 
 impl PixelLook for ClusterLook<'_> {
@@ -515,15 +524,28 @@ impl PixelLook for ClusterLook<'_> {
             .unwrap_or_else(|| self.looks[0].band(stroke, index))
     }
 
-    /// Opacity of the owning cluster: fill, else color glyph, else innermost band.
+    /// Opacity of the owning cluster (of those in `caster` when given): fill, else color
+    /// glyph, else innermost band.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn fade(&self, index: usize) -> Option<u32> {
+    fn fade(&self, index: usize, caster: Option<u8>) -> Option<u32> {
         let owner = [self.fill_owner[index], self.color_owner[index]]
             .into_iter()
             .chain(self.band_owner.iter().map(|owners| owners[index]))
-            .find(|&owner| owner != u32::MAX)?;
+            .find(|&owner| {
+                owner != u32::MAX
+                    && caster.is_none_or(|caster| self.caster_of(owner) == Some(caster))
+            })?;
         let opacity = (self.states.get(owner as usize)?.opacity * 255.0).round() as u32;
         (opacity < 255).then_some(opacity)
+    }
+
+    fn caster(&self, layer: GlyphLayer, index: usize) -> u8 {
+        let owner = match layer {
+            GlyphLayer::Fill => self.fill_owner[index],
+            GlyphLayer::Color => self.color_owner[index],
+            GlyphLayer::Band(stroke) => self.band_owner[stroke][index],
+        };
+        self.caster_of(owner).unwrap_or(0)
     }
 
     fn color_alpha(&self, index: usize) -> u32 {
@@ -771,6 +793,7 @@ impl TextRasterizer {
             );
         }
         let run_boxes = std::mem::take(&mut decorations.boxes);
+        let fragments = std::mem::take(&mut decorations.fragments);
         let cluster_strokes = |cluster: usize| -> &[TextStroke] {
             &shaping.looks[usize::from(layout.clusters[cluster].look)].strokes
         };
@@ -908,6 +931,12 @@ impl TextRasterizer {
                 highlight
                     .iter()
                     .map(|&[left, right, top, bottom]| [left, top, right, bottom]),
+            )
+            .chain(
+                super::run_layers(&shaping.looks, &fragments, [0, 0])
+                    .iter()
+                    .flat_map(|(_, shapes, _)| shapes)
+                    .map(|shape| [shape.left, shape.top, shape.right, shape.bottom]),
             )
         {
             boxes_x = boxes_x
@@ -1129,15 +1158,17 @@ impl TextRasterizer {
             color_owner,
             solid,
             strokes,
+            casters: shaping.looks.iter().map(|look| look.caster).collect(),
         };
-        let (rgba8, background) = super::compose(
+        let run_layers = super::run_layers(&shaping.looks, &fragments, margins);
+        let (rgba8, background, casters) = super::compose(
             request,
             &coverage,
             colors.as_deref(),
             width,
             margins,
             &line_boxes,
-            &run_boxes,
+            (&run_boxes, &run_layers),
             &highlight,
             &bands,
             &look,
@@ -1163,6 +1194,7 @@ impl TextRasterizer {
             },
             pixels: HostTexturePixels { texture, rgba8 },
             background,
+            casters,
         })
     }
 }

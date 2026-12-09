@@ -35,6 +35,7 @@ line breaks; fill, strokes, background and decorations only paint.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
+| `background` | [`TextBackground`](#textbackground)` \| null` | optional |  | A box behind the run on each line over its advances and em box, padded, moved, rounded, bordered and painted as a text style's `background`, lengths in fractions of the run's size, as CSS paints an inline box's background, padding and border. Its `extent` is `line`; not with `background_color`. It moves nothing: padding paints over neighbours. |
 | `background_color` | [`Rgba`](animation.md#rgba)` \| null` | optional |  | A box behind the run on each line, its advances wide and its em box tall, as CSS `background-color` paints an inline box. |
 | `fill` | [`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`> \| null` | optional |  | What paints the run's glyphs; gradient positions are in the text's layout box, as the text's fill. Bare or keyframed, as the text's fill. |
 | `font_family` | `string \| null` | optional |  | The family, as a text style's `font_family`; `null` draws from the fallback order alone. |
@@ -43,6 +44,7 @@ line breaks; fill, strokes, background and decorations only paint.
 | `font_weight` | `integer \| null` | optional | format uint16 | The weight in `[1, 1000]`, as a text style's `font_weight`. |
 | `letter_spacing` | `number \| null` | optional |  | Space after each character, as a fraction of the run's size, in `[-0.5, 1]`. |
 | `line_through` | `boolean \| null` | optional |  | See `TextStyle::line_through`. |
+| `shadows` | [`TextShadow`](#textshadow)`[] \| null` | optional | items <= 4 | Shadows of the run's glyphs in place of the text's, as CSS `text-shadow` set on an inline box, lengths in fractions of the run's size; empty casts none. At most `MAX_TEXT_SHADOWS` (4); a text's runs set at most `MAX_TEXT_RUN_SHADOW_LISTS` (4) distinct lists, a list counted once per distinct `font_scale`. Every shadow lies beneath every glyph. |
 | `strokes` | [`TextStroke`](#textstroke)`[] \| null` | optional | items <= 8 | The run's bands, as a text style's `strokes`, widths in fractions of the run's size. |
 | `underline` | `boolean \| null` | optional |  | See `TextStyle::underline`. |
 

@@ -182,6 +182,7 @@ impl TextContent {
 
     pub(crate) fn invalid_run_style(&self, base: FontSelection<'_>) -> Option<usize> {
         let mut selections = Vec::new();
+        let mut shadow_lists = Vec::new();
         for (index, run) in self.runs().iter().enumerate() {
             let style = run.style.as_ref();
             if style.is_some_and(|style| !style.is_valid()) {
@@ -193,6 +194,17 @@ impl TextContent {
                     return Some(index);
                 }
                 selections.push(selection);
+            }
+            if let Some(style) = style
+                && let Some(shadows) = &style.shadows
+            {
+                let list = (shadows, style.font_scale.as_ref());
+                if !shadow_lists.contains(&list) {
+                    if shadow_lists.len() == crate::MAX_TEXT_RUN_SHADOW_LISTS {
+                        return Some(index);
+                    }
+                    shadow_lists.push(list);
+                }
             }
         }
         None
@@ -242,6 +254,21 @@ pub struct TextRunStyle {
     /// `background-color` paints an inline box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_color: Option<Rgba>,
+    /// A box behind the run on each line over its advances and em box, padded, moved, rounded,
+    /// bordered and painted as a text style's `background`, lengths in fractions of the run's
+    /// size, as CSS paints an inline box's background, padding and border. Its `extent` is
+    /// `line`; not with `background_color`. It moves nothing: padding paints over neighbours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<crate::TextBackground>,
+    /// Shadows of the run's glyphs in place of the text's, as CSS `text-shadow` set on an
+    /// inline box, lengths in fractions of the run's size; empty casts none. At most
+    /// [`crate::MAX_TEXT_SHADOWS`]; a text's runs set at most
+    /// [`crate::MAX_TEXT_RUN_SHADOW_LISTS`] distinct lists, a list counted once per distinct
+    /// `font_scale`. Every shadow lies beneath every glyph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "crate::bounded::option_seq::<_, _, { crate::MAX_TEXT_SHADOWS }>")]
+    #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_TEXT_SHADOWS)))]
+    pub shadows: Option<Vec<crate::TextShadow>>,
     /// See [`crate::TextStyle::underline`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub underline: Option<bool>,
@@ -251,9 +278,9 @@ pub struct TextRunStyle {
 }
 
 impl TextRunStyle {
-    /// `base` with every face, spacing, paint and decoration field this style sets replaced.
-    /// The size stays the base's: `font_scale` multiplies it where the run is laid out, and
-    /// `background_color` has no text-wide counterpart.
+    /// `base` with every face, spacing, paint, shadow and decoration field this style sets
+    /// replaced. The size stays the base's: `font_scale` multiplies it where the run is laid out,
+    /// and `background_color` and `background` have no text-wide counterpart.
     #[must_use]
     pub fn apply(&self, base: &crate::TextStyle) -> crate::TextStyle {
         let mut style = base.clone();
@@ -274,6 +301,9 @@ impl TextRunStyle {
         }
         if let Some(strokes) = &self.strokes {
             style.strokes.clone_from(strokes);
+        }
+        if let Some(shadows) = &self.shadows {
+            style.shadows.clone_from(shadows);
         }
         if let Some(underline) = self.underline {
             style.underline = underline;
@@ -308,6 +338,27 @@ impl TextRunStyle {
                 .as_deref()
                 .is_none_or(crate::text::valid_strokes)
             && self.background_color.is_none_or(Rgba::is_valid)
+            && self.background.as_ref().is_none_or(|background| {
+                self.background_color.is_none()
+                    && background.extent == crate::TextBoxExtent::Line
+                    && background.is_valid()
+            })
+            && self
+                .shadows
+                .as_deref()
+                .is_none_or(crate::text::valid_shadows)
+    }
+
+    /// Whether a paint, stroke, shadow or box value of the style has keyframes.
+    #[must_use]
+    pub fn has_keyed_values(&self) -> bool {
+        self.fill.as_ref().is_some_and(crate::Styled::varies)
+            || self.strokes.iter().flatten().any(crate::TextStroke::varies)
+            || self.shadows.iter().flatten().any(crate::TextShadow::varies)
+            || self
+                .background
+                .as_ref()
+                .is_some_and(crate::TextBackground::varies)
     }
 
     /// Whether the run takes only fields a layout text's run may: no keyframed font scale.

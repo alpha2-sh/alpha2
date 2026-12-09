@@ -114,3 +114,70 @@ fn a_box_offset_and_min_size_are_bounded_and_written_only_when_set() {
         assert!(!read(refused.clone()).is_valid(), "{refused}");
     }
 }
+
+#[test]
+fn run_shadows_and_run_boxes_read_and_write_back_and_are_bounded() {
+    use crate::text_animation::FontSelection;
+    let base = crate::TextStyle::default();
+    let invalid = |runs: serde_json::Value| {
+        serde_json::from_value::<crate::TextContent>(runs)
+            .expect("runs")
+            .invalid_run_style(FontSelection::of(&base))
+    };
+    let shadow = |x: f32| json!({ "color": "#000000", "offset": { "x": x, "y": 0.05 } });
+    let styled = json!([
+        { "text": "plain " },
+        { "text": "lit", "style": {
+            "shadows": [shadow(0.05)],
+            "background": { "color": "#ffcc00", "padding": 0.1, "radius": 0.2 }
+        } },
+        { "text": " none", "style": { "shadows": [] } }
+    ]);
+    let content = serde_json::from_value::<crate::TextContent>(styled.clone()).expect("runs");
+    let written = serde_json::to_value(&content).expect("writes");
+    assert_eq!(
+        written[2]["style"],
+        json!({ "shadows": [] }),
+        "empty is kept"
+    );
+    assert_eq!(
+        serde_json::from_value::<crate::TextContent>(written).expect("reads back"),
+        content
+    );
+    assert_eq!(invalid(styled), None);
+    let run = |style: serde_json::Value| json!([{ "text": "a", "style": style }]);
+    for refused in [
+        run(json!({ "background_color": "#000000",
+                     "background": { "color": "#000000", "padding": 0.1 } })),
+        run(json!({ "background": { "color": "#000000", "padding": 0.1, "extent": "block" } })),
+        run(json!({ "background": { "color": "#000000", "padding": 3 } })),
+        run(json!({ "shadows": [shadow(2.0)] })),
+    ] {
+        assert_eq!(invalid(refused.clone()), Some(0), "{refused}");
+    }
+    let lists = |count: u8, scale: Option<f32>| {
+        (0_u8..count)
+            .map(|index| {
+                let mut style = json!({ "shadows": [shadow(0.01 * f32::from(index))] });
+                if let Some(scale) = scale {
+                    style["font_scale"] = json!({ "mode": "constant", "value": scale });
+                }
+                json!({ "text": "a", "style": style })
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(invalid(json!(lists(4, None))), None);
+    assert_eq!(invalid(json!(lists(5, None))), Some(4), "a fifth list");
+    let repeated = [lists(4, None), lists(4, None)].concat();
+    assert_eq!(
+        invalid(json!(repeated)),
+        None,
+        "a list repeated counts once"
+    );
+    let rescaled = [lists(4, None), lists(1, Some(2.0))].concat();
+    assert_eq!(
+        invalid(json!(rescaled)),
+        Some(4),
+        "a list at another scale counts again"
+    );
+}

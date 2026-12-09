@@ -368,6 +368,9 @@ export const MAX_TEXT_POSITION = 1024;
 /** Mirrors `alpha2_model::MAX_TEXT_RUNS`. */
 export const MAX_TEXT_RUNS = 512;
 
+/** Mirrors `alpha2_model::MAX_TEXT_RUN_SHADOW_LISTS`. */
+export const MAX_TEXT_RUN_SHADOW_LISTS = 4;
+
 /** Mirrors `alpha2_model::MAX_TEXT_SHADOWS`. */
 export const MAX_TEXT_SHADOWS = 4;
 
@@ -5023,6 +5026,13 @@ export interface TextRun {
  */
 export interface TextRunStyle {
   /**
+   * A box behind the run on each line over its advances and em box, padded, moved, rounded,
+   * bordered and painted as a text style's `background`, lengths in fractions of the run's
+   * size, as CSS paints an inline box's background, padding and border. Its `extent` is
+   * `line`; not with `background_color`. It moves nothing: padding paints over neighbours.
+   */
+  readonly background?: TextBackground | null;
+  /**
    * A box behind the run on each line, its advances wide and its em box tall, as CSS
    * `background-color` paints an inline box.
    */
@@ -5058,6 +5068,14 @@ export interface TextRunStyle {
    * See `TextStyle::line_through`.
    */
   readonly line_through?: boolean | null;
+  /**
+   * Shadows of the run's glyphs in place of the text's, as CSS `text-shadow` set on an
+   * inline box, lengths in fractions of the run's size; empty casts none. At most
+   * `MAX_TEXT_SHADOWS`; a text's runs set at most
+   * `MAX_TEXT_RUN_SHADOW_LISTS` distinct lists, a list counted once per distinct
+   * `font_scale`. Every shadow lies beneath every glyph.
+   */
+  readonly shadows?: readonly TextShadow[] | null;
   /**
    * The run's bands, as a text style's `strokes`, widths in fractions of the run's size.
    */

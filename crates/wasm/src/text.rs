@@ -172,6 +172,10 @@ struct RunWire {
     #[serde(default)]
     background_color: Option<[u8; 4]>,
     #[serde(default)]
+    background: Option<BackgroundWire>,
+    #[serde(default)]
+    caster: u8,
+    #[serde(default)]
     underline: Option<bool>,
     #[serde(default)]
     line_through: Option<bool>,
@@ -187,6 +191,8 @@ impl RunWire {
             && self.fill.is_none()
             && self.strokes.is_none()
             && self.background_color.is_none()
+            && self.background.is_none()
+            && self.caster == 0
             && self.underline.is_none()
             && self.line_through.is_none()
     }
@@ -584,6 +590,8 @@ impl TextRequestWire {
                     .map_or_else(|| request.fill.clone(), FillWire::into_fill),
                 strokes: run.strokes.map_or_else(|| request.strokes.clone(), strokes),
                 background_color: run.background_color,
+                background: run.background.map(BackgroundWire::into_background),
+                caster: run.caster,
                 underline: run.underline.unwrap_or(false),
                 line_through: run.line_through.unwrap_or(false),
             });
@@ -724,6 +732,28 @@ mod web {
                 .as_ref()
                 .and_then(|raster| raster.background.as_deref())
                 .map_or_else(|| Uint8Array::new_with_length(0), Uint8Array::from)
+        }
+
+        /// How many caster planes the text has ([`TextRasterResult::casters`]); 0 after
+        /// `takePixels`.
+        #[wasm_bindgen(getter, js_name = casterCount)]
+        pub fn caster_count(&self) -> usize {
+            self.raster
+                .as_ref()
+                .map_or(0, |raster| raster.casters.len())
+        }
+
+        /// Copies out caster plane `index`, packed like the pixels. Empty past the last, or after
+        /// `takePixels`.
+        #[wasm_bindgen(js_name = takeCaster)]
+        pub fn take_caster(&self, index: usize) -> Uint8Array {
+            self.raster
+                .as_ref()
+                .and_then(|raster| raster.casters.get(index))
+                .map_or_else(
+                    || Uint8Array::new_with_length(0),
+                    |plane| Uint8Array::from(plane.as_slice()),
+                )
         }
 
         /// Copies out the pixels as tightly packed premultiplied RGBA8 rows and releases them and

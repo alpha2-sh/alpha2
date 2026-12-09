@@ -388,6 +388,10 @@ pub fn project_limits_json() -> Value {
             "MAX_TEXT_FONT_SELECTIONS",
             json!(crate::MAX_TEXT_FONT_SELECTIONS),
         ),
+        (
+            "MAX_TEXT_RUN_SHADOW_LISTS",
+            json!(crate::MAX_TEXT_RUN_SHADOW_LISTS),
+        ),
         ("MIN_FONT_SCALE", json!(crate::FONT_SCALE_RANGE.start())),
         ("MAX_FONT_SCALE", json!(crate::FONT_SCALE_RANGE.end())),
         ("MAX_CAPTION_STYLES", json!(crate::MAX_CAPTION_STYLES)),

@@ -33,6 +33,9 @@ pub const MAX_TEXT_STROKE_EXTENT: f32 = 0.5;
 /// run's style is applied.
 pub const MAX_TEXT_FONT_SELECTIONS: usize = 16;
 
+/// Most distinct run shadow lists one text casts, each with its run's `font_scale`.
+pub const MAX_TEXT_RUN_SHADOW_LISTS: usize = 4;
+
 /// The range a run's `font_scale` takes, as multiples of the text's font size.
 pub const FONT_SCALE_RANGE: std::ops::RangeInclusive<f32> = 0.1..=10.0;
 

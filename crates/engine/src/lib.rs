@@ -65,5 +65,6 @@ pub use project_cache::{StalePresentations, stale_presentations, stale_sources};
 pub use quality::QualityProfile;
 pub use snapshot::EngineProject;
 pub use text::{
-    FramesWithText, TextError, TextPixels, TextTexture, TextTextures, TextUpload, layout_key,
+    FramesWithText, TextCaster, TextCasters, TextError, TextPixels, TextTexture, TextTextures,
+    TextUpload, layout_key,
 };

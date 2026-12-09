@@ -73,7 +73,7 @@ impl<'t> LaidOut<'t> {
                         .ok_or(RenderError::MissingText)?;
                     let extent = [texture.width, texture.height];
                     let visual = layer_transform(*place, extent, size);
-                    let reach = text_bounds(*place, extent, texture.shadows);
+                    let reach = text_bounds(*place, extent, texture.every_shadow());
                     let mut layer = crate::frame::text_layer(graph, texture, visual)?;
                     if graph.node_kind(layer.source) != Some(RenderNodeKind::Source) {
                         layer.source = graph
@@ -169,12 +169,16 @@ fn placed_corners(place: Placement, [left, top, right, bottom]: [f64; 4]) -> IRe
     ])
 }
 
-fn text_bounds(place: Placement, extent: [u32; 2], shadows: &[ShadowPixels]) -> IRect {
+fn text_bounds<'s>(
+    place: Placement,
+    extent: [u32; 2],
+    shadows: impl Iterator<Item = &'s ShadowPixels>,
+) -> IRect {
     let glyphs = placed_corners(
         place,
         [0.0, 0.0, f64::from(extent[0]), f64::from(extent[1])],
     );
-    shadows.iter().fold(glyphs, |union, shadow| {
+    shadows.fold(glyphs, |union, shadow| {
         let reach = f64::from(gaussian_reach_pixels(shadow.sigma)) + 1.0;
         let offset = shadow.offset.map(f64::from);
         union.union(outward([

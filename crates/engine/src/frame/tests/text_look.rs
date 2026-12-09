@@ -513,3 +513,76 @@ fn a_caption_style_patch_keys_its_values_on_the_cue_clock() {
     );
     assert_ne!(pixels("0.02"), at_cue_time);
 }
+
+/// A caption of two runs over a grey frame, the second casting a hard red shadow straight down
+/// and boxed in blue when `boxed`.
+fn run_look_project(boxed: bool) -> crate::EngineProject {
+    let run_box = if boxed {
+        r##", "background": { "color": "#0000ffff", "padding": 0.1 }"##
+    } else {
+        ""
+    };
+    let tracks = format!(
+        r##", {{ "id": "subs", "name": "Subtitles", "kind": "caption", "captions": {{
+            "style": {{ "font_size": 0.2, "position": {{ "x": 0.5, "y": 0.4 }},
+                        "anchor": {{ "x": 0.5, "y": 0.5 }}, "fill": "#ffffff" }},
+            "cues": [ {{ "timeline_range": {{ "start": 0, "end": 240000 }}, "text": [
+                {{ "text": "HH" }},
+                {{ "text": "HH", "style": {{ "shadows": [
+                    {{ "color": "#ff0000ff", "offset": {{ "x": 0, "y": 0.5 }} }} ]{run_box} }} }} ] }} ] }} }}"##
+    );
+    text_project("", "", &tracks)
+}
+
+fn red_columns(pixels: &[u8], width: usize) -> Vec<usize> {
+    let mut columns = pixels
+        .chunks(4)
+        .enumerate()
+        .filter(|(_, pixel)| pixel[0] > 200 && pixel[1] < 60 && pixel[2] < 60)
+        .map(|(index, _)| index % width)
+        .collect::<Vec<_>>();
+    columns.sort_unstable();
+    columns.dedup();
+    columns
+}
+
+#[test]
+fn a_run_casts_its_own_shadow_beneath_every_glyph() {
+    let _lock = gpu_test_lock();
+    let project = run_look_project(false);
+    let cpu = cpu_pixels(&alpha2_render::CpuRenderer::new(2), &project, size());
+    let gpu = gpu_pixels(&look_renderer(), &project, size());
+    for pixels in [&cpu, &gpu] {
+        let red = red_columns(pixels, 160);
+        assert!(red.len() > 10, "the second run casts: {red:?}");
+        assert!(
+            red.iter().all(|column| *column >= 78),
+            "only the second run casts: {red:?}"
+        );
+    }
+    let largest = cpu
+        .iter()
+        .zip(&gpu)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(largest <= 8, "CPU and GPU differ by {largest}");
+    let boxed = cpu_pixels(
+        &alpha2_render::CpuRenderer::new(2),
+        &run_look_project(true),
+        size(),
+    );
+    let blue = boxed
+        .chunks(4)
+        .enumerate()
+        .filter(|(_, pixel)| pixel[2] > 200 && pixel[0] < 60)
+        .map(|(index, _)| index % 160)
+        .collect::<Vec<_>>();
+    assert!(!blue.is_empty() && blue.iter().all(|column| *column >= 70));
+    let shadow_over_box = boxed
+        .chunks(4)
+        .zip(cpu.chunks(4))
+        .filter(|(with, without)| without[0] > 200 && without[1] < 60 && with == without)
+        .count();
+    assert!(shadow_over_box > 10, "the shadow lies over the run box");
+}

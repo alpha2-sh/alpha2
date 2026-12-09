@@ -8591,6 +8591,17 @@
       "additionalProperties": false,
       "description": "A run's changes to its holder's text style, as an inline box's own CSS properties. Each\nfield set replaces the holder's value for the run's characters; a field left out keeps it.\nA change of family, weight, style, size or letter spacing shapes the run apart and can move\nline breaks; fill, strokes, background and decorations only paint.",
       "properties": {
+        "background": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextBackground"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A box behind the run on each line over its advances and em box, padded, moved, rounded,\nbordered and painted as a text style's `background`, lengths in fractions of the run's\nsize, as CSS paints an inline box's background, padding and border. Its `extent` is\n`line`; not with `background_color`. It moves nothing: padding paints over neighbours."
+        },
         "background_color": {
           "anyOf": [
             {
@@ -8664,6 +8675,17 @@
           "description": "See [`crate::TextStyle::line_through`].",
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "shadows": {
+          "description": "Shadows of the run's glyphs in place of the text's, as CSS `text-shadow` set on an\ninline box, lengths in fractions of the run's size; empty casts none. At most\n[`crate::MAX_TEXT_SHADOWS`]; a text's runs set at most\n[`crate::MAX_TEXT_RUN_SHADOW_LISTS`] distinct lists, a list counted once per distinct\n`font_scale`. Every shadow lies beneath every glyph.",
+          "items": {
+            "$ref": "#/$defs/TextShadow"
+          },
+          "maxItems": 4,
+          "type": [
+            "array",
             "null"
           ]
         },

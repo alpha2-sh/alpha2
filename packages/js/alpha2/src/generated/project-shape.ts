@@ -3603,6 +3603,9 @@ export const PROJECT_SHAPE: unknown = {
     TextRunStyle: {
       additionalProperties: false,
       properties: {
+        background: {
+          anyOf: [{ $ref: "#/$defs/TextBackground" }, { type: "null" }],
+        },
         background_color: {
           anyOf: [{ $ref: "#/$defs/Rgba" }, { type: "null" }],
         },
@@ -3622,6 +3625,11 @@ export const PROJECT_SHAPE: unknown = {
         },
         letter_spacing: { format: "float", type: ["number", "null"] },
         line_through: { type: ["boolean", "null"] },
+        shadows: {
+          items: { $ref: "#/$defs/TextShadow" },
+          maxItems: 4,
+          type: ["array", "null"],
+        },
         strokes: {
           items: { $ref: "#/$defs/TextStroke" },
           maxItems: 8,

@@ -222,3 +222,29 @@ fn a_wire_box_takes_a_gradient_an_offset_and_a_min_size() {
         Some(alpha2_text::TextBackground::padded([0, 0, 0, 128], 4.0))
     );
 }
+
+#[test]
+fn a_wire_run_takes_a_box_and_a_caster() {
+    let bytes = std::fs::read("../../tests/fonts/Alpha2Fixture.ttf").expect("fixture font");
+    let mut rasterizer = TextRasterizer::empty();
+    rasterizer
+        .add_font(font("Alpha2 Fixture".into(), bytes, 0))
+        .expect("valid font");
+    let wire: TextRequestWire = serde_json::from_str(
+        r#"{"runs":[{"text":"Run "},{"text":"box","caster":1,
+            "background":{"color":[0,0,255,255],"padding":3,"radius":2}}],
+            "fontSize":24,"fill":[255,255,255,255]}"#,
+    )
+    .expect("request JSON");
+    let request = wire.into_request(14).expect("a request");
+    let span = &request.spans[0];
+    assert_eq!(span.caster, 1);
+    assert_eq!(
+        span.background
+            .as_ref()
+            .map(|look| (look.padding, look.radius)),
+        Some(([3.0; 4], 2.0))
+    );
+    let result = rasterizer.rasterize(&request).expect("raster");
+    assert_eq!(result.casters.len(), 2);
+}

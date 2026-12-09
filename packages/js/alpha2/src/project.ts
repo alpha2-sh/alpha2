@@ -137,6 +137,7 @@ import {
   MAX_TEXT_ANIMATORS,
   MAX_TEXT_RUNS,
   MAX_TEXT_FONT_SELECTIONS,
+  MAX_TEXT_RUN_SHADOW_LISTS,
   MIN_FONT_SCALE,
   MAX_FONT_SCALE,
   MAX_KEYFRAMES,
@@ -4062,6 +4063,31 @@ function textInsetsSides(value: unknown): number[] | undefined {
   return sides.every(finiteNumber) ? sides : undefined;
 }
 
+/** Mirrors `TextRunStyle::has_keyed_values`. */
+function keyedRunStyle(style: Record<string, unknown>): boolean {
+  const box = style.background;
+  return (
+    keyframedStyleValue(style.fill) ||
+    keyedEntries(style.strokes, ["color", "width"]) ||
+    keyedEntries(style.shadows, ["color", "offset", "blur"]) ||
+    (isRecord(box) &&
+      (keyedEntries([box], ["color", "offset", "padding", "radius"]) ||
+        keyedEntries([box.border], ["color", "width"])))
+  );
+}
+
+/** Whether a field of an entry of `list` has keyframes. */
+function keyedEntries(list: unknown, fields: readonly string[]): boolean {
+  return (
+    Array.isArray(list) &&
+    list.some(
+      (entry: unknown) =>
+        isRecord(entry) &&
+        fields.some((field) => keyframedStyleValue(entry[field])),
+    )
+  );
+}
+
 /** Mirrors `TextBackground::is_valid`. */
 function validTextBackground(background: unknown): boolean {
   if (!isRecord(background) || !validTextFill(background.color)) return false;
@@ -4188,6 +4214,7 @@ function invalidRunStyle(
 ): number | undefined {
   if (!Array.isArray(text)) return undefined;
   const selections = new Set<string>();
+  const shadowLists = new Set<string>();
   for (const [index, run] of (text as readonly unknown[]).entries()) {
     const style = isRecord(run) && isRecord(run.style) ? run.style : undefined;
     if (isRecord(run) && run.style !== undefined && !validRunStyle(run.style))
@@ -4207,8 +4234,39 @@ function invalidRunStyle(
       if (selections.size === MAX_TEXT_FONT_SELECTIONS) return index;
       selections.add(selection);
     }
+    if (style?.shadows !== undefined) {
+      const list = runShadowList(style);
+      if (!shadowLists.has(list)) {
+        if (shadowLists.size === MAX_TEXT_RUN_SHADOW_LISTS) return index;
+        shadowLists.add(list);
+      }
+    }
   }
   return undefined;
+}
+
+/** A run's shadows and font scale as values, compared as `TextContent::invalid_run_style` does. */
+function runShadowList(style: Record<string, unknown>): string {
+  const constant = (value: unknown) =>
+    isRecord(value) && value.mode === "constant" ? value.value : value;
+  const sorted = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(sorted);
+    if (!isRecord(value)) return value;
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, sorted(value[key])]),
+    );
+  };
+  const shadows = (style.shadows as readonly unknown[]).map((shadow) => {
+    const fields = shadow as Record<string, unknown>;
+    return [
+      constant(fields.color),
+      constant(fields.offset ?? { x: 0, y: 0 }),
+      constant(fields.blur ?? 0),
+    ];
+  });
+  return JSON.stringify(sorted([shadows, style.font_scale ?? null]));
 }
 
 /** Mirrors `TextRunStyle::is_valid`. */
@@ -4236,7 +4294,14 @@ function validRunStyle(style: unknown): boolean {
         style.letter_spacing <= MAX_LETTER_SPACING)) &&
     (style.fill === undefined || validTextFill(style.fill)) &&
     (style.strokes === undefined || validTextStrokes(style.strokes)) &&
-    (style.background_color === undefined || validRgba(style.background_color))
+    (style.background_color === undefined ||
+      validRgba(style.background_color)) &&
+    (style.background === undefined ||
+      (style.background_color === undefined &&
+        isRecord(style.background) &&
+        (style.background.extent ?? "line") === "line" &&
+        validTextBackground(style.background))) &&
+    (style.shadows === undefined || validTextShadows(style.shadows))
   );
 }
 
@@ -5335,14 +5400,7 @@ function layoutTextIssue(
           (isRecord(run.style) &&
             ((isRecord(run.style.font_scale) &&
               run.style.font_scale.mode !== "constant") ||
-              keyframedStyleValue(run.style.fill) ||
-              (Array.isArray(run.style.strokes) &&
-                run.style.strokes.some(
-                  (stroke: unknown) =>
-                    isRecord(stroke) &&
-                    (keyframedStyleValue(stroke.color) ||
-                      keyframedStyleValue(stroke.width)),
-                ))))),
+              keyedRunStyle(run.style)))),
     );
   if (values.some(notStatic)) {
     return { at, problem: LAYOUT_PROBLEM.textRunNotStatic };

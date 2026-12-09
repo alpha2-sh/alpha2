@@ -109,6 +109,77 @@ pub struct TextTexture<'a> {
     pub background: Option<(SourceView<'a>, Option<RenderCacheKey>)>,
     /// Glyph shadows, first on top, in picture pixels.
     pub shadows: &'a [ShadowPixels],
+    /// When runs cast their own shadows, each caster plane with its shadows, the first casting
+    /// `shadows` in place of the glyphs; none otherwise.
+    pub casters: TextCasters<'a>,
+}
+
+/// The caster planes of a prepared text ([`TextTexture::casters`]).
+#[derive(Clone, Copy, Debug)]
+pub struct TextCasters<'a> {
+    planes: &'a [Arc<TextPixels>],
+    shadows: &'a [ShadowPixels],
+    run_shadows: &'a [Vec<ShadowPixels>],
+    /// The font set's cache domain and the text's content key.
+    key: (u64, u64),
+}
+
+impl<'a> TextCasters<'a> {
+    /// No caster planes: the glyphs cast the text's shadows.
+    pub const NONE: Self = Self {
+        planes: &[],
+        shadows: &[],
+        run_shadows: &[],
+        key: (0, 0),
+    };
+
+    /// Whether there are none.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.planes.is_empty()
+    }
+
+    /// Each plane with its shadows, in plane order.
+    pub fn iter(&self) -> impl Iterator<Item = TextCaster<'a>> + use<'a> {
+        let (domain, content) = self.key;
+        let (shadows, run_shadows) = (self.shadows, self.run_shadows);
+        self.planes.iter().enumerate().map(move |(plane, texture)| {
+            let high = domain ^ (1 << 61) ^ ((plane as u64) << 56);
+            TextCaster {
+                texture: texture.view(),
+                cache_key: Some(RenderCacheKey::from_value(
+                    (u128::from(high) << 64) | u128::from(content),
+                )),
+                shadows: match plane {
+                    0 => shadows,
+                    plane => run_shadows.get(plane - 1).map_or(&[], Vec::as_slice),
+                },
+            }
+        })
+    }
+}
+
+/// A text's glyphs of the runs that cast one shadow list, and that list.
+#[derive(Clone, Copy, Debug)]
+pub struct TextCaster<'a> {
+    /// Premultiplied, sRGB-encoded RGBA, the size of the text's texture.
+    pub texture: SourceView<'a>,
+    /// Result cache key for this plane, as [`TextTexture::cache_key`].
+    pub cache_key: Option<RenderCacheKey>,
+    /// The shadows this plane casts, first on top, in picture pixels.
+    pub shadows: &'a [ShadowPixels],
+}
+
+impl<'a> TextTexture<'a> {
+    /// Every shadow the text casts: its own, then each caster plane's.
+    pub(crate) fn every_shadow(&self) -> impl Iterator<Item = &'a ShadowPixels> + use<'a> {
+        self.shadows.iter().chain(
+            self.casters
+                .iter()
+                .skip(1)
+                .flat_map(|caster| caster.shadows),
+        )
+    }
 }
 
 /// Why text could not be prepared.
@@ -139,6 +210,9 @@ struct TextEntry {
     texture: Arc<TextPixels>,
     background: Option<Arc<TextPixels>>,
     shadows: Vec<ShadowPixels>,
+    /// Caster planes, the first casting `shadows`; empty when the glyphs cast them.
+    casters: Vec<Arc<TextPixels>>,
+    run_shadows: Vec<Vec<ShadowPixels>>,
     /// Pixel identity: the static key, mixed with the animator state hash when animated, so
     /// identical animation moments share pixels and cache entries.
     content: u64,
@@ -329,7 +403,9 @@ impl TextTextures {
                 0 => text_key_of(request),
                 hash => mix_key(text_key_of(request), hash),
             }),
-            None if !draw.shadows.is_empty() => Some(text_key_of(request)),
+            None if !draw.shadows.is_empty() || !draw.run_shadows.is_empty() => {
+                Some(text_key_of(request))
+            }
             None => None,
         };
         let content = match content {
@@ -339,6 +415,8 @@ impl TextTextures {
                         texture: Arc::clone(&held.texture),
                         background: held.background.clone(),
                         shadows: draw.shadows.clone(),
+                        casters: held.casters.clone(),
+                        run_shadows: draw.run_shadows.clone(),
                         content,
                         width: held.width,
                         height: held.height,
@@ -383,16 +461,32 @@ impl TextTextures {
             .map(|rgba8| renderer.upload_text(size, rgba8))
             .transpose()
             .map_err(TextError::Render)?;
+        let casters = if draw.run_shadows.is_empty() {
+            Vec::new()
+        } else {
+            raster
+                .casters
+                .iter()
+                .map(|rgba8| renderer.upload_text(size, rgba8))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(TextError::Render)?
+        };
         // Pixels are `Send` on native targets, where hosts move the store between threads; wasm
         // is single-threaded.
         #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-        let (texture, background) = (Arc::new(texture), background.map(Arc::new));
+        let (texture, background, casters) = (
+            Arc::new(texture),
+            background.map(Arc::new),
+            casters.into_iter().map(Arc::new).collect(),
+        );
         self.entries.insert(
             key,
             TextEntry {
                 texture,
                 background,
                 shadows: draw.shadows.clone(),
+                casters,
+                run_shadows: draw.run_shadows.clone(),
                 content,
                 width: texture_size.width,
                 height: texture_size.height,
@@ -589,6 +683,12 @@ impl TextTextures {
                 )
             }),
             shadows: &entry.shadows,
+            casters: TextCasters {
+                planes: &entry.casters,
+                shadows: &entry.shadows,
+                run_shadows: &entry.run_shadows,
+                key: (TEXT_CACHE_DOMAIN ^ self.font_set, entry.content),
+            },
         })
     }
 

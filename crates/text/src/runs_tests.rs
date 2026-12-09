@@ -1,6 +1,7 @@
 #![expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
     reason = "pixel indices from layout positions"
 )]
 
@@ -69,6 +70,8 @@ fn span(request: &TextRasterRequest, bytes: Range<usize>) -> TextSpan {
         fill: request.fill.clone(),
         strokes: request.strokes.clone(),
         background_color: None,
+        background: None,
+        caster: 0,
         underline: false,
         line_through: false,
     }
@@ -767,5 +770,167 @@ fn eight_strokes_stack_within_the_extent() {
             .expect("a span with eight bands")
             .ink,
         rasterizer.measure(&eight).expect("measures").ink
+    );
+}
+
+#[test]
+fn a_run_box_pads_its_run_and_moves_nothing() {
+    let mut rasterizer = rasterizer(&["Alpha2Fixture.ttf"]);
+    let base = TextRasterRequest {
+        max_width: 130.0,
+        ..request("aa bbb ccc", 30.0)
+    };
+    let look = TextBackground {
+        radius: 4.0,
+        border: Some(TextBoxBorder {
+            width: 2.0,
+            color: [255, 255, 0, 255],
+            dash: None,
+        }),
+        ..TextBackground::padded([0, 0, 255, 255], 6.0)
+    };
+    let boxed = with(
+        &base,
+        vec![TextSpan {
+            background: Some(look),
+            ..span(&base, 3..10)
+        }],
+    );
+    let plain = TextRasterRequest {
+        content_version: 10,
+        ..with(&base, vec![span(&base, 3..10)])
+    };
+    let (laid, unboxed) = (
+        rasterizer.layout(&boxed).expect("lays out"),
+        rasterizer.layout(&plain).expect("lays out"),
+    );
+    assert_eq!(laid.clusters, unboxed.clusters, "the box moves no cluster");
+    let (faces, shaping) = rasterizer.prepare(&boxed).expect("prepares");
+    let layout = TextRasterizer::lay_out(&faces, &shaping, &boxed).expect("lays out");
+    let paint = layout.paint(&faces, &shaping, boxed.align);
+    assert_eq!(paint.fragments.len(), 2, "one box per line fragment");
+    let drawn = rasterizer.rasterize(&boxed).expect("draws");
+    let unboxed = rasterizer.rasterize(&plain).expect("draws");
+    let texture = &drawn.descriptor;
+    assert_eq!(
+        (texture.layout_width, texture.layout_height),
+        (
+            unboxed.descriptor.layout_width,
+            unboxed.descriptor.layout_height
+        )
+    );
+    let pixel = |x: f32, y: f32| {
+        let at = ((texture.layout_y + y) as usize * texture.texture.width as usize
+            + (texture.layout_x + x) as usize)
+            * 4;
+        drawn.pixels.rgba8[at..at + 4].to_vec()
+    };
+    let [left, right, top, _] = paint.fragments[0].rect;
+    assert_eq!(
+        pixel(f32::midpoint(left, right), top - 4.0),
+        [0, 0, 255, 255],
+        "the padding is painted"
+    );
+    assert_eq!(
+        pixel(f32::midpoint(left, right), top - 5.5),
+        [255, 255, 0, 255],
+        "the border lies inside the padded edge"
+    );
+    assert_eq!(pixel(left - 8.0, top + 10.0), [0, 0, 0, 0]);
+    assert_eq!(drawn.casters.len(), 0);
+    let split = rasterizer
+        .rasterize(&TextRasterRequest {
+            split_background: true,
+            content_version: 20,
+            ..boxed.clone()
+        })
+        .expect("draws");
+    assert!(
+        split
+            .background
+            .as_ref()
+            .is_some_and(|plane| plane.chunks(4).any(|pixel| pixel == [0, 0, 255, 255])),
+        "a split background takes the run box"
+    );
+}
+
+#[test]
+fn caster_planes_hold_their_spans_glyphs_and_leave_the_pixels() {
+    let mut rasterizer = rasterizer(&["Alpha2Fixture.ttf"]);
+    let base = TextRasterRequest {
+        strokes: vec![TextStroke {
+            color: [0, 0, 0, 255],
+            width: 2.0,
+        }],
+        background: Some(TextBackground::padded([0, 0, 0, 128], 4.0)),
+        ..request("aa bbb ccc", 30.0)
+    };
+    let plain = with(&base, vec![span(&base, 3..6)]);
+    let cast = TextRasterRequest {
+        content_version: 30,
+        ..with(
+            &base,
+            vec![TextSpan {
+                caster: 2,
+                ..span(&base, 3..6)
+            }],
+        )
+    };
+    let expected = rasterizer.rasterize(&plain).expect("draws");
+    let drawn = rasterizer.rasterize(&cast).expect("draws");
+    assert_eq!(drawn.pixels.rgba8, expected.pixels.rgba8);
+    assert_eq!(
+        drawn.casters.len(),
+        3,
+        "a plane per caster up to the largest"
+    );
+    let texture = &drawn.descriptor;
+    let width = texture.texture.width as usize;
+    let info = rasterizer.layout(&cast).expect("lays out");
+    let spanned = info
+        .clusters
+        .iter()
+        .filter(|cluster| (3..6).contains(&cluster.bytes.start))
+        .fold((f32::MAX, f32::MIN), |(left, right), cluster| {
+            (left.min(cluster.x), right.max(cluster.x + cluster.advance))
+        });
+    let inked_columns = |plane: &[u8]| {
+        plane
+            .chunks(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[3] > 0)
+            .map(|(index, _)| (index % width) as f32 - texture.layout_x)
+            .fold((f32::MAX, f32::MIN), |(low, high), x| {
+                (low.min(x), high.max(x))
+            })
+    };
+    let (low, high) = inked_columns(&drawn.casters[2]);
+    assert!(
+        low >= spanned.0 - 4.0 && high <= spanned.1 + 4.0,
+        "only the span's ink, strokes included: {low}..{high} in {spanned:?}"
+    );
+    assert!(drawn.casters[1].iter().all(|byte| *byte == 0));
+    let (low, high) = inked_columns(&drawn.casters[0]);
+    assert!(low < spanned.0 && high > spanned.1, "the rest of the text");
+    let boxes = drawn.casters[0]
+        .chunks(4)
+        .zip(drawn.casters[2].chunks(4))
+        .zip(drawn.pixels.rgba8.chunks(4))
+        .filter(|((first, last), _)| first[3] == 0 && last[3] == 0)
+        .all(|(_, pixel)| pixel[..3] == [0, 0, 0] && pixel[3] <= 128);
+    assert!(boxes, "the planes hold no boxes");
+    let refused = TextRasterRequest {
+        content_version: 31,
+        ..with(
+            &base,
+            vec![TextSpan {
+                caster: MAX_TEXT_CASTER + 1,
+                ..span(&base, 3..6)
+            }],
+        )
+    };
+    assert_eq!(
+        rasterizer.rasterize(&refused).map(|_| ()),
+        Err(TextRasterError::InvalidRequest)
     );
 }

@@ -864,14 +864,20 @@ fn keyed_source<'t>(
 ///
 /// Without shadows the layer is the keyed texture itself. With shadows it is a new picture:
 /// background boxes, then shadows (last listed lowest), then glyphs. Shadows are cast by the
-/// placed glyphs, so offset and blur are in picture pixels.
+/// placed glyphs, so offset and blur are in picture pixels; with caster planes each plane casts
+/// its own list, the first plane's lowest.
 pub(crate) fn text_layer<'t>(
     graph: &mut RenderGraph<'t>,
     texture: TextTexture<'t>,
     visual: LayerTransform,
 ) -> Result<GraphLayer, RenderError> {
     let glyphs = keyed_source(graph, texture.texture, texture.cache_key);
-    if texture.shadows.is_empty() {
+    let casters = texture
+        .casters
+        .iter()
+        .filter(|caster| !caster.shadows.is_empty())
+        .collect::<Vec<_>>();
+    if texture.shadows.is_empty() && casters.is_empty() {
         return Ok(GraphLayer {
             source: glyphs,
             visual,
@@ -893,11 +899,29 @@ pub(crate) fn text_layer<'t>(
             blend_mode: BlendMode::Normal,
         });
     }
-    for shadow in texture.shadows.iter().rev() {
-        let cast = graph
-            .add_shadow(placed, shadow.offset, shadow.sigma, shadow.color)
+    if texture.casters.is_empty() {
+        for shadow in texture.shadows.iter().rev() {
+            let cast = graph
+                .add_shadow(placed, shadow.offset, shadow.sigma, shadow.color)
+                .map_err(GraphError::into_render_error)?;
+            layers.push(identity_layer(cast));
+        }
+    }
+    for caster in casters {
+        let plane = keyed_source(graph, caster.texture, caster.cache_key);
+        let plane = graph
+            .add_composite(vec![GraphLayer {
+                source: plane,
+                visual,
+                blend_mode: BlendMode::Normal,
+            }])
             .map_err(GraphError::into_render_error)?;
-        layers.push(identity_layer(cast));
+        for shadow in caster.shadows.iter().rev() {
+            let cast = graph
+                .add_shadow(plane, shadow.offset, shadow.sigma, shadow.color)
+                .map_err(GraphError::into_render_error)?;
+            layers.push(identity_layer(cast));
+        }
     }
     layers.push(identity_layer(placed));
     let look = graph

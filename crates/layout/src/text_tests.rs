@@ -859,3 +859,85 @@ fn a_settled_highlight_shares_its_key() {
     let highlight = request.highlight.expect("a highlight");
     assert_eq!(highlight.steps, [(0..4, 1.0), (4..7, 0.5)]);
 }
+
+fn shadowed_runs() -> alpha2_model::TextContent {
+    serde_json::from_value(serde_json::json!([
+        { "text": "own " },
+        { "text": "same ", "style": { "shadows": [
+            { "color": "#000000", "offset": { "x": 0.1, "y": 0.1 } }
+        ] } },
+        { "text": "lit ", "style": {
+            "shadows": [{ "color": "#ff0000", "blur": 0.2 }],
+            "background": { "color": "#0000ff", "padding": 0.25 }
+        } },
+        { "text": "big", "style": {
+            "font_scale": { "mode": "constant", "value": 2 },
+            "shadows": [{ "color": "#ff0000", "blur": 0.2 }]
+        } }
+    ]))
+    .expect("runs")
+}
+
+#[test]
+fn runs_cast_from_a_plane_per_distinct_list_in_pixels() {
+    let size = PictureSize::new(640, 360).expect("size");
+    let style = TextStyle {
+        shadows: vec![alpha2_model::TextShadow::new(
+            Rgba::new(0.0, 0.0, 0.0, 1.0),
+            alpha2_model::Vec2::new(0.1, 0.1),
+            0.0,
+        )],
+        ..TextStyle::default()
+    };
+    let content = shadowed_runs();
+    let text = TextAt::new(&content, MediaTime::ZERO);
+    let draw = text_draw_of(&text, &style, size);
+    let font = draw.request.font_size;
+    assert_eq!(
+        draw.request
+            .spans
+            .iter()
+            .map(|span| span.caster)
+            .collect::<Vec<_>>(),
+        [0, 0, 1, 2],
+        "a run with the text's list casts with the text; a list at another size is its own"
+    );
+    assert_eq!(draw.run_shadows.len(), 2);
+    assert_eq!(draw.run_shadows[0][0].sigma, 0.2 * font * 0.5);
+    assert_eq!(draw.run_shadows[1][0].sigma, 0.2 * 2.0 * font * 0.5);
+    let run_box = draw.request.spans[2]
+        .background
+        .as_ref()
+        .expect("a run box");
+    assert_eq!(run_box.padding, [0.25 * font; 4]);
+    assert_eq!(run_box.color, [0, 0, 255, 255]);
+    assert!(
+        draw.request.split_background,
+        "shadows lie over the run box"
+    );
+    let plain = text_draw_of(&TextAt::from("own same lit big"), &style, size);
+    assert_eq!(plain.run_shadows.len(), 0);
+    let unshadowed = serde_json::from_value::<alpha2_model::TextContent>(serde_json::json!([
+        { "text": "own " }, { "text": "same " }, { "text": "lit " }, { "text": "big",
+          "style": { "font_scale": { "mode": "constant", "value": 2 } } }
+    ]))
+    .expect("runs");
+    let without = TextAt::new(&unshadowed, MediaTime::ZERO);
+    assert_ne!(
+        text_key(&text, &style, size),
+        text_key(&without, &style, size)
+    );
+    let fonts = TextRasterizer::new(vec![TextFont {
+        family: "Alpha2 Fixture".into(),
+        bytes: std::fs::read("../../tests/fonts/Alpha2Fixture.ttf")
+            .expect("fixture font")
+            .into(),
+        face_index: 0,
+    }])
+    .expect("font");
+    assert_eq!(
+        crate::text_layout(&fonts, &text, &style, size).expect("report"),
+        crate::text_layout(&fonts, &without, &style, size).expect("report"),
+        "run shadows and boxes leave the layout report"
+    );
+}

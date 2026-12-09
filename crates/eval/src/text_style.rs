@@ -89,7 +89,9 @@ pub fn sample_shadows(shadows: &[TextShadow], time: MediaTime) -> Vec<TextShadow
         .collect()
 }
 
-fn sample_background(background: &TextBackground, time: MediaTime) -> TextBackground {
+/// A text box at `time`, its values clamped to their ranges.
+#[must_use]
+pub fn sample_background(background: &TextBackground, time: MediaTime) -> TextBackground {
     TextBackground {
         color: Styled::new(sample_styled_paint(&background.color, time)),
         padding: Styled::new(insets(&background.padding, time)),

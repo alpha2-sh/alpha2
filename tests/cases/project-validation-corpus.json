@@ -102645,5 +102645,377 @@
         ]
       }
     }
+  },
+  {
+    "name": "text-run-shadows-and-box-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "title",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "text",
+            "text": [
+              {
+                "text": "plain "
+              },
+              {
+                "text": "lit",
+                "style": {
+                  "shadows": [
+                    {
+                      "color": {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": "#000000",
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          },
+                          {
+                            "time": 60000,
+                            "value": "#ff0000",
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          }
+                        ]
+                      },
+                      "blur": 0.2
+                    }
+                  ],
+                  "background": {
+                    "color": "#ffcc00",
+                    "padding": "0.1 0.2",
+                    "radius": 0.2,
+                    "border": {
+                      "width": 0.05,
+                      "color": "#000000"
+                    }
+                  }
+                }
+              },
+              {
+                "text": " quiet",
+                "style": {
+                  "shadows": []
+                }
+              }
+            ],
+            "style": {
+              "shadows": [
+                {
+                  "color": "#000000",
+                  "offset": {
+                    "x": 0.05,
+                    "y": 0.05
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "text-run-box-and-background-color-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source title has text run 1 with a style out of range"
+    ],
+    "error": "source title has text run 1 with a style out of range",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "title",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "text",
+            "text": [
+              {
+                "text": "a"
+              },
+              {
+                "text": "b",
+                "style": {
+                  "background_color": "#000000",
+                  "background": {
+                    "color": "#000000",
+                    "padding": 0.1
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "text-run-box-block-extent-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source title has text run 1 with a style out of range"
+    ],
+    "error": "source title has text run 1 with a style out of range",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "title",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "text",
+            "text": [
+              {
+                "text": "a"
+              },
+              {
+                "text": "b",
+                "style": {
+                  "background": {
+                    "color": "#000000",
+                    "padding": 0.1,
+                    "extent": "block"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "text-run-shadow-lists-over-the-limit-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source title has text run 4 with a style out of range"
+    ],
+    "error": "source title has text run 4 with a style out of range",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "title",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "text",
+            "text": [
+              {
+                "text": "a",
+                "style": {
+                  "shadows": [
+                    {
+                      "color": "#000000",
+                      "offset": {
+                        "x": 0.0,
+                        "y": 0.05
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "text": "a",
+                "style": {
+                  "shadows": [
+                    {
+                      "color": "#000000",
+                      "offset": {
+                        "x": 0.01,
+                        "y": 0.05
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "text": "a",
+                "style": {
+                  "shadows": [
+                    {
+                      "color": "#000000",
+                      "offset": {
+                        "x": 0.02,
+                        "y": 0.05
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "text": "a",
+                "style": {
+                  "shadows": [
+                    {
+                      "color": "#000000",
+                      "offset": {
+                        "x": 0.03,
+                        "y": 0.05
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "text": "a",
+                "style": {
+                  "shadows": [
+                    {
+                      "color": "#000000",
+                      "offset": {
+                        "x": 0.04,
+                        "y": 0.05
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "layout-text-run-keyframed-shadow-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source card has an invalid layout: root.text has a run with a class, a time or a keyframed font scale"
+    ],
+    "error": "source card has an invalid layout: root.text has a run with a class, a time or a keyframed font scale",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "card",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "text": {
+                "mode": "constant",
+                "value": [
+                  {
+                    "text": "hi",
+                    "style": {
+                      "shadows": [
+                        {
+                          "color": {
+                            "mode": "keyframes",
+                            "keyframes": [
+                              {
+                                "time": 0,
+                                "value": "#000000",
+                                "interpolation": {
+                                  "type": "linear"
+                                }
+                              },
+                              {
+                                "time": 1000,
+                                "value": "#ffffff",
+                                "interpolation": {
+                                  "type": "linear"
+                                }
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
   }
 ]
