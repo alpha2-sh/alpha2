@@ -382,7 +382,7 @@
   "model.invalid_node_time_map": {
     "level": 1,
     "severity": "error",
-    "summary": "A media node's time map cannot be played: a `start` beside it, unusable keyframes, or a composition source."
+    "summary": "A media node's time map cannot be played: a `start` beside it, or unusable keyframes."
   },
   "model.invalid_provider": {
     "level": 1,

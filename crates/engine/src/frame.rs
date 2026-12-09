@@ -1051,11 +1051,12 @@ fn attach_texts<'t>(
             let Some(composition) = composition else {
                 continue;
             };
-            for (step, slot) in composition.plan().steps.iter().zip(media.iter_mut()) {
+            let plan = composition.plan();
+            for ((index, step), slot) in plan.steps.iter().enumerate().zip(media.iter_mut()) {
                 let Some(time) = step
                     .op
                     .clock()
-                    .map(|clock| clock.source_time(step.time(composition.time())))
+                    .map(|clock| clock.source_time(plan.step_time(index, composition.time())))
                 else {
                     continue;
                 };
@@ -1759,7 +1760,7 @@ fn plan_node<'a>(
     let mut picture = None;
     let mut outside_the_clip = None;
     for (index, step) in plan.steps.iter().enumerate() {
-        let at = step.time(time);
+        let at = plan.step_time(index, time);
         let step_runtime = EffectRuntime {
             time: at,
             ..runtime

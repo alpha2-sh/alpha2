@@ -2670,8 +2670,8 @@ class NodeOpMedia(TypedDict):
     Default: `0`.
     """
     time_map: NotRequired[NodeTimeMap | None]
-    """Source time keyed over composition time, in place of `start`. Not for a
-    composition source.
+    """Source time keyed over composition time, in place of `start`; for a composition
+    source, the time its composition is drawn at.
     """
     type: Literal["media"]
 

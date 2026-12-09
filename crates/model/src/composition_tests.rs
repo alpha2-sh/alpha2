@@ -374,9 +374,8 @@ fn a_media_node_time_map_is_refused_with_what_is_wrong() {
 }
 
 #[test]
-fn a_composition_source_takes_no_time_map_yet() {
+fn a_composition_source_takes_a_time_map() {
     let mut project = project_with_composition_sources();
-    project.validate().expect("valid");
     if let NodeOp::Media { time_map, .. } = &mut project.compositions[1].nodes[0].op {
         *time_map = Some(crate::NodeTimeMap {
             keyframes: vec![time_key(0, 0)],
@@ -384,13 +383,7 @@ fn a_composition_source_takes_no_time_map_yet() {
             after: crate::Extrapolation::Hold,
         });
     }
-    assert!(matches!(
-        project.validate(),
-        Err(ModelError::InvalidNodeTimeMap {
-            problem: crate::NodeTimeMapProblem::CompositionSource,
-            ..
-        })
-    ));
+    project.validate().expect("valid");
 }
 
 #[test]

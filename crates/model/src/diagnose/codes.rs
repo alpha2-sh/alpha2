@@ -156,7 +156,7 @@ variant_codes! {
     InvalidNodeSource: MODEL_INVALID_NODE_SOURCE = "model.invalid_node_source",
         "A media node names an absent source or one that is not visual.";
     InvalidNodeTimeMap: MODEL_INVALID_NODE_TIME_MAP = "model.invalid_node_time_map",
-        "A media node's time map cannot be played: a `start` beside it, unusable keyframes, or a composition source.";
+        "A media node's time map cannot be played: a `start` beside it, or unusable keyframes.";
     InvalidCompositionPorts: MODEL_INVALID_COMPOSITION_PORTS = "model.invalid_composition_ports",
         "A composition's group inputs are unnamed, repeated or too many, or a control names no effect setting of its nodes or repeats one.";
     UnknownGroupComposition: MODEL_UNKNOWN_GROUP_COMPOSITION = "model.unknown_group_composition",

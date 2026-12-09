@@ -37,8 +37,8 @@ pub use audio::{
 pub use captions::caption_cues;
 pub(crate) use composition::IndexedComposition;
 pub use composition::{
-    ActiveComposition, CompositionPlan, MAX_PLAN_BYTES, MediaClock, PlanError, Step, StepLayer,
-    StepOp, plan_composition, plan_source_composition,
+    ActiveComposition, CompositionPlan, MAX_PLAN_BYTES, MappedSteps, MediaClock, PlanError, Step,
+    StepLayer, StepOp, plan_composition, plan_source_composition,
 };
 pub use data::{
     Correction, DataIndex, SampleContext, bound_kind, bound_scalar, bound_vec2, contained_picture,

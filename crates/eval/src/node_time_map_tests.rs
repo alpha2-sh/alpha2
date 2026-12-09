@@ -160,3 +160,95 @@ fn a_binding_through_a_mapped_node_reads_what_one_through_an_equally_mapped_clip
         }
     }
 }
+
+fn sourced(nested: &str, clip_map: &str, node_map: &str) -> Project {
+    let json = format!(
+        r#"{{
+          "schema_version": 1, "id": "p", "name": "P",
+          "settings": {{ "width": 64, "height": 36, "frame_rate": {{ "num": 30, "den": 1 }}, "sample_rate": 48000 }},
+          "sources": [
+            {{ "id": "inner", "kind": "video", "locator": "asset://inner" }},
+            {{ "id": "other", "kind": "video", "locator": "asset://other" }},
+            {{ "id": "card-src", "kind": "composition", "composition": "card" }},
+            {{ "id": "deck-src", "kind": "composition", "composition": "deck" }}
+          ],
+          "compositions": [
+            {{ "id": "look", "nodes": [
+              {{ "id": "b-roll", "op": {{ "type": "media", "source_id": "{nested}", "time_map": {node_map} }} }}
+            ], "output": "b-roll" }},
+            {{ "id": "card", "nodes": [
+              {{ "id": "still", "op": {{ "type": "media", "source_id": "inner", "start": 7000 }} }},
+              {{ "id": "late", "op": {{ "type": "time_offset", "input": "still", "offset": 4000 }} }},
+              {{ "id": "both", "op": {{ "type": "merge", "layers": [ {{ "input": "still" }}, {{ "input": "late" }} ] }} }}
+            ], "output": "both" }},
+            {{ "id": "deck", "nodes": [
+              {{ "id": "deep", "op": {{ "type": "media", "source_id": "card-src",
+                "time_map": {{ "keyframes": [{deep_a}, {deep_b}] }} }} }},
+              {{ "id": "later", "op": {{ "type": "time_offset", "input": "deep", "offset": 8000 }} }}
+            ], "output": "later" }}
+          ],
+          "timeline": {{ "tracks": [
+            {{ "id": "curve", "name": "curve", "kind": "video", "clips": [
+              {{ "id": "curve-clip", "source_id": "{nested}",
+                "timeline_range": {{ "start": 0, "end": 240000 }},
+                "source_range": {{ "start": 0, "end": 1200000 }}, "time_map": {clip_map} }} ] }},
+            {{ "id": "node", "name": "node", "kind": "video", "clips": [
+              {{ "id": "node-clip", "source_id": "other",
+                "timeline_range": {{ "start": 0, "end": 240000 }},
+                "source_range": {{ "start": 0, "end": 240000 }},
+                "composition": {{ "id": "look" }} }} ] }}
+          ] }}
+        }}"#,
+        deep_a = key(0, 12_000),
+        deep_b = key(240_000, 132_000),
+    );
+    Project::from_json(&json).expect("a valid project")
+}
+
+fn inner_needs(project: &Project, time: i64, clip: &str) -> Vec<i64> {
+    let mut alone = project.clone();
+    for track in &mut alone.timeline.tracks {
+        track.clips.retain(|held| held.id.as_str() == clip);
+    }
+    let index = ActiveIndex::build(&alone).expect("indexes");
+    let mut times = frame_needs(&alone, &index, MediaTime(time))
+        .expect("needs")
+        .into_iter()
+        .filter(|need| need.clip_id.as_str() == clip && need.source_id.as_str() == "inner")
+        .map(|need| need.media_time.ticks())
+        .collect::<Vec<_>>();
+    times.sort_unstable();
+    times
+}
+
+#[test]
+fn a_mapped_composition_source_draws_what_an_equally_mapped_clip_of_it_draws() {
+    for (name, clip_map, node_map) in maps() {
+        let project = sourced("card-src", &clip_map, &node_map);
+        for frame in 0..FRAMES {
+            let through_clip = inner_needs(&project, frame * FRAME, "curve-clip");
+            assert_eq!(through_clip.len(), 2, "{name}");
+            assert_eq!(
+                through_clip,
+                inner_needs(&project, frame * FRAME, "node-clip"),
+                "{name} at frame {frame}"
+            );
+        }
+    }
+}
+
+#[test]
+fn time_maps_and_offsets_nest_in_the_order_they_are_drawn_through() {
+    let (clip_map, node_map) = curve(
+        &[key(0, 0), key(120_000, 240_000)],
+        r#", "after": "linear""#,
+    );
+    let project = sourced("deck-src", &clip_map, &node_map);
+    for frame in 0..FRAMES {
+        let time = frame * FRAME;
+        let card = 12_000 + (2 * time + 8_000).min(240_000) / 2;
+        let drawn = [7_000 + card, 7_000 + card + 4_000];
+        assert_eq!(inner_needs(&project, time, "node-clip"), drawn, "{time}");
+        assert_eq!(inner_needs(&project, time, "curve-clip"), drawn, "{time}");
+    }
+}

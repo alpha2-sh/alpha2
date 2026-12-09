@@ -521,7 +521,7 @@ Severity `error`, level 1.
 
 ## model.invalid_node_time_map
 
-A media node's time map cannot be played: a `start` beside it, unusable keyframes, or a composition source.
+A media node's time map cannot be played: a `start` beside it, or unusable keyframes.
 
 Severity `error`, level 1.
 

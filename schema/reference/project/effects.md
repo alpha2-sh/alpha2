@@ -153,7 +153,7 @@ its `time_map` names. Adds no sound to the mix.
 | `frame_interpolation` | [`FrameInterpolation`](timeline.md#frameinterpolation) | optional |  | What the node shows at a source time between two frames of a video source. |
 | `source_id` | [`SourceId`](document.md#sourceid) | required |  | The source; a video, image, or generated source. |
 | `start` | [`MediaTime`](timeline.md#mediatime) | default `0` |  | Source time shown at composition time zero. Non-negative; zero with a `time_map`. |
-| `time_map` | [`NodeTimeMap`](#nodetimemap)` \| null` | optional |  | Source time keyed over composition time, in place of `start`. Not for a composition source. |
+| `time_map` | [`NodeTimeMap`](#nodetimemap)` \| null` | optional |  | Source time keyed over composition time, in place of `start`; for a composition source, the time its composition is drawn at. |
 
 ### type: "generator"
 

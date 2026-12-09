@@ -1412,3 +1412,21 @@ fn the_named_inputs_of_an_effect_in_a_group_read_the_group_inputs() {
     assert_eq!(*input, 0);
     assert_eq!(inputs, &[("glow".to_owned(), 1)]);
 }
+
+#[test]
+fn the_largest_parity_fixture_plans_into_the_bytes_it_always_did() {
+    let project = alpha2_model::Project::from_json(include_str!(
+        "../../../tests/cases/host-parity-effects-project.json"
+    ))
+    .expect("a valid project");
+    let lookup = Lookup::new(
+        &project.compositions,
+        &project.sources,
+        (project.settings.width, project.settings.height),
+    );
+    let mut budget = PlanBudget::new(MAX_PLAN_BYTES);
+    for composition in &project.compositions {
+        plan_composition_within(composition, &lookup, &mut budget).expect("plans");
+    }
+    assert_eq!(MAX_PLAN_BYTES - budget.left, 33_518);
+}

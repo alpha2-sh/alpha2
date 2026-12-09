@@ -2864,7 +2864,6 @@ function timeMapProblemOf(
 
 function nodeTimeMapProblem(
   op: Record<string, unknown>,
-  source: Record<string, unknown>,
   nodeId: string,
   compositionId: string,
 ): string | undefined {
@@ -2893,9 +2892,6 @@ function nodeTimeMapProblem(
     if (!validCurve(key.interpolation)) {
       return `keyframe ${index} of ${of} has an invalid interpolation`;
     }
-  }
-  if (source.kind === "composition") {
-    return `${node} shows a composition source, which takes no time map`;
   }
   return undefined;
 }
@@ -6320,7 +6316,7 @@ function compositionProblems(
             `node ${nodeId} of composition ${id} cannot show source ${text(op.source_id)}`,
           );
         } else if (isRecord(op.time_map)) {
-          const problem = nodeTimeMapProblem(op, source, nodeId, id);
+          const problem = nodeTimeMapProblem(op, nodeId, id);
           if (problem !== undefined) problems.push(problem);
         } else if (op.start !== undefined && (op.start as number) < 0) {
           invalid();

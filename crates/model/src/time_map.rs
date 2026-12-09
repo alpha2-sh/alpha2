@@ -172,8 +172,6 @@ pub enum NodeTimeMapProblem {
         /// Its position among the map's keyframes.
         keyframe: usize,
     },
-    /// The node shows a composition source, which takes no time map.
-    CompositionSource,
 }
 
 impl NodeTimeMap {

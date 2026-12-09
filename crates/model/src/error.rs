@@ -437,8 +437,7 @@ pub enum ModelError {
         /// The source named.
         source: SourceId,
     },
-    /// A media node's time map cannot be played: a `start` beside it, unusable keyframes, or a
-    /// composition source.
+    /// A media node's time map cannot be played: a `start` beside it, or unusable keyframes.
     InvalidNodeTimeMap {
         /// The composition.
         composition: CompositionId,
@@ -1208,11 +1207,6 @@ impl fmt::Display for ModelError {
                     Problem::Interpolation { keyframe } => write!(
                         formatter,
                         "keyframe {keyframe} of {map} has an invalid interpolation"
-                    ),
-                    Problem::CompositionSource => write!(
-                        formatter,
-                        "node {node} of composition {composition} shows a composition source, \
-                         which takes no time map"
                     ),
                 }
             }

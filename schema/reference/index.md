@@ -674,7 +674,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.invalid_node`](diagnostics/codes.md#modelinvalid_node): A node has an invalid setting: effect identity, version, parameter or value; transform, progress, opacity or mask out of range; too many merge layers or masks; or a bypass on a node without inputs.
 - [`model.invalid_node_id`](diagnostics/codes.md#modelinvalid_node_id): A node ID contains `/`, which is reserved for joining the IDs of inlined group and media nodes.
 - [`model.invalid_node_source`](diagnostics/codes.md#modelinvalid_node_source): A media node names an absent source or one that is not visual.
-- [`model.invalid_node_time_map`](diagnostics/codes.md#modelinvalid_node_time_map): A media node's time map cannot be played: a `start` beside it, unusable keyframes, or a composition source.
+- [`model.invalid_node_time_map`](diagnostics/codes.md#modelinvalid_node_time_map): A media node's time map cannot be played: a `start` beside it, or unusable keyframes.
 - [`model.invalid_provider`](diagnostics/codes.md#modelinvalid_provider): A source's provider does not fit it (wrong source kind, audio, or incoherent settings), or a generated source has one.
 - [`model.invalid_shape`](diagnostics/codes.md#modelinvalid_shape): A shapes content tree or mask outline breaks a limit, has a value out of range, or has keyframes that cannot interpolate.
 - [`model.invalid_shutter`](diagnostics/codes.md#modelinvalid_shutter): A field of the project's shutter is out of range.

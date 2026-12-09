@@ -624,15 +624,15 @@ pub(crate) fn frame_texts<'f>(frame: &'f FrameDesc<'_>) -> impl Iterator<Item = 
                 .iter()
                 .chain(&clip.source_composition)
                 .flat_map(|composition| {
-                    let time = composition.time();
-                    composition
-                        .plan()
-                        .steps
+                    let (time, plan) = (composition.time(), composition.plan());
+                    plan.steps
                         .iter()
-                        .filter_map(move |step| match &step.op {
-                            StepOp::Generator { generator, .. } => {
-                                Some((generator, step.op.clock()?.source_time(step.time(time))))
-                            }
+                        .enumerate()
+                        .filter_map(move |(index, step)| match &step.op {
+                            StepOp::Generator { generator, .. } => Some((
+                                generator,
+                                step.op.clock()?.source_time(plan.step_time(index, time)),
+                            )),
                             _ => None,
                         })
                 });
@@ -749,18 +749,18 @@ pub(crate) fn frame_layouts<'f>(
                 .iter()
                 .chain(&clip.source_composition)
                 .flat_map(|composition| {
-                    let time = composition.time();
-                    composition
-                        .plan()
+                    let (time, steps) = (composition.time(), composition.plan());
+                    steps
                         .steps
                         .iter()
-                        .filter_map(move |step| match &step.op {
+                        .enumerate()
+                        .filter_map(move |(index, step)| match &step.op {
                             StepOp::Generator {
                                 plan: Some(plan), ..
                             } => plan.layout().zip(
                                 step.op
                                     .clock()
-                                    .map(|clock| clock.source_time(step.time(time))),
+                                    .map(|clock| clock.source_time(steps.step_time(index, time))),
                             ),
                             _ => None,
                         })

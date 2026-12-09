@@ -4264,7 +4264,7 @@
             },
             {
               "name": "model.invalid_node_time_map",
-              "summary": "A media node's time map cannot be played: a `start` beside it, unusable keyframes, or a composition source.",
+              "summary": "A media node's time map cannot be played: a `start` beside it, or unusable keyframes.",
               "refers_to": []
             },
             {

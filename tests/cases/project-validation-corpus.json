@@ -88783,13 +88783,8 @@
     }
   },
   {
-    "name": "media-node-time-map-on-a-composition-source",
-    "valid": false,
-    "rejected_by": "model",
-    "problems": [
-      "node b-roll of composition look shows a composition source, which takes no time map"
-    ],
-    "error": "node b-roll of composition look shows a composition source, which takes no time map",
+    "name": "media-node-time-map-on-a-composition-source-ok",
+    "valid": true,
     "project": {
       "schema_version": 1,
       "id": "p1",

@@ -5923,7 +5923,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Source time keyed over composition time, in place of `start`. Not for a\ncomposition source."
+              "description": "Source time keyed over composition time, in place of `start`; for a composition\nsource, the time its composition is drawn at."
             },
             "type": {
               "const": "media",

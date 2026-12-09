@@ -40,6 +40,23 @@ pub struct CompositionPlan {
     pub media: Vec<(String, MediaTime)>,
     /// The time maps of the nodes in `media` that have one, by the same path.
     pub media_time_maps: Vec<(String, Arc<NodeTimeMap>)>,
+    /// The runs of steps a time-mapped media node draws a composition source as, each before
+    /// the runs inside it.
+    pub mapped: Vec<MappedSteps>,
+}
+
+/// Steps drawn through a media node that shows a composition source through a time map.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MappedSteps {
+    /// The steps.
+    pub steps: std::ops::Range<usize>,
+    /// The innermost run around this one, by index in [`CompositionPlan::mapped`].
+    pub outer: Option<usize>,
+    /// Added to the time the outer run names (the plan's time without one) to give the time
+    /// the map reads.
+    pub shift: MediaTime,
+    /// The node's time map.
+    pub time_map: Arc<NodeTimeMap>,
 }
 
 impl CompositionPlan {
@@ -92,6 +109,34 @@ impl CompositionPlan {
         }
     }
 
+    /// The time step `step`'s settings are sampled at when the plan is drawn at `time`: through
+    /// the time maps of the runs it lies in, outermost first, then plus its offset.
+    #[must_use]
+    pub fn step_time(&self, step: usize, time: MediaTime) -> MediaTime {
+        let Some(offset) = self.steps.get(step).map(|step| step.offset) else {
+            return time;
+        };
+        let mut run = self
+            .mapped
+            .partition_point(|run| run.steps.start <= step)
+            .checked_sub(1);
+        while let Some(index) = run {
+            if self.mapped[index].steps.contains(&step) {
+                break;
+            }
+            run = self.mapped[index].outer;
+        }
+        let mapped = run.map_or(time, |run| self.run_time(run, time));
+        MediaTime(mapped.ticks().saturating_add(offset.ticks()))
+    }
+
+    fn run_time(&self, run: usize, time: MediaTime) -> MediaTime {
+        let run = &self.mapped[run];
+        let outer = run.outer.map_or(time, |outer| self.run_time(outer, time));
+        MediaClock::Map(&run.time_map)
+            .source_time(MediaTime(outer.ticks().saturating_add(run.shift.ticks())))
+    }
+
     /// Whether a step draws the picture of the clip showing the plan at the frame's own time.
     #[must_use]
     pub fn uses_clip(&self) -> bool {
@@ -130,12 +175,14 @@ pub struct Step {
     /// What it draws.
     pub op: StepOp,
     /// Added to the plan's time to sample this step: the starts of the media nodes inlined
-    /// through and the offsets of the time offset nodes it is read through.
+    /// through and the offsets of the time offset nodes it is read through. In a run of
+    /// [`CompositionPlan::mapped`], added to the time the innermost run's map names instead.
     pub offset: MediaTime,
 }
 
 impl Step {
-    /// The time this step's settings are sampled at when the plan is drawn at `time`.
+    /// The time this step's settings are sampled at when the plan is drawn at `time`, for a
+    /// step outside every mapped run; [`CompositionPlan::step_time`] answers for any step.
     #[must_use]
     pub fn time(&self, time: MediaTime) -> MediaTime {
         MediaTime(time.ticks().saturating_add(self.offset.ticks()))
@@ -457,6 +504,7 @@ fn plan<'a>(
         steps: Vec::new(),
         media: Vec::new(),
         media_time_maps: Vec::new(),
+        mapped: Vec::new(),
         budget,
     };
     let scope = Scope {
@@ -469,6 +517,7 @@ fn plan<'a>(
         group_inputs_bound: false,
         depth: 1,
         shift: MediaTime::ZERO,
+        run: None,
     };
     let output = planner.output(&scope)?;
     Ok(CompositionPlan {
@@ -477,6 +526,7 @@ fn plan<'a>(
         output,
         media: planner.media,
         media_time_maps: planner.media_time_maps,
+        mapped: planner.mapped,
     })
 }
 
@@ -498,6 +548,7 @@ struct Scope<'a> {
     /// Nesting depth, one for the plan's own composition.
     depth: usize,
     shift: MediaTime,
+    run: Option<usize>,
 }
 
 struct Planner<'a, 'b> {
@@ -505,6 +556,7 @@ struct Planner<'a, 'b> {
     steps: Vec<Step>,
     media: Vec<(String, MediaTime)>,
     media_time_maps: Vec<(String, Arc<NodeTimeMap>)>,
+    mapped: Vec<MappedSteps>,
     budget: &'b mut PlanBudget,
 }
 
@@ -649,7 +701,10 @@ impl<'a> Planner<'a, '_> {
             } => {
                 let source = self.lookup.sources.get(source_id).copied();
                 if let Some(composition) = source.and_then(|source| source.composition.as_ref()) {
-                    return self.composition_source(scope, &id(), composition, *start);
+                    return match time_map {
+                        Some(map) => self.mapped_composition_source(scope, &id(), composition, map),
+                        None => self.composition_source(scope, &id(), composition, *start),
+                    };
                 }
                 let generator = source
                     .filter(|source| source.kind == MediaKind::Generated)
@@ -773,6 +828,7 @@ impl<'a> Planner<'a, '_> {
             group_inputs_bound: false,
             depth,
             shift: MediaTime(scope.shift.ticks().saturating_add(offset.ticks())),
+            run: scope.run,
         };
         self.resolve(&shifted, nodes, input)
     }
@@ -807,6 +863,7 @@ impl<'a> Planner<'a, '_> {
             group_inputs_bound: true,
             depth,
             shift: scope.shift,
+            run: scope.run,
         })
     }
 
@@ -829,7 +886,48 @@ impl<'a> Planner<'a, '_> {
             group_inputs_bound: false,
             depth,
             shift: scope.shift,
+            run: scope.run,
         })
+    }
+
+    /// Inlines a media node's composition source as a run read through `map`.
+    fn mapped_composition_source(
+        &mut self,
+        scope: &Scope<'a>,
+        node: &NodeId,
+        composition: &CompositionId,
+        map: &NodeTimeMap,
+    ) -> Result<usize, PlanError> {
+        let depth = nested(scope, node)?;
+        let run = MappedSteps {
+            steps: self.steps.len()..self.steps.len(),
+            outer: scope.run,
+            shift: scope.offset,
+            time_map: Arc::new(map.clone()),
+        };
+        let bytes =
+            u64::try_from(size_of::<MappedSteps>() + time_map_bytes(Some(map))).unwrap_or(u64::MAX);
+        if bytes > self.budget.left {
+            self.budget.exceeded = true;
+            return Err(PlanError::TooLarge);
+        }
+        self.budget.left -= bytes;
+        let index = self.mapped.len();
+        self.mapped.push(run);
+        let output = self.output(&Scope {
+            composition: self.composition(composition),
+            inputs: Vec::new(),
+            controls: HashMap::new(),
+            offset: MediaTime::ZERO,
+            prefix: format!("{node}/"),
+            clip_allowed: false,
+            group_inputs_bound: false,
+            depth,
+            shift: scope.shift,
+            run: Some(index),
+        })?;
+        self.mapped[index].steps.end = self.steps.len();
+        Ok(output)
     }
 
     fn composition(&self, id: &CompositionId) -> &'a Composition {
@@ -1231,9 +1329,8 @@ impl<'a> ActiveComposition<'a> {
             alpha2_model::FrameInterpolation,
         ),
     > + 'a {
-        let time = self.time;
-        self.plan
-            .steps
+        let (time, plan) = (self.time, self.plan);
+        plan.steps
             .iter()
             .enumerate()
             .filter_map(move |(index, step)| match &step.op {
@@ -1244,7 +1341,7 @@ impl<'a> ActiveComposition<'a> {
                 } => Some((
                     index,
                     source_id,
-                    step.op.clock()?.source_time(step.time(time)),
+                    step.op.clock()?.source_time(plan.step_time(index, time)),
                     *frame_interpolation,
                 )),
                 _ => None,

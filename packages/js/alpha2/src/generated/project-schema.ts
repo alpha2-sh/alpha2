@@ -3536,8 +3536,8 @@ export type NodeOp =
        */
       readonly start?: MediaTime;
       /**
-       * Source time keyed over composition time, in place of `start`. Not for a
-       * composition source.
+       * Source time keyed over composition time, in place of `start`; for a composition
+       * source, the time its composition is drawn at.
        */
       readonly time_map?: NodeTimeMap | null;
       /**
