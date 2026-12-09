@@ -753,3 +753,54 @@ fn two_animated_layouts_of_the_most_texts_shape_each_text_once() {
     let shaped = u64::try_from(2 * (alpha2_model::MAX_LAYOUT_NODES - 1)).expect("small");
     assert_eq!(texts.layout_shapings(), shaped);
 }
+
+fn square(left: f32, top: f32, paint: &str, extra: &str) -> String {
+    format!(
+        r#"{{ "position": "absolute", "inset": {{ "left": {left}, "top": {top} }},
+             "width": {side}, "height": {side}, "background": {paint} {extra} }}"#,
+        left = len(left),
+        top = len(top),
+        side = len(0.5),
+    )
+}
+
+#[test]
+fn a_multiplied_box_blends_as_a_multiplied_merge_layer_within_the_layout() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let cpu = alpha2_render::CpuRenderer::new(3);
+    let mut texts = texts();
+    let under = square(0.2, 0.2, &solid(0.9, 0.6, 0.2, 1.0), "");
+    let over = |extra: &str| square(0.5, 0.35, &solid(0.3, 0.7, 0.9, 0.8), extra);
+    let boxes = |children: &str| layout(&format!(r#"{{ "children": [ {children} ] }}"#));
+    let blended = boxes(&format!(
+        "{under}, {}",
+        over(r#", "blend_mode": "multiply""#)
+    ));
+    let merge = format!(
+        r#"{{ "id": "look", "nodes": [
+             {{ "id": "under", "op": {{ "type": "generator", "generator": {under} }} }},
+             {{ "id": "over", "op": {{ "type": "generator", "generator": {over} }} }},
+             {{ "id": "merge", "op": {{ "type": "merge", "layers": [
+               {{ "input": "under" }}, {{ "input": "over", "blend_mode": "multiply" }} ] }} }} ],
+           "output": "merge" }}"#,
+        under = boxes(&under),
+        over = boxes(&over("")),
+    );
+    let one = project(&blended, "", "");
+    let merged = project(&blended, &merge, r#", "composition": { "id": "look" }"#);
+    let normal = project(&boxes(&format!("{under}, {}", over(""))), "", "");
+    let drawn = render(&renderer, &mut texts, &one, 0);
+    assert_rgba8_near(&drawn, &render(&renderer, &mut texts, &merged, 0), 1);
+    assert_rgba8_near(
+        &render_cpu(&cpu, &mut texts, &one, 0),
+        &render_cpu(&cpu, &mut texts, &merged, 0),
+        1,
+    );
+    let plain = render(&renderer, &mut texts, &normal, 0);
+    let (overlap, over_alone, under_alone) = ((108, 95), (160, 120), (50, 50));
+    let differs = |(x, y)| at(&drawn, x, y) != at(&plain, x, y);
+    assert!(differs(overlap));
+    assert!(!differs(over_alone), "nothing under the layout is blended");
+    assert!(!differs(under_alone));
+}

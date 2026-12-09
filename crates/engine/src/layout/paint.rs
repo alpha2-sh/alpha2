@@ -7,7 +7,7 @@ use alpha2_geometry::kurbo::{Affine, BezPath, Point, Vec2};
 use alpha2_geometry::{CanvasSize, IRect, VectorOp, VectorScene, build_scene_in, scene_paint};
 use alpha2_layout::{NodeRects, ResolvedLayout};
 use alpha2_model::{FillRule, Paint, Rgba};
-use alpha2_render::RenderSize;
+use alpha2_render::{BlendMode, RenderSize};
 use std::sync::Arc;
 
 /// Pixel placement of an item: `anchor` lands on `position`, scaled per axis about it, then
@@ -68,11 +68,13 @@ pub(crate) enum PaintItem {
     },
     /// The text with this index, its texture origin at `place`.
     Text { index: usize, place: Placement },
-    /// An isolated node: `items` composited, clipped to `clip`, placed by `place`.
+    /// An isolated node: `items` composited, clipped to `clip`, placed by `place`, blended by
+    /// `blend_mode`.
     Group {
         items: Vec<PaintItem>,
         clip: Option<Arc<VectorScene>>,
         place: Placement,
+        blend_mode: BlendMode,
     },
 }
 
@@ -98,6 +100,7 @@ enum Building {
         items: Vec<Building>,
         clip: Option<Vec<VectorOp>>,
         place: Placement,
+        blend_mode: BlendMode,
     },
 }
 
@@ -163,8 +166,9 @@ impl Builder<'_> {
                 rotates: true,
             }
         });
+        let blend_mode = node.blend_mode.map(crate::frame::blend_mode);
         let mut own = Vec::new();
-        let target = if placed.is_some() {
+        let target = if placed.is_some() || blend_mode.is_some() {
             &mut own
         } else {
             &mut *out
@@ -204,13 +208,15 @@ impl Builder<'_> {
                 items: content,
                 clip: Some(clip),
                 place: Placement::IDENTITY,
+                blend_mode: BlendMode::Normal,
             });
         }
-        if let Some(place) = placed {
+        if placed.is_some() || blend_mode.is_some() {
             out.push(Building::Group {
                 items: own,
                 clip: None,
-                place,
+                place: placed.unwrap_or(Placement::IDENTITY),
+                blend_mode: blend_mode.unwrap_or_default(),
             });
         }
     }
@@ -353,8 +359,8 @@ fn add_vector(out: &mut Vec<Building>, ops: Vec<VectorOp>, bounds: IRect) {
     out.push(Building::Vector { ops, bounds });
 }
 
-/// Finalizes an item: vector batches become scenes, and an unclipped group of one non-rotating
-/// item collapses into it.
+/// Finalizes an item: vector batches become scenes, and an unclipped, normally blended group of
+/// one non-rotating item collapses into it.
 fn finish(item: Building, canvas: CanvasSize) -> Option<PaintItem> {
     let scene = |ops| Arc::new(VectorScene::new(ops, canvas.width, canvas.height));
     Some(match item {
@@ -369,7 +375,12 @@ fn finish(item: Building, canvas: CanvasSize) -> Option<PaintItem> {
                 ..Placement::IDENTITY
             },
         },
-        Building::Group { items, clip, place } => {
+        Building::Group {
+            items,
+            clip,
+            place,
+            blend_mode,
+        } => {
             let mut items = items
                 .into_iter()
                 .filter_map(|item| finish(item, canvas))
@@ -377,7 +388,7 @@ fn finish(item: Building, canvas: CanvasSize) -> Option<PaintItem> {
             if items.is_empty() {
                 return None;
             }
-            if clip.is_none() && items.len() == 1 {
+            if clip.is_none() && blend_mode == BlendMode::Normal && items.len() == 1 {
                 match items.pop() {
                     Some(PaintItem::Vector {
                         scene,
@@ -405,6 +416,7 @@ fn finish(item: Building, canvas: CanvasSize) -> Option<PaintItem> {
                 items,
                 clip: clip.map(scene),
                 place,
+                blend_mode,
             }
         }
     })

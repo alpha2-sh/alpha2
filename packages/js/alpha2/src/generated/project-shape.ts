@@ -2059,6 +2059,9 @@ export const PROJECT_SHAPE: unknown = {
         background: {
           anyOf: [{ $ref: "#/$defs/Keyframed_Paint" }, { type: "null" }],
         },
+        blend_mode: {
+          anyOf: [{ $ref: "#/$defs/ClipBlendMode" }, { type: "null" }],
+        },
         border: { anyOf: [{ $ref: "#/$defs/LayoutBorder" }, { type: "null" }] },
         border_radius: {
           anyOf: [{ $ref: "#/$defs/Keyframed_LayoutSize" }, { type: "null" }],

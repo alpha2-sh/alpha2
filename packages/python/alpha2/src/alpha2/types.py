@@ -2230,6 +2230,10 @@ class LayoutNode(TypedDict):
     """What covers the border box, rounded by `border_radius`. Positions are normalized to the
     border box.
     """
+    blend_mode: NotRequired[ClipBlendMode | None]
+    """How the box and everything in it blend with what is drawn before it inside its nearest
+    box drawn as one group (the whole picture at the root), as CSS `mix-blend-mode`.
+    """
     border: NotRequired[LayoutBorder | None]
     """A border inside the border box."""
     border_radius: NotRequired[Keyframed[LayoutSize] | None]

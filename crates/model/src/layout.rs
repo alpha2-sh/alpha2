@@ -315,6 +315,10 @@ pub struct LayoutNode {
     /// degrees, after layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_degrees: Option<Animated<f32>>,
+    /// How the box and everything in it blend with what is drawn before it inside its nearest
+    /// box drawn as one group (the whole picture at the root), as CSS `mix-blend-mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend_mode: Option<crate::ClipBlendMode>,
 }
 
 /// The font sizes a layout text is fitted between, as a text style's
@@ -1268,11 +1272,13 @@ impl LayoutNode {
             || self.rotation_degrees.is_some()
     }
 
-    /// Whether the node is drawn into its own composite (a visual field or hidden overflow).
-    /// Presence decides, not values.
+    /// Whether the node is drawn into its own composite (a visual field, a blend mode or hidden
+    /// overflow). Presence decides, not values.
     #[must_use]
     pub const fn is_isolated(&self) -> bool {
-        self.has_visual() || matches!(self.overflow, Some(Overflow::Hidden))
+        self.has_visual()
+            || self.blend_mode.is_some()
+            || matches!(self.overflow, Some(Overflow::Hidden))
     }
 
     /// Whether the node, its subtree, or a shape in it changes over time.

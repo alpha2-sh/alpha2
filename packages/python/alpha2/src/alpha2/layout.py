@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from .types import (
         AlignContent,
         AlignItems,
+        ClipBlendMode,
         Display,
         FlexDirection,
         FlexWrap,
@@ -119,6 +120,7 @@ class ItemProps(TypedDict, total=False):
     translate: Offset | Keyframed[Any]
     scale: float | tuple[float, float] | Vec2 | Keyframed[Any]
     rotation_degrees: float | Keyframed[float]
+    blend_mode: ClipBlendMode
 
 
 class BoxProps(ItemProps, total=False):

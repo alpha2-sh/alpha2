@@ -59,10 +59,10 @@ impl<'t> LaidOut<'t> {
         let canvas = [size.width, size.height];
         let mut layers = Vec::with_capacity(items.len());
         for item in items {
-            let (source, place, reach) = match item {
+            let (source, place, reach, blend_mode) = match item {
                 PaintItem::Vector { scene, place } => {
                     let vector = graph.add_vector(Arc::clone(scene));
-                    (vector, *place, scene.bounds)
+                    (vector, *place, scene.bounds, BlendMode::Normal)
                 }
                 PaintItem::Text { index, place } => {
                     let texture = self
@@ -83,7 +83,12 @@ impl<'t> LaidOut<'t> {
                     layers.push((layer, reach));
                     continue;
                 }
-                PaintItem::Group { items, clip, place } => {
+                PaintItem::Group {
+                    items,
+                    clip,
+                    place,
+                    blend_mode,
+                } => {
                     let inner = self.layers(graph, items)?;
                     let mut bounds = inner
                         .iter()
@@ -100,7 +105,7 @@ impl<'t> LaidOut<'t> {
                             &[(coverage, false, alpha2_model::MaskMode::Add)],
                         )?;
                     }
-                    (node, *place, bounds)
+                    (node, *place, bounds, *blend_mode)
                 }
             };
             let kept = sampled_bounds(reach, place, size);
@@ -114,7 +119,7 @@ impl<'t> LaidOut<'t> {
                 GraphLayer {
                     source,
                     visual: layer_transform(place, canvas, size),
-                    blend_mode: BlendMode::Normal,
+                    blend_mode,
                 },
                 placed_bounds(place, kept),
             ));

@@ -931,6 +931,7 @@
                 "AlignItems",
                 "Keyframed",
                 "Paint",
+                "ClipBlendMode",
                 "LayoutBorder",
                 "LayoutSize",
                 "Display",

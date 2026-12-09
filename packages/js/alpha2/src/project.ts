@@ -4778,6 +4778,7 @@ function layoutNodeIssue(
   }
   if (
     LAYOUT_VISUAL_FIELDS.some((field) => present(node[field])) ||
+    present(node.blend_mode) ||
     node.overflow === "hidden"
   ) {
     counts.isolated += 1;

@@ -2933,6 +2933,11 @@ export interface LayoutNode {
    */
   readonly background?: Keyframed<Paint> | null;
   /**
+   * How the box and everything in it blend with what is drawn before it inside its nearest
+   * box drawn as one group (the whole picture at the root), as CSS `mix-blend-mode`.
+   */
+  readonly blend_mode?: ClipBlendMode | null;
+  /**
    * A border inside the border box.
    */
   readonly border?: LayoutBorder | null;

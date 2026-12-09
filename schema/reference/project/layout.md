@@ -20,6 +20,7 @@ reversed directions and grid placement move them but do not change paint order.
 | `align_self` | [`AlignItems`](#alignitems)` \| null` | optional |  | Where the box lies across its flex container's main axis, or in its grid area's row. `None` follows the parent's `align_items`. |
 | `aspect_ratio` | `number \| null` | optional |  | Width over height. Positive. |
 | `background` | [`Keyframed`](animation.md#keyframed)`<`[`Paint`](generators.md#paint)`> \| null` | optional |  | What covers the border box, rounded by `border_radius`. Positions are normalized to the border box. |
+| `blend_mode` | [`ClipBlendMode`](timeline.md#clipblendmode)` \| null` | optional |  | How the box and everything in it blend with what is drawn before it inside its nearest box drawn as one group (the whole picture at the root), as CSS `mix-blend-mode`. |
 | `border` | [`LayoutBorder`](#layoutborder)` \| null` | optional |  | A border inside the border box. |
 | `border_radius` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutSize`](#layoutsize)`> \| null` | optional |  | The corner radius of the border box. At least 0; default 0. Capped at half the box's shorter side. |
 | `children` | [`LayoutNode`](#layoutnode)`[]` | optional | items <= 256 | Boxes laid out in this one, in document (and paint) order. Not with `text` or `shape`. |

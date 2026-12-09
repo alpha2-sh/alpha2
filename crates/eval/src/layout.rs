@@ -124,6 +124,8 @@ pub struct EvaluatedNode {
     pub visual: Option<NodeVisual>,
     /// Whether content past the padding box is clipped.
     pub clip: bool,
+    /// How the node blends with what is drawn before it in its nearest group, when set.
+    pub blend_mode: Option<alpha2_model::ClipBlendMode>,
     /// Children, text, a shape, or nothing.
     pub content: NodeContent,
 }
@@ -132,7 +134,7 @@ impl EvaluatedNode {
     /// Whether the node is drawn into its own composite.
     #[must_use]
     pub const fn is_isolated(&self) -> bool {
-        self.visual.is_some() || self.clip
+        self.visual.is_some() || self.clip || self.blend_mode.is_some()
     }
 }
 
@@ -480,6 +482,7 @@ fn evaluate_node<'a>(
         paint,
         visual,
         clip: matches!(node.overflow, Some(Overflow::Hidden)),
+        blend_mode: node.blend_mode,
         content,
     }
 }
@@ -739,6 +742,10 @@ fn hash_node_in(
         }
     }
     hash.u32(u32::from(node.clip));
+    if let Some(mode) = node.blend_mode {
+        hash.u32(0xb1e);
+        hash.u32(mode as u32);
+    }
     match &node.content {
         NodeContent::Empty => hash.u32(0),
         NodeContent::Children(children) => {

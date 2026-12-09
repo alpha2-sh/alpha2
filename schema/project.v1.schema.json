@@ -4699,6 +4699,17 @@
           ],
           "description": "What covers the border box, rounded by `border_radius`. Positions are normalized to the\nborder box."
         },
+        "blend_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClipBlendMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the box and everything in it blend with what is drawn before it inside its nearest\nbox drawn as one group (the whole picture at the root), as CSS `mix-blend-mode`."
+        },
         "border": {
           "anyOf": [
             {
