@@ -51,8 +51,6 @@ pub(crate) fn decoration_metrics(face: &rustybuzz::ttf_parser::Face<'_>) -> [Lin
     ]
 }
 
-/// A fragment of a run with a box look: the look's index and its em box, `[left, right, top,
-/// bottom]`, before padding.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct RunFragment {
     pub(crate) look: u16,

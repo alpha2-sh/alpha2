@@ -2,6 +2,221 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.10.1] - 2026-12-09
+
+### Added
+
+- A `media` node of a composition takes a `time_map` in place of its `start`: `{ "keyframes",
+  "before", "after" }` of `{ time, source_time, interpolation }`, as a clip's `curve` time map,
+  mapping composition time to the time of its source (a file, an image, a generated source or
+  another composition). One keyframe holds the source at that time; a source time before zero
+  holds the first frame. Data read through the node (`via: { "node" }`), text and layout
+  generators and the node's frame needs follow the map. A map that cannot be played is
+  `model.invalid_node_time_map`. Hosts and engines of 0.10.0 refuse documents that use it.
+- A composition value may read data through the composition's `clip` node (`via: { "node":
+  "clip" }`): it then follows the source time of the timeline clip showing the composition, under
+  that clip's time map, through `group` nodes too. Every clip showing the composition must show
+  the data set's source. Hosts and engines of 0.10.0 refuse documents that use it.
+- A point binding takes `measure: "extent"`: the point is read as a width and height (its space's
+  scale without the offset of the space's origin), for a size or scale that follows a measured
+  box. Points only, without `offset`. Hosts and engines of 0.10.0 refuse documents that use it.
+- A mask's path (a clip's `masks`, a `shape_mask` node's) takes a `data` form, `{ "mode": "data",
+  "data", "channels", "closed", "via", "space" }`: 3 to 64 distinct channels of a `points` set,
+  one vertex each, joined by straight segments. Each vertex follows its channel as a bound
+  position does. Hosts and engines of 0.10.0 refuse documents that use it.
+- `bake` follows a composition value read through a time-mapped `media` node (keys where the
+  shown source time passes a sample, and at the breaks of the curve for linear data) and through
+  the `clip` node (the keys of the one clip showing the composition), and writes a data-bound
+  path as path keyframes. It refuses a value read through the `clip` node as `no_single_reader`
+  when no clip or several clips, a group or a composition source show the composition.
+  `shape_mask` node masks are bake targets as a clip's masks are.
+- A source extraction input takes `frame_rate` on a source video: the extractor gets the frame
+  shown at each time of that grid across the range (a frame repeated or skipped as the grid
+  asks), and its context reports the grid rate. The desktop reader decodes on through a short gap
+  instead of seeking for each grid time. Hosts of 0.10.0 refuse the request.
+- `alpha2_eval::sample_path_at`, the path of a path geometry at a time with its data context.
+- The built-in catalog (`schema/effects.v1.json`, `builtinCatalog()`, the `capabilities` effect
+  catalog) gives each effect, transition and generator a `description` of what it draws and each
+  parameter a `description` of what it does, with which way a direction, angle or centre points.
+  The schema reference shows them.
+- Five built-in effects and one built-in generator, each with a GPU shader and a CPU kernel:
+  `alpha2.effect.shadows-highlights` (brightens or darkens the dark and bright tones separately,
+  `shadows`, `highlights`, `tonal_width`, keeping hue), `alpha2.effect.glint` (star-shaped streaks
+  across the bright parts: `threshold`, `knee`, `arms`, `length`, `angle`, `intensity`, `color`),
+  `alpha2.effect.lens-flare` (a streak and up to eight ghosts screened over the picture),
+  `alpha2.effect.light-sweep` (a band of light added inside the picture's alpha, brighter on its
+  edges), `alpha2.effect.fracture` (the picture broken into irregular shards that move, shade and
+  outline on their own; key `displacement` to shatter) and `alpha2.generator.radial-lines` (speed
+  lines converging on a point, with count, density, thickness, length jitter and an `evolution`
+  that redraws the set each turn). Hosts and engines of 0.10.0 refuse documents that use them.
+- Optional parameters on five built-in effects, whose defaults draw as before: `alpha2.effect.glow`
+  takes `knee` (a soft threshold) and `color` (a tint for the glow); `alpha2.effect.vignette`
+  takes `center`, `roundness` (0 follows the frame's aspect, 1 is a circle) and `color` (the
+  colour the edges fade toward); `alpha2.effect.film-grain` takes `colored` (grain per channel)
+  and `response` (grain strongest in the mid-tones); `alpha2.effect.halftone` takes `ink` and
+  `paper` colours for `mono` mode; `alpha2.effect.wave-warp` takes `wave` (`sine`, `square`,
+  `triangle`, `sawtooth` or `noise`). Hosts and engines of 0.10.0 refuse documents that set them.
+- A text Range selector takes `easing` (any easing curve, applied to each unit's shaped selection
+  before `amount`), `order` (`forward`, `reverse`, `from_center`, `from_edges`, `random`) and
+  `seed` (the random order's permutation). An easing that leaves [0, 1] carries offset, scale,
+  rotation and tracking past their values while opacity, colors and reveal stop at theirs. Hosts
+  and engines of 0.10.0 refuse documents that use them.
+- Text animators take three more selectors: `nth` (every `step`th unit from `offset`, as CSS
+  `:nth-child`), `wave` (a sine, triangle, square or sawtooth selection over the unit index between
+  `min` and `max` in [-1, 1], with an animated `phase`) and `wiggly` (After Effects' Wiggly: each
+  unit's selection wanders between `min_amount` and `max_amount` at `wiggles_per_second`, at most
+  100, with `correlation`, temporal and spatial phases and a `seed`). A negative selection moves,
+  turns and tracks the other way and shrinks a scale; opacity, colors and reveal take it as 0.
+  Text generators, captions and layout texts take them. Hosts and engines of 0.10.0 refuse
+  documents that use them.
+- Text animators take `stroke_width`, After Effects' Stroke Width: how far a selected character's
+  strokes reach together, in font sizes up to 0.5, each stroke scaled in proportion; 0 removes
+  them. Hosts and engines of 0.10.0 refuse documents that use it.
+- Text style values take keyframes: a text's or a caption's `fill`, a stroke's `color` and
+  `width`, a shadow's `color`, `offset` and `blur`, a text box's `color`, `padding`, `radius`,
+  `offset` and border `width` and `color`, a layout box's `fill`, `strokes` and `shadows`, a
+  text run's `fill`, `strokes`, `shadows` and `background` (in layout texts too) and caption style
+  patches. Each is written bare as before, or as `{ "mode": "keyframes", ... }` (or `constant`) on
+  the text's own clock; a constant is written back bare. Values that leave their range by
+  extrapolation are clamped. Hosts and engines of 0.10.0 refuse documents that use the tagged
+  form.
+- A text box (`background.color`) and the highlight (`highlight.color`) take a gradient, its
+  positions in each box's unit square. `background.offset` moves a text's boxes without its glyphs,
+  and `background.min_size` gives them a smallest size that they grow to about their centre. Hosts
+  and engines of 0.10.0 refuse documents that use them.
+- A text run's style takes `shadows`, cast in place of the text's, lengths relative to the run's
+  size (CSS `text-shadow` on an inline box), and `background`, a padded, rounded, bordered box
+  behind the run alone (`extent` `line`; not with `background_color`). A text's runs set at most 4
+  distinct shadow lists. Both are paint-only: line breaks, placement and the layout report do not
+  change. Hosts and engines of 0.10.0 refuse documents that use them.
+- `background.bleed` (`left`, `right`, `top`, `bottom`) runs those edges of a text's boxes on to
+  the edge of its frame (the canvas for captions, the generator's picture for text generators):
+  with a gradient paint, a shade behind captions. Not with `extent` `revealed` nor on a run box.
+  Hosts and engines of 0.10.0 refuse documents that use it.
+- `background.follow: "units"` moves a text's boxes with its animated characters: each line's box
+  is cut where their motion differs and each piece moves, fades and reveals with them. `extent`
+  `line`, or `block` with `animator_grouping` `all`; not with `revealed` or `bleed` nor on a run
+  box. Hosts and engines of 0.10.0 refuse documents that use it.
+- Text styles, run styles, layout boxes and caption styles take `font_synthesis_weight` (`none` by
+  default, `auto`), CSS `font-synthesis-weight`: with `auto`, a weight of 600 or more on a face
+  that cannot reach 600 draws emboldened outlines (1/48 em each side) with the same advances.
+  Hosts and engines of 0.10.0 refuse documents that use it.
+- Caption tracks take `speaker_label`: the cue's speaker drawn before its text (`inline`) or on a
+  line above it (`line`), from a `{speaker}` template (default `"{speaker}: "`), in a run style, on
+  every cue or only when the speaker changes. Text animators and timing selectors skip it. Hosts
+  and engines of 0.10.0 refuse documents that use it.
+- Layout boxes take `blend_mode`, CSS `mix-blend-mode` with the clip blend modes: the box blends
+  with what is drawn before it in its nearest group. Hosts and engines of 0.10.0 refuse documents
+  that use it.
+- Layout boxes take `clip_path` (`shape`, `fill_rule`), CSS `clip-path` with a shape in the box's
+  padding box: it clips the whole box and moves with its transform. Hosts and engines of 0.10.0
+  refuse documents that use it.
+- Layout boxes take `image` (`input`, `fit`, `position`): a picture of one of the generator node's
+  inputs, drawn as CSS draws a replaced element, sized by `object-fit` and placed by
+  `object-position`, cut to the content box and drawn under the box's group fields. Generator
+  nodes take `inputs` (name to node id, at most 8), the pictures their layout's image boxes show.
+  Hosts and engines of 0.10.0 refuse documents that use them.
+- Compose: a text `reveal` takes `easing` (a name, a CSS function, a spring or an easing object;
+  each unit's appearance follows it), `order` (`forward`, `reverse`, `from_center`, `from_edges`,
+  `random`) with `seed`, and `by: "character"` (characters other than white space). A spring
+  without `duration` lasts until it settles; steps that rise at the end or at both ends are
+  refused. Engines of 0.10.0 refuse specs that use them.
+- Compose: a `layout` node takes `inputs`, compose nodes its image boxes show by name (at most 8).
+  A bare still image is shown at its own size; any other input as a group draws its children.
+  Engines of 0.10.0 refuse specs that use it.
+- Builders: `image(input, { object_fit, object_position })` in `alpha2/layout` and
+  `alpha2.layout`; layout text props take `font_synthesis_weight` and a keyframed `fill`; caption
+  tracks take a speaker label (`captionTrack({ speakerLabel })`,
+  `caption_track(speaker_label=...)`).
+- `alpha2/text`: the wasm text rasterizer takes `synthesizeBold` on the request and its runs and
+  `strokeWidth` in a cluster state; a box `color` takes a gradient and `background` takes
+  `offset`, `minSize`, `bleed` and `follow`; runs take `background` and `caster`. The result gives
+  one plane per caster (`casterCount`, `takeCaster`), so a page can cast each run list's shadows,
+  and the bleeding boxes in `bleed` for the page to draw.
+- `alpha2_render::RenderGraph::add_bounded` and `RenderNodeKind::Bounded`: a node's result kept
+  inside a pixel rectangle, stored at the rectangle's size on the GPU when only composites read it;
+  `gaussian_reach_pixels`.
+- [`docs/recipes.md`](docs/recipes.md): looks built from built-in effects, composition nodes,
+  masks and keyframes (colour grades, skin smoothing inside face ellipses, lighting, overlays,
+  wipes, flashes, split screens, LUT colour maps, stylized looks, band offsets, glows, push and
+  slide transitions, mosaics, a retimed split screen, text staggers and waves, caption shades and
+  speaker labels), each with a whole project in `tests/cases/recipes/` and the engine release it
+  needs.
+
+### Changed
+
+- A project holds up to 1024 data sets (was 256), a layout up to 64 boxes drawn as one group (was
+  16) and 256 text boxes (was 64), and a text style up to 16 animators (was 8). Hosts and engines
+  of 0.10.0 refuse documents past the old limits. `MAX_DATA_SETS`, `MAX_LAYOUT_ISOLATED`,
+  `MAX_LAYOUT_TEXTS` and `MAX_TEXT_ANIMATORS` change value in Rust, TypeScript, Python and
+  `schema/project-limits.v1.json`, which adds `MAX_GENERATOR_INPUTS`, `MAX_NTH_STEP`,
+  `MAX_SPEAKER_LABEL_BYTES`, `MAX_TEXT_BOX_MIN_SIZE`, `MAX_TEXT_BOX_OFFSET`,
+  `MAX_TEXT_RUN_SHADOW_LISTS` and `MAX_WIGGLES_PER_SECOND`. `alpha2_text::MAX_REVEAL_EDGES` is 16
+  (was 8) and `alpha2_text::MAX_TEXT_SPANS` 1024 (was 512).
+- Isolated layout boxes, vector batches and shadowed texts hold GPU textures the size of their
+  bounds instead of the canvas: 64 isolated boxes at 3840x2160 need 4 canvases, not 67. GPU pixels
+  of layouts may differ from 0.10.0 by a code or two; CPU pixels are unchanged.
+- The project schema's text style values are `Styled_*` (`anyOf` the bare value and its
+  `Keyframed` form; TypeScript `Styled<T> = T | Keyframed<T>`, a Python alias), and a path
+  geometry's `path` refers to `AnimatedPath` (the keyframed forms and the data form) in place of
+  `Keyframed_Path`; its TypeScript type is `AnimatedPath` in place of `Keyframed<Path>`.
+- Diagnostics name a generic type's family (`Keyframed`, `Animated`, `Styled`) as their
+  reference. A binding through a node that is neither a media nor a clip node reads "reads
+  through a node that is not a media or clip node of its composition". The style errors of
+  caption cues and text generator runs also cover the speaker label and
+  `MAX_TEXT_RUN_SHADOW_LISTS`.
+- Compose: an `image` field in a `box`'s css or a child's item fields is refused with a message
+  naming the `layout` node.
+- TypeScript: `BuiltinEffectCatalogEntry` and its parameters have `description: string`.
+- Rust: new public fields. `alpha2_model`: `NodeOp::Media.time_map`, `NodeOp::Generator.inputs`,
+  `DataBinding.measure`, `PathGeometry.data`, `TextSelector::Range.easing`, `order` and `seed`,
+  `TextAnimatorProperties.stroke_width`, `TextStyle`, `TextRunStyle`, `TextStylePatch`,
+  `LayoutNode` and `LayoutTextStyle.font_synthesis_weight`, `TextRunStyle.shadows` and
+  `background`, `TextBackground.offset`, `min_size`, `bleed` and `follow`,
+  `Captions.speaker_label`, `TextRun.generated`, `LayoutNode.blend_mode`, `clip_path` and `image`.
+  `alpha2_eval`: `CompositionPlan.media_time_maps`, `mapped` and `clip_nodes`,
+  `StepOp::Media.time_map`, `StepOp::Generator.time_map` and `inputs`,
+  `SampledSelector::Range.easing`, `order` and `seed`, `SampledAnimator.stroke_width`,
+  `EvaluatedText.font_synthesis_weight`, `EvaluatedNode.blend_mode` and `clip_path`.
+  `alpha2_text`: `TextRasterRequest.synthesize_bold`, `TextSpan.synthesize_bold`, `background`
+  and `caster`, `TextBackground.gradient`, `offset`, `min_size`, `bleed` and `follow`,
+  `TextRasterResult.casters` and `bleed`, `ClusterState.stroke_width`. `alpha2_layout`:
+  `ClusterReport.generated`, `TextDraw.run_shadows`. `alpha2_engine`: `TextTexture.casters` and
+  `bleed`. `alpha2_render`: `EffectDef.description` and `ParamSpec.description` (`None` for a
+  runtime effect). `alpha2_compose`: `Reveal.easing`, `order` and `seed`, `Layout.inputs`. A Rust
+  struct literal or exhaustive pattern of these types needs the new field.
+- Rust: new public variants `ModelError::InvalidNodeTimeMap`,
+  `BindingProblem::ClipShowsOtherSource`, `EditError::NoSingleReader`,
+  `ShapeProblem::PathDataOutsideMask` and `PathRepeatsAChannel`,
+  `LayoutProblem::{ImageWithOtherContent, ContainerFieldOnImage, UnknownImageInput,
+  ImageWithoutInputs}`, `TextSelector::{Nth, Wave, Wiggly}` and
+  `SampledSelector::{Nth, Wave, Wiggly}`, `NodeContent::Image`, `RevealUnit::Character` and
+  `RenderNodeKind::Bounded`. New public types and constants: `NodeTimeMap`,
+  `NodeTimeMapProblem`, `DataMeasure`, `PathBinding`, `MappedSteps`, `Styled`, `RangeOrder`,
+  `TextWaveform`, `FontSynthesis`, `SpeakerLabel`, `LabelPlacement`, `LabelWhen`, `TextBoxBleed`,
+  `TextBoxFollow`, `LayoutClipPath`, `LayoutImage`, `ObjectFit`, `EvaluatedImage`, `ImagePicture`,
+  `StrokeWidthMix`, `BoxFollow`, `TextCasters`, `TextCaster`, `TextBleed`, `MAX_PATH_CHANNELS`,
+  `MAX_GENERATOR_INPUTS`, `MAX_NTH_STEP`, `MAX_WIGGLES_PER_SECOND`, `MAX_SPEAKER_LABEL_BYTES`,
+  `MAX_TEXT_RUN_SHADOW_LISTS`, `MAX_TEXT_BOX_OFFSET`, `MAX_TEXT_BOX_MIN_SIZE`,
+  `alpha2_text::MAX_TEXT_CASTER` and `alpha2_text::SYNTHETIC_BOLD_OFFSET`; functions
+  `alpha2_eval::{sample_text_style, sample_styled_paint, sample_strokes, sample_shadows,
+  sample_background}`, `alpha2_layout::run_shadows`, `LayoutPlan::with_images`,
+  `GeneratorPlan::with_images`, `Generator::image_inputs`, `LayoutNode::for_each_image`,
+  `TextRunStyle::has_keyed_values`, `TextStyle::has_keyed_values`, `TextStroke::new` and
+  `TextShadow::new`.
+- **Breaking (Rust):** the text style fields that take keyframes are `alpha2_model::Styled<T>`
+  (`TextStyle.fill`, `TextRunStyle.fill`, `TextStylePatch.fill`, `LayoutNode.fill`,
+  `TextStroke.color` and `width`, `TextShadow.color`, `offset` and `blur`, `TextBackground.color`
+  (a `Styled<Paint>`), `padding` and `radius`, `TextBoxBorder.width` and `color`), so
+  `TextStroke` and `TextShadow` are no longer `Copy`; `TextHighlight.color` is a `Paint`.
+- The wasm modules grow with the new effects, text and layout features: the main module by about
+  964 KB, the compose module by about 783 KB.
+
+### Fixed
+
+- Lint reports keyframes no shown time reaches in the style of a text generator's runs
+  (`text[i].style`), such as a keyed `font_scale`; it did not visit run styles.
+
 ## [0.10.0] - 2026-12-06
 
 ### Added

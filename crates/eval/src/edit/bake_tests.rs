@@ -348,8 +348,6 @@ fn baking_linear_data_read_through_a_time_curve_keys_each_frame_of_a_bend() {
     assert!(bent > 100, "{bent}");
 }
 
-/// A composition turned by data read through `reader`, its media node `pic` on `node_map` when
-/// given, shown by clips of `clip_maps` one after another.
 fn turned_through(
     reader: &str,
     node_map: Option<&str>,
@@ -409,9 +407,6 @@ fn turn(project: &Project) -> &alpha2_model::Animated<f32> {
     &transform.rotation_degrees
 }
 
-/// Equal for held data; for linear data within what keys on whole ticks allow, a line from a
-/// key one tick past a corner of the data: about a source tick of the steepest slope (0.008 a
-/// tick here) at the fastest speed read.
 fn close(live: f32, baked: f32, interpolation: &str) -> bool {
     if interpolation == "hold" {
         live.to_bits() == baked.to_bits()

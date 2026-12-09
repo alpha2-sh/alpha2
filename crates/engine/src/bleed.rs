@@ -18,7 +18,6 @@ pub struct TextBleed {
 }
 
 impl TextBleed {
-    /// The bleeding boxes `raster` left out for `request`, if any.
     pub(crate) fn of(
         request: &alpha2_text::TextRasterRequest,
         raster: &alpha2_text::TextRasterResult,
@@ -32,9 +31,6 @@ impl TextBleed {
         })
     }
 
-    /// The boxes of a text whose `width` by `height` raster is placed by `visual` on a picture of
-    /// `size`, each bleeding edge run on past the picture's edge by its radius and border, so
-    /// neither shows there; a gradient spans the part of the box on the picture.
     pub(crate) fn scene(
         &self,
         visual: LayerTransform,
@@ -172,8 +168,6 @@ impl TextBleed {
     }
 }
 
-/// A rounded rectangle `[left, top, right, bottom]` from the end of its top-left corner,
-/// clockwise, as SVG 2 draws `rect`.
 fn outline([left, top, right, bottom]: [f64; 4], radius: f64) -> BezPath {
     let control = radius * KAPPA;
     let mut path = BezPath::new();

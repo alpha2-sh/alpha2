@@ -83,7 +83,7 @@ impl LayoutPlan {
                 .get(&image.input)
                 .copied()
                 .unwrap_or(ImagePicture::canvas(canvas));
-            #[allow(clippy::cast_precision_loss)]
+            #[expect(clippy::cast_precision_loss, reason = "picture sides far below 2^24")]
             let size = Vec2::new(
                 picture.size.0 as f32 / shorter_side,
                 picture.size.1 as f32 / shorter_side,

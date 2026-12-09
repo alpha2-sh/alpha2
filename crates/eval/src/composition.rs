@@ -47,7 +47,6 @@ pub struct CompositionPlan {
     pub clip_nodes: Vec<String>,
 }
 
-/// A node a value bound to data reads through, found beside a step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Reader<'a> {
     Media(MediaClock<'a>),
@@ -119,7 +118,6 @@ impl CompositionPlan {
         ))
     }
 
-    /// The media or clip node `via` beside step `step`, with a media node's start.
     fn reader_node(
         &self,
         step: usize,
@@ -148,7 +146,6 @@ impl CompositionPlan {
         }
     }
 
-    /// Whether `path` is drawn through a media node, so inside a composition source.
     fn inside_media(&self, path: &str) -> bool {
         path.match_indices('/').any(|(slash, _)| {
             let prefix = &path[..slash];
@@ -1002,7 +999,6 @@ impl<'a> Planner<'a, '_> {
         })
     }
 
-    /// Inlines a media node's composition source as a run read through `map`.
     fn mapped_composition_source(
         &mut self,
         scope: &Scope<'a>,
@@ -1395,8 +1391,6 @@ pub(crate) struct ShowingClip<'a> {
 }
 
 impl ShowingClip<'_> {
-    /// The source time the clip's picture shows `shift` of composition time away from the
-    /// frame; `None` outside the clip.
     pub(crate) fn shifted_source_time(&self, shift: MediaTime) -> Option<MediaTime> {
         let time = self
             .scale

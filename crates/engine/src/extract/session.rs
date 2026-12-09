@@ -951,8 +951,6 @@ impl ExtractSession {
         }
     }
 
-    /// The grid time at `cursor` of source frames read at `rate`, or `None` when its pass has
-    /// ended.
     fn grid_time(&self, cursor: Cursor, rate: FrameRate) -> Option<MediaTime> {
         let Pass { start, .. } = self.passes[cursor.pass];
         let (first, last) = timeline_frames(self.range(), rate)?;
@@ -1179,8 +1177,6 @@ impl ExtractSession {
         Ok(())
     }
 
-    /// Whether a supplied frame at `pts`, answering a need `from`, is delivered, and where the
-    /// pass continues after it: which frames are shown inside the range, and when a pass ends.
     fn placement(
         &self,
         pts: MediaTime,
@@ -1648,8 +1644,6 @@ fn timeline_frames(range: TimeRange, rate: FrameRate) -> Option<(i64, i64)> {
     Some((first, last.max(first)))
 }
 
-/// The grid frame after the one at `asked` in the pass direction at which the source shows a
-/// frame other than the one at `shown`, the frame shown at `asked`.
 fn next_grid_frame(
     rate: FrameRate,
     asked: MediaTime,

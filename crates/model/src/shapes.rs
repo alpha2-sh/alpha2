@@ -266,7 +266,6 @@ impl schemars::JsonSchema for PathGeometry {
     }
 }
 
-/// The schema of a path geometry's `path`: an animated path's forms and the data form.
 #[cfg(feature = "schema")]
 struct AnimatedPath;
 

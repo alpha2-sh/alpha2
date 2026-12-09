@@ -242,7 +242,6 @@ impl<'a> SampleContext<'a> {
         }
     }
 
-    /// The same data read through the `clip` node as `clip` shows the plan at plan time `time`.
     pub(crate) fn shown_by(
         &self,
         clip: Option<(crate::composition::ShowingClip<'a>, MediaTime)>,
@@ -505,8 +504,6 @@ pub fn bound_vec2(
     }
 }
 
-/// A width and height normalized to the displayed picture, in the normalized units of the layer
-/// the picture is contain-fitted into.
 fn extent_on_layer(extent: Vec2, picture: Vec2) -> Vec2 {
     Vec2::new(
         finite(f64::from(extent.x) * f64::from(picture.x)),
@@ -514,8 +511,6 @@ fn extent_on_layer(extent: Vec2, picture: Vec2) -> Vec2 {
     )
 }
 
-/// A width and height of `clip`'s layer at `time` in normalized canvas units: scaled by the
-/// absolute scale of its correction and of its evaluated visual, never rotated.
 fn extent_on_canvas(
     clip: &Clip,
     extent: Vec2,

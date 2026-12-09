@@ -687,7 +687,10 @@ pub struct PathBinding {
     pub space: Option<DataSpace>,
 }
 
-#[allow(clippy::trivially_copy_pass_by_ref)]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
 const fn is_open(closed: &bool) -> bool {
     !*closed
 }

@@ -305,7 +305,6 @@ impl CpuKernel for GlowThreshold {
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let threshold = context.float("threshold");
         let knee = context.float("knee");
-        #[allow(clippy::float_cmp)]
         let hard = knee == 0.0;
         if hard {
             return effect_row(context, y, x0, out, |_, _, src| {
@@ -347,7 +346,7 @@ impl CpuKernel for GlowCombine {
         let intensity = context.float("intensity");
         let color = context.vec4("color");
         let size = context.size;
-        #[allow(clippy::float_cmp)]
+        #[expect(clippy::float_cmp, reason = "the defaults draw as before")]
         let white = color == [1.0; 4];
         if white {
             return transition_row(context, y, x0, out, |x, _| {

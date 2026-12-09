@@ -114,7 +114,11 @@ fn radial_lines_taper(beyond: f32, footprint: f32) -> f32 {
 
 impl Lines {
     /// Mirrors `radial_line`.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a line index wrapped into the count"
+    )]
     fn coverage(&self, turn: f32, index: f32, radius: f32, across: [f32; 2]) -> f32 {
         let wrapped = index - self.count * (index / self.count).floor();
         let first = builtin_hash3(wrapped as u32, self.generation, self.seed);

@@ -158,7 +158,6 @@ impl SpeakerLabel {
         }
     }
 
-    /// The label run for `speaker`.
     fn run(&self, speaker: &str) -> crate::TextRun {
         let mut text = self.text.replace("{speaker}", speaker);
         if self.placement == LabelPlacement::Line {
@@ -173,7 +172,6 @@ impl SpeakerLabel {
         }
     }
 
-    /// `cue`'s text as drawn when this label shows on it.
     fn labelled(&self, cue: &CaptionCue) -> Option<crate::TextContent> {
         let speaker = cue.speaker.as_deref()?;
         let crate::TextContent::Runs(runs) = &cue.text else {

@@ -55,7 +55,7 @@ impl CpuKernel for Vignette {
         let center = context.vec2("center");
         let roundness = context.float("roundness");
         let color = context.vec4("color");
-        #[allow(clippy::float_cmp)]
+        #[expect(clippy::float_cmp, reason = "the defaults draw as before")]
         let classic = center == [0.5, 0.5] && roundness == 0.0 && color == [0.0, 0.0, 0.0, 1.0];
         if classic {
             return effect_row(context, y, x0, out, |_, uv, src| {
@@ -110,7 +110,6 @@ impl CpuKernel for FilmGrain {
         let resolution = context.resolution();
         let colored = context.float("colored");
         let response = context.float("response");
-        #[allow(clippy::float_cmp)]
         let mono = colored == 0.0 && response == 0.0;
         effect_row(context, y, x0, out, |_, uv, src| {
             if src[3] <= 0.0001 {
@@ -400,7 +399,7 @@ impl CpuKernel for Halftone {
         let color = context.choice("mode") == 1;
         let ink_color = context.vec4("ink");
         let paper = context.vec4("paper");
-        #[allow(clippy::float_cmp)]
+        #[expect(clippy::float_cmp, reason = "the defaults draw as before")]
         let classic = color || (ink_color == [0.0, 0.0, 0.0, 1.0] && paper == [1.0; 4]);
         let size = context.size;
         effect_row(context, y, x0, out, |x, uv, src| {
@@ -776,7 +775,7 @@ impl CpuKernel for LensFlare {
         context.source_a.bounds()
     }
 
-    #[allow(clippy::cast_precision_loss)]
+    #[expect(clippy::cast_precision_loss, reason = "ghost indices below 8")]
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let aspect = aspect(context);
         let center = context.vec2("center");

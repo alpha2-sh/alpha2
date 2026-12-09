@@ -326,8 +326,6 @@ pub fn cluster_states(
     (states, hash)
 }
 
-/// `layout` without the clusters `dropped` marks, the rest numbered as if they were the whole
-/// text: their bytes, words and lines counted from the first kept one.
 fn without_clusters(layout: &TextLayout, dropped: &[bool]) -> TextLayout {
     let mut clusters = Vec::with_capacity(layout.clusters.len());
     let mut lines = Vec::<alpha2_text::LineInfo>::new();
