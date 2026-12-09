@@ -13,11 +13,58 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const pinWheel = resolve(import.meta.dirname, "pin-wheel.py");
-const python =
-  process.env.PYTHON ?? (process.platform === "win32" ? "python" : "python3");
+const root = resolve(import.meta.dirname, "..", "..");
 const VERSION = "0.10.1";
 const TARGET = "linux-x64";
 const WHEEL = `alpha2-${VERSION}-py3-none-any.whl`;
+
+function findPython() {
+  const repoVenv =
+    process.platform === "win32"
+      ? join(
+          root,
+          "packages",
+          "python",
+          "alpha2",
+          ".venv",
+          "Scripts",
+          "python.exe",
+        )
+      : join(root, "packages", "python", "alpha2", ".venv", "bin", "python");
+  const candidates = [
+    ...(process.env.PYTHON ? [[process.env.PYTHON]] : []),
+    ["python3"],
+    ["python"],
+    ["py", "-3"],
+    [repoVenv],
+    ["uv", "run", "--no-project", "--python", "3.11", "python"],
+  ];
+  const probe = [
+    "import sys",
+    "assert sys.version_info >= (3, 9)",
+    "try:",
+    "    import ensurepip, venv",
+    "    print('venv')",
+    "except Exception:",
+    "    print('plain')",
+  ].join("\n");
+  /** @type {{ command: string, prefix: string[], hasVenv: boolean } | null} */
+  let fallback = null;
+  for (const [command, ...prefix] of candidates) {
+    const result = spawnSync(command, [...prefix, "-c", probe], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    if (result.status !== 0) continue;
+    const hasVenv = result.stdout.trim() === "venv";
+    if (hasVenv) return { command, prefix, hasVenv: true };
+    fallback ??= { command, prefix, hasVenv: false };
+  }
+  return fallback;
+}
+
+const python = findPython();
+const noPython = python === null && "no Python 3 interpreter on this machine";
 
 const WRITE_WHEEL = `
 import base64, hashlib, json, sys, zipfile
@@ -84,7 +131,10 @@ const baseEntries = () => [
 
 /** @param {string[]} args */
 function run(args) {
-  return spawnSync(python, args, { encoding: "utf8" });
+  assert.ok(python !== null);
+  return spawnSync(python.command, [...python.prefix, ...args], {
+    encoding: "utf8",
+  });
 }
 
 /** @param {import("node:test").TestContext} t */
@@ -112,135 +162,158 @@ function read(wheel) {
 const sha256 = createHash("sha256").update("archive bytes").digest("hex");
 const expectedPins = `{"version": "${VERSION}", "archives": {"${TARGET}": "${sha256}"}}\n`;
 
-test("the pinned wheel holds the pins file and a RECORD that matches every entry", (t) => {
-  const { wheel, archive, out } = fixture(t);
-  const pinned = run([pinWheel, wheel, TARGET, archive, out]);
-  assert.equal(pinned.status, 0, pinned.stderr);
-  const before = read(wheel);
-  const after = read(join(out, WHEEL));
-  assert.equal(statSync(join(out, WHEEL)).mode, statSync(wheel).mode);
+test(
+  "the pinned wheel holds the pins file and a RECORD that matches every entry",
+  { skip: noPython },
+  (t) => {
+    const { wheel, archive, out } = fixture(t);
+    const pinned = run([pinWheel, wheel, TARGET, archive, out]);
+    assert.equal(pinned.status, 0, pinned.stderr);
+    const before = read(wheel);
+    const after = read(join(out, WHEEL));
+    assert.equal(statSync(join(out, WHEEL)).mode, statSync(wheel).mode);
 
-  assert.deepEqual(
-    after.map((entry) => entry.name),
-    [
-      "alpha2/__init__.py",
-      "alpha2/_host_archives.json",
-      "alpha2/_native.abi3.so",
-      "alpha2/version.py",
-      `${dist}/METADATA`,
-      `${dist}/WHEEL`,
-      `${dist}/licenses/LICENSE.md`,
-      `${dist}/RECORD`,
-    ],
-  );
-  const pins = after.find(
-    (entry) => entry.name === "alpha2/_host_archives.json",
-  );
-  assert.equal(pins?.data, expectedPins);
-  assert.deepEqual(pins?.date, [2026, 12, 9, 10, 20, 30]);
-  assert.equal(pins?.attr, 0o100644 * 65536);
-  for (const original of before.filter((entry) => !/RECORD$/.test(entry.name)))
     assert.deepEqual(
-      after.find((entry) => entry.name === original.name),
-      original,
+      after.map((entry) => entry.name),
+      [
+        "alpha2/__init__.py",
+        "alpha2/_host_archives.json",
+        "alpha2/_native.abi3.so",
+        "alpha2/version.py",
+        `${dist}/METADATA`,
+        `${dist}/WHEEL`,
+        `${dist}/licenses/LICENSE.md`,
+        `${dist}/RECORD`,
+      ],
     );
+    const pins = after.find(
+      (entry) => entry.name === "alpha2/_host_archives.json",
+    );
+    assert.equal(pins?.data, expectedPins);
+    assert.deepEqual(pins?.date, [2026, 12, 9, 10, 20, 30]);
+    assert.equal(pins?.attr, 0o100644 * 65536);
+    for (const original of before.filter(
+      (entry) => !/RECORD$/.test(entry.name),
+    ))
+      assert.deepEqual(
+        after.find((entry) => entry.name === original.name),
+        original,
+      );
 
-  const record = after.find((entry) => entry.name === `${dist}/RECORD`);
-  const rows = (record?.data ?? "").trimEnd().split("\n");
-  assert.equal(rows.at(-1), `${dist}/RECORD,,`);
-  assert.deepEqual(
-    rows.slice(0, -1),
-    after
-      .filter((entry) => entry.name !== `${dist}/RECORD`)
-      .map(
-        (entry) =>
-          `${entry.name},sha256=${entry.sha256},${Buffer.byteLength(entry.data)}`,
-      ),
-  );
-});
+    const record = after.find((entry) => entry.name === `${dist}/RECORD`);
+    const rows = (record?.data ?? "").trimEnd().split("\n");
+    assert.equal(rows.at(-1), `${dist}/RECORD,,`);
+    assert.deepEqual(
+      rows.slice(0, -1),
+      after
+        .filter((entry) => entry.name !== `${dist}/RECORD`)
+        .map(
+          (entry) =>
+            `${entry.name},sha256=${entry.sha256},${Buffer.byteLength(entry.data)}`,
+        ),
+    );
+  },
+);
 
-test("a pins file already in the wheel is replaced, not duplicated", (t) => {
-  const entries = baseEntries();
-  entries.splice(3, 0, [
-    "alpha2/_host_archives.json",
-    '{"version": "0.0.0", "archives": {}}\n',
-    "644",
-    null,
-  ]);
-  const { wheel, archive, out } = fixture(t, entries);
-  const pinned = run([pinWheel, wheel, TARGET, archive, out]);
-  assert.equal(pinned.status, 0, pinned.stderr);
-  const after = read(join(out, WHEEL));
-  const pins = after.filter(
-    (entry) => entry.name === "alpha2/_host_archives.json",
-  );
-  assert.deepEqual(
-    pins.map((entry) => entry.data),
-    [expectedPins],
-  );
-  const record = after.find((entry) => entry.name === `${dist}/RECORD`);
-  assert.equal(
-    (record?.data.match(/^alpha2\/_host_archives\.json,/gm) ?? []).length,
-    1,
-  );
-});
+test(
+  "a pins file already in the wheel is replaced, not duplicated",
+  { skip: noPython },
+  (t) => {
+    const entries = baseEntries();
+    entries.splice(3, 0, [
+      "alpha2/_host_archives.json",
+      '{"version": "0.0.0", "archives": {}}\n',
+      "644",
+      null,
+    ]);
+    const { wheel, archive, out } = fixture(t, entries);
+    const pinned = run([pinWheel, wheel, TARGET, archive, out]);
+    assert.equal(pinned.status, 0, pinned.stderr);
+    const after = read(join(out, WHEEL));
+    const pins = after.filter(
+      (entry) => entry.name === "alpha2/_host_archives.json",
+    );
+    assert.deepEqual(
+      pins.map((entry) => entry.data),
+      [expectedPins],
+    );
+    const record = after.find((entry) => entry.name === `${dist}/RECORD`);
+    assert.equal(
+      (record?.data.match(/^alpha2\/_host_archives\.json,/gm) ?? []).length,
+      1,
+    );
+  },
+);
 
-test("a wrong target, another version or a damaged RECORD is refused", (t) => {
-  const { dir, wheel, archive, out } = fixture(t);
-  const wrongTarget = run([pinWheel, wheel, "win-x64", archive, out]);
-  assert.notEqual(wrongTarget.status, 0);
-  assert.match(wrongTarget.stderr, /not a bundled win-x64 archive/);
+test(
+  "a wrong target, another version or a damaged RECORD is refused",
+  { skip: noPython },
+  (t) => {
+    const { dir, wheel, archive, out } = fixture(t);
+    const wrongTarget = run([pinWheel, wheel, "win-x64", archive, out]);
+    assert.notEqual(wrongTarget.status, 0);
+    assert.match(wrongTarget.stderr, /not a bundled win-x64 archive/);
 
-  const otherVersion = join(dir, `alpha2-0.10.2-${TARGET}-bundled.tar.gz`);
-  writeFileSync(otherVersion, "archive bytes");
-  const mismatch = run([pinWheel, wheel, TARGET, otherVersion, out]);
-  assert.notEqual(mismatch.status, 0);
-  assert.match(mismatch.stderr, /is not version 0\.10\.2/);
+    const otherVersion = join(dir, `alpha2-0.10.2-${TARGET}-bundled.tar.gz`);
+    writeFileSync(otherVersion, "archive bytes");
+    const mismatch = run([pinWheel, wheel, TARGET, otherVersion, out]);
+    assert.notEqual(mismatch.status, 0);
+    assert.match(mismatch.stderr, /is not version 0\.10\.2/);
 
-  const damaged = baseEntries();
-  damaged[1][3] = "alpha2/_native.abi3.so,sha256=AAAA,6";
-  const broken = fixture(t, damaged);
-  const refused = run([
-    pinWheel,
-    broken.wheel,
-    TARGET,
-    broken.archive,
-    broken.out,
-  ]);
-  assert.notEqual(refused.status, 0);
-  assert.match(refused.stderr, /_native\.abi3\.so does not match its/);
-});
+    const damaged = baseEntries();
+    damaged[1][3] = "alpha2/_native.abi3.so,sha256=AAAA,6";
+    const broken = fixture(t, damaged);
+    const refused = run([
+      pinWheel,
+      broken.wheel,
+      TARGET,
+      broken.archive,
+      broken.out,
+    ]);
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /_native\.abi3\.so does not match its/);
+  },
+);
 
-test("pip installs the pinned wheel and the package reads its pins", (t) => {
-  const { dir, wheel, archive, out } = fixture(t);
-  assert.equal(run([pinWheel, wheel, TARGET, archive, out]).status, 0);
-  const venv = join(dir, "venv");
-  const made = run(["-m", "venv", venv]);
-  assert.equal(made.status, 0, made.stderr);
-  const venvPython =
-    process.platform === "win32"
-      ? join(venv, "Scripts", "python.exe")
-      : join(venv, "bin", "python");
-  const installed = spawnSync(
-    venvPython,
-    [
-      "-m",
-      "pip",
-      "install",
-      "--no-index",
-      "--no-deps",
-      "--disable-pip-version-check",
-      "--quiet",
-      join(out, WHEEL),
-    ],
-    { encoding: "utf8" },
-  );
-  assert.equal(installed.status, 0, installed.stderr);
-  const imported = spawnSync(
-    venvPython,
-    ["-c", "import alpha2; print(alpha2.V, end='')"],
-    { encoding: "utf8", cwd: dir },
-  );
-  assert.equal(imported.status, 0, imported.stderr);
-  assert.equal(imported.stdout, expectedPins);
-});
+test(
+  "pip installs the pinned wheel and the package reads its pins",
+  {
+    skip:
+      noPython ||
+      (!python?.hasVenv &&
+        "Python 3 on this machine has no venv/ensurepip module"),
+  },
+  (t) => {
+    const { dir, wheel, archive, out } = fixture(t);
+    assert.equal(run([pinWheel, wheel, TARGET, archive, out]).status, 0);
+    const venv = join(dir, "venv");
+    const made = run(["-m", "venv", venv]);
+    assert.equal(made.status, 0, made.stderr);
+    const venvPython =
+      process.platform === "win32"
+        ? join(venv, "Scripts", "python.exe")
+        : join(venv, "bin", "python");
+    const installed = spawnSync(
+      venvPython,
+      [
+        "-m",
+        "pip",
+        "install",
+        "--no-index",
+        "--no-deps",
+        "--disable-pip-version-check",
+        "--quiet",
+        join(out, WHEEL),
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(installed.status, 0, installed.stderr);
+    const imported = spawnSync(
+      venvPython,
+      ["-c", "import alpha2; print(alpha2.V, end='')"],
+      { encoding: "utf8", cwd: dir },
+    );
+    assert.equal(imported.status, 0, imported.stderr);
+    assert.equal(imported.stdout, expectedPins);
+  },
+);

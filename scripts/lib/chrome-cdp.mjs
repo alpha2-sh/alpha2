@@ -675,6 +675,7 @@ export async function openChromeSession(
       let targetId = null;
       let sessionId = null;
       let exitsBeforePage;
+      let timedOut = false;
       try {
         if (isolatedContext) {
           ({ browserContextId } = await activeCdp.send(
@@ -743,6 +744,7 @@ export async function openChromeSession(
           if (title.startsWith("%7B") || title.startsWith("%7b")) return title;
           await new Promise((resolveTimer) => setTimeout(resolveTimer, 100));
         }
+        timedOut = true;
         throw new Error(
           `browser page timed out at ${title} after ${timeoutMs / 1000} s${said()}`,
         );
@@ -760,6 +762,7 @@ export async function openChromeSession(
           exitsBeforePage: exitsBeforePage ?? exits,
         });
         if (
+          timedOut ||
           record.restarted ||
           activeCdp.closed ||
           child.exitCode !== null ||
@@ -767,9 +770,15 @@ export async function openChromeSession(
         )
           tainted = true;
         if (sessionId !== null) activeCdp.unwatchSession(sessionId);
-        if (targetId !== null && !activeCdp.closed)
+        const teardownTimeoutMs = timedOut ? 1_000 : 5_000;
+        if (isolatedContext && targetId !== null && !activeCdp.closed)
           await activeCdp
-            .send("Target.closeTarget", { targetId }, undefined, 5_000)
+            .send(
+              "Target.closeTarget",
+              { targetId },
+              undefined,
+              teardownTimeoutMs,
+            )
             .catch((error) => {
               if (error instanceof CommandTimeout) tainted = true;
             });
@@ -779,7 +788,7 @@ export async function openChromeSession(
               "Target.disposeBrowserContext",
               { browserContextId },
               undefined,
-              5_000,
+              teardownTimeoutMs,
             )
             .catch(() => {
               tainted = true;

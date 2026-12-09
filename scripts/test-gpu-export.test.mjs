@@ -202,7 +202,7 @@ test("by default 4 cancels run in their own process and 16 in one serve session"
       serve: 3,
       servedCancels: 1,
       cancels: 4,
-      exports: process.platform === "win32" ? 0 : 1,
+      exports: 1,
     },
     run.stdout,
   );
