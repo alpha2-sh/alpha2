@@ -217,6 +217,7 @@ def test_caption_cues_take_speakers_styles_and_timed_runs() -> None:
     track = builder.caption_track(
         style={"font_size": 0.08},
         styles={"Ann": {"fill": "#ffd040"}, "loud": {"font_size": 0.12}},
+        speaker_label={"text": "{speaker}: ", "when": "change"},
     )
     second = 120_000
     track.cue(
@@ -232,6 +233,7 @@ def test_caption_cues_take_speakers_styles_and_timed_runs() -> None:
     project = builder.build()
     captions = project["timeline"]["tracks"][0]["captions"]
     assert captions["styles"]["Ann"] == {"fill": "#ffd040"}
+    assert captions["speaker_label"] == {"text": "{speaker}: ", "when": "change"}
     assert captions["cues"][0]["speaker"] == "Ann"
     assert captions["cues"][0]["text"][1]["class"] == ["key"]
     assert captions["cues"][1]["style"] == "loud"

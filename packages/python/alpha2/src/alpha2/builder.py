@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         Generator,
         Project,
         Rgb,
+        SpeakerLabel,
         TextRun,
         TextStyle,
         TextStylePatch,
@@ -385,11 +386,15 @@ class ProjectBuilder:
         name: str | None = None,
         style: TextStyle | None = None,
         styles: Mapping[str, TextStylePatch] | None = None,
+        speaker_label: SpeakerLabel | None = None,
     ) -> CaptionTrackBuilder:
         """Adds a caption track in ``style`` (the defaults where absent), with named ``styles``
-        its cues take by ``style``, or by ``speaker`` when a style has the speaker's name."""
+        its cues take by ``style``, or by ``speaker`` when a style has the speaker's name.
+        ``speaker_label`` puts each cue's speaker before its text."""
         track_id = self._claim("track", id)
-        track = CaptionTrackBuilder(track_id, name or track_id, style or {}, dict(styles or {}))
+        track = CaptionTrackBuilder(
+            track_id, name or track_id, style or {}, dict(styles or {}), speaker_label
+        )
         self._tracks.append(track)
         return track
 
@@ -586,11 +591,13 @@ class CaptionTrackBuilder:
         name: str,
         style: TextStyle,
         styles: dict[str, TextStylePatch],
+        speaker_label: SpeakerLabel | None = None,
     ) -> None:
         self._id = track_id
         self._name = name
         self._style = style
         self._styles = styles
+        self._speaker_label = speaker_label
         self._cues: list[dict[str, Any]] = []
 
     @property
@@ -632,6 +639,11 @@ class CaptionTrackBuilder:
             "captions": {
                 "style": self._style,
                 **({"styles": dict(self._styles)} if self._styles else {}),
+                **(
+                    {"speaker_label": dict(self._speaker_label)}
+                    if self._speaker_label is not None
+                    else {}
+                ),
                 "cues": cues,
             },
         }
