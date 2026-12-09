@@ -375,6 +375,11 @@ def test_motion_constructors_write_plain_dicts() -> None:
     }
     assert c.Scale(size=0.5, fade=False) == {"type": "scale", "size": 0.5, "fade": False}
     assert c.Reveal("line") == {"by": "line"}
+    assert c.Layout({"image": {"input": "photo"}}, inputs={"photo": c.Media("logo.png")}) == {
+        "type": "layout",
+        "root": {"image": {"input": "photo"}},
+        "inputs": {"photo": {"type": "media", "path": "logo.png"}},
+    }
     assert c.Reveal("character", easing="ease-out", order="random", seed=3) == {
         "by": "character",
         "easing": "ease-out",

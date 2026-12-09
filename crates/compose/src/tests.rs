@@ -3200,3 +3200,99 @@ fn an_adjustment_in_a_group_reaches_only_the_children_before_it() {
     }));
     assert!(late.contains("starts with the group"), "{late}");
 }
+
+fn image_box_layout(inputs: &Value) -> Value {
+    let length = |value: f64| json!({"mode": "constant", "value": value});
+    json!({"duration": 2, "body": {"type": "layout", "inputs": inputs, "root": {"children": [
+        {"width": length(0.4), "height": length(0.3), "border_radius": length(0.02),
+         "overflow": "hidden", "image": {"input": "logo", "fit": "cover"}},
+        {"width": length(0.4), "height": length(0.3), "image": {"input": "card"}}]}}})
+}
+
+#[test]
+fn a_layout_shows_its_inputs_in_image_boxes_through_a_generator_node() {
+    let compiled = compile(&image_box_layout(&json!({
+        "logo": {"type": "media", "path": "logo.png"},
+        "card": {"type": "text", "text": "Card", "duration": 2},
+    })));
+    let project = &compiled["project"];
+    let clip = &project["timeline"]["tracks"][0]["clips"][0];
+    let shown = project["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .find(|source| source["id"] == clip["source_id"])
+        .expect("the clip's source");
+    assert_eq!(shown["kind"], "composition");
+    let composition = project["compositions"]
+        .as_array()
+        .expect("compositions")
+        .iter()
+        .find(|composition| composition["id"] == shown["composition"])
+        .expect("the layout's composition");
+    let nodes = composition["nodes"].as_array().expect("nodes");
+    let node = |id: &Value| {
+        nodes
+            .iter()
+            .find(|node| &node["id"] == id)
+            .expect("a node")
+            .clone()
+    };
+    let layout = node(&composition["output"]);
+    assert_eq!(layout["op"]["type"], "generator");
+    assert_eq!(layout["op"]["generator"]["type"], "layout");
+    let inputs = layout["op"]["inputs"].as_object().expect("inputs");
+    assert_eq!(inputs.keys().collect::<Vec<_>>(), ["card", "logo"]);
+    let logo = node(&inputs["logo"]);
+    assert_eq!(logo["op"]["type"], "media");
+    let image = project["sources"]
+        .as_array()
+        .expect("sources")
+        .iter()
+        .find(|source| source["id"] == logo["op"]["source_id"])
+        .expect("the logo's source");
+    assert_eq!(image["locator"], "logo.png");
+    assert_eq!(
+        image["fingerprint"],
+        json!({"streams": {"video": {"width": 512, "height": 512}}})
+    );
+    assert_eq!(node(&inputs["card"])["op"]["type"], "merge");
+    let id = image["id"].as_str().expect("an id");
+    assert_eq!(compiled["assets"][id], "logo.png");
+}
+
+#[test]
+fn a_layout_without_inputs_compiles_to_a_generated_source_as_before() {
+    let compiled = compile(&json!({"duration": 1, "body": {"type": "layout",
+        "root": {"children": [{"width": {"mode": "constant", "value": 0.5}}]}}}));
+    let project = &compiled["project"];
+    assert_eq!(project["sources"][0]["kind"], "generated");
+    assert!(project.get("compositions").is_none_or(|all| all == &json!([])));
+}
+
+#[test]
+fn image_boxes_refuse_inputs_they_do_not_match() {
+    let error = compile_error(&image_box_layout(&json!({
+        "logo": {"type": "media", "path": "logo.png"},
+    })));
+    assert!(
+        error.starts_with(
+            "spec.body.root: an image box shows \"card\", which `inputs` does not name"
+        ),
+        "{error}"
+    );
+    let error = compile_error(&image_box_layout(&json!({
+        "logo": {"type": "media", "path": "logo.png"},
+        "card": {"type": "color"},
+        "spare": {"type": "color"},
+    })));
+    assert!(
+        error.starts_with("spec.body.inputs.spare: no image box shows this input"),
+        "{error}"
+    );
+    let error = compile_error(&json!({"body": {"type": "box", "image": {"input": "logo"}}}));
+    assert!(
+        error.starts_with("spec.body.image: a box shows a picture as a child node"),
+        "{error}"
+    );
+}

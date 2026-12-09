@@ -2410,6 +2410,7 @@
               "refers_to": [
                 "Align",
                 "Motion",
+                "Node",
                 "Inset",
                 "LayoutNode"
               ]

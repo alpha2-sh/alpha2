@@ -1632,6 +1632,12 @@ pub struct Layout {
     pub id: Option<String>,
     /// The root box, as a project's layout generator writes it.
     pub root: Box<LayoutNode>,
+    /// The pictures its `image` boxes show, by the name a box gives as `input`; at most 8, each
+    /// shown by a box. Each is drawn over the layout's time as a group draws its children and
+    /// shown at the canvas's size, except a `media` node of a still image that sets nothing but
+    /// its `path` (and `id`, `kind`), which is shown as the image itself, at its own size.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inputs: BTreeMap<String, Node>,
     /// Seconds from the parent's start (an overlay's: the video's). Ignored in a sequence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<f64>,

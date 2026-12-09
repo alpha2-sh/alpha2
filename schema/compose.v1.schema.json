@@ -9230,6 +9230,13 @@
                 "null"
               ]
             },
+            "inputs": {
+              "additionalProperties": {
+                "$ref": "#/$defs/Node"
+              },
+              "description": "The pictures its `image` boxes show, by the name a box gives as `input`; at most 8, each\nshown by a box. Each is drawn over the layout's time as a group draws its children and\nshown at the canvas's size, except a `media` node of a still image that sets nothing but\nits `path` (and `id`, `kind`), which is shown as the image itself, at its own size.",
+              "type": "object"
+            },
             "inset": {
               "anyOf": [
                 {

@@ -1910,6 +1910,12 @@ class NodeLayout(TypedDict):
     """How it goes out, ending at its end."""
     id: NotRequired[str | None]
     """The node's name, for other nodes to refer to."""
+    inputs: NotRequired[dict[str, Node]]
+    """The pictures its `image` boxes show, by the name a box gives as `input`; at most 8, each
+    shown by a box. Each is drawn over the layout's time as a group draws its children and
+    shown at the canvas's size, except a `media` node of a still image that sets nothing but
+    its `path` (and `id`, `kind`), which is shown as the image itself, at its own size.
+    """
     inset: NotRequired[Inset | None]
     """Pixels kept clear inside the parent's area: one number, or `[top, right, bottom, left]`."""
     root: LayoutNode

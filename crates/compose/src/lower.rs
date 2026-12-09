@@ -14,7 +14,7 @@ use crate::compile::Context;
 use crate::spec::{
     Align, Anim, Audio, BoxNode, CaptionStyle, Captions, ConicPaint, Counter, Cue, Direction,
     EasingChoice, EffectUse, Ellipsis, FileKind, Fit, Geometry, Gradient, GridLength, Group, Inset,
-    Key, Keys, LengthToken, LinearPaint, MatteUse, Media, MediaItem, Motion, MotionKind, MusicBed,
+    Key, Keys, Layout, LengthToken, LinearPaint, MatteUse, Media, MediaItem, Motion, MotionKind, MusicBed,
     Node, PaintChoice, RadialPaint, Ramp, Raw, Reveal, RevealKind, RevealUnit, Shape, Size,
     Slideshow, SolidColor, Stop, Text, TextRole, ThemeColor, ThemeLength, ThemeToken, Transition,
     TransitionChoice,
@@ -243,8 +243,15 @@ pub(crate) enum Content {
     Color(Rgba),
     Generator(Box<GeneratorContent>),
     Shape(Box<ShapeContent>),
-    Layout(Box<LayoutNode>),
+    Layout(Box<LayoutNode>, Vec<LayoutInput>),
     Counter(Box<CounterContent>),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LayoutInput {
+    pub name: String,
+    pub prim: Prim,
+    pub still_image_and_size: Option<(String, (u32, u32))>,
 }
 
 #[derive(Clone, Debug)]
@@ -1251,6 +1258,7 @@ impl Context<'_> {
                 tree.validate_on(width, height).map_err(|issue| {
                     Self::error(&format!("{path}.root"), crate::compile::issue_text(&issue))
                 })?;
+                let inputs = self.layout_inputs(layout, &tree, path)?;
                 Ok(Prim::Visual(Box::new(Visual {
                     head: Self::head(path, layout.id.as_ref(), layout.at, layout.duration)?,
                     inset: inset_sides(layout.inset),
@@ -1261,7 +1269,7 @@ impl Context<'_> {
                     fade_out: 0,
                     zoom: None,
                     motion_blur: false,
-                    content: Content::Layout(layout.root.clone()),
+                    content: Content::Layout(layout.root.clone(), inputs),
                 })))
             }
             Node::Audio(audio) => self.lower_audio(audio, path),
@@ -1629,9 +1637,22 @@ impl Context<'_> {
                 format!("a box sets `{field}` itself"),
             ));
         }
+        let image = |at: &str| {
+            Self::error(
+                &format!("{at}.image"),
+                "a box shows a picture as a child node; an image box is a `layout` node's, which \
+                 names its pictures in `inputs`",
+            )
+        };
+        if node.css.contains_key("image") {
+            return Err(image(path));
+        }
         let mut children = Vec::with_capacity(node.children.len());
         for (index, child) in node.children.iter().enumerate() {
             let at = format!("{path}.children[{index}]");
+            if child.item().contains_key("image") {
+                return Err(image(&format!("{at}.box")));
+            }
             let content = match child.node() {
                 Node::Box(inner) => {
                     if inner.at.is_some() || inner.duration.is_some() || inner.inset.is_some() {
@@ -2192,6 +2213,61 @@ impl Context<'_> {
             fit,
             (text.max_lines.is_some() || text.ellipsis.is_some()).then_some(ellipsis),
         ))
+    }
+
+    fn layout_inputs(
+        &mut self,
+        layout: &Layout,
+        tree: &alpha2_model::Generator,
+        path: &str,
+    ) -> Result<Vec<LayoutInput>, ComposeError> {
+        if layout.inputs.len() > alpha2_model::MAX_GENERATOR_INPUTS {
+            return Err(Self::error(
+                &format!("{path}.inputs"),
+                format!(
+                    "a layout shows at most {} inputs",
+                    alpha2_model::MAX_GENERATOR_INPUTS
+                ),
+            ));
+        }
+        let shown = tree.image_inputs();
+        if let Some(name) = shown
+            .iter()
+            .find(|name| !layout.inputs.contains_key(**name))
+        {
+            return Err(Self::error(
+                &format!("{path}.root"),
+                format!("an image box shows \"{name}\", which `inputs` does not name"),
+            ));
+        }
+        let mut inputs = Vec::with_capacity(layout.inputs.len());
+        for (name, node) in &layout.inputs {
+            let at = format!("{path}.inputs.{name}");
+            if !shown.contains(name.as_str()) {
+                return Err(Self::error(&at, "no image box shows this input"));
+            }
+            let prim = self.lower(node, &at)?;
+            let bare = serde_json::to_value(node).is_ok_and(|value| {
+                value.as_object().is_some_and(|fields| {
+                    fields
+                        .keys()
+                        .all(|field| ["type", "id", "path", "kind"].contains(&field.as_str()))
+                })
+            });
+            let still_image_and_size = match &prim {
+                Prim::Visual(visual) if bare => match &visual.content {
+                    Content::Image { file, size, .. } => Some((file.clone(), *size)),
+                    _ => None,
+                },
+                _ => None,
+            };
+            inputs.push(LayoutInput {
+                name: name.clone(),
+                prim,
+                still_image_and_size,
+            });
+        }
+        Ok(inputs)
     }
 
     fn reveal(
