@@ -110,6 +110,11 @@ jobs:
       - id: benches-build
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: cargo bench --workspace --all-features --no-run
+      - id: clean-consumers-rust
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          ALPHA2_CONSUMER_TARGET_DIR: ${{ github.workspace }}/target
+        run: scripts/test-clean-consumers.sh --rust-only
       - if: always()
         uses: ./.github/actions/test-report
         with:
@@ -183,32 +188,100 @@ jobs:
           group: ci
           steps: ${{ toJSON(steps) }}
 
+  js-lint:
+    if: >-
+      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',js-lint,')) &&
+      needs.changes.outputs.js == 'true' }}
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - id: ready
+        run: |
+          npm ci
+          npm run build:js --workspace alpha2
+          npm run build --workspace @alpha2-sh/node
+          npm run build --workspace @alpha2-sh/react
+          npm run build --workspace @alpha2-sh/editor
+      - id: format
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/preflight.sh js-format
+      - id: lint
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/preflight.sh js-lint
+      - id: typecheck-packages
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: npx tsc --noEmit -p tsconfig.json
+      - if: always()
+        uses: ./.github/actions/test-report
+        with:
+          lane: js-lint
+          group: ci
+          steps: ${{ toJSON(steps) }}
+
   js:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',js,')) &&
       needs.changes.outputs.js == 'true' }}
     needs: [changes, release-wasm]
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 20
     env:
       ALPHA2_REQUIRE: wasm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install native media build dependencies
-        timeout-minutes: 15
-        run: >-
-          sudo apt-get -o Acquire::Retries=3 update &&
-          sudo apt-get -o Acquire::Retries=3 install --yes
-          libasound2-dev pkg-config clang mesa-vulkan-drivers
-      - uses: ./.github/actions/setup-rust
-      - uses: ./.github/actions/ffmpeg-sdk
-        with:
-          target: linux-x64
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
       - run: npm ci
+      - id: ready
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-build
+          path: packages/js
+      - id: test-js
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: npm run test:js
+      - id: typecheck
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/preflight.sh js-typecheck
+      - id: wasm-parity
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: npm run test:wasm-parity
+      - id: package
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/preflight.sh npm-package
+      - id: clean-consumers
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/test-clean-consumers.sh --no-rust --no-editor-browser
+      - if: always()
+        uses: ./.github/actions/test-report
+        with:
+          lane: js
+          group: ci
+          steps: ${{ toJSON(steps) }}
+
+  render-determinism:
+    if: >-
+      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',render-determinism,')) &&
+      needs.changes.outputs.js == 'true' }}
+    needs: [changes, release-wasm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ALPHA2_REQUIRE: wasm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
       - uses: taiki-e/cache-cargo-install-action@9ee83daaa7b96a6fab930949ecf1122bba04a389 # v3.0.8
         with:
           tool: wasm-bindgen-cli@0.2.128
@@ -217,34 +290,13 @@ jobs:
         with:
           name: alpha2-build
           path: packages/js
-      - id: format
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: scripts/preflight.sh js-format
-      - id: test-js
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: npm run test:js
-      - id: lint
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: scripts/preflight.sh js-lint
-      - id: typecheck
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: scripts/preflight.sh js-typecheck
-      - id: wasm-parity
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: npm run test:wasm-parity
       - id: render-determinism
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: npm run test:render-determinism
-      - id: package
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: scripts/preflight.sh npm-package
-      - id: clean-consumers
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: scripts/test-clean-consumers.sh
       - if: always()
         uses: ./.github/actions/test-report
         with:
-          lane: js
+          lane: render-determinism
           group: ci
           steps: ${{ toJSON(steps) }}
 
@@ -295,7 +347,7 @@ jobs:
           pipx install uv==0.13.3
           uv venv -p 3.11 .venv
           uv pip install --group dev
-          uv pip install --no-deps -e .
+          MATURIN_PEP517_ARGS="--profile dev" uv pip install --no-deps -e .
       - id: host-parity
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
@@ -439,7 +491,7 @@ jobs:
           cd packages/python/alpha2
           uv venv -q -p 3.11 .venv
           uv pip install -q --group dev
-          uv pip install -q --no-deps -e .
+          MATURIN_PEP517_ARGS="--profile dev" uv pip install -q --no-deps -e .
           ALPHA2_HOST_BINARY="$GITHUB_WORKSPACE/target/release/alpha2-host" ALPHA2_TEST_OPENH264_ARCHIVE="$archive" \
             .venv/bin/pytest tests/e2e/test_e2e.py -k openh264
       - if: always()
@@ -1085,7 +1137,7 @@ jobs:
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',platform-e2e,')) &&
       needs.changes.outputs.e2e == 'true' }}
     name: End-to-end clients (${{ matrix.target }})
-    needs: [changes, release-wasm]
+    needs: changes
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -1134,11 +1186,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: alpha2-build
-          path: packages/js
+      - name: Install Node dependencies and build the Node client
+        run: |
+          npm ci
+          npm run build:js --workspace alpha2
+          npm run build --workspace @alpha2-sh/node
       - name: Build the host and the Python package
         run: |
           cargo build -p alpha2-host
@@ -1146,7 +1198,7 @@ jobs:
           pipx install uv==0.13.3
           uv venv -p 3.11 .venv
           uv pip install --group dev
-          uv pip install --no-deps -e .
+          MATURIN_PEP517_ARGS="--profile dev" uv pip install --no-deps -e .
           if [ -d .venv/Scripts ]; then echo "PY=$PWD/.venv/Scripts" >> "$GITHUB_ENV"; else echo "PY=$PWD/.venv/bin" >> "$GITHUB_ENV"; fi
       - name: Build the plugins the tests pack
         id: ready
@@ -1301,10 +1353,11 @@ jobs:
   release-wasm:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',release-wasm,') ||
-      contains(format(',{0},', inputs.jobs), ',js,') || contains(format(',{0},', inputs.jobs), ',host,') ||
+      contains(format(',{0},', inputs.jobs), ',js,') ||
+      contains(format(',{0},', inputs.jobs), ',render-determinism,') ||
+      contains(format(',{0},', inputs.jobs), ',host,') ||
       contains(format(',{0},', inputs.jobs), ',browser,') ||
-      contains(format(',{0},', inputs.jobs), ',platform-js,') ||
-      contains(format(',{0},', inputs.jobs), ',platform-e2e,')) &&
+      contains(format(',{0},', inputs.jobs), ',platform-js,')) &&
       (needs.changes.outputs.js == 'true' || needs.changes.outputs.e2e == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
@@ -1539,7 +1592,9 @@ jobs:
     needs:
       - rust-checks
       - rust-tests
+      - js-lint
       - js
+      - render-determinism
       - host
       - openh264
       - cpu-renderer
