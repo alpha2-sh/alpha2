@@ -191,6 +191,7 @@ export const PROJECT_REFERENCE = {
         "TrackList",
         "Overflow",
         "LayoutBorder",
+        "LayoutClipPath",
         "LayoutInset",
         "LayoutFontSizeFit",
         "LayoutLength",

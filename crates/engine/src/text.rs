@@ -42,7 +42,7 @@ const RETAINED_TEXTS: usize = 16;
 const RETAINED_LAYOUTS: usize = 8;
 
 /// Shaped texts kept for layout (LRU).
-const RETAINED_SHAPED: usize = 256;
+const RETAINED_SHAPED: usize = 4 * alpha2_model::MAX_LAYOUT_TEXTS;
 
 /// Where [`TextTextures`] keeps rasterized pixels: a GPU texture or CPU memory.
 pub trait TextUpload {
@@ -174,6 +174,7 @@ pub struct TextTextures {
     shaped: HashMap<u64, ShapedEntry>,
     /// Layout resolutions so far (a static layout resolves once).
     resolves: u64,
+    shapings: u64,
     frame: u64,
 }
 
@@ -205,6 +206,7 @@ impl TextTextures {
             layouts: HashMap::new(),
             shaped: HashMap::new(),
             resolves: 0,
+            shapings: 0,
             frame: 0,
         }
     }
@@ -476,6 +478,7 @@ impl TextTextures {
             entry.last_used = frame;
             return Ok(Arc::clone(&entry.shaped));
         }
+        self.shapings += 1;
         let shaped = Arc::new(self.rasterizer.shape(request)?);
         if self.shaped.len() >= RETAINED_SHAPED
             && let Some(oldest) = self
@@ -501,6 +504,12 @@ impl TextTextures {
     #[must_use]
     pub(crate) const fn layout_resolves(&self) -> u64 {
         self.resolves
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn layout_shapings(&self) -> u64 {
+        self.shapings
     }
 
     /// The prepared layout with `key`, as [`layout_key`] names it.

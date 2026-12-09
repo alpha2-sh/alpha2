@@ -24,6 +24,7 @@ import type {
   AlignContent,
   AlignItems,
   Animated,
+  ClipBlendMode,
   Keyframed,
   Display,
   FlexDirection,
@@ -31,6 +32,7 @@ import type {
   Generator,
   GridAutoFlow,
   JustifyContent,
+  LayoutClipPath,
   LayoutNode,
   Overflow,
   Paint,
@@ -245,6 +247,8 @@ export interface BoxProps extends TextStyleProps {
     | number
     | readonly [number, number];
   readonly rotation_degrees?: Value<number>;
+  readonly blend_mode?: ClipBlendMode;
+  readonly clip_path?: LayoutClipPath;
 }
 
 /** A layout generator whose root covers the whole picture. */

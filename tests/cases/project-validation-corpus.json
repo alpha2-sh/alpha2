@@ -65805,13 +65805,8 @@
     }
   },
   {
-    "name": "generated-layout-too-many-texts",
-    "valid": false,
-    "rejected_by": "model",
-    "problems": [
-      "source g1 has an invalid layout: root.children[64] has more text nodes than a layout may hold"
-    ],
-    "error": "source g1 has an invalid layout: root.children[64] has more text nodes than a layout may hold",
+    "name": "generated-layout-text-in-every-box-ok",
+    "valid": true,
     "project": {
       "schema_version": 1,
       "id": "p1",
@@ -65839,7 +65834,7 @@
             "root": {
               "children": [
                 {
-                  "$repeat": 65,
+                  "$repeat": 255,
                   "item": {
                     "text": {
                       "mode": "constant",
@@ -65899,9 +65894,9 @@
     "valid": false,
     "rejected_by": "model",
     "problems": [
-      "source g1 has an invalid layout: root.children[16] has more nodes with opacity, transforms, or hidden overflow than a layout may hold"
+      "source g1 has an invalid layout: root.children[64] has more nodes with opacity, transforms, or hidden overflow than a layout may hold"
     ],
-    "error": "source g1 has an invalid layout: root.children[16] has more nodes with opacity, transforms, or hidden overflow than a layout may hold",
+    "error": "source g1 has an invalid layout: root.children[64] has more nodes with opacity, transforms, or hidden overflow than a layout may hold",
     "project": {
       "schema_version": 1,
       "id": "p1",
@@ -65929,11 +65924,448 @@
             "root": {
               "children": [
                 {
-                  "$repeat": 17,
+                  "$repeat": 65,
                   "item": {
                     "opacity": {
                       "mode": "constant",
                       "value": 0.5
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generated-layout-blend-modes-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "$repeat": 64,
+                  "item": {
+                    "blend_mode": "multiply"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generated-layout-too-many-blended",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source g1 has an invalid layout: root.children[64] has more nodes with opacity, transforms, or hidden overflow than a layout may hold"
+    ],
+    "error": "source g1 has an invalid layout: root.children[64] has more nodes with opacity, transforms, or hidden overflow than a layout may hold",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "$repeat": 65,
+                  "item": {
+                    "blend_mode": "normal"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generated-layout-clip-path-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "width": {
+                    "mode": "constant",
+                    "value": 0.5
+                  },
+                  "height": {
+                    "mode": "constant",
+                    "value": 0.5
+                  },
+                  "background": {
+                    "mode": "constant",
+                    "value": {
+                      "type": "solid",
+                      "color": {
+                        "red": 1,
+                        "green": 0,
+                        "blue": 0,
+                        "alpha": 1
+                      }
+                    }
+                  },
+                  "overflow": "hidden",
+                  "clip_path": {
+                    "shape": {
+                      "type": "path",
+                      "path": {
+                        "mode": "constant",
+                        "value": {
+                          "subpaths": [
+                            {
+                              "closed": true,
+                              "vertices": [
+                                {
+                                  "point": {
+                                    "x": 0.5,
+                                    "y": 0
+                                  }
+                                },
+                                {
+                                  "point": {
+                                    "x": 1,
+                                    "y": 1
+                                  }
+                                },
+                                {
+                                  "point": {
+                                    "x": 0,
+                                    "y": 1
+                                  }
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    "fill_rule": "evenodd"
+                  }
+                },
+                {
+                  "width": {
+                    "mode": "constant",
+                    "value": 0.2
+                  },
+                  "height": {
+                    "mode": "constant",
+                    "value": 0.2
+                  },
+                  "clip_path": {
+                    "shape": {
+                      "type": "ellipse",
+                      "center": {
+                        "mode": "constant",
+                        "value": {
+                          "x": 0.5,
+                          "y": 0.5
+                        }
+                      },
+                      "size": {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": {
+                              "x": 0.2,
+                              "y": 0.2
+                            },
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          },
+                          {
+                            "time": 60000,
+                            "value": {
+                              "x": 1,
+                              "y": 1
+                            },
+                            "interpolation": {
+                              "type": "hold"
+                            }
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "generated-layout-clip-path-negative-size",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source g1 has an invalid shape: root.children[0].clip_path.shape.size has a value out of range"
+    ],
+    "error": "source g1 has an invalid shape: root.children[0].clip_path.shape.size has a value out of range",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "clip_path": {
+                    "shape": {
+                      "type": "rectangle",
+                      "center": {
+                        "mode": "constant",
+                        "value": {
+                          "x": 0.5,
+                          "y": 0.5
+                        }
+                      },
+                      "size": {
+                        "mode": "constant",
+                        "value": {
+                          "x": -1,
+                          "y": 1
+                        }
+                      }
                     }
                   }
                 }

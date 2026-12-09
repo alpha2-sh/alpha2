@@ -931,8 +931,10 @@
                 "AlignItems",
                 "Keyframed",
                 "Paint",
+                "ClipBlendMode",
                 "LayoutBorder",
                 "LayoutSize",
+                "LayoutClipPath",
                 "Display",
                 "LayoutLength",
                 "FlexDirection",
@@ -1028,6 +1030,14 @@
                 "Keyframed",
                 "Paint",
                 "LayoutSize"
+              ]
+            },
+            {
+              "name": "LayoutClipPath",
+              "summary": "A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width, y of its height, and a corner radius of its shorter side.",
+              "refers_to": [
+                "FillRule",
+                "ShapeGeometry"
               ]
             },
             {

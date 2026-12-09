@@ -23,9 +23,9 @@ use std::sync::Arc;
 pub struct LayoutPlan {
     /// The tree with its pixels turned into fractions.
     root: Box<LayoutNode>,
-    /// Each shape node's plan, in preorder, with a digest of its items.
+    /// Each clip path's and shape node's plan, in preorder, with a digest of its items.
     shapes: Vec<(Arc<ShapesPlan>, u128)>,
-    /// Whether a shape node animates, making the time part of the key.
+    /// Whether a clip path or shape node animates, making the time part of the key.
     shapes_animate: bool,
     /// The whole tree, when nothing in it animates.
     fixed: Option<Arc<EvaluatedLayout>>,
@@ -45,11 +45,17 @@ impl LayoutPlan {
         let shorter_side = canvas.0.min(canvas.1).max(1) as f32;
         let root = root.without_px(shorter_side);
         let mut shapes = Vec::new();
+        let mut add = |items: &[alpha2_model::ShapeItem]| {
+            let mut hash = StableHash::new();
+            hash.bytes(format!("{items:?}").as_bytes());
+            shapes.push((Arc::new(ShapesPlan::new(items)), hash.finish()));
+        };
         root.walk(|_, node| {
+            if let Some(clip) = &node.clip_path {
+                add(&clip_path_items(clip));
+            }
             if let Some(shape) = &node.shape {
-                let mut hash = StableHash::new();
-                hash.bytes(format!("{:?}", shape.items).as_bytes());
-                shapes.push((Arc::new(ShapesPlan::new(&shape.items)), hash.finish()));
+                add(&shape.items);
             }
         });
         let shapes_animate = shapes.iter().any(|(plan, _)| plan.is_animated());
@@ -124,6 +130,10 @@ pub struct EvaluatedNode {
     pub visual: Option<NodeVisual>,
     /// Whether content past the padding box is clipped.
     pub clip: bool,
+    /// How the node blends with what is drawn before it in its nearest group, when set.
+    pub blend_mode: Option<alpha2_model::ClipBlendMode>,
+    /// The node's clip path as white fills in its padding box, when set.
+    pub clip_path: Option<Arc<ShapesPlan>>,
     /// Children, text, a shape, or nothing.
     pub content: NodeContent,
 }
@@ -132,7 +142,7 @@ impl EvaluatedNode {
     /// Whether the node is drawn into its own composite.
     #[must_use]
     pub const fn is_isolated(&self) -> bool {
-        self.visual.is_some() || self.clip
+        self.visual.is_some() || self.clip || self.blend_mode.is_some() || self.clip_path.is_some()
     }
 }
 
@@ -440,6 +450,10 @@ fn evaluate_node<'a>(
         }),
     });
     let style = text_style(node, time, inherited);
+    let clip_path = node.clip_path.as_ref().map(|_| {
+        let (plan, _) = shapes.next().expect("one plan per clip path");
+        Arc::clone(plan)
+    });
     let content = if let Some(text) = &node.text {
         NodeContent::Text(Box::new(EvaluatedText {
             content: sample_hold(text, time),
@@ -480,8 +494,30 @@ fn evaluate_node<'a>(
         paint,
         visual,
         clip: matches!(node.overflow, Some(Overflow::Hidden)),
+        blend_mode: node.blend_mode,
+        clip_path,
         content,
     }
+}
+
+fn clip_path_items(clip: &alpha2_model::LayoutClipPath) -> [alpha2_model::ShapeItem; 2] {
+    use alpha2_model::{ShapeGeometry, ShapeItem};
+    let outline = match &clip.shape {
+        ShapeGeometry::Rectangle(geometry) => ShapeItem::Rectangle(geometry.clone()),
+        ShapeGeometry::Ellipse(geometry) => ShapeItem::Ellipse(geometry.clone()),
+        ShapeGeometry::Polystar(geometry) => ShapeItem::Polystar(geometry.clone()),
+        ShapeGeometry::Path(geometry) => ShapeItem::Path(geometry.clone()),
+    };
+    let fill = ShapeItem::Fill {
+        paint: Animated::Constant {
+            value: Paint::Solid {
+                color: Rgba::new(1.0, 1.0, 1.0, 1.0),
+            },
+        },
+        opacity: Animated::Constant { value: 1.0 },
+        rule: clip.fill_rule,
+    };
+    [outline, fill]
 }
 
 fn hash_length(hash: &mut StableHash, length: Option<LayoutLength>) {
@@ -705,23 +741,12 @@ fn hash_text_motion(hash: &mut StableHash, text: &EvaluatedText) {
     }
 }
 
-fn hash_node_in(
+fn hash_group(
     hash: &mut StableHash,
     node: &EvaluatedNode,
     shapes: &[(Arc<ShapesPlan>, u128)],
     shape_index: &mut usize,
 ) {
-    hash_layout(hash, &node.layout);
-    hash_paint(hash, node.paint.background.as_ref());
-    match &node.paint.border {
-        None => hash.u32(0),
-        Some((width, paint)) => {
-            hash.u32(1);
-            hash.f32(*width);
-            hash_paint(hash, Some(paint));
-        }
-    }
-    hash.f32(node.paint.border_radius);
     match node.visual {
         None => hash.u32(0),
         Some(visual) => {
@@ -739,6 +764,36 @@ fn hash_node_in(
         }
     }
     hash.u32(u32::from(node.clip));
+    if let Some(mode) = node.blend_mode {
+        hash.u32(0xb1e);
+        hash.u32(mode as u32);
+    }
+    if node.clip_path.is_some() {
+        hash.u32(0xc1b);
+        let digest = shapes.get(*shape_index).map_or(0, |(_, digest)| *digest);
+        *shape_index += 1;
+        hash.bytes(&digest.to_le_bytes());
+    }
+}
+
+fn hash_node_in(
+    hash: &mut StableHash,
+    node: &EvaluatedNode,
+    shapes: &[(Arc<ShapesPlan>, u128)],
+    shape_index: &mut usize,
+) {
+    hash_layout(hash, &node.layout);
+    hash_paint(hash, node.paint.background.as_ref());
+    match &node.paint.border {
+        None => hash.u32(0),
+        Some((width, paint)) => {
+            hash.u32(1);
+            hash.f32(*width);
+            hash_paint(hash, Some(paint));
+        }
+    }
+    hash.f32(node.paint.border_radius);
+    hash_group(hash, node, shapes, shape_index);
     match &node.content {
         NodeContent::Empty => hash.u32(0),
         NodeContent::Children(children) => {
@@ -864,6 +919,10 @@ pub(crate) fn layout_bytes(
             .shape
             .as_ref()
             .map_or(0, |shape| shape_items_bytes(&shape.items))
+        + node
+            .clip_path
+            .as_ref()
+            .map_or(0, |clip| shape_items_bytes(&clip_path_items(clip)))
         + [
             &node.gap,
             &node.row_gap,

@@ -31,9 +31,9 @@ pub const MAX_LAYOUT_NODES: usize = 256;
 /// Deepest nesting of one layout tree; the root is depth 1.
 pub const MAX_LAYOUT_DEPTH: usize = 16;
 /// Most nodes with text in one layout tree.
-pub const MAX_LAYOUT_TEXTS: usize = 64;
+pub const MAX_LAYOUT_TEXTS: usize = 256;
 /// Most isolated nodes (with a visual field or hidden overflow) in one layout tree.
-pub const MAX_LAYOUT_ISOLATED: usize = 16;
+pub const MAX_LAYOUT_ISOLATED: usize = 64;
 /// Largest font size of a layout's text, as a fraction of the picture's shorter side.
 pub const MAX_LAYOUT_FONT_SIZE: f32 = 1.0;
 /// Largest flex grow or shrink factor.
@@ -315,6 +315,27 @@ pub struct LayoutNode {
     /// degrees, after layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation_degrees: Option<Animated<f32>>,
+    /// How the box and everything in it blend with what is drawn before it inside its nearest
+    /// box drawn as one group (the whole picture at the root), as CSS `mix-blend-mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend_mode: Option<crate::ClipBlendMode>,
+    /// The outline outside which the box and everything in it are not drawn, as CSS
+    /// `clip-path: <shape> padding-box`; it moves with the box's translate, scale and rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_path: Option<LayoutClipPath>,
+}
+
+/// A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width,
+/// y of its height, and a corner radius of its shorter side.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LayoutClipPath {
+    /// The outline, as a shape mask's, keyed in picture time.
+    pub shape: crate::ShapeGeometry,
+    /// Which regions of the outline are inside it.
+    #[serde(default)]
+    pub fill_rule: crate::FillRule,
 }
 
 /// The font sizes a layout text is fitted between, as a text style's
@@ -837,6 +858,11 @@ fn validate_node<'a>(
         )
         .map_err(GeneratorIssue::Shape)?;
     }
+    if let Some(clip) = &node.clip_path {
+        clip.shape
+            .validate(&format!("{at}.clip_path.shape"))
+            .map_err(GeneratorIssue::Shape)?;
+    }
     let inner = Context {
         shorter_side: context.shorter_side,
         parent: Some(display),
@@ -1268,11 +1294,14 @@ impl LayoutNode {
             || self.rotation_degrees.is_some()
     }
 
-    /// Whether the node is drawn into its own composite (a visual field or hidden overflow).
-    /// Presence decides, not values.
+    /// Whether the node is drawn into its own composite (a visual field, a blend mode, a clip
+    /// path or hidden overflow). Presence decides, not values.
     #[must_use]
     pub const fn is_isolated(&self) -> bool {
-        self.has_visual() || matches!(self.overflow, Some(Overflow::Hidden))
+        self.has_visual()
+            || self.blend_mode.is_some()
+            || self.clip_path.is_some()
+            || matches!(self.overflow, Some(Overflow::Hidden))
     }
 
     /// Whether the node, its subtree, or a shape in it changes over time.
@@ -1325,6 +1354,10 @@ impl LayoutNode {
             || keyed_option(self.rotation_degrees.as_ref())
             || keyed_option(self.text.as_ref())
             || shape
+            || self
+                .clip_path
+                .as_ref()
+                .is_some_and(|clip| clip.shape.is_animated())
             || crate::text_animation::animators_have_keyframes(&self.text_animators)
             || self.children.iter().any(Self::is_animated)
     }
@@ -1353,6 +1386,9 @@ impl LayoutNode {
         }
         if let Some(shape) = &self.shape {
             crate::shapes::for_each_keyed_item(&shape.items, &field("shape.items"), visit);
+        }
+        if let Some(clip) = &self.clip_path {
+            clip.shape.for_each_keyed(&field("clip_path.shape"), visit);
         }
         crate::text_animation::for_each_keyed_animator(
             &self.text_animators,

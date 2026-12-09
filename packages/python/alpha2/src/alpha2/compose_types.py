@@ -78,6 +78,7 @@ from .types import (
     Keyframe,
     Keyframed,
     LayoutBorder,
+    LayoutClipPath,
     LayoutFontSizeFit,
     LayoutInset,
     LayoutLength,

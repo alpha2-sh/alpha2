@@ -232,7 +232,7 @@ MAX_LAYOUT_FONT_SIZE = 1
 MAX_LAYOUT_FRACTION = 1024
 """Mirrors `alpha2_model::MAX_LAYOUT_FRACTION`."""
 
-MAX_LAYOUT_ISOLATED = 16
+MAX_LAYOUT_ISOLATED = 64
 """Mirrors `alpha2_model::MAX_LAYOUT_ISOLATED`."""
 
 MAX_LAYOUT_NODES = 256
@@ -244,7 +244,7 @@ MAX_LAYOUT_PERCENT = 100000
 MAX_LAYOUT_PX = 16777216
 """Mirrors `alpha2_model::MAX_LAYOUT_PX`."""
 
-MAX_LAYOUT_TEXTS = 64
+MAX_LAYOUT_TEXTS = 256
 """Mirrors `alpha2_model::MAX_LAYOUT_TEXTS`."""
 
 MAX_LETTER_SPACING = 1
@@ -2175,6 +2175,20 @@ class LayoutBorder(TypedDict):
     """Width. At least 0."""
 
 
+class LayoutClipPath(TypedDict):
+    """A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width,
+    y of its height, and a corner radius of its shorter side.
+    """
+
+    fill_rule: NotRequired[FillRule]
+    """Which regions of the outline are inside it.
+
+    Default: `"nonzero"`.
+    """
+    shape: ShapeGeometry
+    """The outline, as a shape mask's, keyed in picture time."""
+
+
 class LayoutFontSizeFit(TypedDict):
     """The font sizes a layout text is fitted between, as a text style's
     `FontSizeFit`, in layout sizes. A `min` above `max` wins.
@@ -2230,6 +2244,10 @@ class LayoutNode(TypedDict):
     """What covers the border box, rounded by `border_radius`. Positions are normalized to the
     border box.
     """
+    blend_mode: NotRequired[ClipBlendMode | None]
+    """How the box and everything in it blend with what is drawn before it inside its nearest
+    box drawn as one group (the whole picture at the root), as CSS `mix-blend-mode`.
+    """
     border: NotRequired[LayoutBorder | None]
     """A border inside the border box."""
     border_radius: NotRequired[Keyframed[LayoutSize] | None]
@@ -2238,6 +2256,10 @@ class LayoutNode(TypedDict):
     """
     children: NotRequired[list[LayoutNode]]
     """Boxes laid out in this one, in document (and paint) order. Not with `text` or `shape`."""
+    clip_path: NotRequired[LayoutClipPath | None]
+    """The outline outside which the box and everything in it are not drawn, as CSS
+    `clip-path: <shape> padding-box`; it moves with the box's translate, scale and rotation.
+    """
     column_gap: NotRequired[Keyframed[LayoutSize] | None]
     """Space between columns, in place of `gap`. At least 0."""
     display: NotRequired[Display | None]

@@ -2010,6 +2010,15 @@ export const PROJECT_SHAPE: unknown = {
       required: ["width", "paint"],
       type: "object",
     },
+    LayoutClipPath: {
+      additionalProperties: false,
+      properties: {
+        fill_rule: { $ref: "#/$defs/FillRule", default: "nonzero" },
+        shape: { $ref: "#/$defs/ShapeGeometry" },
+      },
+      required: ["shape"],
+      type: "object",
+    },
     LayoutFontSizeFit: {
       additionalProperties: false,
       properties: {
@@ -2059,6 +2068,9 @@ export const PROJECT_SHAPE: unknown = {
         background: {
           anyOf: [{ $ref: "#/$defs/Keyframed_Paint" }, { type: "null" }],
         },
+        blend_mode: {
+          anyOf: [{ $ref: "#/$defs/ClipBlendMode" }, { type: "null" }],
+        },
         border: { anyOf: [{ $ref: "#/$defs/LayoutBorder" }, { type: "null" }] },
         border_radius: {
           anyOf: [{ $ref: "#/$defs/Keyframed_LayoutSize" }, { type: "null" }],
@@ -2067,6 +2079,9 @@ export const PROJECT_SHAPE: unknown = {
           items: { $ref: "#/$defs/LayoutNode" },
           maxItems: 256,
           type: "array",
+        },
+        clip_path: {
+          anyOf: [{ $ref: "#/$defs/LayoutClipPath" }, { type: "null" }],
         },
         column_gap: {
           anyOf: [{ $ref: "#/$defs/Keyframed_LayoutSize" }, { type: "null" }],

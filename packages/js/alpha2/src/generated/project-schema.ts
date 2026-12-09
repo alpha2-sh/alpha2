@@ -225,7 +225,7 @@ export const MAX_LAYOUT_FONT_SIZE = 1;
 export const MAX_LAYOUT_FRACTION = 1024;
 
 /** Mirrors `alpha2_model::MAX_LAYOUT_ISOLATED`. */
-export const MAX_LAYOUT_ISOLATED = 16;
+export const MAX_LAYOUT_ISOLATED = 64;
 
 /** Mirrors `alpha2_model::MAX_LAYOUT_NODES`. */
 export const MAX_LAYOUT_NODES = 256;
@@ -237,7 +237,7 @@ export const MAX_LAYOUT_PERCENT = 100000;
 export const MAX_LAYOUT_PX = 16777216;
 
 /** Mirrors `alpha2_model::MAX_LAYOUT_TEXTS`. */
-export const MAX_LAYOUT_TEXTS = 64;
+export const MAX_LAYOUT_TEXTS = 256;
 
 /** Mirrors `alpha2_model::MAX_LETTER_SPACING`. */
 export const MAX_LETTER_SPACING = 1;
@@ -2858,6 +2858,23 @@ export interface LayoutBorder {
 }
 
 /**
+ * A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width,
+ * y of its height, and a corner radius of its shorter side.
+ */
+export interface LayoutClipPath {
+  /**
+   * Which regions of the outline are inside it.
+   *
+   * @defaultValue `"nonzero"`
+   */
+  readonly fill_rule?: FillRule;
+  /**
+   * The outline, as a shape mask's, keyed in picture time.
+   */
+  readonly shape: ShapeGeometry;
+}
+
+/**
  * The font sizes a layout text is fitted between, as a text style's
  * `FontSizeFit`, in layout sizes. A `min` above `max` wins.
  */
@@ -2933,6 +2950,11 @@ export interface LayoutNode {
    */
   readonly background?: Keyframed<Paint> | null;
   /**
+   * How the box and everything in it blend with what is drawn before it inside its nearest
+   * box drawn as one group (the whole picture at the root), as CSS `mix-blend-mode`.
+   */
+  readonly blend_mode?: ClipBlendMode | null;
+  /**
    * A border inside the border box.
    */
   readonly border?: LayoutBorder | null;
@@ -2945,6 +2967,11 @@ export interface LayoutNode {
    * Boxes laid out in this one, in document (and paint) order. Not with `text` or `shape`.
    */
   readonly children?: readonly LayoutNode[];
+  /**
+   * The outline outside which the box and everything in it are not drawn, as CSS
+   * `clip-path: <shape> padding-box`; it moves with the box's translate, scale and rotation.
+   */
+  readonly clip_path?: LayoutClipPath | null;
   /**
    * Space between columns, in place of `gap`. At least 0.
    */

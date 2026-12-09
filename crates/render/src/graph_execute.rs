@@ -111,7 +111,7 @@ impl Renderer {
                             vector_spaces.push(space);
                         }
                     }
-                    RenderNode::Source(_) => {}
+                    RenderNode::Source(_) | RenderNode::Bounded { .. } => {}
                 }
             }
         }
@@ -164,7 +164,7 @@ impl Renderer {
         }
         let mut prepared = self.prepare_frame(graph, &plan.order);
         let blend_space = graph.blend_space.unwrap_or(self.blend_space).shader_value();
-        let cached = self.cached_results(graph, &plan.order, plan.output, blend_space);
+        let cached = self.cached_results(graph, &plan.order, plan.output, blend_space, &prepared);
         let pixels = u64::from(graph.size.width) * u64::from(graph.size.height);
         let drawn = || {
             plan.order
@@ -443,7 +443,7 @@ impl Renderer {
                         .zip(&views)
                         .map(|(layer, view)| CompositeLayer {
                             texture: view,
-                            visual: layer.visual,
+                            visual: prepared.layer_visual(graph, layer),
                             blend_mode: layer.blend_mode,
                         })
                         .collect::<Vec<_>>();
@@ -468,6 +468,41 @@ impl Renderer {
                             &mut uniforms,
                         )?);
                     Some(RenderedTexture::pooled(graph.size, format, target))
+                }
+                RenderNode::Bounded { source, bounds } => {
+                    let source = outputs[source.index]
+                        .as_ref()
+                        .expect("compiled dependency has an output");
+                    let compact = prepared.compact_bounds(graph, node_id).is_some();
+                    let size = if compact {
+                        crate::prepared_frame::compact_size(*bounds)
+                    } else {
+                        graph.size
+                    };
+                    let target = self.textures.acquire(
+                        self.gpu.device(),
+                        size,
+                        format,
+                        "alpha2 graph bounded target",
+                    );
+                    if bounds.is_empty() || !compact {
+                        crate::composite::clear_target(encoder, target.view(), [0.0; 4]);
+                        encoded_render_passes = encoded_render_passes.saturating_add(1);
+                    }
+                    if !bounds.is_empty() {
+                        crate::composite::copy_rect(
+                            encoder,
+                            source.texture(),
+                            target.texture(),
+                            *bounds,
+                            if compact {
+                                [0, 0]
+                            } else {
+                                [bounds.x, bounds.y]
+                            },
+                        );
+                    }
+                    Some(RenderedTexture::pooled(size, format, target))
                 }
                 RenderNode::Sum { source, placements } => {
                     let prepared_sum = prepared
@@ -651,6 +686,11 @@ impl Renderer {
                 continue;
             }
             if cached.hits[index].is_some() || cached.needed[index] {
+                let stored = prepared
+                    .compact_bounds(graph, *node)
+                    .map_or(frame, |bounds| {
+                        crate::prepared_frame::compact_size(bounds).pixels() * texel_bytes
+                    });
                 let scratch = match prepared.node(*node) {
                     PreparedNode::Composite(composite) if composite.batches.len() > 1 => frame,
                     PreparedNode::Vector {
@@ -658,9 +698,9 @@ impl Renderer {
                     } => scene.texture_bytes(graph.size, texel_bytes),
                     _ => 0,
                 };
-                peak = peak.max(alive + frame + scratch);
-                held[index] = frame;
-                alive += frame;
+                peak = peak.max(alive + stored + scratch);
+                held[index] = stored;
+                alive += stored;
             }
             for dependency in graph.nodes[index].dependencies() {
                 if plan.last_use[dependency.index] == Some(position) {
@@ -722,6 +762,7 @@ impl Renderer {
         order: &[RenderNodeId],
         output: RenderNodeId,
         blend_space: f32,
+        prepared: &crate::prepared_frame::PreparedFrame,
     ) -> CachedResults {
         let count = graph.nodes.len();
         let mut cached = CachedResults {
@@ -750,7 +791,10 @@ impl Renderer {
             }
             if let Some(intent) = graph.intents[node.index] {
                 if eligibility[node.index] == crate::CacheEligibility::Eligible {
-                    let key = renderer_node_key(graph.cache_keys[node.index], blend_space);
+                    let mut key = renderer_node_key(graph.cache_keys[node.index], blend_space);
+                    if prepared.compact_bounds(graph, *node).is_some() {
+                        key = crate::graph_cache::compact_result_key(key);
+                    }
                     let pinned = intent == crate::CacheIntent::Pin;
                     if let Some(texture) = cache.get(key, pinned) {
                         cached.hits[node.index] = Some(texture);

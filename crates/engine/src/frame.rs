@@ -2446,7 +2446,7 @@ const fn param_value(value: EffectValue) -> ParamValue {
     }
 }
 
-const fn blend_mode(mode: ClipBlendMode) -> BlendMode {
+pub(crate) const fn blend_mode(mode: ClipBlendMode) -> BlendMode {
     match mode {
         ClipBlendMode::Normal => BlendMode::Normal,
         ClipBlendMode::Multiply => BlendMode::Multiply,
