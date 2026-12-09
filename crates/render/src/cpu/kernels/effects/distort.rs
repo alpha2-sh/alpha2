@@ -377,13 +377,15 @@ impl WaveShape {
             _ => {
                 let left = (2.0 * (x - half)).floor();
                 let right = (2.0 * (x + half)).floor();
+                let before = self.level(left);
                 #[allow(clippy::float_cmp)]
                 let within = left == right;
                 if within {
-                    return self.level(left);
+                    before
+                } else {
+                    let share = (x + half - right * 0.5) / (2.0 * half);
+                    mix(before, self.level(right), share)
                 }
-                let share = (x + half - right * 0.5) / (2.0 * half);
-                mix(self.level(left), self.level(right), share)
             }
         }
     }
