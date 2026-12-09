@@ -157,11 +157,23 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                      positive moves the crests back against `angle`.",
                 ),
                 edge(1),
+                choice(
+                    "wave",
+                    0,
+                    &["sine", "square", "triangle", "sawtooth", "noise"],
+                )
+                .describe(
+                    "Shape of the wave, as After Effects' Wave Warp offers: `square` shifts \
+                     whole half-wavelength bands one way then the other, `sawtooth` ramps and \
+                     drops back, `noise` shifts each half-wavelength band by its own random \
+                     amount. Band edges are smoothed over one pixel.",
+                ),
             ],
         )
         .describe(
-            "Bends the picture with a sine wave travelling in one direction, shifting pixels \
-             across it. Reads the time: the wave moves when `speed` is not 0.",
+            "Bends the picture with a wave travelling in one direction, shifting pixels across \
+             it; the wave is a sine unless `wave` names another shape. Reads the time: the wave \
+             moves when `speed` is not 0.",
         ),
         simple_effect(
             "ripple",

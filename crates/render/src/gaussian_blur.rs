@@ -12,10 +12,10 @@ use crate::{
     ParamValue, RenderError, RenderGraph, RenderNodeId,
     builtins::{
         DIRECTIONAL_BLUR_ID, DROP_SHADOW_ID, FOCUS_COMBINE_ID, GAUSSIAN_BLUR_ID,
-        GAUSSIAN_BLUR_PASS_ID, GLOW_COMBINE_ID, GLOW_ID, GLOW_THRESHOLD_ID, SHADOW_COMBINE_ID,
-        SHADOW_OFFSET_ID, TILT_SHIFT_ID, UNSHARP_COMBINE_ID, UNSHARP_MASK_ID,
+        GAUSSIAN_BLUR_PASS_ID, GLINT_ID, GLOW_COMBINE_ID, GLOW_ID, GLOW_THRESHOLD_ID,
+        SHADOW_COMBINE_ID, SHADOW_OFFSET_ID, TILT_SHIFT_ID, UNSHARP_COMBINE_ID, UNSHARP_MASK_ID,
         directional_blur_definition, drop_shadow_definition, gaussian_blur_definition,
-        glow_definition, tilt_shift_definition, unsharp_mask_definition,
+        glint_definition, glow_definition, tilt_shift_definition, unsharp_mask_definition,
     },
 };
 
@@ -35,6 +35,7 @@ static DIRECTIONAL_BLUR: LazyLock<EffectDef> = LazyLock::new(directional_blur_de
 static UNSHARP_MASK: LazyLock<EffectDef> = LazyLock::new(unsharp_mask_definition);
 static TILT_SHIFT: LazyLock<EffectDef> = LazyLock::new(tilt_shift_definition);
 static DROP_SHADOW: LazyLock<EffectDef> = LazyLock::new(drop_shadow_definition);
+static GLINT: LazyLock<EffectDef> = LazyLock::new(glint_definition);
 
 /// Standard deviation in pixels of the built-in blur of `radius`: half the radius, as a
 /// fraction of the shorter side.
@@ -87,7 +88,7 @@ pub fn gaussian_reach_pixels(sigma_pixels: f32) -> f32 {
 pub(crate) fn expanded_passes(effect: &str) -> Option<&'static [&'static str]> {
     match effect {
         GAUSSIAN_BLUR_ID | DIRECTIONAL_BLUR_ID => Some(&[GAUSSIAN_BLUR_PASS_ID]),
-        GLOW_ID => Some(&[GLOW_THRESHOLD_ID, GAUSSIAN_BLUR_PASS_ID, GLOW_COMBINE_ID]),
+        GLOW_ID | GLINT_ID => Some(&[GLOW_THRESHOLD_ID, GAUSSIAN_BLUR_PASS_ID, GLOW_COMBINE_ID]),
         UNSHARP_MASK_ID => Some(&[GAUSSIAN_BLUR_PASS_ID, UNSHARP_COMBINE_ID]),
         TILT_SHIFT_ID => Some(&[GAUSSIAN_BLUR_PASS_ID, FOCUS_COMBINE_ID]),
         DROP_SHADOW_ID => Some(&[SHADOW_OFFSET_ID, GAUSSIAN_BLUR_PASS_ID, SHADOW_COMBINE_ID]),
@@ -111,6 +112,7 @@ impl<'a> RenderGraph<'a> {
             UNSHARP_MASK_ID => Some(self.add_unsharp_mask(source, params, runtime)),
             TILT_SHIFT_ID => Some(self.add_tilt_shift(source, params, runtime)),
             DROP_SHADOW_ID => Some(self.add_drop_shadow(source, params, runtime)),
+            GLINT_ID => Some(self.add_glint(source, params, runtime)),
             _ => None,
         }
     }
@@ -261,12 +263,15 @@ impl<'a> RenderGraph<'a> {
         params: &EffectParams,
         runtime: EffectRuntime,
     ) -> Result<RenderNodeId, GraphError> {
-        let [threshold, intensity, radius] =
-            checked_params(&GLOW, params, ["threshold", "intensity", "radius"])?;
+        let [threshold, intensity, radius, knee] =
+            checked_params(&GLOW, params, ["threshold", "intensity", "radius", "knee"])?;
+        let [color] = checked_values(&GLOW, params, ["color"])?;
         let bright = self.add_internal_effect(
             GLOW_THRESHOLD_ID,
             source,
-            EffectParams::new().with("threshold", ParamValue::Float(threshold)),
+            EffectParams::new()
+                .with("threshold", ParamValue::Float(threshold))
+                .with("knee", ParamValue::Float(knee)),
             runtime,
         )?;
         let bloom = self.add_gaussian(bright, radius * 0.5, runtime)?;
@@ -274,12 +279,63 @@ impl<'a> RenderGraph<'a> {
             EffectId::from_static(GLOW_COMBINE_ID, 1),
             source,
             bloom,
-            EffectParams::new().with("intensity", ParamValue::Float(intensity)),
+            EffectParams::new()
+                .with("intensity", ParamValue::Float(intensity))
+                .with("color", color),
             EffectRuntime {
                 progress: 0.5,
                 ..runtime
             },
         )
+    }
+
+    /// Glow's threshold pass, one directional blur per pair of opposite arms, each added back by
+    /// glow's combine pass in turn.
+    #[allow(clippy::cast_precision_loss)]
+    fn add_glint(
+        &mut self,
+        source: RenderNodeId,
+        params: &EffectParams,
+        runtime: EffectRuntime,
+    ) -> Result<RenderNodeId, GraphError> {
+        let [threshold, knee, length, angle, intensity] = checked_params(
+            &GLINT,
+            params,
+            ["threshold", "knee", "length", "angle", "intensity"],
+        )?;
+        let [arms, color] = checked_values(&GLINT, params, ["arms", "color"])?;
+        let ParamValue::Enum(arms) = arms else {
+            return Err(RenderError::InvalidEffectParams.into());
+        };
+        let bright = self.add_internal_effect(
+            GLOW_THRESHOLD_ID,
+            source,
+            EffectParams::new()
+                .with("threshold", ParamValue::Float(threshold))
+                .with("knee", ParamValue::Float(knee)),
+            runtime,
+        )?;
+        let pairs = arms + 1;
+        let sigma_pixels = length * 0.5 * self.unit_pixels();
+        let mut node = source;
+        for pair in 0..pairs {
+            let radians = (angle + pair as f32 * 180.0 / pairs as f32).to_radians();
+            let direction = [libm::cosf(radians), -libm::sinf(radians)];
+            let streak = self.add_gaussian_axis(bright, sigma_pixels, direction, runtime)?;
+            node = self.add_transition(
+                EffectId::from_static(GLOW_COMBINE_ID, 1),
+                node,
+                streak,
+                EffectParams::new()
+                    .with("intensity", ParamValue::Float(intensity))
+                    .with("color", color.clone()),
+                EffectRuntime {
+                    progress: 0.5,
+                    ..runtime
+                },
+            )?;
+        }
+        Ok(node)
     }
 
     /// One axis of a Gaussian, `angle` degrees counter-clockwise on screen.

@@ -19,7 +19,7 @@ mod transitions;
 pub(crate) use effects::blur::{
     directional_blur_definition, tilt_shift_definition, unsharp_mask_definition,
 };
-pub(crate) use effects::stylize::drop_shadow_definition;
+pub(crate) use effects::stylize::{drop_shadow_definition, glint_definition};
 
 /// Stable identifier of the built-in chroma-key effect.
 pub const CHROMA_KEY_ID: &str = "alpha2.effect.chroma-key";
@@ -38,6 +38,9 @@ pub(crate) const GLOW_THRESHOLD_ID: &str = "alpha2.internal.glow-threshold";
 
 /// Internal stable identifier of glow's two-input combining pass.
 pub(crate) const GLOW_COMBINE_ID: &str = "alpha2.internal.glow-combine";
+
+/// Stable identifier of the built-in glint: streaks of light across the bright parts.
+pub(crate) const GLINT_ID: &str = "alpha2.effect.glint";
 
 /// Stable identifier of the built-in directional (one-axis Gaussian) blur.
 pub(crate) const DIRECTIONAL_BLUR_ID: &str = "alpha2.effect.directional-blur";
@@ -289,6 +292,14 @@ pub fn glow_definition() -> EffectDef {
                 "Twice the standard deviation of the glow's blur, as a fraction of the \
                  picture's shorter side; 0 adds the bright parts unblurred.",
             ),
+            float("knee", 0.0, 0.0, 1.0).describe(
+                "Width of brightness over which the glow fades in around `threshold`, \
+                 starting half of it below; 0 is a hard threshold.",
+            ),
+            color("color", [1.0, 1.0, 1.0, 1.0]).describe(
+                "Tint of the glow added back, its alpha a strength; white keeps the picture's \
+                 own colours.",
+            ),
         ],
         resources: Vec::new(),
         wgsl_body: effect_body(EXPANDED_EFFECT),
@@ -296,8 +307,8 @@ pub fn glow_definition() -> EffectDef {
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
         description: Some(
             "Adds a soft glow around the bright parts: what each sRGB-encoded channel has above \
-             `threshold` is blurred and added back. Alpha is kept, so the glow does not spread \
-             into transparent areas."
+             `threshold` is blurred, tinted by `color` and added back. Alpha is kept, so the \
+             glow does not spread into transparent areas."
                 .into(),
         ),
     }
@@ -309,7 +320,10 @@ fn glow_threshold_definition() -> EffectDef {
         ..simple_effect(
             "glow-threshold",
             GLOW_THRESHOLD,
-            vec![float("threshold", 0.6, 0.0, 1.0)],
+            vec![
+                float("threshold", 0.6, 0.0, 1.0),
+                float("knee", 0.0, 0.0, 1.0),
+            ],
         )
     }
 }
@@ -321,7 +335,10 @@ fn glow_combine_definition() -> EffectDef {
         version: 1,
         kind: EffectKind::Transition,
         inputs: Vec::new(),
-        params: vec![float("intensity", 0.8, 0.0, 3.0)],
+        params: vec![
+            float("intensity", 0.8, 0.0, 10.0),
+            color("color", [1.0, 1.0, 1.0, 1.0]),
+        ],
         resources: Vec::new(),
         wgsl_body: effect_body(GLOW_COMBINE),
         tier_min: CapabilityTier::TierB,

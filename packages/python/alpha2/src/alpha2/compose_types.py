@@ -724,6 +724,15 @@ class EffectUseFill(TypedDict):
     """The built-in's version."""
 
 
+class EffectUseShadowsHighlights(TypedDict):
+    effect: Literal["shadows-highlights"]
+    highlights: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    shadows: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    tonal_width: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
 class EffectUseChromaKey(TypedDict):
     distance_mode: NotRequired[Literal["rgb", "chroma"] | EffectRamp_choice | EffectKeys_choice]
     effect: Literal["chroma-key"]
@@ -850,16 +859,21 @@ class EffectUseSurfaceBlur(TypedDict):
 
 class EffectUseVignette(TypedDict):
     amount: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    center: NotRequired[list[float] | EffectRamp_vec2 | EffectKeys_vec2]
+    color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
     effect: Literal["vignette"]
     radius: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    roundness: NotRequired[float | EffectRamp_number | EffectKeys_number]
     softness: NotRequired[float | EffectRamp_number | EffectKeys_number]
     version: NotRequired[Literal[1]]
     """The built-in's version."""
 
 
 class EffectUseGlow(TypedDict):
+    color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
     effect: Literal["glow"]
     intensity: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    knee: NotRequired[float | EffectRamp_number | EffectKeys_number]
     radius: NotRequired[float | EffectRamp_number | EffectKeys_number]
     threshold: NotRequired[float | EffectRamp_number | EffectKeys_number]
     version: NotRequired[Literal[1]]
@@ -868,7 +882,9 @@ class EffectUseGlow(TypedDict):
 
 class EffectUseFilmGrain(TypedDict):
     amount: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    colored: NotRequired[float | EffectRamp_number | EffectKeys_number]
     effect: Literal["film-grain"]
+    response: NotRequired[float | EffectRamp_number | EffectKeys_number]
     size: NotRequired[float | EffectRamp_number | EffectKeys_number]
     version: NotRequired[Literal[1]]
     """The built-in's version."""
@@ -920,7 +936,9 @@ class EffectUseHalftone(TypedDict):
     angle: NotRequired[float | EffectRamp_number | EffectKeys_number]
     cells: NotRequired[float | EffectRamp_number | EffectKeys_number]
     effect: Literal["halftone"]
+    ink: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
     mode: NotRequired[Literal["mono", "color"] | EffectRamp_choice | EffectKeys_choice]
+    paper: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
     version: NotRequired[Literal[1]]
     """The built-in's version."""
 
@@ -992,6 +1010,19 @@ class EffectUseOilPaint(TypedDict):
     """The built-in's version."""
 
 
+class EffectUseGlint(TypedDict):
+    angle: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    arms: NotRequired[Literal["two", "four", "six", "eight"] | EffectRamp_choice | EffectKeys_choice]
+    color: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
+    effect: Literal["glint"]
+    intensity: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    knee: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    length: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    threshold: NotRequired[float | EffectRamp_number | EffectKeys_number]
+    version: NotRequired[Literal[1]]
+    """The built-in's version."""
+
+
 class EffectUsePixelate(TypedDict):
     blocks: NotRequired[float | EffectRamp_number | EffectKeys_number]
     effect: Literal["pixelate"]
@@ -1046,6 +1077,7 @@ class EffectUseWaveWarp(TypedDict):
     speed: NotRequired[float | EffectRamp_number | EffectKeys_number]
     version: NotRequired[Literal[1]]
     """The built-in's version."""
+    wave: NotRequired[Literal["sine", "square", "triangle", "sawtooth", "noise"] | EffectRamp_choice | EffectKeys_choice]
     wavelength: NotRequired[float | EffectRamp_number | EffectKeys_number]
 
 
@@ -1154,7 +1186,7 @@ class EffectUseTile(TypedDict):
     """The built-in's version."""
 
 
-EffectUse: TypeAlias = "EffectUseColorControls | EffectUseLut3d | EffectUseInvert | EffectUseBlackAndWhite | EffectUseSepia | EffectUseDuotone | EffectUseGradientMap | EffectUsePosterize | EffectUseThreshold | EffectUseLevels | EffectUseHueSaturation | EffectUseVibrance | EffectUseChannelMixer | EffectUseLiftGammaGain | EffectUseColorIsolate | EffectUseSolarize | EffectUseFill | EffectUseChromaKey | EffectUseLumaKey | EffectUseSpillSuppress | EffectUseAlphaAdjust | EffectUseMatteChoker | EffectUseSetMatte | EffectUseGaussianBlur | EffectUseSharpen | EffectUseDirectionalBlur | EffectUseRadialBlur | EffectUseUnsharpMask | EffectUseTiltShift | EffectUseLensBlur | EffectUseSurfaceBlur | EffectUseVignette | EffectUseGlow | EffectUseFilmGrain | EffectUseRgbSplit | EffectUseGlitch | EffectUseCrt | EffectUseVhs | EffectUseHalftone | EffectUseEmboss | EffectUseEdgeDetect | EffectUseDropShadow | EffectUseOutline | EffectUseLightLeak | EffectUseLetterbox | EffectUseOilPaint | EffectUsePixelate | EffectUseCrop | EffectUseMirror | EffectUseSwirl | EffectUseBulge | EffectUseWaveWarp | EffectUseRipple | EffectUseLensDistortion | EffectUsePolarCoordinates | EffectUseOffset | EffectUseCornerPin | EffectUseShake | EffectUseTurbulentDisplace | EffectUseDisplacementMap | EffectUseKaleidoscope | EffectUseTile | dict[str, Any]"
+EffectUse: TypeAlias = "EffectUseColorControls | EffectUseLut3d | EffectUseInvert | EffectUseBlackAndWhite | EffectUseSepia | EffectUseDuotone | EffectUseGradientMap | EffectUsePosterize | EffectUseThreshold | EffectUseLevels | EffectUseHueSaturation | EffectUseVibrance | EffectUseChannelMixer | EffectUseLiftGammaGain | EffectUseColorIsolate | EffectUseSolarize | EffectUseFill | EffectUseShadowsHighlights | EffectUseChromaKey | EffectUseLumaKey | EffectUseSpillSuppress | EffectUseAlphaAdjust | EffectUseMatteChoker | EffectUseSetMatte | EffectUseGaussianBlur | EffectUseSharpen | EffectUseDirectionalBlur | EffectUseRadialBlur | EffectUseUnsharpMask | EffectUseTiltShift | EffectUseLensBlur | EffectUseSurfaceBlur | EffectUseVignette | EffectUseGlow | EffectUseFilmGrain | EffectUseRgbSplit | EffectUseGlitch | EffectUseCrt | EffectUseVhs | EffectUseHalftone | EffectUseEmboss | EffectUseEdgeDetect | EffectUseDropShadow | EffectUseOutline | EffectUseLightLeak | EffectUseLetterbox | EffectUseOilPaint | EffectUseGlint | EffectUsePixelate | EffectUseCrop | EffectUseMirror | EffectUseSwirl | EffectUseBulge | EffectUseWaveWarp | EffectUseRipple | EffectUseLensDistortion | EffectUsePolarCoordinates | EffectUseOffset | EffectUseCornerPin | EffectUseShake | EffectUseTurbulentDisplace | EffectUseDisplacementMap | EffectUseKaleidoscope | EffectUseTile | dict[str, Any]"
 """One effect: a built-in by its short name, or any effect by its full id, with its parameters by name. A parameter is a constant, a ramp or keys; a named image input is a node."""
 
 

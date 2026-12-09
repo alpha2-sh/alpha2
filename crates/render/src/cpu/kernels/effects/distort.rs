@@ -5,7 +5,10 @@ use super::{
     sample_edge, saturate, seed, straight, uv_width, wrap,
 };
 use crate::cpu::image::PixelBox;
-use crate::cpu::kernels::{builtin_value_noise, fract, mix, shade_row, smoothstep};
+use crate::cpu::kernels::{
+    builtin_cell, builtin_hash, builtin_unit, builtin_value_noise, fract, mix, shade_row,
+    smoothstep,
+};
 use libm::{atan2f, cosf, expf, sinf};
 use std::f32::consts::TAU;
 
@@ -307,6 +310,21 @@ impl CpuKernel for WaveWarp {
         let amplitude = context.float("amplitude");
         let wavelength = context.float("wavelength");
         let cycles = fract(context.float("speed") * context.time());
+        let wave = context.choice("wave");
+        if wave != 0 {
+            let shape = WaveShape::new(context, wave, direction, wavelength);
+            let phase = context.float("phase") / 360.0;
+            return warp_row(context, y, x0, out, context.choice("edge"), |uv| {
+                let p = [(uv[0] - 0.5) * aspect[0], (uv[1] - 0.5) * aspect[1]];
+                let along = p[0] * direction[0] + p[1] * direction[1];
+                let value = shape.at(along / wavelength - cycles + phase);
+                let q = [
+                    p[0] + normal[0] * amplitude * value,
+                    p[1] + normal[1] * amplitude * value,
+                ];
+                [q[0] / aspect[0] + 0.5, q[1] / aspect[1] + 0.5]
+            });
+        }
         let phase_offset = context.float("phase").to_radians();
         warp_row(context, y, x0, out, context.choice("edge"), |uv| {
             let p = [(uv[0] - 0.5) * aspect[0], (uv[1] - 0.5) * aspect[1]];
@@ -320,6 +338,63 @@ impl CpuKernel for WaveWarp {
             [q[0] / aspect[0] + 0.5, q[1] / aspect[1] + 0.5]
         });
     }
+}
+
+/// `wave_warp_shape` and `wave_warp_level` in wave-warp.wgsl.
+struct WaveShape {
+    wave: u32,
+    half: f32,
+    travelled: u32,
+}
+
+impl WaveShape {
+    fn new(context: &KernelContext<'_>, wave: u32, direction: [f32; 2], wavelength: f32) -> Self {
+        let width =
+            (direction[0].abs() + direction[1].abs()) / (context.resolution()[1] * wavelength);
+        Self {
+            wave,
+            half: width.min(0.5) * 0.5,
+            travelled: builtin_cell(context.float("speed") * context.time()),
+        }
+    }
+
+    fn level(&self, band: f32) -> f32 {
+        let local = builtin_cell(band);
+        if self.wave == 1 {
+            return if local & 1 == 0 { 1.0 } else { -1.0 };
+        }
+        builtin_unit(builtin_hash(
+            local.wrapping_sub(self.travelled.wrapping_mul(2)),
+        )) * 2.0
+            - 1.0
+    }
+
+    fn at(&self, x: f32) -> f32 {
+        let half = self.half;
+        match self.wave {
+            2 => 4.0 * (fract(x - 0.25) - 0.5).abs() - 1.0,
+            3 => (saw_integral(x + half) - saw_integral(x - half)) / (2.0 * half),
+            _ => {
+                let left = (2.0 * (x - half)).floor();
+                let right = (2.0 * (x + half)).floor();
+                let before = self.level(left);
+                #[allow(clippy::float_cmp)]
+                let within = left == right;
+                if within {
+                    before
+                } else {
+                    let share = (x + half - right * 0.5) / (2.0 * half);
+                    mix(before, self.level(right), share)
+                }
+            }
+        }
+    }
+}
+
+/// `wave_warp_saw_integral`.
+fn saw_integral(x: f32) -> f32 {
+    let g = fract(x + 0.5);
+    g * g - g
 }
 
 /// ripple.wgsl: rings travelling out of the centre, fading with distance.

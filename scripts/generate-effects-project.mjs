@@ -186,6 +186,75 @@ const EFFECTS = [
   ],
   ["kaleidoscope", { params: { segments: float(8), angle: float(15) } }],
   ["tile", { params: { tiles: vec2([3, 3]), mirror: bool(true) } }],
+  [
+    "shadows-highlights",
+    {
+      params: {
+        shadows: float(0.7),
+        highlights: float(-0.6),
+        tonal_width: float(0.6),
+      },
+    },
+  ],
+  [
+    "glow",
+    {
+      params: {
+        threshold: float(0.5),
+        intensity: float(1.5),
+        knee: float(0.4),
+        color: color([1, 0.6, 0.2, 1]),
+      },
+    },
+  ],
+  [
+    "vignette",
+    {
+      params: {
+        amount: float(0.8),
+        center: vec2([0.35, 0.6]),
+        roundness: float(1),
+        color: color([0.1, 0.2, 0.6, 1]),
+      },
+    },
+  ],
+  [
+    "film-grain",
+    { params: { amount: float(0.5), colored: float(1), response: float(0.7) } },
+  ],
+  [
+    "halftone",
+    {
+      params: {
+        cells: float(24),
+        ink: color([0.1, 0.2, 0.7, 1]),
+        paper: color([1, 0.9, 0.6, 1]),
+      },
+    },
+  ],
+  [
+    "wave-warp",
+    {
+      params: {
+        wave: choice(4),
+        amplitude: float(0.03),
+        wavelength: float(0.25),
+        speed: float(0.5),
+      },
+    },
+  ],
+  [
+    "glint",
+    {
+      params: {
+        threshold: float(0.5),
+        arms: choice(2),
+        length: float(0.2),
+        angle: float(15),
+        color: color([1, 0.85, 0.6, 1]),
+      },
+    },
+  ],
 ];
 
 /** @type {[string, EffectSettings?][]} */
@@ -448,10 +517,19 @@ function generatorSource([name, settings], index) {
   };
 }
 
-function look(name, settings) {
+/**
+ * @param {number} index
+ */
+function effectKey(index) {
+  const name = EFFECTS[index][0];
+  const earlier = EFFECTS.slice(0, index).filter(([other]) => other === name);
+  return earlier.length === 0 ? name : `${name}-${earlier.length + 1}`;
+}
+
+function look(name, settings, index) {
   const inputs = Object.entries(settings.inputs ?? {});
   return {
-    id: `${name}-look`,
+    id: `${effectKey(index)}-look`,
     nodes: [
       { id: "clip", op: { type: "clip" } },
       ...inputs.map(([input, source]) => ({
@@ -479,8 +557,8 @@ function look(name, settings) {
 }
 
 function project() {
-  const effectClips = EFFECTS.map(([name], index) => ({
-    id: `effect-${name}`,
+  const effectClips = EFFECTS.map((_, index) => ({
+    id: `effect-${effectKey(index)}`,
     source_id: "video",
     timeline_range: {
       start: index * EFFECT_TICKS,
@@ -490,7 +568,7 @@ function project() {
       start: VIDEO_STARTS[index % VIDEO_STARTS.length],
       end: VIDEO_STARTS[index % VIDEO_STARTS.length] + EFFECT_TICKS,
     },
-    composition: { id: `${name}-look` },
+    composition: { id: `${effectKey(index)}-look` },
   }));
   const chainStart = EFFECTS.length * EFFECT_TICKS;
   const step = CHAIN_TICKS - TRANSITION_TICKS;
@@ -545,7 +623,9 @@ function project() {
     effect_resources: [
       { id: "grade", kind: "lut3d", locator: "fixture://parity-grade" },
     ],
-    compositions: EFFECTS.map(([name, settings]) => look(name, settings)),
+    compositions: EFFECTS.map(([name, settings], index) =>
+      look(name, settings, index),
+    ),
     timeline: {
       tracks: [
         {

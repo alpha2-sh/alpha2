@@ -209,6 +209,50 @@ fn vignette_matches() {
 }
 
 #[test]
+fn vignette_center_roundness_and_color_match() {
+    let parity = Parity::new();
+    let card = parity.picture(size(), &test_card(size(), false));
+    let shade = |center: [f32; 2], roundness, color: [f32; 4]| {
+        vec![
+            ("amount", float(0.9)),
+            ("radius", float(0.4)),
+            ("softness", float(0.3)),
+            ("center", ParamValue::Vec2(center)),
+            ("roundness", float(roundness)),
+            ("color", ParamValue::Color(color)),
+        ]
+    };
+    check_effect(
+        &parity,
+        &card,
+        &effect("vignette"),
+        &[
+            (
+                shade([0.5, 0.5], 1.0, [0.0, 0.0, 0.0, 1.0]),
+                Tolerance::Close,
+            ),
+            (
+                shade([-0.5, 1.5], 0.0, [0.0, 0.0, 0.0, 1.0]),
+                Tolerance::Close,
+            ),
+            (
+                shade([0.3, 0.6], 0.5, [1.0, 0.2, 0.0, 1.0]),
+                Tolerance::Close,
+            ),
+            (
+                shade([0.5, 0.5], 0.0, [1.0, 1.0, 1.0, 0.0]),
+                Tolerance::Close,
+            ),
+            (
+                shade([1.5, -0.5], 1.0, [0.2, 0.4, 0.9, 0.6]),
+                Tolerance::Close,
+            ),
+        ],
+        EffectRuntime::default(),
+    );
+}
+
+#[test]
 fn sharpen_matches() {
     let parity = Parity::new();
     let card = parity.picture(size(), &test_card(size(), false));
@@ -270,6 +314,38 @@ fn film_grain_matches_at_several_times() {
                 (grain(1.0, 0.5), Tolerance::Close),
                 (grain(0.4, 1.5), Tolerance::Close),
                 (grain(0.6, 6.0), Tolerance::Close),
+            ],
+            EffectRuntime {
+                time: MediaTime::from_ticks(ticks),
+                scale,
+                ..EffectRuntime::default()
+            },
+        );
+    }
+}
+
+#[test]
+fn film_grain_colored_and_response_match() {
+    let parity = Parity::new();
+    let card = parity.picture(size(), &test_card(size(), false));
+    let grain = |colored, response| {
+        vec![
+            ("amount", float(0.8)),
+            ("size", float(1.0)),
+            ("colored", float(colored)),
+            ("response", float(response)),
+        ]
+    };
+    for (ticks, scale) in [(0, 1.0), (12_345_678, 1.0), (99, 0.37)] {
+        check_effect(
+            &parity,
+            &card,
+            &effect("film-grain"),
+            &[
+                (grain(1.0, 0.0), Tolerance::Close),
+                (grain(0.0, 1.0), Tolerance::Close),
+                (grain(1.0, 1.0), Tolerance::Close),
+                (grain(0.4, 0.7), Tolerance::Close),
             ],
             EffectRuntime {
                 time: MediaTime::from_ticks(ticks),
@@ -462,6 +538,93 @@ fn glow_matches() {
             (Vec::new(), Tolerance::Close),
             (vec![("threshold", float(0.0))], Tolerance::Close),
             (vec![("threshold", float(1.0))], Tolerance::Close),
+        ],
+        EffectRuntime::default(),
+    );
+}
+
+#[test]
+fn glow_knee_and_color_match() {
+    let parity = Parity::new();
+    let card = parity.picture(size(), &test_card(size(), false));
+    let glow = |threshold, knee, color: [f32; 4]| {
+        vec![
+            ("threshold", float(threshold)),
+            ("intensity", float(1.5)),
+            ("radius", float(0.03)),
+            ("knee", float(knee)),
+            ("color", ParamValue::Color(color)),
+        ]
+    };
+    check_effect(
+        &parity,
+        &card,
+        &EffectId::from_static(GLOW_ID, 1),
+        &[
+            (glow(0.5, 1.0, [1.0; 4]), Tolerance::Edges),
+            (glow(0.0, 1.0, [1.0, 0.5, 0.0, 1.0]), Tolerance::Edges),
+            (glow(1.0, 0.3, [0.2, 0.4, 1.0, 0.5]), Tolerance::Edges),
+            (glow(0.6, 0.0, [0.0, 0.0, 0.0, 0.0]), Tolerance::Edges),
+        ],
+        EffectRuntime::default(),
+    );
+    check_effect(
+        &parity,
+        &card,
+        &EffectId::from_static(GLOW_THRESHOLD_ID, 1),
+        &[
+            (
+                vec![("threshold", float(0.5)), ("knee", float(1.0))],
+                Tolerance::Close,
+            ),
+            (
+                vec![("threshold", float(0.0)), ("knee", float(0.2))],
+                Tolerance::Close,
+            ),
+            (
+                vec![("threshold", float(1.0)), ("knee", float(0.5))],
+                Tolerance::Close,
+            ),
+        ],
+        EffectRuntime::default(),
+    );
+}
+
+#[test]
+fn glint_matches() {
+    let parity = Parity::new();
+    let card = parity.picture(size(), &test_card(size(), false));
+    let glint = |threshold, knee, arms, length, angle, color: [f32; 4]| {
+        vec![
+            ("threshold", float(threshold)),
+            ("knee", float(knee)),
+            ("arms", ParamValue::Enum(arms)),
+            ("length", float(length)),
+            ("angle", float(angle)),
+            ("intensity", float(3.0)),
+            ("color", ParamValue::Color(color)),
+        ]
+    };
+    check_effect(
+        &parity,
+        &card,
+        &effect("glint"),
+        &[
+            (Vec::new(), Tolerance::Edges),
+            (glint(0.3, 0.2, 0, 0.3, 30.0, [1.0; 4]), Tolerance::Edges),
+            (
+                glint(0.0, 0.0, 3, 0.5, -45.0, [1.0, 0.5, 0.0, 1.0]),
+                Tolerance::Edges,
+            ),
+            (
+                glint(0.6, 1.0, 2, 0.05, 200.0, [0.2, 0.4, 1.0, 0.5]),
+                Tolerance::Edges,
+            ),
+            (glint(1.0, 0.0, 1, 0.0, 0.0, [1.0; 4]), Tolerance::Edges),
+            (
+                vec![("intensity", float(10.0)), ("threshold", float(0.4))],
+                Tolerance::Edges,
+            ),
         ],
         EffectRuntime::default(),
     );
