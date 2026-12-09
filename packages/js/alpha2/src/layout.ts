@@ -177,8 +177,8 @@ export interface TextStyleProps {
   readonly font_size?: Value<Size>;
   /** In `[1, 1000]`. Not animated. */
   readonly font_weight?: number;
-  /** A color, or a gradient over the text's layout box. Not animated. */
-  readonly fill?: Fill;
+  /** A color, or a gradient over the text's layout box; bare or keyframed. */
+  readonly fill?: Value<Fill>;
   readonly line_height?: number;
   /** Space after each character as a fraction of the font size, in `[-0.5, 1]`. Not animated. */
   readonly letter_spacing?: number;
@@ -451,7 +451,7 @@ function boxFields(props: BoxProps): LayoutNode {
         fields[name] = checked(value, parsePlacement(value as number | string));
         break;
       case "fill":
-        fields[name] = fillValue(value as Fill);
+        fields[name] = styledFill(value as Value<Fill>);
         break;
       case "strokes":
         fields[name] = (value as readonly TextStroke[]).map((stroke) => ({

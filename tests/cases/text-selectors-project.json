@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "text-selectors",
-  "name": "Text selectors: eased, ordered and patterned units",
+  "name": "Text selectors: eased, ordered and patterned units, in text and layout",
   "settings": {
     "width": 320,
     "height": 180,
@@ -396,6 +396,158 @@
           ]
         }
       }
+    },
+    {
+      "id": "card",
+      "kind": "generated",
+      "generator": {
+        "type": "layout",
+        "root": {
+          "justify_content": "center",
+          "align_items": "start",
+          "padding": {
+            "mode": "constant",
+            "value": {
+              "top": 0.63
+            }
+          },
+          "font_family": "Alpha2 Fixture",
+          "fill": "#ffffff",
+          "children": [
+            {
+              "text": {
+                "mode": "constant",
+                "value": [
+                  {
+                    "text": "Layout "
+                  },
+                  {
+                    "text": "keys",
+                    "style": {
+                      "fill": {
+                        "mode": "keyframes",
+                        "keyframes": [
+                          {
+                            "time": 0,
+                            "value": "#ff4060",
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          },
+                          {
+                            "time": 120000,
+                            "value": "#40e0ff",
+                            "interpolation": {
+                              "type": "linear"
+                            }
+                          }
+                        ]
+                      },
+                      "shadows": [
+                        {
+                          "color": "#000000",
+                          "offset": {
+                            "x": 0.06,
+                            "y": 0.06
+                          }
+                        }
+                      ],
+                      "background": {
+                        "color": {
+                          "mode": "keyframes",
+                          "keyframes": [
+                            {
+                              "time": 0,
+                              "value": "#30305a",
+                              "interpolation": {
+                                "type": "linear"
+                              }
+                            },
+                            {
+                              "time": 120000,
+                              "value": "#5a3030",
+                              "interpolation": {
+                                "type": "linear"
+                              }
+                            }
+                          ]
+                        },
+                        "padding": 0.12,
+                        "radius": 0.25
+                      }
+                    }
+                  }
+                ]
+              },
+              "font_size": {
+                "mode": "constant",
+                "value": 0.08
+              },
+              "text_animators": [
+                {
+                  "selector": {
+                    "type": "nth",
+                    "step": 3
+                  },
+                  "properties": {
+                    "opacity": {
+                      "mode": "constant",
+                      "value": 0.5
+                    }
+                  }
+                },
+                {
+                  "selector": {
+                    "type": "wave",
+                    "wavelength": 4,
+                    "phase": {
+                      "mode": "keyframes",
+                      "keyframes": [
+                        {
+                          "time": 0,
+                          "value": 0,
+                          "interpolation": {
+                            "type": "linear"
+                          }
+                        },
+                        {
+                          "time": 120000,
+                          "value": 1,
+                          "interpolation": {
+                            "type": "linear"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "properties": {
+                    "offset": {
+                      "mode": "constant",
+                      "value": {
+                        "x": 0,
+                        "y": 0.2
+                      }
+                    }
+                  }
+                },
+                {
+                  "selector": {
+                    "type": "wiggly",
+                    "wiggles_per_second": 2,
+                    "seed": 4
+                  },
+                  "properties": {
+                    "rotation_degrees": {
+                      "mode": "constant",
+                      "value": 15
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
     }
   ],
   "timeline": {
@@ -468,6 +620,26 @@
           {
             "id": "c3",
             "source_id": "waves",
+            "timeline_range": {
+              "start": 0,
+              "end": 120000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 120000
+            }
+          }
+        ],
+        "transitions": []
+      },
+      {
+        "id": "t6",
+        "name": "Card",
+        "kind": "video",
+        "clips": [
+          {
+            "id": "c4",
+            "source_id": "card",
             "timeline_range": {
               "start": 0,
               "end": 120000

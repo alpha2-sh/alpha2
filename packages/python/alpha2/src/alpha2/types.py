@@ -2556,10 +2556,11 @@ class LayoutNode(TypedDict):
     inherited.
     """
     text_animators: NotRequired[list[TextAnimator]]
-    """Per-character motion of the box's own text, Range selectors only (layout text has no
-    runs). At most `MAX_TEXT_ANIMATORS`, keyed in picture time. Not inherited. They
-    never change layout, except that one whose advance follows its scale makes the text wrap,
-    and measure as wide, with room for its largest scale.
+    """Per-character motion of the box's own text, with any selector but `timing` and `class`
+    (a layout text's runs have no times or classes). At most `MAX_TEXT_ANIMATORS`,
+    keyed in picture time. Not inherited. They never change layout, except that one whose
+    advance follows its scale makes the text wrap, and measure as wide, with room for its
+    largest scale.
     """
     translate: NotRequired[Keyframed[LayoutOffset] | None]
     """Offset of the box and everything in it after layout: the object, or one or two lengths as

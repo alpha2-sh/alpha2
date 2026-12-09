@@ -175,6 +175,14 @@ impl TextContent {
         self.runs().iter().any(|run| run.style.is_some())
     }
 
+    pub(crate) fn has_keyed_run_values(&self) -> bool {
+        self.runs().iter().any(|run| {
+            run.style
+                .as_ref()
+                .is_some_and(TextRunStyle::has_keyed_values)
+        })
+    }
+
     /// Whether a run's `font_scale` changes over time, so the text lays out again as it does.
     #[must_use]
     pub fn varies(&self) -> bool {
@@ -1013,14 +1021,18 @@ impl TextSelector {
     }
 }
 
-/// Whether `animators` are at most [`MAX_TEXT_ANIMATORS`] valid animators, using only Range
-/// selectors when `range_only`.
-pub(crate) fn valid_animators(animators: &[TextAnimator], range_only: bool) -> bool {
+/// Whether `animators` are at most [`MAX_TEXT_ANIMATORS`] valid animators, with no selector
+/// that picks runs by their time or class when `runs_static`.
+pub(crate) fn valid_animators(animators: &[TextAnimator], runs_static: bool) -> bool {
     animators.len() <= MAX_TEXT_ANIMATORS
         && animators.iter().all(|animator| {
             animator.selector.is_valid()
                 && animator.properties.is_valid()
-                && (!range_only || matches!(animator.selector, TextSelector::Range { .. }))
+                && !(runs_static
+                    && matches!(
+                        animator.selector,
+                        TextSelector::Timing { .. } | TextSelector::Class { .. }
+                    ))
         })
 }
 

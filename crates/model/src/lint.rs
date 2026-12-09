@@ -543,13 +543,14 @@ impl Project {
                     crate::shapes::for_each_keyed_item(items, "items", &mut check);
                 }
                 Some(Generator::Layout { root }) => root.for_each_keyed("root", &mut check),
-                Some(Generator::Text { style, .. }) => {
+                Some(Generator::Text { text, style }) => {
                     crate::text_animation::for_each_keyed_animator(
                         &style.animators,
                         "style.animators",
                         &mut check,
                     );
                     crate::text::for_each_keyed_style(style, "style", &mut check);
+                    crate::text::for_each_keyed_runs(text, "text", &mut check);
                 }
                 Some(Generator::Effect { effect }) => {
                     effect_keyed(effect, "effect.params", &mut check);
@@ -1140,13 +1141,14 @@ pub(crate) fn node_keyed(
                 crate::shapes::for_each_keyed_item(items, "generator.items", visit);
             }
             Generator::Layout { root } => root.for_each_keyed("generator.root", visit),
-            Generator::Text { style, .. } => {
+            Generator::Text { text, style } => {
                 crate::text_animation::for_each_keyed_animator(
                     &style.animators,
                     "generator.style.animators",
                     visit,
                 );
                 crate::text::for_each_keyed_style(style, "generator.style", visit);
+                crate::text::for_each_keyed_runs(text, "generator.text", visit);
             }
             Generator::Effect { effect } => {
                 effect_keyed(effect, "generator.effect.params", visit);

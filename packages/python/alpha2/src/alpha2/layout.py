@@ -89,7 +89,7 @@ class ItemProps(TypedDict, total=False):
     font_family: str
     font_size: Size | Keyframed[Size]
     font_weight: int
-    fill: Paint
+    fill: Paint | Keyframed[Paint]
     line_height: float
     letter_spacing: float
     text_align: TextAlign

@@ -74012,6 +74012,103 @@
     }
   },
   {
+    "name": "layout-text-animator-class-refused",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "source g1 has an invalid layout: root.children[0].text_animators has a value out of range"
+    ],
+    "error": "source g1 has an invalid layout: root.children[0].text_animators has a value out of range",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "text": {
+                    "mode": "constant",
+                    "value": "a"
+                  },
+                  "text_animators": [
+                    {
+                      "selector": {
+                        "type": "class",
+                        "class": "key"
+                      },
+                      "properties": {
+                        "opacity": {
+                          "mode": "constant",
+                          "value": 0.5
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
     "name": "layout-text-animators-range-ok",
     "valid": true,
     "project": {
@@ -74055,6 +74152,165 @@
                         "tracking": {
                           "mode": "constant",
                           "value": 0.2
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "t1",
+            "name": "T1",
+            "kind": "video",
+            "clips": [
+              {
+                "id": "c1",
+                "source_id": "v1",
+                "timeline_range": {
+                  "start": 0,
+                  "end": 120000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              },
+              {
+                "id": "c2",
+                "source_id": "g1",
+                "timeline_range": {
+                  "start": 120000,
+                  "end": 240000
+                },
+                "source_range": {
+                  "start": 0,
+                  "end": 120000
+                }
+              }
+            ],
+            "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "layout-text-animators-nth-wave-wiggly-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "v1",
+          "kind": "video",
+          "locator": "a.mp4"
+        },
+        {
+          "id": "g1",
+          "kind": "generated",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "children": [
+                {
+                  "text": {
+                    "mode": "constant",
+                    "value": "Every unit moves"
+                  },
+                  "text_animators": [
+                    {
+                      "selector": {
+                        "type": "nth",
+                        "based_on": "words",
+                        "step": 2,
+                        "offset": 1
+                      },
+                      "properties": {
+                        "opacity": {
+                          "mode": "constant",
+                          "value": 0.4
+                        }
+                      }
+                    },
+                    {
+                      "selector": {
+                        "type": "wave",
+                        "waveform": "triangle",
+                        "wavelength": 4,
+                        "phase": {
+                          "mode": "keyframes",
+                          "keyframes": [
+                            {
+                              "time": 0,
+                              "value": 0,
+                              "interpolation": {
+                                "type": "linear"
+                              }
+                            },
+                            {
+                              "time": 60000,
+                              "value": 1,
+                              "interpolation": {
+                                "type": "linear"
+                              }
+                            }
+                          ]
+                        },
+                        "min": {
+                          "mode": "constant",
+                          "value": -0.5
+                        },
+                        "max": {
+                          "mode": "constant",
+                          "value": 1
+                        }
+                      },
+                      "properties": {
+                        "offset": {
+                          "mode": "constant",
+                          "value": {
+                            "x": 0,
+                            "y": 0.2
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "selector": {
+                        "type": "wiggly",
+                        "wiggles_per_second": 3,
+                        "correlation": 0.25,
+                        "seed": 9
+                      },
+                      "properties": {
+                        "rotation_degrees": {
+                          "mode": "constant",
+                          "value": 12
+                        },
+                        "advance_follows_scale": true,
+                        "scale": {
+                          "mode": "constant",
+                          "value": {
+                            "x": 1.2,
+                            "y": 1.2
+                          }
                         }
                       }
                     }
@@ -110748,13 +111004,8 @@
     }
   },
   {
-    "name": "layout-text-run-keyframed-fill-refused",
-    "valid": false,
-    "rejected_by": "model",
-    "problems": [
-      "source g1 has an invalid layout: root.children[0].text has a run with a class, a time or a keyframed font scale"
-    ],
-    "error": "source g1 has an invalid layout: root.children[0].text has a run with a class, a time or a keyframed font scale",
+    "name": "layout-text-run-keyframed-fill-ok",
+    "valid": true,
     "project": {
       "schema_version": 1,
       "id": "p1",
@@ -112170,13 +112421,8 @@
     }
   },
   {
-    "name": "layout-text-run-keyframed-shadow-refused",
-    "valid": false,
-    "rejected_by": "model",
-    "problems": [
-      "source card has an invalid layout: root.text has a run with a class, a time or a keyframed font scale"
-    ],
-    "error": "source card has an invalid layout: root.text has a run with a class, a time or a keyframed font scale",
+    "name": "layout-text-run-keyframed-shadow-box-ok",
+    "valid": true,
     "project": {
       "schema_version": 1,
       "id": "p1",
@@ -112226,11 +112472,142 @@
                             ]
                           }
                         }
-                      ]
+                      ],
+                      "background": {
+                        "color": {
+                          "mode": "keyframes",
+                          "keyframes": [
+                            {
+                              "time": 0,
+                              "value": "#202020",
+                              "interpolation": {
+                                "type": "linear"
+                              }
+                            },
+                            {
+                              "time": 1000,
+                              "value": "#404040",
+                              "interpolation": {
+                                "type": "linear"
+                              }
+                            }
+                          ]
+                        },
+                        "padding": 0.1
+                      }
                     }
                   }
                 ]
               }
+            }
+          }
+        }
+      ],
+      "timeline": {
+        "tracks": []
+      }
+    }
+  },
+  {
+    "name": "layout-text-run-box-and-shadows-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [
+        {
+          "id": "card",
+          "kind": "generated",
+          "locator": "",
+          "generator": {
+            "type": "layout",
+            "root": {
+              "text": {
+                "mode": "constant",
+                "value": [
+                  {
+                    "text": "tag",
+                    "style": {
+                      "background": {
+                        "color": {
+                          "type": "linear_gradient",
+                          "start": {
+                            "x": 0,
+                            "y": 0
+                          },
+                          "end": {
+                            "x": 1,
+                            "y": 0
+                          },
+                          "stops": [
+                            {
+                              "offset": 0,
+                              "color": "#ff4080"
+                            },
+                            {
+                              "offset": 1,
+                              "color": "#4080ff"
+                            }
+                          ]
+                        },
+                        "padding": {
+                          "top": 0.1,
+                          "right": 0.2,
+                          "bottom": 0.1,
+                          "left": 0.2
+                        },
+                        "radius": 0.2,
+                        "offset": {
+                          "x": 0,
+                          "y": 0.05
+                        },
+                        "min_size": {
+                          "x": 2,
+                          "y": 1
+                        },
+                        "border": {
+                          "width": 0.05,
+                          "color": "#ffffff"
+                        }
+                      },
+                      "shadows": []
+                    }
+                  },
+                  {
+                    "text": " glow",
+                    "style": {
+                      "font_synthesis_weight": "auto",
+                      "font_weight": 700,
+                      "shadows": [
+                        {
+                          "color": "#ffd040",
+                          "blur": 0.2
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              "shadows": [
+                {
+                  "color": "#00000080",
+                  "offset": {
+                    "x": 0.02,
+                    "y": 0.02
+                  },
+                  "blur": 0.05
+                }
+              ]
             }
           }
         }

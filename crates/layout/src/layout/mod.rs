@@ -140,6 +140,8 @@ pub(crate) fn text_request(
         &run_base(text),
         font_size,
     );
+    let split_background = (!text.shadows.is_empty() || spans.iter().any(|span| span.caster != 0))
+        && spans.iter().any(|span| span.background.is_some());
     TextRasterRequest {
         text: text.content.text().into_owned(),
         font_size,
@@ -155,7 +157,7 @@ pub(crate) fn text_request(
         content_version,
         strokes: stroke_pixels(&text.strokes, font_size),
         background: None,
-        split_background: false,
+        split_background,
         font_family: text.font_family.clone(),
         letter_spacing: text.letter_spacing * font_size,
         font_weight: text.font_weight,

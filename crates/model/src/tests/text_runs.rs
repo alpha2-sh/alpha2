@@ -167,3 +167,24 @@ fn layout_runs_with_class_time_or_keyframes_are_refused() {
         ("root.text".to_owned(), crate::LayoutProblem::OutOfRange)
     );
 }
+
+#[test]
+fn lint_reports_unreached_keys_of_a_text_generators_run_style() {
+    let late = json!({ "mode": "keyframes", "keyframes": [
+        { "time": 0, "value": "#ff0000", "interpolation": { "type": "linear" } },
+        { "time": 480_000, "value": "#0000ff", "interpolation": { "type": "linear" } },
+        { "time": 720_000, "value": "#00ff00", "interpolation": { "type": "linear" } }] });
+    let mut project =
+        with_text(&json!([{ "text": "a" }, { "text": "b", "style": { "fill": late } }]));
+    project["timeline"]["tracks"][0]["clips"][0]["source_id"] = json!("title");
+    let unreached: Vec<_> = load(&project)
+        .expect("a valid project")
+        .lint()
+        .into_iter()
+        .filter_map(|issue| match issue {
+            crate::LintIssue::UnreachedKeyframe { property, .. } => Some(property),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(unreached, ["text[1].style.fill"]);
+}

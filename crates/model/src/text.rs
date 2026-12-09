@@ -1077,26 +1077,7 @@ pub(crate) fn for_each_keyed_style(
     visit_keyed(&format!("{at}.fill"), style.fill.animation(), visit);
     for_each_keyed_look(&style.strokes, &style.shadows, at, visit);
     if let Some(background) = &style.background {
-        let at = format!("{at}.background");
-        visit_keyed(&format!("{at}.color"), background.color.animation(), visit);
-        visit_keyed(
-            &format!("{at}.padding"),
-            background.padding.animation(),
-            visit,
-        );
-        visit_keyed(
-            &format!("{at}.radius"),
-            background.radius.animation(),
-            visit,
-        );
-        visit_keyed(
-            &format!("{at}.offset"),
-            background.offset.animation(),
-            visit,
-        );
-        if let Some(border) = &background.border {
-            for_each_keyed_border(border, &format!("{at}.border"), visit);
-        }
+        for_each_keyed_box(background, &format!("{at}.background"), visit);
     }
     if let Some(border) = style
         .highlight
@@ -1104,6 +1085,59 @@ pub(crate) fn for_each_keyed_style(
         .and_then(|highlight| highlight.border.as_ref())
     {
         for_each_keyed_border(border, &format!("{at}.highlight.border"), visit);
+    }
+}
+
+pub(crate) fn for_each_keyed_runs(
+    content: &crate::TextContent,
+    at: &str,
+    visit: &mut impl FnMut(&str, crate::animation::Keyed<'_>),
+) {
+    use crate::animation::visit_keyed;
+    for (index, run) in content.runs().iter().enumerate() {
+        let Some(style) = &run.style else {
+            continue;
+        };
+        let at = format!("{at}[{index}].style");
+        if let Some(fill) = &style.fill {
+            visit_keyed(&format!("{at}.fill"), fill.animation(), visit);
+        }
+        for_each_keyed_look(
+            style.strokes.as_deref().unwrap_or_default(),
+            style.shadows.as_deref().unwrap_or_default(),
+            &at,
+            visit,
+        );
+        if let Some(background) = &style.background {
+            for_each_keyed_box(background, &format!("{at}.background"), visit);
+        }
+    }
+}
+
+fn for_each_keyed_box(
+    background: &TextBackground,
+    at: &str,
+    visit: &mut impl FnMut(&str, crate::animation::Keyed<'_>),
+) {
+    use crate::animation::visit_keyed;
+    visit_keyed(&format!("{at}.color"), background.color.animation(), visit);
+    visit_keyed(
+        &format!("{at}.padding"),
+        background.padding.animation(),
+        visit,
+    );
+    visit_keyed(
+        &format!("{at}.radius"),
+        background.radius.animation(),
+        visit,
+    );
+    visit_keyed(
+        &format!("{at}.offset"),
+        background.offset.animation(),
+        visit,
+    );
+    if let Some(border) = &background.border {
+        for_each_keyed_border(border, &format!("{at}.border"), visit);
     }
 }
 

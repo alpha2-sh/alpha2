@@ -97,6 +97,14 @@ def test_animated_text_holds_between_its_keys() -> None:
         text(keyframes(key(0, "0", easing=eased), key(1, "1")))  # type: ignore[arg-type]
 
 
+def test_a_keyframed_text_fill_is_written_as_keyframes_and_validates() -> None:
+    fade = keyframes(key(0, "#ff0000"), key(1, "#0000ff"))
+    node = text("Fade", fill=fade, font_size=0.1)
+    assert node["fill"] == fade
+    generator = layout(box(node, justify_content="center"))
+    assert alpha2.validate_project(project_of(generator).build()) == []
+
+
 def test_a_count_up_is_one_layout_text_that_validates() -> None:
     count = keyframes(*(key(index / 30, str(index)) for index in range(60)))
     generator = layout(box(text(count, font_size=0.1), justify_content="center"))

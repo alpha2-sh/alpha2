@@ -5667,7 +5667,7 @@
           "description": "Where in each group's box its pivot lies, as a text style's `animator_pivot`. Not\ninherited."
         },
         "text_animators": {
-          "description": "Per-character motion of the box's own text, Range selectors only (layout text has no\nruns). At most [`crate::MAX_TEXT_ANIMATORS`], keyed in picture time. Not inherited. They\nnever change layout, except that one whose advance follows its scale makes the text wrap,\nand measure as wide, with room for its largest scale.",
+          "description": "Per-character motion of the box's own text, with any selector but `timing` and `class`\n(a layout text's runs have no times or classes). At most [`crate::MAX_TEXT_ANIMATORS`],\nkeyed in picture time. Not inherited. They never change layout, except that one whose\nadvance follows its scale makes the text wrap, and measure as wide, with room for its\nlargest scale.",
           "items": {
             "$ref": "#/$defs/TextAnimator"
           },
