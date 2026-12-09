@@ -20,8 +20,8 @@ it is split into files may change in any release. The lookup rule below does not
 - `compose/<group>.md`: the compose spec, one file per group; `compose/engine.md` holds the
   engine-level nodes, which take project types as they are.
 - `effects/<file>.md`: the built-in effects, transitions and generators with their parameters,
-  by catalog group; each entry is headed by its full id, and the index also lists it under the
-  short name a compose spec writes.
+  by catalog group; each entry is headed by its full id, says what it draws and what each
+  parameter does, and the index also lists it under the short name a compose spec writes.
 - `diagnostics/codes.md`: every diagnostic code, headed by its name, with its severity, level
   and meaning.
 

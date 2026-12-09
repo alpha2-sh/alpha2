@@ -34,12 +34,14 @@ fn tint_effect() -> EffectDef {
             step: None,
             unit: ParamUnit::Color,
             enum_values: Vec::new(),
+            description: None,
         }],
         resources: Vec::new(),
         wgsl_body: "fn effect(_uv: vec2f, src: vec4f) -> vec4f { return src * params.tint; }"
             .into(),
         tier_min: CapabilityTier::TierB,
         license: Some("MIT".into()),
+        description: None,
     }
 }
 

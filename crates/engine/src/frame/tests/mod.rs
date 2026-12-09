@@ -221,11 +221,13 @@ fn runtime_tint_effect(wgsl_body: &str) -> EffectDef {
             step: None,
             unit: ParamUnit::Color,
             enum_values: Vec::new(),
+            description: None,
         }],
         resources: Vec::new(),
         wgsl_body: wgsl_body.into(),
         tier_min: CapabilityTier::TierB,
         license: Some("MIT".into()),
+        description: None,
     }
 }
 

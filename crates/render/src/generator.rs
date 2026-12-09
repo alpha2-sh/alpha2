@@ -90,6 +90,7 @@ fn param(name: String, param_type: ParamType, default: ParamValue) -> ParamSpec 
         step: None,
         unit: ParamUnit::Normalized,
         enum_values: Vec::new(),
+        description: None,
     }
 }
 
@@ -144,6 +145,7 @@ pub fn generator_definition() -> EffectDef {
         wgsl_body: generator_body(),
         tier_min: CapabilityTier::TierB,
         license: Some(crate::builtins::ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
