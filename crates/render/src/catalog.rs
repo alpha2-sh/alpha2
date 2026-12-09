@@ -201,6 +201,30 @@ mod tests {
     }
 
     #[test]
+    fn every_built_in_and_parameter_has_a_description() {
+        let catalog = builtin_catalog();
+        for entry in catalog["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(catalog["transitions"].as_array().unwrap())
+            .chain(catalog["generators"].as_array().unwrap())
+        {
+            let described =
+                |value: &Value| value.as_str().is_some_and(|text| !text.trim().is_empty());
+            assert!(described(&entry["description"]), "{}", entry["id"]);
+            for param in entry["params"].as_array().unwrap() {
+                assert!(
+                    described(&param["description"]),
+                    "{}.{}",
+                    entry["id"],
+                    param["name"]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn every_built_in_lists_the_named_inputs_it_declares() {
         let catalog = builtin_catalog();
         let definitions = crate::builtin_effect_definitions()
