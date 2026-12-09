@@ -160,6 +160,30 @@ impl<T> TimelineValue for Animated<T> {
     }
 }
 
+impl TimelineValue for crate::PathGeometry {
+    fn shift(&mut self, delta: i64) {
+        self.path.shift(delta);
+    }
+
+    fn keep_window(&mut self, window: (i64, i64)) {
+        self.path.keep_window(window);
+    }
+
+    fn via_clips(&self, visit: &mut dyn FnMut(&ClipId)) {
+        match self.data.as_ref().and_then(|binding| binding.via.as_ref()) {
+            Some(DataVia::Clip(clip)) => visit(clip),
+            _ => self.path.via_clips(visit),
+        }
+    }
+
+    fn via_clips_mut(&mut self, visit: &mut dyn FnMut(&mut ClipId)) {
+        match self.data.as_mut().and_then(|binding| binding.via.as_mut()) {
+            Some(DataVia::Clip(clip)) => visit(clip),
+            _ => self.path.via_clips_mut(visit),
+        }
+    }
+}
+
 fn shift_channels(channels: &mut [Animated<f32>], delta: i64) {
     for channel in channels {
         channel.shift(delta);
@@ -348,7 +372,7 @@ fn geometry_values(geometry: &mut ShapeGeometry, visit: &mut TimelineVisit<'_>) 
                 &mut shape.rotation_degrees,
             );
         }
-        ShapeGeometry::Path(shape) => visit("ShapeGeometry[path].path", &mut shape.path),
+        ShapeGeometry::Path(shape) => visit("ShapeGeometry[path].path", shape),
     }
 }
 

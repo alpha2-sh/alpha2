@@ -34,6 +34,10 @@ fn frame_bytes(frame: &DecodedVideoFrame) -> u64 {
 /// How far before a frame a backward read first looks for earlier frames, in ticks (1 s).
 const FIRST_WINDOW_TICKS: i64 = 120_000;
 
+/// How far past the last forward answer a frame shown at a time is decoded to rather than
+/// sought, in ticks (2 s, about a keyframe interval).
+const DECODE_ON_TICKS: i64 = 240_000;
+
 /// Frames of one source in either direction, over a [`Decoder`].
 ///
 /// Forward reads continue the decoder after its last frame. Backward reads decode a window of
@@ -48,6 +52,9 @@ pub struct VideoReader<D> {
     window: ReverseWindow<DecodedVideoFrame>,
     /// Whether the decoder sits just after the last forward answer.
     forward_ready: bool,
+    /// The last answer to a forward read of the frame shown at a time, and the frame decoded
+    /// after it, if one was.
+    shown: Option<(Arc<DecodedVideoFrame>, Option<DecodedVideoFrame>)>,
 }
 
 impl<D: Decoder> VideoReader<D> {
@@ -60,6 +67,7 @@ impl<D: Decoder> VideoReader<D> {
             generation: 0,
             window: ReverseWindow::new(REVERSE_WINDOW_BYTES),
             forward_ready: false,
+            shown: None,
         }
     }
 
@@ -108,14 +116,30 @@ impl<D: Decoder> VideoReader<D> {
         from: FrameFrom,
         direction: Direction,
     ) -> Result<Option<Arc<DecodedVideoFrame>>, DecodeError> {
+        let shown = match (from, direction, self.shown.take()) {
+            (FrameFrom::Start(time), Direction::Forward, Some((last, ahead)))
+                if self.forward_ready
+                    && last.pts <= time
+                    && time.ticks() - last.pts.ticks() <= DECODE_ON_TICKS =>
+            {
+                return self.decode_on(time, last, ahead);
+            }
+            (_, _, shown) => shown,
+        };
         match (from, direction) {
             (FrameFrom::Start(time), _) => {
                 self.window = ReverseWindow::new(REVERSE_WINDOW_BYTES);
-                let frame = self.seek(time)?;
+                let frame = self.seek(time)?.map(Arc::new);
                 self.forward_ready = frame.is_some();
-                Ok(frame.map(Arc::new))
+                if direction == Direction::Forward {
+                    self.shown = frame.as_ref().map(|frame| (Arc::clone(frame), None));
+                }
+                Ok(frame)
             }
             (FrameFrom::After(pts), Direction::Forward) => {
+                if shown.is_some_and(|(_, ahead)| ahead.is_some()) {
+                    self.forward_ready = false;
+                }
                 if !self.forward_ready {
                     // Position after `pts` again: the frame shown at it, then the next.
                     if self.seek(pts)?.is_none() {
@@ -140,6 +164,35 @@ impl<D: Decoder> VideoReader<D> {
                 Ok(self.window.take_before(pts, frame_bytes))
             }
         }
+    }
+
+    /// The frame shown at `time`, decoding on from `answer`, the last forward answer, and `ahead`,
+    /// the frame decoded after it.
+    fn decode_on(
+        &mut self,
+        time: MediaTime,
+        mut answer: Arc<DecodedVideoFrame>,
+        mut ahead: Option<DecodedVideoFrame>,
+    ) -> Result<Option<Arc<DecodedVideoFrame>>, DecodeError> {
+        loop {
+            let next = match ahead.take() {
+                Some(frame) => Some(frame),
+                None => self.next_decoded()?,
+            };
+            match next {
+                Some(frame) if frame.pts > time => {
+                    ahead = Some(frame);
+                    break;
+                }
+                Some(frame) => answer = Arc::new(frame),
+                None => {
+                    self.forward_ready = false;
+                    break;
+                }
+            }
+        }
+        self.shown = Some((Arc::clone(&answer), ahead));
+        Ok(Some(answer))
     }
 
     /// Decodes the frames before `pts`, as many as [`REVERSE_WINDOW_BYTES`] holds, widening the

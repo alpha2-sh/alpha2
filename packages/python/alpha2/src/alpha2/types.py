@@ -121,7 +121,7 @@ MAX_DATA_SCALAR = 1000000000
 MAX_DATA_SCALE = 1000
 """Mirrors `alpha2_model::MAX_DATA_SCALE`."""
 
-MAX_DATA_SETS = 256
+MAX_DATA_SETS = 1024
 """Mirrors `alpha2_model::MAX_DATA_SETS`."""
 
 MAX_DATA_VALUES = 4000000
@@ -473,6 +473,9 @@ COLOR_RANGE_VALUES: tuple[ColorRange, ...] = ("limited", "full")
 DATA_INTERPOLATION_VALUES: tuple[DataInterpolation, ...] = ("hold", "linear")
 """Every `DataInterpolation`, in the model's order."""
 
+DATA_MEASURE_VALUES: tuple[DataMeasure, ...] = ("position", "extent")
+"""Every `DataMeasure`, in the model's order."""
+
 DATA_SPACE_VALUES: tuple[DataSpace, ...] = ("picture", "canvas")
 """Every `DataSpace`, in the model's order."""
 
@@ -667,6 +670,10 @@ class AnimatedData(TypedDict):
     """The channel followed."""
     data: DataSetId
     """The data set, a `points` or `scalars` one."""
+    measure: NotRequired[DataMeasure]
+    """Whether a point is read as a position or as a width and height (points only; an extent
+    takes no `offset`).
+    """
     mode: Literal["data"]
     offset: NotRequired[list[float] | None]
     """`[x, y]` added after the space mapping, in that space's normalized units (points only)."""
@@ -684,6 +691,51 @@ Animated: TypeAlias = "AnimatedConstant[T] | AnimatedKeyframes[T] | AnimatedSpli
 """A value that is constant, controlled by sorted keyframes, split into one animated number per
 component, or following a data set.
 """
+
+
+class AnimatedPathConstant(TypedDict):
+    """A value without animation."""
+
+    mode: Literal["constant"]
+    value: Path
+    """Value used at every timestamp."""
+
+
+class AnimatedPathKeyframes(TypedDict):
+    """Values evaluated from their keyframe sequence."""
+
+    after: NotRequired[ExtrapolationWithoutOffset]
+    """What the value does after the last keyframe."""
+    before: NotRequired[ExtrapolationWithoutOffset]
+    """What the value does before the first keyframe."""
+    keyframes: list[Keyframe[Path]]
+    """Strictly ascending keyframes."""
+    mode: Literal["keyframes"]
+
+
+class AnimatedPathData(TypedDict):
+    """A path that follows channels of a `points` data set at render time, one vertex per channel
+    joined by straight segments: the `data` mode of a mask's path geometry.
+
+    Each vertex reads its channel as a position bound with the same `data`, `via` and `space`
+    would, so it holds through lost samples and follows the reader's time map.
+    """
+
+    channels: list[str]
+    """The vertices' channels in order, distinct."""
+    closed: NotRequired[bool]
+    """Whether a segment joins the last vertex back to the first."""
+    data: DataSetId
+    """The data set, a `points` one."""
+    mode: Literal["data"]
+    space: NotRequired[DataSpace | None]
+    """Where the vertices are read, as for a point."""
+    via: NotRequired[DataVia | None]
+    """The reader whose time map gives source time, as for a point."""
+
+
+AnimatedPath: TypeAlias = "AnimatedPathConstant | AnimatedPathKeyframes | AnimatedPathData"
+"""A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex."""
 
 
 class AnimatedPointConstant(TypedDict):
@@ -762,6 +814,10 @@ class AnimatedPointData(TypedDict):
     """The channel followed."""
     data: DataSetId
     """The data set, a `points` or `scalars` one."""
+    measure: NotRequired[DataMeasure]
+    """Whether a point is read as a position or as a width and height (points only; an extent
+    takes no `offset`).
+    """
     mode: Literal["data"]
     offset: NotRequired[list[float] | None]
     """`[x, y]` added after the space mapping, in that space's normalized units (points only)."""
@@ -1525,6 +1581,10 @@ class DataInterval(TypedDict):
     """When it starts, in ticks on the anchor's clock."""
 
 
+DataMeasure: TypeAlias = Literal["position", "extent"]
+"""What a bound point is read as."""
+
+
 class DataRemap(TypedDict):
     """A linear map from `input` to `output`, clamped to `output`."""
 
@@ -1681,8 +1741,12 @@ class DataViaVariant1(TypedDict):
 
 
 class DataViaVariant2(TypedDict):
-    """A `media` node of the same composition reading the anchor's source; its start plus the
-    composition time gives source time.
+    """A `media` node of the same composition reading the anchor's source, whose start plus the
+    composition time, or whose time map, gives source time; or the composition's `clip`
+    node, where every timeline clip showing the composition, directly or through groups,
+    shows the anchor's source and gives source time as that node shows it. Where no clip
+    shows the composition (a composition source) a value read through the `clip` node has
+    no samples.
     """
 
     node: NodeId
@@ -2686,8 +2750,8 @@ class NodeOpClip(TypedDict):
 
 
 class NodeOpMedia(TypedDict):
-    """Another visual source, read at `start` plus the composition time. Adds no sound to the
-    mix.
+    """Another visual source, read at `start` plus the composition time, or at the source time
+    its `time_map` names. Adds no sound to the mix.
     """
 
     frame_interpolation: NotRequired[FrameInterpolation]
@@ -2695,9 +2759,13 @@ class NodeOpMedia(TypedDict):
     source_id: SourceId
     """The source; a video, image, or generated source."""
     start: NotRequired[MediaTime]
-    """Source time shown at composition time zero. Non-negative.
+    """Source time shown at composition time zero. Non-negative; zero with a `time_map`.
 
     Default: `0`.
+    """
+    time_map: NotRequired[NodeTimeMap | None]
+    """Source time keyed over composition time, in place of `start`; for a composition
+    source, the time its composition is drawn at.
     """
     type: Literal["media"]
 
@@ -2883,6 +2951,22 @@ NodeOp: TypeAlias = "NodeOpClip | NodeOpMedia | NodeOpGenerator | NodeOpEffect |
 
 Animated settings are keyed in composition time (see `ClipComposition`).
 """
+
+
+class NodeTimeMap(TypedDict):
+    """Source time keyed over composition time: a media node's time remap.
+
+    Linear keys give a speed, a hold key a freeze, a `repeat` end a loop, and falling source
+    times reverse play. The node shows the curve's value rounded down to a tick and held at
+    zero or later; a value bound to data read through the node follows the curve too.
+    """
+
+    after: NotRequired[Extrapolation]
+    """What the curve does from the last keyframe on."""
+    before: NotRequired[Extrapolation]
+    """What the curve does before the first keyframe."""
+    keyframes: list[TimeKeyframe]
+    """1 to `MAX_KEYFRAMES` keyframes, strictly ascending in time."""
 
 
 Orient: TypeAlias = Literal["none", "path"]
@@ -3301,7 +3385,7 @@ class ShapeGeometryPolystar(TypedDict):
 class ShapeGeometryPath(TypedDict):
     """A Bezier path."""
 
-    path: Keyframed[Path]
+    path: AnimatedPath
     """The path."""
     type: Literal["path"]
 
@@ -3402,7 +3486,7 @@ class ShapeItemPolystar(TypedDict):
 class ShapeItemPath(TypedDict):
     """A Bezier path."""
 
-    path: Keyframed[Path]
+    path: AnimatedPath
     """The path."""
     type: Literal["path"]
 
@@ -4182,9 +4266,11 @@ class TimeKeyframe(TypedDict):
     `arrive` are in ticks of source time.
     """
     source_time: MediaTime
-    """Source time shown at `time`; from the start of the clip's source range to its end."""
+    """Source time shown at `time`: on a clip from the start of its source range to its end, on
+    a media node zero or later.
+    """
     time: MediaTime
-    """Timeline time of this value."""
+    """Time of this value: timeline time on a clip, composition time on a media node."""
 
 
 class TimeMapForward(TypedDict):

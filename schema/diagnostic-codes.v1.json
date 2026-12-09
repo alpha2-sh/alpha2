@@ -379,6 +379,11 @@
     "severity": "error",
     "summary": "A media node names an absent source or one that is not visual."
   },
+  "model.invalid_node_time_map": {
+    "level": 1,
+    "severity": "error",
+    "summary": "A media node's time map cannot be played: a `start` beside it, or unusable keyframes."
+  },
   "model.invalid_provider": {
     "level": 1,
     "severity": "error",

@@ -114,7 +114,7 @@ export const MAX_DATA_SCALAR = 1000000000;
 export const MAX_DATA_SCALE = 1000;
 
 /** Mirrors `alpha2_model::MAX_DATA_SETS`. */
-export const MAX_DATA_SETS = 256;
+export const MAX_DATA_SETS = 1024;
 
 /** Mirrors `alpha2_model::MAX_DATA_VALUES`. */
 export const MAX_DATA_VALUES = 4000000;
@@ -520,6 +520,12 @@ export const DATA_INTERPOLATION_VALUES: readonly DataInterpolation[] = [
   "linear",
 ];
 
+/** Every {@link DataMeasure}, in the model's order. */
+export const DATA_MEASURE_VALUES: readonly DataMeasure[] = [
+  "position",
+  "extent",
+];
+
 /** Every {@link DataSpace}, in the model's order. */
 export const DATA_SPACE_VALUES: readonly DataSpace[] = ["picture", "canvas"];
 
@@ -905,6 +911,11 @@ export type Animated<T> =
        */
       readonly data: DataSetId;
       /**
+       * Whether a point is read as a position or as a width and height (points only; an extent
+       * takes no `offset`).
+       */
+      readonly measure?: DataMeasure;
+      /**
        * A channel of a data set, followed at render time.
        */
       readonly mode: "data";
@@ -923,6 +934,69 @@ export type Animated<T> =
       /**
        * The reader whose time map gives source time: required for a source-anchored set,
        * forbidden for a timeline-anchored one.
+       */
+      readonly via?: DataVia | null;
+    };
+
+/**
+ * A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.
+ */
+export type AnimatedPath =
+  | {
+      /**
+       * A value without animation.
+       */
+      readonly mode: "constant";
+      /**
+       * Value used at every timestamp.
+       */
+      readonly value: Path;
+    }
+  | {
+      /**
+       * What the value does after the last keyframe.
+       */
+      readonly after?: ExtrapolationWithoutOffset;
+      /**
+       * What the value does before the first keyframe.
+       */
+      readonly before?: ExtrapolationWithoutOffset;
+      /**
+       * Strictly ascending keyframes.
+       */
+      readonly keyframes: readonly Keyframe<Path>[];
+      /**
+       * Values evaluated from their keyframe sequence.
+       */
+      readonly mode: "keyframes";
+    }
+  | {
+      /**
+       * The vertices' channels in order, distinct.
+       */
+      readonly channels: readonly string[];
+      /**
+       * Whether a segment joins the last vertex back to the first.
+       */
+      readonly closed?: boolean;
+      /**
+       * The data set, a `points` one.
+       */
+      readonly data: DataSetId;
+      /**
+       * A path that follows channels of a `points` data set at render time, one vertex per channel
+       * joined by straight segments: the `data` mode of a mask's path geometry.
+       *
+       * Each vertex reads its channel as a position bound with the same `data`, `via` and `space`
+       * would, so it holds through lost samples and follows the reader's time map.
+       */
+      readonly mode: "data";
+      /**
+       * Where the vertices are read, as for a point.
+       */
+      readonly space?: DataSpace | null;
+      /**
+       * The reader whose time map gives source time, as for a point.
        */
       readonly via?: DataVia | null;
     };
@@ -1022,6 +1096,11 @@ export type AnimatedPoint =
        * The data set, a `points` or `scalars` one.
        */
       readonly data: DataSetId;
+      /**
+       * Whether a point is read as a position or as a width and height (points only; an extent
+       * takes no `offset`).
+       */
+      readonly measure?: DataMeasure;
       /**
        * A channel of a data set, followed at render time.
        */
@@ -2002,6 +2081,11 @@ export interface DataInterval {
    */
   readonly start: MediaTime;
 }
+
+/**
+ * What a bound point is read as.
+ */
+export type DataMeasure = "position" | "extent";
 
 /**
  * A linear map from `input` to `output`, clamped to `output`.
@@ -3564,14 +3648,19 @@ export type NodeOp =
        */
       readonly source_id: SourceId;
       /**
-       * Source time shown at composition time zero. Non-negative.
+       * Source time shown at composition time zero. Non-negative; zero with a `time_map`.
        *
        * @defaultValue `0`
        */
       readonly start?: MediaTime;
       /**
-       * Another visual source, read at `start` plus the composition time. Adds no sound to the
-       * mix.
+       * Source time keyed over composition time, in place of `start`; for a composition
+       * source, the time its composition is drawn at.
+       */
+      readonly time_map?: NodeTimeMap | null;
+      /**
+       * Another visual source, read at `start` plus the composition time, or at the source time
+       * its `time_map` names. Adds no sound to the mix.
        */
       readonly type: "media";
     }
@@ -3791,6 +3880,28 @@ export type NodeOp =
        */
       readonly type: "time_offset";
     };
+
+/**
+ * Source time keyed over composition time: a media node's time remap.
+ *
+ * Linear keys give a speed, a hold key a freeze, a `repeat` end a loop, and falling source
+ * times reverse play. The node shows the curve's value rounded down to a tick and held at
+ * zero or later; a value bound to data read through the node follows the curve too.
+ */
+export interface NodeTimeMap {
+  /**
+   * What the curve does from the last keyframe on.
+   */
+  readonly after?: Extrapolation;
+  /**
+   * What the curve does before the first keyframe.
+   */
+  readonly before?: Extrapolation;
+  /**
+   * 1 to `MAX_KEYFRAMES` keyframes, strictly ascending in time.
+   */
+  readonly keyframes: readonly TimeKeyframe[];
+}
 
 /**
  * How a transform turns with its position.
@@ -4324,7 +4435,7 @@ export type ShapeGeometry =
       /**
        * The path.
        */
-      readonly path: Keyframed<Path>;
+      readonly path: AnimatedPath;
       /**
        * A Bezier path.
        */
@@ -4456,7 +4567,7 @@ export type ShapeItem =
       /**
        * The path.
        */
-      readonly path: Keyframed<Path>;
+      readonly path: AnimatedPath;
       /**
        * A Bezier path.
        */
@@ -5468,11 +5579,12 @@ export interface TimeKeyframe {
    */
   readonly interpolation: Interpolation;
   /**
-   * Source time shown at `time`; from the start of the clip's source range to its end.
+   * Source time shown at `time`: on a clip from the start of its source range to its end, on
+   * a media node zero or later.
    */
   readonly source_time: MediaTime;
   /**
-   * Timeline time of this value.
+   * Time of this value: timeline time on a clip, composition time on a media node.
    */
   readonly time: MediaTime;
 }

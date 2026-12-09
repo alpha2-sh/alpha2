@@ -378,7 +378,7 @@ pub struct RunContext {
     pub video: Option<(u32, VideoFormat)>,
     /// For audio, the rate, channel layout and block size.
     pub audio: Option<(u32, AudioChannels, u32)>,
-    /// For timeline frames, their rate.
+    /// For timeline frames, their rate; for source frames read on a grid, the grid's rate.
     pub frame_rate: Option<FrameRate>,
 }
 
@@ -388,6 +388,7 @@ enum Input {
         source: SourceId,
         size: u32,
         format: VideoFormat,
+        grid: Option<FrameRate>,
     },
     TimelineVideo {
         size: u32,
@@ -641,18 +642,12 @@ impl ExtractSession {
                     return Err(RequestError::InvalidSize);
                 }
                 match source {
-                    Some(source) => {
-                        if read.frame_rate.is_some() {
-                            return Err(RequestError::InvalidInput(
-                                "source input takes no frame_rate".to_owned(),
-                            ));
-                        }
-                        Input::SourceVideo {
-                            source,
-                            size,
-                            format: *format,
-                        }
-                    }
+                    Some(source) => Input::SourceVideo {
+                        source,
+                        size,
+                        format: *format,
+                        grid: read.frame_rate,
+                    },
                     None => Input::TimelineVideo {
                         size,
                         format: *format,
@@ -773,7 +768,9 @@ impl ExtractSession {
     #[must_use]
     pub fn context(&self) -> RunContext {
         let (video, audio, frame_rate) = match &self.input {
-            Input::SourceVideo { size, format, .. } => (Some((*size, *format)), None, None),
+            Input::SourceVideo {
+                size, format, grid, ..
+            } => (Some((*size, *format)), None, *grid),
             Input::TimelineVideo { size, format, rate } => {
                 (Some((*size, *format)), None, Some(*rate))
             }
@@ -847,8 +844,11 @@ impl ExtractSession {
     fn pass_total(&self, pass: usize) -> Option<u64> {
         let Pass { start, direction } = self.passes[pass];
         match &self.input {
-            Input::SourceVideo { .. } => None,
-            Input::TimelineVideo { rate, .. } => {
+            Input::SourceVideo { grid: None, .. } => None,
+            Input::SourceVideo {
+                grid: Some(rate), ..
+            }
+            | Input::TimelineVideo { rate, .. } => {
                 let (first, last) = timeline_frames(self.range(), *rate)?;
                 let at = start_frame(start, *rate, first, last)?;
                 let count = match direction {
@@ -951,6 +951,21 @@ impl ExtractSession {
         }
     }
 
+    /// The grid time at `cursor` of source frames read at `rate`, or `None` when its pass has
+    /// ended.
+    fn grid_time(&self, cursor: Cursor, rate: FrameRate) -> Option<MediaTime> {
+        let Pass { start, .. } = self.passes[cursor.pass];
+        let (first, last) = timeline_frames(self.range(), rate)?;
+        let frame = match cursor.position {
+            Some(frame) => frame,
+            None => start_frame(start, rate, first, last)?,
+        };
+        if frame < first || frame >= last {
+            return None;
+        }
+        rate.frame_start(frame)
+    }
+
     /// The need at `cursor`, or `None` when its pass has ended.
     fn need_at(&self, cursor: Cursor) -> Option<Need> {
         let Pass { start, direction } = self.passes[cursor.pass];
@@ -959,6 +974,19 @@ impl ExtractSession {
                 source,
                 size,
                 format,
+                grid: Some(rate),
+            } => Some(Need::SourceFrame {
+                source: source.clone(),
+                from: FrameFrom::Start(self.grid_time(cursor, *rate)?),
+                direction,
+                size: *size,
+                format: *format,
+            }),
+            Input::SourceVideo {
+                source,
+                size,
+                format,
+                grid: None,
             } => {
                 if cursor.position == Some(i64::MIN) {
                     return None;
@@ -1111,32 +1139,7 @@ impl ExtractSession {
                 ));
             }
         }
-        let range = self.range();
-        // Which frames are shown inside the range, and when a pass ends.
-        let (deliver, next) = match &self.input {
-            Input::SourceVideo { .. } => match direction {
-                Direction::Forward => {
-                    if frame.pts >= range.end() {
-                        (false, Some(i64::MIN))
-                    } else {
-                        (true, Some(frame.pts.ticks()))
-                    }
-                }
-                Direction::Backward => {
-                    let last = frame.pts <= range.start();
-                    (true, Some(if last { i64::MIN } else { frame.pts.ticks() }))
-                }
-            },
-            Input::TimelineVideo { rate, .. } => {
-                let frame_index = rate.frame_at_or_before(frame.pts);
-                let step = match direction {
-                    Direction::Forward => 1,
-                    Direction::Backward => -1,
-                };
-                (true, frame_index.map(|index| index + step))
-            }
-            _ => unreachable!("a frame need comes only from video input"),
-        };
+        let (deliver, next) = self.placement(frame.pts, from, direction);
         if !deliver {
             self.phase = Phase::Running(Cursor {
                 pass: cursor.pass,
@@ -1174,6 +1177,51 @@ impl ExtractSession {
             delivery,
         );
         Ok(())
+    }
+
+    /// Whether a supplied frame at `pts`, answering a need `from`, is delivered, and where the
+    /// pass continues after it: which frames are shown inside the range, and when a pass ends.
+    fn placement(
+        &self,
+        pts: MediaTime,
+        from: Option<FrameFrom>,
+        direction: Direction,
+    ) -> (bool, Option<i64>) {
+        let range = self.range();
+        match &self.input {
+            Input::SourceVideo {
+                grid: Some(rate), ..
+            } => match from {
+                _ if pts >= range.end() => (false, Some(i64::MIN)),
+                Some(FrameFrom::Start(time)) => (
+                    self.delivered != Some(pts),
+                    next_grid_frame(*rate, time, pts, direction).or(Some(i64::MIN)),
+                ),
+                _ => unreachable!("a grid need starts at its grid time"),
+            },
+            Input::SourceVideo { .. } => match direction {
+                Direction::Forward => {
+                    if pts >= range.end() {
+                        (false, Some(i64::MIN))
+                    } else {
+                        (true, Some(pts.ticks()))
+                    }
+                }
+                Direction::Backward => {
+                    let last = pts <= range.start();
+                    (true, Some(if last { i64::MIN } else { pts.ticks() }))
+                }
+            },
+            Input::TimelineVideo { rate, .. } => {
+                let frame_index = rate.frame_at_or_before(pts);
+                let step = match direction {
+                    Direction::Forward => 1,
+                    Direction::Backward => -1,
+                };
+                (true, frame_index.map(|index| index + step))
+            }
+            _ => unreachable!("a frame need comes only from video input"),
+        }
     }
 
     /// Answers an outstanding source-frame need: no such frame exists, so the pass ends.
@@ -1598,6 +1646,35 @@ fn timeline_frames(range: TimeRange, rate: FrameRate) -> Option<(i64, i64)> {
     };
     let last = rate.frame_at_or_before(MediaTime(range.end().ticks() - 1))? + 1;
     Some((first, last.max(first)))
+}
+
+/// The grid frame after the one at `asked` in the pass direction at which the source shows a
+/// frame other than the one at `shown`, the frame shown at `asked`.
+fn next_grid_frame(
+    rate: FrameRate,
+    asked: MediaTime,
+    shown: MediaTime,
+    direction: Direction,
+) -> Option<i64> {
+    let asked = rate.frame_at_or_before(asked)?;
+    Some(match direction {
+        Direction::Forward => {
+            let at_or_after = rate.frame_at_or_before(shown).map_or(asked + 1, |frame| {
+                if rate.frame_start(frame) == Some(shown) {
+                    frame
+                } else {
+                    frame + 1
+                }
+            });
+            (asked + 1).max(at_or_after)
+        }
+        Direction::Backward => {
+            let before = rate
+                .frame_at_or_before(MediaTime(shown.ticks() - 1))
+                .unwrap_or(i64::MIN);
+            (asked - 1).min(before)
+        }
+    })
 }
 
 /// The frame a pass starting at `start` begins with, the one shown there, kept in `[first, last)`.

@@ -2182,6 +2182,7 @@ impl<'a> Context<'a> {
                 } else {
                     clip.frame_interpolation
                 },
+                time_map: None,
             })
         };
         let mut node = picture.clone();
@@ -3970,6 +3971,7 @@ impl Placement {
                 rotation_degrees: animated(rotation, clip),
             }),
             GeometryPrim::Path(path) => ShapeGeometry::Path(PathGeometry {
+                data: None,
                 path: constant(self.path(path)),
             }),
         }

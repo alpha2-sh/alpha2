@@ -65,6 +65,116 @@
         }
       ]
     },
+    "AnimatedPath": {
+      "description": "A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A value without animation.",
+          "properties": {
+            "mode": {
+              "const": "constant",
+              "type": "string"
+            },
+            "value": {
+              "$ref": "#/$defs/Path",
+              "description": "Value used at every timestamp."
+            }
+          },
+          "required": [
+            "mode",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Values evaluated from their keyframe sequence.",
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does after the last keyframe."
+            },
+            "before": {
+              "$ref": "#/$defs/ExtrapolationWithoutOffset",
+              "description": "What the value does before the first keyframe."
+            },
+            "keyframes": {
+              "description": "Strictly ascending keyframes.",
+              "items": {
+                "$ref": "#/$defs/Keyframe_Path"
+              },
+              "maxItems": 100000,
+              "type": "array"
+            },
+            "mode": {
+              "const": "keyframes",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mode",
+            "keyframes"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A path that follows channels of a `points` data set at render time, one vertex per channel\njoined by straight segments: the `data` mode of a mask's path geometry.\n\nEach vertex reads its channel as a position bound with the same `data`, `via` and `space`\nwould, so it holds through lost samples and follows the reader's time map.",
+          "properties": {
+            "channels": {
+              "description": "The vertices' channels in order, distinct.",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 64,
+              "minItems": 3,
+              "type": "array"
+            },
+            "closed": {
+              "description": "Whether a segment joins the last vertex back to the first.",
+              "type": "boolean"
+            },
+            "data": {
+              "$ref": "#/$defs/DataSetId",
+              "description": "The data set, a `points` one."
+            },
+            "mode": {
+              "const": "data",
+              "type": "string"
+            },
+            "space": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DataSpace"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Where the vertices are read, as for a point."
+            },
+            "via": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DataVia"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The reader whose time map gives source time, as for a point."
+            }
+          },
+          "required": [
+            "mode",
+            "data",
+            "channels"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "AnimatedPoint": {
       "description": "A position that can move along curves between its keyframes.\n\nIts JSON is an `Animated<Vec2>` plus optional spatial tangents per keyframe. With them,\nthe value travels the cubic Bezier through this keyframe's `out_tangent` and the next's\n`in_tangent`, at the speed its timing curve sets along the arc length. Without them it\nmoves in a straight line.",
       "oneOf": [
@@ -212,6 +322,10 @@
             "data": {
               "$ref": "#/$defs/DataSetId",
               "description": "The data set, a `points` or `scalars` one."
+            },
+            "measure": {
+              "$ref": "#/$defs/DataMeasure",
+              "description": "Whether a point is read as a position or as a width and height (points only; an extent\ntakes no `offset`)."
             },
             "mode": {
               "const": "data",
@@ -362,6 +476,10 @@
               "$ref": "#/$defs/DataSetId",
               "description": "The data set, a `points` or `scalars` one."
             },
+            "measure": {
+              "$ref": "#/$defs/DataMeasure",
+              "description": "Whether a point is read as a position or as a width and height (points only; an extent\ntakes no `offset`)."
+            },
             "mode": {
               "const": "data",
               "type": "string"
@@ -511,6 +629,10 @@
               "$ref": "#/$defs/DataSetId",
               "description": "The data set, a `points` or `scalars` one."
             },
+            "measure": {
+              "$ref": "#/$defs/DataMeasure",
+              "description": "Whether a point is read as a position or as a width and height (points only; an extent\ntakes no `offset`)."
+            },
             "mode": {
               "const": "data",
               "type": "string"
@@ -636,6 +758,10 @@
             "data": {
               "$ref": "#/$defs/DataSetId",
               "description": "The data set, a `points` or `scalars` one."
+            },
+            "measure": {
+              "$ref": "#/$defs/DataMeasure",
+              "description": "Whether a point is read as a position or as a width and height (points only; an extent\ntakes no `offset`)."
             },
             "mode": {
               "const": "data",
@@ -2222,6 +2348,21 @@
       ],
       "type": "object"
     },
+    "DataMeasure": {
+      "description": "What a bound point is read as.",
+      "oneOf": [
+        {
+          "const": "position",
+          "description": "A position, mapped into its space with the space's scale and translation.",
+          "type": "string"
+        },
+        {
+          "const": "extent",
+          "description": "A width and height, mapped with the space's scale only: the contained picture's size,\nand with `space: canvas` through a clip also the absolute scale of the clip's correction\nand visual. Never rotated; a rotation follows its own channel.",
+          "type": "string"
+        }
+      ]
+    },
     "DataRemap": {
       "additionalProperties": false,
       "description": "A linear map from `input` to `output`, clamped to `output`.",
@@ -2653,7 +2794,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "A `media` node of the same composition reading the anchor's source; its start plus the\ncomposition time gives source time.",
+          "description": "A `media` node of the same composition reading the anchor's source, whose start plus the\ncomposition time, or whose time map, gives source time; or the composition's `clip`\nnode, where every timeline clip showing the composition, directly or through groups,\nshows the anchor's source and gives source time as that node shows it. Where no clip\nshows the composition (a composition source) a value read through the `clip` node has\nno samples.",
           "properties": {
             "node": {
               "$ref": "#/$defs/NodeId"
@@ -4394,61 +4535,6 @@
         }
       ]
     },
-    "Keyframed_Path": {
-      "description": "A value that is constant or controlled by sorted keyframes.",
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "description": "A value without animation.",
-          "properties": {
-            "mode": {
-              "const": "constant",
-              "type": "string"
-            },
-            "value": {
-              "$ref": "#/$defs/Path",
-              "description": "Value used at every timestamp."
-            }
-          },
-          "required": [
-            "mode",
-            "value"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "description": "Values evaluated from their keyframe sequence.",
-          "properties": {
-            "after": {
-              "$ref": "#/$defs/ExtrapolationWithoutOffset",
-              "description": "What the value does after the last keyframe."
-            },
-            "before": {
-              "$ref": "#/$defs/ExtrapolationWithoutOffset",
-              "description": "What the value does before the first keyframe."
-            },
-            "keyframes": {
-              "description": "Strictly ascending keyframes.",
-              "items": {
-                "$ref": "#/$defs/Keyframe_Path"
-              },
-              "maxItems": 100000,
-              "type": "array"
-            },
-            "mode": {
-              "const": "keyframes",
-              "type": "string"
-            }
-          },
-          "required": [
-            "mode",
-            "keyframes"
-          ],
-          "type": "object"
-        }
-      ]
-    },
     "Keyframed_Rgba": {
       "description": "A value that is constant or controlled by sorted keyframes.",
       "oneOf": [
@@ -6130,7 +6216,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Another visual source, read at `start` plus the composition time. Adds no sound to the\nmix.",
+          "description": "Another visual source, read at `start` plus the composition time, or at the source time\nits `time_map` names. Adds no sound to the mix.",
           "properties": {
             "frame_interpolation": {
               "$ref": "#/$defs/FrameInterpolation",
@@ -6143,7 +6229,18 @@
             "start": {
               "$ref": "#/$defs/MediaTime",
               "default": 0,
-              "description": "Source time shown at composition time zero. Non-negative."
+              "description": "Source time shown at composition time zero. Non-negative; zero with a `time_map`."
+            },
+            "time_map": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeTimeMap"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Source time keyed over composition time, in place of `start`; for a composition\nsource, the time its composition is drawn at."
             },
             "type": {
               "const": "media",
@@ -6586,6 +6683,32 @@
           "type": "object"
         }
       ]
+    },
+    "NodeTimeMap": {
+      "additionalProperties": false,
+      "description": "Source time keyed over composition time: a media node's time remap.\n\nLinear keys give a speed, a hold key a freeze, a `repeat` end a loop, and falling source\ntimes reverse play. The node shows the curve's value rounded down to a tick and held at\nzero or later; a value bound to data read through the node follows the curve too.",
+      "properties": {
+        "after": {
+          "$ref": "#/$defs/Extrapolation",
+          "description": "What the curve does from the last keyframe on."
+        },
+        "before": {
+          "$ref": "#/$defs/Extrapolation",
+          "description": "What the curve does before the first keyframe."
+        },
+        "keyframes": {
+          "description": "1 to [`MAX_KEYFRAMES`] keyframes, strictly ascending in time.",
+          "items": {
+            "$ref": "#/$defs/TimeKeyframe"
+          },
+          "maxItems": 100000,
+          "type": "array"
+        }
+      },
+      "required": [
+        "keyframes"
+      ],
+      "type": "object"
     },
     "Orient": {
       "description": "How a transform turns with its position.",
@@ -7457,7 +7580,7 @@
           "description": "A Bezier path.",
           "properties": {
             "path": {
-              "$ref": "#/$defs/Keyframed_Path",
+              "$ref": "#/$defs/AnimatedPath",
               "description": "The path."
             },
             "type": {
@@ -7677,7 +7800,7 @@
           "description": "A Bezier path.",
           "properties": {
             "path": {
-              "$ref": "#/$defs/Keyframed_Path",
+              "$ref": "#/$defs/AnimatedPath",
               "description": "The path."
             },
             "type": {
@@ -9292,11 +9415,11 @@
         },
         "source_time": {
           "$ref": "#/$defs/MediaTime",
-          "description": "Source time shown at `time`; from the start of the clip's source range to its end."
+          "description": "Source time shown at `time`: on a clip from the start of its source range to its end, on\na media node zero or later."
         },
         "time": {
           "$ref": "#/$defs/MediaTime",
-          "description": "Timeline time of this value."
+          "description": "Time of this value: timeline time on a clip, composition time on a media node."
         }
       },
       "required": [
@@ -9962,7 +10085,7 @@
       "items": {
         "$ref": "#/$defs/DataSet"
       },
-      "maxItems": 256,
+      "maxItems": 1024,
       "type": "array"
     },
     "effect_resources": {

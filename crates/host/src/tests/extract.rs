@@ -112,10 +112,17 @@ fn run_recording(serving: &mut ServeChild, id: &str) -> (Value, Vec<Value>) {
 
 /// The same run in process, with the Rust digest fixture over the host-core reader.
 fn in_process(end: i64) -> Vec<alpha2_model::DataSet> {
+    in_process_of(
+        VIDEO,
+        &json!({ "from": "source", "source_id": "v", "range": { "start": 0, "end": end }, "size": 64 }),
+    )
+}
+
+fn in_process_of(video: &str, input: &Value) -> Vec<alpha2_model::DataSet> {
     let project = alpha2_model::Project::from_json(&project().to_string()).expect("project");
     let request: alpha2_engine::extract::ExtractRequest = serde_json::from_value(json!({
         "extractor": "alpha2.test.digest", "version": 1,
-        "input": { "from": "source", "source_id": "v", "range": { "start": 0, "end": end }, "size": 64 },
+        "input": input,
         "outputs": { "digest": "frames" }
     }))
     .expect("request");
@@ -126,7 +133,7 @@ fn in_process(end: i64) -> Vec<alpha2_model::DataSet> {
         ),
     );
     let renderer = alpha2_render::CpuRenderer::new(1);
-    let decoder = alpha2_native::NativeDecoder::open(corpus(VIDEO)).expect("decoder");
+    let decoder = alpha2_native::NativeDecoder::open(corpus(video)).expect("decoder");
     let reader = alpha2_host_core::extract::VideoReader::new(
         decoder,
         SourceId::new("v").expect("id"),
@@ -508,4 +515,57 @@ fn an_unknown_node_is_refused_before_anything_is_decoded() {
     );
     assert_eq!(steps, 0);
     assert_eq!(serving.finish(), Some(0));
+}
+
+/// Each delivered time and its digest.
+fn digests(sets: &[alpha2_model::DataSet]) -> Vec<(i64, Vec<Option<f32>>)> {
+    let alpha2_model::DataValues::Scalars(samples) = &sets[0].values else {
+        panic!("scalars")
+    };
+    let width = samples.channels.len();
+    samples
+        .times
+        .iter()
+        .zip(samples.values.chunks(width))
+        .map(|(time, values)| (time.ticks(), values.to_vec()))
+        .collect()
+}
+
+#[test]
+fn a_source_read_at_a_frame_rate_gets_the_frame_shown_at_each_grid_time() {
+    for (video, end, rate) in [
+        (VIDEO, 60_000, (5, 1)),
+        ("vfr.mp4", 120_000, (10, 1)),
+        ("frame-index-90fps.mov", 40_000, (24_000, 1_001)),
+    ] {
+        let input = |frame_rate: Option<(u32, u32)>| {
+            let mut input = json!({ "from": "source", "source_id": "v",
+                                    "range": { "start": 0, "end": end }, "size": 64 });
+            if let Some((num, den)) = frame_rate {
+                input["frame_rate"] = json!({ "num": num, "den": den });
+            }
+            input
+        };
+        let every = digests(&in_process_of(video, &input(None)));
+        let gridded = digests(&in_process_of(video, &input(Some(rate))));
+        let rate = alpha2_time::FrameRate::new(rate.0, rate.1).expect("rate");
+        let mut expected: Vec<(i64, Vec<Option<f32>>)> = Vec::new();
+        let mut frame = 0;
+        while let Some(time) = rate.frame_start(frame).filter(|time| time.ticks() < end) {
+            let shown = every
+                .iter()
+                .rev()
+                .find(|(pts, _)| *pts <= time.ticks())
+                .unwrap_or(&every[0]);
+            if expected.last().map(|(pts, _)| *pts) != Some(shown.0) {
+                expected.push(shown.clone());
+            }
+            frame += 1;
+        }
+        assert!(
+            expected.len() > 1 && expected.len() < every.len(),
+            "{video}"
+        );
+        assert_eq!(gridded, expected, "{video}");
+    }
 }

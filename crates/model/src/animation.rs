@@ -1082,6 +1082,8 @@ pub(crate) enum Keyed<'a> {
     Times(&'a [alpha2_time::MediaTime], Extrapolation, Extrapolation),
     /// Its data binding, with the type of the value bound.
     Data(&'a DataBinding, PlaceType),
+    /// A path's binding to one `points` channel per vertex.
+    Path(&'a crate::PathBinding),
 }
 
 /// The value type a data binding sits on, which decides the kinds it can follow.
@@ -1095,6 +1097,8 @@ pub(crate) enum PlaceType {
     Scalar,
     /// An effect parameter, whose type its definition gives.
     Effect,
+    /// A path's vertex, which follows `points` data only.
+    Vertex,
     /// A type that takes no data.
     Other,
 }

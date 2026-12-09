@@ -89,6 +89,7 @@ Effect invocations and the composition graphs that build a clip's picture.
 - [`CompositionNode`](project/effects.md#compositionnode): One image operation in a `Composition`.
 - [`NodeId`](project/effects.md#nodeid): A stable identifier of a node within one composition graph.
 - [`NodeOp`](project/effects.md#nodeop): The operation of a `CompositionNode`.
+- [`NodeTimeMap`](project/effects.md#nodetimemap): Source time keyed over composition time: a media node's time remap.
 - [`MergeLayer`](project/effects.md#mergelayer): One layer of a `NodeOp::Merge`.
 
 ### [Generators, shapes and paths](project/generators.md)
@@ -103,6 +104,7 @@ Generated sources, vector shapes and paths, and the paints that fill them.
 - [`ShapeGeometry`](project/generators.md#shapegeometry): A geometry alone, as a mask's outline is.
 - [`ShapeTransform`](project/generators.md#shapetransform): A group's placement.
 - [`PolystarKind`](project/generators.md#polystarkind): What kind of figure a polystar is.
+- [`AnimatedPath`](project/generators.md#animatedpath): A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.
 - [`Path`](project/generators.md#path): One or more subpaths.
 - [`Subpath`](project/generators.md#subpath): A run of vertices joined by cubic Bezier segments.
 - [`PathVertex`](project/generators.md#pathvertex): A path vertex and its tangents.
@@ -211,6 +213,7 @@ Data sets that values follow, how they are anchored, and who made them.
 - [`DataAnchor`](project/data.md#dataanchor)
 - [`DataVia`](project/data.md#datavia): The reader whose clock maps time onto a source-anchored data set.
 - [`DataSpace`](project/data.md#dataspace): Where a bound point is read.
+- [`DataMeasure`](project/data.md#datameasure): What a bound point is read as.
 - [`DataRemap`](project/data.md#dataremap): A linear map from `input` to `output`, clamped to `output`.
 - [`DataInterpolation`](project/data.md#datainterpolation): How a sampled data set reads between its samples.
 - [`DataInterval`](project/data.md#datainterval): One timed range; `start == end` is an instant.
@@ -677,6 +680,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.invalid_node`](diagnostics/codes.md#modelinvalid_node): A node has an invalid setting: effect identity, version, parameter or value; transform, progress, opacity or mask out of range; too many merge layers or masks; or a bypass on a node without inputs.
 - [`model.invalid_node_id`](diagnostics/codes.md#modelinvalid_node_id): A node ID contains `/`, which is reserved for joining the IDs of inlined group and media nodes.
 - [`model.invalid_node_source`](diagnostics/codes.md#modelinvalid_node_source): A media node names an absent source or one that is not visual.
+- [`model.invalid_node_time_map`](diagnostics/codes.md#modelinvalid_node_time_map): A media node's time map cannot be played: a `start` beside it, or unusable keyframes.
 - [`model.invalid_provider`](diagnostics/codes.md#modelinvalid_provider): A source's provider does not fit it (wrong source kind, audio, or incoherent settings), or a generated source has one.
 - [`model.invalid_shape`](diagnostics/codes.md#modelinvalid_shape): A shapes content tree or mask outline breaks a limit, has a value out of range, or has keyframes that cannot interpolate.
 - [`model.invalid_shutter`](diagnostics/codes.md#modelinvalid_shutter): A field of the project's shutter is out of range.

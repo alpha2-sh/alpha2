@@ -418,6 +418,42 @@ fn finite_f32(value: f64) -> f32 {
     }
 }
 
+/// Samples a path geometry: its animated path as [`sample_path`] does, or the points its data
+/// form follows, one vertex per channel joined by straight segments. Each vertex is the point a
+/// position bound to its channel reads, so a lost sample holds and a vertex with no value yet sits
+/// at the origin.
+#[must_use]
+pub fn sample_path_at(
+    geometry: &alpha2_model::PathGeometry,
+    time: MediaTime,
+    context: &SampleContext<'_>,
+) -> alpha2_geometry::EvaluatedPath {
+    use alpha2_geometry::kurbo::{Point, Vec2 as Vector};
+    use alpha2_geometry::{EvaluatedPath, EvaluatedSubpath, EvaluatedVertex};
+    let Some(binding) = &geometry.data else {
+        return sample_path(&geometry.path, time);
+    };
+    let vertices = binding
+        .channels
+        .iter()
+        .map(|channel| {
+            let point =
+                crate::bound_vec2(&binding.vertex(channel), time, context).unwrap_or_default();
+            EvaluatedVertex {
+                point: Point::new(f64::from(point.x), f64::from(point.y)),
+                in_tangent: Vector::ZERO,
+                out_tangent: Vector::ZERO,
+            }
+        })
+        .collect();
+    EvaluatedPath {
+        subpaths: vec![EvaluatedSubpath {
+            closed: binding.closed,
+            vertices,
+        }],
+    }
+}
+
 /// Samples an animated path, interpolating points and tangents linearly in `f64`. Mismatched
 /// keyframe structures hold the left path.
 #[must_use]

@@ -2864,6 +2864,40 @@ function timeMapProblemOf(
   return `clip ${clipId}'s time curve plays ${reported} segments; the maximum is ${MAX_KEYFRAMES}`;
 }
 
+function nodeTimeMapProblem(
+  op: Record<string, unknown>,
+  nodeId: string,
+  compositionId: string,
+): string | undefined {
+  const map = op.time_map as Record<string, unknown>;
+  if (!Array.isArray(map.keyframes)) return undefined;
+  const node = `node ${nodeId} of composition ${compositionId}`;
+  const of = `the time map of node ${nodeId} in composition ${compositionId}`;
+  if (op.start !== undefined && op.start !== 0) {
+    return `${node} sets both start and time_map`;
+  }
+  const keys = map.keyframes as readonly unknown[];
+  if (keys.length < 1 || keys.length > MAX_KEYFRAMES) {
+    return `${of} takes 1 to ${MAX_KEYFRAMES} keyframes, not ${keys.length}`;
+  }
+  let previous: number | undefined;
+  for (const [index, key] of keys.entries()) {
+    if (!isRecord(key) || !safeInteger(key.time)) return undefined;
+    if (previous !== undefined && previous >= key.time) {
+      return `keyframe ${index} of ${of} is not after the one before it`;
+    }
+    previous = key.time;
+    if (!safeInteger(key.source_time)) return undefined;
+    if (key.source_time < 0) {
+      return `keyframe ${index} of ${of} has a negative source time`;
+    }
+    if (!validCurve(key.interpolation)) {
+      return `keyframe ${index} of ${of} has an invalid interpolation`;
+    }
+  }
+  return undefined;
+}
+
 /** Passes of a valid looping clip, rounded up, as `loop_passes`; else 0. */
 function loopPasses(clip: Record<string, unknown>): bigint {
   const map = clip.time_map;
@@ -4606,6 +4640,8 @@ const SHAPE_PROBLEM = {
   outOfRange: "has a value out of range",
   pathKeyframesDiffer: "has path keyframes that differ in structure",
   paintKeyframesDiffer: "has paint keyframes that differ in kind or stops",
+  pathDataOutsideMask: "follows data, which only a mask's path may",
+  pathRepeatsAChannel: "names a vertex's channel more than once",
 } as const;
 
 function generatorShapeIssue(generator: unknown): ShapeIssue | undefined {
@@ -5412,7 +5448,9 @@ function shapeItemIssue(
     case "ellipse":
     case "polystar":
     case "path":
-      return shapeGeometryIssue(item, at);
+      return isRecord(item.path) && item.path.mode === "data"
+        ? { at: `${at}.path`, problem: SHAPE_PROBLEM.pathDataOutsideMask }
+        : shapeGeometryIssue(item, at);
     case "fill":
       return (
         animatedPaintIssue(item.paint, `${at}.paint`) ??
@@ -5607,7 +5645,9 @@ function shapeGeometryIssue(
         )
       );
     case "path":
-      return animatedPathIssue(geometry.path, `${at}.path`);
+      return isRecord(geometry.path) && geometry.path.mode === "data"
+        ? pathDataIssue(geometry.path, `${at}.path`)
+        : animatedPathIssue(geometry.path, `${at}.path`);
     default:
       return { at, problem: SHAPE_PROBLEM.outOfRange };
   }
@@ -5667,6 +5707,16 @@ function strokeIssue(
   );
   if (!positive) return { at: patternAt, problem: SHAPE_PROBLEM.invalidDash };
   return shapeScalarIssue(dash.offset, `${at}.dash.offset`, anyValue);
+}
+
+function pathDataIssue(
+  path: Record<string, unknown>,
+  at: string,
+): ShapeIssue | undefined {
+  const channels = Array.isArray(path.channels) ? path.channels : [];
+  return new Set(channels).size === channels.length
+    ? undefined
+    : { at, problem: SHAPE_PROBLEM.pathRepeatsAChannel };
 }
 
 function pathIssue(path: unknown, at: string): ShapeIssue | undefined {
@@ -6365,6 +6415,9 @@ function compositionProblems(
           problems.push(
             `node ${nodeId} of composition ${id} cannot show source ${text(op.source_id)}`,
           );
+        } else if (isRecord(op.time_map)) {
+          const problem = nodeTimeMapProblem(op, nodeId, id);
+          if (problem !== undefined) problems.push(problem);
         } else if (op.start !== undefined && (op.start as number) < 0) {
           invalid();
         }

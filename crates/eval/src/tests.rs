@@ -129,6 +129,7 @@ fn an_adjustment_clip_needs_no_source_frame_and_reports_its_media_steps() {
                     source_id: grain.clone(),
                     start: MediaTime(500),
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             ),
             CompositionNode::new(
@@ -1266,6 +1267,7 @@ fn the_planner_finds_each_composition_and_source_in_time_linear_in_the_plans() {
                         source_id: source.clone(),
                         start: MediaTime::ZERO,
                         frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                        time_map: None,
                     },
                 ),
                 node(

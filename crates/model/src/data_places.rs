@@ -4,11 +4,12 @@
 use crate::animation::{Keyed, PlaceType, bindings_of, point_bindings_of, visit_keyed};
 use crate::{
     BindingProblem, Clip, ClipId, Composition, CompositionId, DataAnchor, DataBinding, DataKind,
-    DataOwner, DataSet, DataSetId, DataSpace, DataVia, EffectParamType, Generator, MediaKind,
-    MediaSource, ModelError, NodeOp, Project, TrackKind, VisualProperties,
+    DataMeasure, DataOwner, DataSet, DataSetId, DataSpace, DataVia, EffectParamType, Generator,
+    MediaKind, MediaSource, ModelError, NodeOp, Project, TrackKind, VisualProperties,
 };
 use alpha2_media::SourceId;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::OnceLock;
 
 /// The clock a value's keyframes are on.
 #[derive(Copy, Clone)]
@@ -27,6 +28,8 @@ enum Slot {
     Point,
     Vec2,
     Scalar,
+    /// A path's vertex.
+    Vertex,
     /// An effect parameter of a known type, or of a host effect whose type the model lacks.
     Param(Option<EffectParamType>),
     Other,
@@ -44,6 +47,8 @@ struct Places<'a> {
     clips: HashMap<&'a ClipId, (&'a Clip, TrackKind)>,
     compositions: HashMap<&'a CompositionId, &'a Composition>,
     follows: Vec<Follow<'a>>,
+    project: &'a Project,
+    shown_by: OnceLock<HashMap<&'a CompositionId, Vec<&'a Clip>>>,
 }
 
 /// Checks every data set, then every binding, correction and caption words reference.
@@ -100,6 +105,8 @@ pub(crate) fn validate_data(
             .map(|composition| (&composition.id, composition))
             .collect(),
         follows: Vec::new(),
+        project,
+        shown_by: OnceLock::new(),
     };
     places.walk_timeline(project)?;
     places.walk_compositions(project)?;
@@ -114,6 +121,7 @@ const fn slot_of(place: PlaceType) -> Slot {
         PlaceType::Vec2 => Slot::Vec2,
         PlaceType::Scalar => Slot::Scalar,
         PlaceType::Effect => Slot::Param(None),
+        PlaceType::Vertex => Slot::Vertex,
         PlaceType::Other => Slot::Other,
     }
 }
@@ -150,10 +158,14 @@ fn collect(
     walk: impl FnOnce(&mut dyn FnMut(&str, Keyed<'_>)),
 ) -> Vec<(String, DataBinding, PlaceType)> {
     let mut found = Vec::new();
-    walk(&mut |at, keyed| {
-        if let Keyed::Data(binding, place) = keyed {
-            found.push((at.to_owned(), binding.clone(), place));
-        }
+    walk(&mut |at, keyed| match keyed {
+        Keyed::Data(binding, place) => found.push((at.to_owned(), binding.clone(), place)),
+        Keyed::Path(path) => found.extend(
+            path.channels
+                .iter()
+                .map(|channel| (at.to_owned(), path.vertex(channel), PlaceType::Vertex)),
+        ),
+        Keyed::Times(..) => {}
     });
     found
 }
@@ -467,6 +479,7 @@ impl<'a> Places<'a> {
                 &[DataKind::Points, DataKind::Scalars]
             }
             Slot::Scalar | Slot::Param(Some(EffectParamType::Float)) => &[DataKind::Scalars],
+            Slot::Vertex => &[DataKind::Points],
             Slot::Param(Some(_)) | Slot::Other => {
                 return Err(refuse(BindingProblem::TypeRefusesData));
             }
@@ -493,6 +506,14 @@ impl<'a> Places<'a> {
         }
         if !points && binding.space.is_some() {
             return Err(refuse(BindingProblem::FieldNotApplicable("space")));
+        }
+        if binding.measure == DataMeasure::Extent {
+            if !points {
+                return Err(refuse(BindingProblem::FieldNotApplicable("measure")));
+            }
+            if binding.offset.is_some() {
+                return Err(refuse(BindingProblem::FieldNotApplicable("offset")));
+            }
         }
         let source = match (&set.anchor, clock) {
             (_, Clock::Picture) | (DataAnchor::Timeline, Clock::Composition(_)) => {
@@ -549,11 +570,25 @@ impl<'a> Places<'a> {
                     .nodes
                     .iter()
                     .find(|candidate| &candidate.id == node);
-                let Some(NodeOp::Media { source_id, .. }) = reads.map(|node| &node.op) else {
-                    return Err(refuse(BindingProblem::InvalidViaNode));
-                };
-                if source_id != source {
-                    return Err(refuse(BindingProblem::ViaShowsOtherSource));
+                match reads.map(|node| &node.op) {
+                    Some(NodeOp::Media { source_id, .. }) if source_id != source => {
+                        return Err(refuse(BindingProblem::ViaShowsOtherSource));
+                    }
+                    Some(NodeOp::Media { .. }) => {}
+                    Some(NodeOp::Clip {}) => {
+                        if let Some(clip) = self
+                            .shown_by()
+                            .get(&composition.id)
+                            .into_iter()
+                            .flatten()
+                            .find(|clip| &clip.source_id != source)
+                        {
+                            return Err(refuse(BindingProblem::ClipShowsOtherSource(
+                                clip.id.clone(),
+                            )));
+                        }
+                    }
+                    _ => return Err(refuse(BindingProblem::InvalidViaNode)),
                 }
                 if binding.space == Some(DataSpace::Canvas) {
                     return Err(refuse(BindingProblem::FieldNotApplicable("space")));
@@ -562,6 +597,49 @@ impl<'a> Places<'a> {
             }
             _ => Err(refuse(BindingProblem::ViaWrongReader)),
         }
+    }
+
+    /// The timeline clips showing each composition, directly or through group nodes, in
+    /// document order.
+    fn shown_by(&self) -> &HashMap<&'a CompositionId, Vec<&'a Clip>> {
+        self.shown_by.get_or_init(|| {
+            let clips: Vec<&Clip> = self
+                .project
+                .timeline
+                .tracks
+                .iter()
+                .flat_map(|track| &track.clips)
+                .collect();
+            let mut shown: HashMap<&CompositionId, BTreeSet<usize>> = HashMap::new();
+            for (index, clip) in clips.iter().enumerate() {
+                if let Some(composition) = &clip.composition {
+                    shown.entry(&composition.id).or_default().insert(index);
+                }
+            }
+            loop {
+                let mut grown = false;
+                for composition in &self.project.compositions {
+                    let Some(outer) = shown.get(&composition.id).cloned() else {
+                        continue;
+                    };
+                    for node in &composition.nodes {
+                        if let NodeOp::Group { composition, .. } = &node.op {
+                            let inner = shown.entry(composition).or_default();
+                            let before = inner.len();
+                            inner.extend(&outer);
+                            grown |= inner.len() > before;
+                        }
+                    }
+                }
+                if !grown {
+                    break;
+                }
+            }
+            shown
+                .into_iter()
+                .map(|(id, indices)| (id, indices.into_iter().map(|index| clips[index]).collect()))
+                .collect()
+        })
     }
 
     fn check_correction(

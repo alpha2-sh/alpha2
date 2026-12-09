@@ -23,6 +23,52 @@ export const PROJECT_SHAPE: unknown = {
         { const: "stretch", type: "string" },
       ],
     },
+    AnimatedPath: {
+      oneOf: [
+        {
+          additionalProperties: false,
+          properties: {
+            mode: { const: "constant", type: "string" },
+            value: { $ref: "#/$defs/Path" },
+          },
+          required: ["mode", "value"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
+            keyframes: {
+              items: { $ref: "#/$defs/Keyframe_Path" },
+              maxItems: 100000,
+              type: "array",
+            },
+            mode: { const: "keyframes", type: "string" },
+          },
+          required: ["mode", "keyframes"],
+          type: "object",
+        },
+        {
+          additionalProperties: false,
+          properties: {
+            channels: {
+              items: { type: "string" },
+              maxItems: 64,
+              minItems: 3,
+              type: "array",
+            },
+            closed: { type: "boolean" },
+            data: { $ref: "#/$defs/DataSetId" },
+            mode: { const: "data", type: "string" },
+            space: { anyOf: [{ $ref: "#/$defs/DataSpace" }, { type: "null" }] },
+            via: { anyOf: [{ $ref: "#/$defs/DataVia" }, { type: "null" }] },
+          },
+          required: ["mode", "data", "channels"],
+          type: "object",
+        },
+      ],
+    },
     AnimatedPoint: {
       oneOf: [
         {
@@ -103,6 +149,7 @@ export const PROJECT_SHAPE: unknown = {
           properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
+            measure: { $ref: "#/$defs/DataMeasure" },
             mode: { const: "data", type: "string" },
             offset: {
               items: { format: "float", type: "number" },
@@ -164,6 +211,7 @@ export const PROJECT_SHAPE: unknown = {
           properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
+            measure: { $ref: "#/$defs/DataMeasure" },
             mode: { const: "data", type: "string" },
             offset: {
               items: { format: "float", type: "number" },
@@ -225,6 +273,7 @@ export const PROJECT_SHAPE: unknown = {
           properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
+            measure: { $ref: "#/$defs/DataMeasure" },
             mode: { const: "data", type: "string" },
             offset: {
               items: { format: "float", type: "number" },
@@ -272,6 +321,7 @@ export const PROJECT_SHAPE: unknown = {
           properties: {
             channel: { type: "string" },
             data: { $ref: "#/$defs/DataSetId" },
+            measure: { $ref: "#/$defs/DataMeasure" },
             mode: { const: "data", type: "string" },
             offset: {
               items: { format: "float", type: "number" },
@@ -945,6 +995,12 @@ export const PROJECT_SHAPE: unknown = {
       },
       required: ["start", "end"],
       type: "object",
+    },
+    DataMeasure: {
+      oneOf: [
+        { const: "position", type: "string" },
+        { const: "extent", type: "string" },
+      ],
     },
     DataRemap: {
       additionalProperties: false,
@@ -1927,34 +1983,6 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
-    Keyframed_Path: {
-      oneOf: [
-        {
-          additionalProperties: false,
-          properties: {
-            mode: { const: "constant", type: "string" },
-            value: { $ref: "#/$defs/Path" },
-          },
-          required: ["mode", "value"],
-          type: "object",
-        },
-        {
-          additionalProperties: false,
-          properties: {
-            after: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
-            before: { $ref: "#/$defs/ExtrapolationWithoutOffset" },
-            keyframes: {
-              items: { $ref: "#/$defs/Keyframe_Path" },
-              maxItems: 100000,
-              type: "array",
-            },
-            mode: { const: "keyframes", type: "string" },
-          },
-          required: ["mode", "keyframes"],
-          type: "object",
-        },
-      ],
-    },
     Keyframed_Rgba: {
       oneOf: [
         {
@@ -2579,6 +2607,9 @@ export const PROJECT_SHAPE: unknown = {
             frame_interpolation: { $ref: "#/$defs/FrameInterpolation" },
             source_id: { $ref: "#/$defs/SourceId" },
             start: { $ref: "#/$defs/MediaTime", default: 0 },
+            time_map: {
+              anyOf: [{ $ref: "#/$defs/NodeTimeMap" }, { type: "null" }],
+            },
             type: { const: "media", type: "string" },
           },
           required: ["type", "source_id"],
@@ -2773,6 +2804,20 @@ export const PROJECT_SHAPE: unknown = {
           type: "object",
         },
       ],
+    },
+    NodeTimeMap: {
+      additionalProperties: false,
+      properties: {
+        after: { $ref: "#/$defs/Extrapolation" },
+        before: { $ref: "#/$defs/Extrapolation" },
+        keyframes: {
+          items: { $ref: "#/$defs/TimeKeyframe" },
+          maxItems: 100000,
+          type: "array",
+        },
+      },
+      required: ["keyframes"],
+      type: "object",
     },
     Orient: {
       oneOf: [
@@ -3157,7 +3202,7 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
-            path: { $ref: "#/$defs/Keyframed_Path" },
+            path: { $ref: "#/$defs/AnimatedPath" },
             type: { const: "path", type: "string" },
           },
           required: ["type", "path"],
@@ -3253,7 +3298,7 @@ export const PROJECT_SHAPE: unknown = {
         {
           additionalProperties: false,
           properties: {
-            path: { $ref: "#/$defs/Keyframed_Path" },
+            path: { $ref: "#/$defs/AnimatedPath" },
             type: { const: "path", type: "string" },
           },
           required: ["type", "path"],
@@ -4150,7 +4195,7 @@ export const PROJECT_SHAPE: unknown = {
     data: {
       default: [],
       items: { $ref: "#/$defs/DataSet" },
-      maxItems: 256,
+      maxItems: 1024,
       type: "array",
     },
     effect_resources: {

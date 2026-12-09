@@ -323,6 +323,7 @@
                 "Extrapolation",
                 "Keyframe",
                 "DataSetId",
+                "DataMeasure",
                 "DataRemap",
                 "DataSpace",
                 "DataVia",
@@ -343,7 +344,6 @@
                 "LayoutOffset",
                 "LayoutSize",
                 "Paint",
-                "Path",
                 "Rgba",
                 "TextContent",
                 "TextInsets",
@@ -391,6 +391,7 @@
                 "Animated",
                 "PathVertex",
                 "DataSetId",
+                "DataMeasure",
                 "DataRemap",
                 "DataSpace",
                 "DataVia"
@@ -542,6 +543,7 @@
                 "FrameInterpolation",
                 "SourceId",
                 "MediaTime",
+                "NodeTimeMap",
                 "Generator",
                 "ClipEffect",
                 "NodeId",
@@ -552,6 +554,14 @@
                 "ShapeMask",
                 "CompositionId",
                 "EffectValue"
+              ]
+            },
+            {
+              "name": "NodeTimeMap",
+              "summary": "Source time keyed over composition time: a media node's time remap.",
+              "refers_to": [
+                "Extrapolation",
+                "TimeKeyframe"
               ]
             },
             {
@@ -614,8 +624,8 @@
                 "Animated",
                 "Vec2",
                 "PolystarKind",
+                "AnimatedPath",
                 "Keyframed",
-                "Path",
                 "Paint",
                 "FillRule",
                 "LineCap",
@@ -632,8 +642,7 @@
                 "Animated",
                 "Vec2",
                 "PolystarKind",
-                "Keyframed",
-                "Path"
+                "AnimatedPath"
               ]
             },
             {
@@ -649,6 +658,18 @@
               "name": "PolystarKind",
               "summary": "What kind of figure a polystar is.",
               "refers_to": []
+            },
+            {
+              "name": "AnimatedPath",
+              "summary": "A path that is constant, controlled by sorted keyframes, or (in a mask) following one `points` channel per vertex.",
+              "refers_to": [
+                "Path",
+                "ExtrapolationWithoutOffset",
+                "Keyframe",
+                "DataSetId",
+                "DataSpace",
+                "DataVia"
+              ]
             },
             {
               "name": "Path",
@@ -1318,6 +1339,11 @@
             {
               "name": "DataSpace",
               "summary": "Where a bound point is read.",
+              "refers_to": []
+            },
+            {
+              "name": "DataMeasure",
+              "summary": "What a bound point is read as.",
               "refers_to": []
             },
             {
@@ -4303,6 +4329,11 @@
             {
               "name": "model.invalid_node_source",
               "summary": "A media node names an absent source or one that is not visual.",
+              "refers_to": []
+            },
+            {
+              "name": "model.invalid_node_time_map",
+              "summary": "A media node's time map cannot be played: a `start` beside it, or unusable keyframes.",
               "refers_to": []
             },
             {
