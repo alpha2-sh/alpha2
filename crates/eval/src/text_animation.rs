@@ -2,8 +2,8 @@
 
 use alpha2_geometry::StableHash;
 use alpha2_model::{
-    Animated, Extrapolation, Interpolation, Keyframe, RangeShape, RangeUnits, RunState,
-    TextAnimator, TextRun, TextSelector, TextUnit,
+    Animated, Easing, Extrapolation, Interpolation, Keyframe, RangeOrder, RangeShape, RangeUnits,
+    RunState, TextAnimator, TextRun, TextSelector, TextUnit,
 };
 use alpha2_time::MediaTime;
 
@@ -64,6 +64,12 @@ pub enum SampledSelector {
         shape: RangeShape,
         /// Selection scale.
         amount: f32,
+        /// Eases each unit's shaped value before `amount`.
+        easing: Easing,
+        /// The order units are counted in.
+        order: RangeOrder,
+        /// Seeds the random order.
+        seed: u32,
     },
     /// A Timing selector (its values are not animated).
     Timing {
@@ -101,6 +107,9 @@ pub fn sample_text_animators(animators: &[TextAnimator], time: MediaTime) -> Vec
                         offset,
                         shape,
                         amount,
+                        easing,
+                        order,
+                        seed,
                     } => SampledSelector::Range {
                         based_on: *based_on,
                         units: *units,
@@ -109,6 +118,9 @@ pub fn sample_text_animators(animators: &[TextAnimator], time: MediaTime) -> Vec
                         offset: sample_scalar(offset, time, &SampleContext::NONE),
                         shape: *shape,
                         amount: sample_scalar(amount, time, &SampleContext::NONE).clamp(0.0, 1.0),
+                        easing: easing.clone(),
+                        order: *order,
+                        seed: *seed,
                     },
                     TextSelector::Timing { state, ramp, sweep } => SampledSelector::Timing {
                         state: *state,
@@ -173,6 +185,9 @@ pub fn hash_sampled_animators(hash: &mut StableHash, animators: &[SampledAnimato
                 offset,
                 shape,
                 amount,
+                easing,
+                order,
+                seed,
             } => {
                 hash.u32(0);
                 hash.u32(*based_on as u32);
@@ -180,6 +195,15 @@ pub fn hash_sampled_animators(hash: &mut StableHash, animators: &[SampledAnimato
                 hash.u32(*shape as u32);
                 for value in [start, end, offset, amount] {
                     hash.f32(*value);
+                }
+                if !matches!(easing, Easing::Linear) {
+                    hash.u32(0xea5e);
+                    hash_easing(hash, easing);
+                }
+                if *order != RangeOrder::Forward {
+                    hash.u32(0x0de5);
+                    hash.u32(*order as u32);
+                    hash.u32(*seed);
                 }
             }
             SampledSelector::Timing { state, ramp, sweep } => {
@@ -221,9 +245,35 @@ pub fn hash_sampled_animators(hash: &mut StableHash, animators: &[SampledAnimato
     }
 }
 
+fn hash_easing(hash: &mut StableHash, easing: &Easing) {
+    match easing {
+        Easing::Linear => hash.u32(0),
+        Easing::CubicBezier(curve) => {
+            hash.u32(1);
+            for value in [curve.x1, curve.y1, curve.x2, curve.y2] {
+                hash.f32(value);
+            }
+        }
+        Easing::Steps(steps) => {
+            hash.u32(2);
+            hash.u32(steps.count);
+            hash.u32(steps.position as u32);
+        }
+        Easing::Points { points } => {
+            hash.u32(3);
+            hash.u64(points.len() as u64);
+            for point in points {
+                hash.f32(point.x);
+                hash.f32(point.y);
+            }
+        }
+    }
+}
+
 /// The largest factor any cluster's advance can be widened by under `animators` over a text of
 /// `runs`: per animator whose advance follows its scale, `1 + w (s - 1)` with `s` its largest
-/// horizontal scale and `w` its largest selection, at least 1; their product, at most the
+/// horizontal scale and `w` its largest selection, at least 1 and at least `1 - v` for `v` its
+/// least selection below 0 (a scale of 0 selected negatively); their product, at most the
 /// largest animator scale, which also bounds a cluster's. 1 when none pushes.
 ///
 /// Keyframes count every value and each eased segment's extremes, so an overshooting curve
@@ -249,9 +299,13 @@ pub fn advance_headroom(animators: &[TextAnimator], runs: &[TextRun]) -> f32 {
             scale => largest(scale, |value| value.x, widest),
         }
         .max(0.0);
+        let mut least = 0.0;
         let selection = match &animator.selector {
-            TextSelector::Range { amount, .. } => {
-                largest(amount, |value| *value, 1.0).clamp(0.0, 1.0)
+            TextSelector::Range { amount, easing, .. } => {
+                let amount = largest(amount, |value| *value, 1.0).clamp(0.0, 1.0);
+                let [low, high] = easing_output_range(easing);
+                least = amount * low.min(0.0);
+                amount * high
             }
             TextSelector::Timing { .. } => {
                 if runs.iter().any(|run| run.time.is_some()) {
@@ -268,7 +322,7 @@ pub fn advance_headroom(animators: &[TextAnimator], runs: &[TextRun]) -> f32 {
                 }
             }
         };
-        headroom *= (1.0 + selection * (largest_scale - 1.0)).max(1.0);
+        headroom *= (1.0 + selection * (largest_scale - 1.0)).max(1.0 - least);
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -279,6 +333,14 @@ pub fn advance_headroom(animators: &[TextAnimator], runs: &[TextRun]) -> f32 {
 }
 
 const ANIMATOR_SCALE: std::ops::RangeInclusive<f32> = alpha2_model::ANIMATOR_SCALE_RANGE;
+
+fn easing_output_range(easing: &Easing) -> [f64; 2] {
+    match easing {
+        Easing::Linear | Easing::Steps(_) => [0.0, 1.0],
+        Easing::CubicBezier(curve) => bezier_output_range(f64::from(curve.y1), f64::from(curve.y2)),
+        Easing::Points { points } => alpha2_model::easing_points_range(points),
+    }
+}
 
 /// The largest `component` an animated value takes, `bound` for one bound to data.
 fn largest<T>(animated: &Animated<T>, component: impl Fn(&T) -> f32, bound: f32) -> f64 {

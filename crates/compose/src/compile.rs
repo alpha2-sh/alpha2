@@ -4315,6 +4315,9 @@ fn reveal_animator(reveal: RevealPrim, font_px: f32, len: i64) -> TextAnimator {
             ]),
             shape: RangeShape::RampUp,
             amount: constant(1.0),
+            easing: alpha2_model::Easing::Linear,
+            order: alpha2_model::RangeOrder::Forward,
+            seed: 0,
         },
         properties: TextAnimatorProperties {
             opacity: Some(constant(0.0)),

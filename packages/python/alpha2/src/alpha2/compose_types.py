@@ -110,6 +110,7 @@ from .types import (
     PolystarKind,
     Position,
     ProviderSource,
+    RangeOrder,
     RangeShape,
     RangeUnits,
     Rgba,

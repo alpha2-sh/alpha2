@@ -340,7 +340,7 @@ MAX_SUPPLIED_NAME_BYTES = 512
 MAX_SVG_DOCUMENT_BYTES = 33554432
 """Mirrors `alpha2_model::MAX_SVG_DOCUMENT_BYTES`."""
 
-MAX_TEXT_ANIMATORS = 8
+MAX_TEXT_ANIMATORS = 16
 """Mirrors `alpha2_model::MAX_TEXT_ANIMATORS`."""
 
 MAX_TEXT_BORDER_WIDTH = 0.5
@@ -559,6 +559,9 @@ POLYSTAR_KIND_VALUES: tuple[PolystarKind, ...] = ("star", "polygon")
 
 POSITION_VALUES: tuple[Position, ...] = ("relative", "absolute")
 """Every `Position`, in the model's order."""
+
+RANGE_ORDER_VALUES: tuple[RangeOrder, ...] = ("forward", "reverse", "from_center", "from_edges", "random")
+"""Every `RangeOrder`, in the model's order."""
 
 RANGE_SHAPE_VALUES: tuple[RangeShape, ...] = ("square", "ramp_up", "ramp_down", "triangle", "round", "smooth")
 """Every `RangeShape`, in the model's order."""
@@ -3136,6 +3139,12 @@ it here so every host opens the source the same way. The engine does not read it
 """
 
 
+RangeOrder: TypeAlias = Literal["forward", "reverse", "from_center", "from_edges", "random"]
+"""The order a Range selector counts units in: each unit takes a rank, and the range runs over
+ranks, so units of one rank are selected alike.
+"""
+
+
 RangeShape: TypeAlias = Literal["square", "ramp_up", "ramp_down", "triangle", "round", "smooth"]
 """How selection rises and falls across a Range selector's range."""
 
@@ -3617,7 +3626,9 @@ class TextAnimator(TypedDict):
     Default: `{}`.
     """
     selector: TextSelector
-    """Gives each character its selection, in `[0, 1]`."""
+    """Gives each character its selection, in `[0, 1]` unless a Range selector's easing leaves
+    it.
+    """
 
 
 class TextAnimatorProperties(TypedDict):
@@ -3844,6 +3855,12 @@ class TextSelectorRange(TypedDict):
 
     Default: `"characters"`.
     """
+    easing: NotRequired[Easing]
+    """Eases each unit's selection, as `shape` gives it, before `amount` scales it, as After
+    Effects' Ease High and Ease Low do. An output past `[0, 1]` carries offset, scale,
+    rotation and tracking past their values; opacity, colors and reveal stop at theirs.
+    Default linear.
+    """
     end: NotRequired[Animated[float]]
     """Where it ends, in the same range. Default 100.
 
@@ -3854,6 +3871,10 @@ class TextSelectorRange(TypedDict):
 
     Default: `{"mode":"constant","value":0}`.
     """
+    order: NotRequired[RangeOrder]
+    """The order the range counts units in. Default forward."""
+    seed: NotRequired[int]
+    """Seeds the permutation of the `random` order. Default 0."""
     shape: NotRequired[RangeShape]
     """How selection rises and falls across the range.
 

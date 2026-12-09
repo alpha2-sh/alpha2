@@ -333,7 +333,7 @@ export const MAX_SUPPLIED_NAME_BYTES = 512;
 export const MAX_SVG_DOCUMENT_BYTES = 33554432;
 
 /** Mirrors `alpha2_model::MAX_TEXT_ANIMATORS`. */
-export const MAX_TEXT_ANIMATORS = 8;
+export const MAX_TEXT_ANIMATORS = 16;
 
 /** Mirrors `alpha2_model::MAX_TEXT_BORDER_WIDTH`. */
 export const MAX_TEXT_BORDER_WIDTH = 0.5;
@@ -688,6 +688,15 @@ export const POLYSTAR_KIND_VALUES: readonly PolystarKind[] = [
 
 /** Every {@link Position}, in the model's order. */
 export const POSITION_VALUES: readonly Position[] = ["relative", "absolute"];
+
+/** Every {@link RangeOrder}, in the model's order. */
+export const RANGE_ORDER_VALUES: readonly RangeOrder[] = [
+  "forward",
+  "reverse",
+  "from_center",
+  "from_edges",
+  "random",
+];
 
 /** Every {@link RangeShape}, in the model's order. */
 export const RANGE_SHAPE_VALUES: readonly RangeShape[] = [
@@ -4106,6 +4115,13 @@ export type ProviderSource =
     };
 
 /**
+ * The order a Range selector counts units in: each unit takes a rank, and the range runs over
+ * ranks, so units of one rank are selected alike.
+ */
+export type RangeOrder =
+  "forward" | "reverse" | "from_center" | "from_edges" | "random";
+
+/**
  * How selection rises and falls across a Range selector's range.
  */
 export type RangeShape =
@@ -4712,7 +4728,8 @@ export interface TextAnimator {
    */
   readonly properties?: TextAnimatorProperties;
   /**
-   * Gives each character its selection, in `[0, 1]`.
+   * Gives each character its selection, in `[0, 1]` unless a Range selector's easing leaves
+   * it.
    */
   readonly selector: TextSelector;
 }
@@ -5033,6 +5050,13 @@ export type TextSelector =
        */
       readonly based_on?: TextUnit;
       /**
+       * Eases each unit's selection, as `shape` gives it, before `amount` scales it, as After
+       * Effects' Ease High and Ease Low do. An output past `[0, 1]` carries offset, scale,
+       * rotation and tracking past their values; opacity, colors and reveal stop at theirs.
+       * Default linear.
+       */
+      readonly easing?: Easing;
+      /**
        * Where it ends, in the same range. Default 100.
        *
        * @defaultValue `{"mode":"constant","value":100}`
@@ -5044,6 +5068,14 @@ export type TextSelector =
        * @defaultValue `{"mode":"constant","value":0}`
        */
       readonly offset?: Animated<number>;
+      /**
+       * The order the range counts units in. Default forward.
+       */
+      readonly order?: RangeOrder;
+      /**
+       * Seeds the permutation of the `random` order. Default 0.
+       */
+      readonly seed?: number;
       /**
        * How selection rises and falls across the range.
        *

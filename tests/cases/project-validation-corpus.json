@@ -71310,7 +71310,7 @@
     "valid": false,
     "rejected_by": "schema",
     "problems": [
-      "project.sources[4].generator.style.animators must have at most 8 items"
+      "project.sources[4].generator.style.animators must have at most 16 items"
     ],
     "project": {
       "schema_version": 1,
@@ -71354,6 +71354,102 @@
             "text": "a",
             "style": {
               "animators": [
+                {
+                  "selector": {
+                    "type": "class",
+                    "class": "k"
+                  },
+                  "properties": {
+                    "opacity": {
+                      "mode": "constant",
+                      "value": 0.5
+                    }
+                  }
+                },
+                {
+                  "selector": {
+                    "type": "class",
+                    "class": "k"
+                  },
+                  "properties": {
+                    "opacity": {
+                      "mode": "constant",
+                      "value": 0.5
+                    }
+                  }
+                },
+                {
+                  "selector": {
+                    "type": "class",
+                    "class": "k"
+                  },
+                  "properties": {
+                    "opacity": {
+                      "mode": "constant",
+                      "value": 0.5
+                    }
+                  }
+                },
+                {
+                  "selector": {
+                    "type": "class",
+                    "class": "k"
+                  },
+                  "properties": {
+                    "opacity": {
+                      "mode": "constant",
+                      "value": 0.5
+                    }
+                  }
+                },
+                {
+                  "selector": {
+                    "type": "class",
+                    "class": "k"
+                  },
+                  "properties": {
+                    "opacity": {
+                      "mode": "constant",
+                      "value": 0.5
+                    }
+                  }
+                },
+                {
+                  "selector": {
+                    "type": "class",
+                    "class": "k"
+                  },
+                  "properties": {
+                    "opacity": {
+                      "mode": "constant",
+                      "value": 0.5
+                    }
+                  }
+                },
+                {
+                  "selector": {
+                    "type": "class",
+                    "class": "k"
+                  },
+                  "properties": {
+                    "opacity": {
+                      "mode": "constant",
+                      "value": 0.5
+                    }
+                  }
+                },
+                {
+                  "selector": {
+                    "type": "class",
+                    "class": "k"
+                  },
+                  "properties": {
+                    "opacity": {
+                      "mode": "constant",
+                      "value": 0.5
+                    }
+                  }
+                },
                 {
                   "selector": {
                     "type": "class",
@@ -96524,6 +96620,313 @@
               }
             ],
             "transitions": []
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-animator-range-easing-and-order-ok",
+    "valid": true,
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "range",
+                      "units": "index",
+                      "end": {
+                        "mode": "constant",
+                        "value": 3
+                      },
+                      "shape": "ramp_up",
+                      "easing": {
+                        "type": "cubic_bezier",
+                        "x1": 0.34,
+                        "y1": 1.56,
+                        "x2": 0.64,
+                        "y2": 1
+                      },
+                      "order": "random",
+                      "seed": 7
+                    },
+                    "properties": {
+                      "offset": {
+                        "mode": "constant",
+                        "value": {
+                          "x": 0,
+                          "y": -0.5
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "selector": {
+                      "type": "range",
+                      "order": "from_center",
+                      "easing": {
+                        "type": "steps",
+                        "count": 4
+                      }
+                    },
+                    "properties": {
+                      "opacity": {
+                        "mode": "constant",
+                        "value": 0
+                      }
+                    }
+                  },
+                  {
+                    "selector": {
+                      "type": "range",
+                      "based_on": "words",
+                      "order": "from_edges",
+                      "easing": {
+                        "type": "points",
+                        "points": [
+                          {
+                            "x": 0.5,
+                            "y": -0.2
+                          }
+                        ]
+                      }
+                    },
+                    "properties": {
+                      "rotation_degrees": {
+                        "mode": "constant",
+                        "value": 20
+                      }
+                    }
+                  },
+                  {
+                    "selector": {
+                      "type": "range",
+                      "order": "reverse"
+                    },
+                    "properties": {
+                      "tracking": {
+                        "mode": "constant",
+                        "value": 0.1
+                      }
+                    }
+                  }
+                ]
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-animator-range-easing-invalid",
+    "valid": false,
+    "rejected_by": "model",
+    "problems": [
+      "track subs has invalid captions"
+    ],
+    "error": "track subs has invalid captions",
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "range",
+                      "easing": {
+                        "type": "cubic_bezier",
+                        "x1": 1.5,
+                        "y1": 0,
+                        "x2": 0.2,
+                        "y2": 1
+                      }
+                    },
+                    "properties": {
+                      "opacity": {
+                        "mode": "constant",
+                        "value": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-animator-range-order-unknown",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].captions.style.animators[0].selector.order must be one of \"forward\", \"reverse\", \"from_center\", \"from_edges\", \"random\""
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "range",
+                      "order": "sideways"
+                    },
+                    "properties": {
+                      "opacity": {
+                        "mode": "constant",
+                        "value": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "name": "text-animator-range-seed-negative",
+    "valid": false,
+    "rejected_by": "schema",
+    "problems": [
+      "project.timeline.tracks[0].captions.style.animators[0].selector.seed must be at least 0"
+    ],
+    "project": {
+      "schema_version": 1,
+      "id": "p1",
+      "name": "P",
+      "settings": {
+        "width": 1920,
+        "height": 1080,
+        "frame_rate": {
+          "num": 30,
+          "den": 1
+        },
+        "sample_rate": 48000
+      },
+      "sources": [],
+      "timeline": {
+        "tracks": [
+          {
+            "id": "subs",
+            "name": "Subs",
+            "kind": "caption",
+            "captions": {
+              "style": {
+                "animators": [
+                  {
+                    "selector": {
+                      "type": "range",
+                      "order": "random",
+                      "seed": -1
+                    },
+                    "properties": {
+                      "opacity": {
+                        "mode": "constant",
+                        "value": 0
+                      }
+                    }
+                  }
+                ]
+              },
+              "cues": [
+                {
+                  "timeline_range": {
+                    "start": 0,
+                    "end": 4000
+                  },
+                  "text": "hi there"
+                }
+              ]
+            }
           }
         ]
       }

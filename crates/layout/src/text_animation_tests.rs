@@ -44,6 +44,9 @@ fn range(shape: RangeShape, units: RangeUnits, start: f32, end: f32) -> SampledS
         offset: 0.0,
         shape,
         amount: 1.0,
+        easing: alpha2_model::Easing::Linear,
+        order: alpha2_model::RangeOrder::Forward,
+        seed: 0,
     }
 }
 
@@ -140,6 +143,9 @@ fn words_and_spaces_follow_the_layout_units() {
         offset: 0.0,
         shape: RangeShape::Square,
         amount: 1.0,
+        easing: alpha2_model::Easing::Linear,
+        order: alpha2_model::RangeOrder::Forward,
+        seed: 0,
     };
     close(
         &selection(&words, &layout, &[], MediaTime::ZERO),
@@ -153,6 +159,9 @@ fn words_and_spaces_follow_the_layout_units() {
         offset: 0.0,
         shape: RangeShape::Square,
         amount: 0.5,
+        easing: alpha2_model::Easing::Linear,
+        order: alpha2_model::RangeOrder::Forward,
+        seed: 0,
     };
     close(
         &selection(&letters, &layout, &[], MediaTime::ZERO),
@@ -289,6 +298,9 @@ fn animators_apply_in_order() {
         offset: 0.0,
         shape: RangeShape::Square,
         amount: 0.5,
+        easing: alpha2_model::Easing::Linear,
+        order: alpha2_model::RangeOrder::Forward,
+        seed: 0,
     };
     let animators = [
         SampledAnimator {
@@ -429,6 +441,9 @@ fn advance_scale_multiplies_only_pushing_animators() {
         offset: 0.0,
         shape: RangeShape::Square,
         amount: 0.5,
+        easing: alpha2_model::Easing::Linear,
+        order: alpha2_model::RangeOrder::Forward,
+        seed: 0,
     };
     let scaled = |selector: SampledSelector, x: f32, push: bool| SampledAnimator {
         scale: Some([x, 3.0]),
@@ -486,6 +501,9 @@ fn every(amount: f32) -> TextSelector {
         offset: alpha2_model::Animated::Constant { value: 0.0 },
         shape: RangeShape::Square,
         amount: alpha2_model::Animated::Constant { value: amount },
+        easing: alpha2_model::Easing::Linear,
+        order: alpha2_model::RangeOrder::Forward,
+        seed: 0,
     }
 }
 

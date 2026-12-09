@@ -11,7 +11,7 @@ use alpha2_time::MediaTime;
 use serde::{Deserialize, Serialize};
 
 use crate::animation::{valid_keyframes, valid_scalar_values};
-use crate::{Animated, FontStyle, Paint, Rgba, TextStroke, Vec2};
+use crate::{Animated, Easing, FontStyle, Paint, Rgba, TextStroke, Vec2};
 
 /// Most runs one text holds.
 pub const MAX_TEXT_RUNS: usize = 512;
@@ -23,7 +23,7 @@ pub const MAX_RUN_CLASSES: usize = 8;
 pub const MAX_CLASS_NAME_BYTES: usize = 64;
 
 /// Most animators one text style holds.
-pub const MAX_TEXT_ANIMATORS: usize = 8;
+pub const MAX_TEXT_ANIMATORS: usize = 16;
 
 /// How far a Range selector in index units reaches past either end: `[-N, 2N]` units for
 /// `N` of this.
@@ -413,7 +413,8 @@ pub struct RunTime {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TextAnimator {
-    /// Gives each character its selection, in `[0, 1]`.
+    /// Gives each character its selection, in `[0, 1]` unless a Range selector's easing leaves
+    /// it.
     pub selector: TextSelector,
     /// Applied to each character in proportion to its selection.
     #[serde(default)]
@@ -449,6 +450,18 @@ pub enum TextSelector {
         /// The selection's scale, in `[0, 1]`. Default 1.
         #[serde(default = "one")]
         amount: Animated<f32>,
+        /// Eases each unit's selection, as `shape` gives it, before `amount` scales it, as After
+        /// Effects' Ease High and Ease Low do. An output past `[0, 1]` carries offset, scale,
+        /// rotation and tracking past their values; opacity, colors and reveal stop at theirs.
+        /// Default linear.
+        #[serde(default = "linear", skip_serializing_if = "is_linear")]
+        easing: Easing,
+        /// The order the range counts units in. Default forward.
+        #[serde(default, skip_serializing_if = "RangeOrder::is_forward")]
+        order: RangeOrder,
+        /// Seeds the permutation of the `random` order. Default 0.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        seed: u32,
     },
     /// Characters of timed runs, by the run's time against the current time.
     Timing {
@@ -479,6 +492,22 @@ const fn hundred() -> Animated<f32> {
 
 const fn one() -> Animated<f32> {
     Animated::Constant { value: 1.0 }
+}
+
+const fn linear() -> Easing {
+    Easing::Linear
+}
+
+fn is_linear(easing: &Easing) -> bool {
+    matches!(easing, Easing::Linear)
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+const fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// The units a Range selector counts.
@@ -527,6 +556,35 @@ pub enum RangeShape {
     Round,
     /// The triangle eased by smoothstep.
     Smooth,
+}
+
+/// The order a Range selector counts units in: each unit takes a rank, and the range runs over
+/// ranks, so units of one rank are selected alike.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RangeOrder {
+    /// First to last.
+    #[default]
+    Forward,
+    /// Last to first.
+    Reverse,
+    /// Outward from the middle; the two middle units of an even count share the first rank.
+    FromCenter,
+    /// Inward from both ends; the first and last unit share the first rank.
+    FromEdges,
+    /// A permutation of the units drawn from `seed`, as After Effects' Randomize Order.
+    Random,
+}
+
+impl RangeOrder {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes a reference"
+    )]
+    const fn is_forward(&self) -> bool {
+        matches!(self, Self::Forward)
+    }
 }
 
 /// Which runs a Timing selector selects.
@@ -710,6 +768,7 @@ impl TextSelector {
                 end,
                 offset,
                 amount,
+                easing,
                 ..
             } => {
                 let range = match units {
@@ -720,6 +779,7 @@ impl TextSelector {
                     .into_iter()
                     .all(|value| valid_scalar_values(value, |value| range.contains(&value)))
                     && valid_scalar_values(amount, |value| (0.0..=1.0).contains(&value))
+                    && easing.is_valid()
             }
             Self::Timing { ramp, .. } => ramp.ticks() >= 0,
             Self::Class { class } => valid_class_name(class),

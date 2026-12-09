@@ -4236,7 +4236,9 @@ function validTextAnimators(animators: unknown, rangeOnly: boolean): boolean {
         selected =
           [selector.start, selector.end, selector.offset].every((value) =>
             validScalarAnimation(value, low, high),
-          ) && validScalarAnimation(selector.amount, 0, 1);
+          ) &&
+          validScalarAnimation(selector.amount, 0, 1) &&
+          (selector.easing === undefined || validCurve(selector.easing));
         break;
       }
       case "timing":

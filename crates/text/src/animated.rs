@@ -92,7 +92,7 @@ pub struct ColorMix {
 pub const MAX_CLUSTER_SCALE: f32 = 10.0;
 
 /// Most reveal edges a [`ClusterState`] takes.
-pub const MAX_REVEAL_EDGES: usize = 8;
+pub const MAX_REVEAL_EDGES: usize = 16;
 
 /// A straight edge that shows a cluster's unit (its group's box, outset by the text's strokes) up
 /// to it, as a linear wipe. In the unit's own frame, before its transform, the edge's centre lies
@@ -1260,6 +1260,10 @@ fn revealed_boxes(
 }
 
 /// How much of a cluster's tiles its reveal edges keep.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one short-lived value per drawn cluster"
+)]
 enum Keep {
     /// All of them: no edge cuts its unit.
     Whole,

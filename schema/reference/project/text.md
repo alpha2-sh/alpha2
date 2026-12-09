@@ -64,7 +64,7 @@ strokes (outermost lowest), fill, then color glyphs.
 | `anchor` | [`Vec2`](animation.md#vec2) | default `{"x":0.5,"y":1}` |  | The point of the text, background included, placed at `position`; `(0.5, 1)` is its bottom centre. Each coordinate within `MAX_TEXT_POSITION` (1024). |
 | `animator_grouping` | [`AnimatorGrouping`](#animatorgrouping) | optional |  | The units whose characters the animators scale and turn about one pivot. |
 | `animator_pivot` | [`Vec2`](animation.md#vec2) | optional |  | Where in each group's box (the union of its characters' advances by their em boxes) the pivot lies, fractions from its left and top in `[0, 1]`, as CSS `transform-origin` percentages: `(0.5, 0.5)`, the default, is its centre, `(0.5, 0.8)` its baseline's centre on one line. Not animated. |
-| `animators` | [`TextAnimator`](#textanimator)`[]` | optional | items <= 8 | Per-character motion and color, applied in order, at most `MAX_TEXT_ANIMATORS` (8). Keyframes are in the holder's time (since a caption cue's start, or a text generator's picture time). They never re-break lines while they play; an animator whose advance follows its scale makes the text wrap with room for its largest scale. |
+| `animators` | [`TextAnimator`](#textanimator)`[]` | optional | items <= 16 | Per-character motion and color, applied in order, at most `MAX_TEXT_ANIMATORS` (16). Keyframes are in the holder's time (since a caption cue's start, or a text generator's picture time). They never re-break lines while they play; an animator whose advance follows its scale makes the text wrap with room for its largest scale. |
 | `background` | [`TextBackground`](#textbackground)` \| null` | default `null` |  | A box behind each line. |
 | `fill` | [`Paint`](generators.md#paint) | default `{"color":{"alpha":1,"blue":1,"green":1,"red":1},"type":"solid"}` |  | What paints the glyphs; a color reads as a solid paint. Gradient positions are in the text's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a fraction of the box's shorter side. Default solid white. |
 | `font_family` | `string \| null` | optional |  | The family, as the font's name table gives it (typographic family, else family), matched ASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts in order; `None` uses the fallback order alone. Non-empty, at most `MAX_FONT_FAMILY_BYTES` (256) bytes. |
@@ -95,7 +95,7 @@ merged); a field left out keeps the base's.
 | `anchor` | [`Vec2`](animation.md#vec2)` \| null` | optional |  | See `TextStyle::anchor`. |
 | `animator_grouping` | [`AnimatorGrouping`](#animatorgrouping)` \| null` | optional |  | See `TextStyle::animator_grouping`. |
 | `animator_pivot` | [`Vec2`](animation.md#vec2)` \| null` | optional |  | See `TextStyle::animator_pivot`. |
-| `animators` | [`TextAnimator`](#textanimator)`[] \| null` | optional | items <= 8 | See `TextStyle::animators`. |
+| `animators` | [`TextAnimator`](#textanimator)`[] \| null` | optional | items <= 16 | See `TextStyle::animators`. |
 | `background` | [`TextBackground`](#textbackground)` \| null` | optional |  | The box behind each line; `null` removes the base's. |
 | `fill` | [`Paint`](generators.md#paint)` \| null` | optional |  | See `TextStyle::fill`. |
 | `font_family` | `string \| null` | optional |  | The family; `null` draws from the fallback order alone. |
@@ -316,7 +316,7 @@ One animator: what it selects, and what it does to what it selects.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `properties` | [`TextAnimatorProperties`](#textanimatorproperties) | default `{}` |  | Applied to each character in proportion to its selection. |
-| `selector` | [`TextSelector`](#textselector) | required |  | Gives each character its selection, in `[0, 1]`. |
+| `selector` | [`TextSelector`](#textselector) | required |  | Gives each character its selection, in `[0, 1]` unless a Range selector's easing leaves it. |
 
 ## AnimatorGrouping
 
@@ -359,8 +359,11 @@ A range over the text's units, shaped at its ends, like After Effects' range sel
 |---|---|---|---|---|
 | `amount` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":1}` |  | The selection's scale, in `[0, 1]`. Default 1. |
 | `based_on` | [`TextUnit`](#textunit) | default `"characters"` |  | What the range counts: characters (the default), non-space characters, words, or lines. |
+| `easing` | [`Easing`](animation.md#easing) | optional |  | Eases each unit's selection, as `shape` gives it, before `amount` scales it, as After Effects' Ease High and Ease Low do. An output past `[0, 1]` carries offset, scale, rotation and tracking past their values; opacity, colors and reveal stop at theirs. Default linear. |
 | `end` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":100}` |  | Where it ends, in the same range. Default 100. |
 | `offset` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Added to start and end, in the same range. Default 0. |
+| `order` | [`RangeOrder`](#rangeorder) | optional |  | The order the range counts units in. Default forward. |
+| `seed` | `integer` | optional | format uint32 | Seeds the permutation of the `random` order. Default 0. |
 | `shape` | [`RangeShape`](#rangeshape) | default `"square"` |  | How selection rises and falls across the range. |
 | `start` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Where the range starts: `[-100, 200]` percent, or `[-N, 2N]` units for `N` of `MAX_RANGE_INDEX` (4096). Default 0. |
 | `units` | [`RangeUnits`](#rangeunits) | default `"percent"` |  | Whether start, end and offset are percents of the units (the default) or unit indices. |
@@ -395,6 +398,19 @@ How selection rises and falls across a Range selector's range.
 | `"triangle"` | Rising to the middle, falling after it. |
 | `"round"` | A half circle over the range. |
 | `"smooth"` | The triangle eased by smoothstep. |
+
+## RangeOrder
+
+The order a Range selector counts units in: each unit takes a rank, and the range runs over
+ranks, so units of one rank are selected alike.
+
+| Value | Text |
+|---|---|
+| `"forward"` | First to last. |
+| `"reverse"` | Last to first. |
+| `"from_center"` | Outward from the middle; the two middle units of an even count share the first rank. |
+| `"from_edges"` | Inward from both ends; the first and last unit share the first rank. |
+| `"random"` | A permutation of the units drawn from `seed`, as After Effects' Randomize Order. |
 
 ## RangeUnits
 

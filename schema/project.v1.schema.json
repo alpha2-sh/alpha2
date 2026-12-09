@@ -5240,7 +5240,7 @@
           "items": {
             "$ref": "#/$defs/TextAnimator"
           },
-          "maxItems": 8,
+          "maxItems": 16,
           "type": "array"
         },
         "translate": {
@@ -6908,6 +6908,36 @@
         }
       ]
     },
+    "RangeOrder": {
+      "description": "The order a Range selector counts units in: each unit takes a rank, and the range runs over\nranks, so units of one rank are selected alike.",
+      "oneOf": [
+        {
+          "const": "forward",
+          "description": "First to last.",
+          "type": "string"
+        },
+        {
+          "const": "reverse",
+          "description": "Last to first.",
+          "type": "string"
+        },
+        {
+          "const": "from_center",
+          "description": "Outward from the middle; the two middle units of an even count share the first rank.",
+          "type": "string"
+        },
+        {
+          "const": "from_edges",
+          "description": "Inward from both ends; the first and last unit share the first rank.",
+          "type": "string"
+        },
+        {
+          "const": "random",
+          "description": "A permutation of the units drawn from `seed`, as After Effects' Randomize Order.",
+          "type": "string"
+        }
+      ]
+    },
     "RangeShape": {
       "description": "How selection rises and falls across a Range selector's range.",
       "oneOf": [
@@ -7870,7 +7900,7 @@
         },
         "selector": {
           "$ref": "#/$defs/TextSelector",
-          "description": "Gives each character its selection, in `[0, 1]`."
+          "description": "Gives each character its selection, in `[0, 1]` unless a Range selector's easing leaves\nit."
         }
       },
       "required": [
@@ -8391,6 +8421,10 @@
               "default": "characters",
               "description": "What the range counts: characters (the default), non-space characters, words, or lines."
             },
+            "easing": {
+              "$ref": "#/$defs/Easing",
+              "description": "Eases each unit's selection, as `shape` gives it, before `amount` scales it, as After\nEffects' Ease High and Ease Low do. An output past `[0, 1]` carries offset, scale,\nrotation and tracking past their values; opacity, colors and reveal stop at theirs.\nDefault linear."
+            },
             "end": {
               "$ref": "#/$defs/Animated_float",
               "default": {
@@ -8406,6 +8440,17 @@
                 "value": 0.0
               },
               "description": "Added to start and end, in the same range. Default 0."
+            },
+            "order": {
+              "$ref": "#/$defs/RangeOrder",
+              "description": "The order the range counts units in. Default forward."
+            },
+            "seed": {
+              "description": "Seeds the permutation of the `random` order. Default 0.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
             },
             "shape": {
               "$ref": "#/$defs/RangeShape",
@@ -8563,7 +8608,7 @@
           "items": {
             "$ref": "#/$defs/TextAnimator"
           },
-          "maxItems": 8,
+          "maxItems": 16,
           "type": "array"
         },
         "background": {
@@ -8763,7 +8808,7 @@
           "items": {
             "$ref": "#/$defs/TextAnimator"
           },
-          "maxItems": 8,
+          "maxItems": 16,
           "type": [
             "array",
             "null"

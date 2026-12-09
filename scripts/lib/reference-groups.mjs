@@ -166,6 +166,7 @@ export const PROJECT_REFERENCE = {
         "TextAnimatorProperties",
         "TextSelector",
         "RangeShape",
+        "RangeOrder",
         "RangeUnits",
         "RunState",
         "RunTime",

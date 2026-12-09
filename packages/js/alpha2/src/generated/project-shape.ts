@@ -2196,7 +2196,7 @@ export const PROJECT_SHAPE: unknown = {
         },
         text_animators: {
           items: { $ref: "#/$defs/TextAnimator" },
-          maxItems: 8,
+          maxItems: 16,
           type: "array",
         },
         translate: {
@@ -2915,6 +2915,15 @@ export const PROJECT_SHAPE: unknown = {
         },
       ],
     },
+    RangeOrder: {
+      oneOf: [
+        { const: "forward", type: "string" },
+        { const: "reverse", type: "string" },
+        { const: "from_center", type: "string" },
+        { const: "from_edges", type: "string" },
+        { const: "random", type: "string" },
+      ],
+    },
     RangeShape: {
       oneOf: [
         { const: "square", type: "string" },
@@ -3507,6 +3516,7 @@ export const PROJECT_SHAPE: unknown = {
               default: { mode: "constant", value: 1 },
             },
             based_on: { $ref: "#/$defs/TextUnit", default: "characters" },
+            easing: { $ref: "#/$defs/Easing" },
             end: {
               $ref: "#/$defs/Animated_float",
               default: { mode: "constant", value: 100 },
@@ -3514,6 +3524,13 @@ export const PROJECT_SHAPE: unknown = {
             offset: {
               $ref: "#/$defs/Animated_float",
               default: { mode: "constant", value: 0 },
+            },
+            order: { $ref: "#/$defs/RangeOrder" },
+            seed: {
+              format: "uint32",
+              maximum: 4294967295,
+              minimum: 0,
+              type: "integer",
             },
             shape: { $ref: "#/$defs/RangeShape", default: "square" },
             start: {
@@ -3576,7 +3593,7 @@ export const PROJECT_SHAPE: unknown = {
         animator_pivot: { $ref: "#/$defs/Vec2" },
         animators: {
           items: { $ref: "#/$defs/TextAnimator" },
-          maxItems: 8,
+          maxItems: 16,
           type: "array",
         },
         background: {
@@ -3640,7 +3657,7 @@ export const PROJECT_SHAPE: unknown = {
         animator_pivot: { anyOf: [{ $ref: "#/$defs/Vec2" }, { type: "null" }] },
         animators: {
           items: { $ref: "#/$defs/TextAnimator" },
-          maxItems: 8,
+          maxItems: 16,
           type: ["array", "null"],
         },
         background: {
