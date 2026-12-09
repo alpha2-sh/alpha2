@@ -12,6 +12,7 @@
     "build": "npm run build --workspaces",
     "test:package": "node scripts/check-npm-package.mjs",
     "test:host-parity": "cargo build -p alpha2-host -p alpha2-native && node scripts/test-host-cli-parity.mjs",
+    "test:host-parity:release": "cargo build --release -p alpha2-host -p alpha2-native && node scripts/test-host-cli-parity.mjs --release",
     "test:node-e2e": "node scripts/run-node-e2e.mjs",
     "test:node-e2e:release": "node scripts/run-node-e2e.mjs --release",
     "test:gpu-export": "node scripts/test-gpu-export.mjs",
