@@ -11,6 +11,8 @@ use alpha2_engine::extract::{
 use alpha2_model::{DataInterval, DataSet, DataWord, Project};
 use serde_json::{Value, json};
 
+use alpha2_test_support::plugins::Prepacked;
+
 use super::*;
 
 pub(super) const MANIFEST_SHA256: &str =
@@ -24,58 +26,106 @@ pub(super) struct Built {
     pub(super) native: [PathBuf; 3],
 }
 
+const FIXTURES: [&str; 3] = ["digest", "scripted", "supplied"];
+
+fn native_file(library: &str) -> String {
+    if TARGET.contains("windows") {
+        format!("{library}.dll")
+    } else if TARGET.contains("apple") {
+        format!("lib{library}.dylib")
+    } else {
+        format!("lib{library}.so")
+    }
+}
+
 pub(super) fn built() -> &'static Built {
     static BUILT: OnceLock<Built> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let plugins = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
-        let target_dir = plugins.join("target").join("host-core-fixtures");
-        for target in ["wasm32-unknown-unknown", TARGET] {
-            let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-                .args(["build", "--release", "--target", target, "--manifest-path"])
-                .arg(plugins.join("Cargo.toml"))
-                .arg("--target-dir")
-                .arg(&target_dir)
-                .args([
-                    "-p",
-                    "alpha2-plugin-fixture-digest",
-                    "-p",
-                    "alpha2-plugin-fixture-scripted",
-                    "-p",
-                    "alpha2-plugin-fixture-supplied",
-                ])
-                .env_remove("CARGO_TARGET_DIR")
-                .env(
-                    "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS",
-                    "-Ctarget-feature=-relaxed-simd",
-                )
-                .status()
-                .expect("cargo runs");
-            assert!(
-                status.success(),
-                "the fixture plugins do not build for {target} ({status})"
-            );
+    BUILT.get_or_init(|| prepacked().unwrap_or_else(build))
+}
+
+fn plugins_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins")
+}
+
+fn build() -> Built {
+    let plugins = plugins_dir();
+    let target_dir = plugins.join("target").join("host-core-fixtures");
+    for target in ["wasm32-unknown-unknown", TARGET] {
+        let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .args(["build", "--release", "--target", target, "--manifest-path"])
+            .arg(plugins.join("Cargo.toml"))
+            .arg("--target-dir")
+            .arg(&target_dir)
+            .args([
+                "-p",
+                "alpha2-plugin-fixture-digest",
+                "-p",
+                "alpha2-plugin-fixture-scripted",
+                "-p",
+                "alpha2-plugin-fixture-supplied",
+            ])
+            .env_remove("CARGO_TARGET_DIR")
+            .env(
+                "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS",
+                "-Ctarget-feature=-relaxed-simd",
+            )
+            .status()
+            .expect("cargo runs");
+        assert!(
+            status.success(),
+            "the fixture plugins do not build for {target} ({status})"
+        );
+    }
+    let libraries = FIXTURES.map(|name| format!("alpha2_plugin_fixture_{name}"));
+    Built {
+        dir: target_dir.clone(),
+        wasm: libraries.clone().map(|library| {
+            target_dir.join(format!("wasm32-unknown-unknown/release/{library}.wasm"))
+        }),
+        native: libraries.map(|library| {
+            target_dir
+                .join(TARGET)
+                .join("release")
+                .join(native_file(&library))
+        }),
+    }
+}
+
+fn prepacked() -> Option<Built> {
+    let mut packs = Vec::new();
+    for name in FIXTURES {
+        let pack = Prepacked::with_native(&format!("fixtures/{name}"))?;
+        packs.push((
+            pack.artifact("wasm", None)?,
+            pack.artifact("cdylib", Some(TARGET))?,
+        ));
+    }
+    let dir = plugins_dir()
+        .join("target")
+        .join("host-core-fixtures")
+        .join("prepacked");
+    let copied = |from: &Path, to: PathBuf| {
+        let bytes =
+            std::fs::read(from).unwrap_or_else(|error| panic!("{}: {error}", from.display()));
+        if std::fs::read(&to).ok().as_ref() != Some(&bytes) {
+            std::fs::create_dir_all(to.parent().expect("parent")).expect("dir");
+            let mut partial = to.clone().into_os_string();
+            partial.push(format!(".{}.partial", std::process::id()));
+            std::fs::write(&partial, &bytes).expect("copy");
+            std::fs::rename(&partial, &to).expect("rename");
         }
-        let names = [
-            "alpha2_plugin_fixture_digest",
-            "alpha2_plugin_fixture_scripted",
-            "alpha2_plugin_fixture_supplied",
-        ];
-        let native = |name: &str| {
-            let file = if TARGET.contains("windows") {
-                format!("{name}.dll")
-            } else if TARGET.contains("apple") {
-                format!("lib{name}.dylib")
-            } else {
-                format!("lib{name}.so")
-            };
-            target_dir.join(TARGET).join("release").join(file)
-        };
-        Built {
-            dir: target_dir.clone(),
-            wasm: names
-                .map(|name| target_dir.join(format!("wasm32-unknown-unknown/release/{name}.wasm"))),
-            native: names.map(native),
-        }
+        to
+    };
+    let name = |path: &Path| path.file_name().expect("file name").to_owned();
+    Some(Built {
+        wasm: std::array::from_fn(|index| copied(&packs[index].0, dir.join(name(&packs[index].0)))),
+        native: std::array::from_fn(|index| {
+            copied(
+                &packs[index].1,
+                dir.join(TARGET).join(name(&packs[index].1)),
+            )
+        }),
+        dir,
     })
 }
 

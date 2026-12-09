@@ -93,13 +93,19 @@ pub fn data_hash(sets: &Value) -> String {
 }
 
 /// Packs the plugin crate at `path` (from the repository `root`) into `dir` with the plugin
-/// workspace's packer and returns its manifest's path and SHA-256.
+/// workspace's packer and returns its manifest's path and SHA-256. A pack of it in
+/// `ALPHA2_PLUGINS_DIR` ([`crate::plugins::Prepacked::with_native`]) is used instead when present.
 ///
 /// # Panics
 /// The packer does not build or run; the message carries its exit status and standard error.
 #[must_use]
 pub fn pack_plugin(root: &Path, dir: &Path, path: &str) -> (PathBuf, String) {
     static PACKING: Mutex<()> = Mutex::new(());
+    if let Some(prepacked) = crate::plugins::Prepacked::with_native(path) {
+        let manifest = prepacked.dir.join("manifest.json");
+        let sha256 = hex(&Sha256::digest(std::fs::read(&manifest).expect("manifest")));
+        return (manifest, sha256);
+    }
     let plugins = root.join("plugins");
     let out = dir.join(path);
     let packed = {
