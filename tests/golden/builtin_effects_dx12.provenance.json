@@ -138,6 +138,16 @@
     "alpha2.effect.set-matte": {
       "unrecorded": true
     },
+    "alpha2.effect.shadows-highlights": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
     "alpha2.effect.shake": {
       "unrecorded": true
     },

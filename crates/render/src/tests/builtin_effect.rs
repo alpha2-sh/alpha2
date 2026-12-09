@@ -318,6 +318,42 @@ fn color_controls_grade_in_linear_light_around_middle_grey() {
 }
 
 #[test]
+fn shadows_highlights_move_only_their_tonal_range_and_keep_hue() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(3, 1).expect("non-zero size");
+    let pixels = [40, 40, 40, 255, 230, 230, 230, 255, 90, 30, 15, 255];
+    let render = |shadows: f32, highlights: f32| {
+        render_builtin_effect(
+            &renderer,
+            "alpha2.effect.shadows-highlights",
+            size,
+            &pixels,
+            &EffectParams::new()
+                .with("shadows", ParamValue::Float(shadows))
+                .with("highlights", ParamValue::Float(highlights)),
+        )
+    };
+    assert_eq!(render(0.0, 0.0), pixels, "zero amounts change nothing");
+    let lifted = render(1.0, 0.0);
+    assert!(lifted[0] > 55, "a dark grey is lifted: {lifted:?}");
+    assert_eq!(&lifted[4..8], &pixels[4..8], "a bright grey is untouched");
+    assert!(lifted[8] > 120, "a dark colour is lifted: {lifted:?}");
+    let ratio = |pixel: &[u8]| f32::from(pixel[0]) / f32::from(pixel[1]);
+    assert!(
+        (ratio(&lifted[8..]) - 3.0).abs() < 0.1,
+        "the hue is kept: {lifted:?}"
+    );
+    let recovered = render(0.0, -1.0);
+    assert!(
+        recovered[4] < 220,
+        "a bright grey is darkened: {recovered:?}"
+    );
+    assert_eq!(&recovered[0..4], &pixels[0..4], "a dark grey is untouched");
+    assert!(render(-1.0, 0.0)[0] < 30, "negative shadows darken");
+}
+
+#[test]
 fn colour_distance_ramps_across_a_fixed_width_of_color_distance() {
     let _lock = gpu_test_lock();
     let renderer = builtin_renderer();
@@ -993,6 +1029,13 @@ fn contact_sheet_effects() -> Vec<(&'static str, EffectParams<'static>)> {
             EffectParams::new()
                 .with("tiles", ParamValue::Vec2([3.0, 2.0]))
                 .with("mirror", ParamValue::Bool(true)),
+        ),
+        (
+            "alpha2.effect.shadows-highlights",
+            EffectParams::new()
+                .with("shadows", ParamValue::Float(0.8))
+                .with("highlights", ParamValue::Float(-0.7))
+                .with("tonal_width", ParamValue::Float(0.6)),
         ),
     ]
 }

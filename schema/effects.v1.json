@@ -823,6 +823,53 @@
       "version": 1
     },
     {
+      "group": "Color",
+      "id": "alpha2.effect.shadows-highlights",
+      "inputs": [],
+      "kind": "effect",
+      "label": "Shadows/Highlights",
+      "params": [
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Shadows",
+          "max": 1.0,
+          "min": -1.0,
+          "name": "shadows",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.0,
+          "enumValues": [],
+          "label": "Highlights",
+          "max": 1.0,
+          "min": -1.0,
+          "name": "highlights",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.5,
+          "enumValues": [],
+          "label": "Tonal Width",
+          "max": 1.0,
+          "min": 0.05000000074505806,
+          "name": "tonal_width",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        }
+      ],
+      "resources": [],
+      "version": 1
+    },
+    {
       "group": "Keying",
       "id": "alpha2.effect.chroma-key",
       "inputs": [],

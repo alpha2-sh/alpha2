@@ -182,6 +182,17 @@ export const BUILTIN_EFFECT_RULES: Readonly<
       amount: { type: "float", min: 0, max: 1 },
     },
   },
+  "alpha2.effect.shadows-highlights": {
+    version: 1,
+    kind: "effect",
+    inputs: [],
+    resources: [],
+    params: {
+      shadows: { type: "float", min: -1, max: 1 },
+      highlights: { type: "float", min: -1, max: 1 },
+      tonal_width: { type: "float", min: 0.05000000074505806, max: 1 },
+    },
+  },
   "alpha2.effect.chroma-key": {
     version: 1,
     kind: "effect",

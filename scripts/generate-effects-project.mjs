@@ -186,6 +186,16 @@ const EFFECTS = [
   ],
   ["kaleidoscope", { params: { segments: float(8), angle: float(15) } }],
   ["tile", { params: { tiles: vec2([3, 3]), mirror: bool(true) } }],
+  [
+    "shadows-highlights",
+    {
+      params: {
+        shadows: float(0.7),
+        highlights: float(-0.6),
+        tonal_width: float(0.6),
+      },
+    },
+  ],
 ];
 
 /** @type {[string, EffectSettings?][]} */

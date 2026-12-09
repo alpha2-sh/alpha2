@@ -174,6 +174,16 @@ Fill, in the group Color, version 1. Compose name: `fill`.
 | `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  |
 | `amount` | Amount | `float` | 0 to 1 | 0.01 | `1` | normalized | yes |  |
 
+## alpha2.effect.shadows-highlights
+
+Shadows/Highlights, in the group Color, version 1. Compose name: `shadows-highlights`.
+
+| Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices |
+|---|---|---|---|---|---|---|---|---|
+| `shadows` | Shadows | `float` | -1 to 1 | 0.01 | `0` | normalized | yes |  |
+| `highlights` | Highlights | `float` | -1 to 1 | 0.01 | `0` | normalized | yes |  |
+| `tonal_width` | Tonal Width | `float` | 0.05 to 1 | 0.01 | `0.5` | normalized | yes |  |
+
 ## alpha2.effect.chroma-key
 
 Chroma Key, in the group Keying, version 1. Compose name: `chroma-key`.

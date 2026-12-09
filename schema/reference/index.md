@@ -396,6 +396,7 @@ The built-in effects of the groups Color, Keying, Blur & Sharpen, Stylize, Disto
 - [`alpha2.effect.color-isolate`](effects/effects.md#alpha2effectcolor-isolate) (also `color-isolate`): Color Isolate (Color).
 - [`alpha2.effect.solarize`](effects/effects.md#alpha2effectsolarize) (also `solarize`): Solarize (Color).
 - [`alpha2.effect.fill`](effects/effects.md#alpha2effectfill) (also `fill`): Fill (Color).
+- [`alpha2.effect.shadows-highlights`](effects/effects.md#alpha2effectshadows-highlights) (also `shadows-highlights`): Shadows/Highlights (Color).
 - [`alpha2.effect.chroma-key`](effects/effects.md#alpha2effectchroma-key) (also `chroma-key`): Chroma Key (Keying).
 - [`alpha2.effect.luma-key`](effects/effects.md#alpha2effectluma-key) (also `luma-key`): Luma Key (Keying).
 - [`alpha2.effect.spill-suppress`](effects/effects.md#alpha2effectspill-suppress) (also `spill-suppress`): Spill Suppress (Keying).

@@ -2,8 +2,8 @@
 
 use alpha2_shaders::{
     BLACK_AND_WHITE, CHANNEL_MIXER, COLOR_CONTROLS, COLOR_ISOLATE, DUOTONE, FILL, GRADIENT_MAP,
-    HUE_SATURATION, INVERT, LEVELS, LIFT_GAMMA_GAIN, POSTERIZE, SEPIA, SOLARIZE, THRESHOLD,
-    VIBRANCE,
+    HUE_SATURATION, INVERT, LEVELS, LIFT_GAMMA_GAIN, POSTERIZE, SEPIA, SHADOWS_HIGHLIGHTS,
+    SOLARIZE, THRESHOLD, VIBRANCE,
 };
 
 use crate::builtins::{
@@ -135,6 +135,15 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
             vec![
                 color("color", [1.0, 1.0, 1.0, 1.0]),
                 float("amount", 1.0, 0.0, 1.0),
+            ],
+        ),
+        simple_effect(
+            "shadows-highlights",
+            SHADOWS_HIGHLIGHTS,
+            vec![
+                float("shadows", 0.0, -1.0, 1.0),
+                float("highlights", 0.0, -1.0, 1.0),
+                float("tonal_width", 0.5, 0.05, 1.0),
             ],
         ),
     ]

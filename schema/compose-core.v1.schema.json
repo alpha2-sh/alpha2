@@ -2668,6 +2668,71 @@
         {
           "additionalProperties": false,
           "properties": {
+            "effect": {
+              "const": "shadows-highlights"
+            },
+            "highlights": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": -1.0,
+                  "title": "Highlights",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "shadows": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": -1.0,
+                  "title": "Shadows",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "tonal_width": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.05000000074505806,
+                  "title": "Tonal Width",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Shadows/Highlights",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "distance_mode": {
               "anyOf": [
                 {

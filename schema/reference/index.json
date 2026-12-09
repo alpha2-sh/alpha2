@@ -2429,6 +2429,14 @@
               "refers_to": []
             },
             {
+              "name": "alpha2.effect.shadows-highlights",
+              "also": [
+                "shadows-highlights"
+              ],
+              "summary": "Shadows/Highlights (Color).",
+              "refers_to": []
+            },
+            {
               "name": "alpha2.effect.chroma-key",
               "also": [
                 "chroma-key"
