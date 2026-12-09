@@ -39,11 +39,18 @@ jobs:
       actions: read
       contents: read
     outputs:
-      native: ${{ steps.areas.outputs.native }}
+      core_rust: ${{ steps.areas.outputs.core_rust }}
+      host_native: ${{ steps.areas.outputs.host_native }}
+      wasm: ${{ steps.areas.outputs.wasm }}
+      mobile: ${{ steps.areas.outputs.mobile }}
+      plugins: ${{ steps.areas.outputs.plugins }}
+      fuzz: ${{ steps.areas.outputs.fuzz }}
       js: ${{ steps.areas.outputs.js }}
+      python: ${{ steps.areas.outputs.python }}
       e2e: ${{ steps.areas.outputs.e2e }}
-      packaging: ${{ steps.areas.outputs.packaging }}
       browser: ${{ steps.areas.outputs.browser }}
+      packaging: ${{ steps.areas.outputs.packaging }}
+      native: ${{ steps.areas.outputs.native }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,13 +60,82 @@ jobs:
         with:
           workflow: ci.yml
 
-  rust-checks:
+  build-watchdog:
     if: >-
-      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',rust-checks,')) &&
-      needs.changes.outputs.native == 'true' }}
+      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',build-watchdog,') ||
+      contains(format(',{0},', inputs.jobs), ',rust-tests,') ||
+      contains(format(',{0},', inputs.jobs), ',openh264,') ||
+      contains(format(',{0},', inputs.jobs), ',cpu-renderer,') ||
+      contains(format(',{0},', inputs.jobs), ',plugins-check,') ||
+      contains(format(',{0},', inputs.jobs), ',render-goldens,')) &&
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.mobile == 'true' ||
+      needs.changes.outputs.plugins == 'true' || needs.changes.outputs.packaging == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-dev
+          save-cache: "false"
+      - name: Build alpha2-test-watchdog
+        run: cargo build --locked -p alpha2-test-support --bin alpha2-test-watchdog
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: alpha2-test-watchdog-linux-x64
+          if-no-files-found: error
+          retention-days: 1
+          path: target/debug/alpha2-test-watchdog
+
+  build-host-linux:
+    if: >-
+      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',build-host-linux,') ||
+      contains(format(',{0},', inputs.jobs), ',host,') ||
+      contains(format(',{0},', inputs.jobs), ',platform-e2e,')) &&
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.js == 'true' ||
+      needs.changes.outputs.python == 'true' || needs.changes.outputs.e2e == 'true' ||
+      needs.changes.outputs.plugins == 'true') }}
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install native media build dependencies
+        timeout-minutes: 15
+        run: >-
+          sudo apt-get -o Acquire::Retries=3 update &&
+          sudo apt-get -o Acquire::Retries=3 install --yes
+          libasound2-dev pkg-config clang
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-dev
+          save-cache: "false"
+      - uses: ./.github/actions/ffmpeg-sdk
+        with:
+          target: linux-x64
+      - name: Build debug alpha2-host and alpha2 binaries
+        run: cargo build --locked -p alpha2-host -p alpha2-native
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: alpha2-host-linux-x64
+          if-no-files-found: error
+          retention-days: 1
+          path: |
+            target/debug/alpha2-host
+            target/debug/alpha2
+
+  rust-lint:
+    if: >-
+      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',rust-lint,')) &&
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.mobile == 'true' ||
+      needs.changes.outputs.plugins == 'true' || needs.changes.outputs.python == 'true') }}
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Free disk space
@@ -74,6 +150,9 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install --yes
           libasound2-dev pkg-config clang mesa-vulkan-drivers
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-dev
+          save-cache: "false"
       - uses: ./.github/actions/ffmpeg-sdk
         with:
           target: linux-x64
@@ -98,6 +177,46 @@ jobs:
       - id: schema
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh schema
+      - id: clean-consumers-rust
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          ALPHA2_CONSUMER_TARGET_DIR: ${{ github.workspace }}/target
+        run: scripts/test-clean-consumers.sh --rust-only
+      - if: always()
+        uses: ./.github/actions/test-report
+        with:
+          lane: rust-lint
+          group: ci
+          steps: ${{ toJSON(steps) }}
+
+  rust-feature-matrix:
+    if: >-
+      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',rust-feature-matrix,')) &&
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost
+          df -h /
+      - name: Install native media build dependencies
+        timeout-minutes: 15
+        run: >-
+          sudo apt-get -o Acquire::Retries=3 update &&
+          sudo apt-get -o Acquire::Retries=3 install --yes
+          libasound2-dev pkg-config clang mesa-vulkan-drivers
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-dev
+          save-cache: "false"
+      - id: ready
+        uses: ./.github/actions/ffmpeg-sdk
+        with:
+          target: linux-x64
       - id: extension-features
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh extension-features
@@ -113,15 +232,17 @@ jobs:
       - if: always()
         uses: ./.github/actions/test-report
         with:
-          lane: rust-checks
+          lane: rust-feature-matrix
           group: ci
           steps: ${{ toJSON(steps) }}
 
   rust-tests:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',rust-tests,')) &&
-      needs.changes.outputs.native == 'true' }}
-    needs: changes
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.mobile == 'true' ||
+      needs.changes.outputs.plugins == 'true') }}
+    needs: [changes, build-watchdog]
     name: Rust tests (--${{ matrix.features }})
     strategy:
       fail-fast: false
@@ -147,10 +268,9 @@ jobs:
           libasound2-dev pkg-config clang mesa-vulkan-drivers
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: ${{ matrix.features }}
-          cache-workspaces: |
-            . -> target
-            plugins -> target
+          shared-key: linux-x64-dev
+          save-cache: ${{ matrix.features == 'all-features' && 'auto' || 'false' }}
+          plugins-cache: "true"
       - uses: ./.github/actions/ffmpeg-sdk
         with:
           target: linux-x64
@@ -171,7 +291,13 @@ jobs:
         run: |
           scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
           echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-test-watchdog-linux-x64
+          path: ${{ runner.temp }}/watchdog
       - uses: ./.github/actions/test-watchdog
+        with:
+          binary-path: ${{ runner.temp }}/watchdog/alpha2-test-watchdog
       - id: rust
         run: >-
           cargo test --workspace --${{ matrix.features }} --no-fail-fast 2>&1
@@ -183,32 +309,105 @@ jobs:
           group: ci
           steps: ${{ toJSON(steps) }}
 
+  js-lint:
+    if: >-
+      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',js-lint,')) &&
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
+      needs.changes.outputs.js == 'true') }}
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - id: ready
+        run: |
+          npm ci
+          npm run build:js --workspace alpha2
+          npm run build --workspace @alpha2-sh/node
+          npm run build --workspace @alpha2-sh/react
+          npm run build --workspace @alpha2-sh/editor
+      - id: format
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/preflight.sh js-format
+      - id: lint
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/preflight.sh js-lint
+      - id: typecheck-packages
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: npx tsc --noEmit -p tsconfig.json
+      - if: always()
+        uses: ./.github/actions/test-report
+        with:
+          lane: js-lint
+          group: ci
+          steps: ${{ toJSON(steps) }}
+
   js:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',js,')) &&
-      needs.changes.outputs.js == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
+      needs.changes.outputs.js == 'true') }}
     needs: [changes, release-wasm]
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 20
     env:
       ALPHA2_REQUIRE: wasm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install native media build dependencies
-        timeout-minutes: 15
-        run: >-
-          sudo apt-get -o Acquire::Retries=3 update &&
-          sudo apt-get -o Acquire::Retries=3 install --yes
-          libasound2-dev pkg-config clang mesa-vulkan-drivers
-      - uses: ./.github/actions/setup-rust
-      - uses: ./.github/actions/ffmpeg-sdk
-        with:
-          target: linux-x64
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           cache: npm
       - run: npm ci
+      - id: ready
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-build
+          path: packages/js
+      - id: test-js
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: npm run test:js
+      - id: typecheck
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/preflight.sh js-typecheck
+      - id: wasm-parity
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: npm run test:wasm-parity
+      - id: package
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/preflight.sh npm-package
+      - id: clean-consumers
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: scripts/test-clean-consumers.sh --no-rust --no-editor-browser
+      - if: always()
+        uses: ./.github/actions/test-report
+        with:
+          lane: js
+          group: ci
+          steps: ${{ toJSON(steps) }}
+
+  render-determinism:
+    if: >-
+      ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',render-determinism,')) &&
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true') }}
+    needs: [changes, release-wasm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ALPHA2_REQUIRE: wasm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-wasm
+          save-cache: "false"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
       - uses: taiki-e/cache-cargo-install-action@9ee83daaa7b96a6fab930949ecf1122bba04a389 # v3.0.8
         with:
           tool: wasm-bindgen-cli@0.2.128
@@ -217,42 +416,23 @@ jobs:
         with:
           name: alpha2-build
           path: packages/js
-      - id: format
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: scripts/preflight.sh js-format
-      - id: test-js
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: npm run test:js
-      - id: lint
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: scripts/preflight.sh js-lint
-      - id: typecheck
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: scripts/preflight.sh js-typecheck
-      - id: wasm-parity
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: npm run test:wasm-parity
       - id: render-determinism
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: npm run test:render-determinism
-      - id: package
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: scripts/preflight.sh npm-package
-      - id: clean-consumers
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: scripts/test-clean-consumers.sh
       - if: always()
         uses: ./.github/actions/test-report
         with:
-          lane: js
+          lane: render-determinism
           group: ci
           steps: ${{ toJSON(steps) }}
 
   host:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',host,')) &&
-      (needs.changes.outputs.js == 'true' || needs.changes.outputs.e2e == 'true') }}
-    needs: [changes, release-wasm]
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.js == 'true' ||
+      needs.changes.outputs.python == 'true') }}
+    needs: [changes, release-wasm, build-host-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -267,6 +447,9 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install --yes
           libasound2-dev pkg-config clang mesa-vulkan-drivers
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-dev
+          save-cache: "false"
       - uses: ./.github/actions/ffmpeg-sdk
         with:
           target: linux-x64
@@ -279,6 +462,12 @@ jobs:
         with:
           name: alpha2-build
           path: packages/js
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-host-linux-x64
+          path: target/debug
+      - name: Mark downloaded host binaries executable
+        run: chmod +x target/debug/alpha2-host target/debug/alpha2
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/test-browsers
@@ -295,17 +484,18 @@ jobs:
           pipx install uv==0.13.3
           uv venv -p 3.11 .venv
           uv pip install --group dev
-          uv pip install --no-deps -e .
+          MATURIN_PEP517_ARGS="--profile dev" uv pip install --no-deps -e .
       - id: host-parity
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           ALPHA2_CHROME_GPU: swiftshader
-        run: npm run test:host-parity 2>&1 | tee target/test-logs/host-parity.log
+          ALPHA2_HOST_BINARY: ${{ github.workspace }}/target/debug/alpha2-host
+          ALPHA2_MEDIA_BINARY: ${{ github.workspace }}/target/debug/alpha2
+        run: node scripts/test-host-cli-parity.mjs --skip-build 2>&1 | tee target/test-logs/host-parity.log
       - name: A Vulkan device without Vulkan Video falls back to software
         id: lavapipe-fallback
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: |
-          cargo build -p alpha2-host
           set -- /usr/share/vulkan/icd.d/lvp_icd*.json
           icd="$1"
           test -f "$icd"
@@ -326,8 +516,9 @@ jobs:
   openh264:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',openh264,')) &&
-      (needs.changes.outputs.native == 'true' || needs.changes.outputs.packaging == 'true') }}
-    needs: changes
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.packaging == 'true') }}
+    needs: [changes, build-watchdog]
     name: OpenH264 (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -352,8 +543,17 @@ jobs:
           libasound2-dev pkg-config clang mesa-vulkan-drivers bzip2
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: openh264
+          shared-key: ${{ matrix.target == 'linux-arm64' && 'linux-arm64' || 'linux-x64-release' }}
+          save-cache: ${{ matrix.target == 'linux-arm64' && 'auto' || 'false' }}
+      - if: matrix.target == 'linux-x64'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-test-watchdog-linux-x64
+          path: ${{ runner.temp }}/watchdog
       - uses: ./.github/actions/test-watchdog
+        with:
+          binary-path: ${{ matrix.target == 'linux-x64' && format('{0}/watchdog/alpha2-test-watchdog', runner.temp) || '' }}
+          profile: release
       - uses: ./.github/actions/ffmpeg-sdk
         with:
           target: ${{ matrix.target }}
@@ -439,7 +639,7 @@ jobs:
           cd packages/python/alpha2
           uv venv -q -p 3.11 .venv
           uv pip install -q --group dev
-          uv pip install -q --no-deps -e .
+          MATURIN_PEP517_ARGS="--profile dev" uv pip install -q --no-deps -e .
           ALPHA2_HOST_BINARY="$GITHUB_WORKSPACE/target/release/alpha2-host" ALPHA2_TEST_OPENH264_ARCHIVE="$archive" \
             .venv/bin/pytest tests/e2e/test_e2e.py -k openh264
       - if: always()
@@ -452,11 +652,16 @@ jobs:
   cpu-renderer:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',cpu-renderer,')) &&
-      needs.changes.outputs.native == 'true' }}
-    needs: changes
-    name: CPU renderer
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.plugins == 'true') }}
+    needs: [changes, build-watchdog]
+    name: CPU renderer (${{ matrix.suite }})
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [host, host-minimal]
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: 45
     env:
       ALPHA2_REQUIRE: ""
     steps:
@@ -470,10 +675,9 @@ jobs:
           libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: cpu-renderer
-          cache-workspaces: |
-            . -> target
-            plugins -> target
+          shared-key: linux-x64-release
+          save-cache: ${{ matrix.suite == 'host' && 'auto' || 'false' }}
+          plugins-cache: "true"
       - uses: ./.github/actions/ffmpeg-sdk
         with:
           target: linux-x64
@@ -482,23 +686,29 @@ jobs:
         run: |
           scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
           echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-test-watchdog-linux-x64
+          path: ${{ runner.temp }}/watchdog
       - uses: ./.github/actions/test-watchdog
+        with:
+          binary-path: ${{ runner.temp }}/watchdog/alpha2-test-watchdog
       - name: Every CPU pass against the GPU's on lavapipe
         id: parity
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.suite == 'host' }}
         run: >-
           cargo test --release -p alpha2-render --lib cpu_ --no-fail-fast 2>&1
           | tee target/test-logs/parity.log
       - name: The host suite on the CPU renderer
         id: host
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.suite == 'host' }}
         env:
           ALPHA2_RENDERER: cpu
           ALPHA2_GPU_ADAPTER: llvmpipe
         run: cargo test --release -p alpha2-host --no-fail-fast 2>&1 | tee target/test-logs/host.log
       - name: Without any graphics driver, and with only lavapipe, auto renders on the CPU
         id: auto-cpu
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.suite == 'host' }}
         env:
           ALPHA2_RENDERER: auto
         run: |
@@ -522,7 +732,7 @@ jobs:
           done
       - name: The host links the pinned FFmpeg, not the distro's
         id: pinned-ffmpeg
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.suite == 'host' }}
         run: |
           shopt -s inherit_errexit
           cargo build --release -p alpha2-host
@@ -534,7 +744,7 @@ jobs:
           fi
       - name: The host suite without extensions or hardware video, on the CPU renderer
         id: host-minimal
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.suite == 'host-minimal' }}
         env:
           ALPHA2_RENDERER: cpu
           ALPHA2_GPU_ADAPTER: llvmpipe
@@ -543,14 +753,14 @@ jobs:
           | tee target/test-logs/host-minimal.log
       - name: The first-party wasm plugins over a minute of timeline each, in release
         id: mobile-plugin-runs
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.suite == 'host' }}
         run: >-
           cargo test --release --locked -p alpha2-mobile --features plugins --lib plugin_runs_tests
           -- --ignored 2>&1 | tee target/test-logs/mobile-plugin-runs.log
       - if: always()
         uses: ./.github/actions/test-report
         with:
-          lane: cpu-renderer
+          lane: cpu-renderer-${{ matrix.suite }}
           group: ci
           steps: ${{ toJSON(steps) }}
 
@@ -558,13 +768,16 @@ jobs:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',wasm-audio,') ||
       contains(format(',{0},', inputs.jobs), ',host,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-wasm
+          save-cache: "false"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -582,7 +795,8 @@ jobs:
   msrv:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',msrv,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -607,6 +821,9 @@ jobs:
           fi
           echo "MSRV=$msrv" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-dev
+          save-cache: "false"
       - uses: ./.github/actions/ffmpeg-sdk
         with:
           target: linux-x64
@@ -622,7 +839,7 @@ jobs:
   valgrind:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',valgrind,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -637,6 +854,9 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install --yes
           libasound2-dev pkg-config clang valgrind libvulkan-dev
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-dev
+          save-cache: "false"
       - id: ready
         uses: ./.github/actions/ffmpeg-sdk
         with:
@@ -666,13 +886,16 @@ jobs:
   wasm-lint:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',wasm-lint,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-wasm
+          save-cache: "false"
       - id: clippy
         run: scripts/preflight.sh wasm-clippy
       - if: always()
@@ -685,7 +908,7 @@ jobs:
   fuzz-check:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',fuzz-check,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.fuzz == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -694,7 +917,9 @@ jobs:
       - id: ready
         uses: ./.github/actions/setup-rust
         with:
+          shared-key: linux-x64-fuzz
           cache-workspaces: fuzz
+          save-cache: "auto"
       - id: fmt
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh fuzz-fmt
@@ -728,8 +953,8 @@ jobs:
   plugins-check:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',plugins-check,')) &&
-      needs.changes.outputs.native == 'true' }}
-    needs: changes
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.plugins == 'true') }}
+    needs: [changes, build-watchdog]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -737,7 +962,9 @@ jobs:
       - id: ready
         uses: ./.github/actions/setup-rust
         with:
-          cache-workspaces: plugins
+          shared-key: plugins-${{ runner.os }}
+          cache-workspaces: plugins -> target
+          save-cache: "auto"
       - id: fmt
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh plugins-fmt
@@ -751,7 +978,13 @@ jobs:
         id: pack
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/pack-plugins.sh --fixtures "$RUNNER_TEMP/plugins"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-test-watchdog-linux-x64
+          path: ${{ runner.temp }}/watchdog
       - uses: ./.github/actions/test-watchdog
+        with:
+          binary-path: ${{ runner.temp }}/watchdog/alpha2-test-watchdog
       - id: test
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: scripts/preflight.sh plugins-test 2>&1 | tee target/test-logs/test.log
@@ -765,7 +998,7 @@ jobs:
   platform-lint:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',platform-lint,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
     needs: changes
     name: Platform lint (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
@@ -781,6 +1014,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: ${{ matrix.target }}-dev
+          save-cache: "false"
       - name: Install macOS build tools
         if: runner.os == 'macOS'
         timeout-minutes: 15
@@ -868,7 +1104,7 @@ jobs:
   mobile-lint:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',mobile-lint,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.mobile == 'true') }}
     name: Mobile lint (${{ matrix.platform }})
     needs: changes
     runs-on: ${{ matrix.runner }}
@@ -896,7 +1132,8 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           targets: ${{ matrix.targets }}
-          cache-key: ${{ matrix.platform }}
+          shared-key: ${{ matrix.platform == 'android' && 'linux-x64-android' || 'macos-arm64-ios' }}
+          save-cache: "false"
       - if: matrix.platform == 'android'
         uses: ./.github/actions/android-ndk
         with:
@@ -928,7 +1165,8 @@ jobs:
   platform-js:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',platform-js,')) &&
-      needs.changes.outputs.js == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
+      needs.changes.outputs.js == 'true') }}
     name: JavaScript tests (${{ matrix.runner }})
     needs: [changes, release-wasm]
     runs-on: ${{ matrix.runner }}
@@ -965,7 +1203,7 @@ jobs:
   platform-native:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',platform-native,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
     name: Native tests (${{ matrix.target }}, ${{ matrix.profile }}, software adapter)
     needs: changes
     runs-on: ${{ matrix.runner }}
@@ -988,10 +1226,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: ${{ matrix.profile }}
-          cache-workspaces: |
-            . -> target
-            plugins -> target
+          shared-key: ${{ matrix.target }}-${{ matrix.profile == 'debug' && 'dev' || 'release' }}
+          save-cache: "auto"
+          plugins-cache: "true"
+          save-plugins-cache: ${{ matrix.profile == 'debug' && 'auto' || 'false' }}
       - name: Install macOS build tools
         if: runner.os == 'macOS'
         timeout-minutes: 15
@@ -1025,6 +1263,8 @@ jobs:
         if: runner.os == 'Windows'
         run: echo "ALPHA2_GPU_ADAPTER=Microsoft Basic Render" >> "$GITHUB_ENV"
       - uses: ./.github/actions/test-watchdog
+        with:
+          profile: ${{ matrix.profile }}
       - name: Adapters
         id: ready
         run: cargo run -q ${{ matrix.profile == 'release' && '--release' || '' }} -p alpha2-gpu --example adapters
@@ -1083,9 +1323,11 @@ jobs:
   platform-e2e:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',platform-e2e,')) &&
-      needs.changes.outputs.e2e == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.python == 'true' || needs.changes.outputs.e2e == 'true' ||
+      needs.changes.outputs.plugins == 'true') }}
     name: End-to-end clients (${{ matrix.target }})
-    needs: [changes, release-wasm]
+    needs: [changes, build-host-linux]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -1112,9 +1354,9 @@ jobs:
           libasound2-dev pkg-config clang
       - uses: ./.github/actions/setup-rust
         with:
-          cache-workspaces: |
-            . -> target
-            plugins -> target
+          shared-key: ${{ matrix.target }}-dev
+          save-cache: "false"
+          plugins-cache: "true"
       - name: Install macOS build tools
         if: runner.os == 'macOS'
         timeout-minutes: 15
@@ -1134,19 +1376,28 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Install Node dependencies and build the Node client
+        run: |
+          npm ci
+          npm run build:js --workspace alpha2
+          npm run build --workspace @alpha2-sh/node
+      - if: runner.os == 'Linux'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: alpha2-build
-          path: packages/js
+          name: alpha2-host-linux-x64
+          path: target/debug
       - name: Build the host and the Python package
         run: |
-          cargo build -p alpha2-host
+          if [ "$RUNNER_OS" = Linux ]; then
+            chmod +x target/debug/alpha2-host
+          else
+            cargo build -p alpha2-host
+          fi
           cd packages/python/alpha2
           pipx install uv==0.13.3
           uv venv -p 3.11 .venv
           uv pip install --group dev
-          uv pip install --no-deps -e .
+          MATURIN_PEP517_ARGS="--profile dev" uv pip install --no-deps -e .
           if [ -d .venv/Scripts ]; then echo "PY=$PWD/.venv/Scripts" >> "$GITHUB_ENV"; else echo "PY=$PWD/.venv/bin" >> "$GITHUB_ENV"; fi
       - name: Build the plugins the tests pack
         id: ready
@@ -1155,7 +1406,9 @@ jobs:
           echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - id: node-e2e
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: npm run test:node-e2e
+        env:
+          ALPHA2_HOST_BINARY: ${{ github.workspace }}/target/debug/alpha2-host${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: node scripts/run-node-e2e.mjs --host "$ALPHA2_HOST_BINARY"
       - name: Python end-to-end tests
         id: python-e2e
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -1173,56 +1426,71 @@ jobs:
   python:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',python,')) &&
-      needs.changes.outputs.e2e == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.python == 'true') }}
     needs: changes
-    name: Python package (${{ matrix.runner }}, ${{ matrix.python }})
+    name: Python package (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, macos-26, windows-2025]
-        python: ["3.11", "3.15"]
     defaults:
       run:
         shell: bash
         working-directory: packages/python/alpha2
     env:
       ALPHA2_REQUIRE: native-test-hooks
-      PYTEST_ADDOPTS: --junitxml=../../../target/test-results/pytest.xml
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: ${{ runner.os == 'Linux' && 'linux-x64-dev' || (runner.os == 'macOS' && 'macos-arm64-dev' || 'win-x64-dev') }}
+          save-cache: "false"
       # uv 0.13.3 is the first uv that installs CPython 3.15.0.
-      - name: Build the package into a Python ${{ matrix.python }} environment
+      - name: Build the abi3-py311 dev wheel once and install into Python 3.11
         id: ready
-        env:
-          PYTHON: ${{ matrix.python }}
         run: |
           pipx install uv==0.13.3
-          uv venv -p "$PYTHON" .venv
+          uv venv -p 3.11 .venv
           uv pip install --group dev
-          # A dev build carries the native test hooks that ALPHA2_REQUIRE asks for.
-          MATURIN_PEP517_ARGS="--profile dev" uv pip install --no-deps -e .
-          if [ -d .venv/Scripts ]; then echo "PY=.venv/Scripts" >> "$GITHUB_ENV"; else echo "PY=.venv/bin" >> "$GITHUB_ENV"; fi
+          if [ -d .venv/Scripts ]; then py=".venv/Scripts"; else py=".venv/bin"; fi
+          "$py/maturin" build --profile dev -i "$py/python" --out dist
+          uv pip install --no-deps dist/*.whl
+          echo "PY311=$py" >> "$GITHUB_ENV"
       - name: Lint and type checks
         id: lint
-        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Linux' && matrix.python == '3.11' }}
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && runner.os == 'Linux' }}
         run: ../../../scripts/preflight.sh python-lint
-      - id: pytest
+      - name: Pytest (Python 3.11)
+        id: pytest-311
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: '"$PY/pytest"'
+        env:
+          PYTEST_ADDOPTS: --junitxml=../../../target/test-results/pytest-3.11.xml
+        run: '"$PY311/pytest"'
+      - name: Pytest (Python 3.15)
+        id: pytest-315
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        env:
+          PYTEST_ADDOPTS: --junitxml=../../../target/test-results/pytest-3.15.xml
+        run: |
+          uv venv -p 3.15 .venv-315
+          uv pip install --python .venv-315 --group dev
+          uv pip install --python .venv-315 --no-deps dist/*.whl
+          if [ -d .venv-315/Scripts ]; then py=".venv-315/Scripts"; else py=".venv-315/bin"; fi
+          "$py/pytest"
       - if: always()
         uses: ./.github/actions/test-report
         with:
-          lane: python-${{ matrix.runner }}-${{ matrix.python }}
+          lane: python-${{ matrix.runner }}
           group: ci
           steps: ${{ toJSON(steps) }}
 
   determinism:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',determinism,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true') }}
     needs: changes
     name: Determinism pins (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
@@ -1245,6 +1513,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: ready
         uses: ./.github/actions/setup-rust
+        with:
+          shared-key: ${{ fromJSON('{"linux-x64":"linux-x64-u22-dev","linux-arm64":"linux-arm64","macos-arm64":"macos-arm64-dev","win-x64":"win-x64-dev"}')[matrix.target] }}
+          save-cache: ${{ matrix.target == 'linux-x64' && 'auto' || 'false' }}
       - uses: ./.github/actions/test-watchdog
       - id: pins
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
@@ -1273,7 +1544,9 @@ jobs:
   security:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',security,')) &&
-      needs.changes.outputs.native == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.mobile == 'true' ||
+      needs.changes.outputs.plugins == 'true' || needs.changes.outputs.python == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1301,11 +1574,15 @@ jobs:
   release-wasm:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',release-wasm,') ||
-      contains(format(',{0},', inputs.jobs), ',js,') || contains(format(',{0},', inputs.jobs), ',host,') ||
+      contains(format(',{0},', inputs.jobs), ',js,') ||
+      contains(format(',{0},', inputs.jobs), ',render-determinism,') ||
+      contains(format(',{0},', inputs.jobs), ',host,') ||
       contains(format(',{0},', inputs.jobs), ',browser,') ||
-      contains(format(',{0},', inputs.jobs), ',platform-js,') ||
-      contains(format(',{0},', inputs.jobs), ',platform-e2e,')) &&
-      (needs.changes.outputs.js == 'true' || needs.changes.outputs.e2e == 'true') }}
+      contains(format(',{0},', inputs.jobs), ',platform-js,')) &&
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true' ||
+      needs.changes.outputs.wasm == 'true' || needs.changes.outputs.js == 'true' ||
+      needs.changes.outputs.python == 'true' || needs.changes.outputs.plugins == 'true' ||
+      needs.changes.outputs.browser == 'true') }}
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -1315,6 +1592,8 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          shared-key: linux-x64-wasm
+          save-cache: "auto"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -1361,8 +1640,8 @@ jobs:
   render-goldens:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',render-goldens,')) &&
-      needs.changes.outputs.native == 'true' }}
-    needs: changes
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.host_native == 'true') }}
+    needs: [changes, build-watchdog]
     name: Render goldens (${{ matrix.backend }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
@@ -1390,7 +1669,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: ${{ runner.os == 'Linux' && 'linux-x64-dev' || (runner.os == 'macOS' && 'macos-arm64-dev' || 'win-x64-dev') }}
+          save-cache: "false"
+      - if: runner.os == 'Linux'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: alpha2-test-watchdog-linux-x64
+          path: ${{ runner.temp }}/watchdog
       - uses: ./.github/actions/test-watchdog
+        with:
+          binary-path: ${{ runner.os == 'Linux' && format('{0}/watchdog/alpha2-test-watchdog', runner.temp) || '' }}
       - name: Install Mesa software GPU drivers
         if: runner.os == 'Linux'
         timeout-minutes: 15
@@ -1452,7 +1741,9 @@ jobs:
   browser:
     if: >-
       ${{ (!inputs.jobs || contains(format(',{0},', inputs.jobs), ',browser,')) &&
-      needs.changes.outputs.browser == 'true' }}
+      (needs.changes.outputs.core_rust == 'true' || needs.changes.outputs.wasm == 'true' ||
+      needs.changes.outputs.js == 'true' || needs.changes.outputs.plugins == 'true' ||
+      needs.changes.outputs.browser == 'true') }}
     needs: [changes, release-wasm]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -1463,9 +1754,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-rust
         with:
-          cache-workspaces: |
-            . -> target
-            plugins -> target
+          shared-key: plugins-${{ runner.os }}
+          cache-workspaces: plugins -> target
+          save-cache: "false"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
@@ -1537,9 +1828,12 @@ jobs:
   test-reports:
     if: always()
     needs:
-      - rust-checks
+      - rust-lint
+      - rust-feature-matrix
       - rust-tests
+      - js-lint
       - js
+      - render-determinism
       - host
       - openh264
       - cpu-renderer

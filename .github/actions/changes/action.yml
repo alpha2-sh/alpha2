@@ -5,21 +5,42 @@ inputs:
     description: This workflow's file, to skip a main push that already passed it on another branch
     required: true
 outputs:
-  native:
-    description: Rust crates, bindings, tests and their pins
-    value: ${{ steps.areas.outputs.native }}
+  core_rust:
+    description: Core Rust crates, workspace config, schema, and shared tests
+    value: ${{ steps.areas.outputs.core_rust }}
+  host_native:
+    description: Desktop host, native media, FFmpeg bridge, and GPU/host test harnesses
+    value: ${{ steps.areas.outputs.host_native }}
+  wasm:
+    description: WASM crates, WASM build pipeline, and WASM determinism harnesses
+    value: ${{ steps.areas.outputs.wasm }}
+  mobile:
+    description: Mobile Rust crates, Android and Swift packages, and mobile build/test scripts
+    value: ${{ steps.areas.outputs.mobile }}
+  plugins:
+    description: First-party and fixture plugins and plugin packing scripts
+    value: ${{ steps.areas.outputs.plugins }}
+  fuzz:
+    description: Fuzz workspace and fuzz runner script
+    value: ${{ steps.areas.outputs.fuzz }}
   js:
-    description: The npm packages and the scripts
+    description: JavaScript and TypeScript packages, configs, and Node scripts
     value: ${{ steps.areas.outputs.js }}
+  python:
+    description: Python bindings crate and Python client packages
+    value: ${{ steps.areas.outputs.python }}
   e2e:
-    description: The Node and Python clients
+    description: Node and Python client end-to-end suites
     value: ${{ steps.areas.outputs.e2e }}
-  packaging:
-    description: Release archives, wheels and their pins
-    value: ${{ steps.areas.outputs.packaging }}
   browser:
-    description: The browser lanes
+    description: Browser harnesses, test browser pins, and browser suites
     value: ${{ steps.areas.outputs.browser }}
+  packaging:
+    description: Release archives, wheels, install journeys, and their pins
+    value: ${{ steps.areas.outputs.packaging }}
+  native:
+    description: Any Rust, mobile, plugins, fuzz, or Python domain
+    value: ${{ steps.areas.outputs.native }}
 runs:
   using: composite
   steps:
@@ -37,59 +58,14 @@ runs:
         REPO: ${{ github.repository }}
         GH_TOKEN: ${{ github.token }}
       run: |
-        native=false js=false e2e=false packaging=false
-        everything() { native=true js=true e2e=true packaging=true; }
-        changed=()
         if [ "$EVENT" = pull_request ]; then
-          diff="$(git diff --no-renames --name-only "$BASE...HEAD")"
-          mapfile -t changed <<< "$diff"
+          out="$(git diff --no-renames --name-only "$BASE...HEAD" | node scripts/lib/changes-classifier.mjs)"
         elif [ "$EVENT" = push ] && [[ "$REF" == refs/heads/* ]] &&
           [[ -n "$BEFORE" && ! "$BEFORE" =~ ^0+$ ]] && git cat-file -e "$BEFORE^{commit}" 2> /dev/null; then
-          diff="$(git diff --no-renames --name-only "$BEFORE" "$SHA")"
-          mapfile -t changed <<< "$diff"
+          out="$(git diff --no-renames --name-only "$BEFORE" "$SHA" | node scripts/lib/changes-classifier.mjs)"
         else
-          everything
+          out="$(node scripts/lib/changes-classifier.mjs --all)"
         fi
-        for path in "${changed[@]}"; do
-          [ -n "$path" ] || continue
-          case $path in
-            docs/* | README.md | CHANGELOG.md | SECURITY.md) continue ;;
-            .github/* | scripts/test-report-summary.mjs | scripts/lib/test-report.mjs | \
-              scripts/provenance.mjs | scripts/lib/provenance.mjs | scripts/skip-log-summary.mjs | \
-              scripts/lib/capabilities.mjs | tests/capabilities.json | scripts/preflight.sh)
-              everything; continue ;;
-          esac
-          known=false
-          case $path in
-            Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/* | clippy.toml | deny.toml | \
-              crates/* | fuzz/* | plugins/* | tests/* | schema/* | \
-              release/ffmpeg-lgpl/* | release/ffmpeg-tools/* | release/openh264/* | release/dxc/* | \
-              scripts/*.sh | scripts/test-gpu-validation.mjs | scripts/lib/gpu-validation-summary.mjs | \
-              scripts/test-audio-determinism.mjs | scripts/lib/cargo-target.mjs | scripts/run-node-tests.mjs | \
-              packages/android/* | packages/swift/*)
-              native=true known=true ;;
-          esac
-          case $path in
-            packages/python/*) ;;
-            packages/* | scripts/* | package.json | package-lock.json | eslint.config.mjs | \
-              tsconfig*.json | .prettierrc.json | .prettierignore | release/test-browsers/*)
-              js=true known=true ;;
-          esac
-          case $path in
-            packages/python/* | packages/js/node/* | scripts/run-node-e2e.mjs) e2e=true known=true ;;
-          esac
-          case $path in
-            release/* | scripts/build-native-release.sh | scripts/fetch-ffmpeg-sdk.sh | \
-              scripts/fetch-ffmpeg-tools.sh | scripts/lib/pinned-download.sh | \
-              scripts/packaging/* | scripts/release/* | packages/python/host/* | \
-              packages/python/alpha2/pyproject.toml | packages/python/alpha2/src/alpha2/install.py | \
-              packages/js/node/src/install.ts | packages/js/node/src/archive.ts | \
-              packages/js/node/src/http.ts | Cargo.lock | rust-toolchain.toml)
-              packaging=true known=true ;;
-          esac
-          [ "$known" = true ] || everything
-        done
-        [ "$native" = true ] && js=true && e2e=true
         if [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ] && [ "$STANDALONE" = true ]; then
           checked=$SHA
           tree="$(git rev-parse "$SHA^{tree}")"
@@ -103,15 +79,9 @@ runs:
               --jq '[.jobs[] | select(.conclusion != "success")] | length')"
             if [ "$unfinished" -eq 0 ]; then
               echo "$WORKFLOW already passed every job at $checked, the tree of $SHA, in run $run"
-              native=false js=false e2e=false packaging=false
+              out="$(node scripts/lib/changes-classifier.mjs --none)"
               break
             fi
           done
         fi
-        {
-          echo "native=$native"
-          echo "js=$js"
-          echo "e2e=$e2e"
-          echo "packaging=$packaging"
-          echo "browser=$js"
-        } | tee -a "$GITHUB_OUTPUT"
+        printf '%s\n' "$out" | tee -a "$GITHUB_OUTPUT"

@@ -35,16 +35,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # A manylinux container has no rustup; the hosted runners do.
-      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
-        run: |
-          if ! command -v rustup > /dev/null; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
-              sh -s -- -y --no-modify-path --default-toolchain none --profile minimal
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          shared-key: ${{ fromJSON('{"linux-x64":"linux-x64-u22-release","linux-arm64":"linux-arm64-u22-release","macos-arm64":"macos-arm64-release","win-x64":"win-x64-release"}')[matrix.target] }}
+          save-cache: ${{ startsWith(matrix.target, 'linux-') && 'auto' || 'false' }}
 
       - run: cargo install cargo-about --version 0.9.2 --locked --features cli
 

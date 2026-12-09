@@ -93,6 +93,11 @@ jobs:
         target: ${{ fromJSON(needs.fuzz-targets.outputs.targets) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: linux-x64-fuzz
+          cache-workspaces: fuzz
+          save-cache: "false"
       - name: Provenance
         run: |
           echo "image: $ImageOS $ImageVersion"
