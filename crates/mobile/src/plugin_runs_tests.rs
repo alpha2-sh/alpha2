@@ -318,6 +318,7 @@ fn click_track() -> Vec<i16> {
 }
 
 #[test]
+#[ignore = "a minute of CPU timeline; run in release with --ignored"]
 fn the_beats_plugin_over_a_minute_of_clicks_gives_the_desktop_data() {
     let wav = std::env::temp_dir().join(format!(
         "alpha2-plugin-run-clicks-{}.wav",
@@ -343,6 +344,7 @@ fn the_beats_plugin_over_a_minute_of_clicks_gives_the_desktop_data() {
 }
 
 #[test]
+#[ignore = "a minute of CPU timeline; run in release with --ignored"]
 fn the_silence_plugin_over_a_minute_of_speech_gives_the_desktop_data() {
     let speech = tests_dir().join("../plugins/first-party/silence/tests/fixtures/speech.wav");
     let project = project(
@@ -389,6 +391,7 @@ fn bars_asset() -> HashMap<String, String> {
 }
 
 #[test]
+#[ignore = "a minute of CPU timeline; run in release with --ignored"]
 fn the_scenes_plugin_over_a_minute_of_shots_gives_the_desktop_data() {
     let mut zoomed = clip("bars-zoomed", "bars", (22.0, 30.0));
     zoomed["visual"] = json!({ "scale": { "mode": "constant", "value": { "x": 2.0, "y": 2.0 } } });
@@ -424,6 +427,7 @@ fn the_scenes_plugin_over_a_minute_of_shots_gives_the_desktop_data() {
 }
 
 #[test]
+#[ignore = "a minute of CPU timeline; run in release with --ignored"]
 fn the_track_plugin_over_a_minute_of_a_moving_picture_gives_the_desktop_data() {
     let mut moving = clip("bars", "bars", (0.0, 60.0));
     moving["visual"] = json!({

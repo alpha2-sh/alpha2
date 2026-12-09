@@ -16,7 +16,7 @@ QUICK=("${LINT[@]}" js-typecheck npm-package python-lint)
 FULL=(
   "${LINT[@]}" js-build js-typecheck npm-package python-lint
   rust-tests-all-features rust-tests-no-default-features plugins-test determinism
-  js-tests pytest browser-chrome browser-firefox
+  mobile-plugin-runs js-tests pytest browser-chrome browser-firefox
 )
 NATIVE_PLUGIN_CHECKS=" rust-tests-all-features rust-tests-no-default-features js-tests pytest "
 SKIPPED=77
@@ -208,6 +208,11 @@ check_determinism() {
   cargo test -p alpha2-render --lib cpu_determinism --no-fail-fast
   packages=$(determinism_packages alpha2-render-determinism alpha2-extension-raster-pins)
   [ -z "$packages" ] || cargo test $packages --no-fail-fast
+}
+check_mobile_plugin_runs() {
+  ffmpeg_env && plugin_fixtures
+  cargo test --release --locked -p alpha2-mobile --features plugins --lib plugin_runs_tests \
+    -- --ignored
 }
 check_js_build() { npm run build; }
 check_js_tests() { packages_built && plugin_fixtures && npm run test:js; }

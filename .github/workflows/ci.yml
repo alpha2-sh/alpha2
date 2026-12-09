@@ -541,6 +541,12 @@ jobs:
         run: >-
           cargo test --release -p alpha2-host --no-default-features --no-fail-fast 2>&1
           | tee target/test-logs/host-minimal.log
+      - name: The first-party wasm plugins over a minute of timeline each, in release
+        id: mobile-plugin-runs
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: >-
+          cargo test --release --locked -p alpha2-mobile --features plugins --lib plugin_runs_tests
+          -- --ignored 2>&1 | tee target/test-logs/mobile-plugin-runs.log
       - if: always()
         uses: ./.github/actions/test-report
         with:
