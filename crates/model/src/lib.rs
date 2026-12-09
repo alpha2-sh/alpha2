@@ -70,9 +70,9 @@ pub use audio_routing::{
     AudioAlignment, AudioEdge, AudioEdgeKind, AudioLiveness, AudioNode, AudioRouting, AudioSink,
 };
 pub use caption::{
-    CaptionCue, Captions, MAX_CAPTION_FONT_SIZE, MAX_CAPTION_NAME_BYTES, MAX_CAPTION_STYLES,
-    MAX_DERIVED_CUES, TextStylePatch, WORD_PAUSE_TICKS, clip_runs, end_cues_where_the_next_starts,
-    group_words,
+    CaptionCue, Captions, LabelPlacement, LabelWhen, MAX_CAPTION_FONT_SIZE, MAX_CAPTION_NAME_BYTES,
+    MAX_CAPTION_STYLES, MAX_DERIVED_CUES, MAX_SPEAKER_LABEL_BYTES, SpeakerLabel, TextStylePatch,
+    WORD_PAUSE_TICKS, clip_runs, end_cues_where_the_next_starts, group_words,
 };
 pub use caption_import::{
     CaptionImportError, ImportNotes, ImportedCaptions, MAX_CAPTION_FILE_BYTES,
@@ -162,7 +162,7 @@ pub use source::{MediaKind, MediaSource};
 pub use styled::Styled;
 pub use text::{
     BlockEllipsis, FONT_SCALE_RANGE, FONT_SIZE_FIT_STEPS, FONT_WEIGHT_RANGE, FontSizeFit,
-    FontStyle, HighlightGap, LETTER_SPACING_RANGE, LINE_HEIGHT_RANGE, LineClamp,
+    FontStyle, FontSynthesis, HighlightGap, LETTER_SPACING_RANGE, LINE_HEIGHT_RANGE, LineClamp,
     MAX_BLOCK_ELLIPSIS_BYTES, MAX_FONT_FAMILY_BYTES, MAX_HIGHLIGHT_TRANSITION,
     MAX_TEXT_BORDER_WIDTH, MAX_TEXT_BOX_MIN_SIZE, MAX_TEXT_BOX_OFFSET, MAX_TEXT_CONTENT_BYTES,
     MAX_TEXT_DASH_ENTRY, MAX_TEXT_DASH_OFFSET, MAX_TEXT_FONT_SELECTIONS,
@@ -173,9 +173,10 @@ pub use text::{
 };
 pub use text_animation::{
     ANIMATOR_SCALE_RANGE, AnimatorGrouping, MAX_ANIMATOR_OFFSET, MAX_CLASS_NAME_BYTES,
-    MAX_RANGE_INDEX, MAX_REVEAL_FEATHER, MAX_RUN_CLASSES, MAX_TEXT_ANIMATORS, MAX_TEXT_RUNS,
-    RANGE_PERCENT, RangeShape, RangeUnits, RunState, RunTime, TextAnimator, TextAnimatorProperties,
-    TextContent, TextReveal, TextRun, TextRunStyle, TextSelector, TextUnit, valid_class_name,
+    MAX_NTH_STEP, MAX_RANGE_INDEX, MAX_REVEAL_FEATHER, MAX_RUN_CLASSES, MAX_TEXT_ANIMATORS,
+    MAX_TEXT_RUNS, MAX_WIGGLES_PER_SECOND, RANGE_PERCENT, RangeOrder, RangeShape, RangeUnits,
+    RunState, RunTime, TextAnimator, TextAnimatorProperties, TextContent, TextReveal, TextRun,
+    TextRunStyle, TextSelector, TextUnit, TextWaveform, valid_class_name,
 };
 pub use time_map::{
     LOOP_FADE_SECONDS, LoopMode, MAX_LOOP_PASSES, NodeTimeMap, NodeTimeMapProblem, TimeKeyframe,

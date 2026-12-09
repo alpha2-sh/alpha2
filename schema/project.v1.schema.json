@@ -1544,6 +1544,17 @@
           ],
           "description": "Cues built at evaluation from a `words` data set, instead of `cues`."
         },
+        "speaker_label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpeakerLabel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Text drawn before the text of cues that name a speaker, derived cues included."
+        },
         "style": {
           "$ref": "#/$defs/TextStyle",
           "default": {
@@ -3461,6 +3472,21 @@
         }
       ]
     },
+    "FontSynthesis": {
+      "description": "Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Faces draw as they are.",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "At a weight of 600 or more, a face whose weights (its `wght` axis, or its own weight)\nstay under 600 draws its outlines emboldened by 1/48 em on each side, as\n`FT_GlyphSlot_Embolden` emboldens. Advances, line breaks and the layout do not change;\ncolor and bitmap glyphs draw as they are.",
+          "type": "string"
+        }
+      ]
+    },
     "FrameInterpolation": {
       "description": "What is shown at a source time between two frames of a video source.",
       "oneOf": [
@@ -4811,6 +4837,36 @@
         }
       ]
     },
+    "LabelPlacement": {
+      "description": "Where a [`SpeakerLabel`] goes.",
+      "oneOf": [
+        {
+          "const": "inline",
+          "description": "On the cue's first line, before its text.",
+          "type": "string"
+        },
+        {
+          "const": "line",
+          "description": "On a line of its own above the cue's text.",
+          "type": "string"
+        }
+      ]
+    },
+    "LabelWhen": {
+      "description": "Which cues a [`SpeakerLabel`] labels; a cue without a speaker never is.",
+      "oneOf": [
+        {
+          "const": "always",
+          "description": "Every cue with a speaker.",
+          "type": "string"
+        },
+        {
+          "const": "change",
+          "description": "A cue whose speaker differs from the previous cue's, as a script names a speaker only\nwhen the speaker changes.",
+          "type": "string"
+        }
+      ]
+    },
     "LayoutBorder": {
       "additionalProperties": false,
       "description": "A border inside the border box, as wide on every side.",
@@ -5162,6 +5218,17 @@
             }
           ],
           "description": "The range the font size of the box's own text is fitted in so the text fits its content\nbox, as a text style's `font_size_fit`. The box is laid out at `font_size` first, and\nthe fit never changes its size. Not inherited."
+        },
+        "font_synthesis_weight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontSynthesis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether a bold the faces lack is drawn, as a text style's `font_synthesis_weight`.\nInherited; the root's is `none`."
         },
         "font_weight": {
           "description": "The weight in `[1, 1000]` used to match the family's faces, as a text style's\n`font_weight`. Not animated. Inherited; the root's is 400.",
@@ -5557,7 +5624,7 @@
           "items": {
             "$ref": "#/$defs/TextAnimator"
           },
-          "maxItems": 8,
+          "maxItems": 16,
           "type": "array"
         },
         "translate": {
@@ -7262,6 +7329,36 @@
         }
       ]
     },
+    "RangeOrder": {
+      "description": "The order a Range selector counts units in: each unit takes a rank, and the range runs over\nranks, so units of one rank are selected alike.",
+      "oneOf": [
+        {
+          "const": "forward",
+          "description": "First to last.",
+          "type": "string"
+        },
+        {
+          "const": "reverse",
+          "description": "Last to first.",
+          "type": "string"
+        },
+        {
+          "const": "from_center",
+          "description": "Outward from the middle; the two middle units of an even count share the first rank.",
+          "type": "string"
+        },
+        {
+          "const": "from_edges",
+          "description": "Inward from both ends; the first and last unit share the first rank.",
+          "type": "string"
+        },
+        {
+          "const": "random",
+          "description": "A permutation of the units drawn from `seed`, as After Effects' Randomize Order.",
+          "type": "string"
+        }
+      ]
+    },
     "RangeShape": {
       "description": "How selection rises and falls across a Range selector's range.",
       "oneOf": [
@@ -8070,6 +8167,29 @@
       "minLength": 1,
       "type": "string"
     },
+    "SpeakerLabel": {
+      "additionalProperties": false,
+      "description": "Text the engine puts before a cue's text naming its speaker, as CSS `::before` content\nwith `attr()`. It is a run of its own with no class and no time, so no selector counts it,\nthe highlight and timed runs pass it by, and it draws in the cue's style changed by `style`.",
+      "properties": {
+        "placement": {
+          "$ref": "#/$defs/LabelPlacement",
+          "description": "Where the label goes. Default `inline`."
+        },
+        "style": {
+          "$ref": "#/$defs/TextRunStyle",
+          "description": "Changes to the cue's style for the label's characters, as a run's `style`."
+        },
+        "text": {
+          "description": "The label, each `{speaker}` replaced by the cue's speaker: 1 to\n[`MAX_SPEAKER_LABEL_BYTES`] bytes on one line. Default `\"{speaker}: \"`; an `inline` label\nis spaced from the text by its own characters.",
+          "type": "string"
+        },
+        "when": {
+          "$ref": "#/$defs/LabelWhen",
+          "description": "Which cues are labelled. Default `always`."
+        }
+      },
+      "type": "object"
+    },
     "Spread": {
       "description": "What a linear or radial gradient shows outside its first and last stops.",
       "oneOf": [
@@ -8290,7 +8410,7 @@
         },
         "selector": {
           "$ref": "#/$defs/TextSelector",
-          "description": "Gives each character its selection, in `[0, 1]`."
+          "description": "Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a\nWave or Wiggly selector's range leaves it."
         }
       },
       "required": [
@@ -8382,6 +8502,17 @@
             }
           ],
           "description": "The color every stroke of a fully selected character takes."
+        },
+        "stroke_width": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Animated_float"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How far the strokes of a fully selected character reach together, in font sizes, as After\nEffects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in\n`[0, MAX_TEXT_STROKE_EXTENT]`. A character without strokes is unchanged."
         },
         "tracking": {
           "anyOf": [
@@ -8765,6 +8896,17 @@
           ],
           "description": "The face style, as a text style's `font_style`."
         },
+        "font_synthesis_weight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontSynthesis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "As a text style's `font_synthesis_weight`."
+        },
         "font_weight": {
           "description": "The weight in `[1, 1000]`, as a text style's `font_weight`.",
           "format": "uint16",
@@ -8831,6 +8973,10 @@
               "default": "characters",
               "description": "What the range counts: characters (the default), non-space characters, words, or lines."
             },
+            "easing": {
+              "$ref": "#/$defs/Easing",
+              "description": "Eases each unit's selection, as `shape` gives it, before `amount` scales it, as After\nEffects' Ease High and Ease Low do. An output past `[0, 1]` carries offset, scale,\nrotation and tracking past their values; opacity, colors and reveal stop at theirs.\nDefault linear."
+            },
             "end": {
               "$ref": "#/$defs/Animated_float",
               "default": {
@@ -8846,6 +8992,17 @@
                 "value": 0.0
               },
               "description": "Added to start and end, in the same range. Default 0."
+            },
+            "order": {
+              "$ref": "#/$defs/RangeOrder",
+              "description": "The order the range counts units in. Default forward."
+            },
+            "seed": {
+              "description": "Seeds the permutation of the `random` order. Default 0.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
             },
             "shape": {
               "$ref": "#/$defs/RangeShape",
@@ -8920,6 +9077,174 @@
           "required": [
             "type",
             "class"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Every `step`th unit from `offset`, as CSS `:nth-child(an+b)` with units counted from 0.",
+          "properties": {
+            "amount": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 1.0
+              },
+              "description": "The selection of each selected unit, in `[0, 1]`. Default 1."
+            },
+            "based_on": {
+              "$ref": "#/$defs/TextUnit",
+              "default": "characters",
+              "description": "What it counts: characters (the default), non-space characters, words, or lines."
+            },
+            "offset": {
+              "default": 0,
+              "description": "The index of the first selected unit, below `step`. Default 0.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "step": {
+              "description": "Units from one selected unit to the next, in `[1, MAX_NTH_STEP]`.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "nth",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "step"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A periodic selection over the unit index, running from `min` to `max` and back once each\n`wavelength` units. `min` and `max` in `[-1, 1]`: a negative selection moves, turns and\ntracks a unit the other way and shrinks a scale toward 0, while opacity, colors and reveal\ntake it as 0.",
+          "properties": {
+            "based_on": {
+              "$ref": "#/$defs/TextUnit",
+              "default": "characters",
+              "description": "What it counts: characters (the default), non-space characters, words, or lines."
+            },
+            "max": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 1.0
+              },
+              "description": "The selection at its crest, in `[-1, 1]`. Default 1."
+            },
+            "min": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "The selection at the wave's trough, in `[-1, 1]`. Default 0."
+            },
+            "phase": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "How far the wave has moved toward later units, in cycles. Keyed with linear\nextrapolation it travels. Default 0."
+            },
+            "type": {
+              "const": "wave",
+              "type": "string"
+            },
+            "waveform": {
+              "$ref": "#/$defs/TextWaveform",
+              "default": "sine",
+              "description": "The wave's form over one cycle. Default sine."
+            },
+            "wavelength": {
+              "description": "Units a cycle, above 0 and at most [`MAX_RANGE_INDEX`].",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type",
+            "wavelength"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Each unit's selection wanders between `min_amount` and `max_amount` over time, as After\nEffects' Wiggly selector: smooth value noise over the unit index and time, drawn from\n`seed`. A negative selection acts as a Wave selector's does.",
+          "properties": {
+            "based_on": {
+              "$ref": "#/$defs/TextUnit",
+              "default": "characters",
+              "description": "What it counts: characters (the default), non-space characters, words, or lines."
+            },
+            "correlation": {
+              "default": 0.5,
+              "description": "How alike neighbouring units move, in `[0, 1]`: 1 moves every unit together and 0\ngives each its own sequence. Default 0.5.",
+              "format": "float",
+              "type": "number"
+            },
+            "max_amount": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 1.0
+              },
+              "description": "The largest selection, in `[-1, 1]`. Default 1."
+            },
+            "min_amount": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": -1.0
+              },
+              "description": "The least selection, in `[-1, 1]`. Default -1."
+            },
+            "seed": {
+              "default": 0,
+              "description": "Draws a different noise. Default 0.",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "spatial_phase": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "Moves the units across the noise, in units of uncorrelated distance. Default 0."
+            },
+            "temporal_phase": {
+              "$ref": "#/$defs/Animated_float",
+              "default": {
+                "mode": "constant",
+                "value": 0.0
+              },
+              "description": "Moves every unit along its sequence, in wiggles. Default 0."
+            },
+            "type": {
+              "const": "wiggly",
+              "type": "string"
+            },
+            "wiggles_per_second": {
+              "default": 2.0,
+              "description": "How many new random values a second each unit moves through, in\n`[0, MAX_WIGGLES_PER_SECOND]`; 0 holds them. Default 2.",
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "type"
           ],
           "type": "object"
         }
@@ -9001,7 +9326,7 @@
           "items": {
             "$ref": "#/$defs/TextAnimator"
           },
-          "maxItems": 8,
+          "maxItems": 16,
           "type": "array"
         },
         "background": {
@@ -9057,9 +9382,13 @@
           "$ref": "#/$defs/FontStyle",
           "description": "The face style matched before weight, as CSS Fonts 4 matches `font-style`. A face that is\nneither italic nor oblique is sheared by 14 degrees when one is asked; bitmap glyphs stay\nupright. Default `normal`."
         },
+        "font_synthesis_weight": {
+          "$ref": "#/$defs/FontSynthesis",
+          "description": "Whether a bold the faces lack is drawn, as CSS `font-synthesis-weight`. Default `none`\n(CSS defaults to `auto`)."
+        },
         "font_weight": {
           "default": 400,
-          "description": "The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches\n`font-weight`. Variable faces draw at it, clamped to their `wght` axis; no face is\nsynthetically emboldened.",
+          "description": "The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches\n`font-weight`. Variable faces draw at it, clamped to their `wght` axis; a face is\nsynthetically emboldened only under `font_synthesis_weight`.",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0,
@@ -9201,7 +9530,7 @@
           "items": {
             "$ref": "#/$defs/TextAnimator"
           },
-          "maxItems": 8,
+          "maxItems": 16,
           "type": [
             "array",
             "null"
@@ -9265,6 +9594,17 @@
             }
           ],
           "description": "See [`TextStyle::font_style`]."
+        },
+        "font_synthesis_weight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FontSynthesis"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "See [`TextStyle::font_synthesis_weight`]."
         },
         "font_weight": {
           "description": "See [`TextStyle::font_weight`].",
@@ -9401,6 +9741,31 @@
         {
           "const": "lines",
           "description": "Laid-out lines.",
+          "type": "string"
+        }
+      ]
+    },
+    "TextWaveform": {
+      "description": "The form of a Wave selector over one cycle, which starts at the trough.",
+      "oneOf": [
+        {
+          "const": "sine",
+          "description": "A raised cosine: trough at the start of the cycle, crest at its middle.",
+          "type": "string"
+        },
+        {
+          "const": "triangle",
+          "description": "Straight lines from the trough to the crest at the middle and back.",
+          "type": "string"
+        },
+        {
+          "const": "square",
+          "description": "The trough for the first half of the cycle, the crest for the second.",
+          "type": "string"
+        },
+        {
+          "const": "sawtooth",
+          "description": "A straight rise from the trough to the crest over the cycle.",
           "type": "string"
         }
       ]

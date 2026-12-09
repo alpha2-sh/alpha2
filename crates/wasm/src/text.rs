@@ -47,6 +47,8 @@ pub(crate) struct TextRequestWire {
     letter_spacing: f32,
     #[serde(default = "default_font_weight")]
     font_weight: u16,
+    #[serde(default)]
+    synthesize_bold: bool,
     #[serde(default = "full")]
     advance_headroom: f32,
     #[serde(default)]
@@ -90,6 +92,8 @@ pub(crate) struct StateWire {
     #[serde(default)]
     stroke: Option<MixWire>,
     #[serde(default)]
+    stroke_width: Option<WidthWire>,
+    #[serde(default)]
     tracking: f32,
     #[serde(default = "full")]
     advance_scale: f32,
@@ -115,6 +119,13 @@ struct MixWire {
     add: [f32; 4],
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WidthWire {
+    keep: f32,
+    add: f32,
+}
+
 const fn unit_scale() -> [f32; 2] {
     [1.0, 1.0]
 }
@@ -138,6 +149,10 @@ impl StateWire {
             opacity: self.opacity,
             fill: mix(self.fill),
             stroke: mix(self.stroke),
+            stroke_width: self.stroke_width.map(|mix| alpha2_text::StrokeWidthMix {
+                keep: mix.keep,
+                add: mix.add,
+            }),
             tracking: self.tracking,
             advance_scale: self.advance_scale,
             reveals: std::array::from_fn(|index| {
@@ -160,6 +175,8 @@ struct RunWire {
     #[serde(default)]
     font_weight: Option<u16>,
     #[serde(default)]
+    synthesize_bold: Option<bool>,
+    #[serde(default)]
     font_style: Option<FontStyleWire>,
     #[serde(default)]
     font_size: Option<f32>,
@@ -181,6 +198,7 @@ impl RunWire {
     const fn is_plain(&self) -> bool {
         self.font_family.is_none()
             && self.font_weight.is_none()
+            && self.synthesize_bold.is_none()
             && self.font_style.is_none()
             && self.font_size.is_none()
             && self.letter_spacing.is_none()
@@ -534,6 +552,7 @@ impl TextRequestWire {
             font_family: self.font_family,
             letter_spacing: self.letter_spacing,
             font_weight: self.font_weight,
+            synthesize_bold: self.synthesize_bold,
             clamp: self.clamp.map(|clamp| alpha2_text::TextClamp {
                 max_lines: clamp.max_lines,
                 max_height: clamp.max_height,
@@ -561,6 +580,7 @@ impl TextRequestWire {
                 bytes,
                 font_family: run.font_family.or_else(|| request.font_family.clone()),
                 font_weight: run.font_weight.unwrap_or(request.font_weight),
+                synthesize_bold: run.synthesize_bold.unwrap_or(request.synthesize_bold),
                 font_style: match run.font_style {
                     None | Some(FontStyleWire::Normal) => alpha2_text::FontStyle::Normal,
                     Some(FontStyleWire::Italic) => alpha2_text::FontStyle::Italic,

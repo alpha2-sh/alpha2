@@ -678,6 +678,7 @@ impl Runs {
                             end: MediaTime(bounds[segment + 1]),
                         }),
                         style: emphasis.style(),
+                        generated: false,
                     }
                 })
                 .collect()

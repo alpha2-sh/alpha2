@@ -126,6 +126,7 @@ pub(crate) fn text_request(
         fill: text.fill.clone().into(),
         letter_spacing: text.letter_spacing,
         font_weight: text.font_weight,
+        font_synthesis_weight: text.font_synthesis_weight,
         strokes: text.strokes.clone(),
         ..alpha2_model::TextStyle::default()
     };
@@ -153,6 +154,7 @@ pub(crate) fn text_request(
         font_family: text.font_family.clone(),
         letter_spacing: text.letter_spacing * font_size,
         font_weight: text.font_weight,
+        synthesize_bold: !text.font_synthesis_weight.is_none(),
         clamp,
         spans,
         advance_headroom: text.advance_headroom,

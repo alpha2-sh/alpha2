@@ -90,6 +90,7 @@ fn request(text: &str, font_size: f32, strokes: Vec<TextStroke>) -> TextRasterRe
         font_family: None,
         letter_spacing: 0.0,
         font_weight: 400,
+        synthesize_bold: false,
         clamp: None,
         spans: Vec::new(),
         advance_headroom: 1.0,
@@ -102,10 +103,10 @@ fn request(text: &str, font_size: f32, strokes: Vec<TextStroke>) -> TextRasterRe
 fn states(
     rasterizer: &TextRasterizer,
     request: &TextRasterRequest,
-    state: ClusterState,
+    state: &ClusterState,
 ) -> Vec<ClusterState> {
     let clusters = rasterizer.layout(request).expect("lays out").clusters.len();
-    vec![state; clusters]
+    vec![*state; clusters]
 }
 
 #[test]
@@ -125,7 +126,7 @@ fn a_caption_scaled_tenfold_past_the_tile_budget_is_refused_before_its_tiles_are
     let scaled = states(
         &rasterizer,
         &caption,
-        ClusterState {
+        &ClusterState {
             scale: [10.0, 10.0],
             ..ClusterState::IDENTITY
         },
@@ -151,7 +152,7 @@ fn a_title_scaling_down_leaves_at_most_the_caches_held() {
         let frame_states = states(
             &rasterizer,
             &title,
-            ClusterState {
+            &ClusterState {
                 scale: [scale, scale],
                 ..ClusterState::IDENTITY
             },
@@ -183,7 +184,7 @@ fn a_rotating_title_never_holds_more_than_the_caches() {
         let frame_states = states(
             &rasterizer,
             &title,
-            ClusterState {
+            &ClusterState {
                 rotation: f32::from(frame) * std::f32::consts::TAU / 97.0,
                 ..ClusterState::IDENTITY
             },

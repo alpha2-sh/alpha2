@@ -6,6 +6,7 @@ use super::{FontStyle, MAX_FONT_SIZE, MAX_TEXT_SPANS, TextFill, TextRasterReques
 pub(crate) struct Look {
     pub(crate) family: Option<String>,
     pub(crate) weight: u16,
+    pub(crate) synthesize_bold: bool,
     pub(crate) style: FontStyle,
     pub(crate) size: f32,
     pub(crate) spacing: f32,
@@ -21,6 +22,7 @@ impl Look {
         Self {
             family: request.font_family.clone(),
             weight: request.font_weight,
+            synthesize_bold: request.synthesize_bold,
             style: FontStyle::Normal,
             size: request.font_size,
             spacing: request.letter_spacing,
@@ -35,6 +37,7 @@ impl Look {
     pub(crate) fn shapes_like(&self, other: &Self) -> bool {
         self.family == other.family
             && self.weight == other.weight
+            && self.synthesize_bold == other.synthesize_bold
             && self.style == other.style
             && self.size.to_bits() == other.size.to_bits()
             && self.spacing.to_bits() == other.spacing.to_bits()
@@ -91,6 +94,7 @@ impl Shaping {
             let look = Look {
                 family: span.font_family.clone(),
                 weight: span.font_weight,
+                synthesize_bold: span.synthesize_bold,
                 style: span.font_style,
                 size: span.font_size,
                 spacing: span.letter_spacing,

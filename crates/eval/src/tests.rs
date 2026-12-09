@@ -979,6 +979,7 @@ fn each_caption_track_shows_its_cue_over_the_tracks_before_it() {
     let mut captions = Track::new(id(TrackId::new, "c1"), "captions", TrackKind::Caption);
     captions.captions = Some(Captions {
         from_words: None,
+        speaker_label: None,
         style: alpha2_model::TextStyle::default(),
         styles: std::collections::BTreeMap::new(),
         cues: vec![
@@ -1368,6 +1369,7 @@ fn a_speaker_style_applies_to_each_of_their_cues() {
     let mut track = Track::new(id(TrackId::new, "c1"), "captions", TrackKind::Caption);
     track.captions = Some(Captions {
         from_words: None,
+        speaker_label: None,
         style: alpha2_model::TextStyle::default(),
         styles: [(
             "Ann".to_owned(),
@@ -1407,6 +1409,7 @@ fn animator_time_restarts_at_each_cue() {
     let mut track = Track::new(id(TrackId::new, "c1"), "captions", TrackKind::Caption);
     track.captions = Some(Captions {
         from_words: None,
+        speaker_label: None,
         style: alpha2_model::TextStyle::default(),
         styles: std::collections::BTreeMap::new(),
         cues: vec![

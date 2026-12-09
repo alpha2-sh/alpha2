@@ -751,6 +751,7 @@
                 "Paint",
                 "Animated",
                 "FontStyle",
+                "FontSynthesis",
                 "TextStroke"
               ]
             },
@@ -767,6 +768,7 @@
                 "Paint",
                 "FontSizeFit",
                 "FontStyle",
+                "FontSynthesis",
                 "TextHighlight",
                 "LineClamp",
                 "TextShadow",
@@ -786,6 +788,7 @@
                 "Paint",
                 "FontSizeFit",
                 "FontStyle",
+                "FontSynthesis",
                 "TextHighlight",
                 "LineClamp",
                 "TextShadow",
@@ -800,6 +803,11 @@
             {
               "name": "FontStyle",
               "summary": "Which faces of a family text prefers, as CSS `font-style`.",
+              "refers_to": []
+            },
+            {
+              "name": "FontSynthesis",
+              "summary": "Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.",
               "refers_to": []
             },
             {
@@ -933,15 +941,28 @@
               "refers_to": [
                 "Animated",
                 "TextUnit",
+                "Easing",
+                "RangeOrder",
                 "RangeShape",
                 "RangeUnits",
                 "MediaTime",
-                "RunState"
+                "RunState",
+                "TextWaveform"
               ]
             },
             {
               "name": "RangeShape",
               "summary": "How selection rises and falls across a Range selector's range.",
+              "refers_to": []
+            },
+            {
+              "name": "RangeOrder",
+              "summary": "The order a Range selector counts units in: each unit takes a rank, and the range runs over ranks, so units of one rank are selected alike.",
+              "refers_to": []
+            },
+            {
+              "name": "TextWaveform",
+              "summary": "The form of a Wave selector over one cycle, which starts at the trough.",
               "refers_to": []
             },
             {
@@ -988,6 +1009,7 @@
                 "Animated",
                 "FlexWrap",
                 "LayoutFontSizeFit",
+                "FontSynthesis",
                 "TrackList",
                 "GridAutoFlow",
                 "GridPlacement",
@@ -1274,6 +1296,7 @@
               "refers_to": [
                 "CaptionCue",
                 "CaptionsFromWords",
+                "SpeakerLabel",
                 "TextStyle",
                 "TextStylePatch"
               ]
@@ -1293,6 +1316,25 @@
                 "DataSetId",
                 "TrackId"
               ]
+            },
+            {
+              "name": "SpeakerLabel",
+              "summary": "Text the engine puts before a cue's text naming its speaker, as CSS `::before` content with `attr()`.",
+              "refers_to": [
+                "LabelPlacement",
+                "TextRunStyle",
+                "LabelWhen"
+              ]
+            },
+            {
+              "name": "LabelPlacement",
+              "summary": "Where a `SpeakerLabel` goes.",
+              "refers_to": []
+            },
+            {
+              "name": "LabelWhen",
+              "summary": "Which cues a `SpeakerLabel` labels; a cue without a speaker never is.",
+              "refers_to": []
             }
           ]
         },
@@ -4265,7 +4307,7 @@
             },
             {
               "name": "model.invalid_caption_cue_style",
-              "summary": "A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections.",
+              "summary": "A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs and its speaker label draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections.",
               "refers_to": []
             },
             {

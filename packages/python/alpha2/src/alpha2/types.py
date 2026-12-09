@@ -274,6 +274,9 @@ MAX_MERGE_LAYERS = 32
 MAX_MOTION_PATH_VERTICES = 256
 """Mirrors `alpha2_model::MAX_MOTION_PATH_VERTICES`."""
 
+MAX_NTH_STEP = 4096
+"""Mirrors `alpha2_model::MAX_NTH_STEP`."""
+
 MAX_PATH_SUBPATHS = 256
 """Mirrors `alpha2_model::MAX_PATH_SUBPATHS`."""
 
@@ -331,6 +334,9 @@ MAX_SHUTTER_PHASE_DEGREES = 360
 MAX_SHUTTER_SAMPLES = 64
 """Mirrors `alpha2_model::MAX_SHUTTER_SAMPLES`."""
 
+MAX_SPEAKER_LABEL_BYTES = 256
+"""Mirrors `alpha2_model::MAX_SPEAKER_LABEL_BYTES`."""
+
 MAX_SUPPLIED_FILES = 1024
 """Mirrors `alpha2_model::MAX_SUPPLIED_FILES`."""
 
@@ -340,7 +346,7 @@ MAX_SUPPLIED_NAME_BYTES = 512
 MAX_SVG_DOCUMENT_BYTES = 33554432
 """Mirrors `alpha2_model::MAX_SVG_DOCUMENT_BYTES`."""
 
-MAX_TEXT_ANIMATORS = 8
+MAX_TEXT_ANIMATORS = 16
 """Mirrors `alpha2_model::MAX_TEXT_ANIMATORS`."""
 
 MAX_TEXT_BORDER_WIDTH = 0.5
@@ -396,6 +402,9 @@ MAX_TRACKS = 256
 
 MAX_TRANSITIONS_PER_TRACK = 4096
 """Mirrors `alpha2_model::MAX_TRANSITIONS_PER_TRACK`."""
+
+MAX_WIGGLES_PER_SECOND = 100
+"""Mirrors `alpha2_model::MAX_WIGGLES_PER_SECOND`."""
 
 MIN_ASPECT_RATIO = 0.0001
 """Mirrors `alpha2_model::MIN_ASPECT_RATIO`."""
@@ -515,6 +524,9 @@ FLEX_WRAP_VALUES: tuple[FlexWrap, ...] = ("nowrap", "wrap")
 FONT_STYLE_VALUES: tuple[FontStyle, ...] = ("normal", "italic", "oblique")
 """Every `FontStyle`, in the model's order."""
 
+FONT_SYNTHESIS_VALUES: tuple[FontSynthesis, ...] = ("none", "auto")
+"""Every `FontSynthesis`, in the model's order."""
+
 FRAME_INTERPOLATION_VALUES: tuple[FrameInterpolation, ...] = ("hold", "mix")
 """Every `FrameInterpolation`, in the model's order."""
 
@@ -532,6 +544,12 @@ HOLD_EXTRAPOLATION_VALUES: tuple[HoldExtrapolation, ...] = ("hold", "repeat", "p
 
 JUSTIFY_CONTENT_VALUES: tuple[JustifyContent, ...] = ("start", "center", "end", "space_between", "space_around", "space_evenly")
 """Every `JustifyContent`, in the model's order."""
+
+LABEL_PLACEMENT_VALUES: tuple[LabelPlacement, ...] = ("inline", "line")
+"""Every `LabelPlacement`, in the model's order."""
+
+LABEL_WHEN_VALUES: tuple[LabelWhen, ...] = ("always", "change")
+"""Every `LabelWhen`, in the model's order."""
 
 LINE_CAP_VALUES: tuple[LineCap, ...] = ("butt", "round", "square")
 """Every `LineCap`, in the model's order."""
@@ -569,6 +587,9 @@ POLYSTAR_KIND_VALUES: tuple[PolystarKind, ...] = ("star", "polygon")
 POSITION_VALUES: tuple[Position, ...] = ("relative", "absolute")
 """Every `Position`, in the model's order."""
 
+RANGE_ORDER_VALUES: tuple[RangeOrder, ...] = ("forward", "reverse", "from_center", "from_edges", "random")
+"""Every `RangeOrder`, in the model's order."""
+
 RANGE_SHAPE_VALUES: tuple[RangeShape, ...] = ("square", "ramp_up", "ramp_down", "triangle", "round", "smooth")
 """Every `RangeShape`, in the model's order."""
 
@@ -595,6 +616,9 @@ TEXT_BOX_EXTENT_VALUES: tuple[TextBoxExtent, ...] = ("line", "revealed", "block"
 
 TEXT_UNIT_VALUES: tuple[TextUnit, ...] = ("characters", "characters_excluding_spaces", "words", "lines")
 """Every `TextUnit`, in the model's order."""
+
+TEXT_WAVEFORM_VALUES: tuple[TextWaveform, ...] = ("sine", "triangle", "square", "sawtooth")
+"""Every `TextWaveform`, in the model's order."""
 
 TRACK_KIND_VALUES: tuple[TrackKind, ...] = ("video", "audio", "caption")
 """Every `TrackKind`, in the model's order."""
@@ -1231,6 +1255,8 @@ class Captions(TypedDict):
     """
     from_words: NotRequired[CaptionsFromWords | None]
     """Cues built at evaluation from a `words` data set, instead of `cues`."""
+    speaker_label: NotRequired[SpeakerLabel | None]
+    """Text drawn before the text of cues that name a speaker, derived cues included."""
     style: NotRequired[TextStyle]
     """The style every cue starts from."""
     styles: NotRequired[dict[str, TextStylePatch]]
@@ -1996,6 +2022,10 @@ FontStyle: TypeAlias = Literal["normal", "italic", "oblique"]
 """Which faces of a family text prefers, as CSS `font-style`."""
 
 
+FontSynthesis: TypeAlias = Literal["none", "auto"]
+"""Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`."""
+
+
 FrameInterpolation: TypeAlias = Literal["hold", "mix"]
 """What is shown at a source time between two frames of a video source."""
 
@@ -2236,6 +2266,14 @@ Keyframed: TypeAlias = "KeyframedConstant[T] | KeyframedKeyframes[T]"
 """A value that is constant or controlled by sorted keyframes."""
 
 
+LabelPlacement: TypeAlias = Literal["inline", "line"]
+"""Where a `SpeakerLabel` goes."""
+
+
+LabelWhen: TypeAlias = Literal["always", "change"]
+"""Which cues a `SpeakerLabel` labels; a cue without a speaker never is."""
+
+
 class LayoutBorder(TypedDict):
     """A border inside the border box, as wide on every side."""
 
@@ -2366,6 +2404,10 @@ class LayoutNode(TypedDict):
     """The range the font size of the box's own text is fitted in so the text fits its content
     box, as a text style's `font_size_fit`. The box is laid out at `font_size` first, and
     the fit never changes its size. Not inherited.
+    """
+    font_synthesis_weight: NotRequired[FontSynthesis | None]
+    """Whether a bold the faces lack is drawn, as a text style's `font_synthesis_weight`.
+    Inherited; the root's is `none`.
     """
     font_weight: NotRequired[int | None]
     """The weight in `[1, 1000]` used to match the family's faces, as a text style's
@@ -3250,6 +3292,12 @@ it here so every host opens the source the same way. The engine does not read it
 """
 
 
+RangeOrder: TypeAlias = Literal["forward", "reverse", "from_center", "from_edges", "random"]
+"""The order a Range selector counts units in: each unit takes a rank, and the range runs over
+ranks, so units of one rank are selected alike.
+"""
+
+
 RangeShape: TypeAlias = Literal["square", "ramp_up", "ramp_down", "triangle", "round", "smooth"]
 """How selection rises and falls across a Range selector's range."""
 
@@ -3676,6 +3724,25 @@ SourceId: TypeAlias = str
 """A stable media-source identifier."""
 
 
+class SpeakerLabel(TypedDict):
+    """Text the engine puts before a cue's text naming its speaker, as CSS `::before` content
+    with `attr()`. It is a run of its own with no class and no time, so no selector counts it,
+    the highlight and timed runs pass it by, and it draws in the cue's style changed by `style`.
+    """
+
+    placement: NotRequired[LabelPlacement]
+    """Where the label goes. Default `inline`."""
+    style: NotRequired[TextRunStyle]
+    """Changes to the cue's style for the label's characters, as a run's `style`."""
+    text: NotRequired[str]
+    """The label, each `{speaker}` replaced by the cue's speaker: 1 to
+    `MAX_SPEAKER_LABEL_BYTES` bytes on one line. Default `"{speaker}: "`; an `inline` label
+    is spaced from the text by its own characters.
+    """
+    when: NotRequired[LabelWhen]
+    """Which cues are labelled. Default `always`."""
+
+
 Spread: TypeAlias = Literal["pad", "repeat", "reflect"]
 """What a linear or radial gradient shows outside its first and last stops."""
 
@@ -3735,7 +3802,9 @@ class TextAnimator(TypedDict):
     Default: `{}`.
     """
     selector: TextSelector
-    """Gives each character its selection, in `[0, 1]`."""
+    """Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a
+    Wave or Wiggly selector's range leaves it.
+    """
 
 
 class TextAnimatorProperties(TypedDict):
@@ -3767,6 +3836,11 @@ class TextAnimatorProperties(TypedDict):
     """
     stroke: NotRequired[Keyframed[Rgba] | None]
     """The color every stroke of a fully selected character takes."""
+    stroke_width: NotRequired[Animated[float] | None]
+    """How far the strokes of a fully selected character reach together, in font sizes, as After
+    Effects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in
+    `[0, MAX_TEXT_STROKE_EXTENT]`. A character without strokes is unchanged.
+    """
     tracking: NotRequired[Animated[float] | None]
     """Space added after the character, in font sizes, in `[-0.5, 1]`, as letter spacing adds
     it. Lines are not re-broken.
@@ -3950,6 +4024,8 @@ class TextRunStyle(TypedDict):
     """
     font_style: NotRequired[FontStyle | None]
     """The face style, as a text style's `font_style`."""
+    font_synthesis_weight: NotRequired[FontSynthesis | None]
+    """As a text style's `font_synthesis_weight`."""
     font_weight: NotRequired[int | None]
     """The weight in `[1, 1000]`, as a text style's `font_weight`."""
     letter_spacing: NotRequired[float | None]
@@ -3975,6 +4051,12 @@ class TextSelectorRange(TypedDict):
 
     Default: `"characters"`.
     """
+    easing: NotRequired[Easing]
+    """Eases each unit's selection, as `shape` gives it, before `amount` scales it, as After
+    Effects' Ease High and Ease Low do. An output past `[0, 1]` carries offset, scale,
+    rotation and tracking past their values; opacity, colors and reveal stop at theirs.
+    Default linear.
+    """
     end: NotRequired[Animated[float]]
     """Where it ends, in the same range. Default 100.
 
@@ -3985,6 +4067,10 @@ class TextSelectorRange(TypedDict):
 
     Default: `{"mode":"constant","value":0}`.
     """
+    order: NotRequired[RangeOrder]
+    """The order the range counts units in. Default forward."""
+    seed: NotRequired[int]
+    """Seeds the permutation of the `random` order. Default 0."""
     shape: NotRequired[RangeShape]
     """How selection rises and falls across the range.
 
@@ -4033,7 +4119,119 @@ TextSelectorClass = TypedDict(
 TextSelectorClass.__doc__ = "Characters of runs that carry a class."
 
 
-TextSelector: TypeAlias = "TextSelectorRange | TextSelectorTiming | TextSelectorClass"
+class TextSelectorNth(TypedDict):
+    """Every `step`th unit from `offset`, as CSS `:nth-child(an+b)` with units counted from 0."""
+
+    amount: NotRequired[Animated[float]]
+    """The selection of each selected unit, in `[0, 1]`. Default 1.
+
+    Default: `{"mode":"constant","value":1}`.
+    """
+    based_on: NotRequired[TextUnit]
+    """What it counts: characters (the default), non-space characters, words, or lines.
+
+    Default: `"characters"`.
+    """
+    offset: NotRequired[int]
+    """The index of the first selected unit, below `step`. Default 0.
+
+    Default: `0`.
+    """
+    step: int
+    """Units from one selected unit to the next, in `[1, MAX_NTH_STEP]`."""
+    type: Literal["nth"]
+
+
+class TextSelectorWave(TypedDict):
+    """A periodic selection over the unit index, running from `min` to `max` and back once each
+    `wavelength` units. `min` and `max` in `[-1, 1]`: a negative selection moves, turns and
+    tracks a unit the other way and shrinks a scale toward 0, while opacity, colors and reveal
+    take it as 0.
+    """
+
+    based_on: NotRequired[TextUnit]
+    """What it counts: characters (the default), non-space characters, words, or lines.
+
+    Default: `"characters"`.
+    """
+    max: NotRequired[Animated[float]]
+    """The selection at its crest, in `[-1, 1]`. Default 1.
+
+    Default: `{"mode":"constant","value":1}`.
+    """
+    min: NotRequired[Animated[float]]
+    """The selection at the wave's trough, in `[-1, 1]`. Default 0.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    phase: NotRequired[Animated[float]]
+    """How far the wave has moved toward later units, in cycles. Keyed with linear
+    extrapolation it travels. Default 0.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    type: Literal["wave"]
+    waveform: NotRequired[TextWaveform]
+    """The wave's form over one cycle. Default sine.
+
+    Default: `"sine"`.
+    """
+    wavelength: float
+    """Units a cycle, above 0 and at most `MAX_RANGE_INDEX`."""
+
+
+class TextSelectorWiggly(TypedDict):
+    """Each unit's selection wanders between `min_amount` and `max_amount` over time, as After
+    Effects' Wiggly selector: smooth value noise over the unit index and time, drawn from
+    `seed`. A negative selection acts as a Wave selector's does.
+    """
+
+    based_on: NotRequired[TextUnit]
+    """What it counts: characters (the default), non-space characters, words, or lines.
+
+    Default: `"characters"`.
+    """
+    correlation: NotRequired[float]
+    """How alike neighbouring units move, in `[0, 1]`: 1 moves every unit together and 0
+    gives each its own sequence. Default 0.5.
+
+    Default: `0.5`.
+    """
+    max_amount: NotRequired[Animated[float]]
+    """The largest selection, in `[-1, 1]`. Default 1.
+
+    Default: `{"mode":"constant","value":1}`.
+    """
+    min_amount: NotRequired[Animated[float]]
+    """The least selection, in `[-1, 1]`. Default -1.
+
+    Default: `{"mode":"constant","value":-1}`.
+    """
+    seed: NotRequired[int]
+    """Draws a different noise. Default 0.
+
+    Default: `0`.
+    """
+    spatial_phase: NotRequired[Animated[float]]
+    """Moves the units across the noise, in units of uncorrelated distance. Default 0.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    temporal_phase: NotRequired[Animated[float]]
+    """Moves every unit along its sequence, in wiggles. Default 0.
+
+    Default: `{"mode":"constant","value":0}`.
+    """
+    type: Literal["wiggly"]
+    wiggles_per_second: NotRequired[float]
+    """How many new random values a second each unit moves through, in
+    `[0, MAX_WIGGLES_PER_SECOND]`; 0 holds them. Default 2.
+
+    Default: `2`.
+    """
+
+
+TextSelector: TypeAlias = "TextSelectorRange | TextSelectorTiming | TextSelectorClass | TextSelectorNth | TextSelectorWave | TextSelectorWiggly"
 """How an animator selects characters."""
 
 
@@ -4145,10 +4343,14 @@ class TextStyle(TypedDict):
     neither italic nor oblique is sheared by 14 degrees when one is asked; bitmap glyphs stay
     upright. Default `normal`.
     """
+    font_synthesis_weight: NotRequired[FontSynthesis]
+    """Whether a bold the faces lack is drawn, as CSS `font-synthesis-weight`. Default `none`
+    (CSS defaults to `auto`).
+    """
     font_weight: NotRequired[int]
     """The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches
-    `font-weight`. Variable faces draw at it, clamped to their `wght` axis; no face is
-    synthetically emboldened.
+    `font-weight`. Variable faces draw at it, clamped to their `wght` axis; a face is
+    synthetically emboldened only under `font_synthesis_weight`.
 
     Default: `400`.
     """
@@ -4228,6 +4430,8 @@ class TextStylePatch(TypedDict):
     """See `TextStyle::font_size_fit`; `null` removes the base's."""
     font_style: NotRequired[FontStyle | None]
     """See `TextStyle::font_style`."""
+    font_synthesis_weight: NotRequired[FontSynthesis | None]
+    """See `TextStyle::font_synthesis_weight`."""
     font_weight: NotRequired[int | None]
     """See `TextStyle::font_weight`."""
     highlight: NotRequired[TextHighlight | None]
@@ -4256,6 +4460,10 @@ class TextStylePatch(TypedDict):
 
 TextUnit: TypeAlias = Literal["characters", "characters_excluding_spaces", "words", "lines"]
 """The units a Range selector counts."""
+
+
+TextWaveform: TypeAlias = Literal["sine", "triangle", "square", "sawtooth"]
+"""The form of a Wave selector over one cycle, which starts at the trough."""
 
 
 class TimeKeyframe(TypedDict):

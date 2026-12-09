@@ -40,6 +40,7 @@ line breaks; fill, strokes, background and decorations only paint.
 | `font_family` | `string \| null` | optional |  | The family, as a text style's `font_family`; `null` draws from the fallback order alone. |
 | `font_scale` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | The run's size as a multiple of the text's font size, in `[0.1, 10]`, as CSS `font-size: <n>em`. Lines are laid out again when it changes; keyframes are in the holder's time. |
 | `font_style` | [`FontStyle`](#fontstyle)` \| null` | optional |  | The face style, as a text style's `font_style`. |
+| `font_synthesis_weight` | [`FontSynthesis`](#fontsynthesis)` \| null` | optional |  | As a text style's `font_synthesis_weight`. |
 | `font_weight` | `integer \| null` | optional | format uint16 | The weight in `[1, 1000]`, as a text style's `font_weight`. |
 | `letter_spacing` | `number \| null` | optional |  | Space after each character, as a fraction of the run's size, in `[-0.5, 1]`. |
 | `line_through` | `boolean \| null` | optional |  | See `TextStyle::line_through`. |
@@ -64,14 +65,15 @@ strokes (outermost lowest), fill, then color glyphs.
 | `anchor` | [`Vec2`](animation.md#vec2) | default `{"x":0.5,"y":1}` |  | The point of the text, background included, placed at `position`; `(0.5, 1)` is its bottom centre. Each coordinate within `MAX_TEXT_POSITION` (1024). |
 | `animator_grouping` | [`AnimatorGrouping`](#animatorgrouping) | optional |  | The units whose characters the animators scale and turn about one pivot. |
 | `animator_pivot` | [`Vec2`](animation.md#vec2) | optional |  | Where in each group's box (the union of its characters' advances by their em boxes) the pivot lies, fractions from its left and top in `[0, 1]`, as CSS `transform-origin` percentages: `(0.5, 0.5)`, the default, is its centre, `(0.5, 0.8)` its baseline's centre on one line. Not animated. |
-| `animators` | [`TextAnimator`](#textanimator)`[]` | optional | items <= 8 | Per-character motion and color, applied in order, at most `MAX_TEXT_ANIMATORS` (8). Keyframes are in the holder's time (since a caption cue's start, or a text generator's picture time). They never re-break lines while they play; an animator whose advance follows its scale makes the text wrap with room for its largest scale. |
+| `animators` | [`TextAnimator`](#textanimator)`[]` | optional | items <= 16 | Per-character motion and color, applied in order, at most `MAX_TEXT_ANIMATORS` (16). Keyframes are in the holder's time (since a caption cue's start, or a text generator's picture time). They never re-break lines while they play; an animator whose advance follows its scale makes the text wrap with room for its largest scale. |
 | `background` | [`TextBackground`](#textbackground)` \| null` | default `null` |  | A box behind each line. |
 | `fill` | [`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`>` | default `{"color":{"alpha":1,"blue":1,"green":1,"red":1},"type":"solid"}` |  | What paints the glyphs; a color reads as a solid paint. Gradient positions are in the text's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a fraction of the box's shorter side. Default solid white. Keyframes interpolate as an animated paint does. |
 | `font_family` | `string \| null` | optional |  | The family, as the font's name table gives it (typographic family, else family), matched ASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts in order; `None` uses the fallback order alone. Non-empty, at most `MAX_FONT_FAMILY_BYTES` (256) bytes. |
 | `font_size` | `number` | default `0.05` |  | Font size as a fraction of the canvas's shorter side: positive, at most `MAX_CAPTION_FONT_SIZE` (0.25) on a caption track and `MAX_TEXT_GENERATOR_FONT_SIZE` (1) in a text generator. |
 | `font_size_fit` | [`FontSizeFit`](#fontsizefit)` \| null` | optional |  | The range the font size is fitted in so the text fits its box. `None` draws at the font size as set. |
 | `font_style` | [`FontStyle`](#fontstyle) | optional |  | The face style matched before weight, as CSS Fonts 4 matches `font-style`. A face that is neither italic nor oblique is sheared by 14 degrees when one is asked; bitmap glyphs stay upright. Default `normal`. |
-| `font_weight` | `integer` | default `400` | format uint16 | The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches `font-weight`. Variable faces draw at it, clamped to their `wght` axis; no face is synthetically emboldened. |
+| `font_synthesis_weight` | [`FontSynthesis`](#fontsynthesis) | optional |  | Whether a bold the faces lack is drawn, as CSS `font-synthesis-weight`. Default `none` (CSS defaults to `auto`). |
+| `font_weight` | `integer` | default `400` | format uint16 | The weight in `[1, 1000]` used to match a family's faces, as CSS Fonts 4 matches `font-weight`. Variable faces draw at it, clamped to their `wght` axis; a face is synthetically emboldened only under `font_synthesis_weight`. |
 | `highlight` | [`TextHighlight`](#texthighlight)` \| null` | optional |  | A box over the timed run being said. Needs timed runs; without them it draws nothing. |
 | `letter_spacing` | `number` | default `0` |  | Space after each character, as a fraction of the font size, in `[-0.5, 1]`, added as CSS `letter-spacing` does: none after a line's last character or within cursive scripts such as Arabic. A non-zero value turns optional ligatures off. |
 | `line_clamp` | [`LineClamp`](#lineclamp)` \| null` | optional |  | Where lines are cut and what ends a cut line, as CSS `line-clamp`. `None` cuts nothing. |
@@ -95,13 +97,14 @@ merged); a field left out keeps the base's.
 | `anchor` | [`Vec2`](animation.md#vec2)` \| null` | optional |  | See `TextStyle::anchor`. |
 | `animator_grouping` | [`AnimatorGrouping`](#animatorgrouping)` \| null` | optional |  | See `TextStyle::animator_grouping`. |
 | `animator_pivot` | [`Vec2`](animation.md#vec2)` \| null` | optional |  | See `TextStyle::animator_pivot`. |
-| `animators` | [`TextAnimator`](#textanimator)`[] \| null` | optional | items <= 8 | See `TextStyle::animators`. |
+| `animators` | [`TextAnimator`](#textanimator)`[] \| null` | optional | items <= 16 | See `TextStyle::animators`. |
 | `background` | [`TextBackground`](#textbackground)` \| null` | optional |  | The box behind each line; `null` removes the base's. |
 | `fill` | [`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`> \| null` | optional |  | See `TextStyle::fill`. |
 | `font_family` | `string \| null` | optional |  | The family; `null` draws from the fallback order alone. |
 | `font_size` | `number \| null` | optional |  | See `TextStyle::font_size`. |
 | `font_size_fit` | [`FontSizeFit`](#fontsizefit)` \| null` | optional |  | See `TextStyle::font_size_fit`; `null` removes the base's. |
 | `font_style` | [`FontStyle`](#fontstyle)` \| null` | optional |  | See `TextStyle::font_style`. |
+| `font_synthesis_weight` | [`FontSynthesis`](#fontsynthesis)` \| null` | optional |  | See `TextStyle::font_synthesis_weight`. |
 | `font_weight` | `integer \| null` | optional | format uint16 | See `TextStyle::font_weight`. |
 | `highlight` | [`TextHighlight`](#texthighlight)` \| null` | optional |  | The box over the timed run being said; `null` removes the base's. |
 | `letter_spacing` | `number \| null` | optional |  | See `TextStyle::letter_spacing`. |
@@ -134,6 +137,15 @@ Which faces of a family text prefers, as CSS `font-style`.
 | `"normal"` | Upright faces, then oblique, then italic. |
 | `"italic"` | Italic faces, then oblique, then upright ones sheared. |
 | `"oblique"` | Oblique faces, then italic, then upright ones sheared. |
+
+## FontSynthesis
+
+Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.
+
+| Value | Text |
+|---|---|
+| `"none"` | Faces draw as they are. |
+| `"auto"` | At a weight of 600 or more, a face whose weights (its `wght` axis, or its own weight) stay under 600 draws its outlines emboldened by 1/48 em on each side, as `FT_GlyphSlot_Embolden` emboldens. Advances, line breaks and the layout do not change; color and bitmap glyphs draw as they are. |
 
 ## FontSizeFit
 
@@ -324,7 +336,7 @@ One animator: what it selects, and what it does to what it selects.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `properties` | [`TextAnimatorProperties`](#textanimatorproperties) | default `{}` |  | Applied to each character in proportion to its selection. |
-| `selector` | [`TextSelector`](#textselector) | required |  | Gives each character its selection, in `[0, 1]`. |
+| `selector` | [`TextSelector`](#textselector) | required |  | Gives each character its selection, in `[0, 1]` unless a Range selector's easing or a Wave or Wiggly selector's range leaves it. |
 
 ## AnimatorGrouping
 
@@ -353,6 +365,7 @@ out does nothing.
 | `rotation_degrees` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | Turns the character about its centre, clockwise degrees. |
 | `scale` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`> \| null` | optional |  | Scales the character about its centre; 1 is none. Each axis in `[0, 10]`. The scales of several animators multiply, and the product is at most 10 on each axis. |
 | `stroke` | [`Keyframed`](animation.md#keyframed)`<`[`Rgba`](animation.md#rgba)`> \| null` | optional |  | The color every stroke of a fully selected character takes. |
+| `stroke_width` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | How far the strokes of a fully selected character reach together, in font sizes, as After Effects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in `[0, MAX_TEXT_STROKE_EXTENT]`. A character without strokes is unchanged. |
 | `tracking` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | Space added after the character, in font sizes, in `[-0.5, 1]`, as letter spacing adds it. Lines are not re-broken. |
 
 ## TextSelector
@@ -367,8 +380,11 @@ A range over the text's units, shaped at its ends, like After Effects' range sel
 |---|---|---|---|---|
 | `amount` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":1}` |  | The selection's scale, in `[0, 1]`. Default 1. |
 | `based_on` | [`TextUnit`](#textunit) | default `"characters"` |  | What the range counts: characters (the default), non-space characters, words, or lines. |
+| `easing` | [`Easing`](animation.md#easing) | optional |  | Eases each unit's selection, as `shape` gives it, before `amount` scales it, as After Effects' Ease High and Ease Low do. An output past `[0, 1]` carries offset, scale, rotation and tracking past their values; opacity, colors and reveal stop at theirs. Default linear. |
 | `end` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":100}` |  | Where it ends, in the same range. Default 100. |
 | `offset` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Added to start and end, in the same range. Default 0. |
+| `order` | [`RangeOrder`](#rangeorder) | optional |  | The order the range counts units in. Default forward. |
+| `seed` | `integer` | optional | format uint32 | Seeds the permutation of the `random` order. Default 0. |
 | `shape` | [`RangeShape`](#rangeshape) | default `"square"` |  | How selection rises and falls across the range. |
 | `start` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Where the range starts: `[-100, 200]` percent, or `[-N, 2N]` units for `N` of `MAX_RANGE_INDEX` (4096). Default 0. |
 | `units` | [`RangeUnits`](#rangeunits) | default `"percent"` |  | Whether start, end and offset are percents of the units (the default) or unit indices. |
@@ -391,6 +407,50 @@ Characters of runs that carry a class.
 |---|---|---|---|---|
 | `class` | `string` | required |  | The class name. |
 
+### type: "nth"
+
+Every `step`th unit from `offset`, as CSS `:nth-child(an+b)` with units counted from 0.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `amount` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":1}` |  | The selection of each selected unit, in `[0, 1]`. Default 1. |
+| `based_on` | [`TextUnit`](#textunit) | default `"characters"` |  | What it counts: characters (the default), non-space characters, words, or lines. |
+| `offset` | `integer` | default `0` | format uint32 | The index of the first selected unit, below `step`. Default 0. |
+| `step` | `integer` | required | format uint32 | Units from one selected unit to the next, in `[1, MAX_NTH_STEP]`. |
+
+### type: "wave"
+
+A periodic selection over the unit index, running from `min` to `max` and back once each
+`wavelength` units. `min` and `max` in `[-1, 1]`: a negative selection moves, turns and
+tracks a unit the other way and shrinks a scale toward 0, while opacity, colors and reveal
+take it as 0.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `based_on` | [`TextUnit`](#textunit) | default `"characters"` |  | What it counts: characters (the default), non-space characters, words, or lines. |
+| `max` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":1}` |  | The selection at its crest, in `[-1, 1]`. Default 1. |
+| `min` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | The selection at the wave's trough, in `[-1, 1]`. Default 0. |
+| `phase` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | How far the wave has moved toward later units, in cycles. Keyed with linear extrapolation it travels. Default 0. |
+| `waveform` | [`TextWaveform`](#textwaveform) | default `"sine"` |  | The wave's form over one cycle. Default sine. |
+| `wavelength` | `number` | required |  | Units a cycle, above 0 and at most `MAX_RANGE_INDEX` (4096). |
+
+### type: "wiggly"
+
+Each unit's selection wanders between `min_amount` and `max_amount` over time, as After
+Effects' Wiggly selector: smooth value noise over the unit index and time, drawn from
+`seed`. A negative selection acts as a Wave selector's does.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `based_on` | [`TextUnit`](#textunit) | default `"characters"` |  | What it counts: characters (the default), non-space characters, words, or lines. |
+| `correlation` | `number` | default `0.5` |  | How alike neighbouring units move, in `[0, 1]`: 1 moves every unit together and 0 gives each its own sequence. Default 0.5. |
+| `max_amount` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":1}` |  | The largest selection, in `[-1, 1]`. Default 1. |
+| `min_amount` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":-1}` |  | The least selection, in `[-1, 1]`. Default -1. |
+| `seed` | `integer` | default `0` | format uint32 | Draws a different noise. Default 0. |
+| `spatial_phase` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Moves the units across the noise, in units of uncorrelated distance. Default 0. |
+| `temporal_phase` | [`Animated`](animation.md#animated)`<number>` | default `{"mode":"constant","value":0}` |  | Moves every unit along its sequence, in wiggles. Default 0. |
+| `wiggles_per_second` | `number` | default `2` |  | How many new random values a second each unit moves through, in `[0, MAX_WIGGLES_PER_SECOND]`; 0 holds them. Default 2. |
+
 ## RangeShape
 
 How selection rises and falls across a Range selector's range.
@@ -403,6 +463,30 @@ How selection rises and falls across a Range selector's range.
 | `"triangle"` | Rising to the middle, falling after it. |
 | `"round"` | A half circle over the range. |
 | `"smooth"` | The triangle eased by smoothstep. |
+
+## RangeOrder
+
+The order a Range selector counts units in: each unit takes a rank, and the range runs over
+ranks, so units of one rank are selected alike.
+
+| Value | Text |
+|---|---|
+| `"forward"` | First to last. |
+| `"reverse"` | Last to first. |
+| `"from_center"` | Outward from the middle; the two middle units of an even count share the first rank. |
+| `"from_edges"` | Inward from both ends; the first and last unit share the first rank. |
+| `"random"` | A permutation of the units drawn from `seed`, as After Effects' Randomize Order. |
+
+## TextWaveform
+
+The form of a Wave selector over one cycle, which starts at the trough.
+
+| Value | Text |
+|---|---|
+| `"sine"` | A raised cosine: trough at the start of the cycle, crest at its middle. |
+| `"triangle"` | Straight lines from the trough to the crest at the middle and back. |
+| `"square"` | The trough for the first half of the cycle, the crest for the second. |
+| `"sawtooth"` | A straight rise from the trough to the crest over the cycle. |
 
 ## RangeUnits
 

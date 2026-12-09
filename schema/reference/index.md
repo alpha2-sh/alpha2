@@ -125,6 +125,7 @@ Text content, its style, its boxes and the animators that move it by unit.
 - [`TextStylePatch`](project/text.md#textstylepatch): Changes to a `TextStyle`.
 - [`TextAlign`](project/text.md#textalign): How lines of text align within it.
 - [`FontStyle`](project/text.md#fontstyle): Which faces of a family text prefers, as CSS `font-style`.
+- [`FontSynthesis`](project/text.md#fontsynthesis): Whether text may draw a bold its faces lack, as CSS `font-synthesis-weight`.
 - [`FontSizeFit`](project/text.md#fontsizefit): The font sizes a text is fitted between, as fractions of the canvas's shorter side.
 - [`LineClamp`](project/text.md#lineclamp): Lines past a clamp point are discarded, as CSS Overflow 4 `line-clamp` discards them.
 - [`BlockEllipsis`](project/text.md#blockellipsis): What ends a line that a clamp cuts, as CSS `block-ellipsis`.
@@ -144,6 +145,8 @@ Text content, its style, its boxes and the animators that move it by unit.
 - [`TextAnimatorProperties`](project/text.md#textanimatorproperties): What an animator does to each character, in proportion to its selection.
 - [`TextSelector`](project/text.md#textselector): How an animator selects characters.
 - [`RangeShape`](project/text.md#rangeshape): How selection rises and falls across a Range selector's range.
+- [`RangeOrder`](project/text.md#rangeorder): The order a Range selector counts units in: each unit takes a rank, and the range runs over ranks, so units of one rank are selected alike.
+- [`TextWaveform`](project/text.md#textwaveform): The form of a Wave selector over one cycle, which starts at the trough.
 - [`RangeUnits`](project/text.md#rangeunits): What a Range selector's start, end and offset count in.
 - [`RunState`](project/text.md#runstate): Which runs a Timing selector selects.
 - [`RunTime`](project/text.md#runtime): A run's time span.
@@ -203,6 +206,9 @@ Caption cues and captions made from word times.
 - [`Captions`](project/captions.md#captions): What a caption track shows: its cues, in its style.
 - [`CaptionCue`](project/captions.md#captioncue): Text shown over one timeline interval.
 - [`CaptionsFromWords`](project/captions.md#captionsfromwords): Caption cues built from a `words` data set.
+- [`SpeakerLabel`](project/captions.md#speakerlabel): Text the engine puts before a cue's text naming its speaker, as CSS `::before` content with `attr()`.
+- [`LabelPlacement`](project/captions.md#labelplacement): Where a `SpeakerLabel` goes.
+- [`LabelWhen`](project/captions.md#labelwhen): Which cues a `SpeakerLabel` labels; a cue without a speaker never is.
 
 ### [Data sets](project/data.md)
 
@@ -664,7 +670,7 @@ Every code a diagnosis answers, with its severity, its level and what it means.
 - [`model.invalid_audio_properties`](diagnostics/codes.md#modelinvalid_audio_properties): A clip has an invalid gain, pan, fade, or audio effect parameter.
 - [`model.invalid_audio_send`](diagnostics/codes.md#modelinvalid_audio_send): A send has an invalid gain.
 - [`model.invalid_background`](diagnostics/codes.md#modelinvalid_background): A background component is non-finite or outside `0..=1`.
-- [`model.invalid_caption_cue_style`](diagnostics/codes.md#modelinvalid_caption_cue_style): A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections.
+- [`model.invalid_caption_cue_style`](diagnostics/codes.md#modelinvalid_caption_cue_style): A caption cue's style (its track's with the cue's patch applied), or the style of one of its runs over it, is out of range, or its runs and its speaker label draw in more than `MAX_TEXT_FONT_SELECTIONS` font selections.
 - [`model.invalid_captions`](diagnostics/codes.md#modelinvalid_captions): A caption track has no captions, has clips or transitions, or has invalid cues or style; or another track has captions.
 - [`model.invalid_clip_composition`](diagnostics/codes.md#modelinvalid_clip_composition): A clip's composition has a non-positive scale, reaches a composition time past `MAX_SERIALIZED_TICKS` before the clip ends, or is on an audio clip.
 - [`model.invalid_clip_mask`](diagnostics/codes.md#modelinvalid_clip_mask): A clip has more than `MAX_CLIP_MASKS` masks, a mask with a negative or non-finite value, or masks on an audio track.

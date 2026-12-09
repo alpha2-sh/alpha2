@@ -116,6 +116,7 @@ import {
   MAX_AUDIO_SENDS,
   MAX_CAPTION_FONT_SIZE,
   MAX_CAPTION_NAME_BYTES,
+  MAX_SPEAKER_LABEL_BYTES,
   MAX_CAPTION_STYLES,
   MAX_TEXT_GENERATOR_FONT_SIZE,
   MAX_FONT_WEIGHT,
@@ -131,11 +132,13 @@ import {
   MAX_TEXT_DASH_OFFSET,
   MAX_ANIMATOR_SCALE,
   MAX_CLASS_NAME_BYTES,
+  MAX_NTH_STEP,
   MAX_RANGE_INDEX,
   MAX_RANGE_PERCENT,
   MAX_RUN_CLASSES,
   MAX_TEXT_ANIMATORS,
   MAX_TEXT_RUNS,
+  MAX_WIGGLES_PER_SECOND,
   MAX_TEXT_FONT_SELECTIONS,
   MIN_FONT_SCALE,
   MAX_FONT_SCALE,
@@ -3951,6 +3954,8 @@ function captionsProblem(
     !Array.isArray(cues) ||
     (captions.from_words != null && cues.length > 0) ||
     !validTextStyle(captions.style ?? {}, MAX_CAPTION_FONT_SIZE) ||
+    (captions.speaker_label != null &&
+      !validSpeakerLabel(captions.speaker_label)) ||
     !isRecord(styles) ||
     Object.keys(styles).length > MAX_CAPTION_STYLES ||
     !Object.keys(styles).every(name)
@@ -3987,15 +3992,36 @@ function captionsProblem(
           ? captions.style
           : {}
         : patchedStyle(captions.style ?? {}, styles[patchName]);
+    const label = captions.speaker_label;
+    const drawn =
+      isRecord(label) &&
+      typeof cue.speaker === "string" &&
+      Array.isArray(cue.text)
+        ? [{ text: "", style: label.style }, ...(cue.text as unknown[])]
+        : cue.text;
     if (
       (patchName !== undefined &&
         !validTextStyle(merged, MAX_CAPTION_FONT_SIZE)) ||
-      invalidRunStyle(cue.text, fontSelection(merged)) !== undefined
+      invalidRunStyle(drawn, fontSelection(merged)) !== undefined
     ) {
       return `cue ${index} of track ${trackId} has a style out of range once its patch is applied`;
     }
   }
   return undefined;
+}
+
+/** Mirrors `SpeakerLabel::is_valid`. */
+function validSpeakerLabel(label: unknown): boolean {
+  if (!isRecord(label)) return false;
+  const text = label.text;
+  return (
+    (text === undefined ||
+      (typeof text === "string" &&
+        text.length > 0 &&
+        new TextEncoder().encode(text).length <= MAX_SPEAKER_LABEL_BYTES &&
+        !text.includes("\n"))) &&
+    (label.style === undefined || validRunStyle(label.style))
+  );
 }
 
 function runTimesLieIn(text: unknown, duration: number): boolean {
@@ -4302,7 +4328,9 @@ function validTextAnimators(animators: unknown, rangeOnly: boolean): boolean {
         selected =
           [selector.start, selector.end, selector.offset].every((value) =>
             validScalarAnimation(value, low, high),
-          ) && validScalarAnimation(selector.amount, 0, 1);
+          ) &&
+          validScalarAnimation(selector.amount, 0, 1) &&
+          (selector.easing === undefined || validCurve(selector.easing));
         break;
       }
       case "timing":
@@ -4312,6 +4340,41 @@ function validTextAnimators(animators: unknown, rangeOnly: boolean): boolean {
         break;
       case "class":
         selected = validClassName(selector.class);
+        break;
+      case "nth":
+        selected =
+          safeInteger(selector.step) &&
+          selector.step >= 1 &&
+          selector.step <= MAX_NTH_STEP &&
+          (selector.offset === undefined ||
+            (safeInteger(selector.offset) &&
+              selector.offset < selector.step)) &&
+          validScalarAnimation(selector.amount, 0, 1);
+        break;
+      case "wave":
+        selected =
+          finiteNumber(selector.wavelength) &&
+          Math.fround(selector.wavelength) > 0 &&
+          Math.fround(selector.wavelength) <= MAX_RANGE_INDEX &&
+          validScalarAnimation(selector.phase) &&
+          validScalarAnimation(selector.min, -1, 1) &&
+          validScalarAnimation(selector.max, -1, 1);
+        break;
+      case "wiggly":
+        selected =
+          (selector.wiggles_per_second === undefined ||
+            (finiteNumber(selector.wiggles_per_second) &&
+              selector.wiggles_per_second >= 0 &&
+              Math.fround(selector.wiggles_per_second) <=
+                MAX_WIGGLES_PER_SECOND)) &&
+          (selector.correlation === undefined ||
+            (finiteNumber(selector.correlation) &&
+              selector.correlation >= 0 &&
+              Math.fround(selector.correlation) <= 1)) &&
+          validScalarAnimation(selector.min_amount, -1, 1) &&
+          validScalarAnimation(selector.max_amount, -1, 1) &&
+          validScalarAnimation(selector.temporal_phase) &&
+          validScalarAnimation(selector.spatial_phase);
         break;
       default:
         selected = false;
@@ -4355,6 +4418,7 @@ function validAnimatorProperties(properties: unknown): boolean {
     validScalarAnimation(properties.opacity, 0, 1) &&
     color(properties.fill) &&
     color(properties.stroke) &&
+    validScalarAnimation(properties.stroke_width, 0, MAX_TEXT_STROKE_EXTENT) &&
     validScalarAnimation(
       properties.tracking,
       MIN_LETTER_SPACING,

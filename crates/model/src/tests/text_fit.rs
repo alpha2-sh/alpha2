@@ -176,6 +176,7 @@ fn a_block_ellipsis_string_is_short_text_on_one_line() {
 fn a_caption_fit_is_held_to_the_caption_limit() {
     let caption = |fit: Option<FontSizeFit>| crate::Captions {
         from_words: None,
+        speaker_label: None,
         style: TextStyle {
             font_size_fit: fit,
             ..TextStyle::default()
