@@ -84,6 +84,7 @@ fuzz_target!(|data: &[u8]| {
             step: None,
             unit: ParamUnit::Normalized,
             enum_values: Vec::new(),
+            description: None,
         })
         .collect();
     let kind = if body.contains("fn transition(") {
@@ -103,6 +104,7 @@ fuzz_target!(|data: &[u8]| {
         wgsl_body: body.into(),
         tier_min: alpha2_gpu::CapabilityTier::TierB,
         license: None,
+        description: None,
     };
     let Ok(checked) = check_effect(&definition) else {
         return;

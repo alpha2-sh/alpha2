@@ -63,6 +63,7 @@ fn catalog_entry(definition: &EffectDef, group: &str) -> Value {
             .map(|input| json!({ "name": input.name }))
             .collect::<Vec<_>>(),
         "label": label,
+        "description": definition.description.as_deref().unwrap_or_default(),
         "group": group,
         "params": definition.params.iter().map(param).collect::<Vec<_>>(),
         "resources": definition.resources.iter().map(|resource| json!({
@@ -89,6 +90,7 @@ fn param(spec: &ParamSpec) -> Value {
     json!({
         "name": spec.name,
         "label": humanize(&spec.name),
+        "description": spec.description.as_deref().unwrap_or_default(),
         "type": match spec.param_type {
             ParamType::Float => "float",
             ParamType::Vec2 => "vec2",
@@ -178,6 +180,48 @@ mod tests {
         assert_eq!(crop["params"][0]["min"], 0.0);
         assert_eq!(crop["params"][0]["max"], 1.0);
         assert!((crop["params"][0]["step"].as_f64().unwrap() - 0.005).abs() < 1e-8);
+    }
+
+    #[test]
+    fn a_definition_s_descriptions_reach_its_catalog_entry() {
+        use crate::builtins::{float, simple_effect};
+        let definition = simple_effect(
+            "described",
+            "",
+            vec![float("amount", 1.0, 0.0, 1.0).describe("How much.")],
+        )
+        .describe("Draws a test.");
+        let entry = catalog_entry(&definition, "Test");
+        assert_eq!(entry["description"], "Draws a test.");
+        assert_eq!(entry["params"][0]["description"], "How much.");
+        let bare = simple_effect("bare", "", vec![float("amount", 1.0, 0.0, 1.0)]);
+        let entry = catalog_entry(&bare, "Test");
+        assert_eq!(entry["description"], "");
+        assert_eq!(entry["params"][0]["description"], "");
+    }
+
+    #[test]
+    fn every_built_in_and_parameter_has_a_description() {
+        let catalog = builtin_catalog();
+        for entry in catalog["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(catalog["transitions"].as_array().unwrap())
+            .chain(catalog["generators"].as_array().unwrap())
+        {
+            let described =
+                |value: &Value| value.as_str().is_some_and(|text| !text.trim().is_empty());
+            assert!(described(&entry["description"]), "{}", entry["id"]);
+            for param in entry["params"].as_array().unwrap() {
+                assert!(
+                    described(&param["description"]),
+                    "{}.{}",
+                    entry["id"],
+                    param["name"]
+                );
+            }
+        }
     }
 
     #[test]

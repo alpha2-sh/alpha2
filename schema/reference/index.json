@@ -2297,7 +2297,7 @@
               "also": [
                 "color-controls"
               ],
-              "summary": "Color Controls (Color).",
+              "summary": "Color Controls (Color): Grades the picture in linear light with exposure, white balance, contrast around middle gray and saturation, then encodes it back to sRGB.",
               "refers_to": []
             },
             {
@@ -2305,7 +2305,7 @@
               "also": [
                 "lut-3d"
               ],
-              "summary": "3D LUT (Color).",
+              "summary": "3D LUT (Color): Recolors the picture through a 3D lookup table, the .cube file given as its lut resource: each straight sRGB-encoded color is looked up with trilinear interpolation, colors outside the table's domain clamped to its edge.",
               "refers_to": []
             },
             {
@@ -2313,7 +2313,7 @@
               "also": [
                 "invert"
               ],
-              "summary": "Invert (Color).",
+              "summary": "Invert (Color): Turns the picture into its negative: each sRGB-encoded channel becomes one minus itself.",
               "refers_to": []
             },
             {
@@ -2321,7 +2321,7 @@
               "also": [
                 "black-and-white"
               ],
-              "summary": "Black & White (Color).",
+              "summary": "Black & White (Color): Turns the picture gray from a weighted sum of its red, green and blue in linear light, clamped to 0..1 and encoded back to sRGB; the default weights are the BT.709 luminance.",
               "refers_to": []
             },
             {
@@ -2329,7 +2329,7 @@
               "also": [
                 "sepia"
               ],
-              "summary": "Sepia (Color).",
+              "summary": "Sepia (Color): Tones the picture warm brown with the common sepia matrix on sRGB-encoded values; white becomes a pale cream.",
               "refers_to": []
             },
             {
@@ -2337,7 +2337,7 @@
               "also": [
                 "duotone"
               ],
-              "summary": "Duotone (Color).",
+              "summary": "Duotone (Color): Recolors the picture with two colors: each pixel's gray (BT.709 luminance, sRGB-encoded) picks a color on a straight blend from `shadows` at black to `highlights` at white.",
               "refers_to": []
             },
             {
@@ -2345,7 +2345,7 @@
               "also": [
                 "gradient-map"
               ],
-              "summary": "Gradient Map (Color).",
+              "summary": "Gradient Map (Color): Recolors the picture through a three-color gradient: each pixel's gray (BT.709 luminance, sRGB-encoded) picks a color blended from `shadows` at black through `midtones` at `midpoint` to `highlights` at white.",
               "refers_to": []
             },
             {
@@ -2353,7 +2353,7 @@
               "also": [
                 "posterize"
               ],
-              "summary": "Posterize (Color).",
+              "summary": "Posterize (Color): Reduces the colors to flat bands by rounding each sRGB-encoded channel to the nearest of `levels` values.",
               "refers_to": []
             },
             {
@@ -2361,7 +2361,7 @@
               "also": [
                 "threshold"
               ],
-              "summary": "Threshold (Color).",
+              "summary": "Threshold (Color): Turns the picture pure black and white: pixels whose gray (BT.709 luminance, sRGB-encoded) is above `level` become white, the others black.",
               "refers_to": []
             },
             {
@@ -2369,7 +2369,7 @@
               "also": [
                 "levels"
               ],
-              "summary": "Levels (Color).",
+              "summary": "Levels (Color): Remaps tones on sRGB-encoded values, for all channels or one: the input range is stretched to 0..1, bent by a gamma and placed in the output range.",
               "refers_to": []
             },
             {
@@ -2377,7 +2377,7 @@
               "also": [
                 "hue-saturation"
               ],
-              "summary": "Hue/Saturation (Color).",
+              "summary": "Hue/Saturation (Color): Rotates hue and scales saturation in HSV on sRGB-encoded values, then mixes the result toward white or black.",
               "refers_to": []
             },
             {
@@ -2385,7 +2385,7 @@
               "also": [
                 "vibrance"
               ],
-              "summary": "Vibrance (Color).",
+              "summary": "Vibrance (Color): Raises or lowers saturation mostly in muted colors, protecting colors that are already strong; works on sRGB-encoded values around their BT.709 luminance.",
               "refers_to": []
             },
             {
@@ -2393,7 +2393,7 @@
               "also": [
                 "channel-mixer"
               ],
-              "summary": "Channel Mixer (Color).",
+              "summary": "Channel Mixer (Color): Rebuilds each output channel as a weighted sum of the input red, green and blue plus a constant, on sRGB-encoded values.",
               "refers_to": []
             },
             {
@@ -2401,7 +2401,7 @@
               "also": [
                 "lift-gamma-gain"
               ],
-              "summary": "Lift Gamma Gain (Color).",
+              "summary": "Lift Gamma Gain (Color): Grades shadows, midtones and highlights with three color wheels on sRGB-encoded values: lift raises the blacks, gamma bends the midtones, gain scales toward the whites.",
               "refers_to": []
             },
             {
@@ -2409,7 +2409,7 @@
               "also": [
                 "color-isolate"
               ],
-              "summary": "Color Isolate (Color).",
+              "summary": "Color Isolate (Color): Turns every color gray except hues near `hue`, for a color-pop look; nearly gray pixels are never kept.",
               "refers_to": []
             },
             {
@@ -2417,7 +2417,7 @@
               "also": [
                 "solarize"
               ],
-              "summary": "Solarize (Color).",
+              "summary": "Solarize (Color): Inverts every sRGB-encoded channel above `threshold` and leaves the rest, like a print exposed to light while developing.",
               "refers_to": []
             },
             {
@@ -2425,7 +2425,7 @@
               "also": [
                 "fill"
               ],
-              "summary": "Fill (Color).",
+              "summary": "Fill (Color): Paints the picture one flat color while keeping its alpha, so shapes and soft edges stay and only their color changes.",
               "refers_to": []
             },
             {
@@ -2433,7 +2433,7 @@
               "also": [
                 "chroma-key"
               ],
-              "summary": "Chroma Key (Keying).",
+              "summary": "Chroma Key (Keying): Makes pixels close to `key_color` transparent, for green and blue screens, comparing straight sRGB-encoded colors; edge pixels fade over `softness` and lose the screen's tint.",
               "refers_to": []
             },
             {
@@ -2441,7 +2441,7 @@
               "also": [
                 "luma-key"
               ],
-              "summary": "Luma Key (Keying).",
+              "summary": "Luma Key (Keying): Makes the dark or the bright parts of the picture transparent by their gray (BT.709 luminance, sRGB-encoded); colors are kept and only alpha falls.",
               "refers_to": []
             },
             {
@@ -2449,7 +2449,7 @@
               "also": [
                 "spill-suppress"
               ],
-              "summary": "Spill Suppress (Keying).",
+              "summary": "Spill Suppress (Keying): Removes the green or blue cast a screen leaves on a keyed subject: the screen's channel is held at most at the average of the other two, on sRGB-encoded values.",
               "refers_to": []
             },
             {
@@ -2457,7 +2457,7 @@
               "also": [
                 "alpha-adjust"
               ],
-              "summary": "Alpha Adjust (Keying).",
+              "summary": "Alpha Adjust (Keying): Applies levels to alpha alone: the alpha between `black` and `white` is stretched to fully transparent through fully opaque, curved by a gamma and optionally inverted.",
               "refers_to": []
             },
             {
@@ -2465,7 +2465,7 @@
               "also": [
                 "matte-choker"
               ],
-              "summary": "Matte Choker (Keying).",
+              "summary": "Matte Choker (Keying): Shrinks or spreads the edges of the picture's alpha by sampling a ring around each pixel; a spread edge takes the color of the pixels it grows from.",
               "refers_to": []
             },
             {
@@ -2473,7 +2473,7 @@
               "also": [
                 "set-matte"
               ],
-              "summary": "Set Matte (Keying).",
+              "summary": "Set Matte (Keying): Keeps the picture only where its matte input covers it, by the matte's alpha or luminance, like a track matte; color and alpha are scaled together.",
               "refers_to": []
             },
             {
@@ -2481,7 +2481,7 @@
               "also": [
                 "gaussian-blur"
               ],
-              "summary": "Gaussian Blur (Blur & Sharpen).",
+              "summary": "Gaussian Blur (Blur & Sharpen): Blurs the picture with a Gaussian of the same width in every direction.",
               "refers_to": []
             },
             {
@@ -2489,7 +2489,7 @@
               "also": [
                 "sharpen"
               ],
-              "summary": "Sharpen (Blur & Sharpen).",
+              "summary": "Sharpen (Blur & Sharpen): Sharpens fine detail by pushing each pixel's straight sRGB-encoded color away from the average of its four neighbours one project pixel away.",
               "refers_to": []
             },
             {
@@ -2497,7 +2497,7 @@
               "also": [
                 "directional-blur"
               ],
-              "summary": "Directional Blur (Blur & Sharpen).",
+              "summary": "Directional Blur (Blur & Sharpen): Blurs the picture along one straight line only, like motion blur, with a Gaussian spread in both directions along the line.",
               "refers_to": []
             },
             {
@@ -2505,7 +2505,7 @@
               "also": [
                 "radial-blur"
               ],
-              "summary": "Radial Blur (Blur & Sharpen).",
+              "summary": "Radial Blur (Blur & Sharpen): Blurs the picture outward from a centre (`zoom`) or around it (`spin`); the blur grows with distance from the centre and pixels at the centre stay sharp.",
               "refers_to": []
             },
             {
@@ -2513,7 +2513,7 @@
               "also": [
                 "unsharp-mask"
               ],
-              "summary": "Unsharp Mask (Blur & Sharpen).",
+              "summary": "Unsharp Mask (Blur & Sharpen): Sharpens the picture by pushing each pixel's straight sRGB-encoded color away from a Gaussian-blurred copy of the picture.",
               "refers_to": []
             },
             {
@@ -2521,7 +2521,7 @@
               "also": [
                 "tilt-shift"
               ],
-              "summary": "Tilt Shift (Blur & Sharpen).",
+              "summary": "Tilt Shift (Blur & Sharpen): Gives a miniature look: a straight band stays sharp and the picture blurs more and more with distance from it on both sides.",
               "refers_to": []
             },
             {
@@ -2529,7 +2529,7 @@
               "also": [
                 "lens-blur"
               ],
-              "summary": "Lens Blur (Blur & Sharpen).",
+              "summary": "Lens Blur (Blur & Sharpen): Blurs the picture over a round disc, like an out-of-focus camera lens, and can let bright spots bloom into bokeh discs.",
               "refers_to": []
             },
             {
@@ -2537,7 +2537,7 @@
               "also": [
                 "surface-blur"
               ],
-              "summary": "Surface Blur (Blur & Sharpen).",
+              "summary": "Surface Blur (Blur & Sharpen): Smooths flat areas such as skin or sky while keeping edges sharp: each pixel is averaged only with nearby pixels of similar color and alpha.",
               "refers_to": []
             },
             {
@@ -2545,7 +2545,7 @@
               "also": [
                 "vignette"
               ],
-              "summary": "Vignette (Stylize).",
+              "summary": "Vignette (Stylize): Darkens the picture toward its edges and corners by scaling its sRGB-encoded color down.",
               "refers_to": []
             },
             {
@@ -2553,7 +2553,7 @@
               "also": [
                 "glow"
               ],
-              "summary": "Glow (Stylize).",
+              "summary": "Glow (Stylize): Adds a soft glow around the bright parts: what each sRGB-encoded channel has above `threshold` is blurred and added back.",
               "refers_to": []
             },
             {
@@ -2561,7 +2561,7 @@
               "also": [
                 "film-grain"
               ],
-              "summary": "Film Grain (Stylize).",
+              "summary": "Film Grain (Stylize): Adds monochrome random grain over the picture, with a new pattern at every point in time.",
               "refers_to": []
             },
             {
@@ -2569,7 +2569,7 @@
               "also": [
                 "rgb-split"
               ],
-              "summary": "RGB Split (Stylize).",
+              "summary": "RGB Split (Stylize): Separates the red and blue channels into offset copies, like chromatic aberration; green stays in place.",
               "refers_to": []
             },
             {
@@ -2577,7 +2577,7 @@
               "also": [
                 "glitch"
               ],
-              "summary": "Glitch (Stylize).",
+              "summary": "Glitch (Stylize): Makes random horizontal rows of the picture jump sideways with their red and blue channels split apart, changing pattern over time like a damaged digital signal.",
               "refers_to": []
             },
             {
@@ -2585,7 +2585,7 @@
               "also": [
                 "crt"
               ],
-              "summary": "CRT (Stylize).",
+              "summary": "CRT (Stylize): Makes the picture look like an old tube screen: curved glass, scanlines, an aperture mask and darkened corners.",
               "refers_to": []
             },
             {
@@ -2593,7 +2593,7 @@
               "also": [
                 "vhs"
               ],
-              "summary": "VHS (Stylize).",
+              "summary": "VHS (Stylize): Makes the picture look like worn video tape: wobbling rows, a rolling tracking band that tears rows, color bleeding to the right and flickering grain, all moving over time.",
               "refers_to": []
             },
             {
@@ -2601,7 +2601,7 @@
               "also": [
                 "halftone"
               ],
-              "summary": "Halftone (Stylize).",
+              "summary": "Halftone (Stylize): Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre.",
               "refers_to": []
             },
             {
@@ -2609,7 +2609,7 @@
               "also": [
                 "emboss"
               ],
-              "summary": "Emboss (Stylize).",
+              "summary": "Emboss (Stylize): Turns the picture into a gray relief by comparing the brightness on either side of each pixel along one direction; the edges of transparent areas stand out too.",
               "refers_to": []
             },
             {
@@ -2617,7 +2617,7 @@
               "also": [
                 "edge-detect"
               ],
-              "summary": "Edge Detect (Stylize).",
+              "summary": "Edge Detect (Stylize): Draws the picture's edges as bright lines on black, using a Sobel filter that also finds the edges of transparent areas.",
               "refers_to": []
             },
             {
@@ -2625,7 +2625,7 @@
               "also": [
                 "drop-shadow"
               ],
-              "summary": "Drop Shadow (Stylize).",
+              "summary": "Drop Shadow (Stylize): Draws a blurred, offset copy of the picture's alpha in a solid color under the picture.",
               "refers_to": []
             },
             {
@@ -2633,7 +2633,7 @@
               "also": [
                 "outline"
               ],
-              "summary": "Outline (Stylize).",
+              "summary": "Outline (Stylize): Draws a solid stroke around the outside of the picture's visible shapes, under the picture, so it shows only where the picture is transparent.",
               "refers_to": []
             },
             {
@@ -2641,7 +2641,7 @@
               "also": [
                 "light-leak"
               ],
-              "summary": "Light Leak (Stylize).",
+              "summary": "Light Leak (Stylize): Screens two soft blobs of colored light over the picture that drift slowly over time, like light leaking into a film camera.",
               "refers_to": []
             },
             {
@@ -2649,7 +2649,7 @@
               "also": [
                 "letterbox"
               ],
-              "summary": "Letterbox (Stylize).",
+              "summary": "Letterbox (Stylize): Covers the picture outside a centred window of a given aspect ratio with solid bars, transparent areas included.",
               "refers_to": []
             },
             {
@@ -2657,7 +2657,7 @@
               "also": [
                 "oil-paint"
               ],
-              "summary": "Oil Paint (Stylize).",
+              "summary": "Oil Paint (Stylize): Repaints the picture in flat, painterly patches while keeping edges sharp, using a Kuwahara filter.",
               "refers_to": []
             },
             {
@@ -2665,7 +2665,7 @@
               "also": [
                 "pixelate"
               ],
-              "summary": "Pixelate (Distort).",
+              "summary": "Pixelate (Distort): Breaks the picture into flat blocks, each filled with the color at its centre, as squares or hexagons.",
               "refers_to": []
             },
             {
@@ -2673,7 +2673,7 @@
               "also": [
                 "crop"
               ],
-              "summary": "Crop (Distort).",
+              "summary": "Crop (Distort): Cuts the picture's sides away to transparent, with a soft edge along each cut; the picture does not move or scale.",
               "refers_to": []
             },
             {
@@ -2681,7 +2681,7 @@
               "also": [
                 "mirror"
               ],
-              "summary": "Mirror (Distort).",
+              "summary": "Mirror (Distort): Reflects one half of the picture onto the other, making it symmetric about its vertical or horizontal centre line.",
               "refers_to": []
             },
             {
@@ -2689,7 +2689,7 @@
               "also": [
                 "swirl"
               ],
-              "summary": "Swirl (Distort).",
+              "summary": "Swirl (Distort): Twists the picture around a centre: most at the centre, easing smoothly to nothing at `radius`.",
               "refers_to": []
             },
             {
@@ -2697,7 +2697,7 @@
               "also": [
                 "bulge"
               ],
-              "summary": "Bulge (Distort).",
+              "summary": "Bulge (Distort): Magnifies or pinches the picture inside a circle around a centre, returning smoothly to normal at `radius`.",
               "refers_to": []
             },
             {
@@ -2705,7 +2705,7 @@
               "also": [
                 "wave-warp"
               ],
-              "summary": "Wave Warp (Distort).",
+              "summary": "Wave Warp (Distort): Bends the picture with a sine wave travelling in one direction, shifting pixels across it.",
               "refers_to": []
             },
             {
@@ -2713,7 +2713,7 @@
               "also": [
                 "ripple"
               ],
-              "summary": "Ripple (Distort).",
+              "summary": "Ripple (Distort): Sends circular ripples out of a centre, pushing pixels toward and away from it, fading with distance.",
               "refers_to": []
             },
             {
@@ -2721,7 +2721,7 @@
               "also": [
                 "lens-distortion"
               ],
-              "summary": "Lens Distortion (Distort).",
+              "summary": "Lens Distortion (Distort): Bends the picture about its centre like a camera lens (the Brown-Conrady radial model), as barrel or pincushion distortion, then zooms it.",
               "refers_to": []
             },
             {
@@ -2729,7 +2729,7 @@
               "also": [
                 "polar-coordinates"
               ],
-              "summary": "Polar Coordinates (Distort).",
+              "summary": "Polar Coordinates (Distort): Wraps the picture around its centre into a disc, or unwraps a disc into a rectangle, by swapping rectangular and polar coordinates.",
               "refers_to": []
             },
             {
@@ -2737,7 +2737,7 @@
               "also": [
                 "offset"
               ],
-              "summary": "Offset (Distort).",
+              "summary": "Offset (Distort): Shifts the picture across the frame; what moves out on one side comes back per `edge`, by default wrapping in from the opposite side.",
               "refers_to": []
             },
             {
@@ -2745,7 +2745,7 @@
               "also": [
                 "corner-pin"
               ],
-              "summary": "Corner Pin (Distort).",
+              "summary": "Corner Pin (Distort): Warps the picture in perspective so its four corners land on four chosen points; everything outside the resulting shape is transparent.",
               "refers_to": []
             },
             {
@@ -2753,7 +2753,7 @@
               "also": [
                 "shake"
               ],
-              "summary": "Shake (Distort).",
+              "summary": "Shake (Distort): Moves, turns and zooms the whole picture by smooth random noise, like a handheld camera; every pixel moves alike.",
               "refers_to": []
             },
             {
@@ -2761,7 +2761,7 @@
               "also": [
                 "turbulent-displace"
               ],
-              "summary": "Turbulent Displace (Distort).",
+              "summary": "Turbulent Displace (Distort): Warps the picture with fractal noise, moving each pixel by its own random offset, like heat haze.",
               "refers_to": []
             },
             {
@@ -2769,7 +2769,7 @@
               "also": [
                 "displacement-map"
               ],
-              "summary": "Displacement Map (Distort).",
+              "summary": "Displacement Map (Distort): Moves each pixel by two channels of the `map` input, read at the same place in the frame; a value of 0.5 moves nothing.",
               "refers_to": []
             },
             {
@@ -2777,7 +2777,7 @@
               "also": [
                 "kaleidoscope"
               ],
-              "summary": "Kaleidoscope (Distort).",
+              "summary": "Kaleidoscope (Distort): Repeats one wedge of the picture around a centre, every other copy mirrored, like a kaleidoscope; neighbouring copies meet without seams.",
               "refers_to": []
             },
             {
@@ -2785,7 +2785,7 @@
               "also": [
                 "tile"
               ],
-              "summary": "Tile (Distort).",
+              "summary": "Tile (Distort): Repeats the picture in a grid of scaled-down copies, one centred on the frame's centre.",
               "refers_to": []
             }
           ]
@@ -2801,7 +2801,7 @@
               "also": [
                 "fade"
               ],
-              "summary": "Fade (Classic).",
+              "summary": "Fade (Classic): Cross-fades from the outgoing picture to the incoming one, mixing their sRGB-encoded values and alpha linearly.",
               "refers_to": []
             },
             {
@@ -2809,7 +2809,7 @@
               "also": [
                 "directional"
               ],
-              "summary": "Directional (Classic).",
+              "summary": "Directional (Classic): Pushes the outgoing picture off the frame at constant speed while the incoming picture slides in right behind it from the opposite side.",
               "refers_to": []
             },
             {
@@ -2817,7 +2817,7 @@
               "also": [
                 "circle-open"
               ],
-              "summary": "Circle Open (Classic).",
+              "summary": "Circle Open (Classic): Reveals the incoming picture through a circle that opens from the centre until it reaches the corners, or closes the outgoing picture onto the centre.",
               "refers_to": []
             },
             {
@@ -2825,7 +2825,7 @@
               "also": [
                 "angular"
               ],
-              "summary": "Angular (Classic).",
+              "summary": "Angular (Classic): Sweeps a clock-hand wipe counter-clockwise around the centre, revealing the incoming picture in the growing wedge behind the hand.",
               "refers_to": []
             },
             {
@@ -2833,7 +2833,7 @@
               "also": [
                 "pixelize"
               ],
-              "summary": "Pixelize (Classic).",
+              "summary": "Pixelize (Classic): Cross-fades from the outgoing picture to the incoming one while the image breaks into blocks that grow up to the midpoint and shrink back to full detail at the end.",
               "refers_to": []
             },
             {
@@ -2841,7 +2841,7 @@
               "also": [
                 "directional-wipe"
               ],
-              "summary": "Directional Wipe (Classic).",
+              "summary": "Directional Wipe (Classic): Wipes the incoming picture across the outgoing one behind a straight, soft edge that travels along `direction`; by default from the top-left corner toward the bottom-right.",
               "refers_to": []
             },
             {
@@ -2849,7 +2849,7 @@
               "also": [
                 "circle"
               ],
-              "summary": "Circle (Classic).",
+              "summary": "Circle (Classic): Closes the outgoing picture into a circle shrinking onto `center`, with `back_color` around it, then opens the incoming picture from a circle growing out of the same point.",
               "refers_to": []
             },
             {
@@ -2857,7 +2857,7 @@
               "also": [
                 "cross-warp"
               ],
-              "summary": "Cross Warp (Classic).",
+              "summary": "Cross Warp (Classic): Cross-fades while the outgoing picture zooms into its centre and the incoming one zooms out from its centre to full size; the change sweeps across from the right edge to the left, warping the pictures as it passes.",
               "refers_to": []
             },
             {
@@ -2865,7 +2865,7 @@
               "also": [
                 "dreamy"
               ],
-              "summary": "Dreamy (Classic).",
+              "summary": "Dreamy (Classic): Cross-fades while both pictures ripple up and down in a wave running across the frame: the outgoing picture's ripple grows as it fades out and the incoming picture's settles as it fades in.",
               "refers_to": []
             },
             {
@@ -2873,7 +2873,7 @@
               "also": [
                 "radial"
               ],
-              "summary": "Radial (Classic).",
+              "summary": "Radial (Classic): Sweeps the incoming picture in like a radar beam: an edge from the centre turns counter-clockwise from the left (9 o'clock), past the bottom, right and top, until it has covered the frame.",
               "refers_to": []
             },
             {
@@ -2881,7 +2881,7 @@
               "also": [
                 "bounce"
               ],
-              "summary": "Bounce (Classic).",
+              "summary": "Bounce (Classic): Drops the outgoing picture out through the bottom of the frame, bouncing back up a few times, each time lower, to reveal the incoming picture above it.",
               "refers_to": []
             },
             {
@@ -2889,7 +2889,7 @@
               "also": [
                 "directional-scaled"
               ],
-              "summary": "Directional Scaled (Classic).",
+              "summary": "Directional Scaled (Classic): Pushes like `directional`, starting and stopping gently, while both pictures shrink to `scale` at the midpoint and grow back to full size; the space around shrunken pictures is transparent.",
               "refers_to": []
             },
             {
@@ -2897,7 +2897,7 @@
               "also": [
                 "slides"
               ],
-              "summary": "Slides (Classic).",
+              "summary": "Slides (Classic): Shrinks the outgoing picture into `origin`, an edge, corner or the centre, uncovering the incoming picture behind it; with `slide_in`, the incoming picture grows out of `origin` instead.",
               "refers_to": []
             },
             {
@@ -2905,7 +2905,7 @@
               "also": [
                 "fold"
               ],
-              "summary": "Fold (Classic).",
+              "summary": "Fold (Classic): Squeezes the outgoing picture toward the right edge while the incoming picture stretches in from the left edge, each scaled horizontally to fill its part of the frame.",
               "refers_to": []
             },
             {
@@ -2913,7 +2913,7 @@
               "also": [
                 "directional-easing"
               ],
-              "summary": "Directional Easing (Classic).",
+              "summary": "Directional Easing (Classic): Pushes like `directional`, but starting fast and easing to a stop.",
               "refers_to": []
             },
             {
@@ -2921,7 +2921,7 @@
               "also": [
                 "hsv-fade"
               ],
-              "summary": "HSV Fade (Classic).",
+              "summary": "HSV Fade (Classic): Cross-fades in HSV: brightness and alpha mix linearly, while hue and saturation blend across the color wheel, so hues turn the shorter way round and saturation dips between far-apart hues.",
               "refers_to": []
             },
             {
@@ -2929,7 +2929,7 @@
               "also": [
                 "left-right"
               ],
-              "summary": "Left Right (Classic).",
+              "summary": "Left Right (Classic): Slides the incoming picture in from the right edge over the outgoing picture, which shrinks toward the centre to about 70% and fades to `back_color`.",
               "refers_to": []
             },
             {
@@ -2937,7 +2937,7 @@
               "also": [
                 "top-bottom"
               ],
-              "summary": "Top Bottom (Classic).",
+              "summary": "Top Bottom (Classic): Slides the incoming picture up from the bottom edge over the outgoing picture, which shrinks toward the centre to about 70% and fades to `back_color`.",
               "refers_to": []
             },
             {
@@ -2945,7 +2945,7 @@
               "also": [
                 "multiply-blend"
               ],
-              "summary": "Multiply Blend (Classic).",
+              "summary": "Multiply Blend (Classic): Fades the outgoing picture into a multiply blend of both pictures (dark where either is dark) at the midpoint, then from that blend into the incoming picture.",
               "refers_to": []
             },
             {
@@ -2953,7 +2953,7 @@
               "also": [
                 "rolls"
               ],
-              "summary": "Rolls (Classic).",
+              "summary": "Rolls (Classic): Rolls the outgoing picture off the frame by turning it 90 degrees about one of its corners, uncovering the incoming picture behind it.",
               "refers_to": []
             },
             {
@@ -2961,7 +2961,7 @@
               "also": [
                 "split-slide-in-horizontal"
               ],
-              "summary": "Split Slide In Horizontal (Classic).",
+              "summary": "Split Slide In Horizontal (Classic): Slides the incoming picture in over the still outgoing picture in two halves: the top half enters from the left and the bottom half from the right.",
               "refers_to": []
             },
             {
@@ -2969,7 +2969,7 @@
               "also": [
                 "split-slide-in-vertical"
               ],
-              "summary": "Split Slide In Vertical (Classic).",
+              "summary": "Split Slide In Vertical (Classic): Slides the incoming picture in over the still outgoing picture in two halves: the left half enters from the top and the right half from the bottom.",
               "refers_to": []
             },
             {
@@ -2977,7 +2977,7 @@
               "also": [
                 "split-slide-out-horizontal"
               ],
-              "summary": "Split Slide Out Horizontal (Classic).",
+              "summary": "Split Slide Out Horizontal (Classic): Slides the outgoing picture away in two halves, uncovering the still incoming picture: the top half leaves to the left and the bottom half to the right.",
               "refers_to": []
             },
             {
@@ -2985,7 +2985,7 @@
               "also": [
                 "split-slide-out-vertical"
               ],
-              "summary": "Split Slide Out Vertical (Classic).",
+              "summary": "Split Slide Out Vertical (Classic): Slides the outgoing picture away in two halves, uncovering the still incoming picture: the left half leaves through the top and the right half through the bottom.",
               "refers_to": []
             },
             {
@@ -2993,7 +2993,7 @@
               "also": [
                 "split-slide-in-out-horizontal"
               ],
-              "summary": "Split Slide In Out Horizontal (Classic).",
+              "summary": "Split Slide In Out Horizontal (Classic): Pushes in two halves: in the top half both pictures move left, the incoming one entering from the right; in the bottom half both move right, the incoming one entering from the left.",
               "refers_to": []
             },
             {
@@ -3001,7 +3001,7 @@
               "also": [
                 "split-slide-in-out-vertical"
               ],
-              "summary": "Split Slide In Out Vertical (Classic).",
+              "summary": "Split Slide In Out Vertical (Classic): Pushes in two halves: in the left half both pictures move up, the incoming one entering from the bottom; in the right half both move down, the incoming one entering from the top.",
               "refers_to": []
             },
             {
@@ -3009,7 +3009,7 @@
               "also": [
                 "rotate"
               ],
-              "summary": "Rotate (Classic).",
+              "summary": "Rotate (Classic): Spins both pictures one full turn clockwise about the centre while cross-fading from the outgoing to the incoming one; the corners show wrapped copies of the pictures.",
               "refers_to": []
             },
             {
@@ -3017,7 +3017,7 @@
               "also": [
                 "x-axis-translation"
               ],
-              "summary": "X Axis Translation (Classic).",
+              "summary": "X Axis Translation (Classic): Slides the outgoing picture off to the right; the area it uncovers on the left cross-fades from the outgoing picture to the incoming one.",
               "refers_to": []
             },
             {
@@ -3025,7 +3025,7 @@
               "also": [
                 "cover"
               ],
-              "summary": "Cover (Classic).",
+              "summary": "Cover (Classic): Slides the incoming picture in over the outgoing picture, which stays still, until it sits in place.",
               "refers_to": []
             },
             {
@@ -3033,7 +3033,7 @@
               "also": [
                 "uncover"
               ],
-              "summary": "Uncover (Classic).",
+              "summary": "Uncover (Classic): Slides the outgoing picture off the frame, revealing the incoming picture, which stays still behind it.",
               "refers_to": []
             },
             {
@@ -3041,7 +3041,7 @@
               "also": [
                 "wipe-up"
               ],
-              "summary": "Wipe Up (Wipes).",
+              "summary": "Wipe Up (Wipes): Wipes a hard horizontal edge from the bottom of the frame to the top, uncovering the incoming picture below it.",
               "refers_to": []
             },
             {
@@ -3049,7 +3049,7 @@
               "also": [
                 "wipe-down"
               ],
-              "summary": "Wipe Down (Wipes).",
+              "summary": "Wipe Down (Wipes): Wipes a hard horizontal edge from the top of the frame to the bottom, uncovering the incoming picture above it.",
               "refers_to": []
             },
             {
@@ -3057,7 +3057,7 @@
               "also": [
                 "wipe-left"
               ],
-              "summary": "Wipe Left (Wipes).",
+              "summary": "Wipe Left (Wipes): Wipes a hard vertical edge from the right side of the frame to the left, uncovering the incoming picture to its right.",
               "refers_to": []
             },
             {
@@ -3065,7 +3065,7 @@
               "also": [
                 "wipe-right"
               ],
-              "summary": "Wipe Right (Wipes).",
+              "summary": "Wipe Right (Wipes): Wipes a hard vertical edge from the left side of the frame to the right, uncovering the incoming picture to its left.",
               "refers_to": []
             },
             {
@@ -3073,7 +3073,7 @@
               "also": [
                 "window-blinds"
               ],
-              "summary": "Window Blinds (Wipes).",
+              "summary": "Window Blinds (Wipes): Crossfades through horizontal blinds: alternate horizontal bands run ahead of the rest, briefly overshooting the incoming picture's colors, and grow more numerous and thinner as the transition runs until they even out over the last fifth.",
               "refers_to": []
             },
             {
@@ -3081,7 +3081,7 @@
               "also": [
                 "window-slice"
               ],
-              "summary": "Window Slice (Wipes).",
+              "summary": "Window Slice (Wipes): Opens the frame like vertical blinds from left to right: as a soft front sweeps right, each slice reveals the incoming picture from its right side toward its left.",
               "refers_to": []
             },
             {
@@ -3089,7 +3089,7 @@
               "also": [
                 "wind"
               ],
-              "summary": "Wind (Wipes).",
+              "summary": "Wind (Wipes): Blows the incoming picture in from the left edge toward the right as a ragged front of horizontal streaks, each pixel row offset at random.",
               "refers_to": []
             },
             {
@@ -3097,7 +3097,7 @@
               "also": [
                 "pinwheel"
               ],
-              "summary": "Pinwheel (Wipes).",
+              "summary": "Pinwheel (Wipes): Reveals the incoming picture in eight pinwheel blades around the centre of the frame that widen while the pinwheel turns; the blades meet and fill the frame at about 79% of the way through.",
               "refers_to": []
             },
             {
@@ -3105,7 +3105,7 @@
               "also": [
                 "heart"
               ],
-              "summary": "Heart (Wipes).",
+              "summary": "Heart (Wipes): Grows the incoming picture inside an upright heart shape from a point just below the centre of the frame until it covers the whole frame.",
               "refers_to": []
             },
             {
@@ -3113,7 +3113,7 @@
               "also": [
                 "horizontal-open"
               ],
-              "summary": "Horizontal Open (Wipes).",
+              "summary": "Horizontal Open (Wipes): Opens a horizontal slit across the middle of the frame that widens up and down with soft edges, showing the incoming picture inside it.",
               "refers_to": []
             },
             {
@@ -3121,7 +3121,7 @@
               "also": [
                 "horizontal-close"
               ],
-              "summary": "Horizontal Close (Wipes).",
+              "summary": "Horizontal Close (Wipes): Closes in from the top and bottom edges toward the horizontal centre line with soft edges, the incoming picture covering the outgoing one from both sides.",
               "refers_to": []
             },
             {
@@ -3129,7 +3129,7 @@
               "also": [
                 "vertical-open"
               ],
-              "summary": "Vertical Open (Wipes).",
+              "summary": "Vertical Open (Wipes): Opens a vertical slit down the middle of the frame that widens left and right with soft edges, showing the incoming picture inside it.",
               "refers_to": []
             },
             {
@@ -3137,7 +3137,7 @@
               "also": [
                 "vertical-close"
               ],
-              "summary": "Vertical Close (Wipes).",
+              "summary": "Vertical Close (Wipes): Closes in from the left and right edges toward the vertical centre line with soft edges, the incoming picture covering the outgoing one from both sides.",
               "refers_to": []
             },
             {
@@ -3145,7 +3145,7 @@
               "also": [
                 "screen-melt"
               ],
-              "summary": "Screen Melt (Wipes).",
+              "summary": "Screen Melt (Wipes): Melts the outgoing picture down the screen in vertical columns that slide down at different speeds, uncovering the still incoming picture from the top; every column has left the frame by the end.",
               "refers_to": []
             },
             {
@@ -3153,7 +3153,7 @@
               "also": [
                 "squares-wire"
               ],
-              "summary": "Squares Wire (Wipes).",
+              "summary": "Squares Wire (Wipes): Reveals the incoming picture through a grid of squares, one centred in each cell, that grow until they fill their cells as a front sweeps across the frame.",
               "refers_to": []
             },
             {
@@ -3161,7 +3161,7 @@
               "also": [
                 "static-wipe"
               ],
-              "summary": "Static Wipe (Wipes).",
+              "summary": "Static Wipe (Wipes): Wipes a horizontal edge across the frame with a band of opaque gray TV static around it that is widest at the midpoint.",
               "refers_to": []
             },
             {
@@ -3169,7 +3169,7 @@
               "also": [
                 "zoom-left-wipe"
               ],
-              "summary": "Zoom Left Wipe (Wipes).",
+              "summary": "Zoom Left Wipe (Wipes): Zooms the outgoing picture in to 2x on its centre and back out during the first half, then wipes a hard vertical edge from the right side of the frame to the left, uncovering the incoming picture.",
               "refers_to": []
             },
             {
@@ -3177,7 +3177,7 @@
               "also": [
                 "zoom-right-wipe"
               ],
-              "summary": "Zoom Right Wipe (Wipes).",
+              "summary": "Zoom Right Wipe (Wipes): Zooms the outgoing picture in to 2x on its centre and back out during the first half, then wipes a hard vertical edge from the left side of the frame to the right, uncovering the incoming picture.",
               "refers_to": []
             },
             {
@@ -3185,7 +3185,7 @@
               "also": [
                 "gradient-wipe"
               ],
-              "summary": "Gradient Wipe (Wipes).",
+              "summary": "Gradient Wipe (Wipes): Switches each pixel from the outgoing to the incoming picture when progress passes its value in a gradient, so the edge takes the chosen shape; shapes keep their proportions on any frame, and both pictures stay still.",
               "refers_to": []
             },
             {
@@ -3193,7 +3193,7 @@
               "also": [
                 "box"
               ],
-              "summary": "Box (Shapes).",
+              "summary": "Box (Shapes): Shrinks the outgoing picture inside a box closing onto `location`, uncovering the incoming picture around it, or with `rect_in` off reveals the incoming picture in a box growing out of `location`.",
               "refers_to": []
             },
             {
@@ -3201,7 +3201,7 @@
               "also": [
                 "chessboard"
               ],
-              "summary": "Chessboard (Shapes).",
+              "summary": "Chessboard (Shapes): Switches to the incoming picture square by square on a checkerboard: in the first half every other square wipes over from left to right, starting with the bottom-left square, and in the second half the remaining squares do.",
               "refers_to": []
             },
             {
@@ -3209,7 +3209,7 @@
               "also": [
                 "bow-tie"
               ],
-              "summary": "Bow Tie (Shapes).",
+              "summary": "Bow Tie (Shapes): Closes the incoming picture in from the top and bottom edges as two triangles pointing at each other until their tips meet on the horizontal centre line, then shrinks the two remaining wedges of the outgoing picture into the left and right edges.",
               "refers_to": []
             },
             {
@@ -3217,7 +3217,7 @@
               "also": [
                 "bow-tie-horizontal"
               ],
-              "summary": "Bow Tie Horizontal (Shapes).",
+              "summary": "Bow Tie Horizontal (Shapes): Reveals the incoming picture through two triangles that grow from the middles of the left and right edges, pointing inward, until they meet in the centre and cover the frame.",
               "refers_to": []
             },
             {
@@ -3225,7 +3225,7 @@
               "also": [
                 "bow-tie-vertical"
               ],
-              "summary": "Bow Tie Vertical (Shapes).",
+              "summary": "Bow Tie Vertical (Shapes): Reveals the incoming picture through two triangles that grow from the middles of the top and bottom edges, pointing inward, until they meet in the centre and cover the frame.",
               "refers_to": []
             },
             {
@@ -3233,7 +3233,7 @@
               "also": [
                 "fragment"
               ],
-              "summary": "Fragment (Shapes).",
+              "summary": "Fragment (Shapes): Breaks the outgoing picture into ten shards of a fixed irregular pattern that fly off up and to the right at different speeds, revealing the incoming picture behind them.",
               "refers_to": []
             },
             {
@@ -3241,7 +3241,7 @@
               "also": [
                 "polar-function"
               ],
-              "summary": "Polar Function (Shapes).",
+              "summary": "Polar Function (Shapes): Reveals the incoming picture through a flower-shaped iris growing from the centre: a circle with `segments` gentle lobes.",
               "refers_to": []
             },
             {
@@ -3249,7 +3249,7 @@
               "also": [
                 "rectangle"
               ],
-              "summary": "Rectangle (Shapes).",
+              "summary": "Rectangle (Shapes): Grows a box of `bg_color` from the centre over the outgoing picture until it fills the frame, then shrinks it back onto the centre to uncover the incoming picture.",
               "refers_to": []
             },
             {
@@ -3257,7 +3257,7 @@
               "also": [
                 "rectangle-crop"
               ],
-              "summary": "Rectangle Crop (Shapes).",
+              "summary": "Rectangle Crop (Shapes): Crops the outgoing picture with a window shrinking onto the centre, with `bg_color` outside it, then uncovers the incoming picture through a window growing from the centre.",
               "refers_to": []
             },
             {
@@ -3265,7 +3265,7 @@
               "also": [
                 "star-wipe"
               ],
-              "summary": "Star Wipe (Shapes).",
+              "summary": "Star Wipe (Shapes): Reveals the incoming picture through a five-pointed star growing from `star_center`, edged with a band of `border_color`.",
               "refers_to": []
             },
             {
@@ -3273,7 +3273,7 @@
               "also": [
                 "shape-wipe"
               ],
-              "summary": "Shape Wipe (Shapes).",
+              "summary": "Shape Wipe (Shapes): Opens an iris in the chosen `shape` from `center`, showing the incoming picture inside it, until it covers the frame; with `closing`, the outgoing picture shrinks inside the shape onto `center` instead.",
               "refers_to": []
             },
             {
@@ -3281,7 +3281,7 @@
               "also": [
                 "defocus-blur"
               ],
-              "summary": "Defocus Blur (Zoom & Blur).",
+              "summary": "Defocus Blur (Zoom & Blur): Crossfades from the outgoing to the incoming picture while blurring both with a round, lens-like blur that grows to its largest at the midpoint and sharpens again by the end.",
               "refers_to": []
             },
             {
@@ -3289,7 +3289,7 @@
               "also": [
                 "dreamy-zoom"
               ],
-              "summary": "Dreamy Zoom (Zoom & Blur).",
+              "summary": "Dreamy Zoom (Zoom & Blur): Turns and zooms the outgoing picture into the centre of the frame while it brightens to a white flash at the midpoint, then turns and zooms the incoming picture back out of the flash to rest.",
               "refers_to": []
             },
             {
@@ -3297,7 +3297,7 @@
               "also": [
                 "revolve"
               ],
-              "summary": "Revolve (Zoom & Blur).",
+              "summary": "Revolve (Zoom & Blur): Spins and zooms the frame around `center` with a swirl, barrel distortion, motion blur and a darkened border, switching from the outgoing to the incoming picture mid-motion.",
               "refers_to": []
             },
             {
@@ -3305,7 +3305,7 @@
               "also": [
                 "linear-blur"
               ],
-              "summary": "Linear Blur (Zoom & Blur).",
+              "summary": "Linear Blur (Zoom & Blur): Crossfades from the outgoing to the incoming picture while blurring both with a square box blur, equal in every direction, that is strongest at the midpoint.",
               "refers_to": []
             },
             {
@@ -3313,7 +3313,7 @@
               "also": [
                 "mosaic-tiles"
               ],
-              "summary": "Mosaic Tiles (Zoom & Blur).",
+              "summary": "Mosaic Tiles (Zoom & Blur): Zooms out onto a wall of tiles, each a copy of the outgoing or incoming picture chosen at random and turned by a random quarter turn, pans across it (three tiles wide at the midpoint) and zooms in on the end tile, which shows the incoming picture upright.",
               "refers_to": []
             },
             {
@@ -3321,7 +3321,7 @@
               "also": [
                 "rotate-scale-fade"
               ],
-              "summary": "Rotate Scale Fade (Zoom & Blur).",
+              "summary": "Rotate Scale Fade (Zoom & Blur): Spins the picture around `center` while zooming in to `scale` at the midpoint and back out, crossfading from the outgoing to the incoming picture over the whole transition.",
               "refers_to": []
             },
             {
@@ -3329,7 +3329,7 @@
               "also": [
                 "rotate-scale-vanish"
               ],
-              "summary": "Rotate Scale Vanish (Zoom & Blur).",
+              "summary": "Rotate Scale Vanish (Zoom & Blur): Shrinks the outgoing picture to nothing at the centre of the frame while it turns one full turn counter-clockwise, and fades the incoming picture in over the whole transition.",
               "refers_to": []
             },
             {
@@ -3337,7 +3337,7 @@
               "also": [
                 "scale-in"
               ],
-              "summary": "Scale In (Zoom & Blur).",
+              "summary": "Scale In (Zoom & Blur): Crossfades to the incoming picture while it zooms out from a close-up of its centre to its normal size; the outgoing picture stays still.",
               "refers_to": []
             },
             {
@@ -3345,7 +3345,7 @@
               "also": [
                 "simple-zoom-out"
               ],
-              "summary": "Simple Zoom Out (Zoom & Blur).",
+              "summary": "Simple Zoom Out (Zoom & Blur): Zooms the incoming picture out from its centre point to its normal size over the end of the transition, over the still outgoing picture.",
               "refers_to": []
             },
             {
@@ -3353,7 +3353,7 @@
               "also": [
                 "zoom-in-circles"
               ],
-              "summary": "Zoom In Circles (Zoom & Blur).",
+              "summary": "Zoom In Circles (Zoom & Blur): Splits the outgoing picture into a centre disc and concentric rings around the centre of the frame, each ring zoomed in a little more than the one inside it; over the last fifth the rings rush outward and the disc, crossfaded to the incoming picture, fills the frame.",
               "refers_to": []
             },
             {
@@ -3361,7 +3361,7 @@
               "also": [
                 "zoom-in-out"
               ],
-              "summary": "Zoom In Out (Zoom & Blur).",
+              "summary": "Zoom In Out (Zoom & Blur): Zooms deep into the centre of the outgoing picture, crossfades around the midpoint to the incoming picture zoomed in just as far, and zooms back out to it.",
               "refers_to": []
             },
             {
@@ -3369,7 +3369,7 @@
               "also": [
                 "zoom-blur"
               ],
-              "summary": "Zoom Blur (Zoom & Blur).",
+              "summary": "Zoom Blur (Zoom & Blur): Blurs both pictures in streaks toward `center`, most at the midpoint, and switches from the outgoing to the incoming picture with a soft crossfade around the middle of the transition.",
               "refers_to": []
             },
             {
@@ -3377,7 +3377,7 @@
               "also": [
                 "whip-pan"
               ],
-              "summary": "Whip Pan (Zoom & Blur).",
+              "summary": "Whip Pan (Zoom & Blur): Pushes the outgoing picture off the frame with the incoming one following right behind it, both blurred along the motion, most at the midpoint, like a fast camera pan.",
               "refers_to": []
             }
           ]
@@ -3393,7 +3393,7 @@
               "also": [
                 "color-phase"
               ],
-              "summary": "Color Phase (Stylized).",
+              "summary": "Color Phase (Stylized): Cross-fades red, green, blue and alpha each on its own schedule, so the frame passes through color-shifted mixes of the outgoing and incoming pictures.",
               "refers_to": []
             },
             {
@@ -3401,7 +3401,7 @@
               "also": [
                 "fade-color"
               ],
-              "summary": "Fade Color (Stylized).",
+              "summary": "Fade Color (Stylized): Fades the outgoing picture to a solid color, then fades from the color to the incoming picture.",
               "refers_to": []
             },
             {
@@ -3409,7 +3409,7 @@
               "also": [
                 "fade-grayscale"
               ],
-              "summary": "Fade Grayscale (Stylized).",
+              "summary": "Fade Grayscale (Stylized): Drains the color from the outgoing picture, cross-fades in grayscale to the incoming picture and brings its color back.",
               "refers_to": []
             },
             {
@@ -3417,7 +3417,7 @@
               "also": [
                 "morph"
               ],
-              "summary": "Morph (Stylized).",
+              "summary": "Morph (Stylized): Cross-fades while pushing each pixel along an offset taken from the colors of both pictures at that point, so the outgoing picture flows apart and the incoming one flows into place along its own color structure.",
               "refers_to": []
             },
             {
@@ -3425,7 +3425,7 @@
               "also": [
                 "ripple"
               ],
-              "summary": "Ripple (Stylized).",
+              "summary": "Ripple (Stylized): Ripples the outgoing picture in rings around the frame centre, growing with progress, while the incoming picture fades in from progress 0.2.",
               "refers_to": []
             },
             {
@@ -3433,7 +3433,7 @@
               "also": [
                 "squeeze"
               ],
-              "summary": "Squeeze (Stylized).",
+              "summary": "Squeeze (Stylized): Squeezes the outgoing picture vertically into the horizontal centre line, with red and blue fringes, revealing the still incoming picture above and below it.",
               "refers_to": []
             },
             {
@@ -3441,7 +3441,7 @@
               "also": [
                 "simple-zoom"
               ],
-              "summary": "Simple Zoom (Stylized).",
+              "summary": "Simple Zoom (Stylized): Zooms the outgoing picture into the frame centre until it is lost, while cross-fading to the still incoming picture.",
               "refers_to": []
             },
             {
@@ -3449,7 +3449,7 @@
               "also": [
                 "circle-crop"
               ],
-              "summary": "Circle Crop (Stylized).",
+              "summary": "Circle Crop (Stylized): Shrinks a circle of the outgoing picture to nothing at the frame centre over `back_color`, then grows a circle of the incoming picture from the centre until it fills the frame.",
               "refers_to": []
             },
             {
@@ -3457,7 +3457,7 @@
               "also": [
                 "colour-distance"
               ],
-              "summary": "Colour Distance (Stylized).",
+              "summary": "Colour Distance (Stylized): Switches each pixel to the incoming picture once progress passes the color difference between the two pictures there, so similar areas change first, while an overall fade finishes the change.",
               "refers_to": []
             },
             {
@@ -3465,7 +3465,7 @@
               "also": [
                 "polka-dots-curtain"
               ],
-              "summary": "Polka Dots Curtain (Stylized).",
+              "summary": "Polka Dots Curtain (Stylized): Reveals the incoming picture through a grid of growing dots over the outgoing picture; dots near `center` grow first and fastest.",
               "refers_to": []
             },
             {
@@ -3473,7 +3473,7 @@
               "also": [
                 "directional-warp"
               ],
-              "summary": "Directional Warp (Stylized).",
+              "summary": "Directional Warp (Stylized): Wipes the incoming picture over the outgoing one with a straight soft edge; both pictures are pulled toward the frame centre inside the edge band.",
               "refers_to": []
             },
             {
@@ -3481,7 +3481,7 @@
               "also": [
                 "block-dissolve"
               ],
-              "summary": "Block Dissolve (Stylized).",
+              "summary": "Block Dissolve (Stylized): Switches the frame from the outgoing to the incoming picture block by block, each block at its own random moment.",
               "refers_to": []
             },
             {
@@ -3489,7 +3489,7 @@
               "also": [
                 "random-squares"
               ],
-              "summary": "Random Squares (Stylized).",
+              "summary": "Random Squares (Stylized): Switches the frame from the outgoing to the incoming picture cell by cell, each cell at its own random moment.",
               "refers_to": []
             },
             {
@@ -3497,7 +3497,7 @@
               "also": [
                 "burn-noise"
               ],
-              "summary": "Burn Noise (Stylized).",
+              "summary": "Burn Noise (Stylized): Burns the outgoing picture away in cloudy patches of fixed fractal noise, revealing the incoming picture, with a glowing edge along the burn front.",
               "refers_to": []
             },
             {
@@ -3505,7 +3505,7 @@
               "also": [
                 "perlin"
               ],
-              "summary": "Perlin (Stylized).",
+              "summary": "Perlin (Stylized): Dissolves the outgoing picture into the incoming one in smooth random patches of value noise.",
               "refers_to": []
             },
             {
@@ -3513,7 +3513,7 @@
               "also": [
                 "film-burn"
               ],
-              "summary": "Film Burn (Stylized).",
+              "summary": "Film Burn (Stylized): Cuts through a film burn: warm, flickering light flares wander over the frame and peak at the midpoint while the pictures blur and zoom slightly, and the switch to the incoming picture happens quickly around the midpoint.",
               "refers_to": []
             },
             {
@@ -3521,7 +3521,7 @@
               "also": [
                 "overexposure"
               ],
-              "summary": "Overexposure (Stylized).",
+              "summary": "Overexposure (Stylized): Cross-fades through a bright flash: both pictures are brightened by an amount that peaks at the midpoint and clips to white.",
               "refers_to": []
             },
             {
@@ -3529,7 +3529,7 @@
               "also": [
                 "advanced-mosaic"
               ],
-              "summary": "Advanced Mosaic (Stylized).",
+              "summary": "Advanced Mosaic (Stylized): Pixelates the pictures into blocks, centred on the frame centre, that grow to `pixel_size` at the midpoint and shrink back, while cross-fading from the outgoing to the incoming picture.",
               "refers_to": []
             },
             {
@@ -3537,7 +3537,7 @@
               "also": [
                 "burn"
               ],
-              "summary": "Burn (Stylized).",
+              "summary": "Burn (Stylized): Cross-fades while adding a colored light that builds up on the outgoing picture and fades off the incoming one, brightest at the midpoint.",
               "refers_to": []
             },
             {
@@ -3545,7 +3545,7 @@
               "also": [
                 "crosshatch"
               ],
-              "summary": "Crosshatch (Stylized).",
+              "summary": "Crosshatch (Stylized): Reveals the incoming picture in random one-pixel horizontal and vertical lines that spread outward from `center`.",
               "refers_to": []
             },
             {
@@ -3553,7 +3553,7 @@
               "also": [
                 "butterfly-wave-scrawler"
               ],
-              "summary": "Butterfly Wave Scrawler (Stylized).",
+              "summary": "Butterfly Wave Scrawler (Stylized): Cross-fades while shifting both pictures diagonally (up-right or down-left) by vertical wave bands that vary across the frame: the outgoing picture scrawls apart with color fringes and the incoming one settles into place.",
               "refers_to": []
             },
             {
@@ -3561,7 +3561,7 @@
               "also": [
                 "crazy-parametric-fun"
               ],
-              "summary": "Crazy Parametric Fun (Stylized).",
+              "summary": "Crazy Parametric Fun (Stylized): Distorts the outgoing picture with a wild ripple out from the frame centre whose horizontal and vertical frequencies follow a hypocycloid curve, while the incoming picture fades in from progress 0.2.",
               "refers_to": []
             },
             {
@@ -3569,7 +3569,7 @@
               "also": [
                 "edge"
               ],
-              "summary": "Edge (Stylized).",
+              "summary": "Edge (Stylized): Turns the outgoing picture into glowing outlines over black in the first half, then grows the incoming picture out of its own outlines in the second half.",
               "refers_to": []
             },
             {
@@ -3577,7 +3577,7 @@
               "also": [
                 "fly-eye"
               ],
-              "summary": "Fly Eye (Stylized).",
+              "summary": "Fly Eye (Stylized): Cross-fades through a grid of lens-like cells, like an insect's compound eye: the outgoing picture breaks up into the cells with color fringes while the incoming one settles out of them.",
               "refers_to": []
             },
             {
@@ -3585,7 +3585,7 @@
               "also": [
                 "hexagonalize"
               ],
-              "summary": "Hexagonalize (Stylized).",
+              "summary": "Hexagonalize (Stylized): Breaks the pictures into flat-colored regular hexagons that grow to their largest at the midpoint and shrink back, while cross-fading from the outgoing to the incoming picture.",
               "refers_to": []
             },
             {
@@ -3593,7 +3593,7 @@
               "also": [
                 "kaleidoscope"
               ],
-              "summary": "Kaleidoscope (Stylized).",
+              "summary": "Kaleidoscope (Stylized): Folds the pictures into a turning kaleidoscope pattern that is strongest at the midpoint, while cross-fading from the outgoing to the incoming picture.",
               "refers_to": []
             },
             {
@@ -3601,7 +3601,7 @@
               "also": [
                 "luma-burn"
               ],
-              "summary": "Luma Burn (Stylized).",
+              "summary": "Luma Burn (Stylized): Burns the outgoing picture away from its darkest to its brightest parts: each pixel switches to the incoming picture at a progress set by its brightness (black at the midpoint, white at the end), glowing through the burn colors just before.",
               "refers_to": []
             },
             {
@@ -3609,7 +3609,7 @@
               "also": [
                 "luminance-melt"
               ],
-              "summary": "Luminance Melt (Stylized).",
+              "summary": "Luminance Melt (Stylized): Melts the outgoing picture away in ragged vertical streaks spreading from a right-hand corner: pixels on the chosen side of a luminance threshold switch to the incoming picture as the melt reaches them, the rest fade over late.",
               "refers_to": []
             },
             {
@@ -3617,7 +3617,7 @@
               "also": [
                 "power-kaleido"
               ],
-              "summary": "Power Kaleido (Stylized).",
+              "summary": "Power Kaleido (Stylized): Turns the pictures into a rotating three-mirror kaleidoscope that is strongest at the midpoint, while cross-fading from the outgoing to the incoming picture with an eased curve.",
               "refers_to": []
             },
             {
@@ -3625,7 +3625,7 @@
               "also": [
                 "random-noise"
               ],
-              "summary": "Random Noise (Stylized).",
+              "summary": "Random Noise (Stylized): Switches each pixel from the outgoing to the incoming picture at its own random moment, like a dissolve through static.",
               "refers_to": []
             },
             {
@@ -3633,7 +3633,7 @@
               "also": [
                 "swirl"
               ],
-              "summary": "Swirl (Stylized).",
+              "summary": "Swirl (Stylized): Twists the pictures clockwise around the frame centre, most strongly near the centre (up to four turns at the midpoint), then unwinds them, while cross-fading from the outgoing to the incoming picture.",
               "refers_to": []
             },
             {
@@ -3641,7 +3641,7 @@
               "also": [
                 "undulating-burn-out"
               ],
-              "summary": "Undulating Burn Out (Stylized).",
+              "summary": "Undulating Burn Out (Stylized): Burns a hole with a wavy rim outward from `center`: the incoming picture shows inside, edged by a thin contrasting fringe and a band of `color`, with the outgoing picture outside.",
               "refers_to": []
             },
             {
@@ -3649,7 +3649,7 @@
               "also": [
                 "water-drop"
               ],
-              "summary": "Water Drop (Stylized).",
+              "summary": "Water Drop (Stylized): Drops water on the outgoing picture: a circle growing from the frame centre ripples the outgoing picture inside it, while the whole frame cross-fades to the incoming picture.",
               "refers_to": []
             },
             {
@@ -3657,7 +3657,7 @@
               "also": [
                 "cube"
               ],
-              "summary": "Cube (3D).",
+              "summary": "Cube (3D): Turns the pictures as two faces of a cube: the outgoing face swings away to the right while the incoming one comes round from the left, the cube pulling back mid-way over a floor that reflects it.",
               "refers_to": []
             },
             {
@@ -3665,7 +3665,7 @@
               "also": [
                 "doorway"
               ],
-              "summary": "Doorway (3D).",
+              "summary": "Doorway (3D): Opens the outgoing picture like a pair of doors: its left half swings out to the left and its right half to the right, while the incoming picture comes forward from the distance through the opening, above a reflecting floor.",
               "refers_to": []
             },
             {
@@ -3673,7 +3673,7 @@
               "also": [
                 "swap"
               ],
-              "summary": "Swap (3D).",
+              "summary": "Swap (3D): Swaps the pictures like two cards: the outgoing card recedes against the left edge with its right side turned away, while the incoming card comes forward against the right edge.",
               "refers_to": []
             },
             {
@@ -3681,7 +3681,7 @@
               "also": [
                 "grid-flip"
               ],
-              "summary": "Grid Flip (3D).",
+              "summary": "Grid Flip (3D): Splits the outgoing picture into a grid of tiles that each turn over about their vertical centre line, at random moments, to show the incoming picture.",
               "refers_to": []
             },
             {
@@ -3689,7 +3689,7 @@
               "also": [
                 "tiles-wave"
               ],
-              "summary": "Tiles Wave (3D).",
+              "summary": "Tiles Wave (3D): Turns the picture over one tile at a time, column by column from the left and from the bottom to the top within each column; each tile changes from the outgoing to the incoming picture as it turns.",
               "refers_to": []
             },
             {
@@ -3697,7 +3697,7 @@
               "also": [
                 "book-flip"
               ],
-              "summary": "Book Flip (3D).",
+              "summary": "Book Flip (3D): Turns the right half of the outgoing picture over like a book page, hinged on the vertical centre line: it folds over to the left, uncovering the right half of the incoming picture, and lands as the incoming picture's left half.",
               "refers_to": []
             },
             {
@@ -3705,7 +3705,7 @@
               "also": [
                 "simple-flip"
               ],
-              "summary": "Simple Flip (3D).",
+              "summary": "Simple Flip (3D): Turns the picture like a card about its vertical centre line: the outgoing picture narrows to a line at the midpoint and the incoming one widens from it, without perspective.",
               "refers_to": []
             },
             {
@@ -3713,7 +3713,7 @@
               "also": [
                 "page-peel"
               ],
-              "summary": "Page Peel (3D).",
+              "summary": "Page Peel (3D): Peels the outgoing picture back like a sheet of paper: it curls over a cylinder that sweeps across the frame and lies face down over the part still flat, uncovering the incoming picture behind the fold.",
               "refers_to": []
             },
             {
@@ -3721,7 +3721,7 @@
               "also": [
                 "strip-datamosh-glitch"
               ],
-              "summary": "Strip Datamosh Glitch (Glitch).",
+              "summary": "Strip Datamosh Glitch (Glitch): Cross-fades the pictures through datamosh damage that peaks mid-way: horizontal bands tear sideways and switch at their own moments, vertical slits drag, color channels split, with noise, scanlines and flashes.",
               "refers_to": []
             },
             {
@@ -3729,7 +3729,7 @@
               "also": [
                 "drop-zone-flicker"
               ],
-              "summary": "Drop Zone Flicker (Glitch).",
+              "summary": "Drop Zone Flicker (Glitch): Switches between the pictures in a scripted 24-step flicker: the incoming picture breaks in by blocks, drops back to the outgoing one and returns, with shake, channel split, red and cyan washes and scanlines on the glitch steps.",
               "refers_to": []
             },
             {
@@ -3737,7 +3737,7 @@
               "also": [
                 "glitch-displace"
               ],
-              "summary": "Glitch Displace (Glitch).",
+              "summary": "Glitch Displace (Glitch): Displaces each picture by the colors of the other: the outgoing picture washes toward a bright gray of the displaced pictures, then near the midpoint the incoming picture takes over, first warped by the outgoing picture's red and green values, and settles into place.",
               "refers_to": []
             },
             {
@@ -3745,7 +3745,7 @@
               "also": [
                 "old-tv-lost-signal"
               ],
-              "summary": "Old TV Lost Signal (Glitch).",
+              "summary": "Old TV Lost Signal (Glitch): Cross-fades the pictures like a failing analog signal: a random few of 120 thin horizontal bands per frame height shift sideways and flicker every frame, over faint scanlines, strongest mid-way.",
               "refers_to": []
             },
             {
@@ -3753,7 +3753,7 @@
               "also": [
                 "static-fade"
               ],
-              "summary": "Static Fade (Glitch).",
+              "summary": "Static Fade (Glitch): Covers the outgoing picture with spreading cells of colored static until the frame is all static around the midpoint, then cuts to the incoming picture and lets the static clear.",
               "refers_to": []
             },
             {
@@ -3761,7 +3761,7 @@
               "also": [
                 "tv-static"
               ],
-              "summary": "TV Static (Glitch).",
+              "summary": "TV Static (Glitch): Cuts from the outgoing picture to full-frame gray TV static and then to the incoming picture.",
               "refers_to": []
             },
             {
@@ -3769,7 +3769,7 @@
               "also": [
                 "parametric-glitch"
               ],
-              "summary": "Parametric Glitch (Glitch).",
+              "summary": "Parametric Glitch (Glitch): Cross-fades to the incoming picture while the outgoing one breaks apart: each of its pixels is displaced by an amount that depends on its own color and position and grows over the transition.",
               "refers_to": []
             },
             {
@@ -3777,7 +3777,7 @@
               "also": [
                 "glitch"
               ],
-              "summary": "Glitch (Glitch).",
+              "summary": "Glitch (Glitch): Switches the pictures row by row, each row at its own random moment, while rows jump sideways with their red and blue channels split, strongest mid-way.",
               "refers_to": []
             }
           ]
@@ -3793,7 +3793,7 @@
               "also": [
                 "fractal-noise"
               ],
-              "summary": "Fractal Noise (Noise).",
+              "summary": "Fractal Noise (Noise): Draws opaque grey fractal noise as sRGB-encoded values, summing up to `complexity` layers of smooth value noise, each finer and weaker than the one before.",
               "refers_to": []
             },
             {
@@ -3801,7 +3801,7 @@
               "also": [
                 "cellular-noise"
               ],
-              "summary": "Cellular Noise (Noise).",
+              "summary": "Cellular Noise (Noise): Draws opaque grey cellular (Worley) noise as sRGB-encoded values: one random point per cell, shaded by the distance to the nearest points or flat per cell.",
               "refers_to": []
             },
             {
@@ -3809,7 +3809,7 @@
               "also": [
                 "checkerboard"
               ],
-              "summary": "Checkerboard (Patterns).",
+              "summary": "Checkerboard (Patterns): Draws an antialiased checkerboard of `color_a` and `color_b` squares, a square corner at the pattern's origin.",
               "refers_to": []
             },
             {
@@ -3817,7 +3817,7 @@
               "also": [
                 "grid"
               ],
-              "summary": "Grid (Patterns).",
+              "summary": "Grid (Patterns): Draws an antialiased grid of `color` lines over `background`, one line crossing at the pattern's origin.",
               "refers_to": []
             }
           ]
