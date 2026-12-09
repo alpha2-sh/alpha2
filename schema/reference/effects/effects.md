@@ -488,13 +488,15 @@ Makes the picture look like worn video tape: wobbling rows, a rolling tracking b
 
 Halftone, in the group Stylize, version 1. Compose name: `halftone`.
 
-Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre. The source's alpha is kept.
+Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre; `mono` mode prints `ink` on `paper`. The source's alpha is kept, scaled by the ink and paper alphas.
 
 | Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |
 |---|---|---|---|---|---|---|---|---|---|
 | `mode` | Mode | `enum` |  |  | `0` | enum | no | `mono` (0), `color` (1) | `mono` draws black dots on white paper, larger where the picture is darker; `color` draws red, green and blue dots on black, each larger where its channel is brighter. |
 | `cells` | Cells | `float` | 10 to 400 | 1 | `80` | normalized | yes |  | Number of dot cells across the picture's width; fewer cells give larger dots. |
 | `angle` | Angle | `float` | -90 to 90 | 1 | `45` | degrees | yes |  | Rotation of the dot grid in degrees, counter-clockwise on screen: 0 lines the dots up in rows and columns, 45 on diagonals. |
+| `ink` | Ink | `color` |  |  | `[0,0,0,1]` | color | yes |  | Colour of the dots in `mono` mode; its alpha is the dots' opacity. |
+| `paper` | Paper | `color` |  |  | `[1,1,1,1]` | color | yes |  | Colour between the dots in `mono` mode; alpha 0 leaves only the dots. |
 
 ## alpha2.effect.emboss
 
@@ -648,7 +650,7 @@ Magnifies or pinches the picture inside a circle around a centre, returning smoo
 
 Wave Warp, in the group Distort, version 1. Compose name: `wave-warp`.
 
-Bends the picture with a sine wave travelling in one direction, shifting pixels across it. Reads the time: the wave moves when `speed` is not 0.
+Bends the picture with a wave travelling in one direction, shifting pixels across it; the wave is a sine unless `wave` names another shape. Reads the time: the wave moves when `speed` is not 0.
 
 | Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |
 |---|---|---|---|---|---|---|---|---|---|
@@ -658,6 +660,7 @@ Bends the picture with a sine wave travelling in one direction, shifting pixels 
 | `speed` | Speed | `float` | -10 to 10 | 0.05 | `0` | normalized | yes |  | Wave cycles per second: positive moves the crests toward `angle`, negative the other way, 0 holds them still. |
 | `phase` | Phase | `float` | -360 to 360 | 1 | `0` | degrees | yes |  | Shifts the wave by part of a cycle, in degrees (360 is one wavelength); positive moves the crests back against `angle`. |
 | `edge` | Edge | `enum` |  |  | `1` | enum | no | `transparent` (0), `clamp` (1), `repeat` (2), `mirror` (3) | What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped. |
+| `wave` | Wave | `enum` |  |  | `0` | enum | no | `sine` (0), `square` (1), `triangle` (2), `sawtooth` (3), `noise` (4) | Shape of the wave, as After Effects' Wave Warp offers: `square` shifts whole half-wavelength bands one way then the other, `sawtooth` ramps and drops back, `noise` shifts each half-wavelength band by its own random amount. Band edges are smoothed over one pixel. |
 
 ## alpha2.effect.ripple
 

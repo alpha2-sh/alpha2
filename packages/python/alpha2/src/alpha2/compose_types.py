@@ -934,7 +934,9 @@ class EffectUseHalftone(TypedDict):
     angle: NotRequired[float | EffectRamp_number | EffectKeys_number]
     cells: NotRequired[float | EffectRamp_number | EffectKeys_number]
     effect: Literal["halftone"]
+    ink: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
     mode: NotRequired[Literal["mono", "color"] | EffectRamp_choice | EffectKeys_choice]
+    paper: NotRequired[Rgba | EffectRamp_color | EffectKeys_color]
     version: NotRequired[Literal[1]]
     """The built-in's version."""
 
@@ -1060,6 +1062,7 @@ class EffectUseWaveWarp(TypedDict):
     speed: NotRequired[float | EffectRamp_number | EffectKeys_number]
     version: NotRequired[Literal[1]]
     """The built-in's version."""
+    wave: NotRequired[Literal["sine", "square", "triangle", "sawtooth", "noise"] | EffectRamp_choice | EffectKeys_choice]
     wavelength: NotRequired[float | EffectRamp_number | EffectKeys_number]
 
 

@@ -89,6 +89,16 @@
     "alpha2.effect.halftone": {
       "unrecorded": true
     },
+    "alpha2.effect.halftone ink paper": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
     "alpha2.effect.hue-saturation": {
       "unrecorded": true
     },
@@ -222,6 +232,46 @@
     },
     "alpha2.effect.wave-warp": {
       "unrecorded": true
+    },
+    "alpha2.effect.wave-warp noise": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
+    "alpha2.effect.wave-warp sawtooth": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
+    "alpha2.effect.wave-warp square": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
+    "alpha2.effect.wave-warp triangle": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
     }
   }
 }

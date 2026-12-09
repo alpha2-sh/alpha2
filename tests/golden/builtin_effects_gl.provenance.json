@@ -89,6 +89,16 @@
     "alpha2.effect.halftone": {
       "unrecorded": true
     },
+    "alpha2.effect.halftone ink paper": {
+      "adapter": "llvmpipe (LLVM 15.0.7, 256 bits)",
+      "backend": "Gl",
+      "driver": "4.5 (Core Profile) Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
     "alpha2.effect.hue-saturation": {
       "unrecorded": true
     },
@@ -222,6 +232,46 @@
     },
     "alpha2.effect.wave-warp": {
       "unrecorded": true
+    },
+    "alpha2.effect.wave-warp noise": {
+      "adapter": "llvmpipe (LLVM 15.0.7, 256 bits)",
+      "backend": "Gl",
+      "driver": "4.5 (Core Profile) Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "alpha2.effect.wave-warp sawtooth": {
+      "adapter": "llvmpipe (LLVM 15.0.7, 256 bits)",
+      "backend": "Gl",
+      "driver": "4.5 (Core Profile) Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "alpha2.effect.wave-warp square": {
+      "adapter": "llvmpipe (LLVM 15.0.7, 256 bits)",
+      "backend": "Gl",
+      "driver": "4.5 (Core Profile) Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "alpha2.effect.wave-warp triangle": {
+      "adapter": "llvmpipe (LLVM 15.0.7, 256 bits)",
+      "backend": "Gl",
+      "driver": "4.5 (Core Profile) Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     }
   }
 }

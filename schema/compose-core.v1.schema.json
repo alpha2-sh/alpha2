@@ -4272,6 +4272,20 @@
             "effect": {
               "const": "halftone"
             },
+            "ink": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Ink"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
             "mode": {
               "anyOf": [
                 {
@@ -4286,6 +4300,20 @@
                 },
                 {
                   "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
+            },
+            "paper": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Rgba",
+                  "title": "Paper"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
                 }
               ]
             },
@@ -5251,6 +5279,26 @@
             "version": {
               "const": 1,
               "description": "The built-in's version."
+            },
+            "wave": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "sine",
+                    "square",
+                    "triangle",
+                    "sawtooth",
+                    "noise"
+                  ],
+                  "title": "Wave"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_choice"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
             },
             "wavelength": {
               "anyOf": [

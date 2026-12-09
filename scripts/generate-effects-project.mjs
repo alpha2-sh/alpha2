@@ -222,6 +222,27 @@ const EFFECTS = [
     "film-grain",
     { params: { amount: float(0.5), colored: float(1), response: float(0.7) } },
   ],
+  [
+    "halftone",
+    {
+      params: {
+        cells: float(24),
+        ink: color([0.1, 0.2, 0.7, 1]),
+        paper: color([1, 0.9, 0.6, 1]),
+      },
+    },
+  ],
+  [
+    "wave-warp",
+    {
+      params: {
+        wave: choice(4),
+        amplitude: float(0.03),
+        wavelength: float(0.25),
+        speed: float(0.5),
+      },
+    },
+  ],
 ];
 
 /** @type {[string, EffectSettings?][]} */

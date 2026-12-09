@@ -2156,7 +2156,7 @@
       "version": 1
     },
     {
-      "description": "Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre. The source's alpha is kept.",
+      "description": "Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre; `mono` mode prints `ink` on `paper`. The source's alpha is kept, scaled by the ink and paper alphas.",
       "group": "Stylize",
       "id": "alpha2.effect.halftone",
       "inputs": [],
@@ -2204,6 +2204,42 @@
           "step": 1.0,
           "type": "float",
           "unit": "degrees"
+        },
+        {
+          "animatable": true,
+          "default": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "description": "Colour of the dots in `mono` mode; its alpha is the dots' opacity.",
+          "enumValues": [],
+          "label": "Ink",
+          "max": null,
+          "min": null,
+          "name": "ink",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "description": "Colour between the dots in `mono` mode; alpha 0 leaves only the dots.",
+          "enumValues": [],
+          "label": "Paper",
+          "max": null,
+          "min": null,
+          "name": "paper",
+          "step": null,
+          "type": "color",
+          "unit": "color"
         }
       ],
       "resources": [],
@@ -2925,7 +2961,7 @@
       "version": 1
     },
     {
-      "description": "Bends the picture with a sine wave travelling in one direction, shifting pixels across it. Reads the time: the wave moves when `speed` is not 0.",
+      "description": "Bends the picture with a wave travelling in one direction, shifting pixels across it; the wave is a sine unless `wave` names another shape. Reads the time: the wave moves when `speed` is not 0.",
       "group": "Distort",
       "id": "alpha2.effect.wave-warp",
       "inputs": [],
@@ -3011,6 +3047,25 @@
           "max": null,
           "min": null,
           "name": "edge",
+          "step": null,
+          "type": "enum",
+          "unit": "enum"
+        },
+        {
+          "animatable": false,
+          "default": 0,
+          "description": "Shape of the wave, as After Effects' Wave Warp offers: `square` shifts whole half-wavelength bands one way then the other, `sawtooth` ramps and drops back, `noise` shifts each half-wavelength band by its own random amount. Band edges are smoothed over one pixel.",
+          "enumValues": [
+            "sine",
+            "square",
+            "triangle",
+            "sawtooth",
+            "noise"
+          ],
+          "label": "Wave",
+          "max": null,
+          "min": null,
+          "name": "wave",
           "step": null,
           "type": "enum",
           "unit": "enum"

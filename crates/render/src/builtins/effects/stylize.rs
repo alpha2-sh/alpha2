@@ -147,11 +147,18 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                     "Rotation of the dot grid in degrees, counter-clockwise on screen: 0 lines \
                      the dots up in rows and columns, 45 on diagonals.",
                 ),
+                color("ink", [0.0, 0.0, 0.0, 1.0]).describe(
+                    "Colour of the dots in `mono` mode; its alpha is the dots' opacity.",
+                ),
+                color("paper", [1.0, 1.0, 1.0, 1.0]).describe(
+                    "Colour between the dots in `mono` mode; alpha 0 leaves only the dots.",
+                ),
             ],
         )
         .describe(
             "Redraws the picture as a printed grid of round dots, each sized by the color at its \
-             cell's centre. The source's alpha is kept.",
+             cell's centre; `mono` mode prints `ink` on `paper`. The source's alpha is kept, \
+             scaled by the ink and paper alphas.",
         ),
         simple_effect(
             "emboss",

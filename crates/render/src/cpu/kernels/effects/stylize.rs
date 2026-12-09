@@ -396,6 +396,10 @@ impl CpuKernel for Halftone {
     fn row(&self, context: &KernelContext<'_>, y: u32, x0: u32, out: &mut [[f32; 4]]) {
         let grid = Grid::new(context);
         let color = context.choice("mode") == 1;
+        let ink_color = context.vec4("ink");
+        let paper = context.vec4("paper");
+        #[allow(clippy::float_cmp)]
+        let classic = color || (ink_color == [0.0, 0.0, 0.0, 1.0] && paper == [1.0; 4]);
         let size = context.size;
         effect_row(context, y, x0, out, |x, uv, src| {
             let (p, cell) = grid.cell(uv);
@@ -409,6 +413,12 @@ impl CpuKernel for Halftone {
             let from_center = (dx * dx + dy * dy).sqrt();
             let width = fwidth_fine(size, x, y, |uv| grid.distance(uv)).max(0.000_000_1);
             let rgb = straight(context.sample_src(center_uv), 0.0001);
+            if !classic {
+                let radius = (1.0 - gray(rgb)).sqrt() * 0.7071;
+                let ink = 1.0 - saturate(0.5 + (from_center - radius) / width);
+                let printed = mix4(paper, ink_color, ink);
+                return output([printed[0], printed[1], printed[2]], src[3] * printed[3]);
+            }
             let dots = if color {
                 rgb.map(|value| saturate(0.5 - (from_center - value.sqrt() * 0.7071) / width))
             } else {

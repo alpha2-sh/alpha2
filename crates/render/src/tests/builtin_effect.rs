@@ -580,6 +580,104 @@ fn film_grain_colored_parts_the_channels_and_response_spares_the_ends() {
 }
 
 #[test]
+fn halftone_prints_ink_on_paper() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(32, 32).expect("non-zero size");
+    let pixels: Vec<u8> = (0..32 * 32)
+        .flat_map(|index| {
+            if index % 32 < 16 {
+                [0, 0, 0, 255]
+            } else {
+                [255, 255, 255, 255]
+            }
+        })
+        .collect();
+    let out = render_builtin_effect(
+        &renderer,
+        "alpha2.effect.halftone",
+        size,
+        &pixels,
+        &EffectParams::new()
+            .with("cells", ParamValue::Float(10.0))
+            .with("angle", ParamValue::Float(0.0))
+            .with("ink", ParamValue::Color([1.0, 0.0, 0.0, 1.0]))
+            .with("paper", ParamValue::Color([0.0, 0.0, 0.0, 0.0])),
+    );
+    let at = |x: u32, y: u32| {
+        let index = ((y * 32 + x) * 4) as usize;
+        [out[index], out[index + 1], out[index + 2], out[index + 3]]
+    };
+    let dark_cell_centre = at(4, 16);
+    assert_eq!(
+        dark_cell_centre,
+        [255, 0, 0, 255],
+        "ink prints where it is dark"
+    );
+    assert_eq!(
+        at(27, 16),
+        [0, 0, 0, 0],
+        "transparent paper where it is light"
+    );
+}
+
+#[test]
+fn wave_warp_square_and_noise_shift_whole_bands() {
+    let _lock = gpu_test_lock();
+    let renderer = builtin_renderer();
+    let size = RenderSize::new(64, 64).expect("non-zero size");
+    let pixels: Vec<u8> = (0..64 * 64)
+        .flat_map(|index| {
+            let x = u8::try_from(index % 64).expect("a column");
+            [x * 4, 0, 0, 255]
+        })
+        .collect();
+    let render = |wave: u32| {
+        render_builtin_effect(
+            &renderer,
+            "alpha2.effect.wave-warp",
+            size,
+            &pixels,
+            &EffectParams::new()
+                .with("wave", ParamValue::Enum(wave))
+                .with("amplitude", ParamValue::Float(0.0625))
+                .with("wavelength", ParamValue::Float(0.5))
+                .with("angle", ParamValue::Float(90.0))
+                .with("edge", ParamValue::Enum(1)),
+        )
+    };
+    let row = |out: &[u8], y: usize| out[y * 256..(y + 1) * 256].to_vec();
+    let square = render(1);
+    assert_eq!(
+        row(&square, 20),
+        row(&square, 27),
+        "rows of one band shift alike"
+    );
+    assert_eq!(
+        row(&square, 36),
+        row(&square, 43),
+        "rows of one band shift alike"
+    );
+    assert_ne!(
+        row(&square, 20),
+        row(&square, 36),
+        "neighbouring bands shift apart"
+    );
+    assert_eq!(
+        square[20 * 256 + 32 * 4],
+        4 * 36,
+        "a band shifts by the full amplitude"
+    );
+    let noise = render(4);
+    assert_eq!(
+        row(&noise, 20),
+        row(&noise, 27),
+        "noise holds within a band"
+    );
+    assert_eq!(noise, render(4), "noise is the same every time");
+}
+
+#[test]
 fn pixelate_fills_each_square_block_with_its_centre() {
     let _lock = gpu_test_lock();
     let renderer = builtin_renderer();
@@ -1217,6 +1315,51 @@ fn contact_sheet_extensions() -> Vec<(&'static str, &'static str, EffectParams<'
                 .with("size", ParamValue::Float(1.0))
                 .with("colored", ParamValue::Float(1.0))
                 .with("response", ParamValue::Float(0.7)),
+        ),
+        (
+            "alpha2.effect.halftone ink paper",
+            "alpha2.effect.halftone",
+            EffectParams::new()
+                .with("cells", ParamValue::Float(10.0))
+                .with("angle", ParamValue::Float(0.0))
+                .with("ink", ParamValue::Color([0.1, 0.2, 0.7, 1.0]))
+                .with("paper", ParamValue::Color([1.0, 0.9, 0.6, 1.0])),
+        ),
+        (
+            "alpha2.effect.wave-warp square",
+            "alpha2.effect.wave-warp",
+            EffectParams::new()
+                .with("wave", ParamValue::Enum(1))
+                .with("amplitude", ParamValue::Float(0.05))
+                .with("wavelength", ParamValue::Float(0.5))
+                .with("angle", ParamValue::Float(90.0)),
+        ),
+        (
+            "alpha2.effect.wave-warp triangle",
+            "alpha2.effect.wave-warp",
+            EffectParams::new()
+                .with("wave", ParamValue::Enum(2))
+                .with("amplitude", ParamValue::Float(0.05))
+                .with("wavelength", ParamValue::Float(0.3))
+                .with("angle", ParamValue::Float(30.0)),
+        ),
+        (
+            "alpha2.effect.wave-warp sawtooth",
+            "alpha2.effect.wave-warp",
+            EffectParams::new()
+                .with("wave", ParamValue::Enum(3))
+                .with("amplitude", ParamValue::Float(0.05))
+                .with("wavelength", ParamValue::Float(0.5))
+                .with("angle", ParamValue::Float(0.0)),
+        ),
+        (
+            "alpha2.effect.wave-warp noise",
+            "alpha2.effect.wave-warp",
+            EffectParams::new()
+                .with("wave", ParamValue::Enum(4))
+                .with("amplitude", ParamValue::Float(0.08))
+                .with("wavelength", ParamValue::Float(0.25))
+                .with("angle", ParamValue::Float(90.0)),
         ),
     ]
 }

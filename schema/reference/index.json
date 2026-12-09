@@ -2609,7 +2609,7 @@
               "also": [
                 "halftone"
               ],
-              "summary": "Halftone (Stylize): Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre.",
+              "summary": "Halftone (Stylize): Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre; `mono` mode prints `ink` on `paper`.",
               "refers_to": []
             },
             {
@@ -2713,7 +2713,7 @@
               "also": [
                 "wave-warp"
               ],
-              "summary": "Wave Warp (Distort): Bends the picture with a sine wave travelling in one direction, shifting pixels across it.",
+              "summary": "Wave Warp (Distort): Bends the picture with a wave travelling in one direction, shifting pixels across it; the wave is a sine unless `wave` names another shape.",
               "refers_to": []
             },
             {

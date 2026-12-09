@@ -14,5 +14,10 @@ fn effect(uv: vec2f, src: vec4f) -> vec4f {
     let ink = 1.0 - clamp(0.5 + (from_center - radius) / width, 0.0, 1.0);
     let radii = sqrt(rgb) * 0.7071;
     let dots = clamp(vec3f(0.5) - (vec3f(from_center) - radii) / width, vec3f(0.0), vec3f(1.0));
-    return builtin_output(select(vec3f(1.0 - ink), dots, params.mode == 1u), src.a);
+    let classic = all(params.ink == vec4f(0.0, 0.0, 0.0, 1.0)) && all(params.paper == vec4f(1.0));
+    if params.mode == 1u || classic {
+        return builtin_output(select(vec3f(1.0 - ink), dots, params.mode == 1u), src.a);
+    }
+    let printed = mix(params.paper, params.ink, ink);
+    return builtin_output(printed.rgb, src.a * printed.a);
 }

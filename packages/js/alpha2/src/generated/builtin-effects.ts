@@ -434,6 +434,8 @@ export const BUILTIN_EFFECT_RULES: Readonly<
       mode: { type: "enum", choices: 2 },
       cells: { type: "float", min: 10, max: 400 },
       angle: { type: "float", min: -90, max: 90 },
+      ink: { type: "color" },
+      paper: { type: "color" },
     },
   },
   "alpha2.effect.emboss": {
@@ -586,6 +588,7 @@ export const BUILTIN_EFFECT_RULES: Readonly<
       speed: { type: "float", min: -10, max: 10 },
       phase: { type: "float", min: -360, max: 360 },
       edge: { type: "enum", choices: 4 },
+      wave: { type: "enum", choices: 5 },
     },
   },
   "alpha2.effect.ripple": {
