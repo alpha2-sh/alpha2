@@ -722,3 +722,34 @@ fn isolated_boxes_hold_their_bounds_not_the_canvas() {
     let held = renderer.texture_pool_stats().high_water_bytes;
     assert!(held <= 5 * canvas, "{held} bytes, {canvas} a canvas");
 }
+
+fn fading_texts(word: &str) -> String {
+    let texts = (0..alpha2_model::MAX_LAYOUT_NODES - 1)
+        .map(|index| text(&format!("{word} {index}"), 0.02, ""))
+        .collect::<Vec<_>>()
+        .join(",");
+    layout(&format!(
+        r#"{{ "flex_wrap": "wrap", "background": {{ "mode": "keyframes", "keyframes": [
+              {{ "time": 0, "value": {start}, "interpolation": {{ "type": "linear" }} }},
+              {{ "time": 240000, "value": {end}, "interpolation": {{ "type": "hold" }} }} ] }},
+              "children": [ {texts} ] }}"#,
+        start = r#"{ "red": 0, "green": 0, "blue": 0, "alpha": 0.2 }"#,
+        end = r#"{ "red": 0, "green": 0, "blue": 0, "alpha": 0.8 }"#,
+    ))
+}
+
+#[test]
+fn two_animated_layouts_of_the_most_texts_shape_each_text_once() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let mut texts = texts();
+    let first = project(&fading_texts("first"), "", "");
+    let second = project(&fading_texts("second"), "", "");
+    for frame in 0..4 {
+        render(&renderer, &mut texts, &first, frame * 4_000);
+        render(&renderer, &mut texts, &second, frame * 4_000);
+    }
+    assert_eq!(texts.layout_resolves(), 8);
+    let shaped = u64::try_from(2 * (alpha2_model::MAX_LAYOUT_NODES - 1)).expect("small");
+    assert_eq!(texts.layout_shapings(), shaped);
+}

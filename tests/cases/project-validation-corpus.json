@@ -65805,13 +65805,8 @@
     }
   },
   {
-    "name": "generated-layout-too-many-texts",
-    "valid": false,
-    "rejected_by": "model",
-    "problems": [
-      "source g1 has an invalid layout: root.children[64] has more text nodes than a layout may hold"
-    ],
-    "error": "source g1 has an invalid layout: root.children[64] has more text nodes than a layout may hold",
+    "name": "generated-layout-text-in-every-box-ok",
+    "valid": true,
     "project": {
       "schema_version": 1,
       "id": "p1",
@@ -65839,7 +65834,7 @@
             "root": {
               "children": [
                 {
-                  "$repeat": 65,
+                  "$repeat": 255,
                   "item": {
                     "text": {
                       "mode": "constant",
@@ -65899,9 +65894,9 @@
     "valid": false,
     "rejected_by": "model",
     "problems": [
-      "source g1 has an invalid layout: root.children[16] has more nodes with opacity, transforms, or hidden overflow than a layout may hold"
+      "source g1 has an invalid layout: root.children[64] has more nodes with opacity, transforms, or hidden overflow than a layout may hold"
     ],
-    "error": "source g1 has an invalid layout: root.children[16] has more nodes with opacity, transforms, or hidden overflow than a layout may hold",
+    "error": "source g1 has an invalid layout: root.children[64] has more nodes with opacity, transforms, or hidden overflow than a layout may hold",
     "project": {
       "schema_version": 1,
       "id": "p1",
@@ -65929,7 +65924,7 @@
             "root": {
               "children": [
                 {
-                  "$repeat": 17,
+                  "$repeat": 65,
                   "item": {
                     "opacity": {
                       "mode": "constant",

@@ -155,7 +155,7 @@ Paints of a box's background and border are normalized to its border box: a line
 
 ## Limits
 
-A layout tree holds at most 256 boxes, the root included, nested at most 16 deep (the root is depth 1). Of them, at most 64 have text and at most 16 are drawn as one group (a box with `opacity`, `translate`, `scale`, `rotation_degrees` or hidden overflow). Its shape boxes hold at most 1,024 shape items together. A tree past a limit is refused.
+A layout tree holds at most 256 boxes, the root included, nested at most 16 deep (the root is depth 1). Any of them may have text, and at most 64 are drawn as one group (a box with `opacity`, `translate`, `scale`, `rotation_degrees` or hidden overflow). Its shape boxes hold at most 1,024 shape items together. A tree past a limit is refused.
 
 A text box is drawn at most 16,384 pixels wide and tall at the size the picture is drawn at. A frame with a wider or taller text box fails; measuring reports that box as overflowing.
 

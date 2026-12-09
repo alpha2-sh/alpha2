@@ -225,7 +225,7 @@ export const MAX_LAYOUT_FONT_SIZE = 1;
 export const MAX_LAYOUT_FRACTION = 1024;
 
 /** Mirrors `alpha2_model::MAX_LAYOUT_ISOLATED`. */
-export const MAX_LAYOUT_ISOLATED = 16;
+export const MAX_LAYOUT_ISOLATED = 64;
 
 /** Mirrors `alpha2_model::MAX_LAYOUT_NODES`. */
 export const MAX_LAYOUT_NODES = 256;
@@ -237,7 +237,7 @@ export const MAX_LAYOUT_PERCENT = 100000;
 export const MAX_LAYOUT_PX = 16777216;
 
 /** Mirrors `alpha2_model::MAX_LAYOUT_TEXTS`. */
-export const MAX_LAYOUT_TEXTS = 64;
+export const MAX_LAYOUT_TEXTS = 256;
 
 /** Mirrors `alpha2_model::MAX_LETTER_SPACING`. */
 export const MAX_LETTER_SPACING = 1;

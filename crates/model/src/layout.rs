@@ -31,9 +31,9 @@ pub const MAX_LAYOUT_NODES: usize = 256;
 /// Deepest nesting of one layout tree; the root is depth 1.
 pub const MAX_LAYOUT_DEPTH: usize = 16;
 /// Most nodes with text in one layout tree.
-pub const MAX_LAYOUT_TEXTS: usize = 64;
+pub const MAX_LAYOUT_TEXTS: usize = 256;
 /// Most isolated nodes (with a visual field or hidden overflow) in one layout tree.
-pub const MAX_LAYOUT_ISOLATED: usize = 16;
+pub const MAX_LAYOUT_ISOLATED: usize = 64;
 /// Largest font size of a layout's text, as a fraction of the picture's shorter side.
 pub const MAX_LAYOUT_FONT_SIZE: f32 = 1.0;
 /// Largest flex grow or shrink factor.
