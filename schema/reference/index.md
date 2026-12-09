@@ -425,6 +425,8 @@ The built-in effects of the groups Color, Keying, Blur & Sharpen, Stylize, Disto
 - [`alpha2.effect.light-leak`](effects/effects.md#alpha2effectlight-leak) (also `light-leak`): Light Leak (Stylize).
 - [`alpha2.effect.letterbox`](effects/effects.md#alpha2effectletterbox) (also `letterbox`): Letterbox (Stylize).
 - [`alpha2.effect.oil-paint`](effects/effects.md#alpha2effectoil-paint) (also `oil-paint`): Oil Paint (Stylize).
+- [`alpha2.effect.lens-flare`](effects/effects.md#alpha2effectlens-flare) (also `lens-flare`): Lens Flare (Stylize).
+- [`alpha2.effect.light-sweep`](effects/effects.md#alpha2effectlight-sweep) (also `light-sweep`): Light Sweep (Stylize).
 - [`alpha2.effect.pixelate`](effects/effects.md#alpha2effectpixelate) (also `pixelate`): Pixelate (Distort).
 - [`alpha2.effect.crop`](effects/effects.md#alpha2effectcrop) (also `crop`): Crop (Distort).
 - [`alpha2.effect.mirror`](effects/effects.md#alpha2effectmirror) (also `mirror`): Mirror (Distort).

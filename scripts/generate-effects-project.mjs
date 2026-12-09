@@ -186,6 +186,21 @@ const EFFECTS = [
   ],
   ["kaleidoscope", { params: { segments: float(8), angle: float(15) } }],
   ["tile", { params: { tiles: vec2([3, 3]), mirror: bool(true) } }],
+  [
+    "lens-flare",
+    {
+      params: {
+        center: vec2([0.7, 0.3]),
+        size: float(0.5),
+        streak: float(0.6),
+        ghosts: float(6),
+      },
+    },
+  ],
+  [
+    "light-sweep",
+    { params: { angle: float(-20), width: float(0.3), shape: choice(2) } },
+  ],
 ];
 
 /** @type {[string, EffectSettings?][]} */

@@ -4054,6 +4054,272 @@
         {
           "additionalProperties": false,
           "properties": {
+            "center": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maximum": 2.0,
+                    "minimum": -1.0,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Center",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "effect": {
+              "const": "lens-flare"
+            },
+            "ghosts": {
+              "anyOf": [
+                {
+                  "maximum": 8.0,
+                  "minimum": 0.0,
+                  "title": "Ghosts",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "intensity": {
+              "anyOf": [
+                {
+                  "maximum": 2.0,
+                  "minimum": 0.0,
+                  "title": "Intensity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "size": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.009999999776482582,
+                  "title": "Size",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "streak": {
+              "anyOf": [
+                {
+                  "maximum": 1.0,
+                  "minimum": 0.0,
+                  "title": "Streak",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Lens Flare",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "angle": {
+              "anyOf": [
+                {
+                  "maximum": 360.0,
+                  "minimum": -360.0,
+                  "title": "Angle",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "center": {
+              "anyOf": [
+                {
+                  "items": {
+                    "maximum": 2.0,
+                    "minimum": -1.0,
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "title": "Center",
+                  "type": "array"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_vec2"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_vec2"
+                }
+              ]
+            },
+            "color": {
+              "anyOf": [
+                {
+                  "$ref": "https://alpha2.sh/schema/project.v1.json#/$defs/Rgba",
+                  "title": "Color"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_color"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_color"
+                }
+              ]
+            },
+            "edge_intensity": {
+              "anyOf": [
+                {
+                  "maximum": 4.0,
+                  "minimum": 0.0,
+                  "title": "Edge Intensity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "edge_thickness": {
+              "anyOf": [
+                {
+                  "maximum": 0.05000000074505806,
+                  "minimum": 0.0,
+                  "title": "Edge Thickness",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "effect": {
+              "const": "light-sweep"
+            },
+            "intensity": {
+              "anyOf": [
+                {
+                  "maximum": 2.0,
+                  "minimum": 0.0,
+                  "title": "Intensity",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            },
+            "shape": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "linear",
+                    "smooth",
+                    "sharp"
+                  ],
+                  "title": "Shape"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_choice"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_choice"
+                }
+              ]
+            },
+            "version": {
+              "const": 1,
+              "description": "The built-in's version."
+            },
+            "width": {
+              "anyOf": [
+                {
+                  "maximum": 2.0,
+                  "minimum": 0.0010000000474974513,
+                  "title": "Width",
+                  "type": "number"
+                },
+                {
+                  "$ref": "#/$defs/EffectRamp_number"
+                },
+                {
+                  "$ref": "#/$defs/EffectKeys_number"
+                }
+              ]
+            }
+          },
+          "required": [
+            "effect"
+          ],
+          "title": "Light Sweep",
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "blocks": {
               "anyOf": [
                 {

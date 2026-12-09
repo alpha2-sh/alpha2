@@ -2302,6 +2302,216 @@
       "version": 1
     },
     {
+      "group": "Stylize",
+      "id": "alpha2.effect.lens-flare",
+      "inputs": [],
+      "kind": "effect",
+      "label": "Lens Flare",
+      "params": [
+        {
+          "animatable": true,
+          "default": [
+            0.30000001192092896,
+            0.30000001192092896
+          ],
+          "enumValues": [],
+          "label": "Center",
+          "max": 2.0,
+          "min": -1.0,
+          "name": "center",
+          "step": 0.009999999776482582,
+          "type": "vec2",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 1.0,
+          "enumValues": [],
+          "label": "Intensity",
+          "max": 2.0,
+          "min": 0.0,
+          "name": "intensity",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.30000001192092896,
+          "enumValues": [],
+          "label": "Size",
+          "max": 1.0,
+          "min": 0.009999999776482582,
+          "name": "size",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            0.8999999761581421,
+            0.75,
+            1.0
+          ],
+          "enumValues": [],
+          "label": "Color",
+          "max": null,
+          "min": null,
+          "name": "color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        },
+        {
+          "animatable": true,
+          "default": 0.30000001192092896,
+          "enumValues": [],
+          "label": "Streak",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "streak",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 5.0,
+          "enumValues": [],
+          "label": "Ghosts",
+          "max": 8.0,
+          "min": 0.0,
+          "name": "ghosts",
+          "step": 1.0,
+          "type": "float",
+          "unit": "normalized"
+        }
+      ],
+      "resources": [],
+      "version": 1
+    },
+    {
+      "group": "Stylize",
+      "id": "alpha2.effect.light-sweep",
+      "inputs": [],
+      "kind": "effect",
+      "label": "Light Sweep",
+      "params": [
+        {
+          "animatable": true,
+          "default": [
+            0.5,
+            0.5
+          ],
+          "enumValues": [],
+          "label": "Center",
+          "max": 2.0,
+          "min": -1.0,
+          "name": "center",
+          "step": 0.009999999776482582,
+          "type": "vec2",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 30.0,
+          "enumValues": [],
+          "label": "Angle",
+          "max": 360.0,
+          "min": -360.0,
+          "name": "angle",
+          "step": 1.0,
+          "type": "float",
+          "unit": "degrees"
+        },
+        {
+          "animatable": true,
+          "default": 0.20000000298023224,
+          "enumValues": [],
+          "label": "Width",
+          "max": 2.0,
+          "min": 0.0010000000474974513,
+          "name": "width",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": false,
+          "default": 1,
+          "enumValues": [
+            "linear",
+            "smooth",
+            "sharp"
+          ],
+          "label": "Shape",
+          "max": null,
+          "min": null,
+          "name": "shape",
+          "step": null,
+          "type": "enum",
+          "unit": "enum"
+        },
+        {
+          "animatable": true,
+          "default": 0.6000000238418579,
+          "enumValues": [],
+          "label": "Intensity",
+          "max": 2.0,
+          "min": 0.0,
+          "name": "intensity",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 1.0,
+          "enumValues": [],
+          "label": "Edge Intensity",
+          "max": 4.0,
+          "min": 0.0,
+          "name": "edge_intensity",
+          "step": 0.009999999776482582,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": 0.004999999888241291,
+          "enumValues": [],
+          "label": "Edge Thickness",
+          "max": 0.05000000074505806,
+          "min": 0.0,
+          "name": "edge_thickness",
+          "step": 0.0005000000237487257,
+          "type": "float",
+          "unit": "normalized"
+        },
+        {
+          "animatable": true,
+          "default": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "enumValues": [],
+          "label": "Color",
+          "max": null,
+          "min": null,
+          "name": "color",
+          "step": null,
+          "type": "color",
+          "unit": "color"
+        }
+      ],
+      "resources": [],
+      "version": 1
+    },
+    {
       "group": "Distort",
       "id": "alpha2.effect.pixelate",
       "inputs": [],

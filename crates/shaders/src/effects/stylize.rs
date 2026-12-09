@@ -34,3 +34,7 @@ pub const LIGHT_LEAK: &str = include_str!("../../shaders/runtime/effects/light-l
 pub const LETTERBOX: &str = include_str!("../../shaders/runtime/effects/letterbox.wgsl");
 /// Built-in oil-paint body: a Kuwahara filter, its quadrants weighted.
 pub const OIL_PAINT: &str = include_str!("../../shaders/runtime/effects/oil-paint.wgsl");
+/// Built-in lens-flare body: a flare and its ghosts screened over the picture.
+pub const LENS_FLARE: &str = include_str!("../../shaders/runtime/effects/lens-flare.wgsl");
+/// Built-in light-sweep body: a band of light added inside the picture's alpha.
+pub const LIGHT_SWEEP: &str = include_str!("../../shaders/runtime/effects/light-sweep.wgsl");

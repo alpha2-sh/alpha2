@@ -2661,6 +2661,22 @@
               "refers_to": []
             },
             {
+              "name": "alpha2.effect.lens-flare",
+              "also": [
+                "lens-flare"
+              ],
+              "summary": "Lens Flare (Stylize).",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.light-sweep",
+              "also": [
+                "light-sweep"
+              ],
+              "summary": "Light Sweep (Stylize).",
+              "refers_to": []
+            },
+            {
               "name": "alpha2.effect.pixelate",
               "also": [
                 "pixelate"

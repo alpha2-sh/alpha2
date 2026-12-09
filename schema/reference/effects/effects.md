@@ -471,6 +471,34 @@ Oil Paint, in the group Stylize, version 1. Compose name: `oil-paint`.
 |---|---|---|---|---|---|---|---|---|
 | `radius` | Radius | `float` | 0 to 0.015 | 0.0005 | `0.004` | normalized | yes |  |
 
+## alpha2.effect.lens-flare
+
+Lens Flare, in the group Stylize, version 1. Compose name: `lens-flare`.
+
+| Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices |
+|---|---|---|---|---|---|---|---|---|
+| `center` | Center | `vec2` | -1 to 2 | 0.01 | `[0.3,0.3]` | normalized | yes |  |
+| `intensity` | Intensity | `float` | 0 to 2 | 0.01 | `1` | normalized | yes |  |
+| `size` | Size | `float` | 0.01 to 1 | 0.01 | `0.3` | normalized | yes |  |
+| `color` | Color | `color` |  |  | `[1,0.9,0.75,1]` | color | yes |  |
+| `streak` | Streak | `float` | 0 to 1 | 0.01 | `0.3` | normalized | yes |  |
+| `ghosts` | Ghosts | `float` | 0 to 8 | 1 | `5` | normalized | yes |  |
+
+## alpha2.effect.light-sweep
+
+Light Sweep, in the group Stylize, version 1. Compose name: `light-sweep`.
+
+| Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices |
+|---|---|---|---|---|---|---|---|---|
+| `center` | Center | `vec2` | -1 to 2 | 0.01 | `[0.5,0.5]` | normalized | yes |  |
+| `angle` | Angle | `float` | -360 to 360 | 1 | `30` | degrees | yes |  |
+| `width` | Width | `float` | 0.001 to 2 | 0.01 | `0.2` | normalized | yes |  |
+| `shape` | Shape | `enum` |  |  | `1` | enum | no | `linear` (0), `smooth` (1), `sharp` (2) |
+| `intensity` | Intensity | `float` | 0 to 2 | 0.01 | `0.6` | normalized | yes |  |
+| `edge_intensity` | Edge Intensity | `float` | 0 to 4 | 0.01 | `1` | normalized | yes |  |
+| `edge_thickness` | Edge Thickness | `float` | 0 to 0.05 | 0.0005 | `0.005` | normalized | yes |  |
+| `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  |
+
 ## alpha2.effect.pixelate
 
 Pixelate, in the group Distort, version 1. Compose name: `pixelate`.

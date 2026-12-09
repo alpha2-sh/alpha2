@@ -1,8 +1,8 @@
 //! The "Stylize" group: looks laid over a picture.
 
 use alpha2_shaders::{
-    CRT, EDGE_DETECT, EMBOSS, EXPANDED_EFFECT, FILM_GRAIN, GLITCH_EFFECT, HALFTONE, LETTERBOX,
-    LIGHT_LEAK, OIL_PAINT, OUTLINE, RGB_SPLIT, VHS, VIGNETTE,
+    CRT, EDGE_DETECT, EMBOSS, EXPANDED_EFFECT, FILM_GRAIN, GLITCH_EFFECT, HALFTONE, LENS_FLARE,
+    LETTERBOX, LIGHT_LEAK, LIGHT_SWEEP, OIL_PAINT, OUTLINE, RGB_SPLIT, VHS, VIGNETTE,
 };
 
 use crate::EffectDef;
@@ -112,7 +112,41 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
             OIL_PAINT,
             vec![float_step("radius", 0.004, 0.0, 0.015, 0.0005)],
         ),
+        lens_flare_definition(),
+        light_sweep_definition(),
     ]
+}
+
+fn lens_flare_definition() -> EffectDef {
+    simple_effect(
+        "lens-flare",
+        LENS_FLARE,
+        vec![
+            vec2_range("center", [0.3, 0.3], -1.0, 2.0, 0.01),
+            float("intensity", 1.0, 0.0, 2.0),
+            float("size", 0.3, 0.01, 1.0),
+            color("color", [1.0, 0.9, 0.75, 1.0]),
+            float("streak", 0.3, 0.0, 1.0),
+            float_step("ghosts", 5.0, 0.0, 8.0, 1.0),
+        ],
+    )
+}
+
+fn light_sweep_definition() -> EffectDef {
+    simple_effect(
+        "light-sweep",
+        LIGHT_SWEEP,
+        vec![
+            vec2_range("center", [0.5, 0.5], -1.0, 2.0, 0.01),
+            degrees("angle", 30.0, -360.0, 360.0),
+            float("width", 0.2, 0.001, 2.0),
+            choice("shape", 1, &["linear", "smooth", "sharp"]),
+            float("intensity", 0.6, 0.0, 2.0),
+            float("edge_intensity", 1.0, 0.0, 4.0),
+            float_step("edge_thickness", 0.005, 0.0, 0.05, 0.0005),
+            color("color", [1.0, 1.0, 1.0, 1.0]),
+        ],
+    )
 }
 
 /// A curved screen with scanlines, an aperture mask and darkened corners.

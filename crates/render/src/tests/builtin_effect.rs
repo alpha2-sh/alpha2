@@ -994,6 +994,24 @@ fn contact_sheet_effects() -> Vec<(&'static str, EffectParams<'static>)> {
                 .with("tiles", ParamValue::Vec2([3.0, 2.0]))
                 .with("mirror", ParamValue::Bool(true)),
         ),
+        (
+            "alpha2.effect.lens-flare",
+            EffectParams::new()
+                .with("center", ParamValue::Vec2([0.35, 0.4]))
+                .with("intensity", ParamValue::Float(1.5))
+                .with("size", ParamValue::Float(0.6))
+                .with("streak", ParamValue::Float(0.8))
+                .with("ghosts", ParamValue::Float(8.0)),
+        ),
+        (
+            "alpha2.effect.light-sweep",
+            EffectParams::new()
+                .with("width", ParamValue::Float(0.4))
+                .with("shape", ParamValue::Enum(0))
+                .with("edge_intensity", ParamValue::Float(3.0))
+                .with("edge_thickness", ParamValue::Float(0.05))
+                .with("color", ParamValue::Color([1.0, 0.8, 0.4, 1.0])),
+        ),
     ]
 }
 
