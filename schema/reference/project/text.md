@@ -345,6 +345,7 @@ out does nothing.
 | `rotation_degrees` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | Turns the character about its centre, clockwise degrees. |
 | `scale` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`> \| null` | optional |  | Scales the character about its centre; 1 is none. Each axis in `[0, 10]`. The scales of several animators multiply, and the product is at most 10 on each axis. |
 | `stroke` | [`Keyframed`](animation.md#keyframed)`<`[`Rgba`](animation.md#rgba)`> \| null` | optional |  | The color every stroke of a fully selected character takes. |
+| `stroke_width` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | How far the strokes of a fully selected character reach together, in font sizes, as After Effects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in `[0, MAX_TEXT_STROKE_EXTENT]`. A character without strokes is unchanged. |
 | `tracking` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | Space added after the character, in font sizes, in `[-0.5, 1]`, as letter spacing adds it. Lines are not re-broken. |
 
 ## TextSelector

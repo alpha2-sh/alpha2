@@ -3669,6 +3669,11 @@ class TextAnimatorProperties(TypedDict):
     """
     stroke: NotRequired[Keyframed[Rgba] | None]
     """The color every stroke of a fully selected character takes."""
+    stroke_width: NotRequired[Animated[float] | None]
+    """How far the strokes of a fully selected character reach together, in font sizes, as After
+    Effects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in
+    `[0, MAX_TEXT_STROKE_EXTENT]`. A character without strokes is unchanged.
+    """
     tracking: NotRequired[Animated[float] | None]
     """Space added after the character, in font sizes, in `[-0.5, 1]`, as letter spacing adds
     it. Lines are not re-broken.

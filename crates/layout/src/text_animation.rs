@@ -13,7 +13,9 @@ use alpha2_eval::{SampledAnimator, SampledSelector};
 use alpha2_model::{
     Easing, RangeOrder, RangeShape, RangeUnits, RunState, RunTime, TextRun, TextUnit,
 };
-use alpha2_text::{ClusterState, ColorMix, MAX_CLUSTER_SCALE, RevealEdge, TextLayout};
+use alpha2_text::{
+    ClusterState, ColorMix, MAX_CLUSTER_SCALE, RevealEdge, StrokeWidthMix, TextLayout,
+};
 use alpha2_time::MediaTime;
 
 const _: () = assert!(alpha2_text::MAX_REVEAL_EDGES >= alpha2_model::MAX_TEXT_ANIMATORS);
@@ -333,6 +335,9 @@ fn text_states(
             if let Some(target) = animator.stroke.filter(|_| share > 0.0) {
                 state.stroke = Some(mix_toward(state.stroke, target, share));
             }
+            if let Some(width) = animator.stroke_width.filter(|_| share > 0.0) {
+                state.stroke_width = Some(widened(state.stroke_width, width * font_size, share));
+            }
             if let Some(tracking) = animator.tracking {
                 state.tracking += weight * tracking * font_size;
             }
@@ -381,6 +386,10 @@ fn text_states(
         }
         if state.advance_scale.to_bits() != 1.0_f32.to_bits() {
             feed(state.advance_scale);
+        }
+        if let Some(mix) = state.stroke_width {
+            feed(mix.keep);
+            feed(mix.add);
         }
         for edge in state.reveals.iter().flatten() {
             for value in [
@@ -472,6 +481,17 @@ fn mix_toward(mix: Option<ColorMix>, target: [f32; 4], weight: f32) -> ColorMix 
         add: std::array::from_fn(|channel| {
             mix.add[channel] * (1.0 - weight) + target[channel] * weight
         }),
+    }
+}
+
+fn widened(mix: Option<StrokeWidthMix>, reach: f32, weight: f32) -> StrokeWidthMix {
+    let mix = mix.unwrap_or(StrokeWidthMix {
+        keep: 1.0,
+        add: 0.0,
+    });
+    StrokeWidthMix {
+        keep: mix.keep * (1.0 - weight),
+        add: mix.add * (1.0 - weight) + reach.min(crate::MAX_STROKE_PIXELS) * weight,
     }
 }
 

@@ -233,6 +233,11 @@ export interface WasmClusterState {
   readonly opacity?: number;
   readonly fill?: WasmColorMix;
   readonly stroke?: WasmColorMix;
+  /**
+   * How far the strokes reach together: `keep` (`0..=1`) times their own reach plus `add` pixels,
+   * each stroke scaled in proportion, at most the strokes' pixel limit.
+   */
+  readonly strokeWidth?: { readonly keep: number; readonly add: number };
   readonly tracking?: number;
   /**
    * How much the advance widens (default 1), up to 10: mapped about its group's pivot, a group's
@@ -240,7 +245,7 @@ export interface WasmClusterState {
    */
   readonly advanceScale?: number;
   /**
-   * Up to 8 straight edges that wipe the cluster's unit (its group's box, outset by the strokes)
+   * Up to 16 straight edges that wipe the cluster's unit (its group's box, outset by the strokes)
    * in, their shares multiplied: each travels along the unit vector `direction`, shows `progress`
    * (`0..=1`) of the unit and is softened over `feather` pixels (default 0, a one-pixel step).
    */

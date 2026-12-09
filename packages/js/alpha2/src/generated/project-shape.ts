@@ -3353,6 +3353,9 @@ export const PROJECT_SHAPE: unknown = {
         stroke: {
           anyOf: [{ $ref: "#/$defs/Keyframed_Rgba" }, { type: "null" }],
         },
+        stroke_width: {
+          anyOf: [{ $ref: "#/$defs/Animated_float" }, { type: "null" }],
+        },
         tracking: {
           anyOf: [{ $ref: "#/$defs/Animated_float" }, { type: "null" }],
         },

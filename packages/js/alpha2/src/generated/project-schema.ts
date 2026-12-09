@@ -4791,6 +4791,12 @@ export interface TextAnimatorProperties {
    */
   readonly stroke?: Keyframed<Rgba> | null;
   /**
+   * How far the strokes of a fully selected character reach together, in font sizes, as After
+   * Effects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in
+   * `[0, MAX_TEXT_STROKE_EXTENT]`. A character without strokes is unchanged.
+   */
+  readonly stroke_width?: Animated<number> | null;
+  /**
    * Space added after the character, in font sizes, in `[-0.5, 1]`, as letter spacing adds
    * it. Lines are not re-broken.
    */

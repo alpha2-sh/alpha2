@@ -4328,6 +4328,7 @@ function validAnimatorProperties(properties: unknown): boolean {
     validScalarAnimation(properties.opacity, 0, 1) &&
     color(properties.fill) &&
     color(properties.stroke) &&
+    validScalarAnimation(properties.stroke_width, 0, MAX_TEXT_STROKE_EXTENT) &&
     validScalarAnimation(
       properties.tracking,
       MIN_LETTER_SPACING,

@@ -7993,6 +7993,17 @@
           ],
           "description": "The color every stroke of a fully selected character takes."
         },
+        "stroke_width": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Animated_float"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How far the strokes of a fully selected character reach together, in font sizes, as After\nEffects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in\n`[0, MAX_TEXT_STROKE_EXTENT]`. A character without strokes is unchanged."
+        },
         "tracking": {
           "anyOf": [
             {

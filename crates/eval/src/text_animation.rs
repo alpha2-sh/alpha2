@@ -26,6 +26,8 @@ pub struct SampledAnimator {
     pub fill: Option<[f32; 4]>,
     /// Target stroke color, straight sRGB.
     pub stroke: Option<[f32; 4]>,
+    /// Target reach of the strokes together, font sizes in `[0, MAX_TEXT_STROKE_EXTENT]`.
+    pub stroke_width: Option<f32>,
     /// Extra space after each character, font sizes.
     pub tracking: Option<f32>,
     /// Whether the advance follows the horizontal scale.
@@ -167,6 +169,10 @@ pub fn sample_text_animators(animators: &[TextAnimator], time: MediaTime) -> Vec
                     .stroke
                     .as_ref()
                     .map(|value| color(sample_rgba(value, time))),
+                stroke_width: properties.stroke_width.as_ref().map(|value| {
+                    sample_scalar(value, time, &SampleContext::NONE)
+                        .clamp(0.0, alpha2_model::MAX_TEXT_STROKE_EXTENT)
+                }),
                 tracking: properties
                     .tracking
                     .as_ref()
@@ -293,6 +299,10 @@ pub fn hash_sampled_animators(hash: &mut StableHash, animators: &[SampledAnimato
         option(animator.tracking.as_ref().map(std::slice::from_ref));
         if animator.advance_follows_scale {
             hash.u32(0xadf5);
+        }
+        if let Some(width) = animator.stroke_width {
+            hash.u32(0x57d7);
+            hash.f32(width);
         }
         if let Some(reveal) = animator.reveal {
             hash.u32(0x2e7e);

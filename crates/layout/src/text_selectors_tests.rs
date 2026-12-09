@@ -70,6 +70,7 @@ fn animator(selector: SampledSelector) -> SampledAnimator {
         opacity: None,
         fill: None,
         stroke: None,
+        stroke_width: None,
         tracking: None,
         advance_follows_scale: false,
         reveal: None,
@@ -537,6 +538,73 @@ fn a_negative_selection_mirrors_motion_and_never_raises_opacity() {
     assert_eq!(half.offset, [-5.0, 2.5]);
     assert_eq!(half.scale, [0.75, 0.0]);
     assert_eq!(half.opacity, 1.0);
+}
+
+#[test]
+fn a_stroke_width_mixes_toward_its_reach_by_the_clamped_selection() {
+    use alpha2_text::StrokeWidthMix;
+    let widening = |range: [f32; 2], width: f32| SampledAnimator {
+        stroke_width: Some(width),
+        ..animator(wave(TextWaveform::Square, 2.0, 0.0, range))
+    };
+    let (states, hash) = cluster_states(
+        &row(2),
+        &[],
+        &[widening([0.5, 1.0], 0.25)],
+        MediaTime::ZERO,
+        20.0,
+    );
+    assert_ne!(hash, 0);
+    assert_eq!(
+        states[1].stroke_width,
+        Some(StrokeWidthMix {
+            keep: 0.0,
+            add: 5.0
+        })
+    );
+    assert_eq!(
+        states[0].stroke_width,
+        Some(StrokeWidthMix {
+            keep: 0.5,
+            add: 2.5
+        })
+    );
+    let (negative, _) = cluster_states(
+        &row(2),
+        &[],
+        &[widening([-1.0, -0.5], 0.25)],
+        MediaTime::ZERO,
+        20.0,
+    );
+    assert!(negative.iter().all(|state| state.stroke_width.is_none()));
+    let (capped, _) = cluster_states(
+        &row(1),
+        &[],
+        &[widening([1.0, 1.0], 0.5)],
+        MediaTime::ZERO,
+        400.0,
+    );
+    assert_eq!(
+        capped[0].stroke_width,
+        Some(StrokeWidthMix {
+            keep: 0.0,
+            add: crate::MAX_STROKE_PIXELS
+        })
+    );
+    let (composed, _) = cluster_states(
+        &row(1),
+        &[],
+        &[widening([1.0, 1.0], 0.25), widening([0.5, 0.5], 0.0)],
+        MediaTime::ZERO,
+        20.0,
+    );
+    assert_eq!(
+        composed[0].stroke_width,
+        Some(StrokeWidthMix {
+            keep: 0.0,
+            add: 2.5
+        })
+    );
 }
 
 #[test]

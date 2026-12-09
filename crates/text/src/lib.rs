@@ -36,7 +36,7 @@ mod unicode_tables;
 
 pub use animated::{
     ClusterGrouping, ClusterInfo, ClusterState, ColorMix, LineInfo, MAX_CLUSTER_SCALE,
-    MAX_REVEAL_EDGES, RevealEdge, TextLayout,
+    MAX_REVEAL_EDGES, RevealEdge, StrokeWidthMix, TextLayout,
 };
 pub use gradient::{TextGradient, TextGradientKind, TextGradientStop, TextSpread};
 

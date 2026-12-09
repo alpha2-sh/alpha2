@@ -4,8 +4,8 @@ use std::sync::{Mutex, OnceLock};
 
 use alpha2_media::{EmojiPolicy, TextAlign};
 use alpha2_text::{
-    ClusterGrouping, ClusterState, MAX_CLUSTER_SCALE, RevealEdge, TextFill, TextFont,
-    TextRasterRequest, TextRasterizer, TextStroke,
+    ClusterGrouping, ClusterState, MAX_CLUSTER_SCALE, RevealEdge, StrokeWidthMix, TextFill,
+    TextFont, TextRasterRequest, TextRasterizer, TextStroke,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -104,6 +104,12 @@ fuzz_target!(|data: &[u8]| {
         progress: bytes.unit(),
         feather: bytes.unit() * size,
     });
+    if bytes.byte() % 2 == 0 {
+        state.stroke_width = Some(StrokeWidthMix {
+            keep: bytes.unit(),
+            add: bytes.unit() * 64.0,
+        });
+    }
     let Ok(text) = std::str::from_utf8(bytes.0) else {
         return;
     };

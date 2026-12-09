@@ -280,6 +280,7 @@ fn animator(selector: SampledSelector) -> SampledAnimator {
         opacity: None,
         fill: None,
         stroke: None,
+        stroke_width: None,
         tracking: None,
         advance_follows_scale: false,
         reveal: None,

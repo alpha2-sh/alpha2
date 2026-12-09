@@ -728,6 +728,11 @@ pub struct TextAnimatorProperties {
     /// The color every stroke of a fully selected character takes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke: Option<Animated<Rgba>>,
+    /// How far the strokes of a fully selected character reach together, in font sizes, as After
+    /// Effects' Stroke Width: the outermost stroke's extent, each stroke scaled in proportion; in
+    /// `[0, MAX_TEXT_STROKE_EXTENT]`. A character without strokes is unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_width: Option<Animated<f32>>,
     /// Space added after the character, in font sizes, in `[-0.5, 1]`, as letter spacing adds
     /// it. Lines are not re-broken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -801,6 +806,7 @@ impl TextAnimatorProperties {
             && self.opacity.is_none()
             && self.fill.is_none()
             && self.stroke.is_none()
+            && self.stroke_width.is_none()
             && self.tracking.is_none()
             && self.reveal.is_none()
     }
@@ -852,6 +858,11 @@ impl TextAnimatorProperties {
             })
             && self.fill.as_ref().is_none_or(color)
             && self.stroke.as_ref().is_none_or(color)
+            && self.stroke_width.as_ref().is_none_or(|width| {
+                valid_scalar_values(width, |value| {
+                    (0.0..=crate::MAX_TEXT_STROKE_EXTENT).contains(&value)
+                })
+            })
             && self.tracking.as_ref().is_none_or(|tracking| {
                 valid_scalar_values(tracking, |value| {
                     crate::LETTER_SPACING_RANGE.contains(&value)
@@ -1027,6 +1038,9 @@ pub(crate) fn for_each_keyed_animator(
         }
         if let Some(value) = &properties.stroke {
             visit_keyed(&format!("{at}.stroke"), value, visit);
+        }
+        if let Some(value) = &properties.stroke_width {
+            visit_keyed(&format!("{at}.stroke_width"), value, visit);
         }
         if let Some(value) = &properties.tracking {
             visit_keyed(&format!("{at}.tracking"), value, visit);

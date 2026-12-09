@@ -90,6 +90,8 @@ pub(crate) struct StateWire {
     #[serde(default)]
     stroke: Option<MixWire>,
     #[serde(default)]
+    stroke_width: Option<WidthWire>,
+    #[serde(default)]
     tracking: f32,
     #[serde(default = "full")]
     advance_scale: f32,
@@ -115,6 +117,13 @@ struct MixWire {
     add: [f32; 4],
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WidthWire {
+    keep: f32,
+    add: f32,
+}
+
 const fn unit_scale() -> [f32; 2] {
     [1.0, 1.0]
 }
@@ -138,6 +147,10 @@ impl StateWire {
             opacity: self.opacity,
             fill: mix(self.fill),
             stroke: mix(self.stroke),
+            stroke_width: self.stroke_width.map(|mix| alpha2_text::StrokeWidthMix {
+                keep: mix.keep,
+                add: mix.add,
+            }),
             tracking: self.tracking,
             advance_scale: self.advance_scale,
             reveals: std::array::from_fn(|index| {
