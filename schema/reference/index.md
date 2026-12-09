@@ -379,68 +379,68 @@ Nodes that take project types as they are; the core schema leaves them out.
 
 The built-in effects of the groups Color, Keying, Blur & Sharpen, Stylize, Distort, with their parameters.
 
-- [`alpha2.effect.color-controls`](effects/effects.md#alpha2effectcolor-controls) (also `color-controls`): Color Controls (Color).
-- [`alpha2.effect.lut-3d`](effects/effects.md#alpha2effectlut-3d) (also `lut-3d`): 3D LUT (Color).
+- [`alpha2.effect.color-controls`](effects/effects.md#alpha2effectcolor-controls) (also `color-controls`): Color Controls (Color): Grades the picture in linear light with exposure, white balance, contrast around middle gray and saturation, then encodes it back to sRGB.
+- [`alpha2.effect.lut-3d`](effects/effects.md#alpha2effectlut-3d) (also `lut-3d`): 3D LUT (Color): Recolors the picture through a 3D lookup table, the .cube file given as its lut resource: each straight sRGB-encoded color is looked up with trilinear interpolation, colors outside the table's domain clamped to its edge.
 - [`alpha2.effect.invert`](effects/effects.md#alpha2effectinvert) (also `invert`): Invert (Color): Turns the picture into its negative: each sRGB-encoded channel becomes one minus itself.
-- [`alpha2.effect.black-and-white`](effects/effects.md#alpha2effectblack-and-white) (also `black-and-white`): Black & White (Color).
-- [`alpha2.effect.sepia`](effects/effects.md#alpha2effectsepia) (also `sepia`): Sepia (Color).
-- [`alpha2.effect.duotone`](effects/effects.md#alpha2effectduotone) (also `duotone`): Duotone (Color).
-- [`alpha2.effect.gradient-map`](effects/effects.md#alpha2effectgradient-map) (also `gradient-map`): Gradient Map (Color).
-- [`alpha2.effect.posterize`](effects/effects.md#alpha2effectposterize) (also `posterize`): Posterize (Color).
-- [`alpha2.effect.threshold`](effects/effects.md#alpha2effectthreshold) (also `threshold`): Threshold (Color).
-- [`alpha2.effect.levels`](effects/effects.md#alpha2effectlevels) (also `levels`): Levels (Color).
-- [`alpha2.effect.hue-saturation`](effects/effects.md#alpha2effecthue-saturation) (also `hue-saturation`): Hue/Saturation (Color).
-- [`alpha2.effect.vibrance`](effects/effects.md#alpha2effectvibrance) (also `vibrance`): Vibrance (Color).
-- [`alpha2.effect.channel-mixer`](effects/effects.md#alpha2effectchannel-mixer) (also `channel-mixer`): Channel Mixer (Color).
-- [`alpha2.effect.lift-gamma-gain`](effects/effects.md#alpha2effectlift-gamma-gain) (also `lift-gamma-gain`): Lift Gamma Gain (Color).
-- [`alpha2.effect.color-isolate`](effects/effects.md#alpha2effectcolor-isolate) (also `color-isolate`): Color Isolate (Color).
-- [`alpha2.effect.solarize`](effects/effects.md#alpha2effectsolarize) (also `solarize`): Solarize (Color).
-- [`alpha2.effect.fill`](effects/effects.md#alpha2effectfill) (also `fill`): Fill (Color).
-- [`alpha2.effect.chroma-key`](effects/effects.md#alpha2effectchroma-key) (also `chroma-key`): Chroma Key (Keying).
-- [`alpha2.effect.luma-key`](effects/effects.md#alpha2effectluma-key) (also `luma-key`): Luma Key (Keying).
-- [`alpha2.effect.spill-suppress`](effects/effects.md#alpha2effectspill-suppress) (also `spill-suppress`): Spill Suppress (Keying).
-- [`alpha2.effect.alpha-adjust`](effects/effects.md#alpha2effectalpha-adjust) (also `alpha-adjust`): Alpha Adjust (Keying).
-- [`alpha2.effect.matte-choker`](effects/effects.md#alpha2effectmatte-choker) (also `matte-choker`): Matte Choker (Keying).
-- [`alpha2.effect.set-matte`](effects/effects.md#alpha2effectset-matte) (also `set-matte`): Set Matte (Keying).
+- [`alpha2.effect.black-and-white`](effects/effects.md#alpha2effectblack-and-white) (also `black-and-white`): Black & White (Color): Turns the picture gray from a weighted sum of its red, green and blue in linear light, clamped to 0..1 and encoded back to sRGB; the default weights are the BT.709 luminance.
+- [`alpha2.effect.sepia`](effects/effects.md#alpha2effectsepia) (also `sepia`): Sepia (Color): Tones the picture warm brown with the common sepia matrix on sRGB-encoded values; white becomes a pale cream.
+- [`alpha2.effect.duotone`](effects/effects.md#alpha2effectduotone) (also `duotone`): Duotone (Color): Recolors the picture with two colors: each pixel's gray (BT.709 luminance, sRGB-encoded) picks a color on a straight blend from `shadows` at black to `highlights` at white.
+- [`alpha2.effect.gradient-map`](effects/effects.md#alpha2effectgradient-map) (also `gradient-map`): Gradient Map (Color): Recolors the picture through a three-color gradient: each pixel's gray (BT.709 luminance, sRGB-encoded) picks a color blended from `shadows` at black through `midtones` at `midpoint` to `highlights` at white.
+- [`alpha2.effect.posterize`](effects/effects.md#alpha2effectposterize) (also `posterize`): Posterize (Color): Reduces the colors to flat bands by rounding each sRGB-encoded channel to the nearest of `levels` values.
+- [`alpha2.effect.threshold`](effects/effects.md#alpha2effectthreshold) (also `threshold`): Threshold (Color): Turns the picture pure black and white: pixels whose gray (BT.709 luminance, sRGB-encoded) is above `level` become white, the others black.
+- [`alpha2.effect.levels`](effects/effects.md#alpha2effectlevels) (also `levels`): Levels (Color): Remaps tones on sRGB-encoded values, for all channels or one: the input range is stretched to 0..1, bent by a gamma and placed in the output range.
+- [`alpha2.effect.hue-saturation`](effects/effects.md#alpha2effecthue-saturation) (also `hue-saturation`): Hue/Saturation (Color): Rotates hue and scales saturation in HSV on sRGB-encoded values, then mixes the result toward white or black.
+- [`alpha2.effect.vibrance`](effects/effects.md#alpha2effectvibrance) (also `vibrance`): Vibrance (Color): Raises or lowers saturation mostly in muted colors, protecting colors that are already strong; works on sRGB-encoded values around their BT.709 luminance.
+- [`alpha2.effect.channel-mixer`](effects/effects.md#alpha2effectchannel-mixer) (also `channel-mixer`): Channel Mixer (Color): Rebuilds each output channel as a weighted sum of the input red, green and blue plus a constant, on sRGB-encoded values.
+- [`alpha2.effect.lift-gamma-gain`](effects/effects.md#alpha2effectlift-gamma-gain) (also `lift-gamma-gain`): Lift Gamma Gain (Color): Grades shadows, midtones and highlights with three color wheels on sRGB-encoded values: lift raises the blacks, gamma bends the midtones, gain scales toward the whites.
+- [`alpha2.effect.color-isolate`](effects/effects.md#alpha2effectcolor-isolate) (also `color-isolate`): Color Isolate (Color): Turns every color gray except hues near `hue`, for a color-pop look; nearly gray pixels are never kept.
+- [`alpha2.effect.solarize`](effects/effects.md#alpha2effectsolarize) (also `solarize`): Solarize (Color): Inverts every sRGB-encoded channel above `threshold` and leaves the rest, like a print exposed to light while developing.
+- [`alpha2.effect.fill`](effects/effects.md#alpha2effectfill) (also `fill`): Fill (Color): Paints the picture one flat color while keeping its alpha, so shapes and soft edges stay and only their color changes.
+- [`alpha2.effect.chroma-key`](effects/effects.md#alpha2effectchroma-key) (also `chroma-key`): Chroma Key (Keying): Makes pixels close to `key_color` transparent, for green and blue screens, comparing straight sRGB-encoded colors; edge pixels fade over `softness` and lose the screen's tint.
+- [`alpha2.effect.luma-key`](effects/effects.md#alpha2effectluma-key) (also `luma-key`): Luma Key (Keying): Makes the dark or the bright parts of the picture transparent by their gray (BT.709 luminance, sRGB-encoded); colors are kept and only alpha falls.
+- [`alpha2.effect.spill-suppress`](effects/effects.md#alpha2effectspill-suppress) (also `spill-suppress`): Spill Suppress (Keying): Removes the green or blue cast a screen leaves on a keyed subject: the screen's channel is held at most at the average of the other two, on sRGB-encoded values.
+- [`alpha2.effect.alpha-adjust`](effects/effects.md#alpha2effectalpha-adjust) (also `alpha-adjust`): Alpha Adjust (Keying): Applies levels to alpha alone: the alpha between `black` and `white` is stretched to fully transparent through fully opaque, curved by a gamma and optionally inverted.
+- [`alpha2.effect.matte-choker`](effects/effects.md#alpha2effectmatte-choker) (also `matte-choker`): Matte Choker (Keying): Shrinks or spreads the edges of the picture's alpha by sampling a ring around each pixel; a spread edge takes the color of the pixels it grows from.
+- [`alpha2.effect.set-matte`](effects/effects.md#alpha2effectset-matte) (also `set-matte`): Set Matte (Keying): Keeps the picture only where its matte input covers it, by the matte's alpha or luminance, like a track matte; color and alpha are scaled together.
 - [`alpha2.effect.gaussian-blur`](effects/effects.md#alpha2effectgaussian-blur) (also `gaussian-blur`): Gaussian Blur (Blur & Sharpen): Blurs the picture with a Gaussian of the same width in every direction.
-- [`alpha2.effect.sharpen`](effects/effects.md#alpha2effectsharpen) (also `sharpen`): Sharpen (Blur & Sharpen).
-- [`alpha2.effect.directional-blur`](effects/effects.md#alpha2effectdirectional-blur) (also `directional-blur`): Directional Blur (Blur & Sharpen).
-- [`alpha2.effect.radial-blur`](effects/effects.md#alpha2effectradial-blur) (also `radial-blur`): Radial Blur (Blur & Sharpen).
-- [`alpha2.effect.unsharp-mask`](effects/effects.md#alpha2effectunsharp-mask) (also `unsharp-mask`): Unsharp Mask (Blur & Sharpen).
-- [`alpha2.effect.tilt-shift`](effects/effects.md#alpha2effecttilt-shift) (also `tilt-shift`): Tilt Shift (Blur & Sharpen).
-- [`alpha2.effect.lens-blur`](effects/effects.md#alpha2effectlens-blur) (also `lens-blur`): Lens Blur (Blur & Sharpen).
-- [`alpha2.effect.surface-blur`](effects/effects.md#alpha2effectsurface-blur) (also `surface-blur`): Surface Blur (Blur & Sharpen).
-- [`alpha2.effect.vignette`](effects/effects.md#alpha2effectvignette) (also `vignette`): Vignette (Stylize).
-- [`alpha2.effect.glow`](effects/effects.md#alpha2effectglow) (also `glow`): Glow (Stylize).
-- [`alpha2.effect.film-grain`](effects/effects.md#alpha2effectfilm-grain) (also `film-grain`): Film Grain (Stylize).
-- [`alpha2.effect.rgb-split`](effects/effects.md#alpha2effectrgb-split) (also `rgb-split`): RGB Split (Stylize).
-- [`alpha2.effect.glitch`](effects/effects.md#alpha2effectglitch) (also `glitch`): Glitch (Stylize).
-- [`alpha2.effect.crt`](effects/effects.md#alpha2effectcrt) (also `crt`): CRT (Stylize).
-- [`alpha2.effect.vhs`](effects/effects.md#alpha2effectvhs) (also `vhs`): VHS (Stylize).
-- [`alpha2.effect.halftone`](effects/effects.md#alpha2effecthalftone) (also `halftone`): Halftone (Stylize).
-- [`alpha2.effect.emboss`](effects/effects.md#alpha2effectemboss) (also `emboss`): Emboss (Stylize).
-- [`alpha2.effect.edge-detect`](effects/effects.md#alpha2effectedge-detect) (also `edge-detect`): Edge Detect (Stylize).
-- [`alpha2.effect.drop-shadow`](effects/effects.md#alpha2effectdrop-shadow) (also `drop-shadow`): Drop Shadow (Stylize).
-- [`alpha2.effect.outline`](effects/effects.md#alpha2effectoutline) (also `outline`): Outline (Stylize).
-- [`alpha2.effect.light-leak`](effects/effects.md#alpha2effectlight-leak) (also `light-leak`): Light Leak (Stylize).
-- [`alpha2.effect.letterbox`](effects/effects.md#alpha2effectletterbox) (also `letterbox`): Letterbox (Stylize).
-- [`alpha2.effect.oil-paint`](effects/effects.md#alpha2effectoil-paint) (also `oil-paint`): Oil Paint (Stylize).
-- [`alpha2.effect.pixelate`](effects/effects.md#alpha2effectpixelate) (also `pixelate`): Pixelate (Distort).
-- [`alpha2.effect.crop`](effects/effects.md#alpha2effectcrop) (also `crop`): Crop (Distort).
-- [`alpha2.effect.mirror`](effects/effects.md#alpha2effectmirror) (also `mirror`): Mirror (Distort).
-- [`alpha2.effect.swirl`](effects/effects.md#alpha2effectswirl) (also `swirl`): Swirl (Distort).
-- [`alpha2.effect.bulge`](effects/effects.md#alpha2effectbulge) (also `bulge`): Bulge (Distort).
-- [`alpha2.effect.wave-warp`](effects/effects.md#alpha2effectwave-warp) (also `wave-warp`): Wave Warp (Distort).
-- [`alpha2.effect.ripple`](effects/effects.md#alpha2effectripple) (also `ripple`): Ripple (Distort).
-- [`alpha2.effect.lens-distortion`](effects/effects.md#alpha2effectlens-distortion) (also `lens-distortion`): Lens Distortion (Distort).
-- [`alpha2.effect.polar-coordinates`](effects/effects.md#alpha2effectpolar-coordinates) (also `polar-coordinates`): Polar Coordinates (Distort).
-- [`alpha2.effect.offset`](effects/effects.md#alpha2effectoffset) (also `offset`): Offset (Distort).
-- [`alpha2.effect.corner-pin`](effects/effects.md#alpha2effectcorner-pin) (also `corner-pin`): Corner Pin (Distort).
-- [`alpha2.effect.shake`](effects/effects.md#alpha2effectshake) (also `shake`): Shake (Distort).
-- [`alpha2.effect.turbulent-displace`](effects/effects.md#alpha2effectturbulent-displace) (also `turbulent-displace`): Turbulent Displace (Distort).
-- [`alpha2.effect.displacement-map`](effects/effects.md#alpha2effectdisplacement-map) (also `displacement-map`): Displacement Map (Distort).
-- [`alpha2.effect.kaleidoscope`](effects/effects.md#alpha2effectkaleidoscope) (also `kaleidoscope`): Kaleidoscope (Distort).
-- [`alpha2.effect.tile`](effects/effects.md#alpha2effecttile) (also `tile`): Tile (Distort).
+- [`alpha2.effect.sharpen`](effects/effects.md#alpha2effectsharpen) (also `sharpen`): Sharpen (Blur & Sharpen): Sharpens fine detail by pushing each pixel's straight sRGB-encoded color away from the average of its four neighbours one project pixel away.
+- [`alpha2.effect.directional-blur`](effects/effects.md#alpha2effectdirectional-blur) (also `directional-blur`): Directional Blur (Blur & Sharpen): Blurs the picture along one straight line only, like motion blur, with a Gaussian spread in both directions along the line.
+- [`alpha2.effect.radial-blur`](effects/effects.md#alpha2effectradial-blur) (also `radial-blur`): Radial Blur (Blur & Sharpen): Blurs the picture outward from a centre (`zoom`) or around it (`spin`); the blur grows with distance from the centre and pixels at the centre stay sharp.
+- [`alpha2.effect.unsharp-mask`](effects/effects.md#alpha2effectunsharp-mask) (also `unsharp-mask`): Unsharp Mask (Blur & Sharpen): Sharpens the picture by pushing each pixel's straight sRGB-encoded color away from a Gaussian-blurred copy of the picture.
+- [`alpha2.effect.tilt-shift`](effects/effects.md#alpha2effecttilt-shift) (also `tilt-shift`): Tilt Shift (Blur & Sharpen): Gives a miniature look: a straight band stays sharp and the picture blurs more and more with distance from it on both sides.
+- [`alpha2.effect.lens-blur`](effects/effects.md#alpha2effectlens-blur) (also `lens-blur`): Lens Blur (Blur & Sharpen): Blurs the picture over a round disc, like an out-of-focus camera lens, and can let bright spots bloom into bokeh discs.
+- [`alpha2.effect.surface-blur`](effects/effects.md#alpha2effectsurface-blur) (also `surface-blur`): Surface Blur (Blur & Sharpen): Smooths flat areas such as skin or sky while keeping edges sharp: each pixel is averaged only with nearby pixels of similar color and alpha.
+- [`alpha2.effect.vignette`](effects/effects.md#alpha2effectvignette) (also `vignette`): Vignette (Stylize): Darkens the picture toward its edges and corners by scaling its sRGB-encoded color down.
+- [`alpha2.effect.glow`](effects/effects.md#alpha2effectglow) (also `glow`): Glow (Stylize): Adds a soft glow around the bright parts: what each sRGB-encoded channel has above `threshold` is blurred and added back.
+- [`alpha2.effect.film-grain`](effects/effects.md#alpha2effectfilm-grain) (also `film-grain`): Film Grain (Stylize): Adds monochrome random grain over the picture, with a new pattern at every point in time.
+- [`alpha2.effect.rgb-split`](effects/effects.md#alpha2effectrgb-split) (also `rgb-split`): RGB Split (Stylize): Separates the red and blue channels into offset copies, like chromatic aberration; green stays in place.
+- [`alpha2.effect.glitch`](effects/effects.md#alpha2effectglitch) (also `glitch`): Glitch (Stylize): Makes random horizontal rows of the picture jump sideways with their red and blue channels split apart, changing pattern over time like a damaged digital signal.
+- [`alpha2.effect.crt`](effects/effects.md#alpha2effectcrt) (also `crt`): CRT (Stylize): Makes the picture look like an old tube screen: curved glass, scanlines, an aperture mask and darkened corners.
+- [`alpha2.effect.vhs`](effects/effects.md#alpha2effectvhs) (also `vhs`): VHS (Stylize): Makes the picture look like worn video tape: wobbling rows, a rolling tracking band that tears rows, color bleeding to the right and flickering grain, all moving over time.
+- [`alpha2.effect.halftone`](effects/effects.md#alpha2effecthalftone) (also `halftone`): Halftone (Stylize): Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre.
+- [`alpha2.effect.emboss`](effects/effects.md#alpha2effectemboss) (also `emboss`): Emboss (Stylize): Turns the picture into a gray relief by comparing the brightness on either side of each pixel along one direction; the edges of transparent areas stand out too.
+- [`alpha2.effect.edge-detect`](effects/effects.md#alpha2effectedge-detect) (also `edge-detect`): Edge Detect (Stylize): Draws the picture's edges as bright lines on black, using a Sobel filter that also finds the edges of transparent areas.
+- [`alpha2.effect.drop-shadow`](effects/effects.md#alpha2effectdrop-shadow) (also `drop-shadow`): Drop Shadow (Stylize): Draws a blurred, offset copy of the picture's alpha in a solid color under the picture.
+- [`alpha2.effect.outline`](effects/effects.md#alpha2effectoutline) (also `outline`): Outline (Stylize): Draws a solid stroke around the outside of the picture's visible shapes, under the picture, so it shows only where the picture is transparent.
+- [`alpha2.effect.light-leak`](effects/effects.md#alpha2effectlight-leak) (also `light-leak`): Light Leak (Stylize): Screens two soft blobs of colored light over the picture that drift slowly over time, like light leaking into a film camera.
+- [`alpha2.effect.letterbox`](effects/effects.md#alpha2effectletterbox) (also `letterbox`): Letterbox (Stylize): Covers the picture outside a centred window of a given aspect ratio with solid bars, transparent areas included.
+- [`alpha2.effect.oil-paint`](effects/effects.md#alpha2effectoil-paint) (also `oil-paint`): Oil Paint (Stylize): Repaints the picture in flat, painterly patches while keeping edges sharp, using a Kuwahara filter.
+- [`alpha2.effect.pixelate`](effects/effects.md#alpha2effectpixelate) (also `pixelate`): Pixelate (Distort): Breaks the picture into flat blocks, each filled with the color at its centre, as squares or hexagons.
+- [`alpha2.effect.crop`](effects/effects.md#alpha2effectcrop) (also `crop`): Crop (Distort): Cuts the picture's sides away to transparent, with a soft edge along each cut; the picture does not move or scale.
+- [`alpha2.effect.mirror`](effects/effects.md#alpha2effectmirror) (also `mirror`): Mirror (Distort): Reflects one half of the picture onto the other, making it symmetric about its vertical or horizontal centre line.
+- [`alpha2.effect.swirl`](effects/effects.md#alpha2effectswirl) (also `swirl`): Swirl (Distort): Twists the picture around a centre: most at the centre, easing smoothly to nothing at `radius`.
+- [`alpha2.effect.bulge`](effects/effects.md#alpha2effectbulge) (also `bulge`): Bulge (Distort): Magnifies or pinches the picture inside a circle around a centre, returning smoothly to normal at `radius`.
+- [`alpha2.effect.wave-warp`](effects/effects.md#alpha2effectwave-warp) (also `wave-warp`): Wave Warp (Distort): Bends the picture with a sine wave travelling in one direction, shifting pixels across it.
+- [`alpha2.effect.ripple`](effects/effects.md#alpha2effectripple) (also `ripple`): Ripple (Distort): Sends circular ripples out of a centre, pushing pixels toward and away from it, fading with distance.
+- [`alpha2.effect.lens-distortion`](effects/effects.md#alpha2effectlens-distortion) (also `lens-distortion`): Lens Distortion (Distort): Bends the picture about its centre like a camera lens (the Brown-Conrady radial model), as barrel or pincushion distortion, then zooms it.
+- [`alpha2.effect.polar-coordinates`](effects/effects.md#alpha2effectpolar-coordinates) (also `polar-coordinates`): Polar Coordinates (Distort): Wraps the picture around its centre into a disc, or unwraps a disc into a rectangle, by swapping rectangular and polar coordinates.
+- [`alpha2.effect.offset`](effects/effects.md#alpha2effectoffset) (also `offset`): Offset (Distort): Shifts the picture across the frame; what moves out on one side comes back per `edge`, by default wrapping in from the opposite side.
+- [`alpha2.effect.corner-pin`](effects/effects.md#alpha2effectcorner-pin) (also `corner-pin`): Corner Pin (Distort): Warps the picture in perspective so its four corners land on four chosen points; everything outside the resulting shape is transparent.
+- [`alpha2.effect.shake`](effects/effects.md#alpha2effectshake) (also `shake`): Shake (Distort): Moves, turns and zooms the whole picture by smooth random noise, like a handheld camera; every pixel moves alike.
+- [`alpha2.effect.turbulent-displace`](effects/effects.md#alpha2effectturbulent-displace) (also `turbulent-displace`): Turbulent Displace (Distort): Warps the picture with fractal noise, moving each pixel by its own random offset, like heat haze.
+- [`alpha2.effect.displacement-map`](effects/effects.md#alpha2effectdisplacement-map) (also `displacement-map`): Displacement Map (Distort): Moves each pixel by two channels of the `map` input, read at the same place in the frame; a value of 0.5 moves nothing.
+- [`alpha2.effect.kaleidoscope`](effects/effects.md#alpha2effectkaleidoscope) (also `kaleidoscope`): Kaleidoscope (Distort): Repeats one wedge of the picture around a centre, every other copy mirrored, like a kaleidoscope; neighbouring copies meet without seams.
+- [`alpha2.effect.tile`](effects/effects.md#alpha2effecttile) (also `tile`): Tile (Distort): Repeats the picture in a grid of scaled-down copies, one centred on the frame's centre.
 
 ### [Transitions](effects/transitions.md)
 
@@ -578,10 +578,10 @@ The built-in transitions of the groups Stylized, 3D, Glitch, with their paramete
 
 The built-in generators of the groups Noise, Patterns, with their parameters.
 
-- [`alpha2.generator.fractal-noise`](effects/generators.md#alpha2generatorfractal-noise) (also `fractal-noise`): Fractal Noise (Noise).
-- [`alpha2.generator.cellular-noise`](effects/generators.md#alpha2generatorcellular-noise) (also `cellular-noise`): Cellular Noise (Noise).
-- [`alpha2.generator.checkerboard`](effects/generators.md#alpha2generatorcheckerboard) (also `checkerboard`): Checkerboard (Patterns).
-- [`alpha2.generator.grid`](effects/generators.md#alpha2generatorgrid) (also `grid`): Grid (Patterns).
+- [`alpha2.generator.fractal-noise`](effects/generators.md#alpha2generatorfractal-noise) (also `fractal-noise`): Fractal Noise (Noise): Draws opaque grey fractal noise as sRGB-encoded values, summing up to `complexity` layers of smooth value noise, each finer and weaker than the one before.
+- [`alpha2.generator.cellular-noise`](effects/generators.md#alpha2generatorcellular-noise) (also `cellular-noise`): Cellular Noise (Noise): Draws opaque grey cellular (Worley) noise as sRGB-encoded values: one random point per cell, shaded by the distance to the nearest points or flat per cell.
+- [`alpha2.generator.checkerboard`](effects/generators.md#alpha2generatorcheckerboard) (also `checkerboard`): Checkerboard (Patterns): Draws an antialiased checkerboard of `color_a` and `color_b` squares, a square corner at the pattern's origin.
+- [`alpha2.generator.grid`](effects/generators.md#alpha2generatorgrid) (also `grid`): Grid (Patterns): Draws an antialiased grid of `color` lines over `background`, one line crossing at the pattern's origin.
 
 ## diagnostics
 

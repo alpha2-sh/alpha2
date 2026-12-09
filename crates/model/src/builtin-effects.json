@@ -2,7 +2,7 @@
   "$id": "https://alpha2.sh/schema/effects.v1.json",
   "effects": [
     {
-      "description": "",
+      "description": "Grades the picture in linear light with exposure, white balance, contrast around middle gray and saturation, then encodes it back to sRGB. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.color-controls",
       "inputs": [],
@@ -12,7 +12,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Brightness change in stops of linear light: +1 doubles it, -1 halves it, 0 leaves the picture.",
           "enumValues": [],
           "label": "Exposure",
           "max": 3.0,
@@ -25,7 +25,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "Power applied to each channel's distance from middle gray (0.18 linear) in stops: above 1 spreads tones apart, below 1 flattens them, 0 makes the whole picture middle gray, 1 leaves it.",
           "enumValues": [],
           "label": "Contrast",
           "max": 2.0,
@@ -38,7 +38,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "Distance of the color from its BT.709 luminance in linear light: 0 is black and white, 1 leaves the picture, 2 doubles the color.",
           "enumValues": [],
           "label": "Saturation",
           "max": 2.0,
@@ -51,7 +51,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "White balance warmth: positive raises red and lowers blue, negative the opposite, by half a stop each per unit; 0 leaves the picture.",
           "enumValues": [],
           "label": "Temperature",
           "max": 1.0,
@@ -64,7 +64,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Green against magenta: positive raises green, negative lowers it, by half a stop per unit; 0 leaves the picture.",
           "enumValues": [],
           "label": "Tint",
           "max": 1.0,
@@ -79,7 +79,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Recolors the picture through a 3D lookup table, the .cube file given as its lut resource: each straight sRGB-encoded color is looked up with trilinear interpolation, colors outside the table's domain clamped to its edge. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.lut-3d",
       "inputs": [],
@@ -89,7 +89,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "How far each color moves toward its LUT result: 0 leaves the picture, 1 is the full LUT.",
           "enumValues": [],
           "label": "Strength",
           "max": 1.0,
@@ -134,7 +134,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Turns the picture gray from a weighted sum of its red, green and blue in linear light, clamped to 0..1 and encoded back to sRGB; the default weights are the BT.709 luminance. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.black-and-white",
       "inputs": [],
@@ -144,7 +144,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "How far the picture moves toward the gray version: 0 leaves it, 1 is fully black and white.",
           "enumValues": [],
           "label": "Amount",
           "max": 1.0,
@@ -157,7 +157,7 @@
         {
           "animatable": true,
           "default": 0.2125999927520752,
-          "description": "",
+          "description": "Weight of the red channel (linear light) in the gray: higher makes reds lighter, negative makes them darker.",
           "enumValues": [],
           "label": "Red",
           "max": 3.0,
@@ -170,7 +170,7 @@
         {
           "animatable": true,
           "default": 0.7152000069618225,
-          "description": "",
+          "description": "Weight of the green channel (linear light) in the gray: higher makes greens lighter, negative makes them darker.",
           "enumValues": [],
           "label": "Green",
           "max": 3.0,
@@ -183,7 +183,7 @@
         {
           "animatable": true,
           "default": 0.0722000002861023,
-          "description": "",
+          "description": "Weight of the blue channel (linear light) in the gray: higher makes blues lighter, negative makes them darker.",
           "enumValues": [],
           "label": "Blue",
           "max": 3.0,
@@ -198,7 +198,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Tones the picture warm brown with the common sepia matrix on sRGB-encoded values; white becomes a pale cream. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.sepia",
       "inputs": [],
@@ -208,7 +208,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "How far the picture moves toward the sepia tone: 0 leaves it, 1 is full sepia.",
           "enumValues": [],
           "label": "Amount",
           "max": 1.0,
@@ -223,7 +223,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Recolors the picture with two colors: each pixel's gray (BT.709 luminance, sRGB-encoded) picks a color on a straight blend from `shadows` at black to `highlights` at white. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.duotone",
       "inputs": [],
@@ -238,7 +238,7 @@
             0.25,
             1.0
           ],
-          "description": "",
+          "description": "Color that black maps to, straight sRGB; its alpha is not used.",
           "enumValues": [],
           "label": "Shadows",
           "max": null,
@@ -256,7 +256,7 @@
             0.550000011920929,
             1.0
           ],
-          "description": "",
+          "description": "Color that white maps to, straight sRGB; its alpha is not used.",
           "enumValues": [],
           "label": "Highlights",
           "max": null,
@@ -269,7 +269,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "How far the picture moves toward the two-tone version: 0 leaves it, 1 is fully duotone.",
           "enumValues": [],
           "label": "Amount",
           "max": 1.0,
@@ -284,7 +284,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Recolors the picture through a three-color gradient: each pixel's gray (BT.709 luminance, sRGB-encoded) picks a color blended from `shadows` at black through `midtones` at `midpoint` to `highlights` at white. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.gradient-map",
       "inputs": [],
@@ -299,7 +299,7 @@
             0.0,
             1.0
           ],
-          "description": "",
+          "description": "Color that black maps to, straight sRGB; its alpha is not used.",
           "enumValues": [],
           "label": "Shadows",
           "max": null,
@@ -317,7 +317,7 @@
             0.5,
             1.0
           ],
-          "description": "",
+          "description": "Color that the gray at `midpoint` maps to, straight sRGB; its alpha is not used.",
           "enumValues": [],
           "label": "Midtones",
           "max": null,
@@ -335,7 +335,7 @@
             1.0,
             1.0
           ],
-          "description": "",
+          "description": "Color that white maps to, straight sRGB; its alpha is not used.",
           "enumValues": [],
           "label": "Highlights",
           "max": null,
@@ -348,7 +348,7 @@
         {
           "animatable": true,
           "default": 0.5,
-          "description": "",
+          "description": "Gray level, from 0 black to 1 white on the sRGB-encoded scale, that maps exactly to `midtones`.",
           "enumValues": [],
           "label": "Midpoint",
           "max": 0.949999988079071,
@@ -361,7 +361,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "How far the picture moves toward the mapped colors: 0 leaves it, 1 is fully mapped.",
           "enumValues": [],
           "label": "Amount",
           "max": 1.0,
@@ -376,7 +376,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Reduces the colors to flat bands by rounding each sRGB-encoded channel to the nearest of `levels` values. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.posterize",
       "inputs": [],
@@ -386,7 +386,7 @@
         {
           "animatable": true,
           "default": 6.0,
-          "description": "",
+          "description": "Number of evenly spaced values each channel keeps, black and full intensity included; rounded to a whole number, 2 leaves each channel only off or on.",
           "enumValues": [],
           "label": "Levels",
           "max": 64.0,
@@ -401,7 +401,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Turns the picture pure black and white: pixels whose gray (BT.709 luminance, sRGB-encoded) is above `level` become white, the others black. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.threshold",
       "inputs": [],
@@ -411,7 +411,7 @@
         {
           "animatable": true,
           "default": 0.5,
-          "description": "",
+          "description": "Gray level, from 0 black to 1 white on the sRGB-encoded scale, above which pixels turn white.",
           "enumValues": [],
           "label": "Level",
           "max": 1.0,
@@ -424,7 +424,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Width of a smooth ramp from black to white centred on `level`; 0 is a hard cut.",
           "enumValues": [],
           "label": "Softness",
           "max": 0.5,
@@ -439,7 +439,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Remaps tones on sRGB-encoded values, for all channels or one: the input range is stretched to 0..1, bent by a gamma and placed in the output range. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.levels",
       "inputs": [],
@@ -449,7 +449,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "Channels to change: `all` applies the same levels to red, green and blue; `red`, `green` or `blue` changes that channel alone.",
           "enumValues": [
             "all",
             "red",
@@ -467,7 +467,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Input value that becomes `output_black`; darker values are clipped to it.",
           "enumValues": [],
           "label": "Input Black",
           "max": 1.0,
@@ -480,7 +480,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "Input value that becomes `output_white`; brighter values are clipped to it.",
           "enumValues": [],
           "label": "Input White",
           "max": 1.0,
@@ -493,7 +493,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "Midtone curve between the input points: above 1 brightens the midtones, below 1 darkens them, 1 is a straight line.",
           "enumValues": [],
           "label": "Gamma",
           "max": 10.0,
@@ -506,7 +506,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Output value for `input_black` and below; raising it lifts the blacks.",
           "enumValues": [],
           "label": "Output Black",
           "max": 1.0,
@@ -519,7 +519,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "Output value for `input_white` and above; lowering it dims the whites.",
           "enumValues": [],
           "label": "Output White",
           "max": 1.0,
@@ -534,7 +534,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Rotates hue and scales saturation in HSV on sRGB-encoded values, then mixes the result toward white or black. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.hue-saturation",
       "inputs": [],
@@ -544,7 +544,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Hue rotation in degrees around the color wheel: positive turns red toward yellow and green, negative toward magenta and blue; 0 leaves the picture.",
           "enumValues": [],
           "label": "Hue",
           "max": 180.0,
@@ -557,7 +557,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Relative HSV saturation change: 0 leaves the picture, 1 doubles it (capped at full), -1 removes all color, leaving each pixel the gray of its largest channel, brighter than a luminance black and white.",
           "enumValues": [],
           "label": "Saturation",
           "max": 1.0,
@@ -570,7 +570,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Mix toward white (positive) or black (negative): 1 is all white, -1 all black, 0 leaves the picture.",
           "enumValues": [],
           "label": "Lightness",
           "max": 1.0,
@@ -585,7 +585,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Raises or lowers saturation mostly in muted colors, protecting colors that are already strong; works on sRGB-encoded values around their BT.709 luminance. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.vibrance",
       "inputs": [],
@@ -595,7 +595,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Saturation change weighted by how muted each color is: positive adds color, negative removes it, fully saturated colors are left as they are; 0 leaves the picture.",
           "enumValues": [],
           "label": "Amount",
           "max": 1.0,
@@ -610,7 +610,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Rebuilds each output channel as a weighted sum of the input red, green and blue plus a constant, on sRGB-encoded values. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.channel-mixer",
       "inputs": [],
@@ -625,7 +625,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "Output red as weights of input red (x), green (y) and blue (z) plus a constant (w); [1, 0, 0, 0] leaves red as it is.",
           "enumValues": [],
           "label": "Red",
           "max": 2.0,
@@ -643,7 +643,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "Output green as weights of input red (x), green (y) and blue (z) plus a constant (w); [0, 1, 0, 0] leaves green as it is.",
           "enumValues": [],
           "label": "Green",
           "max": 2.0,
@@ -661,7 +661,7 @@
             1.0,
             0.0
           ],
-          "description": "",
+          "description": "Output blue as weights of input red (x), green (y) and blue (z) plus a constant (w); [0, 0, 1, 0] leaves blue as it is.",
           "enumValues": [],
           "label": "Blue",
           "max": 2.0,
@@ -674,7 +674,7 @@
         {
           "animatable": false,
           "default": false,
-          "description": "",
+          "description": "When true, the output red result is used for all three channels, giving a gray picture.",
           "enumValues": [],
           "label": "Monochrome",
           "max": null,
@@ -689,7 +689,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Grades shadows, midtones and highlights with three color wheels on sRGB-encoded values: lift raises the blacks, gamma bends the midtones, gain scales toward the whites. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.lift-gamma-gain",
       "inputs": [],
@@ -704,7 +704,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "Shadow wheel: per-channel offsets red (x), green (y), blue (z) plus a master (w) added to all three; positive raises the blacks with white held, 0 leaves them.",
           "enumValues": [],
           "label": "Lift",
           "max": 1.0,
@@ -722,7 +722,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "Midtone wheel: per-channel red (x), green (y), blue (z) plus a master (w) added to all three; positive brightens the midtones, negative darkens them, with black and white held; 0 leaves them.",
           "enumValues": [],
           "label": "Gamma",
           "max": 1.0,
@@ -740,7 +740,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "Highlight wheel: per-channel red (x), green (y), blue (z) plus a master (w) added to all three; each channel is multiplied by 1 plus its value, so white moves most and black stays; 0 leaves it.",
           "enumValues": [],
           "label": "Gain",
           "max": 1.0,
@@ -755,7 +755,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Turns every color gray except hues near `hue`, for a color-pop look; nearly gray pixels are never kept. The gray is the BT.709 luminance, sRGB-encoded. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.color-isolate",
       "inputs": [],
@@ -765,7 +765,7 @@
         {
           "animatable": true,
           "default": 120.0,
-          "description": "",
+          "description": "Hue to keep, in degrees on the HSV color wheel: 0 red, 60 yellow, 120 green, 180 cyan, 240 blue, 300 magenta.",
           "enumValues": [],
           "label": "Hue",
           "max": 360.0,
@@ -778,7 +778,7 @@
         {
           "animatable": true,
           "default": 30.0,
-          "description": "",
+          "description": "Degrees either side of `hue` within which colors are kept fully.",
           "enumValues": [],
           "label": "Range",
           "max": 180.0,
@@ -791,7 +791,7 @@
         {
           "animatable": true,
           "default": 20.0,
-          "description": "",
+          "description": "Degrees beyond `range` over which kept color fades to gray; 0 is a hard cut.",
           "enumValues": [],
           "label": "Softness",
           "max": 180.0,
@@ -804,7 +804,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "How gray the other colors become: 0 leaves the picture, 1 is fully gray.",
           "enumValues": [],
           "label": "Amount",
           "max": 1.0,
@@ -819,7 +819,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Inverts every sRGB-encoded channel above `threshold` and leaves the rest, like a print exposed to light while developing. Alpha is kept.",
       "group": "Color",
       "id": "alpha2.effect.solarize",
       "inputs": [],
@@ -829,7 +829,7 @@
         {
           "animatable": true,
           "default": 0.5,
-          "description": "",
+          "description": "Channel value, from 0 to 1, above which a channel is inverted: 0 inverts every channel above black, 1 leaves the picture.",
           "enumValues": [],
           "label": "Threshold",
           "max": 1.0,
@@ -844,7 +844,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Paints the picture one flat color while keeping its alpha, so shapes and soft edges stay and only their color changes.",
       "group": "Color",
       "id": "alpha2.effect.fill",
       "inputs": [],
@@ -859,7 +859,7 @@
             1.0,
             1.0
           ],
-          "description": "",
+          "description": "Fill color, straight sRGB; its alpha scales `amount`, so a half-transparent color fills halfway.",
           "enumValues": [],
           "label": "Color",
           "max": null,
@@ -872,7 +872,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "How far the picture moves toward the fill color: 0 leaves it, 1 replaces it (times the color's alpha).",
           "enumValues": [],
           "label": "Amount",
           "max": 1.0,
@@ -887,7 +887,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Makes pixels close to `key_color` transparent, for green and blue screens, comparing straight sRGB-encoded colors; edge pixels fade over `softness` and lose the screen's tint.",
       "group": "Keying",
       "id": "alpha2.effect.chroma-key",
       "inputs": [],
@@ -902,7 +902,7 @@
             0.0,
             1.0
           ],
-          "description": "",
+          "description": "Screen color to remove, straight sRGB as a color picker shows it; its alpha is not used.",
           "enumValues": [],
           "label": "Key Color",
           "max": null,
@@ -915,7 +915,7 @@
         {
           "animatable": true,
           "default": 0.3499999940395355,
-          "description": "",
+          "description": "Color distance from `key_color` within which pixels become fully transparent, in 0..1 channel units (1.73 spans black to white in `rgb`).",
           "enumValues": [],
           "label": "Threshold",
           "max": 1.7320507764816284,
@@ -928,7 +928,7 @@
         {
           "animatable": true,
           "default": 0.10000000149011612,
-          "description": "",
+          "description": "Width of the distance band past `threshold` over which pixels fade from transparent back to opaque; small values give a hard edge.",
           "enumValues": [],
           "label": "Softness",
           "max": 1.0,
@@ -941,7 +941,7 @@
         {
           "animatable": true,
           "default": 0.20000000298023224,
-          "description": "",
+          "description": "How far partly keyed edge pixels lose their color toward their gray, removing the screen's tint; 0 keeps their color.",
           "enumValues": [],
           "label": "Spill Suppression",
           "max": 1.0,
@@ -954,7 +954,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "How color distance is measured: `rgb` compares the whole color; `chroma` compares only blue and red minus the luminance, so a shift of all channels by the same amount does not change it.",
           "enumValues": [
             "rgb",
             "chroma"
@@ -972,7 +972,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Makes the dark or the bright parts of the picture transparent by their gray (BT.709 luminance, sRGB-encoded); colors are kept and only alpha falls.",
       "group": "Keying",
       "id": "alpha2.effect.luma-key",
       "inputs": [],
@@ -982,7 +982,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "Which end is removed: `dark` removes pixels whose gray is below `threshold`, `bright` removes pixels whose gray is above 1 minus `threshold`.",
           "enumValues": [
             "dark",
             "bright"
@@ -998,7 +998,7 @@
         {
           "animatable": true,
           "default": 0.10000000149011612,
-          "description": "",
+          "description": "Gray distance from black (`dark`) or from white (`bright`), on a 0 to 1 scale, within which pixels become fully transparent.",
           "enumValues": [],
           "label": "Threshold",
           "max": 1.0,
@@ -1011,7 +1011,7 @@
         {
           "animatable": true,
           "default": 0.10000000149011612,
-          "description": "",
+          "description": "Width of the gray band past `threshold` over which pixels fade back to opaque; 0 is a hard cut.",
           "enumValues": [],
           "label": "Softness",
           "max": 1.0,
@@ -1026,7 +1026,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Removes the green or blue cast a screen leaves on a keyed subject: the screen's channel is held at most at the average of the other two, on sRGB-encoded values. Alpha is kept.",
       "group": "Keying",
       "id": "alpha2.effect.spill-suppress",
       "inputs": [],
@@ -1036,7 +1036,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "Screen color whose spill is removed: `green` limits the green channel, `blue` the blue channel.",
           "enumValues": [
             "green",
             "blue"
@@ -1052,7 +1052,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "How much of the limit applies: 0 leaves the picture, 1 limits the channel fully.",
           "enumValues": [],
           "label": "Amount",
           "max": 1.0,
@@ -1067,7 +1067,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Applies levels to alpha alone: the alpha between `black` and `white` is stretched to fully transparent through fully opaque, curved by a gamma and optionally inverted. Color is kept.",
       "group": "Keying",
       "id": "alpha2.effect.alpha-adjust",
       "inputs": [],
@@ -1077,7 +1077,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Alpha at or below which pixels become fully transparent.",
           "enumValues": [],
           "label": "Black",
           "max": 1.0,
@@ -1090,7 +1090,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "Alpha at or above which pixels become fully opaque.",
           "enumValues": [],
           "label": "White",
           "max": 1.0,
@@ -1103,7 +1103,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "Curve on the stretched alpha: above 1 makes partly transparent pixels more opaque, below 1 more transparent, 1 is a straight line.",
           "enumValues": [],
           "label": "Gamma",
           "max": 10.0,
@@ -1116,7 +1116,7 @@
         {
           "animatable": false,
           "default": false,
-          "description": "",
+          "description": "When true, the alpha is inverted last: transparent pixels become opaque black and opaque ones transparent.",
           "enumValues": [],
           "label": "Invert",
           "max": null,
@@ -1131,7 +1131,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Shrinks or spreads the edges of the picture's alpha by sampling a ring around each pixel; a spread edge takes the color of the pixels it grows from.",
       "group": "Keying",
       "id": "alpha2.effect.matte-choker",
       "inputs": [],
@@ -1141,7 +1141,7 @@
         {
           "animatable": true,
           "default": 0.5,
-          "description": "",
+          "description": "Positive shrinks the matte toward the lowest alpha within `radius`, negative spreads it toward the highest; the size of the value mixes from the original (0) to the full change (1 or -1).",
           "enumValues": [],
           "label": "Choke",
           "max": 1.0,
@@ -1154,7 +1154,7 @@
         {
           "animatable": true,
           "default": 0.003000000026077032,
-          "description": "",
+          "description": "How far around each pixel the alpha is sampled, which is how far an edge can move, as a fraction of the output height; 0 changes nothing.",
           "enumValues": [],
           "label": "Radius",
           "max": 0.029999999329447746,
@@ -1169,7 +1169,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Keeps the picture only where its matte input covers it, by the matte's alpha or luminance, like a track matte; color and alpha are scaled together.",
       "group": "Keying",
       "id": "alpha2.effect.set-matte",
       "inputs": [
@@ -1183,7 +1183,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "What of the matte covers: `alpha` uses its alpha; `luma` uses its BT.709 luminance in linear light times its alpha, so white covers and black hides.",
           "enumValues": [
             "alpha",
             "luma"
@@ -1199,7 +1199,7 @@
         {
           "animatable": false,
           "default": false,
-          "description": "",
+          "description": "When true, the coverage is inverted: the picture shows where the matte does not cover it.",
           "enumValues": [],
           "label": "Invert",
           "max": null,
@@ -1239,7 +1239,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Sharpens fine detail by pushing each pixel's straight sRGB-encoded color away from the average of its four neighbours one project pixel away. Transparent neighbours are left out of the average and alpha is kept.",
       "group": "Blur & Sharpen",
       "id": "alpha2.effect.sharpen",
       "inputs": [],
@@ -1249,7 +1249,7 @@
         {
           "animatable": true,
           "default": 0.6000000238418579,
-          "description": "",
+          "description": "How far each pixel is pushed away from the average of its neighbours: 0 leaves the picture as it is, higher values give stronger, harder edges.",
           "enumValues": [],
           "label": "Amount",
           "max": 3.0,
@@ -1264,7 +1264,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Blurs the picture along one straight line only, like motion blur, with a Gaussian spread in both directions along the line. Alpha is blurred with the color.",
       "group": "Blur & Sharpen",
       "id": "alpha2.effect.directional-blur",
       "inputs": [],
@@ -1274,7 +1274,7 @@
         {
           "animatable": true,
           "default": 0.019999999552965164,
-          "description": "",
+          "description": "Twice the standard deviation of the blur along its line, as a fraction of the picture's shorter side; 0 leaves the picture as it is.",
           "enumValues": [],
           "label": "Length",
           "max": 0.5,
@@ -1287,7 +1287,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Direction of the streak in degrees, counter-clockwise on screen from horizontal: 0 is horizontal, 90 vertical. The blur is symmetric, so an angle and the angle plus 180 look the same.",
           "enumValues": [],
           "label": "Angle",
           "max": 360.0,
@@ -1302,7 +1302,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Blurs the picture outward from a centre (`zoom`) or around it (`spin`); the blur grows with distance from the centre and pixels at the centre stay sharp.",
       "group": "Blur & Sharpen",
       "id": "alpha2.effect.radial-blur",
       "inputs": [],
@@ -1312,7 +1312,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "`zoom` streaks the picture along lines out from the centre, like a fast zoom; `spin` smears it along circles around the centre, like a fast rotation.",
           "enumValues": [
             "zoom",
             "spin"
@@ -1328,7 +1328,7 @@
         {
           "animatable": true,
           "default": 0.10000000149011612,
-          "description": "",
+          "description": "Length of the `zoom` streak as a fraction of each pixel's distance from the centre, split evenly inward and outward; 0 leaves the picture as it is. Not used by `spin`.",
           "enumValues": [],
           "label": "Amount",
           "max": 1.0,
@@ -1341,7 +1341,7 @@
         {
           "animatable": true,
           "default": 10.0,
-          "description": "",
+          "description": "Width in degrees of the `spin` arc, split evenly clockwise and counter-clockwise; 0 leaves the picture as it is. Not used by `zoom`.",
           "enumValues": [],
           "label": "Angle",
           "max": 90.0,
@@ -1357,7 +1357,7 @@
             0.5,
             0.5
           ],
-          "description": "",
+          "description": "Centre of the zoom or spin as [x, y] fractions of the picture, from (0, 0) at the top-left corner to (1, 1) at the bottom-right.",
           "enumValues": [],
           "label": "Center",
           "max": 1.0,
@@ -1372,7 +1372,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Sharpens the picture by pushing each pixel's straight sRGB-encoded color away from a Gaussian-blurred copy of the picture. Alpha is kept.",
       "group": "Blur & Sharpen",
       "id": "alpha2.effect.unsharp-mask",
       "inputs": [],
@@ -1382,7 +1382,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "How strongly the difference from the blurred copy is added: 0 leaves the picture as it is, 1 doubles the detail.",
           "enumValues": [],
           "label": "Amount",
           "max": 5.0,
@@ -1395,7 +1395,7 @@
         {
           "animatable": true,
           "default": 0.004000000189989805,
-          "description": "",
+          "description": "Twice the standard deviation of the blur the picture is compared with, as a fraction of the picture's shorter side: small values sharpen fine detail, large values boost local contrast.",
           "enumValues": [],
           "label": "Radius",
           "max": 0.10000000149011612,
@@ -1408,7 +1408,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Detail whose luminance difference from the blurred copy is below this value is sharpened less, fading to none at no difference, so noise and smooth gradients are spared; 0 sharpens everything.",
           "enumValues": [],
           "label": "Threshold",
           "max": 1.0,
@@ -1423,7 +1423,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Gives a miniature look: a straight band stays sharp and the picture blurs more and more with distance from it on both sides.",
       "group": "Blur & Sharpen",
       "id": "alpha2.effect.tilt-shift",
       "inputs": [],
@@ -1433,7 +1433,7 @@
         {
           "animatable": true,
           "default": 0.019999999552965164,
-          "description": "",
+          "description": "Twice the standard deviation of the strongest blur, reached at the end of `falloff`, as a fraction of the picture's shorter side; 0 leaves the picture as it is.",
           "enumValues": [],
           "label": "Blur",
           "max": 0.20000000298023224,
@@ -1446,7 +1446,7 @@
         {
           "animatable": true,
           "default": 0.5,
-          "description": "",
+          "description": "Height of the sharp band's centre line where it crosses the middle of the picture, from 0 at the top to 1 at the bottom.",
           "enumValues": [],
           "label": "Position",
           "max": 1.0,
@@ -1459,7 +1459,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Tilt of the sharp band in degrees, counter-clockwise on screen: 0 is horizontal, 90 vertical.",
           "enumValues": [],
           "label": "Angle",
           "max": 90.0,
@@ -1472,7 +1472,7 @@
         {
           "animatable": true,
           "default": 0.15000000596046448,
-          "description": "",
+          "description": "Full width of the sharp band, measured across it, as a fraction of the picture's height.",
           "enumValues": [],
           "label": "Focus",
           "max": 1.0,
@@ -1485,7 +1485,7 @@
         {
           "animatable": true,
           "default": 0.25,
-          "description": "",
+          "description": "Distance beyond each edge of the sharp band over which the blur grows to full strength, as a fraction of the picture's height.",
           "enumValues": [],
           "label": "Falloff",
           "max": 1.0,
@@ -1500,7 +1500,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Blurs the picture over a round disc, like an out-of-focus camera lens, and can let bright spots bloom into bokeh discs. Alpha is blurred with the color.",
       "group": "Blur & Sharpen",
       "id": "alpha2.effect.lens-blur",
       "inputs": [],
@@ -1510,7 +1510,7 @@
         {
           "animatable": true,
           "default": 0.00800000037997961,
-          "description": "",
+          "description": "Radius of the round blur, as a fraction of the picture's height; 0 leaves the picture as it is.",
           "enumValues": [],
           "label": "Radius",
           "max": 0.019999999552965164,
@@ -1523,7 +1523,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "How much more bright areas count than dark ones: 0 is an even blur, higher values make bright spots spread into distinct bokeh discs.",
           "enumValues": [],
           "label": "Highlights",
           "max": 10.0,
@@ -1538,7 +1538,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Smooths flat areas such as skin or sky while keeping edges sharp: each pixel is averaged only with nearby pixels of similar color and alpha.",
       "group": "Blur & Sharpen",
       "id": "alpha2.effect.surface-blur",
       "inputs": [],
@@ -1548,7 +1548,7 @@
         {
           "animatable": true,
           "default": 0.004000000189989805,
-          "description": "",
+          "description": "How far the blur reaches, as a fraction of the picture's height; 0 leaves the picture as it is.",
           "enumValues": [],
           "label": "Radius",
           "max": 0.019999999552965164,
@@ -1561,7 +1561,7 @@
         {
           "animatable": true,
           "default": 0.10000000149011612,
-          "description": "",
+          "description": "How different in color and alpha a neighbour may be and still be blended in: low values smooth only near-equal areas and keep edges crisp, high values blur across edges like a plain blur.",
           "enumValues": [],
           "label": "Threshold",
           "max": 1.0,
@@ -1576,7 +1576,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Darkens the picture toward its edges and corners by scaling its sRGB-encoded color down. The shape follows the picture's aspect, so it is oval on a wide picture. Alpha is kept.",
       "group": "Stylize",
       "id": "alpha2.effect.vignette",
       "inputs": [],
@@ -1586,7 +1586,7 @@
         {
           "animatable": true,
           "default": 0.44999998807907104,
-          "description": "",
+          "description": "How dark the outside gets: 0 leaves the picture as it is, 1 fades it to black.",
           "enumValues": [],
           "label": "Amount",
           "max": 1.0,
@@ -1599,7 +1599,7 @@
         {
           "animatable": true,
           "default": 0.7200000286102295,
-          "description": "",
+          "description": "Distance from the centre where the darkening is half done, as a fraction of the centre-to-corner distance: 1 puts it at the corners.",
           "enumValues": [],
           "label": "Radius",
           "max": 1.5,
@@ -1612,7 +1612,7 @@
         {
           "animatable": true,
           "default": 0.44999998807907104,
-          "description": "",
+          "description": "Half the width of the fade from untouched to fully darkened, in the same unit as `radius`: small values give a hard edge.",
           "enumValues": [],
           "label": "Softness",
           "max": 1.0,
@@ -1627,7 +1627,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Adds a soft glow around the bright parts: what each sRGB-encoded channel has above `threshold` is blurred and added back. Alpha is kept, so the glow does not spread into transparent areas.",
       "group": "Stylize",
       "id": "alpha2.effect.glow",
       "inputs": [],
@@ -1637,7 +1637,7 @@
         {
           "animatable": true,
           "default": 0.6000000238418579,
-          "description": "",
+          "description": "Channel value, from 0 to 1 on sRGB-encoded values, above which a channel adds to the glow; 0 makes the whole picture glow, 1 none of it.",
           "enumValues": [],
           "label": "Threshold",
           "max": 1.0,
@@ -1650,7 +1650,7 @@
         {
           "animatable": true,
           "default": 0.800000011920929,
-          "description": "",
+          "description": "Strength of the glow added back: 0 adds nothing, higher values brighten it, clipped at white.",
           "enumValues": [],
           "label": "Intensity",
           "max": 3.0,
@@ -1663,7 +1663,7 @@
         {
           "animatable": true,
           "default": 0.012000000104308128,
-          "description": "",
+          "description": "Twice the standard deviation of the glow's blur, as a fraction of the picture's shorter side; 0 adds the bright parts unblurred.",
           "enumValues": [],
           "label": "Radius",
           "max": 0.05999999865889549,
@@ -1678,7 +1678,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Adds monochrome random grain over the picture, with a new pattern at every point in time. Works on straight sRGB-encoded color; alpha is kept and fully transparent pixels stay clear.",
       "group": "Stylize",
       "id": "alpha2.effect.film-grain",
       "inputs": [],
@@ -1688,7 +1688,7 @@
         {
           "animatable": true,
           "default": 0.18000000715255737,
-          "description": "",
+          "description": "Strength of the grain: each grain brightens or darkens all channels by up to half this value; 0 leaves the picture as it is.",
           "enumValues": [],
           "label": "Amount",
           "max": 1.0,
@@ -1701,7 +1701,7 @@
         {
           "animatable": true,
           "default": 1.399999976158142,
-          "description": "",
+          "description": "Width of one grain in project pixels, so a half-scale preview shows the same grain at half the pixel count.",
           "enumValues": [],
           "label": "Size",
           "max": 6.0,
@@ -1716,7 +1716,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Separates the red and blue channels into offset copies, like chromatic aberration; green stays in place. Alpha covers all three copies.",
       "group": "Stylize",
       "id": "alpha2.effect.rgb-split",
       "inputs": [],
@@ -1726,7 +1726,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "`linear` shifts the red and blue copies in opposite directions along `angle`; `radial` shrinks the red copy toward the centre and enlarges the blue copy, so the split grows toward the edges.",
           "enumValues": [
             "linear",
             "radial"
@@ -1742,7 +1742,7 @@
         {
           "animatable": true,
           "default": 0.004999999888241291,
-          "description": "",
+          "description": "How far the channels separate: in `linear`, each copy's shift as a fraction of the picture's height; in `radial`, the shift grows from 0 at the centre to twice this fraction of the picture's size at its edges.",
           "enumValues": [],
           "label": "Amount",
           "max": 0.05000000074505806,
@@ -1755,7 +1755,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Direction the blue copy moves in `linear` mode, in degrees counter-clockwise on screen from rightward; the red copy moves the opposite way. Not used by `radial`.",
           "enumValues": [],
           "label": "Angle",
           "max": 360.0,
@@ -1770,7 +1770,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Makes random horizontal rows of the picture jump sideways with their red and blue channels split apart, changing pattern over time like a damaged digital signal.",
       "group": "Stylize",
       "id": "alpha2.effect.glitch",
       "inputs": [],
@@ -1780,7 +1780,7 @@
         {
           "animatable": true,
           "default": 0.5,
-          "description": "",
+          "description": "Share of rows that jump (half of this value) and how far they jump (up to a tenth of the picture's width at 1); 0 leaves the picture as it is.",
           "enumValues": [],
           "label": "Amount",
           "max": 1.0,
@@ -1793,7 +1793,7 @@
         {
           "animatable": true,
           "default": 0.05000000074505806,
-          "description": "",
+          "description": "Height of each row of blocks, as a fraction of the picture's height.",
           "enumValues": [],
           "label": "Block Size",
           "max": 0.5,
@@ -1806,7 +1806,7 @@
         {
           "animatable": true,
           "default": 10.0,
-          "description": "",
+          "description": "New random patterns per second; 0 holds one pattern still.",
           "enumValues": [],
           "label": "Speed",
           "max": 60.0,
@@ -1819,7 +1819,7 @@
         {
           "animatable": true,
           "default": 0.009999999776482582,
-          "description": "",
+          "description": "How far red shifts left and blue shifts right in jumping rows, as a fraction of the picture's height; 0 keeps the colors together.",
           "enumValues": [],
           "label": "Color Split",
           "max": 0.05000000074505806,
@@ -1832,7 +1832,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Picks a different random pattern; rounded to a whole number.",
           "enumValues": [],
           "label": "Seed",
           "max": 1000.0,
@@ -1847,7 +1847,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Makes the picture look like an old tube screen: curved glass, scanlines, an aperture mask and darkened corners. Mask stripes are one output pixel wide, so a half-scale preview shows them at a different density than the export.",
       "group": "Stylize",
       "id": "alpha2.effect.crt",
       "inputs": [],
@@ -1857,7 +1857,7 @@
         {
           "animatable": true,
           "default": 0.10000000149011612,
-          "description": "",
+          "description": "How much the picture bulges like a curved tube; 0 keeps it flat. Corners that bend past the frame turn transparent.",
           "enumValues": [],
           "label": "Curvature",
           "max": 0.5,
@@ -1870,7 +1870,7 @@
         {
           "animatable": true,
           "default": 0.3499999940395355,
-          "description": "",
+          "description": "Darkness of the gaps between scanlines: 0 draws no lines, 1 makes the gaps black.",
           "enumValues": [],
           "label": "Scanlines",
           "max": 1.0,
@@ -1883,7 +1883,7 @@
         {
           "animatable": true,
           "default": 240.0,
-          "description": "",
+          "description": "Number of scanlines over the picture's height, capped at one per two output pixel rows.",
           "enumValues": [],
           "label": "Line Count",
           "max": 1080.0,
@@ -1896,7 +1896,7 @@
         {
           "animatable": true,
           "default": 0.20000000298023224,
-          "description": "",
+          "description": "Strength of the aperture mask, which dims two of the three color channels in each output pixel column to form red, green and blue stripes; 0 draws no mask.",
           "enumValues": [],
           "label": "Mask",
           "max": 1.0,
@@ -1909,7 +1909,7 @@
         {
           "animatable": true,
           "default": 0.30000001192092896,
-          "description": "",
+          "description": "How much the corners darken: 0 not at all, 1 to black.",
           "enumValues": [],
           "label": "Vignette",
           "max": 1.0,
@@ -1924,7 +1924,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Makes the picture look like worn video tape: wobbling rows, a rolling tracking band that tears rows, color bleeding to the right and flickering grain, all moving over time. Bleed and grain are measured in output pixels, so a half-scale preview bleeds relatively twice as far.",
       "group": "Stylize",
       "id": "alpha2.effect.vhs",
       "inputs": [],
@@ -1934,7 +1934,7 @@
         {
           "animatable": true,
           "default": 0.5,
-          "description": "",
+          "description": "Strength of the sideways row wobble, of the tearing inside the tracking band and of the band's brightening; 0 turns them off.",
           "enumValues": [],
           "label": "Amount",
           "max": 1.0,
@@ -1947,7 +1947,7 @@
         {
           "animatable": true,
           "default": 0.15000000596046448,
-          "description": "",
+          "description": "Strength of the flickering grain, one grain per output pixel; 0 draws no grain.",
           "enumValues": [],
           "label": "Noise",
           "max": 1.0,
@@ -1960,7 +1960,7 @@
         {
           "animatable": true,
           "default": 0.5,
-          "description": "",
+          "description": "How much color is taken from a smear a few output pixels to the left, so colors trail to the right of their shapes: 0 keeps colors in place, 1 takes all of it from the smear.",
           "enumValues": [],
           "label": "Bleed",
           "max": 1.0,
@@ -1973,7 +1973,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "How fast the wobble, the tracking band and the grain change; at 1 the band rolls from top to bottom every 10 seconds, and 0 freezes everything.",
           "enumValues": [],
           "label": "Speed",
           "max": 10.0,
@@ -1986,7 +1986,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Picks a different random pattern; rounded to a whole number.",
           "enumValues": [],
           "label": "Seed",
           "max": 1000.0,
@@ -2001,7 +2001,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre. The source's alpha is kept.",
       "group": "Stylize",
       "id": "alpha2.effect.halftone",
       "inputs": [],
@@ -2011,7 +2011,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "`mono` draws black dots on white paper, larger where the picture is darker; `color` draws red, green and blue dots on black, each larger where its channel is brighter.",
           "enumValues": [
             "mono",
             "color"
@@ -2027,7 +2027,7 @@
         {
           "animatable": true,
           "default": 80.0,
-          "description": "",
+          "description": "Number of dot cells across the picture's width; fewer cells give larger dots.",
           "enumValues": [],
           "label": "Cells",
           "max": 400.0,
@@ -2040,7 +2040,7 @@
         {
           "animatable": true,
           "default": 45.0,
-          "description": "",
+          "description": "Rotation of the dot grid in degrees, counter-clockwise on screen: 0 lines the dots up in rows and columns, 45 on diagonals.",
           "enumValues": [],
           "label": "Angle",
           "max": 90.0,
@@ -2055,7 +2055,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Turns the picture into a gray relief by comparing the brightness on either side of each pixel along one direction; the edges of transparent areas stand out too. Alpha is kept.",
       "group": "Stylize",
       "id": "alpha2.effect.emboss",
       "inputs": [],
@@ -2065,7 +2065,7 @@
         {
           "animatable": true,
           "default": 135.0,
-          "description": "",
+          "description": "Direction of the relief in degrees, counter-clockwise on screen from rightward (135 is up-left): edges where the picture gets brighter toward this direction turn light, edges where it gets darker turn dark.",
           "enumValues": [],
           "label": "Angle",
           "max": 360.0,
@@ -2078,7 +2078,7 @@
         {
           "animatable": true,
           "default": 0.001500000013038516,
-          "description": "",
+          "description": "Distance from each pixel to the two points it compares, as a fraction of the picture's height; larger values give wider ridges.",
           "enumValues": [],
           "label": "Distance",
           "max": 0.009999999776482582,
@@ -2091,7 +2091,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "Multiplies the relief: 0 gives flat mid gray (or the unchanged colors with `keep_color`).",
           "enumValues": [],
           "label": "Strength",
           "max": 5.0,
@@ -2104,7 +2104,7 @@
         {
           "animatable": false,
           "default": false,
-          "description": "",
+          "description": "When true, the relief is added to the picture's own colors instead of to mid gray.",
           "enumValues": [],
           "label": "Keep Color",
           "max": null,
@@ -2119,7 +2119,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Draws the picture's edges as bright lines on black, using a Sobel filter that also finds the edges of transparent areas. Alpha is kept unless `invert` is on.",
       "group": "Stylize",
       "id": "alpha2.effect.edge-detect",
       "inputs": [],
@@ -2129,7 +2129,7 @@
         {
           "animatable": true,
           "default": 0.0010000000474974513,
-          "description": "",
+          "description": "Distance between the compared samples, as a fraction of the picture's height; larger values give thicker lines.",
           "enumValues": [],
           "label": "Width",
           "max": 0.009999999776482582,
@@ -2142,7 +2142,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "Multiplies the brightness of the lines; 0 gives black (white when inverted).",
           "enumValues": [],
           "label": "Strength",
           "max": 5.0,
@@ -2155,7 +2155,7 @@
         {
           "animatable": false,
           "default": false,
-          "description": "",
+          "description": "When true, draws dark lines on white and makes the whole picture opaque.",
           "enumValues": [],
           "label": "Invert",
           "max": null,
@@ -2168,7 +2168,7 @@
         {
           "animatable": false,
           "default": false,
-          "description": "",
+          "description": "When true, each color channel keeps its own edges, giving colored lines instead of gray ones.",
           "enumValues": [],
           "label": "Colored",
           "max": null,
@@ -2183,7 +2183,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Draws a blurred, offset copy of the picture's alpha in a solid color under the picture. It is applied before the clip's transform, so the shadow moves and rotates with the clip.",
       "group": "Stylize",
       "id": "alpha2.effect.drop-shadow",
       "inputs": [],
@@ -2198,7 +2198,7 @@
             0.0,
             1.0
           ],
-          "description": "",
+          "description": "Shadow color as straight sRGB RGBA; its alpha multiplies `opacity`.",
           "enumValues": [],
           "label": "Color",
           "max": null,
@@ -2211,7 +2211,7 @@
         {
           "animatable": true,
           "default": 0.6000000238418579,
-          "description": "",
+          "description": "Opacity of the shadow: 0 hides it, 1 makes it as solid as the picture's alpha.",
           "enumValues": [],
           "label": "Opacity",
           "max": 1.0,
@@ -2224,7 +2224,7 @@
         {
           "animatable": true,
           "default": -45.0,
-          "description": "",
+          "description": "Direction the shadow is moved in degrees, counter-clockwise on screen from rightward: 0 is right, 90 up, -45 down-right.",
           "enumValues": [],
           "label": "Angle",
           "max": 360.0,
@@ -2237,7 +2237,7 @@
         {
           "animatable": true,
           "default": 0.009999999776482582,
-          "description": "",
+          "description": "How far the shadow is moved, as a fraction of the picture's shorter side.",
           "enumValues": [],
           "label": "Distance",
           "max": 0.20000000298023224,
@@ -2250,7 +2250,7 @@
         {
           "animatable": true,
           "default": 0.009999999776482582,
-          "description": "",
+          "description": "Twice the standard deviation of the shadow's blur, as a fraction of the picture's shorter side; 0 gives a hard shadow.",
           "enumValues": [],
           "label": "Softness",
           "max": 0.20000000298023224,
@@ -2263,7 +2263,7 @@
         {
           "animatable": false,
           "default": false,
-          "description": "",
+          "description": "When true, draws only the shadow and leaves the picture out.",
           "enumValues": [],
           "label": "Shadow Only",
           "max": null,
@@ -2278,7 +2278,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Draws a solid stroke around the outside of the picture's visible shapes, under the picture, so it shows only where the picture is transparent. Useful on text and cutouts.",
       "group": "Stylize",
       "id": "alpha2.effect.outline",
       "inputs": [],
@@ -2293,7 +2293,7 @@
             1.0,
             1.0
           ],
-          "description": "",
+          "description": "Stroke color as straight sRGB RGBA; its alpha sets the stroke's opacity.",
           "enumValues": [],
           "label": "Color",
           "max": null,
@@ -2306,7 +2306,7 @@
         {
           "animatable": true,
           "default": 0.004000000189989805,
-          "description": "",
+          "description": "How far the stroke reaches outward from the shapes' edges, as a fraction of the picture's height; 0 draws no stroke.",
           "enumValues": [],
           "label": "Width",
           "max": 0.029999999329447746,
@@ -2321,7 +2321,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Screens two soft blobs of colored light over the picture that drift slowly over time, like light leaking into a film camera. Alpha is kept, so transparent pixels stay clear.",
       "group": "Stylize",
       "id": "alpha2.effect.light-leak",
       "inputs": [],
@@ -2336,7 +2336,7 @@
             0.20000000298023224,
             1.0
           ],
-          "description": "",
+          "description": "Color of the light as straight sRGB RGBA; its alpha scales the light's strength.",
           "enumValues": [],
           "label": "Color",
           "max": null,
@@ -2349,7 +2349,7 @@
         {
           "animatable": true,
           "default": 0.6000000238418579,
-          "description": "",
+          "description": "Brightness of the light: 0 adds nothing, values above 1 burn the middle of the blobs out to the full color.",
           "enumValues": [],
           "label": "Intensity",
           "max": 2.0,
@@ -2365,7 +2365,7 @@
             0.15000000596046448,
             0.20000000298023224
           ],
-          "description": "",
+          "description": "Centre of the main blob as [x, y] fractions of the picture, from (0, 0) at the top-left corner to (1, 1) at the bottom-right; values outside 0..1 put it beyond the frame. A smaller second blob sits a quarter of the width to the right and a tenth of the height below.",
           "enumValues": [],
           "label": "Position",
           "max": 1.5,
@@ -2378,7 +2378,7 @@
         {
           "animatable": true,
           "default": 0.6000000238418579,
-          "description": "",
+          "description": "Radius of the blobs, as a fraction of the picture's height.",
           "enumValues": [],
           "label": "Size",
           "max": 2.0,
@@ -2391,7 +2391,7 @@
         {
           "animatable": true,
           "default": 0.20000000298023224,
-          "description": "",
+          "description": "How fast the blobs drift around `position`; 0 holds them still.",
           "enumValues": [],
           "label": "Speed",
           "max": 5.0,
@@ -2404,7 +2404,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Picks a different drift path; rounded to a whole number.",
           "enumValues": [],
           "label": "Seed",
           "max": 1000.0,
@@ -2419,7 +2419,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Covers the picture outside a centred window of a given aspect ratio with solid bars, transparent areas included. It is applied before the clip's transform, so the bars scale with the clip.",
       "group": "Stylize",
       "id": "alpha2.effect.letterbox",
       "inputs": [],
@@ -2429,7 +2429,7 @@
         {
           "animatable": true,
           "default": 2.390000104904175,
-          "description": "",
+          "description": "Width over height of the window left open, such as 2.39 for widescreen cinema: a window wider than the picture gets bars above and below, a narrower one bars at the sides.",
           "enumValues": [],
           "label": "Aspect",
           "max": 4.0,
@@ -2447,7 +2447,7 @@
             0.0,
             1.0
           ],
-          "description": "",
+          "description": "Bar color as straight sRGB RGBA; the bars replace the picture, so an alpha below 1 lets what lies under the clip show through them.",
           "enumValues": [],
           "label": "Color",
           "max": null,
@@ -2462,7 +2462,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Repaints the picture in flat, painterly patches while keeping edges sharp, using a Kuwahara filter. Alpha is filtered with the color.",
       "group": "Stylize",
       "id": "alpha2.effect.oil-paint",
       "inputs": [],
@@ -2472,7 +2472,7 @@
         {
           "animatable": true,
           "default": 0.004000000189989805,
-          "description": "",
+          "description": "Size of the brush patches, as a fraction of the picture's height; 0 leaves the picture as it is.",
           "enumValues": [],
           "label": "Radius",
           "max": 0.014999999664723873,
@@ -2487,7 +2487,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Breaks the picture into flat blocks, each filled with the color at its centre, as squares or hexagons.",
       "group": "Distort",
       "id": "alpha2.effect.pixelate",
       "inputs": [],
@@ -2497,7 +2497,7 @@
         {
           "animatable": true,
           "default": 48.0,
-          "description": "",
+          "description": "How many blocks fit across the picture's width, at least 2; the blocks keep their shape, so the count down the picture follows its aspect ratio.",
           "enumValues": [],
           "label": "Blocks",
           "max": 400.0,
@@ -2510,7 +2510,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "`square` draws a square grid starting at the top-left corner; `hexagon` draws pointy-top hexagons with one centred on the picture's centre.",
           "enumValues": [
             "square",
             "hexagon"
@@ -2528,7 +2528,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Cuts the picture's sides away to transparent, with a soft edge along each cut; the picture does not move or scale. Cuts that meet or cross leave nothing.",
       "group": "Distort",
       "id": "alpha2.effect.crop",
       "inputs": [],
@@ -2541,7 +2541,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "How much to cut from the left (x) and the top (y), in fractions of the picture's width and height; 0 cuts nothing.",
           "enumValues": [],
           "label": "Top Left",
           "max": 1.0,
@@ -2557,7 +2557,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "How much to cut from the right (x) and the bottom (y), measured inward from those edges in fractions of the picture's width and height; 0 cuts nothing.",
           "enumValues": [],
           "label": "Bottom Right",
           "max": 1.0,
@@ -2570,7 +2570,7 @@
         {
           "animatable": true,
           "default": 0.004000000189989805,
-          "description": "",
+          "description": "Softness of each cut edge: the fade runs this far either side of the cut line, in fractions of the picture's width (left, right) or height (top, bottom). Sides that are not cut stay sharp.",
           "enumValues": [],
           "label": "Feather",
           "max": 0.20000000298023224,
@@ -2585,7 +2585,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Reflects one half of the picture onto the other, making it symmetric about its vertical or horizontal centre line.",
       "group": "Distort",
       "id": "alpha2.effect.mirror",
       "inputs": [],
@@ -2595,7 +2595,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "`horizontal` reflects across the vertical centre line, so left and right match; `vertical` reflects across the horizontal centre line, so top and bottom match.",
           "enumValues": [
             "horizontal",
             "vertical"
@@ -2611,7 +2611,7 @@
         {
           "animatable": false,
           "default": false,
-          "description": "",
+          "description": "When true, the right (or bottom) half is kept and reflected; when false, the left (or top) half is.",
           "enumValues": [],
           "label": "Keep Second Half",
           "max": null,
@@ -2626,7 +2626,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Twists the picture around a centre: most at the centre, easing smoothly to nothing at `radius`.",
       "group": "Distort",
       "id": "alpha2.effect.swirl",
       "inputs": [],
@@ -2639,7 +2639,7 @@
             0.5,
             0.5
           ],
-          "description": "",
+          "description": "Centre of the twist, in fractions of the picture's width (x, rightward) and height (y, downward) from its top-left corner.",
           "enumValues": [],
           "label": "Center",
           "max": 1.0,
@@ -2652,7 +2652,7 @@
         {
           "animatable": true,
           "default": 0.4000000059604645,
-          "description": "",
+          "description": "Radius of the twisted circle, in picture heights; outside it the picture is untouched.",
           "enumValues": [],
           "label": "Radius",
           "max": 2.0,
@@ -2665,7 +2665,7 @@
         {
           "animatable": true,
           "default": 180.0,
-          "description": "",
+          "description": "Turn at the centre, in degrees: positive turns the picture counter-clockwise, negative clockwise. The turn eases to 0 at `radius`.",
           "enumValues": [],
           "label": "Angle",
           "max": 1080.0,
@@ -2678,7 +2678,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped.",
           "enumValues": [
             "transparent",
             "clamp",
@@ -2698,7 +2698,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Magnifies or pinches the picture inside a circle around a centre, returning smoothly to normal at `radius`.",
       "group": "Distort",
       "id": "alpha2.effect.bulge",
       "inputs": [],
@@ -2711,7 +2711,7 @@
             0.5,
             0.5
           ],
-          "description": "",
+          "description": "Centre of the bulge, in fractions of the picture's width (x, rightward) and height (y, downward) from its top-left corner.",
           "enumValues": [],
           "label": "Center",
           "max": 1.0,
@@ -2724,7 +2724,7 @@
         {
           "animatable": true,
           "default": 0.4000000059604645,
-          "description": "",
+          "description": "Radius of the affected circle, in picture heights; outside it the picture is untouched.",
           "enumValues": [],
           "label": "Radius",
           "max": 2.0,
@@ -2737,7 +2737,7 @@
         {
           "animatable": true,
           "default": 0.5,
-          "description": "",
+          "description": "Positive magnifies the middle (4x at the centre at 1), negative pinches it (about 0.57x at -1); 0 leaves the picture as it is.",
           "enumValues": [],
           "label": "Strength",
           "max": 1.0,
@@ -2750,7 +2750,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped.",
           "enumValues": [
             "transparent",
             "clamp",
@@ -2770,7 +2770,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Bends the picture with a sine wave travelling in one direction, shifting pixels across it. Reads the time: the wave moves when `speed` is not 0.",
       "group": "Distort",
       "id": "alpha2.effect.wave-warp",
       "inputs": [],
@@ -2780,7 +2780,7 @@
         {
           "animatable": true,
           "default": 0.009999999776482582,
-          "description": "",
+          "description": "How far pixels shift at a crest, in picture heights; 0 leaves the picture as it is.",
           "enumValues": [],
           "label": "Amplitude",
           "max": 0.20000000298023224,
@@ -2793,7 +2793,7 @@
         {
           "animatable": true,
           "default": 0.20000000298023224,
-          "description": "",
+          "description": "Distance between crests, in picture heights.",
           "enumValues": [],
           "label": "Wavelength",
           "max": 2.0,
@@ -2806,7 +2806,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Direction the wave travels, in degrees counter-clockwise from rightward: 0 travels right, 90 up. Pixels shift at right angles to it.",
           "enumValues": [],
           "label": "Angle",
           "max": 360.0,
@@ -2819,7 +2819,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Wave cycles per second: positive moves the crests toward `angle`, negative the other way, 0 holds them still.",
           "enumValues": [],
           "label": "Speed",
           "max": 10.0,
@@ -2832,7 +2832,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Shifts the wave by part of a cycle, in degrees (360 is one wavelength); positive moves the crests back against `angle`.",
           "enumValues": [],
           "label": "Phase",
           "max": 360.0,
@@ -2845,7 +2845,7 @@
         {
           "animatable": false,
           "default": 1,
-          "description": "",
+          "description": "What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped.",
           "enumValues": [
             "transparent",
             "clamp",
@@ -2865,7 +2865,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Sends circular ripples out of a centre, pushing pixels toward and away from it, fading with distance. Reads the time: the rings move when `speed` is not 0.",
       "group": "Distort",
       "id": "alpha2.effect.ripple",
       "inputs": [],
@@ -2878,7 +2878,7 @@
             0.5,
             0.5
           ],
-          "description": "",
+          "description": "Centre the rings spread from, in fractions of the picture's width (x, rightward) and height (y, downward) from its top-left corner.",
           "enumValues": [],
           "label": "Center",
           "max": 1.0,
@@ -2891,7 +2891,7 @@
         {
           "animatable": true,
           "default": 0.009999999776482582,
-          "description": "",
+          "description": "How far pixels move toward or away from the centre at a crest, in picture heights.",
           "enumValues": [],
           "label": "Amplitude",
           "max": 0.10000000149011612,
@@ -2904,7 +2904,7 @@
         {
           "animatable": true,
           "default": 0.05000000074505806,
-          "description": "",
+          "description": "Distance between rings, in picture heights.",
           "enumValues": [],
           "label": "Wavelength",
           "max": 1.0,
@@ -2917,7 +2917,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "Ring cycles per second: positive moves the rings outward, negative inward, 0 holds them still.",
           "enumValues": [],
           "label": "Speed",
           "max": 10.0,
@@ -2930,7 +2930,7 @@
         {
           "animatable": true,
           "default": 2.0,
-          "description": "",
+          "description": "How fast the rings fade with distance from the centre: their strength is multiplied by e^(-decay x distance), distance in picture heights; 0 keeps them full everywhere.",
           "enumValues": [],
           "label": "Decay",
           "max": 10.0,
@@ -2943,7 +2943,7 @@
         {
           "animatable": false,
           "default": 1,
-          "description": "",
+          "description": "What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped.",
           "enumValues": [
             "transparent",
             "clamp",
@@ -2963,7 +2963,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Bends the picture about its centre like a camera lens (the Brown-Conrady radial model), as barrel or pincushion distortion, then zooms it.",
       "group": "Distort",
       "id": "alpha2.effect.lens-distortion",
       "inputs": [],
@@ -2973,7 +2973,7 @@
         {
           "animatable": true,
           "default": 0.20000000298023224,
-          "description": "",
+          "description": "Main radial distortion, with the corners at radius 1: positive is barrel distortion (straight lines bow outward, the picture squeezes toward the centre), negative is pincushion (lines bow inward).",
           "enumValues": [],
           "label": "K1",
           "max": 1.0,
@@ -2986,7 +2986,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Higher-order radial distortion acting mostly near the edges and corners, with the same sense as `k1`; shapes how the distortion grows outward.",
           "enumValues": [],
           "label": "K2",
           "max": 1.0,
@@ -2999,7 +2999,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "Scales the result about the centre: above 1 enlarges it, below 1 shrinks it.",
           "enumValues": [],
           "label": "Zoom",
           "max": 2.0,
@@ -3012,7 +3012,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped.",
           "enumValues": [
             "transparent",
             "clamp",
@@ -3032,7 +3032,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Wraps the picture around its centre into a disc, or unwraps a disc into a rectangle, by swapping rectangular and polar coordinates.",
       "group": "Distort",
       "id": "alpha2.effect.polar-coordinates",
       "inputs": [],
@@ -3042,7 +3042,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "`rect_to_polar` wraps the picture into a disc: its top edge meets at the centre, its bottom edge forms the rim touching the frame's sides, and left to right runs clockwise from straight below the centre. `polar_to_rect` unwraps such a disc back into a rectangle.",
           "enumValues": [
             "rect_to_polar",
             "polar_to_rect"
@@ -3058,7 +3058,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "How far the warp goes, from the untouched picture at 0 to the full mapping at 1; values between bend part way rather than cross-fade.",
           "enumValues": [],
           "label": "Amount",
           "max": 1.0,
@@ -3071,7 +3071,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped.",
           "enumValues": [
             "transparent",
             "clamp",
@@ -3091,7 +3091,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Shifts the picture across the frame; what moves out on one side comes back per `edge`, by default wrapping in from the opposite side.",
       "group": "Distort",
       "id": "alpha2.effect.offset",
       "inputs": [],
@@ -3104,7 +3104,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "Distance to move, in fractions of the picture's width (x, positive right) and height (y, positive down).",
           "enumValues": [],
           "label": "Shift",
           "max": 1.0,
@@ -3117,7 +3117,7 @@
         {
           "animatable": false,
           "default": 2,
-          "description": "",
+          "description": "What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped.",
           "enumValues": [
             "transparent",
             "clamp",
@@ -3137,7 +3137,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Warps the picture in perspective so its four corners land on four chosen points; everything outside the resulting shape is transparent.",
       "group": "Distort",
       "id": "alpha2.effect.corner-pin",
       "inputs": [],
@@ -3150,7 +3150,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "Where the picture's top-left corner lands, in fractions of the frame's width (x, rightward) and height (y, downward) from its top-left corner; values outside 0 to 1 lie beyond the frame.",
           "enumValues": [],
           "label": "Top Left",
           "max": 2.0,
@@ -3166,7 +3166,7 @@
             1.0,
             0.0
           ],
-          "description": "",
+          "description": "Where the picture's top-right corner lands, in fractions of the frame's width (x, rightward) and height (y, downward) from its top-left corner; values outside 0 to 1 lie beyond the frame.",
           "enumValues": [],
           "label": "Top Right",
           "max": 2.0,
@@ -3182,7 +3182,7 @@
             1.0,
             1.0
           ],
-          "description": "",
+          "description": "Where the picture's bottom-right corner lands, in fractions of the frame's width (x, rightward) and height (y, downward) from its top-left corner; values outside 0 to 1 lie beyond the frame.",
           "enumValues": [],
           "label": "Bottom Right",
           "max": 2.0,
@@ -3198,7 +3198,7 @@
             0.0,
             1.0
           ],
-          "description": "",
+          "description": "Where the picture's bottom-left corner lands, in fractions of the frame's width (x, rightward) and height (y, downward) from its top-left corner; values outside 0 to 1 lie beyond the frame.",
           "enumValues": [],
           "label": "Bottom Left",
           "max": 2.0,
@@ -3213,7 +3213,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Moves, turns and zooms the whole picture by smooth random noise, like a handheld camera; every pixel moves alike. Reads the time.",
       "group": "Distort",
       "id": "alpha2.effect.shake",
       "inputs": [],
@@ -3223,7 +3223,7 @@
         {
           "animatable": true,
           "default": 0.019999999552965164,
-          "description": "",
+          "description": "Largest shift in each direction, in picture heights; 0 turns the movement off.",
           "enumValues": [],
           "label": "Amplitude",
           "max": 0.20000000298023224,
@@ -3236,7 +3236,7 @@
         {
           "animatable": true,
           "default": 8.0,
-          "description": "",
+          "description": "How many new random positions per second the shake passes through; higher shakes faster.",
           "enumValues": [],
           "label": "Frequency",
           "max": 30.0,
@@ -3249,7 +3249,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Largest turn either way, in degrees; 0 keeps the picture level.",
           "enumValues": [],
           "label": "Rotation",
           "max": 30.0,
@@ -3262,7 +3262,7 @@
         {
           "animatable": true,
           "default": 1.0499999523162842,
-          "description": "",
+          "description": "Constant magnification about the centre that keeps the moving edges out of view; 1 adds none.",
           "enumValues": [],
           "label": "Zoom",
           "max": 2.0,
@@ -3275,7 +3275,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Picks a different shake for each whole number.",
           "enumValues": [],
           "label": "Seed",
           "max": 1000.0,
@@ -3288,7 +3288,7 @@
         {
           "animatable": false,
           "default": 1,
-          "description": "",
+          "description": "What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped.",
           "enumValues": [
             "transparent",
             "clamp",
@@ -3308,7 +3308,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Warps the picture with fractal noise, moving each pixel by its own random offset, like heat haze. Reads the time: the noise drifts when `evolution` is not 0.",
       "group": "Distort",
       "id": "alpha2.effect.turbulent-displace",
       "inputs": [],
@@ -3318,7 +3318,7 @@
         {
           "animatable": true,
           "default": 0.019999999552965164,
-          "description": "",
+          "description": "Largest displacement, in picture heights; 0 leaves the picture as it is.",
           "enumValues": [],
           "label": "Amount",
           "max": 0.20000000298023224,
@@ -3331,7 +3331,7 @@
         {
           "animatable": true,
           "default": 0.20000000298023224,
-          "description": "",
+          "description": "Size of the noise's largest features, in picture heights; larger values give broader, smoother warps.",
           "enumValues": [],
           "label": "Size",
           "max": 2.0,
@@ -3344,7 +3344,7 @@
         {
           "animatable": true,
           "default": 3.0,
-          "description": "",
+          "description": "How many layers of noise, 1 to 4, each about twice as fine and half as strong as the one before; more layers add finer detail.",
           "enumValues": [],
           "label": "Complexity",
           "max": 4.0,
@@ -3357,7 +3357,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "How fast the noise drifts toward the top-left, in noise cells (of `size`) per second; 0 keeps it still.",
           "enumValues": [],
           "label": "Evolution",
           "max": 5.0,
@@ -3370,7 +3370,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Picks a different noise for each whole number.",
           "enumValues": [],
           "label": "Seed",
           "max": 1000.0,
@@ -3383,7 +3383,7 @@
         {
           "animatable": false,
           "default": 1,
-          "description": "",
+          "description": "What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped.",
           "enumValues": [
             "transparent",
             "clamp",
@@ -3403,7 +3403,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Moves each pixel by two channels of the `map` input, read at the same place in the frame; a value of 0.5 moves nothing. Color channels of transparent map areas move nothing, while `alpha` is taken as it is.",
       "group": "Distort",
       "id": "alpha2.effect.displacement-map",
       "inputs": [
@@ -3417,7 +3417,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "Channel of the map that drives horizontal displacement: `red`, `green`, `blue`, `alpha`, or `luma` (the weighted brightness of its color).",
           "enumValues": [
             "red",
             "green",
@@ -3436,7 +3436,7 @@
         {
           "animatable": false,
           "default": 1,
-          "description": "",
+          "description": "Channel of the map that drives vertical displacement: `red`, `green`, `blue`, `alpha`, or `luma` (the weighted brightness of its color).",
           "enumValues": [
             "red",
             "green",
@@ -3455,7 +3455,7 @@
         {
           "animatable": true,
           "default": 0.019999999552965164,
-          "description": "",
+          "description": "Horizontal displacement where the map value is 1, in picture heights: positive moves the picture left where the map is bright and right where it is dark; negative reverses it.",
           "enumValues": [],
           "label": "Amount X",
           "max": 0.20000000298023224,
@@ -3468,7 +3468,7 @@
         {
           "animatable": true,
           "default": 0.019999999552965164,
-          "description": "",
+          "description": "Vertical displacement where the map value is 1, in picture heights: positive moves the picture up where the map is bright and down where it is dark; negative reverses it.",
           "enumValues": [],
           "label": "Amount Y",
           "max": 0.20000000298023224,
@@ -3481,7 +3481,7 @@
         {
           "animatable": false,
           "default": 1,
-          "description": "",
+          "description": "What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped.",
           "enumValues": [
             "transparent",
             "clamp",
@@ -3501,7 +3501,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Repeats one wedge of the picture around a centre, every other copy mirrored, like a kaleidoscope; neighbouring copies meet without seams.",
       "group": "Distort",
       "id": "alpha2.effect.kaleidoscope",
       "inputs": [],
@@ -3511,7 +3511,7 @@
         {
           "animatable": true,
           "default": 6.0,
-          "description": "",
+          "description": "How many mirrored pairs of wedges go around the centre, at least 2; each wedge spans 180 / `segments` degrees.",
           "enumValues": [],
           "label": "Segments",
           "max": 32.0,
@@ -3524,7 +3524,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Turns the pattern and the wedge it copies clockwise, in degrees; at 0 the copied wedge starts pointing right from the centre and runs clockwise.",
           "enumValues": [],
           "label": "Angle",
           "max": 360.0,
@@ -3540,7 +3540,7 @@
             0.5,
             0.5
           ],
-          "description": "",
+          "description": "Centre of the pattern, in fractions of the picture's width (x, rightward) and height (y, downward) from its top-left corner.",
           "enumValues": [],
           "label": "Center",
           "max": 1.0,
@@ -3553,7 +3553,7 @@
         {
           "animatable": false,
           "default": 3,
-          "description": "",
+          "description": "What shows where the effect reads beyond the picture's edges: `transparent` leaves it clear, `clamp` stretches the edge pixels outward, `repeat` tiles the picture and `mirror` tiles it with every other copy flipped.",
           "enumValues": [
             "transparent",
             "clamp",
@@ -3573,7 +3573,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Repeats the picture in a grid of scaled-down copies, one centred on the frame's centre.",
       "group": "Distort",
       "id": "alpha2.effect.tile",
       "inputs": [],
@@ -3586,7 +3586,7 @@
             2.0,
             2.0
           ],
-          "description": "",
+          "description": "Copies across (x) and down (y) the frame; values below 1 enlarge the picture instead.",
           "enumValues": [],
           "label": "Tiles",
           "max": 32.0,
@@ -3602,7 +3602,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "Moves the tiles, in fractions of the frame's width (x, positive right) and height (y, positive down).",
           "enumValues": [],
           "label": "Offset",
           "max": 1.0,
@@ -3615,7 +3615,7 @@
         {
           "animatable": false,
           "default": false,
-          "description": "",
+          "description": "When true, every other copy is flipped so neighbours meet seamlessly; when false, copies repeat and can show seams where opposite edges differ.",
           "enumValues": [],
           "label": "Mirror",
           "max": null,
@@ -3632,7 +3632,7 @@
   ],
   "generators": [
     {
-      "description": "",
+      "description": "Draws opaque grey fractal noise as sRGB-encoded values, summing up to `complexity` layers of smooth value noise, each finer and weaker than the one before. Does not read the time; animate `evolution` to make it churn.",
       "group": "Noise",
       "id": "alpha2.generator.fractal-noise",
       "inputs": [],
@@ -3642,7 +3642,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "`smooth` draws soft, cloud-like noise; `turbulent` folds each layer about mid grey, so thin dark creases run through brighter billows, like smoke.",
           "enumValues": [
             "smooth",
             "turbulent"
@@ -3658,7 +3658,7 @@
         {
           "animatable": true,
           "default": 8.0,
-          "description": "",
+          "description": "How many cells of the coarsest layer fit across the picture's shorter side; larger values draw smaller, finer noise.",
           "enumValues": [],
           "label": "Scale",
           "max": 256.0,
@@ -3674,7 +3674,7 @@
             1.0,
             1.0
           ],
-          "description": "",
+          "description": "Widens the pattern along its own axes, which turn with `rotation`: x horizontally, y vertically; (2, 1) draws cells twice as wide as tall.",
           "enumValues": [],
           "label": "Stretch",
           "max": 20.0,
@@ -3687,7 +3687,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Turns the pattern clockwise about its origin (the picture's centre moved by `offset`), in degrees; negative turns it counter-clockwise.",
           "enumValues": [],
           "label": "Rotation",
           "max": 3600.0,
@@ -3703,7 +3703,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down.",
           "enumValues": [],
           "label": "Offset",
           "max": null,
@@ -3716,7 +3716,7 @@
         {
           "animatable": true,
           "default": 4.0,
-          "description": "",
+          "description": "How many layers of noise are summed, 1 to 8; a fractional value fades the last layer in, so it can be animated smoothly.",
           "enumValues": [],
           "label": "Complexity",
           "max": 8.0,
@@ -3729,7 +3729,7 @@
         {
           "animatable": true,
           "default": 0.5,
-          "description": "",
+          "description": "Weight of each layer relative to the one before: 0 keeps only the first layer, 1 weights every layer alike.",
           "enumValues": [],
           "label": "Sub Influence",
           "max": 1.0,
@@ -3742,7 +3742,7 @@
         {
           "animatable": true,
           "default": 0.5,
-          "description": "",
+          "description": "Cell size of each layer relative to the one before: 0.5 halves it, smaller values add finer detail, 1 repeats the same size.",
           "enumValues": [],
           "label": "Sub Scaling",
           "max": 1.0,
@@ -3755,7 +3755,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Moves through the noise in a third dimension, morphing it in place, in degrees: 360 is one cell's step, and the noise never repeats.",
           "enumValues": [],
           "label": "Evolution",
           "max": 360000.0,
@@ -3768,7 +3768,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "Scales the greys about mid grey: 0 is flat mid grey, 1 leaves them, higher values push toward black and white, clipping.",
           "enumValues": [],
           "label": "Contrast",
           "max": 10.0,
@@ -3781,7 +3781,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Added to every grey after `contrast`: -1 makes everything black, 1 white.",
           "enumValues": [],
           "label": "Brightness",
           "max": 1.0,
@@ -3794,7 +3794,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Picks a different random pattern for each whole number.",
           "enumValues": [],
           "label": "Seed",
           "max": 65535.0,
@@ -3809,7 +3809,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Draws opaque grey cellular (Worley) noise as sRGB-encoded values: one random point per cell, shaded by the distance to the nearest points or flat per cell. Does not read the time; animate `evolution` to make it move.",
       "group": "Noise",
       "id": "alpha2.generator.cellular-noise",
       "inputs": [],
@@ -3819,7 +3819,7 @@
         {
           "animatable": false,
           "default": 0,
-          "description": "",
+          "description": "`distance` is black at each point and brightens with the distance to the nearest one (white at one cell width); `edges` is the difference between the two nearest distances, dark along the borders between cells; `cells` fills each cell with one flat random grey.",
           "enumValues": [
             "distance",
             "edges",
@@ -3836,7 +3836,7 @@
         {
           "animatable": true,
           "default": 8.0,
-          "description": "",
+          "description": "How many noise cells fit across the picture's shorter side; larger values draw smaller, finer noise.",
           "enumValues": [],
           "label": "Scale",
           "max": 256.0,
@@ -3849,7 +3849,7 @@
         {
           "animatable": true,
           "default": 1.0,
-          "description": "",
+          "description": "How far each point may sit from its cell's centre, as a fraction of the way to the cell's sides: 0 is a regular square grid, 1 the most irregular.",
           "enumValues": [],
           "label": "Jitter",
           "max": 1.0,
@@ -3862,7 +3862,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Turns the pattern clockwise about its origin (the picture's centre moved by `offset`), in degrees; negative turns it counter-clockwise.",
           "enumValues": [],
           "label": "Rotation",
           "max": 3600.0,
@@ -3878,7 +3878,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down.",
           "enumValues": [],
           "label": "Offset",
           "max": null,
@@ -3891,7 +3891,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Moves every point along its own closed path within its cell, in degrees: 360 brings the pattern back to its start, so animating it loops. Has no effect when `jitter` is 0.",
           "enumValues": [],
           "label": "Evolution",
           "max": 360000.0,
@@ -3904,7 +3904,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Picks a different random pattern for each whole number.",
           "enumValues": [],
           "label": "Seed",
           "max": 65535.0,
@@ -3917,7 +3917,7 @@
         {
           "animatable": false,
           "default": false,
-          "description": "",
+          "description": "When true, swaps dark and light: each grey becomes one minus itself.",
           "enumValues": [],
           "label": "Invert",
           "max": null,
@@ -3932,7 +3932,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Draws an antialiased checkerboard of `color_a` and `color_b` squares, a square corner at the pattern's origin. Does not read the time.",
       "group": "Patterns",
       "id": "alpha2.generator.checkerboard",
       "inputs": [],
@@ -3942,7 +3942,7 @@
         {
           "animatable": true,
           "default": 0.125,
-          "description": "",
+          "description": "Side of each square of the pattern, in fractions of the picture's shorter side.",
           "enumValues": [],
           "label": "Size",
           "max": 1.0,
@@ -3960,7 +3960,7 @@
             1.0,
             1.0
           ],
-          "description": "",
+          "description": "Color of the squares that include the one below and right of the origin, straight sRGB; its alpha is used, so a transparent color leaves them clear.",
           "enumValues": [],
           "label": "Color A",
           "max": null,
@@ -3978,7 +3978,7 @@
             0.0,
             1.0
           ],
-          "description": "",
+          "description": "Color of the other squares, straight sRGB; its alpha is used, so a transparent color leaves them clear.",
           "enumValues": [],
           "label": "Color B",
           "max": null,
@@ -3994,7 +3994,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down.",
           "enumValues": [],
           "label": "Offset",
           "max": null,
@@ -4007,7 +4007,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Turns the pattern clockwise about its origin (the picture's centre moved by `offset`), in degrees; negative turns it counter-clockwise.",
           "enumValues": [],
           "label": "Rotation",
           "max": 3600.0,
@@ -4022,7 +4022,7 @@
       "version": 1
     },
     {
-      "description": "",
+      "description": "Draws an antialiased grid of `color` lines over `background`, one line crossing at the pattern's origin. Does not read the time.",
       "group": "Patterns",
       "id": "alpha2.generator.grid",
       "inputs": [],
@@ -4032,7 +4032,7 @@
         {
           "animatable": true,
           "default": 0.125,
-          "description": "",
+          "description": "Side of each square of the pattern, in fractions of the picture's shorter side.",
           "enumValues": [],
           "label": "Size",
           "max": 1.0,
@@ -4045,7 +4045,7 @@
         {
           "animatable": true,
           "default": 0.004000000189989805,
-          "description": "",
+          "description": "Width of each line, centred on the squares' borders, in fractions of the picture's shorter side; 0 draws no lines, `size` or more fills everything.",
           "enumValues": [],
           "label": "Line Width",
           "max": 1.0,
@@ -4063,7 +4063,7 @@
             1.0,
             1.0
           ],
-          "description": "",
+          "description": "Line color, straight sRGB; its alpha is used, so lines can be translucent over `background`.",
           "enumValues": [],
           "label": "Color",
           "max": null,
@@ -4081,7 +4081,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "Color between the lines, straight sRGB with alpha; transparent by default.",
           "enumValues": [],
           "label": "Background",
           "max": null,
@@ -4097,7 +4097,7 @@
             0.0,
             0.0
           ],
-          "description": "",
+          "description": "Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down.",
           "enumValues": [],
           "label": "Offset",
           "max": null,
@@ -4110,7 +4110,7 @@
         {
           "animatable": true,
           "default": 0.0,
-          "description": "",
+          "description": "Turns the pattern clockwise about its origin (the picture's centre moved by `offset`), in degrees; negative turns it counter-clockwise.",
           "enumValues": [],
           "label": "Rotation",
           "max": 3600.0,

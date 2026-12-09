@@ -12,57 +12,65 @@ Generated from `schema/effects.v1.json`; see [the set's README](../README.md).
 
 Fractal Noise, in the group Noise, version 1. Compose name: `fractal-noise`.
 
+Draws opaque grey fractal noise as sRGB-encoded values, summing up to `complexity` layers of smooth value noise, each finer and weaker than the one before. Does not read the time; animate `evolution` to make it churn.
+
 | Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |
 |---|---|---|---|---|---|---|---|---|---|
-| `kind` | Kind | `enum` |  |  | `0` | enum | no | `smooth` (0), `turbulent` (1) |  |
-| `scale` | Scale | `float` | 0.5 to 256 | 1 | `8` | normalized | yes |  |  |
-| `stretch` | Stretch | `vec2` | 0.05 to 20 | 0.01 | `[1,1]` | normalized | yes |  |  |
-| `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  |  |
-| `offset` | Offset | `vec2` |  |  | `[0,0]` | normalized | yes |  |  |
-| `complexity` | Complexity | `float` | 1 to 8 | 0.1 | `4` | normalized | yes |  |  |
-| `sub_influence` | Sub Influence | `float` | 0 to 1 | 0.01 | `0.5` | normalized | yes |  |  |
-| `sub_scaling` | Sub Scaling | `float` | 0.25 to 1 | 0.01 | `0.5` | normalized | yes |  |  |
-| `evolution` | Evolution | `float` | -360000 to 360000 | 1 | `0` | degrees | yes |  |  |
-| `contrast` | Contrast | `float` | 0 to 10 | 0.01 | `1` | normalized | yes |  |  |
-| `brightness` | Brightness | `float` | -1 to 1 | 0.01 | `0` | normalized | yes |  |  |
-| `seed` | Seed | `float` | 0 to 65535 | 1 | `0` | normalized | yes |  |  |
+| `kind` | Kind | `enum` |  |  | `0` | enum | no | `smooth` (0), `turbulent` (1) | `smooth` draws soft, cloud-like noise; `turbulent` folds each layer about mid grey, so thin dark creases run through brighter billows, like smoke. |
+| `scale` | Scale | `float` | 0.5 to 256 | 1 | `8` | normalized | yes |  | How many cells of the coarsest layer fit across the picture's shorter side; larger values draw smaller, finer noise. |
+| `stretch` | Stretch | `vec2` | 0.05 to 20 | 0.01 | `[1,1]` | normalized | yes |  | Widens the pattern along its own axes, which turn with `rotation`: x horizontally, y vertically; (2, 1) draws cells twice as wide as tall. |
+| `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  | Turns the pattern clockwise about its origin (the picture's centre moved by `offset`), in degrees; negative turns it counter-clockwise. |
+| `offset` | Offset | `vec2` |  |  | `[0,0]` | normalized | yes |  | Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down. |
+| `complexity` | Complexity | `float` | 1 to 8 | 0.1 | `4` | normalized | yes |  | How many layers of noise are summed, 1 to 8; a fractional value fades the last layer in, so it can be animated smoothly. |
+| `sub_influence` | Sub Influence | `float` | 0 to 1 | 0.01 | `0.5` | normalized | yes |  | Weight of each layer relative to the one before: 0 keeps only the first layer, 1 weights every layer alike. |
+| `sub_scaling` | Sub Scaling | `float` | 0.25 to 1 | 0.01 | `0.5` | normalized | yes |  | Cell size of each layer relative to the one before: 0.5 halves it, smaller values add finer detail, 1 repeats the same size. |
+| `evolution` | Evolution | `float` | -360000 to 360000 | 1 | `0` | degrees | yes |  | Moves through the noise in a third dimension, morphing it in place, in degrees: 360 is one cell's step, and the noise never repeats. |
+| `contrast` | Contrast | `float` | 0 to 10 | 0.01 | `1` | normalized | yes |  | Scales the greys about mid grey: 0 is flat mid grey, 1 leaves them, higher values push toward black and white, clipping. |
+| `brightness` | Brightness | `float` | -1 to 1 | 0.01 | `0` | normalized | yes |  | Added to every grey after `contrast`: -1 makes everything black, 1 white. |
+| `seed` | Seed | `float` | 0 to 65535 | 1 | `0` | normalized | yes |  | Picks a different random pattern for each whole number. |
 
 ## alpha2.generator.cellular-noise
 
 Cellular Noise, in the group Noise, version 1. Compose name: `cellular-noise`.
 
+Draws opaque grey cellular (Worley) noise as sRGB-encoded values: one random point per cell, shaded by the distance to the nearest points or flat per cell. Does not read the time; animate `evolution` to make it move.
+
 | Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |
 |---|---|---|---|---|---|---|---|---|---|
-| `kind` | Kind | `enum` |  |  | `0` | enum | no | `distance` (0), `edges` (1), `cells` (2) |  |
-| `scale` | Scale | `float` | 0.5 to 256 | 1 | `8` | normalized | yes |  |  |
-| `jitter` | Jitter | `float` | 0 to 1 | 0.01 | `1` | normalized | yes |  |  |
-| `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  |  |
-| `offset` | Offset | `vec2` |  |  | `[0,0]` | normalized | yes |  |  |
-| `evolution` | Evolution | `float` | -360000 to 360000 | 1 | `0` | degrees | yes |  |  |
-| `seed` | Seed | `float` | 0 to 65535 | 1 | `0` | normalized | yes |  |  |
-| `invert` | Invert | `bool` |  |  | `false` | bool | no |  |  |
+| `kind` | Kind | `enum` |  |  | `0` | enum | no | `distance` (0), `edges` (1), `cells` (2) | `distance` is black at each point and brightens with the distance to the nearest one (white at one cell width); `edges` is the difference between the two nearest distances, dark along the borders between cells; `cells` fills each cell with one flat random grey. |
+| `scale` | Scale | `float` | 0.5 to 256 | 1 | `8` | normalized | yes |  | How many noise cells fit across the picture's shorter side; larger values draw smaller, finer noise. |
+| `jitter` | Jitter | `float` | 0 to 1 | 0.01 | `1` | normalized | yes |  | How far each point may sit from its cell's centre, as a fraction of the way to the cell's sides: 0 is a regular square grid, 1 the most irregular. |
+| `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  | Turns the pattern clockwise about its origin (the picture's centre moved by `offset`), in degrees; negative turns it counter-clockwise. |
+| `offset` | Offset | `vec2` |  |  | `[0,0]` | normalized | yes |  | Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down. |
+| `evolution` | Evolution | `float` | -360000 to 360000 | 1 | `0` | degrees | yes |  | Moves every point along its own closed path within its cell, in degrees: 360 brings the pattern back to its start, so animating it loops. Has no effect when `jitter` is 0. |
+| `seed` | Seed | `float` | 0 to 65535 | 1 | `0` | normalized | yes |  | Picks a different random pattern for each whole number. |
+| `invert` | Invert | `bool` |  |  | `false` | bool | no |  | When true, swaps dark and light: each grey becomes one minus itself. |
 
 ## alpha2.generator.checkerboard
 
 Checkerboard, in the group Patterns, version 1. Compose name: `checkerboard`.
 
+Draws an antialiased checkerboard of `color_a` and `color_b` squares, a square corner at the pattern's origin. Does not read the time.
+
 | Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |
 |---|---|---|---|---|---|---|---|---|---|
-| `size` | Size | `float` | 0.001 to 1 | 0.001 | `0.125` | normalized | yes |  |  |
-| `color_a` | Color A | `color` |  |  | `[1,1,1,1]` | color | yes |  |  |
-| `color_b` | Color B | `color` |  |  | `[0,0,0,1]` | color | yes |  |  |
-| `offset` | Offset | `vec2` |  |  | `[0,0]` | normalized | yes |  |  |
-| `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  |  |
+| `size` | Size | `float` | 0.001 to 1 | 0.001 | `0.125` | normalized | yes |  | Side of each square of the pattern, in fractions of the picture's shorter side. |
+| `color_a` | Color A | `color` |  |  | `[1,1,1,1]` | color | yes |  | Color of the squares that include the one below and right of the origin, straight sRGB; its alpha is used, so a transparent color leaves them clear. |
+| `color_b` | Color B | `color` |  |  | `[0,0,0,1]` | color | yes |  | Color of the other squares, straight sRGB; its alpha is used, so a transparent color leaves them clear. |
+| `offset` | Offset | `vec2` |  |  | `[0,0]` | normalized | yes |  | Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down. |
+| `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  | Turns the pattern clockwise about its origin (the picture's centre moved by `offset`), in degrees; negative turns it counter-clockwise. |
 
 ## alpha2.generator.grid
 
 Grid, in the group Patterns, version 1. Compose name: `grid`.
 
+Draws an antialiased grid of `color` lines over `background`, one line crossing at the pattern's origin. Does not read the time.
+
 | Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |
 |---|---|---|---|---|---|---|---|---|---|
-| `size` | Size | `float` | 0.001 to 1 | 0.001 | `0.125` | normalized | yes |  |  |
-| `line_width` | Line Width | `float` | 0 to 1 | 0.001 | `0.004` | normalized | yes |  |  |
-| `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  |  |
-| `background` | Background | `color` |  |  | `[0,0,0,0]` | color | yes |  |  |
-| `offset` | Offset | `vec2` |  |  | `[0,0]` | normalized | yes |  |  |
-| `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  |  |
+| `size` | Size | `float` | 0.001 to 1 | 0.001 | `0.125` | normalized | yes |  | Side of each square of the pattern, in fractions of the picture's shorter side. |
+| `line_width` | Line Width | `float` | 0 to 1 | 0.001 | `0.004` | normalized | yes |  | Width of each line, centred on the squares' borders, in fractions of the picture's shorter side; 0 draws no lines, `size` or more fills everything. |
+| `color` | Color | `color` |  |  | `[1,1,1,1]` | color | yes |  | Line color, straight sRGB; its alpha is used, so lines can be translucent over `background`. |
+| `background` | Background | `color` |  |  | `[0,0,0,0]` | color | yes |  | Color between the lines, straight sRGB with alpha; transparent by default. |
+| `offset` | Offset | `vec2` |  |  | `[0,0]` | normalized | yes |  | Moves the pattern and its origin away from the picture's centre, in fractions of the picture's shorter side: positive x to the right, positive y down. |
+| `rotation` | Rotation | `float` | -3600 to 3600 | 1 | `0` | degrees | yes |  | Turns the pattern clockwise about its origin (the picture's centre moved by `offset`), in degrees; negative turns it counter-clockwise. |

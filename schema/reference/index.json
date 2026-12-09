@@ -2297,7 +2297,7 @@
               "also": [
                 "color-controls"
               ],
-              "summary": "Color Controls (Color).",
+              "summary": "Color Controls (Color): Grades the picture in linear light with exposure, white balance, contrast around middle gray and saturation, then encodes it back to sRGB.",
               "refers_to": []
             },
             {
@@ -2305,7 +2305,7 @@
               "also": [
                 "lut-3d"
               ],
-              "summary": "3D LUT (Color).",
+              "summary": "3D LUT (Color): Recolors the picture through a 3D lookup table, the .cube file given as its lut resource: each straight sRGB-encoded color is looked up with trilinear interpolation, colors outside the table's domain clamped to its edge.",
               "refers_to": []
             },
             {
@@ -2321,7 +2321,7 @@
               "also": [
                 "black-and-white"
               ],
-              "summary": "Black & White (Color).",
+              "summary": "Black & White (Color): Turns the picture gray from a weighted sum of its red, green and blue in linear light, clamped to 0..1 and encoded back to sRGB; the default weights are the BT.709 luminance.",
               "refers_to": []
             },
             {
@@ -2329,7 +2329,7 @@
               "also": [
                 "sepia"
               ],
-              "summary": "Sepia (Color).",
+              "summary": "Sepia (Color): Tones the picture warm brown with the common sepia matrix on sRGB-encoded values; white becomes a pale cream.",
               "refers_to": []
             },
             {
@@ -2337,7 +2337,7 @@
               "also": [
                 "duotone"
               ],
-              "summary": "Duotone (Color).",
+              "summary": "Duotone (Color): Recolors the picture with two colors: each pixel's gray (BT.709 luminance, sRGB-encoded) picks a color on a straight blend from `shadows` at black to `highlights` at white.",
               "refers_to": []
             },
             {
@@ -2345,7 +2345,7 @@
               "also": [
                 "gradient-map"
               ],
-              "summary": "Gradient Map (Color).",
+              "summary": "Gradient Map (Color): Recolors the picture through a three-color gradient: each pixel's gray (BT.709 luminance, sRGB-encoded) picks a color blended from `shadows` at black through `midtones` at `midpoint` to `highlights` at white.",
               "refers_to": []
             },
             {
@@ -2353,7 +2353,7 @@
               "also": [
                 "posterize"
               ],
-              "summary": "Posterize (Color).",
+              "summary": "Posterize (Color): Reduces the colors to flat bands by rounding each sRGB-encoded channel to the nearest of `levels` values.",
               "refers_to": []
             },
             {
@@ -2361,7 +2361,7 @@
               "also": [
                 "threshold"
               ],
-              "summary": "Threshold (Color).",
+              "summary": "Threshold (Color): Turns the picture pure black and white: pixels whose gray (BT.709 luminance, sRGB-encoded) is above `level` become white, the others black.",
               "refers_to": []
             },
             {
@@ -2369,7 +2369,7 @@
               "also": [
                 "levels"
               ],
-              "summary": "Levels (Color).",
+              "summary": "Levels (Color): Remaps tones on sRGB-encoded values, for all channels or one: the input range is stretched to 0..1, bent by a gamma and placed in the output range.",
               "refers_to": []
             },
             {
@@ -2377,7 +2377,7 @@
               "also": [
                 "hue-saturation"
               ],
-              "summary": "Hue/Saturation (Color).",
+              "summary": "Hue/Saturation (Color): Rotates hue and scales saturation in HSV on sRGB-encoded values, then mixes the result toward white or black.",
               "refers_to": []
             },
             {
@@ -2385,7 +2385,7 @@
               "also": [
                 "vibrance"
               ],
-              "summary": "Vibrance (Color).",
+              "summary": "Vibrance (Color): Raises or lowers saturation mostly in muted colors, protecting colors that are already strong; works on sRGB-encoded values around their BT.709 luminance.",
               "refers_to": []
             },
             {
@@ -2393,7 +2393,7 @@
               "also": [
                 "channel-mixer"
               ],
-              "summary": "Channel Mixer (Color).",
+              "summary": "Channel Mixer (Color): Rebuilds each output channel as a weighted sum of the input red, green and blue plus a constant, on sRGB-encoded values.",
               "refers_to": []
             },
             {
@@ -2401,7 +2401,7 @@
               "also": [
                 "lift-gamma-gain"
               ],
-              "summary": "Lift Gamma Gain (Color).",
+              "summary": "Lift Gamma Gain (Color): Grades shadows, midtones and highlights with three color wheels on sRGB-encoded values: lift raises the blacks, gamma bends the midtones, gain scales toward the whites.",
               "refers_to": []
             },
             {
@@ -2409,7 +2409,7 @@
               "also": [
                 "color-isolate"
               ],
-              "summary": "Color Isolate (Color).",
+              "summary": "Color Isolate (Color): Turns every color gray except hues near `hue`, for a color-pop look; nearly gray pixels are never kept.",
               "refers_to": []
             },
             {
@@ -2417,7 +2417,7 @@
               "also": [
                 "solarize"
               ],
-              "summary": "Solarize (Color).",
+              "summary": "Solarize (Color): Inverts every sRGB-encoded channel above `threshold` and leaves the rest, like a print exposed to light while developing.",
               "refers_to": []
             },
             {
@@ -2425,7 +2425,7 @@
               "also": [
                 "fill"
               ],
-              "summary": "Fill (Color).",
+              "summary": "Fill (Color): Paints the picture one flat color while keeping its alpha, so shapes and soft edges stay and only their color changes.",
               "refers_to": []
             },
             {
@@ -2433,7 +2433,7 @@
               "also": [
                 "chroma-key"
               ],
-              "summary": "Chroma Key (Keying).",
+              "summary": "Chroma Key (Keying): Makes pixels close to `key_color` transparent, for green and blue screens, comparing straight sRGB-encoded colors; edge pixels fade over `softness` and lose the screen's tint.",
               "refers_to": []
             },
             {
@@ -2441,7 +2441,7 @@
               "also": [
                 "luma-key"
               ],
-              "summary": "Luma Key (Keying).",
+              "summary": "Luma Key (Keying): Makes the dark or the bright parts of the picture transparent by their gray (BT.709 luminance, sRGB-encoded); colors are kept and only alpha falls.",
               "refers_to": []
             },
             {
@@ -2449,7 +2449,7 @@
               "also": [
                 "spill-suppress"
               ],
-              "summary": "Spill Suppress (Keying).",
+              "summary": "Spill Suppress (Keying): Removes the green or blue cast a screen leaves on a keyed subject: the screen's channel is held at most at the average of the other two, on sRGB-encoded values.",
               "refers_to": []
             },
             {
@@ -2457,7 +2457,7 @@
               "also": [
                 "alpha-adjust"
               ],
-              "summary": "Alpha Adjust (Keying).",
+              "summary": "Alpha Adjust (Keying): Applies levels to alpha alone: the alpha between `black` and `white` is stretched to fully transparent through fully opaque, curved by a gamma and optionally inverted.",
               "refers_to": []
             },
             {
@@ -2465,7 +2465,7 @@
               "also": [
                 "matte-choker"
               ],
-              "summary": "Matte Choker (Keying).",
+              "summary": "Matte Choker (Keying): Shrinks or spreads the edges of the picture's alpha by sampling a ring around each pixel; a spread edge takes the color of the pixels it grows from.",
               "refers_to": []
             },
             {
@@ -2473,7 +2473,7 @@
               "also": [
                 "set-matte"
               ],
-              "summary": "Set Matte (Keying).",
+              "summary": "Set Matte (Keying): Keeps the picture only where its matte input covers it, by the matte's alpha or luminance, like a track matte; color and alpha are scaled together.",
               "refers_to": []
             },
             {
@@ -2489,7 +2489,7 @@
               "also": [
                 "sharpen"
               ],
-              "summary": "Sharpen (Blur & Sharpen).",
+              "summary": "Sharpen (Blur & Sharpen): Sharpens fine detail by pushing each pixel's straight sRGB-encoded color away from the average of its four neighbours one project pixel away.",
               "refers_to": []
             },
             {
@@ -2497,7 +2497,7 @@
               "also": [
                 "directional-blur"
               ],
-              "summary": "Directional Blur (Blur & Sharpen).",
+              "summary": "Directional Blur (Blur & Sharpen): Blurs the picture along one straight line only, like motion blur, with a Gaussian spread in both directions along the line.",
               "refers_to": []
             },
             {
@@ -2505,7 +2505,7 @@
               "also": [
                 "radial-blur"
               ],
-              "summary": "Radial Blur (Blur & Sharpen).",
+              "summary": "Radial Blur (Blur & Sharpen): Blurs the picture outward from a centre (`zoom`) or around it (`spin`); the blur grows with distance from the centre and pixels at the centre stay sharp.",
               "refers_to": []
             },
             {
@@ -2513,7 +2513,7 @@
               "also": [
                 "unsharp-mask"
               ],
-              "summary": "Unsharp Mask (Blur & Sharpen).",
+              "summary": "Unsharp Mask (Blur & Sharpen): Sharpens the picture by pushing each pixel's straight sRGB-encoded color away from a Gaussian-blurred copy of the picture.",
               "refers_to": []
             },
             {
@@ -2521,7 +2521,7 @@
               "also": [
                 "tilt-shift"
               ],
-              "summary": "Tilt Shift (Blur & Sharpen).",
+              "summary": "Tilt Shift (Blur & Sharpen): Gives a miniature look: a straight band stays sharp and the picture blurs more and more with distance from it on both sides.",
               "refers_to": []
             },
             {
@@ -2529,7 +2529,7 @@
               "also": [
                 "lens-blur"
               ],
-              "summary": "Lens Blur (Blur & Sharpen).",
+              "summary": "Lens Blur (Blur & Sharpen): Blurs the picture over a round disc, like an out-of-focus camera lens, and can let bright spots bloom into bokeh discs.",
               "refers_to": []
             },
             {
@@ -2537,7 +2537,7 @@
               "also": [
                 "surface-blur"
               ],
-              "summary": "Surface Blur (Blur & Sharpen).",
+              "summary": "Surface Blur (Blur & Sharpen): Smooths flat areas such as skin or sky while keeping edges sharp: each pixel is averaged only with nearby pixels of similar color and alpha.",
               "refers_to": []
             },
             {
@@ -2545,7 +2545,7 @@
               "also": [
                 "vignette"
               ],
-              "summary": "Vignette (Stylize).",
+              "summary": "Vignette (Stylize): Darkens the picture toward its edges and corners by scaling its sRGB-encoded color down.",
               "refers_to": []
             },
             {
@@ -2553,7 +2553,7 @@
               "also": [
                 "glow"
               ],
-              "summary": "Glow (Stylize).",
+              "summary": "Glow (Stylize): Adds a soft glow around the bright parts: what each sRGB-encoded channel has above `threshold` is blurred and added back.",
               "refers_to": []
             },
             {
@@ -2561,7 +2561,7 @@
               "also": [
                 "film-grain"
               ],
-              "summary": "Film Grain (Stylize).",
+              "summary": "Film Grain (Stylize): Adds monochrome random grain over the picture, with a new pattern at every point in time.",
               "refers_to": []
             },
             {
@@ -2569,7 +2569,7 @@
               "also": [
                 "rgb-split"
               ],
-              "summary": "RGB Split (Stylize).",
+              "summary": "RGB Split (Stylize): Separates the red and blue channels into offset copies, like chromatic aberration; green stays in place.",
               "refers_to": []
             },
             {
@@ -2577,7 +2577,7 @@
               "also": [
                 "glitch"
               ],
-              "summary": "Glitch (Stylize).",
+              "summary": "Glitch (Stylize): Makes random horizontal rows of the picture jump sideways with their red and blue channels split apart, changing pattern over time like a damaged digital signal.",
               "refers_to": []
             },
             {
@@ -2585,7 +2585,7 @@
               "also": [
                 "crt"
               ],
-              "summary": "CRT (Stylize).",
+              "summary": "CRT (Stylize): Makes the picture look like an old tube screen: curved glass, scanlines, an aperture mask and darkened corners.",
               "refers_to": []
             },
             {
@@ -2593,7 +2593,7 @@
               "also": [
                 "vhs"
               ],
-              "summary": "VHS (Stylize).",
+              "summary": "VHS (Stylize): Makes the picture look like worn video tape: wobbling rows, a rolling tracking band that tears rows, color bleeding to the right and flickering grain, all moving over time.",
               "refers_to": []
             },
             {
@@ -2601,7 +2601,7 @@
               "also": [
                 "halftone"
               ],
-              "summary": "Halftone (Stylize).",
+              "summary": "Halftone (Stylize): Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre.",
               "refers_to": []
             },
             {
@@ -2609,7 +2609,7 @@
               "also": [
                 "emboss"
               ],
-              "summary": "Emboss (Stylize).",
+              "summary": "Emboss (Stylize): Turns the picture into a gray relief by comparing the brightness on either side of each pixel along one direction; the edges of transparent areas stand out too.",
               "refers_to": []
             },
             {
@@ -2617,7 +2617,7 @@
               "also": [
                 "edge-detect"
               ],
-              "summary": "Edge Detect (Stylize).",
+              "summary": "Edge Detect (Stylize): Draws the picture's edges as bright lines on black, using a Sobel filter that also finds the edges of transparent areas.",
               "refers_to": []
             },
             {
@@ -2625,7 +2625,7 @@
               "also": [
                 "drop-shadow"
               ],
-              "summary": "Drop Shadow (Stylize).",
+              "summary": "Drop Shadow (Stylize): Draws a blurred, offset copy of the picture's alpha in a solid color under the picture.",
               "refers_to": []
             },
             {
@@ -2633,7 +2633,7 @@
               "also": [
                 "outline"
               ],
-              "summary": "Outline (Stylize).",
+              "summary": "Outline (Stylize): Draws a solid stroke around the outside of the picture's visible shapes, under the picture, so it shows only where the picture is transparent.",
               "refers_to": []
             },
             {
@@ -2641,7 +2641,7 @@
               "also": [
                 "light-leak"
               ],
-              "summary": "Light Leak (Stylize).",
+              "summary": "Light Leak (Stylize): Screens two soft blobs of colored light over the picture that drift slowly over time, like light leaking into a film camera.",
               "refers_to": []
             },
             {
@@ -2649,7 +2649,7 @@
               "also": [
                 "letterbox"
               ],
-              "summary": "Letterbox (Stylize).",
+              "summary": "Letterbox (Stylize): Covers the picture outside a centred window of a given aspect ratio with solid bars, transparent areas included.",
               "refers_to": []
             },
             {
@@ -2657,7 +2657,7 @@
               "also": [
                 "oil-paint"
               ],
-              "summary": "Oil Paint (Stylize).",
+              "summary": "Oil Paint (Stylize): Repaints the picture in flat, painterly patches while keeping edges sharp, using a Kuwahara filter.",
               "refers_to": []
             },
             {
@@ -2665,7 +2665,7 @@
               "also": [
                 "pixelate"
               ],
-              "summary": "Pixelate (Distort).",
+              "summary": "Pixelate (Distort): Breaks the picture into flat blocks, each filled with the color at its centre, as squares or hexagons.",
               "refers_to": []
             },
             {
@@ -2673,7 +2673,7 @@
               "also": [
                 "crop"
               ],
-              "summary": "Crop (Distort).",
+              "summary": "Crop (Distort): Cuts the picture's sides away to transparent, with a soft edge along each cut; the picture does not move or scale.",
               "refers_to": []
             },
             {
@@ -2681,7 +2681,7 @@
               "also": [
                 "mirror"
               ],
-              "summary": "Mirror (Distort).",
+              "summary": "Mirror (Distort): Reflects one half of the picture onto the other, making it symmetric about its vertical or horizontal centre line.",
               "refers_to": []
             },
             {
@@ -2689,7 +2689,7 @@
               "also": [
                 "swirl"
               ],
-              "summary": "Swirl (Distort).",
+              "summary": "Swirl (Distort): Twists the picture around a centre: most at the centre, easing smoothly to nothing at `radius`.",
               "refers_to": []
             },
             {
@@ -2697,7 +2697,7 @@
               "also": [
                 "bulge"
               ],
-              "summary": "Bulge (Distort).",
+              "summary": "Bulge (Distort): Magnifies or pinches the picture inside a circle around a centre, returning smoothly to normal at `radius`.",
               "refers_to": []
             },
             {
@@ -2705,7 +2705,7 @@
               "also": [
                 "wave-warp"
               ],
-              "summary": "Wave Warp (Distort).",
+              "summary": "Wave Warp (Distort): Bends the picture with a sine wave travelling in one direction, shifting pixels across it.",
               "refers_to": []
             },
             {
@@ -2713,7 +2713,7 @@
               "also": [
                 "ripple"
               ],
-              "summary": "Ripple (Distort).",
+              "summary": "Ripple (Distort): Sends circular ripples out of a centre, pushing pixels toward and away from it, fading with distance.",
               "refers_to": []
             },
             {
@@ -2721,7 +2721,7 @@
               "also": [
                 "lens-distortion"
               ],
-              "summary": "Lens Distortion (Distort).",
+              "summary": "Lens Distortion (Distort): Bends the picture about its centre like a camera lens (the Brown-Conrady radial model), as barrel or pincushion distortion, then zooms it.",
               "refers_to": []
             },
             {
@@ -2729,7 +2729,7 @@
               "also": [
                 "polar-coordinates"
               ],
-              "summary": "Polar Coordinates (Distort).",
+              "summary": "Polar Coordinates (Distort): Wraps the picture around its centre into a disc, or unwraps a disc into a rectangle, by swapping rectangular and polar coordinates.",
               "refers_to": []
             },
             {
@@ -2737,7 +2737,7 @@
               "also": [
                 "offset"
               ],
-              "summary": "Offset (Distort).",
+              "summary": "Offset (Distort): Shifts the picture across the frame; what moves out on one side comes back per `edge`, by default wrapping in from the opposite side.",
               "refers_to": []
             },
             {
@@ -2745,7 +2745,7 @@
               "also": [
                 "corner-pin"
               ],
-              "summary": "Corner Pin (Distort).",
+              "summary": "Corner Pin (Distort): Warps the picture in perspective so its four corners land on four chosen points; everything outside the resulting shape is transparent.",
               "refers_to": []
             },
             {
@@ -2753,7 +2753,7 @@
               "also": [
                 "shake"
               ],
-              "summary": "Shake (Distort).",
+              "summary": "Shake (Distort): Moves, turns and zooms the whole picture by smooth random noise, like a handheld camera; every pixel moves alike.",
               "refers_to": []
             },
             {
@@ -2761,7 +2761,7 @@
               "also": [
                 "turbulent-displace"
               ],
-              "summary": "Turbulent Displace (Distort).",
+              "summary": "Turbulent Displace (Distort): Warps the picture with fractal noise, moving each pixel by its own random offset, like heat haze.",
               "refers_to": []
             },
             {
@@ -2769,7 +2769,7 @@
               "also": [
                 "displacement-map"
               ],
-              "summary": "Displacement Map (Distort).",
+              "summary": "Displacement Map (Distort): Moves each pixel by two channels of the `map` input, read at the same place in the frame; a value of 0.5 moves nothing.",
               "refers_to": []
             },
             {
@@ -2777,7 +2777,7 @@
               "also": [
                 "kaleidoscope"
               ],
-              "summary": "Kaleidoscope (Distort).",
+              "summary": "Kaleidoscope (Distort): Repeats one wedge of the picture around a centre, every other copy mirrored, like a kaleidoscope; neighbouring copies meet without seams.",
               "refers_to": []
             },
             {
@@ -2785,7 +2785,7 @@
               "also": [
                 "tile"
               ],
-              "summary": "Tile (Distort).",
+              "summary": "Tile (Distort): Repeats the picture in a grid of scaled-down copies, one centred on the frame's centre.",
               "refers_to": []
             }
           ]
@@ -3793,7 +3793,7 @@
               "also": [
                 "fractal-noise"
               ],
-              "summary": "Fractal Noise (Noise).",
+              "summary": "Fractal Noise (Noise): Draws opaque grey fractal noise as sRGB-encoded values, summing up to `complexity` layers of smooth value noise, each finer and weaker than the one before.",
               "refers_to": []
             },
             {
@@ -3801,7 +3801,7 @@
               "also": [
                 "cellular-noise"
               ],
-              "summary": "Cellular Noise (Noise).",
+              "summary": "Cellular Noise (Noise): Draws opaque grey cellular (Worley) noise as sRGB-encoded values: one random point per cell, shaded by the distance to the nearest points or flat per cell.",
               "refers_to": []
             },
             {
@@ -3809,7 +3809,7 @@
               "also": [
                 "checkerboard"
               ],
-              "summary": "Checkerboard (Patterns).",
+              "summary": "Checkerboard (Patterns): Draws an antialiased checkerboard of `color_a` and `color_b` squares, a square corner at the pattern's origin.",
               "refers_to": []
             },
             {
@@ -3817,7 +3817,7 @@
               "also": [
                 "grid"
               ],
-              "summary": "Grid (Patterns).",
+              "summary": "Grid (Patterns): Draws an antialiased grid of `color` lines over `background`, one line crossing at the pattern's origin.",
               "refers_to": []
             }
           ]
