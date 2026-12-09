@@ -341,3 +341,75 @@ export const videoImportCases = new Set([
   "frame-mix-slowed",
   "presentation-cache-resize",
 ]);
+
+export const isolatedCases = new Set([
+  "gpu-reset-ladder",
+  "export-survives-frozen-page",
+  "webgl-context-loss",
+  "webgl-worker-recovery",
+  "webgl-worker-lost-calls",
+]);
+
+export const serialCases = new Set([
+  "cpu-worker-host-1080p",
+  "cpu-grid-1080p",
+  "audio-clock-tracking",
+  "audio-clock-tracking-other-rate",
+  "sha256-blob-yields",
+  "preview-every-animation-frame",
+  "editor-audio-lane-failure",
+  "decoder-cursor-budget",
+  "plan-budget",
+  "wasm-memory-bound",
+  "wasm-rolling-audio-memory",
+  "heavy-effect-split",
+  "split-frame-rejected-submission",
+  "extension-svg-budgets",
+  "audio-worklet-high-rate",
+  "audio-store-capacity",
+  "export-cancel-during-finish",
+]);
+
+export const fastTierExcluded = new Set([
+  "cpu-worker-host-1080p",
+  "cpu-grid-1080p",
+  "safari-sim-quality-silent",
+  "safari-sim-aac-priming",
+  "safari-sim-aac-rate",
+  "safari-sim-frame-layout",
+  "safari-sim-decode-order",
+]);
+
+export const fastTierShortAudioCases = new Set([
+  "audio-clock-tracking",
+  "audio-clock-tracking-other-rate",
+]);
+
+/**
+ * Splits `names` into the three scheduling buckets while preserving relative order inside each.
+ *
+ * @param {string[]} names
+ * @returns {{ pooled: string[], serial: string[], isolated: string[] }}
+ */
+export function classifyCases(names) {
+  /** @type {string[]} */
+  const pooled = [];
+  /** @type {string[]} */
+  const serial = [];
+  /** @type {string[]} */
+  const isolated = [];
+  for (const name of names) {
+    if (
+      isolatedCases.has(name) ||
+      Object.hasOwn(pageDrivers, name) ||
+      caseLaunch[name]?.domainBlocking3d === true
+    ) {
+      isolated.push(name);
+    } else if (serialCases.has(name) || Object.hasOwn(perfCases, name)) {
+      serial.push(name);
+    } else {
+      pooled.push(name);
+    }
+  }
+  return { pooled, serial, isolated };
+}

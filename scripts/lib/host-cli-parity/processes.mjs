@@ -4,7 +4,33 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { harnessTiming } from "../test-report.mjs";
 import { root } from "./fixtures.mjs";
+
+/**
+ * Runs one parity subcheck and emits a timed `ok` or `FAIL` line for `test-report.mjs`.
+ *
+ * @template T
+ * @param {string} name
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export async function runSubcheck(name, fn) {
+  const started = performance.now();
+  try {
+    const value = await fn();
+    process.stdout.write(
+      `ok ${name}${harnessTiming(performance.now() - started)}\n`,
+    );
+    return value;
+  } catch (error) {
+    const reason = String(error?.message ?? error).split("\n")[0];
+    process.stdout.write(
+      `FAIL ${name}: ${reason}${harnessTiming(performance.now() - started)}\n`,
+    );
+    throw error;
+  }
+}
 
 /** @returns {Promise<void>} */
 export function run(command, args, environment = {}) {

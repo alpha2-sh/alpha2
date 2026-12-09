@@ -92,12 +92,30 @@ report(result);
 
 /**
  * @param {NonNullable<ReturnType<import("./browser-page.mjs").browserForRun>>} browser
- * @param {{ engineModule?: string, env?: NodeJS.ProcessEnv }} [options]
+ * @param {{ engineModule?: string, env?: NodeJS.ProcessEnv,
+ *   session?: import("./browser-page.mjs").BrowserSession, url?: string }} [options]
  */
 export async function probeBrowser(
   browser,
-  { engineModule, env = process.env } = {},
+  { engineModule, env = process.env, session, url: probeUrl } = {},
 ) {
+  let version = "";
+  const runProbe = async (/** @type {string} */ targetUrl) => {
+    const pageOptions = {
+      timeoutMs: 60_000,
+      onBrowser: (found) => {
+        version =
+          found.product?.replace(/^[^/]*\//, "") ?? found.browserVersion ?? "";
+      },
+    };
+    const encoded =
+      session !== undefined
+        ? await session.runPage(targetUrl, pageOptions)
+        : await runBrowserPage(browser, targetUrl, pageOptions);
+    const page = JSON.parse(decodeURIComponent(encoded));
+    return { ...page, browser: browserSettings(browser, version, env) };
+  };
+  if (probeUrl !== undefined) return runProbe(probeUrl);
   const server = createServer(async (request, response) => {
     if (
       !fromThisMachine(
@@ -139,26 +157,11 @@ export async function probeBrowser(
   await /** @type {Promise<void>} */ (
     new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen))
   );
-  let version = "";
   try {
     const { port } = /** @type {import("node:net").AddressInfo} */ (
       server.address()
     );
-    const encoded = await runBrowserPage(
-      browser,
-      `http://127.0.0.1:${port}/__probe`,
-      {
-        timeoutMs: 60_000,
-        onBrowser: (found) => {
-          version =
-            found.product?.replace(/^[^/]*\//, "") ??
-            found.browserVersion ??
-            "";
-        },
-      },
-    );
-    const page = JSON.parse(decodeURIComponent(encoded));
-    return { ...page, browser: browserSettings(browser, version, env) };
+    return await runProbe(`http://127.0.0.1:${port}/__probe`);
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose));
   }
@@ -266,6 +269,7 @@ export async function probeRun(harness, browser, options = {}) {
   try {
     report = await probeBrowser(browser, options);
   } catch (error) {
+    await options.session?.close().catch(() => {});
     process.stdout.write(`FAIL browser could not start: ${error.message}\n`);
     process.exit(1);
   }

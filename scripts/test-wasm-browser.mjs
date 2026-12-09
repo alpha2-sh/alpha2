@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 
-// Browser-only wasm cases (scripts/lib/wasm-browser/); run `npm run build` first. `--browser
-// edge|safari|firefox` overrides Chrome, `--case <name>` selects one case (perf cases run only
-// this way), and `--serve[=port]` serves pages for manual runs.
+// Usage: test-wasm-browser.mjs [--browser B] [--case C] [--filter RE] [--tier T] [--shard i/N]
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
@@ -10,8 +8,12 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 
-import { browserForRun, runBrowserPage } from "./lib/browser-page.mjs";
-import { probeRun } from "./lib/browser-probe.mjs";
+import {
+  browserForRun,
+  openBrowserSession,
+  runBrowserPage,
+} from "./lib/browser-page.mjs";
+import { probePage, probeRun } from "./lib/browser-probe.mjs";
 import { recordSkip, virtualMachineEncoderStall } from "./lib/capabilities.mjs";
 import {
   runWithGpuProcessRerun,
@@ -30,23 +32,37 @@ import {
 import { IMPORTS, page } from "./lib/wasm-browser/page.mjs";
 import { prepackedPlugin } from "./lib/prepacked-plugins.mjs";
 import { harnessTiming } from "./lib/test-report.mjs";
-import { runCases } from "./lib/wasm-browser/run-cases.mjs";
+import {
+  caseQuery,
+  DEFAULT_RECYCLE_EVERY,
+  parseWasmBrowserArgs,
+  resolveConcurrency,
+  runScheduledCases,
+  selectCases,
+} from "./lib/wasm-browser/run-cases.mjs";
 
 const root = resolve(import.meta.dirname, "..");
 const args = process.argv.slice(2);
-const only = args.includes("--case") ? args[args.indexOf("--case") + 1] : null;
-const serveArgument = args.find((arg) => arg.startsWith("--serve"));
-const servePort =
-  serveArgument === undefined ? null : Number(serveArgument.split("=")[1] ?? 0);
+let parsed;
+let selection;
+try {
+  parsed = parseWasmBrowserArgs(args);
+  selection = selectCases(parsed);
+} catch (error) {
+  process.stdout.write(`FAIL ${error.message}\n`);
+  process.exit(1);
+}
+const { servePort, tier, shard, noReuse } = parsed;
+const { buckets, names, preShardCount } = selection;
 
-const names =
-  only === null
-    ? Object.keys(cases)
-    : [...Object.keys(cases), ...Object.keys(perfCases)].filter(
-        (name) => name === only,
-      );
 if (names.length === 0) {
-  process.stdout.write(`FAIL no case named ${only}\n`);
+  if (shard !== null && preShardCount > 0) {
+    process.stdout.write(
+      `ok shard ${shard.index}/${shard.count} has none of the ${preShardCount} case(s)\n`,
+    );
+    process.exit(0);
+  }
+  process.stdout.write("FAIL no cases matched the requested filter\n");
   process.exit(1);
 }
 
@@ -154,6 +170,13 @@ const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? "/", "http://localhost");
   response.setHeader("cross-origin-opener-policy", "same-origin");
   response.setHeader("cross-origin-embedder-policy", "require-corp");
+  if (url.pathname === "/__probe") {
+    response.setHeader("content-type", "text/html; charset=utf-8");
+    response.end(
+      probePage({ engineModule: "/packages/js/alpha2/wasm/alpha2_wasm.js" }),
+    );
+    return;
+  }
   const name = url.pathname.slice(1);
   const body = Object.hasOwn(cases, name)
     ? cases[name]
@@ -245,43 +268,122 @@ if (servePort !== null) {
 }
 let failures = 0;
 const skipped = [];
+const activeBrowser =
+  /** @type {import("./lib/browser-page.mjs").PageBrowser} */ (browser);
+const concurrency = resolveConcurrency(
+  activeBrowser,
+  parsed.concurrency,
+  noReuse,
+);
+const useShared =
+  !noReuse && (buckets.pooled.length > 0 || buckets.serial.length > 0);
+const multiWebDriver = activeBrowser.kind === "webdriver" && concurrency > 1;
+/** @type {import("./lib/browser-page.mjs").BrowserSession | null} */
+let sharedSession = null;
+/** @type {Promise<import("./lib/browser-page.mjs").BrowserSession> | null} */
+let openingSession = null;
+/** @type {import("./lib/browser-page.mjs").BrowserSession[]} */
+const idleWebDrivers = [];
+/** @type {Set<import("./lib/browser-page.mjs").BrowserSession>} */
+const allWebDrivers = new Set();
+
+const ensureSharedSession = async () => {
+  if (sharedSession !== null) return sharedSession;
+  if (openingSession === null) {
+    openingSession = openBrowserSession(activeBrowser).then(
+      (opened) => {
+        sharedSession = opened;
+        openingSession = null;
+        return opened;
+      },
+      (error) => {
+        openingSession = null;
+        throw error;
+      },
+    );
+  }
+  return openingSession;
+};
+
+const closeSharedSessions = async () => {
+  if (openingSession !== null) await openingSession.catch(() => {});
+  const sessions = [
+    ...(sharedSession === null ? [] : [sharedSession]),
+    ...allWebDrivers,
+  ];
+  sharedSession = null;
+  idleWebDrivers.length = 0;
+  allWebDrivers.clear();
+  await Promise.all(sessions.map((session) => session.close().catch(() => {})));
+};
+
+const withWebDriverWorker = async (run) => {
+  let worker = idleWebDrivers.pop();
+  if (worker === undefined) {
+    worker = await openBrowserSession(activeBrowser);
+    allWebDrivers.add(worker);
+  }
+  try {
+    return await run(worker);
+  } finally {
+    if (allWebDrivers.has(worker)) idleWebDrivers.push(worker);
+  }
+};
+
 try {
   const address = server.address();
   if (typeof address !== "object" || address === null)
     throw new Error("missing server address");
-  await probeRun("wasm-browser", browser, {
-    engineModule: "/packages/js/alpha2/wasm/alpha2_wasm.js",
-  });
+  const probeUrl = `http://127.0.0.1:${address.port}/__probe`;
+  if (useShared) {
+    let initial;
+    try {
+      initial = await ensureSharedSession();
+    } catch (error) {
+      process.stdout.write(`FAIL browser could not start: ${error.message}\n`);
+      process.exit(1);
+    }
+    await probeRun("wasm-browser", activeBrowser, {
+      engineModule: "/packages/js/alpha2/wasm/alpha2_wasm.js",
+      session: initial,
+      url: probeUrl,
+    });
+    if (initial.tainted) await closeSharedSessions();
+  } else {
+    await probeRun("wasm-browser", activeBrowser, {
+      engineModule: "/packages/js/alpha2/wasm/alpha2_wasm.js",
+      url: probeUrl,
+    });
+  }
   /** @type {Map<string, number>} */
   const started = new Map();
-  const runPage = (name) => {
+  const pageUrl = (name) =>
+    `http://127.0.0.1:${address.port}/${name}${caseQuery(name, tier, process.env.ALPHA2_CASE_QUERY ?? "")}`;
+  const pageTimeout = (name) =>
+    Number(
+      process.env.ALPHA2_CASE_TIMEOUT_MS ??
+        (Object.hasOwn(perfCases, name)
+          ? 600_000
+          : (caseLaunch[name]?.timeoutMs ?? 60_000)),
+    );
+
+  const runIsolatedCase = (name) => {
     started.set(name, performance.now());
     return runWithGpuProcessRerun(
       async () => {
         let gpuProcess;
         try {
-          const encoded = await runBrowserPage(
-            /** @type {import("./lib/browser-page.mjs").PageBrowser} */ (
-              browser
-            ),
-            `http://127.0.0.1:${address.port}/${name}${process.env.ALPHA2_CASE_QUERY ?? ""}`,
-            {
-              // A perf case exports for minutes on a slow GPU.
-              timeoutMs: Number(
-                process.env.ALPHA2_CASE_TIMEOUT_MS ??
-                  (Object.hasOwn(perfCases, name)
-                    ? 600_000
-                    : (caseLaunch[name]?.timeoutMs ?? 60_000)),
-              ),
-              ...(Object.hasOwn(pageDrivers, name)
-                ? { onPage: pageDrivers[name] }
-                : {}),
-              ...(caseLaunch[name]?.domainBlocking3d
-                ? { domainBlocking3d: true }
-                : {}),
-              onGpuProcess: (record) => (gpuProcess = record),
-            },
-          );
+          const encoded = await runBrowserPage(activeBrowser, pageUrl(name), {
+            // A perf case exports for minutes on a slow GPU.
+            timeoutMs: pageTimeout(name),
+            ...(Object.hasOwn(pageDrivers, name)
+              ? { onPage: pageDrivers[name] }
+              : {}),
+            ...(caseLaunch[name]?.domainBlocking3d
+              ? { domainBlocking3d: true }
+              : {}),
+            onGpuProcess: (record) => (gpuProcess = record),
+          });
           return {
             result: JSON.parse(decodeURIComponent(encoded)),
             gpuProcess,
@@ -294,12 +396,45 @@ try {
       caseLaunch[name]?.gpuProcessExits,
     );
   };
+
+  const runSharedCase = (name, allowMultiWebDriver) => {
+    started.set(name, performance.now());
+    let attempt = 0;
+    return runWithGpuProcessRerun(async () => {
+      attempt += 1;
+      let gpuProcess;
+      try {
+        const options = {
+          timeoutMs: pageTimeout(name),
+          onGpuProcess: (record) => (gpuProcess = record),
+        };
+        const encoded =
+          attempt > 1
+            ? await runBrowserPage(activeBrowser, pageUrl(name), options)
+            : allowMultiWebDriver && multiWebDriver
+              ? await withWebDriverWorker((worker) =>
+                  worker.runPage(pageUrl(name), options),
+                )
+              : await (
+                  await ensureSharedSession()
+                ).runPage(pageUrl(name), options);
+        return {
+          result: JSON.parse(decodeURIComponent(encoded)),
+          gpuProcess,
+        };
+      } catch (error) {
+        return { error, gpuProcess };
+      }
+    }, caseLaunch[name]?.gpuProcessExits);
+  };
+
   const report = (name, outcome) => {
     const timing = started.has(name)
       ? harnessTiming(
           performance.now() - /** @type {number} */ (started.get(name)),
         )
       : "";
+    started.delete(name);
     const stalled =
       outcome.ok === true ? null : virtualMachineEncoderStall(outcome);
     const result =
@@ -339,10 +474,33 @@ try {
       );
     }
   };
-  const stopped = await runCases(names, runPage, report);
+  const stopped = noReuse
+    ? await runScheduledCases(
+        { isolated: names, concurrency: 1, recycleEvery: 0 },
+        { runIsolated: runIsolatedCase, report },
+      )
+    : await runScheduledCases(
+        {
+          pooled: buckets.pooled,
+          serial: buckets.serial,
+          isolated: buckets.isolated,
+          concurrency,
+          recycleEvery: DEFAULT_RECYCLE_EVERY,
+        },
+        {
+          runPooled: (name) => runSharedCase(name, true),
+          runSerial: (name) => runSharedCase(name, false),
+          runIsolated: runIsolatedCase,
+          recycle: closeSharedSessions,
+          closeShared: closeSharedSessions,
+          isTainted: () => sharedSession?.tainted === true,
+          report,
+        },
+      );
   for (const line of stopped) process.stdout.write(`${line}\n`);
   if (stopped.length > 0) failures += 1;
 } finally {
+  await closeSharedSessions();
   await new Promise((resolveClose) => server.close(resolveClose));
 }
 process.stdout.write(skippedCasesSummary(skipped));

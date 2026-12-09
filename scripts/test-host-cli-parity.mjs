@@ -1,35 +1,62 @@
-// Native outputs must match byte for byte across CLI, `serve`, the Python client and decode
-// concurrency, and the packaged browser engine must draw what the native one does. Checks are in
-// scripts/lib/host-cli-parity/.
+// Usage: node scripts/test-host-cli-parity.mjs [--browser <name>] [--release] [--skip-build]
 
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { browserForRun } from "./lib/browser-page.mjs";
+import { browserForRun, openBrowserSession } from "./lib/browser-page.mjs";
 import { probeRun } from "./lib/browser-probe.mjs";
 import { reportSkippedBrowser } from "./lib/chrome-cdp.mjs";
 import { browserChecks } from "./lib/host-cli-parity/browser-checks.mjs";
+import { openParityServer } from "./lib/host-cli-parity/browser-server.mjs";
 import { projectPath } from "./lib/host-cli-parity/fixtures.mjs";
 import { nativeFrames } from "./lib/host-cli-parity/native-frames.mjs";
 import { nativeOutputChecks } from "./lib/host-cli-parity/native-outputs.mjs";
 import { pythonClientCheck } from "./lib/host-cli-parity/python-client.mjs";
 
 async function main() {
-  const browser = browserForRun({ argv: process.argv.slice(2) });
-  if (browser !== null)
-    await probeRun("host-parity", browser, {
-      engineModule: "/packages/js/alpha2/wasm/alpha2_wasm.js",
-    });
+  const argv = process.argv.slice(2);
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--release" || arg === "--skip-build") continue;
+    if (arg === "--browser") {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--browser=")) continue;
+    throw new Error(`unknown argument ${JSON.stringify(arg)}`);
+  }
+  const browser = browserForRun({ argv });
+  const parityServer = browser === null ? null : await openParityServer();
+  let session = null;
   const scratch = await mkdtemp(join(tmpdir(), "alpha2-host-parity-"));
   const project = JSON.parse(await readFile(projectPath, "utf8"));
   let pythonChecked;
   try {
+    if (browser !== null && parityServer !== null) {
+      try {
+        session = await openBrowserSession(browser);
+      } catch (error) {
+        process.stdout.write(
+          `FAIL browser could not start: ${error.message}\n`,
+        );
+        process.exit(1);
+      }
+      await probeRun("host-parity", browser, {
+        engineModule: "/packages/js/alpha2/wasm/alpha2_wasm.js",
+        session,
+        url: parityServer.probeUrl,
+      });
+    }
     const cliOutput = await nativeOutputChecks(scratch, project);
     pythonChecked = await pythonClientCheck(scratch, cliOutput);
     const frames = await nativeFrames(scratch, cliOutput);
-    if (browser !== null) await browserChecks(browser, frames);
+    if (browser !== null && parityServer !== null && session !== null) {
+      await browserChecks(browser, frames, { session, server: parityServer });
+    }
   } finally {
+    await session?.close();
+    await parityServer?.close();
     await rm(scratch, { recursive: true, force: true });
   }
   if (!pythonChecked)
