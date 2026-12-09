@@ -209,6 +209,38 @@ impl CpuImage {
         }
     }
 
+    pub(crate) fn kept_within(
+        self: &Arc<Self>,
+        keep: PixelBox,
+        pool: &Arc<FramePool>,
+    ) -> Arc<Self> {
+        let bounds = self.bounds.intersect(keep);
+        if bounds == self.bounds {
+            return Arc::clone(self);
+        }
+        if bounds.is_empty() {
+            return Arc::new(Self::transparent(self.size));
+        }
+        let rows = (0..bounds.height as usize).map(|row| {
+            let start = (bounds.y - self.bounds.y) as usize + row;
+            start * self.bounds.width as usize + (bounds.x - self.bounds.x) as usize
+        });
+        let width = bounds.width as usize;
+        Arc::new(match &self.pixels {
+            Pixels::Half(pixels) => {
+                let mut kept = pool.take(bounds.pixels());
+                for (line, start) in kept.chunks_mut(width).zip(rows) {
+                    line.copy_from_slice(&pixels[start..start + width]);
+                }
+                Self::pooled(self.size, bounds, kept, pool)
+            }
+            Pixels::Unorm8(pixels) => {
+                let kept = rows.flat_map(|start| pixels[start..start + width].iter().copied());
+                Self::new(self.size, bounds, Pixels::Unorm8(kept.collect()))
+            }
+        })
+    }
+
     /// Packed RGBA8 rounded to nearest, as [`crate::Renderer::read_rgba8`] reads a texture.
     #[must_use]
     pub fn read_rgba8(&self) -> Vec<u8> {

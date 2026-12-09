@@ -240,6 +240,7 @@ fn fixture_requests_match_the_pinned_rasters() {
                         Some("block") => BoxExtent::Block,
                         _ => BoxExtent::Line,
                     },
+                    ..TextBackground::padded([0; 4], 0.0)
                 }
             }),
             font_family: request["fontFamily"].as_str().map(Into::into),

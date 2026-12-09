@@ -138,17 +138,10 @@ fn a_caption_look_is_held_to_its_limits() {
     use crate::{CaptionCue, Captions, TextStyle};
 
     fn stroke(width: f32) -> crate::TextStroke {
-        crate::TextStroke {
-            color: crate::Rgba::new(0.0, 0.0, 0.0, 1.0),
-            width,
-        }
+        crate::TextStroke::new(crate::Rgba::new(0.0, 0.0, 0.0, 1.0), width)
     }
     fn shadow(offset: crate::Vec2, blur: f32) -> crate::TextShadow {
-        crate::TextShadow {
-            color: crate::Rgba::new(0.0, 0.0, 0.0, 1.0),
-            offset,
-            blur,
-        }
+        crate::TextShadow::new(crate::Rgba::new(0.0, 0.0, 0.0, 1.0), offset, blur)
     }
 
     let mut project = project();
@@ -240,9 +233,12 @@ fn styled_captions(
 
 fn red() -> crate::TextStylePatch {
     crate::TextStylePatch {
-        fill: Some(crate::Paint::Solid {
-            color: crate::Rgba::new(1.0, 0.0, 0.0, 1.0),
-        }),
+        fill: Some(
+            crate::Paint::Solid {
+                color: crate::Rgba::new(1.0, 0.0, 0.0, 1.0),
+            }
+            .into(),
+        ),
         ..crate::TextStylePatch::default()
     }
 }
@@ -273,10 +269,7 @@ fn cue_style_resolves_by_name_then_speaker_then_base() {
 
 #[test]
 fn a_patch_replaces_whole_lists() {
-    let stroke = |width| crate::TextStroke {
-        color: crate::Rgba::new(0.0, 0.0, 0.0, 1.0),
-        width,
-    };
+    let stroke = |width| crate::TextStroke::new(crate::Rgba::new(0.0, 0.0, 0.0, 1.0), width);
     let base = crate::TextStyle {
         strokes: vec![stroke(0.05), stroke(0.1)],
         ..crate::TextStyle::default()
@@ -287,13 +280,10 @@ fn a_patch_replaces_whole_lists() {
         ..crate::TextStylePatch::default()
     }
     .apply(&crate::TextStyle {
-        background: Some(crate::TextBackground {
-            color: crate::Rgba::new(0.0, 0.0, 0.0, 0.5),
-            padding: crate::TextInsets::all(0.2),
-            radius: 0.0,
-            border: None,
-            extent: crate::TextBoxExtent::Line,
-        }),
+        background: Some(crate::TextBackground::padded(
+            crate::Rgba::new(0.0, 0.0, 0.0, 0.5),
+            0.2,
+        )),
         ..base.clone()
     });
     assert_eq!(patched.strokes, vec![stroke(0.2)]);

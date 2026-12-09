@@ -35,7 +35,7 @@ pub const PINNED_GRAPH_HASH: u64 = 2_317_355_044_482_758_383;
 pub const PINNED_BLUR_AND_STROKE_HASH: u64 = 12_577_264_159_863_466_608;
 
 /// [`project_hash`] on linux-x64.
-pub const PINNED_PROJECT_HASH: u64 = 7_679_221_216_381_935_669;
+pub const PINNED_PROJECT_HASH: u64 = 5_228_756_553_623_740_176;
 
 /// [`text_fit_hash`] on linux-x64.
 pub const PINNED_TEXT_FIT_HASH: u64 = 13_886_038_456_557_030_929;
@@ -71,7 +71,7 @@ const RICH_TEXT_FONTS: [(&str, &[u8]); 4] = [
 pub const RICH_TEXT_TIMES: [i64; 3] = [0, 30_000, 90_000];
 
 /// [`text_selectors_hash`] on linux-x64.
-pub const PINNED_TEXT_SELECTORS_HASH: u64 = 3_703_918_625_143_339_602;
+pub const PINNED_TEXT_SELECTORS_HASH: u64 = 7_030_449_797_824_952_159;
 
 /// Text generators whose animators select units in eased, ordered and patterned ways.
 pub const TEXT_SELECTORS_PROJECT_JSON: &str =

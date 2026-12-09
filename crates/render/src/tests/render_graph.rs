@@ -27,7 +27,7 @@ fn render_graph_unifies_transition_effect_and_composition_nodes() {
             resources: Vec::new(),
         wgsl_body: "fn transition(uv: vec2f) -> vec4f { return mix(from_color(uv), to_color(uv), progress()); }".into(),
         tier_min: CapabilityTier::TierB,
-        license: Some("MIT".into()),
+        license: Some("MIT".into()), description: None,
     }))
     .expect("crossfade compiles");
 

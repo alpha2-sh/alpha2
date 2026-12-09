@@ -225,7 +225,9 @@ pub fn evaluate_geometry(
         },
         ShapeGeometry::Ellipse(geometry) => ellipse(geometry, time, aspect, context),
         ShapeGeometry::Polystar(geometry) => polystar(geometry, time, aspect, context),
-        ShapeGeometry::Path(geometry) => path(geometry, time),
+        ShapeGeometry::Path(geometry) => {
+            EvaluatedGeometry::Path(Arc::new(crate::sample_path_at(geometry, time, context)))
+        }
     }
 }
 

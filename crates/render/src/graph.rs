@@ -43,6 +43,8 @@ pub enum RenderNodeKind {
     Sum,
     /// A vector scene: fills drawn from tile coverage.
     Vector,
+    /// A node's result kept inside a rectangle of pixels.
+    Bounded,
 }
 
 /// Named images an effect node samples besides its source, sorted by name, one node per name.
@@ -161,6 +163,10 @@ pub(crate) enum RenderNode<'a> {
     },
     Vector {
         scene: std::sync::Arc<alpha2_geometry::VectorScene>,
+    },
+    Bounded {
+        source: RenderNodeId,
+        bounds: crate::composite::PixelRect,
     },
 }
 
@@ -574,6 +580,31 @@ impl<'a> RenderGraph<'a> {
         Ok(self.push(RenderNode::Sum { source, placements }, key, stable))
     }
 
+    /// Adds `source` kept inside `bounds` (graph pixels, clamped to the graph); every pixel outside
+    /// is transparent.
+    ///
+    /// The GPU then stores only `bounds` while composite layers alone read the node, so a
+    /// picture that covers a small part of the canvas holds its own size, not the canvas.
+    ///
+    /// # Errors
+    /// [`GraphError::InvalidDependency`] unless `source` is earlier, or
+    /// [`GraphError::SourceOutput`] when `source` is a source node.
+    pub fn add_bounded(
+        &mut self,
+        source: RenderNodeId,
+        bounds: alpha2_geometry::IRect,
+    ) -> Result<RenderNodeId, GraphError> {
+        self.validate_dependency(source)?;
+        if matches!(self.nodes[source.index], RenderNode::Source(_)) {
+            return Err(GraphError::SourceOutput);
+        }
+        let bounds = crate::composite::PixelRect::clamped(bounds, self.size);
+        let key =
+            crate::graph_cache::bounded_cache_key(self.size, self.cache_keys[source.index], bounds);
+        let stable = self.stable[source.index];
+        Ok(self.push(RenderNode::Bounded { source, bounds }, key, stable))
+    }
+
     /// Selects the graph result.
     ///
     /// # Errors
@@ -714,6 +745,7 @@ impl RenderNodeKind {
             Self::Composite => "composite",
             Self::Sum => "sum",
             Self::Vector => "vector",
+            Self::Bounded => "bounded",
         }
     }
 }
@@ -728,6 +760,7 @@ impl RenderNode<'_> {
             Self::Composite { .. } => RenderNodeKind::Composite,
             Self::Sum { .. } => RenderNodeKind::Sum,
             Self::Vector { .. } => RenderNodeKind::Vector,
+            Self::Bounded { .. } => RenderNodeKind::Bounded,
         }
     }
 
@@ -741,7 +774,9 @@ impl RenderNode<'_> {
                     ([Some(*source), None], inputs.values.as_slice(), &[])
                 }
                 Self::Transition { from, to, .. } => ([Some(*from), Some(*to)], &[], &[]),
-                Self::Sum { source, .. } => ([Some(*source), None], &[], &[]),
+                Self::Sum { source, .. } | Self::Bounded { source, .. } => {
+                    ([Some(*source), None], &[], &[])
+                }
                 Self::Composite { layers, .. } => ([None, None], &[], layers.as_slice()),
             };
         leading

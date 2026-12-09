@@ -239,9 +239,9 @@ pub struct TextRunStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letter_spacing: Option<f32>,
     /// What paints the run's glyphs; gradient positions are in the text's layout box, as the
-    /// text's fill.
+    /// text's fill. Bare or keyframed, as the text's fill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fill: Option<Paint>,
+    pub fill: Option<crate::Styled<Paint>>,
     /// The run's bands, as a text style's `strokes`, widths in fractions of the run's size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "crate::bounded::option_seq::<_, _, { crate::MAX_TEXT_STROKES }>")]
@@ -311,7 +311,10 @@ impl TextRunStyle {
             && self
                 .letter_spacing
                 .is_none_or(|spacing| crate::LETTER_SPACING_RANGE.contains(&spacing))
-            && self.fill.as_ref().is_none_or(Paint::is_valid)
+            && self
+                .fill
+                .as_ref()
+                .is_none_or(|fill| fill.valid(Paint::is_valid))
             && self
                 .strokes
                 .as_deref()

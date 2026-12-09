@@ -91,6 +91,7 @@ fn param(name: String, param_type: ParamType, default: ParamValue) -> ParamSpec 
         } else {
             Vec::new()
         },
+        description: None,
     }
 }
 
@@ -161,6 +162,7 @@ fn effect(uv: vec2f, src: vec4f) -> vec4f {{
         ),
         tier_min: CapabilityTier::TierB,
         license: Some(crate::builtins::ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -217,6 +219,7 @@ fn transition(uv: vec2f) -> vec4f {
         .into(),
         tier_min: CapabilityTier::TierB,
         license: Some(crate::builtins::ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -262,6 +265,7 @@ pub fn key_mix_definition(masked: bool) -> EffectDef {
         ),
         tier_min: CapabilityTier::TierB,
         license: Some(crate::builtins::ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 

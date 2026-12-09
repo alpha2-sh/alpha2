@@ -21,11 +21,22 @@ fn generator(name: &str, body: &str, params: Vec<ParamSpec>) -> EffectDef {
         wgsl_body: format!("{EFFECT_HELPERS}\n{GENERATOR_HELPERS}\n{body}"),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
+fn offset() -> ParamSpec {
+    vec2("offset", [0.0, 0.0]).describe(
+        "Moves the pattern and its origin away from the picture's centre, in fractions of the \
+         picture's shorter side: positive x to the right, positive y down.",
+    )
+}
+
 fn rotation() -> ParamSpec {
-    degrees("rotation", 0.0, -3600.0, 3600.0)
+    degrees("rotation", 0.0, -3600.0, 3600.0).describe(
+        "Turns the pattern clockwise about its origin (the picture's centre moved by `offset`), \
+         in degrees; negative turns it counter-clockwise.",
+    )
 }
 
 fn evolution() -> ParamSpec {
@@ -34,14 +45,19 @@ fn evolution() -> ParamSpec {
 
 fn seed() -> ParamSpec {
     float_step("seed", 0.0, 0.0, 65535.0, 1.0)
+        .describe("Picks a different random pattern for each whole number.")
 }
 
 fn cells_across() -> ParamSpec {
-    float("scale", 8.0, 0.5, 256.0)
+    float("scale", 8.0, 0.5, 256.0).describe(
+        "How many noise cells fit across the picture's shorter side; larger values draw smaller, \
+         finer noise.",
+    )
 }
 
 fn square_side() -> ParamSpec {
     float_step("size", 0.125, 0.001, 1.0, 0.001)
+        .describe("Side of each square of the pattern, in fractions of the picture's shorter side.")
 }
 
 pub(super) fn noise_definitions() -> Vec<EffectDef> {
@@ -50,33 +66,83 @@ pub(super) fn noise_definitions() -> Vec<EffectDef> {
             "fractal-noise",
             FRACTAL_NOISE,
             vec![
-                choice("kind", 0, &["smooth", "turbulent"]),
-                cells_across(),
-                vec2_range("stretch", [1.0, 1.0], 0.05, 20.0, 0.01),
+                choice("kind", 0, &["smooth", "turbulent"]).describe(
+                    "`smooth` draws soft, cloud-like noise; `turbulent` folds each layer about \
+                     mid grey, so thin dark creases run through brighter billows, like smoke.",
+                ),
+                cells_across().describe(
+                    "How many cells of the coarsest layer fit across the picture's shorter side; \
+                     larger values draw smaller, finer noise.",
+                ),
+                vec2_range("stretch", [1.0, 1.0], 0.05, 20.0, 0.01).describe(
+                    "Widens the pattern along its own axes, which turn with `rotation`: x \
+                     horizontally, y vertically; (2, 1) draws cells twice as wide as tall.",
+                ),
                 rotation(),
-                vec2("offset", [0.0, 0.0]),
-                float_step("complexity", 4.0, 1.0, 8.0, 0.1),
-                float("sub_influence", 0.5, 0.0, 1.0),
-                float("sub_scaling", 0.5, 0.25, 1.0),
-                evolution(),
-                float("contrast", 1.0, 0.0, 10.0),
-                float("brightness", 0.0, -1.0, 1.0),
+                offset(),
+                float_step("complexity", 4.0, 1.0, 8.0, 0.1).describe(
+                    "How many layers of noise are summed, 1 to 8; a fractional value fades the \
+                     last layer in, so it can be animated smoothly.",
+                ),
+                float("sub_influence", 0.5, 0.0, 1.0).describe(
+                    "Weight of each layer relative to the one before: 0 keeps only the first \
+                     layer, 1 weights every layer alike.",
+                ),
+                float("sub_scaling", 0.5, 0.25, 1.0).describe(
+                    "Cell size of each layer relative to the one before: 0.5 halves it, smaller \
+                     values add finer detail, 1 repeats the same size.",
+                ),
+                evolution().describe(
+                    "Moves through the noise in a third dimension, morphing it in place, in \
+                     degrees: 360 is one cell's step, and the noise never repeats.",
+                ),
+                float("contrast", 1.0, 0.0, 10.0).describe(
+                    "Scales the greys about mid grey: 0 is flat mid grey, 1 leaves them, higher \
+                     values push toward black and white, clipping.",
+                ),
+                float("brightness", 0.0, -1.0, 1.0).describe(
+                    "Added to every grey after `contrast`: -1 makes everything black, 1 white.",
+                ),
                 seed(),
             ],
+        )
+        .describe(
+            "Draws opaque grey fractal noise as sRGB-encoded values, summing up to `complexity` \
+             layers of smooth value noise, each finer and weaker than the one before. Does not \
+             read the time; animate `evolution` to make it churn.",
         ),
         generator(
             "cellular-noise",
             CELLULAR_NOISE,
             vec![
-                choice("kind", 0, &["distance", "edges", "cells"]),
+                choice("kind", 0, &["distance", "edges", "cells"]).describe(
+                    "`distance` is black at each point and brightens with the distance to the \
+                     nearest one (white at one cell width); `edges` is the difference between \
+                     the two nearest distances, dark along the borders between cells; `cells` \
+                     fills each cell with one flat random grey.",
+                ),
                 cells_across(),
-                float("jitter", 1.0, 0.0, 1.0),
+                float("jitter", 1.0, 0.0, 1.0).describe(
+                    "How far each point may sit from its cell's centre, as a fraction of the way \
+                     to the cell's sides: 0 is a regular square grid, 1 the most irregular.",
+                ),
                 rotation(),
-                vec2("offset", [0.0, 0.0]),
-                evolution(),
+                offset(),
+                evolution().describe(
+                    "Moves every point along its own closed path within its cell, in degrees: \
+                     360 brings the pattern back to its start, so animating it loops. Has no \
+                     effect when `jitter` is 0.",
+                ),
                 seed(),
-                boolean("invert", false),
+                boolean("invert", false).describe(
+                    "When true, swaps dark and light: each grey becomes one minus itself.",
+                ),
             ],
+        )
+        .describe(
+            "Draws opaque grey cellular (Worley) noise as sRGB-encoded values: one random point \
+             per cell, shaded by the distance to the nearest points or flat per cell. Does not \
+             read the time; animate `evolution` to make it move.",
         ),
     ]
 }
@@ -88,23 +154,45 @@ pub(super) fn pattern_definitions() -> Vec<EffectDef> {
             CHECKERBOARD,
             vec![
                 square_side(),
-                color("color_a", [1.0, 1.0, 1.0, 1.0]),
-                color("color_b", [0.0, 0.0, 0.0, 1.0]),
-                vec2("offset", [0.0, 0.0]),
+                color("color_a", [1.0, 1.0, 1.0, 1.0]).describe(
+                    "Color of the squares that include the one below and right of the origin, \
+                     straight sRGB; its alpha is used, so a transparent color leaves them clear.",
+                ),
+                color("color_b", [0.0, 0.0, 0.0, 1.0]).describe(
+                    "Color of the other squares, straight sRGB; its alpha is used, so a \
+                     transparent color leaves them clear.",
+                ),
+                offset(),
                 rotation(),
             ],
+        )
+        .describe(
+            "Draws an antialiased checkerboard of `color_a` and `color_b` squares, a square \
+             corner at the pattern's origin. Does not read the time.",
         ),
         generator(
             "grid",
             GRID,
             vec![
                 square_side(),
-                float_step("line_width", 0.004, 0.0, 1.0, 0.001),
-                color("color", [1.0, 1.0, 1.0, 1.0]),
-                color("background", [0.0, 0.0, 0.0, 0.0]),
-                vec2("offset", [0.0, 0.0]),
+                float_step("line_width", 0.004, 0.0, 1.0, 0.001).describe(
+                    "Width of each line, centred on the squares' borders, in fractions of the \
+                     picture's shorter side; 0 draws no lines, `size` or more fills everything.",
+                ),
+                color("color", [1.0, 1.0, 1.0, 1.0]).describe(
+                    "Line color, straight sRGB; its alpha is used, so lines can be translucent \
+                     over `background`.",
+                ),
+                color("background", [0.0, 0.0, 0.0, 0.0]).describe(
+                    "Color between the lines, straight sRGB with alpha; transparent by default.",
+                ),
+                offset(),
                 rotation(),
             ],
+        )
+        .describe(
+            "Draws an antialiased grid of `color` lines over `background`, one line crossing at \
+             the pattern's origin. Does not read the time.",
         ),
     ]
 }

@@ -246,8 +246,10 @@ fn shape_rejections_are_found_where_the_mirror_finds_them() {
                 .and_then(|path| path.parent())
                 .map(|path| path.to_string());
             path == place
-                || (finding.diagnostic.code == "shape.unknown_field"
-                    && parent.as_deref() == Some(place.as_str()))
+                || (matches!(
+                    finding.diagnostic.code.as_str(),
+                    "shape.unknown_field" | "shape.unknown_tag"
+                ) && parent.as_deref() == Some(place.as_str()))
                 || (finding.diagnostic.code == "shape.missing_tag"
                     && mirror_parent.as_deref() == Some(path.as_str()))
         });

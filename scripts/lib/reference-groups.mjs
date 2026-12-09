@@ -9,7 +9,12 @@
 export const PROJECT_REFERENCE = {
   topic: "project",
   root: "Project",
-  families: [{ name: "Animated" }, { name: "Keyframed" }, { name: "Keyframe" }],
+  families: [
+    { name: "Animated" },
+    { name: "Keyframed" },
+    { name: "Keyframe" },
+    { name: "Styled" },
+  ],
   /** @type {ReferenceGroup[]} */
   groups: [
     {
@@ -77,6 +82,7 @@ export const PROJECT_REFERENCE = {
         "Animated",
         "Keyframed",
         "Keyframe",
+        "Styled",
         "AnimatedPoint",
         "PointKeyframe",
         "Interpolation",
@@ -107,6 +113,7 @@ export const PROJECT_REFERENCE = {
         "CompositionNode",
         "NodeId",
         "NodeOp",
+        "NodeTimeMap",
         "MergeLayer",
       ],
     },
@@ -124,6 +131,7 @@ export const PROJECT_REFERENCE = {
         "ShapeGeometry",
         "ShapeTransform",
         "PolystarKind",
+        "AnimatedPath",
         "Path",
         "Subpath",
         "PathVertex",
@@ -194,6 +202,7 @@ export const PROJECT_REFERENCE = {
         "TrackList",
         "Overflow",
         "LayoutBorder",
+        "LayoutClipPath",
         "LayoutInset",
         "LayoutFontSizeFit",
         "LayoutLength",
@@ -251,6 +260,7 @@ export const PROJECT_REFERENCE = {
         "DataAnchor",
         "DataVia",
         "DataSpace",
+        "DataMeasure",
         "DataRemap",
         "DataInterpolation",
         "DataInterval",

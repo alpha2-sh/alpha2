@@ -54,8 +54,28 @@
     "alpha2.effect.film-grain": {
       "unrecorded": true
     },
+    "alpha2.effect.film-grain colored response": {
+      "adapter": "AMD Unknown (RADV RAPHAEL_MENDOCINO)",
+      "backend": "Vulkan",
+      "driver": "radv Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
     "alpha2.effect.gaussian-blur": {
       "unrecorded": true
+    },
+    "alpha2.effect.glint": {
+      "adapter": "AMD Unknown (RADV RAPHAEL_MENDOCINO)",
+      "backend": "Vulkan",
+      "driver": "radv Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.glitch": {
       "unrecorded": true
@@ -63,11 +83,31 @@
     "alpha2.effect.glow": {
       "unrecorded": true
     },
+    "alpha2.effect.glow knee color": {
+      "adapter": "AMD Unknown (RADV RAPHAEL_MENDOCINO)",
+      "backend": "Vulkan",
+      "driver": "radv Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
     "alpha2.effect.gradient-map": {
       "unrecorded": true
     },
     "alpha2.effect.halftone": {
       "unrecorded": true
+    },
+    "alpha2.effect.halftone ink paper": {
+      "adapter": "AMD Unknown (RADV RAPHAEL_MENDOCINO)",
+      "backend": "Vulkan",
+      "driver": "radv Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     },
     "alpha2.effect.hue-saturation": {
       "unrecorded": true
@@ -138,6 +178,16 @@
     "alpha2.effect.set-matte": {
       "unrecorded": true
     },
+    "alpha2.effect.shadows-highlights": {
+      "adapter": "AMD Unknown (RADV RAPHAEL_MENDOCINO)",
+      "backend": "Vulkan",
+      "driver": "radv Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
     "alpha2.effect.shake": {
       "unrecorded": true
     },
@@ -180,8 +230,58 @@
     "alpha2.effect.vignette": {
       "unrecorded": true
     },
+    "alpha2.effect.vignette center roundness color": {
+      "adapter": "AMD Unknown (RADV RAPHAEL_MENDOCINO)",
+      "backend": "Vulkan",
+      "driver": "radv Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
     "alpha2.effect.wave-warp": {
       "unrecorded": true
+    },
+    "alpha2.effect.wave-warp noise": {
+      "adapter": "AMD Unknown (RADV RAPHAEL_MENDOCINO)",
+      "backend": "Vulkan",
+      "driver": "radv Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "alpha2.effect.wave-warp sawtooth": {
+      "adapter": "AMD Unknown (RADV RAPHAEL_MENDOCINO)",
+      "backend": "Vulkan",
+      "driver": "radv Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "alpha2.effect.wave-warp square": {
+      "adapter": "AMD Unknown (RADV RAPHAEL_MENDOCINO)",
+      "backend": "Vulkan",
+      "driver": "radv Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
+    },
+    "alpha2.effect.wave-warp triangle": {
+      "adapter": "AMD Unknown (RADV RAPHAEL_MENDOCINO)",
+      "backend": "Vulkan",
+      "driver": "radv Mesa 23.2.1-1ubuntu3.1~22.04.4",
+      "intermediate": "Rgba16Float",
+      "profile": "debug",
+      "renderer": "gpu",
+      "shaderCompiler": "",
+      "stale": false
     }
   }
 }

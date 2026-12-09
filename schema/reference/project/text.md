@@ -36,7 +36,7 @@ line breaks; fill, strokes, background and decorations only paint.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `background_color` | [`Rgba`](animation.md#rgba)` \| null` | optional |  | A box behind the run on each line, its advances wide and its em box tall, as CSS `background-color` paints an inline box. |
-| `fill` | [`Paint`](generators.md#paint)` \| null` | optional |  | What paints the run's glyphs; gradient positions are in the text's layout box, as the text's fill. |
+| `fill` | [`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`> \| null` | optional |  | What paints the run's glyphs; gradient positions are in the text's layout box, as the text's fill. Bare or keyframed, as the text's fill. |
 | `font_family` | `string \| null` | optional |  | The family, as a text style's `font_family`; `null` draws from the fallback order alone. |
 | `font_scale` | [`Animated`](animation.md#animated)`<number> \| null` | optional |  | The run's size as a multiple of the text's font size, in `[0.1, 10]`, as CSS `font-size: <n>em`. Lines are laid out again when it changes; keyframes are in the holder's time. |
 | `font_style` | [`FontStyle`](#fontstyle)` \| null` | optional |  | The face style, as a text style's `font_style`. |
@@ -67,7 +67,7 @@ strokes (outermost lowest), fill, then color glyphs.
 | `animator_pivot` | [`Vec2`](animation.md#vec2) | optional |  | Where in each group's box (the union of its characters' advances by their em boxes) the pivot lies, fractions from its left and top in `[0, 1]`, as CSS `transform-origin` percentages: `(0.5, 0.5)`, the default, is its centre, `(0.5, 0.8)` its baseline's centre on one line. Not animated. |
 | `animators` | [`TextAnimator`](#textanimator)`[]` | optional | items <= 16 | Per-character motion and color, applied in order, at most `MAX_TEXT_ANIMATORS` (16). Keyframes are in the holder's time (since a caption cue's start, or a text generator's picture time). They never re-break lines while they play; an animator whose advance follows its scale makes the text wrap with room for its largest scale. |
 | `background` | [`TextBackground`](#textbackground)` \| null` | default `null` |  | A box behind each line. |
-| `fill` | [`Paint`](generators.md#paint) | default `{"color":{"alpha":1,"blue":1,"green":1,"red":1},"type":"solid"}` |  | What paints the glyphs; a color reads as a solid paint. Gradient positions are in the text's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a fraction of the box's shorter side. Default solid white. |
+| `fill` | [`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`>` | default `{"color":{"alpha":1,"blue":1,"green":1,"red":1},"type":"solid"}` |  | What paints the glyphs; a color reads as a solid paint. Gradient positions are in the text's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a fraction of the box's shorter side. Default solid white. Keyframes interpolate as an animated paint does. |
 | `font_family` | `string \| null` | optional |  | The family, as the font's name table gives it (typographic family, else family), matched ASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts in order; `None` uses the fallback order alone. Non-empty, at most `MAX_FONT_FAMILY_BYTES` (256) bytes. |
 | `font_size` | `number` | default `0.05` |  | Font size as a fraction of the canvas's shorter side: positive, at most `MAX_CAPTION_FONT_SIZE` (0.25) on a caption track and `MAX_TEXT_GENERATOR_FONT_SIZE` (1) in a text generator. |
 | `font_size_fit` | [`FontSizeFit`](#fontsizefit)` \| null` | optional |  | The range the font size is fitted in so the text fits its box. `None` draws at the font size as set. |
@@ -99,7 +99,7 @@ merged); a field left out keeps the base's.
 | `animator_pivot` | [`Vec2`](animation.md#vec2)` \| null` | optional |  | See `TextStyle::animator_pivot`. |
 | `animators` | [`TextAnimator`](#textanimator)`[] \| null` | optional | items <= 16 | See `TextStyle::animators`. |
 | `background` | [`TextBackground`](#textbackground)` \| null` | optional |  | The box behind each line; `null` removes the base's. |
-| `fill` | [`Paint`](generators.md#paint)` \| null` | optional |  | See `TextStyle::fill`. |
+| `fill` | [`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`> \| null` | optional |  | See `TextStyle::fill`. |
 | `font_family` | `string \| null` | optional |  | The family; `null` draws from the fallback order alone. |
 | `font_size` | `number \| null` | optional |  | See `TextStyle::font_size`. |
 | `font_size_fit` | [`FontSizeFit`](#fontsizefit)` \| null` | optional |  | See `TextStyle::font_size_fit`; `null` removes the base's. |
@@ -196,10 +196,12 @@ What ends a line that a clamp cuts, as CSS `block-ellipsis`.
 
 A band around the glyphs and the strokes listed before it, drawn behind them.
 
+Each value is bare or keyframed (`Styled`).
+
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `color` | [`Rgba`](animation.md#rgba) | required |  | Band color. |
-| `width` | `number` | required |  | Band width as a fraction of the font size, positive; a text's strokes sum to at most `MAX_TEXT_STROKE_EXTENT` (0.5). |
+| `color` | [`Styled`](animation.md#styled)`<`[`Rgba`](animation.md#rgba)`>` | required |  | Band color. |
+| `width` | [`Styled`](animation.md#styled)`<number>` | required |  | Band width as a fraction of the font size, positive; a text's strokes sum to at most `MAX_TEXT_STROKE_EXTENT` (0.5), each keyed width counted at its largest. |
 
 ## TextDash
 
@@ -215,24 +217,30 @@ the end of the top-left corner and run clockwise.
 
 A shadow of a text's glyphs and strokes, behind them.
 
+Each value is bare or keyframed (`Styled`).
+
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `blur` | `number` | default `0` |  | Blur radius in font sizes, as CSS `text-shadow` takes it (the Gaussian's standard deviation is half of it). In `[0, 1]` (`MAX_TEXT_SHADOW_BLUR` (1)). |
-| `color` | [`Rgba`](animation.md#rgba) | required |  | Shadow color. |
-| `offset` | [`Vec2`](animation.md#vec2) | default `{"x":0,"y":0}` |  | Offset in font sizes, +x right, +y down; each component in `[-1, 1]` (`MAX_TEXT_SHADOW_OFFSET` (1)). |
+| `blur` | [`Styled`](animation.md#styled)`<number>` | default `0` |  | Blur radius in font sizes, as CSS `text-shadow` takes it (the Gaussian's standard deviation is half of it). In `[0, 1]` (`MAX_TEXT_SHADOW_BLUR` (1)). |
+| `color` | [`Styled`](animation.md#styled)`<`[`Rgba`](animation.md#rgba)`>` | required |  | Shadow color. |
+| `offset` | [`Styled`](animation.md#styled)`<`[`Vec2`](animation.md#vec2)`>` | default `{"x":0,"y":0}` |  | Offset in font sizes, +x right, +y down; each component in `[-1, 1]` (`MAX_TEXT_SHADOW_OFFSET` (1)). |
 
 ## TextBackground
 
 A box behind each line of text, as CSS draws an inline box's background with
 `box-decoration-break: clone`: each line's box has its own padding, radius and border.
 
+Its color, padding, radius and border values are bare or keyframed (`Styled`).
+
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `border` | [`TextBoxBorder`](#textboxborder)` \| null` | optional |  | A line inside the box's edge, as a CSS border. `None` draws none. |
-| `color` | [`Rgba`](animation.md#rgba) | required |  | Box color. |
+| `color` | [`Rgba`](animation.md#rgba)` \| `[`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`>` | required |  | Box paint: a color, or a gradient whose positions are in each box's unit square, as a layout box's background. A solid paint is written as its color. |
 | `extent` | [`TextBoxExtent`](#textboxextent) | optional |  | Which part of each line the box spans. |
-| `padding` | [`TextInsets`](#textinsets) | default `0` |  | Space between the text and the box edge, as fractions of the font size, each side in `[0, 2]`. |
-| `radius` | `number` | optional |  | Every corner's radius, as a fraction of the font size, in `[0, 2]`; each box's radius is capped at half its shorter side, as CSS `border-radius`. Default 0. |
+| `min_size` | [`Vec2`](animation.md#vec2) | optional |  | The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre. Default none. |
+| `offset` | [`Styled`](animation.md#styled)`<`[`Vec2`](animation.md#vec2)`>` | optional |  | How far every box is moved from its text, as fractions of the font size, each axis in `[-2, 2]`; the glyphs stay. Default none. |
+| `padding` | [`Styled`](animation.md#styled)`<`[`TextInsets`](#textinsets)`>` | default `0` |  | Space between the text and the box edge, as fractions of the font size, each side in `[0, 2]`. Keyframes interpolate each side. |
+| `radius` | [`Styled`](animation.md#styled)`<number>` | optional |  | Every corner's radius, as a fraction of the font size, in `[0, 2]`; each box's radius is capped at half its shorter side, as CSS `border-radius`. Default 0. |
 
 ## TextBoxBorder
 
@@ -240,9 +248,9 @@ The border of a text box, drawn inside the box's edge.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `color` | [`Rgba`](animation.md#rgba) | required |  | Line color. |
+| `color` | [`Styled`](animation.md#styled)`<`[`Rgba`](animation.md#rgba)`>` | required |  | Line color, bare or keyframed. |
 | `dash` | [`TextDash`](#textdash)` \| null` | optional |  | Dashes along the border's centre line; `None` draws it solid. |
-| `width` | `number` | required |  | Width as a fraction of the font size, in `(0, 0.5]`. |
+| `width` | [`Styled`](animation.md#styled)`<number>` | required |  | Width as a fraction of the font size, in `(0, 0.5]`, bare or keyframed. |
 
 ## TextBoxExtent
 
@@ -283,7 +291,7 @@ starts there is none.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `border` | [`TextBoxBorder`](#textboxborder)` \| null` | optional |  | A line inside the box's edge, as a background's `border`. |
-| `color` | [`Rgba`](animation.md#rgba) | required |  | Box color. |
+| `color` | [`Rgba`](animation.md#rgba)` \| `[`Paint`](generators.md#paint) | required |  | Box paint, as a background's `color`. A solid paint is written as its color. |
 | `easing` | [`Easing`](animation.md#easing) | optional |  | The slide's timing curve. |
 | `gap` | [`HighlightGap`](#highlightgap) | optional |  | What the box does between a run's end and the next run's start. |
 | `padding` | [`TextInsets`](#textinsets) | default `0` |  | Space between the run and the box edge, as a background's `padding`. |

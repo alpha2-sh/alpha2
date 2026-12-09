@@ -632,14 +632,17 @@ fn composition_values_follow_through_a_media_node() {
         BindingProblem::FieldNotApplicable("space")
     );
 
-    let mut not_media = project.clone();
-    not_media
-        .pointer_mut(&format!("{nodes}/3/op/transform/position"))
-        .expect("position")["via"] = json!({ "node": "blur" });
-    assert_eq!(
-        binding_problem(&not_media).1,
-        BindingProblem::InvalidViaNode
-    );
+    for reader in ["blur", "move", "ghost"] {
+        let mut not_a_reader = project.clone();
+        not_a_reader
+            .pointer_mut(&format!("{nodes}/3/op/transform/position"))
+            .expect("position")["via"] = json!({ "node": reader });
+        assert_eq!(
+            binding_problem(&not_a_reader).1,
+            BindingProblem::InvalidViaNode,
+            "{reader}"
+        );
+    }
 
     let mut by_clip = project.clone();
     by_clip
@@ -1279,6 +1282,7 @@ mod schema {
             "Animated_Vec2",
             "Animated_EffectValue",
             "AnimatedPoint",
+            "AnimatedPath",
         ] {
             assert!(offers(name), "{name}");
         }
@@ -1286,7 +1290,6 @@ mod schema {
             "Keyframed_TextContent",
             "Keyframed_Paint",
             "Keyframed_Rgba",
-            "Keyframed_Path",
             "Keyframed_LayoutLength",
             "Keyframed_LayoutSize",
             "Keyframed_LayoutOffset",
@@ -1295,4 +1298,222 @@ mod schema {
             assert!(!offers(name), "{name}");
         }
     }
+}
+
+#[test]
+fn a_composition_value_reads_through_the_clip_node_of_every_clip_showing_it() {
+    let mut project = with_data(vec![
+        points("face", &source("source-a")),
+        scalars("loud", &source("source-a")),
+    ]);
+    let nodes = "/compositions/0/nodes";
+    bind(
+        &mut project,
+        &format!("{nodes}/2/op/effect/params"),
+        json!({ "radius": { "mode": "data", "data": "loud", "channel": "rms", "via": { "node": "clip" } } }),
+    );
+    project
+        .pointer_mut(&format!("{nodes}/3/op"))
+        .expect("transform")["transform"] = json!({
+        "position": { "mode": "data", "data": "face", "channel": "nose", "via": { "node": "clip" }, "space": "picture" } });
+    load(&project).expect("valid");
+
+    let mut canvas = project.clone();
+    canvas
+        .pointer_mut(&format!("{nodes}/3/op/transform/position"))
+        .expect("position")["space"] = json!("canvas");
+    assert_eq!(
+        binding_problem(&canvas).1,
+        BindingProblem::FieldNotApplicable("space")
+    );
+
+    let mut unshown = project.clone();
+    unshown["timeline"]["tracks"][0]["clips"][0]
+        .as_object_mut()
+        .expect("clip")
+        .remove("composition");
+    load(&unshown).expect("a composition no clip shows takes any source");
+
+    let mut grouped = unshown.clone();
+    grouped["compositions"]
+        .as_array_mut()
+        .expect("compositions")
+        .push(json!({ "id": "outer", "nodes": [
+            { "id": "inside", "op": { "type": "group", "composition": "comp" } } ],
+            "output": "inside" }));
+    grouped["timeline"]["tracks"]
+        .as_array_mut()
+        .expect("tracks")
+        .push(
+            json!({ "id": "track-b", "name": "B", "kind": "video", "clips": [
+            { "id": "clip-b", "source_id": "source-a",
+              "timeline_range": { "start": 0, "end": 120_000 },
+              "source_range": { "start": 0, "end": 120_000 },
+              "composition": { "id": "outer" } },
+            { "id": "clip-c", "source_id": "other",
+              "timeline_range": { "start": 120_000, "end": 240_000 },
+              "source_range": { "start": 0, "end": 120_000 } } ] }),
+        );
+    load(&grouped).expect("shown through a group by a clip of the source");
+    grouped["timeline"]["tracks"][2]["clips"][1]["composition"] = json!({ "id": "outer" });
+    assert_eq!(
+        binding_problem(&grouped).1,
+        BindingProblem::ClipShowsOtherSource(crate::ClipId::new("clip-c").expect("id"))
+    );
+    assert_eq!(
+        model_error(&grouped).to_string(),
+        "composition comp node blur effect.params.radius reads through the clip node, and clip \
+         clip-c shows the composition from another source"
+    );
+}
+
+#[test]
+fn a_point_may_be_read_as_an_extent_and_nothing_else_may() {
+    let mut project = with_data(vec![
+        points("face", &source("source-a")),
+        scalars("loud", &source("source-a")),
+    ]);
+    project["timeline"]["tracks"][0]["clips"][0]["visual"] = json!({
+        "scale": { "mode": "data", "data": "face", "channel": "nose", "via": { "clip": "clip-a" },
+                   "space": "picture", "measure": "extent" } });
+    let loaded = Project::from_json(&project.to_string()).expect("valid");
+    let written = serde_json::to_value(&loaded).expect("serializes");
+    assert_eq!(
+        written["timeline"]["tracks"][0]["clips"][0]["visual"]["scale"]["measure"],
+        "extent"
+    );
+
+    let mut position = project.clone();
+    position["timeline"]["tracks"][0]["clips"][0]["visual"]["scale"]["measure"] = json!("position");
+    let written = serde_json::to_value(Project::from_json(&position.to_string()).expect("valid"))
+        .expect("serializes");
+    assert!(
+        written["timeline"]["tracks"][0]["clips"][0]["visual"]["scale"]
+            .get("measure")
+            .is_none()
+    );
+
+    let mut with_offset = project.clone();
+    with_offset["timeline"]["tracks"][0]["clips"][0]["visual"]["scale"]["offset"] =
+        json!([0.1, 0.1]);
+    assert_eq!(
+        binding_problem(&with_offset),
+        (
+            "visual.scale".to_owned(),
+            BindingProblem::FieldNotApplicable("offset")
+        )
+    );
+
+    let mut of_scalars = project;
+    of_scalars["timeline"]["tracks"][0]["clips"][0]["visual"]["scale"] = json!({
+        "mode": "data", "data": "loud", "channel": "rms", "via": { "clip": "clip-a" },
+        "measure": "extent" });
+    assert_eq!(
+        binding_problem(&of_scalars),
+        (
+            "visual.scale".to_owned(),
+            BindingProblem::FieldNotApplicable("measure")
+        )
+    );
+}
+
+#[test]
+fn a_mask_path_follows_one_points_channel_per_vertex() {
+    let mut project = with_data(vec![
+        json!({ "id": "outline", "anchor": source("source-a"), "kind": "points",
+                "interpolation": "linear", "channels": ["a", "b", "c", "d"], "times": [0],
+                "values": [0.2, 0.2, 0.8, 0.2, 0.8, 0.8, 0.2, 0.8] }),
+        scalars("loud", &source("source-a")),
+    ]);
+    let path = json!({ "mode": "data", "data": "outline", "channels": ["a", "b", "c", "d"],
+                       "closed": true, "via": { "clip": "clip-a" }, "space": "picture" });
+    project["timeline"]["tracks"][0]["clips"][0]["masks"] =
+        json!([{ "shape": { "type": "path", "path": path } }]);
+    let loaded = load(&project).expect("valid");
+    assert_eq!(
+        serde_json::to_value(&loaded).expect("serializes")["timeline"]["tracks"][0]["clips"][0]["masks"]
+            [0]["shape"]["path"],
+        path
+    );
+    let geometry = &loaded.timeline.tracks[0].clips[0].masks[0].shape;
+    assert!(geometry.is_animated());
+
+    let with_path = |path: Value| {
+        let mut project = project.clone();
+        project["timeline"]["tracks"][0]["clips"][0]["masks"][0]["shape"]["path"] = path;
+        project
+    };
+    let mut two = path.clone();
+    two["channels"] = json!(["a", "b"]);
+    let error = load(&with_path(two)).expect_err("two vertices");
+    assert!(
+        error.contains("a path takes 3 to 64 channels, not 2"),
+        "{error}"
+    );
+    let mut twice = path.clone();
+    twice["channels"] = json!(["a", "b", "a"]);
+    assert!(
+        matches!(
+            model_error(&with_path(twice)),
+            ModelError::InvalidShape { ref at, problem: crate::ShapeProblem::PathRepeatsAChannel, .. }
+                if at == "masks[0].shape.path"
+        ),
+        "a repeated vertex"
+    );
+
+    let mut unknown = path.clone();
+    unknown["channels"] = json!(["a", "b", "e"]);
+    assert_eq!(
+        binding_problem(&with_path(unknown)),
+        (
+            "masks[0].shape.path".to_owned(),
+            BindingProblem::UnknownChannel
+        )
+    );
+    let mut of_scalars = path.clone();
+    of_scalars["data"] = json!("loud");
+    of_scalars["channels"] = json!(["rms", "rms2", "rms3"]);
+    assert_eq!(
+        binding_problem(&with_path(of_scalars)),
+        (
+            "masks[0].shape.path".to_owned(),
+            BindingProblem::WrongKind(crate::DataKind::Scalars)
+        )
+    );
+    let mut without_space = path.clone();
+    without_space
+        .as_object_mut()
+        .expect("a path")
+        .remove("space");
+    assert_eq!(
+        binding_problem(&with_path(without_space)),
+        (
+            "masks[0].shape.path".to_owned(),
+            BindingProblem::SpaceRequired
+        )
+    );
+
+    let mut in_a_shape = project.clone();
+    in_a_shape["sources"][3]["generator"]["items"][0] = json!({ "type": "path", "path": path });
+    assert!(
+        matches!(
+            model_error(&in_a_shape),
+            ModelError::InvalidShape { ref at, problem: crate::ShapeProblem::PathDataOutsideMask, .. }
+                if at == "items[0].path"
+        ),
+        "{}",
+        model_error(&in_a_shape)
+    );
+
+    let mut on_a_node = project;
+    on_a_node["timeline"]["tracks"][0]["clips"][0]
+        .as_object_mut()
+        .expect("a clip")
+        .remove("masks");
+    let mut through_node = path;
+    through_node["via"] = json!({ "node": "media" });
+    on_a_node["compositions"][0]["nodes"][3] = json!({ "id": "move", "op": {
+        "type": "shape_mask", "input": "blur",
+        "masks": [{ "shape": { "type": "path", "path": through_node } }] } });
+    load(&on_a_node).expect("a shape mask node's path follows data through a media node");
 }

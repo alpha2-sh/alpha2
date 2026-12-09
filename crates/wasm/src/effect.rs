@@ -150,6 +150,7 @@ impl EffectRequest {
                 Tier::B => CapabilityTier::TierB,
             },
             license: self.license,
+            description: None,
         })
     }
 }
@@ -206,6 +207,7 @@ impl ParameterRequest {
                 ParameterUnit::Bool => ParamUnit::Bool,
             },
             enum_values: self.enum_values,
+            description: None,
         })
     }
 }

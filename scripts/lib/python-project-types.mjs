@@ -60,7 +60,7 @@ const PRIMITIVE_ARGUMENTS = new Map([
   ["string", "str"],
 ]);
 
-const GENERICS = new Set(["Animated", "Keyframed", "Keyframe"]);
+const GENERICS = new Set(["Animated", "Keyframed", "Keyframe", "Styled"]);
 const WIDENED_IN_GENERICS = new Map([
   ["TimingInterpolation", "Interpolation"],
   ["ExtrapolationWithoutOffset", "Extrapolation"],

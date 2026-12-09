@@ -129,6 +129,7 @@ fn an_adjustment_clip_needs_no_source_frame_and_reports_its_media_steps() {
                     source_id: grain.clone(),
                     start: MediaTime(500),
                     frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                    time_map: None,
                 },
             ),
             CompositionNode::new(
@@ -1267,6 +1268,7 @@ fn the_planner_finds_each_composition_and_source_in_time_linear_in_the_plans() {
                         source_id: source.clone(),
                         start: MediaTime::ZERO,
                         frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                        time_map: None,
                     },
                 ),
                 node(
@@ -1372,7 +1374,7 @@ fn a_speaker_style_applies_to_each_of_their_cues() {
         styles: [(
             "Ann".to_owned(),
             TextStylePatch {
-                fill: Some(red.clone()),
+                fill: Some(red.clone().into()),
                 ..TextStylePatch::default()
             },
         )]
@@ -1391,10 +1393,11 @@ fn a_speaker_style_applies_to_each_of_their_cues() {
             .captions[0]
             .style
             .fill
+            .get()
             .clone()
     };
     assert_eq!(fill(5), red);
-    assert_eq!(fill(15), alpha2_model::TextStyle::default().fill);
+    assert_eq!(fill(15), *alpha2_model::TextStyle::default().fill.get());
     assert_eq!(fill(25), red);
 }
 
@@ -1598,8 +1601,8 @@ const CORPUS_PROJECTS: [(&str, u64, u64); 17] = [
     ),
     (
         "host-parity-effects-project.json",
-        989,
-        0x42a9_e3af_becf_712c,
+        1003,
+        0x8f85_817e_023b_c022,
     ),
     (
         "host-parity-extensions-project.json",

@@ -350,6 +350,15 @@ pub struct TextBackground {
     pub border: Option<TextBoxBorder>,
     /// Which part of each line the box spans.
     pub extent: BoxExtent,
+    /// Paints each box in place of `color`, its positions in that box's unit square; where boxes
+    /// overlap, the one covering most of a pixel paints it.
+    pub gradient: Option<TextGradient>,
+    /// How far every box is moved from its text in pixels, each axis in
+    /// `[-MAX_BACKGROUND_PADDING, MAX_BACKGROUND_PADDING]`; the glyphs stay.
+    pub offset: [f32; 2],
+    /// The smallest box in pixels, width then height, each in `[0, 16384]`, as CSS `min-width`
+    /// and `min-height`: a smaller padded box grows evenly about its centre.
+    pub min_size: [f32; 2],
 }
 
 /// Which part of each line a text's background box spans.
@@ -416,6 +425,9 @@ impl TextBackground {
             radius: 0.0,
             border: None,
             extent: BoxExtent::Line,
+            gradient: None,
+            offset: [0.0; 2],
+            min_size: [0.0; 2],
         }
     }
 
@@ -440,11 +452,28 @@ impl TextBackground {
                             && dash.offset.is_finite()
                     })
             })
+            && self.gradient.as_ref().is_none_or(TextGradient::is_valid)
+            && self
+                .offset
+                .iter()
+                .all(|axis| axis.is_finite() && axis.abs() <= MAX_BACKGROUND_PADDING)
+            && self
+                .min_size
+                .iter()
+                .all(|side| length(*side) && *side <= MAX_TEXT_BOX_PIXELS)
     }
 
-    /// Whether the boxes are plain rectangles.
+    /// Whether the boxes are plain rectangles of one color.
     pub(crate) fn is_plain(&self) -> bool {
-        self.radius == 0.0 && self.border.is_none()
+        self.radius == 0.0 && self.border.is_none() && self.gradient.is_none()
+    }
+
+    fn reach(&self) -> [f32; 2] {
+        let [top, right, bottom, left] = self.padding;
+        [
+            right.max(left) + self.offset[0].abs() + self.min_size[0] * 0.5,
+            top.max(bottom) + self.offset[1].abs() + self.min_size[1] * 0.5,
+        ]
     }
 }
 
@@ -3402,8 +3431,7 @@ fn decoration_extents(request: &TextRasterRequest) -> (u32, [u32; 2]) {
         .iter()
         .chain(request.highlight.as_ref().map(|highlight| &highlight.look))
         .fold([0; 2], |held, background| {
-            let [top, right, bottom, left] = background.padding;
-            let reach = [right.max(left), top.max(bottom)].map(|side| side.ceil() as u32);
+            let reach = background.reach().map(|side| side.ceil() as u32);
             [held[0].max(reach[0]), held[1].max(reach[1])]
         });
     (outline, padding)
@@ -3525,8 +3553,12 @@ fn stroke_bands(
         .collect()
 }
 
-/// Boxes in raster pixels with the look they are painted in.
-type BoxLayer<'a> = (&'a TextBackground, Vec<boxes::LineBox>);
+/// Boxes in raster pixels with the look they are painted in and each one's gradient.
+type BoxLayer<'a> = (
+    &'a TextBackground,
+    Vec<boxes::LineBox>,
+    Vec<gradient::PreparedGradient<'a>>,
+);
 
 /// The background boxes and the highlight boxes of `request`, padded and moved by `margin` into
 /// raster pixels, each with its look.
@@ -3553,7 +3585,11 @@ fn box_layers<'a>(
                 )
             })
             .collect::<Vec<_>>();
-        (background, boxes)
+        let gradients = boxes
+            .iter()
+            .filter_map(|shape| shape.gradient(background))
+            .collect();
+        (background, boxes, gradients)
     });
     let highlight = request
         .highlight
@@ -3574,7 +3610,11 @@ fn box_layers<'a>(
                     )
                 })
                 .collect::<Vec<_>>();
-            (&request.look, boxes)
+            let gradients = boxes
+                .iter()
+                .filter_map(|shape| shape.gradient(&request.look))
+                .collect();
+            (&request.look, boxes, gradients)
         });
     (background, highlight)
 }
@@ -3621,7 +3661,7 @@ fn compose(
                     .filter(|run| margin_y + run.top < y + 1.0 && margin_y + run.bottom > y),
             );
         }
-        if let Some((background, boxes)) = &background {
+        if let Some((background, boxes, gradients)) = &background {
             if index % width as usize == 0 {
                 while first < boxes.len() && boxes[first].bottom <= y {
                     first += 1;
@@ -3631,13 +3671,14 @@ fn compose(
                     last += 1;
                 }
             }
-            pixel = boxes::paint(background, &boxes[first..last], [x, y]);
+            let gradients = gradients.get(first..last).unwrap_or_default();
+            pixel = boxes::paint(background, &boxes[first..last], gradients, [x, y]);
         }
         if let Some(run) = run_cover(&row_runs, [margin_x, margin_y], [x, y]) {
             pixel = over(run, pixel);
         }
-        if let Some((look, boxes)) = &highlight {
-            let lit = boxes::paint(look, boxes, [x, y]);
+        if let Some((look, boxes, gradients)) = &highlight {
+            let lit = boxes::paint(look, boxes, gradients, [x, y]);
             if lit[3] > 0 {
                 pixel = over(lit, pixel);
             }

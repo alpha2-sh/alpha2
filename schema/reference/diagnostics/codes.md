@@ -519,6 +519,12 @@ A media node names an absent source or one that is not visual.
 
 Severity `error`, level 1.
 
+## model.invalid_node_time_map
+
+A media node's time map cannot be played: a `start` beside it, or unusable keyframes.
+
+Severity `error`, level 1.
+
 ## model.invalid_provider
 
 A source's provider does not fit it (wrong source kind, audio, or incoherent settings), or a generated source has one.

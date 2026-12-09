@@ -182,6 +182,17 @@ export const BUILTIN_EFFECT_RULES: Readonly<
       amount: { type: "float", min: 0, max: 1 },
     },
   },
+  "alpha2.effect.shadows-highlights": {
+    version: 1,
+    kind: "effect",
+    inputs: [],
+    resources: [],
+    params: {
+      shadows: { type: "float", min: -1, max: 1 },
+      highlights: { type: "float", min: -1, max: 1 },
+      tonal_width: { type: "float", min: 0.05000000074505806, max: 1 },
+    },
+  },
   "alpha2.effect.chroma-key": {
     version: 1,
     kind: "effect",
@@ -334,6 +345,9 @@ export const BUILTIN_EFFECT_RULES: Readonly<
       amount: { type: "float", min: 0, max: 1 },
       radius: { type: "float", min: 0, max: 1.5 },
       softness: { type: "float", min: 0.009999999776482582, max: 1 },
+      center: { type: "vec2", min: -0.5, max: 1.5 },
+      roundness: { type: "float", min: 0, max: 1 },
+      color: { type: "color" },
     },
   },
   "alpha2.effect.glow": {
@@ -345,6 +359,8 @@ export const BUILTIN_EFFECT_RULES: Readonly<
       threshold: { type: "float", min: 0, max: 1 },
       intensity: { type: "float", min: 0, max: 3 },
       radius: { type: "float", min: 0, max: 0.05999999865889549 },
+      knee: { type: "float", min: 0, max: 1 },
+      color: { type: "color" },
     },
   },
   "alpha2.effect.film-grain": {
@@ -355,6 +371,8 @@ export const BUILTIN_EFFECT_RULES: Readonly<
     params: {
       amount: { type: "float", min: 0, max: 1 },
       size: { type: "float", min: 0.5, max: 6 },
+      colored: { type: "float", min: 0, max: 1 },
+      response: { type: "float", min: 0, max: 1 },
     },
   },
   "alpha2.effect.rgb-split": {
@@ -416,6 +434,8 @@ export const BUILTIN_EFFECT_RULES: Readonly<
       mode: { type: "enum", choices: 2 },
       cells: { type: "float", min: 10, max: 400 },
       angle: { type: "float", min: -90, max: 90 },
+      ink: { type: "color" },
+      paper: { type: "color" },
     },
   },
   "alpha2.effect.emboss": {
@@ -501,6 +521,21 @@ export const BUILTIN_EFFECT_RULES: Readonly<
     resources: [],
     params: { radius: { type: "float", min: 0, max: 0.014999999664723873 } },
   },
+  "alpha2.effect.glint": {
+    version: 1,
+    kind: "effect",
+    inputs: [],
+    resources: [],
+    params: {
+      threshold: { type: "float", min: 0, max: 1 },
+      knee: { type: "float", min: 0, max: 1 },
+      arms: { type: "enum", choices: 4 },
+      length: { type: "float", min: 0, max: 0.5 },
+      angle: { type: "float", min: -360, max: 360 },
+      intensity: { type: "float", min: 0, max: 10 },
+      color: { type: "color" },
+    },
+  },
   "alpha2.effect.pixelate": {
     version: 1,
     kind: "effect",
@@ -568,6 +603,7 @@ export const BUILTIN_EFFECT_RULES: Readonly<
       speed: { type: "float", min: -10, max: 10 },
       phase: { type: "float", min: -360, max: 360 },
       edge: { type: "enum", choices: 4 },
+      wave: { type: "enum", choices: 5 },
     },
   },
   "alpha2.effect.ripple": {

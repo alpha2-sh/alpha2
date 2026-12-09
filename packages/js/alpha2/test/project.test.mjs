@@ -862,7 +862,8 @@ function nonCanonical(value, path, found) {
   for (const [key, field] of Object.entries(value)) {
     const at = `${path}.${key}`;
     if (key === "color" && typeof field === "string") found.push(at);
-    if (key === "padding" || key === "margin" || key === "translate") {
+    const layoutPadding = key === "padding" && !path.endsWith(".background");
+    if (layoutPadding || key === "margin" || key === "translate") {
       const sides =
         field?.mode === "constant"
           ? [field.value]

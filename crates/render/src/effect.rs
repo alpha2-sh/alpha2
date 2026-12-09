@@ -319,6 +319,8 @@ pub struct ParamSpec {
     pub unit: ParamUnit,
     /// Named values for [`ParamType::Enum`].
     pub enum_values: Vec<String>,
+    /// What the value does, for people and tools choosing it. Every built-in parameter has one.
+    pub description: Option<String>,
 }
 
 /// One named external resource required by an effect definition.
@@ -361,6 +363,8 @@ pub struct EffectDef {
     pub tier_min: CapabilityTier,
     /// SPDX expression or attribution text.
     pub license: Option<String>,
+    /// What the definition draws, for people and tools choosing it. Every built-in has one.
+    pub description: Option<String>,
 }
 
 /// Automatically computed uniform member placement.

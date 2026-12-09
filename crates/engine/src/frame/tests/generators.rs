@@ -123,6 +123,7 @@ fn generator_whose_red_is_its_time_in_seconds() -> EffectDef {
             .into(),
         tier_min: CapabilityTier::TierB,
         license: Some("MIT".into()),
+        description: None,
     }
 }
 

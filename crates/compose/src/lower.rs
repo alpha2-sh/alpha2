@@ -2355,12 +2355,7 @@ impl Context<'_> {
             }
             position => position,
         };
-        let outline = |width: f32| {
-            vec![TextStroke {
-                color: Rgba::new(0.0, 0.0, 0.0, 0.85),
-                width,
-            }]
-        };
+        let outline = |width: f32| vec![TextStroke::new(Rgba::new(0.0, 0.0, 0.0, 0.85), width)];
         let mut style = TextStyle {
             font_family: self.theme.font_family.clone(),
             fill: Paint::Solid {
@@ -2368,7 +2363,8 @@ impl Context<'_> {
                     .color
                     .as_ref()
                     .map_or(self.theme.text, |color| self.solid(color)),
-            },
+            }
+            .into(),
             max_width: if vertical { 0.86 } else { 0.8 },
             anchor: alpha2_model::Vec2::new(0.5, 0.5),
             ..TextStyle::default()
@@ -2451,8 +2447,11 @@ impl Context<'_> {
             styles.insert(
                 name.clone(),
                 alpha2_model::TextStylePatch {
-                    fill: speaker.color.as_ref().map(|color| Paint::Solid {
-                        color: self.solid(color),
+                    fill: speaker.color.as_ref().map(|color| {
+                        Paint::Solid {
+                            color: self.solid(color),
+                        }
+                        .into()
                     }),
                     position: speaker.position,
                     ..alpha2_model::TextStylePatch::default()
@@ -2674,16 +2673,14 @@ impl Context<'_> {
 fn bold_look(style: &mut TextStyle, color: Option<Rgba>) {
     style.fill = Paint::Solid {
         color: color.unwrap_or(Rgba::new(1.0, 1.0, 1.0, 1.0)),
-    };
-    style.strokes = vec![TextStroke {
-        color: Rgba::new(0.0, 0.0, 0.0, 1.0),
-        width: 0.12,
-    }];
-    style.shadows = vec![TextShadow {
-        color: Rgba::new(0.0, 0.0, 0.0, 0.6),
-        offset: alpha2_model::Vec2::new(0.0, 0.05),
-        blur: 0.15,
-    }];
+    }
+    .into();
+    style.strokes = vec![TextStroke::new(Rgba::new(0.0, 0.0, 0.0, 1.0), 0.12)];
+    style.shadows = vec![TextShadow::new(
+        Rgba::new(0.0, 0.0, 0.0, 0.6),
+        alpha2_model::Vec2::new(0.0, 0.05),
+        0.15,
+    )];
 }
 
 /// An animator that turns the words in `state` the `highlight` color, and with `scale`

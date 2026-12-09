@@ -26,7 +26,11 @@ Every node of the tree is one kind of box. A box is a container when it has `chi
 | Grid item | `grid_column`, `grid_row`, `justify_self` | In a grid only. |
 | Text style | `font_family`, `font_size`, `font_weight`, `font_synthesis_weight`, `fill`, `line_height`, `letter_spacing`, `text_align`, `strokes`, `shadows` | On any box; inherited. See [Text](#text). |
 | Own text | `font_size_fit`, `line_clamp`, `text_animators`, `text_animator_grouping`, `text_animator_pivot` | The box's own text only; not inherited. See [Fitting and clamping](#fitting-and-clamping). |
-| Drawn after layout | `opacity`, `translate`, `scale`, `rotation_degrees` | About the border box's centre; they never move other boxes. A box with any of them, or with hidden overflow, is drawn as one group: its opacity is group opacity. |
+| Drawn after layout | `opacity`, `translate`, `scale`, `rotation_degrees`, `blend_mode`, `clip_path` | About the border box's centre; they never move other boxes. A box with any of them, or with hidden overflow, is drawn as one group: its opacity is group opacity. `blend_mode` takes a clip's `blend_mode` values; see below. |
+
+`blend_mode` is CSS `mix-blend-mode`: the box, drawn as one group, blends with what is drawn before it inside its nearest ancestor drawn as one group, or inside the layout's picture when there is none; the layout's picture then lies over the clips under it as one layer, as a CSS stacking context isolates its children. Any value, `normal` too, makes the box a group.
+
+`clip_path` is CSS `clip-path` with a shape and the `padding-box` reference box: `{ "shape": <a shape mask's outline>, "fill_rule": "nonzero" | "evenodd" }`. The outline's unit square is the box's padding box (x a fraction of its width, y of its height, a corner radius a fraction of its shorter side), its values keyed in picture time as a shape node's are. Nothing of the box (background, border, content) is drawn outside it, and it moves with the box's `translate`, `scale` and `rotation_degrees`. With `overflow: hidden` the content is inside both. For example, `{ "shape": { "type": "polystar", "kind": "polygon", "center": { "mode": "constant", "value": { "x": 0.5, "y": 0.5 } }, "points": { "mode": "constant", "value": 3 }, "outer_radius": { "mode": "constant", "value": 0.5 } } }` keeps a triangle.
 
 The root is the picture: its border box is the canvas, so it takes no size, margin or item field. Place its content with its own `justify_content`, `align_items` and `padding`, as with Remotion's `AbsoluteFill`.
 
@@ -155,13 +159,13 @@ Paints of a box's background and border are normalized to its border box: a line
 
 ## Limits
 
-A layout tree holds at most 256 boxes, the root included, nested at most 16 deep (the root is depth 1). Of them, at most 64 have text and at most 16 are drawn as one group (a box with `opacity`, `translate`, `scale`, `rotation_degrees` or hidden overflow). Its shape boxes hold at most 1,024 shape items together. A tree past a limit is refused.
+A layout tree holds at most 256 boxes, the root included, nested at most 16 deep (the root is depth 1). Any of them may have text, and at most 64 are drawn as one group (a box with `opacity`, `translate`, `scale`, `rotation_degrees` or hidden overflow). Its shape boxes hold at most 1,024 shape items together. A tree past a limit is refused.
 
 A text box is drawn at most 16,384 pixels wide and tall at the size the picture is drawn at. A frame with a wider or taller text box fails; measuring reports that box as overflowing.
 
 ## Animation
 
-Numeric values are keyframed in the picture's time, as shapes are: a clip's source time, a generator node's composition time, a media node's composition time plus its `start`. Keywords, track lists, grid lines and booleans do not animate. A layout without keyframes is laid out once and every later frame reuses it.
+Numeric values are keyframed in the picture's time, as shapes are: a clip's source time, a generator node's composition time, a media node's composition time plus its `start`, or the source time its `time_map` names. Keywords, track lists, grid lines and booleans do not animate. A layout without keyframes is laid out once and every later frame reuses it.
 
 ## Measuring
 

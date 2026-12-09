@@ -43,7 +43,25 @@
           "strokes": [
             {
               "color": "#000000",
-              "width": 0.04
+              "width": {
+                "mode": "keyframes",
+                "keyframes": [
+                  {
+                    "time": 0,
+                    "value": 0.02,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  },
+                  {
+                    "time": 120000,
+                    "value": 0.08,
+                    "interpolation": {
+                      "type": "linear"
+                    }
+                  }
+                ]
+              }
             }
           ],
           "animators": [

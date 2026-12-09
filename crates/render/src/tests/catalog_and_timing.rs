@@ -405,6 +405,7 @@ fn a_transition_or_generator_pass_records_its_gpu_time_under_its_own_kind() {
         wgsl_body: wgsl_body.into(),
         tier_min: CapabilityTier::TierB,
         license: Some("MIT".into()),
+        description: None,
     };
     let transition = pollster::block_on(renderer.register_effect(definition(
         "test.timed-crossfade",

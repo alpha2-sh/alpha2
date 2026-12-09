@@ -23,6 +23,9 @@ pub(crate) enum PreparedNode {
     Vector {
         scene: Option<Result<Box<crate::vector::PreparedVector>, crate::RenderError>>,
     },
+    Bounded {
+        compact: bool,
+    },
 }
 
 pub(crate) struct PreparedComposite {
@@ -91,6 +94,25 @@ impl PreparedFrame {
         }
     }
 
+    pub(crate) fn compact_bounds(
+        &self,
+        graph: &RenderGraph<'_>,
+        node: RenderNodeId,
+    ) -> Option<PixelRect> {
+        compact_bounds(&self.nodes, graph, node)
+    }
+
+    pub(crate) fn layer_visual(
+        &self,
+        graph: &RenderGraph<'_>,
+        layer: &crate::GraphLayer,
+    ) -> crate::LayerTransform {
+        self.compact_bounds(graph, layer.source)
+            .map_or(layer.visual, |bounds| {
+                within_bounds(layer.visual, bounds, graph.size)
+            })
+    }
+
     pub(crate) fn composite(&self, node: RenderNodeId) -> Option<&PreparedComposite> {
         match self.node(node) {
             PreparedNode::Composite(composite) => Some(composite),
@@ -132,9 +154,10 @@ impl PreparedFrame {
                 PreparedNode::Vector {
                     scene: Some(Ok(scene)),
                 } => aligned_uniform_end(cursor, scene.uniform_bytes(alignment), alignment),
-                PreparedNode::Nothing | PreparedNode::Sum(_) | PreparedNode::Vector { .. } => {
-                    cursor
-                }
+                PreparedNode::Nothing
+                | PreparedNode::Sum(_)
+                | PreparedNode::Vector { .. }
+                | PreparedNode::Bounded { .. } => cursor,
             });
         match pack {
             FramePack::Nothing => cursor,
@@ -201,23 +224,34 @@ impl Renderer {
         let mut nodes = (0..graph.nodes.len())
             .map(|_| PreparedNode::Nothing)
             .collect::<Vec<_>>();
+        for (node, compact) in compact_bounded(graph, order) {
+            nodes[node] = PreparedNode::Bounded { compact };
+        }
         for node in order {
-            nodes[node.index] = match &graph.nodes[node.index] {
-                RenderNode::Source(_) => PreparedNode::Nothing,
+            let prepared = match &graph.nodes[node.index] {
+                RenderNode::Source(_) | RenderNode::Bounded { .. } => continue,
                 RenderNode::Effect { effect, .. }
                 | RenderNode::Transition { effect, .. }
                 | RenderNode::Generator { effect, .. } => {
                     PreparedNode::Effect(self.effects().get(effect))
                 }
                 RenderNode::Composite { layers, .. } => {
-                    PreparedNode::Composite(self.prepare_composite(
-                        layers.iter().map(|layer| PlacedLayer {
-                            visual: layer.visual,
-                            texture: layer_texture_size(graph, layer.source),
-                            content: layer_content(graph, layer),
-                        }),
-                        graph.size,
-                    ))
+                    let placed = layers
+                        .iter()
+                        .map(|layer| match compact_bounds(&nodes, graph, layer.source) {
+                            Some(bounds) => PlacedLayer {
+                                visual: within_bounds(layer.visual, bounds, graph.size),
+                                texture: compact_size(bounds),
+                                content: None,
+                            },
+                            None => PlacedLayer {
+                                visual: layer.visual,
+                                texture: layer_texture_size(graph, layer.source),
+                                content: layer_content(graph, layer),
+                            },
+                        })
+                        .collect::<Vec<_>>();
+                    PreparedNode::Composite(self.prepare_composite(placed.into_iter(), graph.size))
                 }
                 RenderNode::Sum { source, placements } => PreparedNode::Sum(self.prepare_sum(
                     placements,
@@ -226,6 +260,7 @@ impl Renderer {
                 )),
                 RenderNode::Vector { .. } => PreparedNode::Vector { scene: None },
             };
+            nodes[node.index] = prepared;
         }
         PreparedFrame { nodes }
     }
@@ -281,6 +316,69 @@ pub(crate) struct PlacedLayer {
     pub(crate) visual: crate::LayerTransform,
     pub(crate) texture: RenderSize,
     pub(crate) content: Option<PixelRect>,
+}
+
+fn compact_bounds(
+    nodes: &[PreparedNode],
+    graph: &RenderGraph<'_>,
+    node: RenderNodeId,
+) -> Option<PixelRect> {
+    match (&nodes[node.index], &graph.nodes[node.index]) {
+        (PreparedNode::Bounded { compact: true }, RenderNode::Bounded { bounds, .. }) => {
+            Some(*bounds)
+        }
+        _ => None,
+    }
+}
+
+fn compact_bounded(graph: &RenderGraph<'_>, order: &[RenderNodeId]) -> Vec<(usize, bool)> {
+    let mut compact = vec![true; graph.nodes.len()];
+    if let Some(output) = graph.output {
+        compact[output.index] = false;
+    }
+    for node in order {
+        if !matches!(graph.nodes[node.index], RenderNode::Composite { .. }) {
+            for input in graph.nodes[node.index].dependencies() {
+                compact[input.index] = false;
+            }
+        }
+    }
+    order
+        .iter()
+        .filter(|node| matches!(graph.nodes[node.index], RenderNode::Bounded { .. }))
+        .map(|node| (node.index, compact[node.index]))
+        .collect()
+}
+
+pub(crate) fn compact_size(bounds: PixelRect) -> RenderSize {
+    RenderSize {
+        width: bounds.width.max(1),
+        height: bounds.height.max(1),
+    }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn within_bounds(
+    visual: crate::LayerTransform,
+    bounds: PixelRect,
+    size: RenderSize,
+) -> crate::LayerTransform {
+    let stored = compact_size(bounds);
+    let whole = [f64::from(size.width), f64::from(size.height)];
+    let part = [f64::from(stored.width), f64::from(stored.height)];
+    let origin = [f64::from(bounds.x), f64::from(bounds.y)];
+    let axis = |axis: usize| {
+        (
+            ((f64::from(visual.anchor[axis]) * whole[axis] - origin[axis]) / part[axis]) as f32,
+            (f64::from(visual.scale[axis]) * part[axis] / whole[axis]) as f32,
+        )
+    };
+    let ((anchor_x, scale_x), (anchor_y, scale_y)) = (axis(0), axis(1));
+    crate::LayerTransform {
+        anchor: [anchor_x, anchor_y],
+        scale: [scale_x, scale_y],
+        ..visual
+    }
 }
 
 fn layer_content(graph: &RenderGraph<'_>, layer: &crate::GraphLayer) -> Option<PixelRect> {

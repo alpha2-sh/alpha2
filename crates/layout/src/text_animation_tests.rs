@@ -731,7 +731,9 @@ fn timed(words: &[(&str, i64, i64)]) -> Vec<TextRun> {
 
 fn highlight(transition: i64, gap: alpha2_model::HighlightGap) -> alpha2_model::TextHighlight {
     alpha2_model::TextHighlight {
-        color: alpha2_model::Rgba::new(1.0, 1.0, 0.0, 1.0),
+        color: alpha2_model::Paint::Solid {
+            color: alpha2_model::Rgba::new(1.0, 1.0, 0.0, 1.0),
+        },
         padding: alpha2_model::TextInsets::default(),
         radius: 0.0,
         border: None,

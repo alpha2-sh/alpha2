@@ -157,6 +157,7 @@ fn validation_finds_sources_and_compositions_in_time_linear_in_the_document() {
                                 source_id: last.clone(),
                                 start: MediaTime(0),
                                 frame_interpolation: crate::FrameInterpolation::Hold,
+                                time_map: None,
                             },
                         )
                     })

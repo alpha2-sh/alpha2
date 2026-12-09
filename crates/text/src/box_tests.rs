@@ -502,3 +502,95 @@ fn highlight_steps_fold_to_the_eased_rectangle() {
     );
     assert_eq!((half[1], half[3]), (0.0, 40.0), "the em box down");
 }
+
+#[test]
+fn an_offset_moves_the_boxes_and_not_the_glyphs() {
+    let still = boxed("II", TextBackground::padded(BOX, 4.0));
+    let moved = boxed(
+        "II",
+        TextBackground {
+            offset: [6.0, -3.0],
+            ..TextBackground::padded(BOX, 4.0)
+        },
+    );
+    let [left, top, right, bottom] = painted(&fixture().rasterize(&still).expect("draws"));
+    assert_eq!(
+        painted(&fixture().rasterize(&moved).expect("draws")),
+        [left + 6.0, top - 3.0, right + 6.0, bottom - 3.0]
+    );
+    assert_eq!(moved.decoration_margin(), [10, 7]);
+    assert_eq!(
+        fixture().layout(&moved).expect("lays out").lines,
+        fixture().layout(&still).expect("lays out").lines
+    );
+}
+
+#[test]
+fn a_box_smaller_than_its_min_size_grows_about_its_centre() {
+    let mut rasterizer = fixture();
+    let request = boxed(
+        "I",
+        TextBackground {
+            min_size: [200.0, 60.0],
+            ..TextBackground::padded(BOX, 2.0)
+        },
+    );
+    let line = rasterizer.layout(&request).expect("lays out").lines[0].clone();
+    let [left, top, right, bottom] = painted(&rasterizer.rasterize(&request).expect("draws"));
+    let centre = line.left + line.width * 0.5;
+    assert!((200.0..=201.0).contains(&(right - left)), "{left} {right}");
+    assert_eq!(bottom - top, 60.0);
+    assert!((f32::midpoint(left, right) - centre).abs() <= 0.5);
+    assert_eq!([top, bottom], [-10.0, 50.0]);
+    let wide = boxed(
+        "IIIIIIIIIIII",
+        TextBackground {
+            min_size: [8.0, 8.0],
+            ..TextBackground::padded(BOX, 2.0)
+        },
+    );
+    let plain = boxed("IIIIIIIIIIII", TextBackground::padded(BOX, 2.0));
+    assert_eq!(
+        painted(&fixture().rasterize(&wide).expect("draws")),
+        painted(&fixture().rasterize(&plain).expect("draws")),
+        "a box already larger is unchanged"
+    );
+}
+
+#[test]
+fn a_gradient_box_runs_across_each_box() {
+    let mut rasterizer = fixture();
+    let gradient = TextGradient {
+        kind: TextGradientKind::Linear {
+            start: [0.0, 0.0],
+            end: [1.0, 0.0],
+        },
+        stops: vec![
+            TextGradientStop {
+                offset: 0.0,
+                color: [1.0, 0.0, 0.0, 1.0],
+            },
+            TextGradientStop {
+                offset: 1.0,
+                color: [0.0, 0.0, 1.0, 1.0],
+            },
+        ],
+        spread: TextSpread::Pad,
+    };
+    let request = boxed(
+        "IIII\nI",
+        TextBackground {
+            gradient: Some(gradient),
+            ..TextBackground::padded(BOX, 0.0)
+        },
+    );
+    let drawn = rasterizer.rasterize(&request).expect("draws");
+    let lines = rasterizer.layout(&request).expect("lays out").lines;
+    for line in &lines {
+        let y = line.box_top + 20.0;
+        let start = at(&drawn, line.left + 1.5, y);
+        let end = at(&drawn, line.left + line.width - 2.5, y);
+        assert!(start[0] > 200 && start[0] > start[2], "{start:?}");
+        assert!(end[2] > 200 && end[2] > end[0], "{end:?}");
+    }
+}

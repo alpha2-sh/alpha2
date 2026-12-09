@@ -42,7 +42,7 @@ const RETAINED_TEXTS: usize = 16;
 const RETAINED_LAYOUTS: usize = 8;
 
 /// Shaped texts kept for layout (LRU).
-const RETAINED_SHAPED: usize = 256;
+const RETAINED_SHAPED: usize = 4 * alpha2_model::MAX_LAYOUT_TEXTS;
 
 /// Where [`TextTextures`] keeps rasterized pixels: a GPU texture or CPU memory.
 pub trait TextUpload {
@@ -174,6 +174,7 @@ pub struct TextTextures {
     shaped: HashMap<u64, ShapedEntry>,
     /// Layout resolutions so far (a static layout resolves once).
     resolves: u64,
+    shapings: u64,
     frame: u64,
 }
 
@@ -205,6 +206,7 @@ impl TextTextures {
             layouts: HashMap::new(),
             shaped: HashMap::new(),
             resolves: 0,
+            shapings: 0,
             frame: 0,
         }
     }
@@ -323,11 +325,15 @@ impl TextTextures {
         let content = match &states {
             // Identical animation moments share pixels; an all-identity state (hash 0) matches the
             // static text.
-            Some((_, hash)) => {
-                let content = match *hash {
-                    0 => text_key_of(request),
-                    hash => mix_key(text_key_of(request), hash),
-                };
+            Some((_, hash)) => Some(match *hash {
+                0 => text_key_of(request),
+                hash => mix_key(text_key_of(request), hash),
+            }),
+            None if !draw.shadows.is_empty() => Some(text_key_of(request)),
+            None => None,
+        };
+        let content = match content {
+            Some(content) => {
                 if let Some(held) = self.entries.values().find(|entry| entry.content == content) {
                     let shared = TextEntry {
                         texture: Arc::clone(&held.texture),
@@ -476,6 +482,7 @@ impl TextTextures {
             entry.last_used = frame;
             return Ok(Arc::clone(&entry.shaped));
         }
+        self.shapings += 1;
         let shaped = Arc::new(self.rasterizer.shape(request)?);
         if self.shaped.len() >= RETAINED_SHAPED
             && let Some(oldest) = self
@@ -501,6 +508,12 @@ impl TextTextures {
     #[must_use]
     pub(crate) const fn layout_resolves(&self) -> u64 {
         self.resolves
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn layout_shapings(&self) -> u64 {
+        self.shapings
     }
 
     /// The prepared layout with `key`, as [`layout_key`] names it.
@@ -624,15 +637,15 @@ pub(crate) fn frame_texts<'f>(frame: &'f FrameDesc<'_>) -> impl Iterator<Item = 
                 .iter()
                 .chain(&clip.source_composition)
                 .flat_map(|composition| {
-                    let time = composition.time();
-                    composition
-                        .plan()
-                        .steps
+                    let (time, plan) = (composition.time(), composition.plan());
+                    plan.steps
                         .iter()
-                        .filter_map(move |step| match &step.op {
-                            StepOp::Generator {
-                                generator, start, ..
-                            } => Some((generator, generator_time(step.time(time), *start))),
+                        .enumerate()
+                        .filter_map(move |(index, step)| match &step.op {
+                            StepOp::Generator { generator, .. } => Some((
+                                generator,
+                                step.op.clock()?.source_time(plan.step_time(index, time)),
+                            )),
                             _ => None,
                         })
                 });
@@ -647,14 +660,6 @@ pub(crate) fn frame_texts<'f>(frame: &'f FrameDesc<'_>) -> impl Iterator<Item = 
             _ => None,
         });
     captions.chain(generators)
-}
-
-/// A composition generator step's picture time: step time plus start.
-pub(crate) const fn generator_time(
-    step: alpha2_time::MediaTime,
-    start: alpha2_time::MediaTime,
-) -> alpha2_time::MediaTime {
-    alpha2_time::MediaTime(step.ticks().saturating_add(start.ticks()))
 }
 
 /// `key` mixed with an animation's state `hash`: FNV-1a, never zero.
@@ -757,24 +762,19 @@ pub(crate) fn frame_layouts<'f>(
                 .iter()
                 .chain(&clip.source_composition)
                 .flat_map(|composition| {
-                    let time = composition.time();
-                    composition
-                        .plan()
+                    let (time, steps) = (composition.time(), composition.plan());
+                    steps
                         .steps
                         .iter()
-                        .filter_map(move |step| match &step.op {
+                        .enumerate()
+                        .filter_map(move |(index, step)| match &step.op {
                             StepOp::Generator {
-                                plan: Some(plan),
-                                start,
-                                ..
-                            } => plan.layout().map(|plan| {
-                                (
-                                    plan,
-                                    alpha2_time::MediaTime(
-                                        step.time(time).ticks().saturating_add(start.ticks()),
-                                    ),
-                                )
-                            }),
+                                plan: Some(plan), ..
+                            } => plan.layout().zip(
+                                step.op
+                                    .clock()
+                                    .map(|clock| clock.source_time(steps.step_time(index, time))),
+                            ),
                             _ => None,
                         })
                 });

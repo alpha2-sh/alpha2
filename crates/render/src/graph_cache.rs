@@ -127,6 +127,28 @@ pub(crate) fn sum_cache_key(
     RenderCacheKey(hash.finish())
 }
 
+pub(crate) fn bounded_cache_key(
+    size: RenderSize,
+    source: RenderCacheKey,
+    bounds: crate::composite::PixelRect,
+) -> RenderCacheKey {
+    let mut hash = StableHash::new();
+    hash.bytes(b"bounded");
+    hash.size(size);
+    hash.u128(source.value());
+    for edge in [bounds.x, bounds.y, bounds.width, bounds.height] {
+        hash.u64(u64::from(edge));
+    }
+    RenderCacheKey(hash.finish())
+}
+
+pub(crate) fn compact_result_key(key: RenderCacheKey) -> RenderCacheKey {
+    let mut hash = StableHash::new();
+    hash.bytes(b"compact");
+    hash.u128(key.value());
+    RenderCacheKey(hash.finish())
+}
+
 /// A vector node's key: the scene's (which covers its content and canvas) plus the graph size.
 pub(crate) fn vector_cache_key(size: RenderSize, scene: u128) -> RenderCacheKey {
     let mut hash = StableHash::new();
