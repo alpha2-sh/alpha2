@@ -120,7 +120,9 @@ jobs:
           path: packages/js
       - name: Build the plugins the browser cases load
         id: ready
-        run: scripts/pack-plugins.sh --fixtures "$RUNNER_TEMP/plugins" --no-native
+        run: |
+          scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins" --no-native
+          echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - id: wgsl
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         continue-on-error: true
@@ -375,7 +377,9 @@ jobs:
         run: cargo run -q -p alpha2-gpu --example adapters
       - name: Build the plugins the host tests pack
         if: contains(matrix.crates, 'alpha2-host')
-        run: scripts/pack-plugins.sh --fixtures "$RUNNER_TEMP/plugins"
+        run: |
+          scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
+          echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - name: GPU suites under ${{ matrix.backend }} validation
         id: validation
         continue-on-error: true

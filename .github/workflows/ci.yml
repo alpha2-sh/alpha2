@@ -168,7 +168,9 @@ jobs:
             echo "ALPHA2_FFMPEG=$tools/ffmpeg"
           } >> "$GITHUB_ENV"
       - name: Build the plugins the tests pack
-        run: scripts/pack-plugins.sh --fixtures "$RUNNER_TEMP/plugins"
+        run: |
+          scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
+          echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - uses: ./.github/actions/test-watchdog
       - id: rust
         run: >-
@@ -477,7 +479,9 @@ jobs:
           target: linux-x64
       - name: Build the plugins the tests pack
         id: ready
-        run: scripts/pack-plugins.sh --fixtures "$RUNNER_TEMP/plugins"
+        run: |
+          scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
+          echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - uses: ./.github/actions/test-watchdog
       - name: Every CPU pass against the GPU's on lavapipe
         id: parity
@@ -996,7 +1000,9 @@ jobs:
           library="$(scripts/fetch-openh264.sh "$TARGET" "$RUNNER_TEMP/openh264")"
           echo "ALPHA2_OPENH264_LIBRARY=$library" >> "$GITHUB_ENV"
       - name: Build the plugins the tests pack
-        run: scripts/pack-plugins.sh --fixtures "$RUNNER_TEMP/plugins"
+        run: |
+          scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
+          echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - name: Pin WARP, the runner's software adapter
         if: runner.os == 'Windows'
         run: echo "ALPHA2_GPU_ADAPTER=Microsoft Basic Render" >> "$GITHUB_ENV"
@@ -1127,7 +1133,9 @@ jobs:
           if [ -d .venv/Scripts ]; then echo "PY=$PWD/.venv/Scripts" >> "$GITHUB_ENV"; else echo "PY=$PWD/.venv/bin" >> "$GITHUB_ENV"; fi
       - name: Build the plugins the tests pack
         id: ready
-        run: scripts/pack-plugins.sh --fixtures "$RUNNER_TEMP/plugins"
+        run: |
+          scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins"
+          echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - id: node-e2e
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: npm run test:node-e2e
@@ -1464,7 +1472,9 @@ jobs:
       - name: Build the plugins the browser cases load
         id: plugins
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
-        run: scripts/pack-plugins.sh --fixtures "$RUNNER_TEMP/plugins" --no-native
+        run: |
+          scripts/pack-plugins.sh --fast --fixtures "$RUNNER_TEMP/plugins" --no-native
+          echo "ALPHA2_PLUGINS_DIR=$RUNNER_TEMP/plugins" >> "$GITHUB_ENV"
       - name: The wasm-browser cases in Chrome
         id: chrome
         if: ${{ !cancelled() && steps.plugins.outcome == 'success' }}
