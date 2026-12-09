@@ -2,11 +2,12 @@
 //! and mouth corners (`faces`, points), and whether the slot holds a face, the detector's score
 //! and the face's roll (`presence`, scalars).
 //!
-//! Each frame goes through `YuNet` (the `detector.onnx` resource) in tract; a frame's faces fill
-//! the slots best first.
+//! Each frame goes through `YuNet` (the `detector.onnx` resource) in tract. At `end`, detections
+//! are linked into tracks and tracks laid into slots: a slot holds one face at a time and is
+//! reused once its track has ended, so the slot index is the face's identity.
 //!
-//! Params: `min_score` (0.7), `max_faces` (8). Another key, or a value outside the range the
-//! descriptor declares, fails `begin`.
+//! Params: `min_score` (0.7), `max_faces` (8), `smoothing` (0.5). Another key, or a value outside
+//! the range the descriptor declares, fails `begin`.
 
 mod detect;
 mod emit;
@@ -23,7 +24,7 @@ use track::{Sample, Track};
 
 const ID: &str = "alpha2.faces";
 
-const PARAMS: [NumberParam; 2] = [
+const PARAMS: [NumberParam; 3] = [
     NumberParam {
         key: "min_score",
         default: 0.7,
@@ -36,6 +37,12 @@ const PARAMS: [NumberParam; 2] = [
         min: 1.0,
         max: 8.0,
     },
+    NumberParam {
+        key: "smoothing",
+        default: 0.5,
+        min: 0.0,
+        max: 1.0,
+    },
 ];
 
 /// The extractor.
@@ -43,6 +50,7 @@ pub struct Faces {
     detector: Detector,
     min_score: f32,
     most: usize,
+    smoothing: f32,
     detections: BTreeMap<i64, Vec<Detection>>,
     frame_size: Option<(u32, u32)>,
 }
@@ -51,7 +59,7 @@ impl Extractor for Faces {
     const DESCRIPTOR: &'static str = include_str!("../descriptor.json");
 
     fn begin(context: &Context, host: &Host) -> Result<Self, Error> {
-        let [min_score, max_faces] = context.number_params(ID, &PARAMS)?;
+        let [min_score, max_faces, smoothing] = context.number_params(ID, &PARAMS)?;
         if max_faces.fract() != 0.0 {
             return Err(Error(
                 "params.max_faces must be a whole number from 1 to 8".into(),
@@ -71,6 +79,7 @@ impl Extractor for Faces {
             detector,
             min_score: min_score as f32,
             most: max_faces as usize,
+            smoothing: smoothing as f32,
             detections: BTreeMap::new(),
             frame_size: None,
         })
@@ -104,20 +113,18 @@ impl Extractor for Faces {
         };
         #[expect(clippy::cast_precision_loss, reason = "frame sides of at most 960")]
         let (width, height) = (width as f32, height as f32);
+        let aspect = width / height;
         let samples: Vec<Sample> = std::mem::take(&mut self.detections)
             .into_iter()
             .map(|(time, faces)| Sample { time, faces })
             .collect();
-        let mut tracks: Vec<Track> = (0..self.most)
-            .map(|_| Track { points: Vec::new() })
+        let tracks = track::link(&samples, aspect);
+        let slots = track::slots(&tracks, self.most);
+        let smoothed: Vec<Track> = tracks
+            .iter()
+            .map(|track| track::smooth(track, &samples, self.smoothing, aspect))
             .collect();
-        for (index, sample) in samples.iter().enumerate() {
-            for (rank, face) in sample.faces.iter().enumerate() {
-                tracks[rank].points.push((index, *face));
-            }
-        }
-        let slots: Vec<Option<usize>> = (0..self.most).map(Some).collect();
-        emit::emit(out, &samples, &tracks, &slots, (width, height));
+        emit::emit(out, &samples, &smoothed, &slots, (width, height));
         Ok(())
     }
 }

@@ -29,6 +29,17 @@
         "description": "The most faces followed at once; the least certain are left out.",
         "default": 8,
         "x-alpha2-order": 2
+      },
+      "smoothing": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "title": "Smoothing",
+        "description": "How much each face's box and landmarks are steadied over time, without lag; 0 keeps every detection as it is.",
+        "default": 0.5,
+        "x-alpha2-display": "percent",
+        "x-alpha2-step": 0.05,
+        "x-alpha2-order": 3
       }
     },
     "additionalProperties": false
@@ -50,7 +61,7 @@
       "interpolation": "linear",
       "suggest": "bind",
       "label": "Faces",
-      "description": "Eight slots, a frame's faces best first: their box centre and size, eyes, nose tip and mouth corners, as fractions of the frame's width and height. An empty slot has size 0."
+      "description": "Eight slots, each one face at a time: its box centre and size, eyes, nose tip and mouth corners, as fractions of the frame's width and height. An empty slot has size 0."
     },
     {
       "name": "presence",

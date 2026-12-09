@@ -76,6 +76,14 @@ impl Picture {
             rgba,
         }
     }
+
+    fn black(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            height,
+            rgba: [0, 0, 0, 255].repeat(width * height),
+        }
+    }
 }
 
 fn instance() -> Instance {
@@ -281,9 +289,74 @@ fn panning(frames: usize, step: isize) -> Vec<Picture> {
 }
 
 #[test]
+fn faces_moving_through_frames_keep_their_slots() {
+    let timeline = run(&panning(12, 4), &json!({}));
+    assert_eq!(timeline.len(), 12);
+    let holders = |slots: &[Slot]| -> Vec<usize> {
+        let mut present: Vec<(f32, usize)> = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| slot.present == 1.0)
+            .map(|(index, slot)| (slot.center()[0], index))
+            .collect();
+        present.sort_by(|a, b| a.0.total_cmp(&b.0));
+        present.into_iter().map(|(_, index)| index).collect()
+    };
+    let first = holders(&timeline[0].1);
+    assert!(first.len() >= 2, "{first:?}");
+    for (time, slots) in &timeline {
+        assert_eq!(holders(slots), first, "at {time}");
+    }
+    let moved = |slot: usize| timeline[0].1[slot].center()[0] - timeline[11].1[slot].center()[0];
+    for &slot in &first {
+        let shift = 44.0 / 480.0;
+        assert!(
+            (moved(slot) - shift).abs() < 0.01,
+            "slot {slot} moved {}",
+            moved(slot)
+        );
+    }
+}
+
+#[test]
+fn a_slot_freed_by_a_face_that_left_holds_the_next_face() {
+    let one = photo("one-face.jpg").window(0, 0, 640, 512);
+    let four = photo("four-faces.jpg");
+    let mut frames = vec![one; 5];
+    frames.extend(vec![Picture::black(640, 512); 12]);
+    frames.extend(vec![four; 5]);
+    let timeline = run(&frames, &json!({}));
+    assert_eq!(timeline.len(), frames.len());
+    assert_eq!(timeline[0].1[0].present, 1.0);
+    assert!(timeline[0].1[1..].iter().all(|slot| slot.present == 0.0));
+    for (index, (_, slots)) in timeline.iter().enumerate().take(17).skip(5) {
+        for slot in slots {
+            assert_empty(slot);
+        }
+        let nearest = if index - 4 <= 17 - index { 4 } else { 17 };
+        assert!(
+            near(slots[0].center(), timeline[nearest].1[0].center(), 1e-6),
+            "{index}"
+        );
+    }
+    let last = &timeline[frames.len() - 1].1;
+    let held: Vec<usize> = (0..SLOTS)
+        .filter(|&slot| last[slot].present == 1.0)
+        .collect();
+    assert_eq!(held, vec![0, 1, 2, 3]);
+    assert!(
+        near(timeline[5].1[1].center(), last[1].center(), 1e-6),
+        "an empty slot waits at its next face"
+    );
+}
+
+#[test]
 fn the_same_frames_give_the_same_values() {
     let frames = panning(4, 6);
-    assert_eq!(run(&frames, &json!({})), run(&frames, &json!({})));
+    assert_eq!(
+        run(&frames, &json!({ "smoothing": 0.8 })),
+        run(&frames, &json!({ "smoothing": 0.8 }))
+    );
 }
 
 #[test]
@@ -309,6 +382,7 @@ fn params_outside_the_schema_fail_begin_naming_the_param() {
         (json!({ "max_faces": 2.5 }), "params.max_faces"),
         (json!({ "max_faces": 9 }), "params.max_faces"),
         (json!({ "min_score": 0.1 }), "params.min_score"),
+        (json!({ "smoothing": "high" }), "params.smoothing"),
         (json!({ "faces": 2 }), "params.faces"),
     ] {
         let mut plugin = instance();
