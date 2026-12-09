@@ -34,6 +34,7 @@ dependencies = [
  "libm",
  "serde_json",
  "tract-onnx",
+ "tract-tflite",
  "zune-core",
  "zune-jpeg",
 ]
@@ -409,6 +410,16 @@ name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
+
+[[package]]
+name = "flatbuffers"
+version = "25.12.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35f6839d7b3b98adde531effaf34f0c2badc6f4735d26fe74709d8e513a96ef3"
+dependencies = [
+ "bitflags",
+ "rustc_version",
+]
 
 [[package]]
 name = "foldhash"
@@ -936,6 +947,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
 
 [[package]]
+name = "rustc_version"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
+dependencies = [
+ "semver",
+]
+
+[[package]]
 name = "rustfft"
 version = "6.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1301,6 +1321,17 @@ dependencies = [
  "rustfft",
  "tract-extra",
  "tract-nnef",
+]
+
+[[package]]
+name = "tract-tflite"
+version = "0.23.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3389fbf9f2839fba23481f13aff40a3361c98c5abf77f448f497f1a4c4345446"
+dependencies = [
+ "derive-new",
+ "flatbuffers",
+ "tract-core",
 ]
 
 [[package]]
