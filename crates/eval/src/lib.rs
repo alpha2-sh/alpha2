@@ -59,8 +59,8 @@ pub(crate) use interval_tree::{
 };
 pub use knots::next_knot;
 pub use layout::{
-    EvaluatedLayout, EvaluatedNode, EvaluatedText, GeneratorPlan, LayoutPlan, NodeContent,
-    NodeLayout, NodePaint, NodeVisual, Sides,
+    EvaluatedImage, EvaluatedLayout, EvaluatedNode, EvaluatedText, GeneratorPlan, ImagePicture,
+    LayoutPlan, NodeContent, NodeLayout, NodePaint, NodeVisual, Sides,
 };
 pub use retime::{
     ClipTimes, Direction, Stretch, picture_source_time, source_instant_to_timeline,

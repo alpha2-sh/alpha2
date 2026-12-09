@@ -4930,6 +4930,42 @@
       ],
       "type": "object"
     },
+    "LayoutImage": {
+      "additionalProperties": false,
+      "description": "A box's picture: an input of the generator node the layout belongs to, sized and placed in\nthe box's content box as CSS `object-fit` and `object-position` place a replaced element's\ncontent, and cut off at the content box.\n\nThe picture's natural size is its media source's displayed size in project pixels when the\ninput is a `media` node of a video or image source whose fingerprint records it, and the\ncanvas otherwise. A box with an auto width or height takes it from the natural size, through\nthe natural aspect ratio when the other side is known.",
+      "properties": {
+        "fit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ObjectFit"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the picture is sized in the content box. Default `fill`."
+        },
+        "input": {
+          "description": "The name of the input of the generator node that is shown: a key of its `inputs`.",
+          "type": "string"
+        },
+        "position": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Animated_Vec2"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the sized picture lies in the content box, as CSS `object-position` in fractions:\nthe point at this fraction of the picture lies on the point at this fraction of the\ncontent box. Keyed in picture time. Default `{ \"x\": 0.5, \"y\": 0.5 }`, centred."
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
+    },
     "LayoutInset": {
       "additionalProperties": false,
       "description": "Where an absolute box lies in its parent's padding box. A missing side is auto; with\nneither `left` nor `right`, the box keeps its flow position on that axis.",
@@ -4996,7 +5032,7 @@
     },
     "LayoutNode": {
       "additionalProperties": false,
-      "description": "One box of a layout tree.\n\nA box lays its children out by flexbox (the default) or grid. It is a container with\nchildren, a leaf with text or shape content, and empty otherwise (a spacer or decoration).\nEach box draws background, then border, then content. Boxes draw in document order;\nreversed directions and grid placement move them but do not change paint order.",
+      "description": "One box of a layout tree.\n\nA box lays its children out by flexbox (the default) or grid. It is a container with\nchildren, a leaf with text, shape or image content, and empty otherwise (a spacer or\ndecoration).\nEach box draws background, then border, then content. Boxes draw in document order;\nreversed directions and grid placement move them but do not change paint order.",
       "properties": {
         "align_content": {
           "anyOf": [
@@ -5338,6 +5374,17 @@
             }
           ],
           "description": "Border-box height. `None` is auto."
+        },
+        "image": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayoutImage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A picture drawn in the box's content box, as CSS draws a replaced element such as an\n`<img>`. Not with `children`, `text` or `shape`, and no container field."
         },
         "inset": {
           "anyOf": [
@@ -6328,6 +6375,21 @@
               "$ref": "#/$defs/Generator",
               "description": "What is drawn."
             },
+            "inputs": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/NodeId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "description": "The images a layout generator's image boxes show, by the names the boxes give; at\nmost [`MAX_GENERATOR_INPUTS`]. Only the names an image box shows are drawn, so the\nothers may be left unconnected.",
+              "maxProperties": 8,
+              "type": "object"
+            },
             "type": {
               "const": "generator",
               "type": "string"
@@ -6776,6 +6838,36 @@
         "keyframes"
       ],
       "type": "object"
+    },
+    "ObjectFit": {
+      "description": "How a box's picture is sized in its content box, as CSS `object-fit`.",
+      "oneOf": [
+        {
+          "const": "fill",
+          "description": "Stretched to the content box.",
+          "type": "string"
+        },
+        {
+          "const": "contain",
+          "description": "As large as fits inside the content box, keeping its aspect ratio.",
+          "type": "string"
+        },
+        {
+          "const": "cover",
+          "description": "As small as covers the content box, keeping its aspect ratio; the rest is cut off.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "At its natural size.",
+          "type": "string"
+        },
+        {
+          "const": "scale_down",
+          "description": "As `none` or `contain`, whichever is smaller.",
+          "type": "string"
+        }
+      ]
     },
     "Orient": {
       "description": "How a transform turns with its position.",

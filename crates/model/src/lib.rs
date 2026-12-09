@@ -81,8 +81,8 @@ pub use caption_import::{
 pub use composition::{
     ClipComposition, Composition, CompositionControl, CompositionNode, CompositionReads,
     MAX_COMPOSITION_CONTROLS, MAX_COMPOSITION_DEPTH, MAX_COMPOSITION_NODES, MAX_COMPOSITIONS,
-    MAX_EFFECT_INPUTS, MAX_FRAME_INLINED_NODES, MAX_GROUP_INPUTS, MAX_INLINED_NODES,
-    MAX_MERGE_LAYERS, MergeLayer, NodeInput, NodeOp, TimeScale,
+    MAX_EFFECT_INPUTS, MAX_FRAME_INLINED_NODES, MAX_GENERATOR_INPUTS, MAX_GROUP_INPUTS,
+    MAX_INLINED_NODES, MAX_MERGE_LAYERS, MergeLayer, NodeInput, NodeOp, TimeScale,
 };
 pub use data::{
     BindingProblem, CaptionsFromWords, CorrectionRef, DataAnchor, DataBinding, DataInterpolation,
@@ -119,9 +119,10 @@ pub use ids::{
 pub use layout::{
     ASPECT_RATIO_RANGE, AlignContent, AlignItems, Display, FlexDirection, FlexWrap, GeneratorIssue,
     GridAutoFlow, JustifyContent, LAYOUT_TEXT_DEFAULTS, LayoutBorder, LayoutClipPath,
-    LayoutFontSizeFit, LayoutInset, LayoutIssue, LayoutNode, LayoutProblem, LayoutShape,
-    LayoutTextStyle, MAX_FLEX_FACTOR, MAX_GRID_TRACKS, MAX_LAYOUT_DEPTH, MAX_LAYOUT_FONT_SIZE,
-    MAX_LAYOUT_ISOLATED, MAX_LAYOUT_NODES, MAX_LAYOUT_TEXTS, Overflow, Position,
+    LayoutFontSizeFit, LayoutImage, LayoutInset, LayoutIssue, LayoutNode, LayoutProblem,
+    LayoutShape, LayoutTextStyle, MAX_FLEX_FACTOR, MAX_GRID_TRACKS, MAX_LAYOUT_DEPTH,
+    MAX_LAYOUT_FONT_SIZE, MAX_LAYOUT_ISOLATED, MAX_LAYOUT_NODES, MAX_LAYOUT_TEXTS, ObjectFit,
+    Overflow, Position,
 };
 pub use layout_values::{
     GridEdge, GridPlacement, Insets, LayoutLength, LayoutOffset, LayoutSize, MAX_LAYOUT_FRACTION,

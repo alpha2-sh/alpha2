@@ -941,3 +941,42 @@ fn a_layout_text_measures_its_width_with_headroom() {
     let (_, requests) = layout_texts(&evaluated, &resolved, picture);
     assert_eq!(requests[0].1.request.advance_headroom, 1.0);
 }
+
+#[test]
+fn an_image_box_is_sized_as_a_replaced_element_from_its_natural_size() {
+    let image = || json!({ "input": "photo" });
+    let root = node(json!({
+        "flex_direction": "column", "align_items": "start",
+        "children": [
+            { "image": image() },
+            { "width": constant(json!("100px")), "image": image() },
+            { "height": constant(json!("40px")), "image": image() },
+            { "width": constant(json!("30px")), "height": constant(json!("30px")), "image": image() },
+            { "flex_direction": "row", "height": constant(json!("80px")), "children": [
+                { "image": image() } ] }
+        ]
+    }));
+    let pictures = std::collections::BTreeMap::from([(
+        "photo".to_owned(),
+        alpha2_eval::ImagePicture {
+            size: (200, 50),
+            share: alpha2_model::Vec2::new(1.0, 0.5),
+        },
+    )]);
+    let picture = size(1000, 1000);
+    let evaluated = LayoutPlan::with_images(&root, (500, 500), &pictures).evaluate(MediaTime::ZERO);
+    let layout = resolve(&evaluated, picture, &[]);
+    let box_size = |index: usize| {
+        let [left, top, right, bottom] = layout.nodes[index].border;
+        (right - left, bottom - top)
+    };
+    assert_eq!(box_size(1), (400.0, 100.0));
+    assert_eq!(box_size(2), (200.0, 50.0));
+    assert_eq!(box_size(3), (320.0, 80.0));
+    assert_eq!(box_size(4), (60.0, 60.0));
+    assert_eq!(box_size(6), (640.0, 160.0));
+    let canvas = LayoutPlan::new(&root, (500, 500)).evaluate(MediaTime::ZERO);
+    let layout = resolve(&canvas, picture, &[]);
+    let [left, top, right, bottom] = layout.nodes[2].border;
+    assert_eq!((right - left, bottom - top), (200.0, 200.0));
+}

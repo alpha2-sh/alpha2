@@ -43,8 +43,12 @@ impl<'t> LaidOut<'t> {
         Some(Self { layout, texts })
     }
 
-    pub(crate) fn add_to(&self, graph: &mut RenderGraph<'t>) -> Result<RenderNodeId, RenderError> {
-        let layers = self.layers(graph, &self.layout.items)?;
+    pub(crate) fn add_to(
+        &self,
+        graph: &mut RenderGraph<'t>,
+        inputs: &[(String, RenderNodeId)],
+    ) -> Result<RenderNodeId, RenderError> {
+        let layers = self.layers(graph, &self.layout.items, inputs)?;
         graph
             .add_composite(layers.into_iter().map(|(layer, _)| layer).collect())
             .map_err(GraphError::into_render_error)
@@ -54,6 +58,7 @@ impl<'t> LaidOut<'t> {
         &self,
         graph: &mut RenderGraph<'t>,
         items: &[PaintItem],
+        inputs: &[(String, RenderNodeId)],
     ) -> Result<Vec<(GraphLayer, IRect)>, RenderError> {
         let size = graph.size();
         let canvas = [size.width, size.height];
@@ -83,13 +88,27 @@ impl<'t> LaidOut<'t> {
                     layers.push((layer, reach));
                     continue;
                 }
+                PaintItem::Image {
+                    input,
+                    rect,
+                    share,
+                    clip,
+                } => {
+                    let source = inputs
+                        .iter()
+                        .find(|(name, _)| name == input)
+                        .map(|(_, node)| *node)
+                        .ok_or(RenderError::InvalidGraph)?;
+                    layers.extend(image_layer(graph, source, (*rect, *share), *clip)?);
+                    continue;
+                }
                 PaintItem::Group {
                     items,
                     clip,
                     place,
                     blend_mode,
                 } => {
-                    let inner = self.layers(graph, items)?;
+                    let inner = self.layers(graph, items, inputs)?;
                     let mut bounds = inner
                         .iter()
                         .fold(IRect::default(), |union, (_, reach)| union.union(*reach));
@@ -126,6 +145,35 @@ impl<'t> LaidOut<'t> {
         }
         Ok(layers)
     }
+}
+
+fn image_layer(
+    graph: &mut RenderGraph<'_>,
+    source: RenderNodeId,
+    (rect, share): ([f64; 4], [f64; 2]),
+    clip: IRect,
+) -> Result<Option<(GraphLayer, IRect)>, RenderError> {
+    let size = graph.size();
+    let kept = clip.intersect(outward(rect)).intersect(canvas_rect(size));
+    if kept.is_empty() {
+        return Ok(None);
+    }
+    let placed = graph
+        .add_composite(vec![GraphLayer {
+            source,
+            visual: image_transform(rect, share, size),
+            blend_mode: BlendMode::Normal,
+        }])
+        .map_err(GraphError::into_render_error)?;
+    let source = graph
+        .add_bounded(placed, kept)
+        .map_err(GraphError::into_render_error)?;
+    let layer = GraphLayer {
+        source,
+        visual: layer_transform(Placement::IDENTITY, [size.width, size.height], size),
+        blend_mode: BlendMode::Normal,
+    };
+    Ok(Some((layer, kept)))
 }
 
 fn filter_margin(place: Placement) -> f64 {
@@ -186,13 +234,38 @@ fn text_bounds(place: Placement, extent: [u32; 2], shadows: &[ShadowPixels]) -> 
     })
 }
 
-fn sampled_bounds(bounds: IRect, place: Placement, size: RenderSize) -> IRect {
-    let canvas = IRect::new(
+fn canvas_rect(size: RenderSize) -> IRect {
+    IRect::new(
         0,
         0,
         i32::try_from(size.width).unwrap_or(i32::MAX),
         i32::try_from(size.height).unwrap_or(i32::MAX),
-    );
+    )
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn image_transform(rect: [f64; 4], share: [f64; 2], size: RenderSize) -> LayerTransform {
+    let output = [f64::from(size.width), f64::from(size.height)];
+    let axis = |index: usize| {
+        let (start, end) = (rect[index], rect[index + 2]);
+        (
+            (start / output[index]) as f32,
+            (0.5 - share[index] / 2.0) as f32,
+            ((end - start) / (output[index] * share[index])) as f32,
+        )
+    };
+    let ((x, u, width), (y, v, height)) = (axis(0), axis(1));
+    LayerTransform {
+        position: [x, y],
+        anchor: [u, v],
+        scale: [width, height],
+        rotation_degrees: 0.0,
+        opacity: 1.0,
+    }
+}
+
+fn sampled_bounds(bounds: IRect, place: Placement, size: RenderSize) -> IRect {
+    let canvas = canvas_rect(size);
     let smallest = place.scale[0].abs().min(place.scale[1].abs());
     if bounds.is_empty() || smallest <= 0.0 {
         return IRect::default();

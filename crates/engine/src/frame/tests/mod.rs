@@ -29,6 +29,7 @@ mod effects_and_transitions;
 mod export_steps;
 mod frame_mix;
 mod generators;
+mod image_boxes;
 mod layers;
 mod layout;
 mod missing_sources;

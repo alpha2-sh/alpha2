@@ -90,7 +90,8 @@ pub struct LayoutTextStyle {
 /// One box of a layout tree.
 ///
 /// A box lays its children out by flexbox (the default) or grid. It is a container with
-/// children, a leaf with text or shape content, and empty otherwise (a spacer or decoration).
+/// children, a leaf with text, shape or image content, and empty otherwise (a spacer or
+/// decoration).
 /// Each box draws background, then border, then content. Boxes draw in document order;
 /// reversed directions and grid placement move them but do not change paint order.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -112,6 +113,10 @@ pub struct LayoutNode {
     /// `text`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<LayoutShape>,
+    /// A picture drawn in the box's content box, as CSS draws a replaced element such as an
+    /// `<img>`. Not with `children`, `text` or `shape`, and no container field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<LayoutImage>,
 
     /// How the box lays its children out. Default `flex`. Like every container field, not on a
     /// box with text or shape content.
@@ -344,6 +349,48 @@ pub struct LayoutClipPath {
     /// Which regions of the outline are inside it.
     #[serde(default)]
     pub fill_rule: crate::FillRule,
+}
+
+/// A box's picture: an input of the generator node the layout belongs to, sized and placed in
+/// the box's content box as CSS `object-fit` and `object-position` place a replaced element's
+/// content, and cut off at the content box.
+///
+/// The picture's natural size is its media source's displayed size in project pixels when the
+/// input is a `media` node of a video or image source whose fingerprint records it, and the
+/// canvas otherwise. A box with an auto width or height takes it from the natural size, through
+/// the natural aspect ratio when the other side is known.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct LayoutImage {
+    /// The name of the input of the generator node that is shown: a key of its `inputs`.
+    pub input: String,
+    /// How the picture is sized in the content box. Default `fill`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<ObjectFit>,
+    /// Where the sized picture lies in the content box, as CSS `object-position` in fractions:
+    /// the point at this fraction of the picture lies on the point at this fraction of the
+    /// content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centred.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<Animated<Vec2>>,
+}
+
+/// How a box's picture is sized in its content box, as CSS `object-fit`.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectFit {
+    /// Stretched to the content box.
+    #[default]
+    Fill,
+    /// As large as fits inside the content box, keeping its aspect ratio.
+    Contain,
+    /// As small as covers the content box, keeping its aspect ratio; the rest is cut off.
+    Cover,
+    /// At its natural size.
+    None,
+    /// As `none` or `contain`, whichever is smaller.
+    ScaleDown,
 }
 
 /// The font sizes a layout text is fitted between, as a text style's
@@ -602,6 +649,14 @@ pub enum LayoutProblem {
     TextKeyframesInterpolate,
     /// A text run with a class, a time or a keyframed font scale, fill or stroke.
     TextRunNotStatic,
+    /// A node with an image and children, text, or shape.
+    ImageWithOtherContent,
+    /// `display` or a container field on a node with an image.
+    ContainerFieldOnImage,
+    /// An image whose input the layout's generator node does not name.
+    UnknownImageInput,
+    /// An image in a layout that is a generated source, which has no inputs.
+    ImageWithoutInputs,
 }
 
 impl fmt::Display for LayoutProblem {
@@ -661,6 +716,14 @@ impl fmt::Display for LayoutProblem {
             Self::PaintKeyframesDiffer => "has paint keyframes that differ in kind or stops",
             Self::TextKeyframesInterpolate => "has text keyframes that do not hold",
             Self::TextRunNotStatic => "has a run with a class, a time or a keyframed font scale",
+            Self::ImageWithOtherContent => "has an image and children, text, or shape",
+            Self::ContainerFieldOnImage => {
+                "sets display or a container field on a node with an image"
+            }
+            Self::UnknownImageInput => "shows an input its generator node does not name",
+            Self::ImageWithoutInputs => {
+                "shows an image, which a generated source has no inputs to give"
+            }
             Self::GridFieldOnFlex(_)
             | Self::FlexFieldOnGrid(_)
             | Self::FlexItemFieldInGrid(_)
@@ -679,7 +742,7 @@ pub struct LayoutIssue {
 }
 
 impl LayoutIssue {
-    fn new(at: impl Into<String>, problem: LayoutProblem) -> Self {
+    pub(crate) fn new(at: impl Into<String>, problem: LayoutProblem) -> Self {
         Self {
             at: at.into(),
             problem,
@@ -795,18 +858,8 @@ fn validate_node<'a>(
     if depth > MAX_LAYOUT_DEPTH {
         return issue(LayoutProblem::TooDeep);
     }
-    let contents = usize::from(!node.children.is_empty())
-        + usize::from(node.text.is_some())
-        + usize::from(node.shape.is_some());
-    if contents > 1 {
-        return issue(LayoutProblem::MixedContent);
-    }
-    let leaf = node.text.is_some() || node.shape.is_some();
-    if leaf && node.display.is_some() {
-        return issue(LayoutProblem::DisplayOnLeaf);
-    }
-    if leaf && node.has_container_field() {
-        return issue(LayoutProblem::ContainerFieldOnLeaf);
+    if let Some(problem) = content_problem(node) {
+        return issue(problem);
     }
     let display = node.display.unwrap_or_default();
     let mismatch = match display {
@@ -871,6 +924,9 @@ fn validate_node<'a>(
             .validate(&format!("{at}.clip_path.shape"))
             .map_err(GeneratorIssue::Shape)?;
     }
+    if let Some(image) = &node.image {
+        validate_image(image, &format!("{at}.image"))?;
+    }
     let inner = Context {
         shorter_side: context.shorter_side,
         parent: Some(display),
@@ -887,6 +943,37 @@ fn validate_node<'a>(
         )?;
     }
     Ok(())
+}
+
+fn content_problem(node: &LayoutNode) -> Option<LayoutProblem> {
+    let contents = usize::from(!node.children.is_empty())
+        + usize::from(node.text.is_some())
+        + usize::from(node.shape.is_some());
+    let container = node.display.is_some() || node.has_container_field();
+    if contents > 1 {
+        Some(LayoutProblem::MixedContent)
+    } else if node.image.is_some() && contents > 0 {
+        Some(LayoutProblem::ImageWithOtherContent)
+    } else if node.image.is_some() && container {
+        Some(LayoutProblem::ContainerFieldOnImage)
+    } else if contents == 0 || !node.children.is_empty() {
+        None
+    } else if node.display.is_some() {
+        Some(LayoutProblem::DisplayOnLeaf)
+    } else if node.has_container_field() {
+        Some(LayoutProblem::ContainerFieldOnLeaf)
+    } else {
+        None
+    }
+}
+
+fn validate_image(image: &LayoutImage, at: &str) -> LayoutChecked {
+    if !crate::effect::valid_binding_name(&image.input) {
+        return Err(LayoutIssue::new(format!("{at}.input"), LayoutProblem::OutOfRange).into());
+    }
+    optional(image.position.as_ref(), |position| {
+        vec2(position, &format!("{at}.position"), |_| true)
+    })
 }
 
 fn optional<T, E>(value: Option<&T>, check: impl FnOnce(&T) -> Result<(), E>) -> LayoutChecked
@@ -1378,9 +1465,27 @@ impl LayoutNode {
                 .clip_path
                 .as_ref()
                 .is_some_and(|clip| clip.shape.is_animated())
+            || keyed_option(
+                self.image
+                    .as_ref()
+                    .and_then(|image| image.position.as_ref()),
+            )
             || crate::text_animation::animators_have_keyframes(&self.text_animators)
             || self.has_keyed_text_style()
             || self.children.iter().any(Self::is_animated)
+    }
+
+    /// Each image of the tree in preorder, with its node's path from the root.
+    pub fn for_each_image<'a>(&'a self, mut visit: impl FnMut(&str, &'a LayoutImage)) {
+        fn go<'a>(node: &'a LayoutNode, at: &str, visit: &mut impl FnMut(&str, &'a LayoutImage)) {
+            if let Some(image) = &node.image {
+                visit(at, image);
+            }
+            for (index, child) in node.children.iter().enumerate() {
+                go(child, &format!("{at}.children[{index}]"), visit);
+            }
+        }
+        go(self, "root", &mut visit);
     }
 
     /// Every node of the tree in preorder, with its path from the root.
@@ -1410,6 +1515,9 @@ impl LayoutNode {
         }
         if let Some(clip) = &self.clip_path {
             clip.shape.for_each_keyed(&field("clip_path.shape"), visit);
+        }
+        if let Some(image) = &self.image {
+            visit_option(&field("image.position"), image.position.as_ref(), visit);
         }
         crate::text_animation::for_each_keyed_animator(
             &self.text_animators,

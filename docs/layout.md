@@ -12,12 +12,12 @@ Every animatable value is still written in the project's animated form, `{ "mode
 
 ## Boxes
 
-Every node of the tree is one kind of box. A box is a container when it has `children`, a leaf when it has `text` or `shape`, and empty otherwise (a spacer, a bar, a decoration). A field the layout does not take is refused by name: `project.sources[1].generator.root has unknown field "float"`. A field that does not apply where it is written is refused naming it and why: `root.children[0] sets grid_column, a grid item field, in a flex container`.
+Every node of the tree is one kind of box. A box is a container when it has `children`, a leaf when it has `text`, `shape` or `image`, and empty otherwise (a spacer, a bar, a decoration). A field the layout does not take is refused by name: `project.sources[1].generator.root has unknown field "float"`. A field that does not apply where it is written is refused naming it and why: `root.children[0] sets grid_column, a grid item field, in a flex container`.
 
 | Group | Fields | Notes |
 | --- | --- | --- |
-| Content (one of) | `children`, `text`, `shape` | |
-| Container | `display` (`flex`, `grid`), `gap`, `row_gap`, `column_gap`, `justify_content`, `align_items`, `align_content` | Not on a box with `text` or `shape`. Defaults: `flex`, 0, `start`, `stretch`, `stretch`. `row_gap` and `column_gap` replace `gap` on their axis. |
+| Content (one of) | `children`, `text`, `shape`, `image` | See [Images](#images). |
+| Container | `display` (`flex`, `grid`), `gap`, `row_gap`, `column_gap`, `justify_content`, `align_items`, `align_content` | Not on a box with `text`, `shape` or `image`. Defaults: `flex`, 0, `start`, `stretch`, `stretch`. `row_gap` and `column_gap` replace `gap` on their axis. |
 | Flex container | `flex_direction`, `flex_wrap` | Defaults `row`, `nowrap`. Not on a grid. |
 | Grid container | `grid_template_columns`, `grid_template_rows`, `grid_auto_columns`, `grid_auto_rows`, `grid_auto_flow`, `justify_items` | Only with `display: "grid"`. See [Grid](#grid). |
 | Box | `padding`, `background`, `border` (`width`, `paint`), `border_radius`, `overflow` | `border-box` sizing: a width includes padding and border. `overflow: hidden` clips the content to the padding box. |
@@ -157,9 +157,35 @@ A shape box draws a shapes content tree (the `items` a shapes generator takes) o
 
 Paints of a box's background and border are normalized to its border box: a linear gradient from `x` 0 to 1 spans the box, and a radial radius is a fraction of the box's shorter side.
 
+## Images
+
+An image box shows one of its generator node's inputs, a picture drawn by another node of the composition (a media node's video or still, an effect, a group), as CSS shows an `<img>` or a `<video>`:
+
+```json
+{ "id": "card", "op": { "type": "generator", "inputs": { "photo": "clip-photo" }, "generator": { "type": "layout", "root": {
+  "padding": { "mode": "constant", "value": "24px" }, "children": [
+    { "width": { "mode": "constant", "value": "50%" }, "border_radius": { "mode": "constant", "value": "16px" },
+      "overflow": "hidden",
+      "image": { "input": "photo", "fit": "cover", "position": { "mode": "constant", "value": { "x": 0.5, "y": 0.3 } } } } ] } } } }
+```
+
+| Field | Means |
+| --- | --- |
+| `input` | The name of one of the node's `inputs`: letters, digits and `_`, not starting with a digit. |
+| `fit` | CSS `object-fit`: `fill` (the default) stretches the picture to the content box; `contain` fits it inside, keeping its proportions; `cover` fills the box, keeping its proportions and cutting what overflows; `none` keeps its natural size; `scale_down` is `none` or `contain`, whichever is smaller. |
+| `position` | CSS `object-position` as fractions: where the picture lies in the space the fit leaves, from `{ "x": 0, "y": 0 }` (top left) to `{ "x": 1, "y": 1 }`; `{ "x": 0.5, "y": 0.5 }` when absent. Keyframed in the picture's time, like any value. |
+
+The picture is cut to the box's content box, and drawn under the box's own `opacity`, transforms, `blend_mode`, `clip_path` and hidden overflow, and those of the boxes around it, as its text would be: inside a rounded box with `overflow: hidden` its corners are rounded. An image box is a leaf, so it takes no container field; its background and border are drawn under the picture.
+
+Its natural size, the size it takes when its width and height are `auto`, is the picture's: a media node of a video or image source whose `fingerprint` records the stream's `width` and `height` gives that size in project pixels; any other input (a source without a recorded size, an effect, a group, a generator) is the canvas's size. With one side set, the other follows the natural proportions, as a CSS image does; a box stretched by its container is stretched, and with `fit: "fill"` so is its picture.
+
+The node's `inputs` (at most 8) maps names to node ids, as an effect node's `inputs` does; an input may be unconnected (`null`) while the document is built. Only the inputs an image box shows are drawn, and a box showing an unconnected one fails to plan, as an effect's unconnected input does. A name no box shows is kept and ignored. Each input is drawn at the node's time, so a media node with a `time_map` shows its retimed frames in the box.
+
+A generated source has no inputs, so a layout used as a generated source, or through a media node naming one, refuses image boxes: `source title has an invalid layout: root.children[0].image shows an image, which a generated source has no inputs to give`. Put the layout in a composition's generator node and connect its inputs there.
+
 ## Limits
 
-A layout tree holds at most 256 boxes, the root included, nested at most 16 deep (the root is depth 1). Any of them may have text, and at most 64 are drawn as one group (a box with `opacity`, `translate`, `scale`, `rotation_degrees` or hidden overflow). Its shape boxes hold at most 1,024 shape items together. A tree past a limit is refused.
+A layout tree holds at most 256 boxes, the root included, nested at most 16 deep (the root is depth 1). Any of them may have text or an image, and at most 64 are drawn as one group (a box with `opacity`, `translate`, `scale`, `rotation_degrees` or hidden overflow). Its shape boxes hold at most 1,024 shape items together. A tree past a limit is refused.
 
 A text box is drawn at most 16,384 pixels wide and tall at the size the picture is drawn at. A frame with a wider or taller text box fails; measuring reports that box as overflowing.
 
@@ -169,7 +195,7 @@ Numeric values are keyframed in the picture's time, as shapes are: a clip's sour
 
 ## Measuring
 
-`measureLayout` (from `alpha2/layout`, on `alpha2/wasm`'s `WasmTextMeasurer`) lays a layout out with the given fonts, at the given picture size and time, as a frame lays it out, and answers each node's border and content box as fractions of the picture, its text's line count and first and last baselines (`baselines: { first, last }`, fractions of the picture's height; `null` without text), its text's font size as drawn (`fontSize`, fitted by `font_size_fit`; `null` without text), whether `line_clamp` cut its text (`truncated`), the most its text's animators can widen its advances when they reserve some (`advanceHeadroom`, left out otherwise; its lines break at its content width over this), and whether it overflows: its text, at that size and once clamped, is taller than its box or splits a word, or an in-flow child reaches past its padding box, or its text box is larger than a frame can draw (see Limits). A text with a fit that still overflows did not fit at its `min`. Rendering draws overflowing boxes anyway; measure at the size the picture is drawn at, and fix the document. Its `"<n>px"` lengths are pixels of the project canvas: pass the project's size as `canvas` when measuring at another size.
+`measureLayout` (from `alpha2/layout`, on `alpha2/wasm`'s `WasmTextMeasurer`) lays a layout out with the given fonts, at the given picture size and time, as a frame lays it out, and answers each node's border and content box as fractions of the picture, its text's line count and first and last baselines (`baselines: { first, last }`, fractions of the picture's height; `null` without text), its text's font size as drawn (`fontSize`, fitted by `font_size_fit`; `null` without text), whether `line_clamp` cut its text (`truncated`), the most its text's animators can widen its advances when they reserve some (`advanceHeadroom`, left out otherwise; its lines break at its content width over this), and whether it overflows: its text, at that size and once clamped, is taller than its box or splits a word, or an in-flow child reaches past its padding box, or its text box is larger than a frame can draw (see Limits). A text with a fit that still overflows did not fit at its `min`. Rendering draws overflowing boxes anyway; measure at the size the picture is drawn at, and fix the document. Its `"<n>px"` lengths are pixels of the project canvas: pass the project's size as `canvas` when measuring at another size. It knows no node inputs, so it measures an image box with the canvas's natural size; give an image box a width and height to measure it as drawn.
 
 ```ts
 import init, { WasmTextMeasurer } from "alpha2/wasm";
@@ -370,4 +396,4 @@ Two text cards, a bar column spanning both rows, and a bar chart that is itself 
 
 ## Not supported
 
-Block and inline layout; named grid lines and `grid_template_areas`; subgrid; baseline alignment; `auto` margins; `em` and `rem`; color names and color functions; animated text color; per-side border widths and per-corner radii; box shadows; `text-overflow` (a line never overflows its box sideways: a word wider than the line is broken between characters); right-to-left flex direction; percent padding and margin; and image or video boxes. Bidirectional text inside a paragraph is shaped as text generators shape it.
+Block and inline layout; named grid lines and `grid_template_areas`; subgrid; baseline alignment; `auto` margins; `em` and `rem`; color names and color functions; animated text color; per-side border widths and per-corner radii; box shadows; `text-overflow` (a line never overflows its box sideways: a word wider than the line is broken between characters); right-to-left flex direction; and percent padding and margin. Bidirectional text inside a paragraph is shaped as text generators shape it.

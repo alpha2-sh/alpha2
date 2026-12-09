@@ -182,6 +182,9 @@ export const MAX_FRAME_INLINED_NODES = 65536;
 /** Mirrors `alpha2_model::MAX_GAIN`. */
 export const MAX_GAIN = 16;
 
+/** Mirrors `alpha2_model::MAX_GENERATOR_INPUTS`. */
+export const MAX_GENERATOR_INPUTS = 8;
+
 /** Mirrors `alpha2_model::MAX_GRADIENT_STOPS`. */
 export const MAX_GRADIENT_STOPS = 16;
 
@@ -705,6 +708,15 @@ export const MISSING_FRAMES_VALUES: readonly MissingFrames[] = [
   "reject",
   "hold",
   "blank",
+];
+
+/** Every {@link ObjectFit}, in the model's order. */
+export const OBJECT_FIT_VALUES: readonly ObjectFit[] = [
+  "fill",
+  "contain",
+  "cover",
+  "none",
+  "scale_down",
 ];
 
 /** Every {@link Orient}, in the model's order. */
@@ -3037,6 +3049,33 @@ export interface LayoutFontSizeFit {
 }
 
 /**
+ * A box's picture: an input of the generator node the layout belongs to, sized and placed in
+ * the box's content box as CSS `object-fit` and `object-position` place a replaced element's
+ * content, and cut off at the content box.
+ *
+ * The picture's natural size is its media source's displayed size in project pixels when the
+ * input is a `media` node of a video or image source whose fingerprint records it, and the
+ * canvas otherwise. A box with an auto width or height takes it from the natural size, through
+ * the natural aspect ratio when the other side is known.
+ */
+export interface LayoutImage {
+  /**
+   * How the picture is sized in the content box. Default `fill`.
+   */
+  readonly fit?: ObjectFit | null;
+  /**
+   * The name of the input of the generator node that is shown: a key of its `inputs`.
+   */
+  readonly input: string;
+  /**
+   * Where the sized picture lies in the content box, as CSS `object-position` in fractions:
+   * the point at this fraction of the picture lies on the point at this fraction of the
+   * content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centred.
+   */
+  readonly position?: Animated<Vec2> | null;
+}
+
+/**
  * Where an absolute box lies in its parent's padding box. A missing side is auto; with
  * neither `left` nor `right`, the box keeps its flow position on that axis.
  */
@@ -3068,7 +3107,8 @@ export type LayoutLength = number | string;
  * One box of a layout tree.
  *
  * A box lays its children out by flexbox (the default) or grid. It is a container with
- * children, a leaf with text or shape content, and empty otherwise (a spacer or decoration).
+ * children, a leaf with text, shape or image content, and empty otherwise (a spacer or
+ * decoration).
  * Each box draws background, then border, then content. Boxes draw in document order;
  * reversed directions and grid placement move them but do not change paint order.
  */
@@ -3219,6 +3259,11 @@ export interface LayoutNode {
    * Border-box height. `None` is auto.
    */
   readonly height?: Keyframed<LayoutLength> | null;
+  /**
+   * A picture drawn in the box's content box, as CSS draws a replaced element such as an
+   * `<img>`. Not with `children`, `text` or `shape`, and no container field.
+   */
+  readonly image?: LayoutImage | null;
   /**
    * Where an `absolute` box lies in its parent's padding box.
    */
@@ -3732,6 +3777,12 @@ export type NodeOp =
        */
       readonly generator: Generator;
       /**
+       * The images a layout generator's image boxes show, by the names the boxes give; at
+       * most `MAX_GENERATOR_INPUTS`. Only the names an image box shows are drawn, so the
+       * others may be left unconnected.
+       */
+      readonly inputs?: Readonly<Record<string, NodeId | null>>;
+      /**
        * A picture the engine draws.
        */
       readonly type: "generator";
@@ -3964,6 +4015,11 @@ export interface NodeTimeMap {
    */
   readonly keyframes: readonly TimeKeyframe[];
 }
+
+/**
+ * How a box's picture is sized in its content box, as CSS `object-fit`.
+ */
+export type ObjectFit = "fill" | "contain" | "cover" | "none" | "scale_down";
 
 /**
  * How a transform turns with its position.

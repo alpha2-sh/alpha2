@@ -2,7 +2,7 @@ use super::*;
 use crate::{ActiveIndex, EvalError, FrameNeed, SourceRead, evaluate, frame_needs};
 use alpha2_model::{
     ClipComposition, CompositionNode, MediaSource, MergeLayer, NodeOp, Project, ProjectId,
-    ProjectSettings, TimeMap, TimeScale, Track, TrackId, TrackKind,
+    ProjectSettings, TimeMap, TimeScale, Track, TrackId, TrackKind, Vec2,
 };
 use alpha2_time::{FrameRate, TimeRange};
 use std::collections::BTreeMap;
@@ -783,6 +783,7 @@ fn big(keyframes: usize) -> Composition {
                             color: alpha2_model::Rgba::new(1.0, 0.0, 0.0, 1.0),
                         },
                     },
+                    inputs: std::collections::BTreeMap::new(),
                 },
             ),
             keyframed_effect("fx", "fill", keyframes),
@@ -1429,4 +1430,141 @@ fn the_largest_parity_fixture_plans_into_the_bytes_it_always_did() {
         plan_composition_within(composition, &lookup, &mut budget).expect("plans");
     }
     assert_eq!(MAX_PLAN_BYTES - budget.left, 39_666);
+}
+
+fn image_panel(inputs: &[(&str, Option<&str>)]) -> NodeOp {
+    let generator: Generator = serde_json::from_value(serde_json::json!({
+        "type": "layout",
+        "root": { "children": [ { "image": { "input": "photo", "fit": "contain" } } ] }
+    }))
+    .expect("a layout");
+    NodeOp::Generator {
+        generator,
+        inputs: inputs
+            .iter()
+            .map(|(name, node)| ((*name).to_owned(), node.map(node_id)))
+            .collect(),
+    }
+}
+
+fn shown_image(plan: &CompositionPlan) -> crate::EvaluatedImage {
+    let StepOp::Generator {
+        plan: Some(generator),
+        ..
+    } = &plan.steps[plan.output].op
+    else {
+        panic!("the output is the layout");
+    };
+    let layout = generator.layout().expect("a layout plan");
+    let crate::NodeContent::Children(children) = &layout.evaluate(MediaTime::ZERO).root.content
+    else {
+        panic!("a container");
+    };
+    let crate::NodeContent::Image(image) = &children[0].content else {
+        panic!("an image box");
+    };
+    (**image).clone()
+}
+
+#[test]
+fn a_layouts_image_inputs_are_planned_before_it_and_only_the_shown_ones() {
+    let media = |id: &str, source: &str| {
+        node(
+            id,
+            NodeOp::Media {
+                source_id: SourceId::new(source).expect("id"),
+                start: MediaTime(0),
+                frame_interpolation: alpha2_model::FrameInterpolation::Hold,
+                time_map: None,
+            },
+        )
+    };
+    let mut project = project(composition(
+        vec![
+            node(
+                "panel",
+                image_panel(&[
+                    ("photo", Some("cam")),
+                    ("spare", Some("other")),
+                    ("loose", None),
+                ]),
+            ),
+            media("cam", "main"),
+            media("other", "other"),
+        ],
+        "panel",
+    ));
+    let planned = plan(&project).expect("complete");
+    assert_eq!(step_nodes(&planned), ["cam", "panel"]);
+    let StepOp::Generator { inputs, .. } = &planned.steps[1].op else {
+        panic!("the layout");
+    };
+    assert_eq!(inputs, &[("photo".to_owned(), 0)]);
+    let index = ActiveIndex::build(&project).expect("indexes");
+    let needs = frame_needs(&project, &index, MediaTime(1_250)).expect("needs");
+    assert_eq!(
+        needs
+            .iter()
+            .map(|need| (need.reader.as_ref().map(NodeId::as_str), need.media_time))
+            .collect::<Vec<_>>(),
+        [(Some("cam"), MediaTime(250))]
+    );
+    let image = shown_image(&planned);
+    assert_eq!(
+        (image.size, image.share),
+        (Vec2::new(1.0, 1.0), Vec2::new(1.0, 1.0))
+    );
+    let before = planned.steps[1].clone();
+
+    project.sources[0].fingerprint = Some(
+        serde_json::from_value(serde_json::json!({
+            "byte_length": 1, "streams": { "video": { "width": 32, "height": 8 } }
+        }))
+        .expect("a fingerprint"),
+    );
+    project.validate().expect("valid");
+    let recorded = plan(&project).expect("complete");
+    let image = shown_image(&recorded);
+    assert_eq!(image.size, Vec2::new(2.0, 0.5));
+    assert_eq!(image.share, Vec2::new(1.0, 0.25));
+    let StepOp::Generator {
+        plan: Some(sized), ..
+    } = &recorded.steps[1].op
+    else {
+        panic!("the layout");
+    };
+    let StepOp::Generator {
+        plan: Some(canvas_sized),
+        ..
+    } = &before.op
+    else {
+        panic!("the layout");
+    };
+    assert_ne!(
+        sized
+            .layout()
+            .expect("layout")
+            .evaluate(MediaTime::ZERO)
+            .key,
+        canvas_sized
+            .layout()
+            .expect("layout")
+            .evaluate(MediaTime::ZERO)
+            .key
+    );
+}
+
+#[test]
+fn an_unconnected_shown_input_is_a_missing_input() {
+    let project = project(composition(
+        vec![node("panel", image_panel(&[("photo", None)]))],
+        "panel",
+    ));
+    assert_eq!(
+        plan(&project),
+        Err(PlanError::MissingInput {
+            node: node_id("panel"),
+            input: "inputs.photo".into(),
+        })
+    );
 }

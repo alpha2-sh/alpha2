@@ -545,8 +545,8 @@
                 "MediaTime",
                 "NodeTimeMap",
                 "Generator",
-                "ClipEffect",
                 "NodeId",
+                "ClipEffect",
                 "Animated",
                 "VisualProperties",
                 "MergeLayer",
@@ -1013,6 +1013,7 @@
                 "TrackList",
                 "GridAutoFlow",
                 "GridPlacement",
+                "LayoutImage",
                 "LayoutInset",
                 "JustifyContent",
                 "LineClamp",
@@ -1108,6 +1109,20 @@
                 "FillRule",
                 "ShapeGeometry"
               ]
+            },
+            {
+              "name": "LayoutImage",
+              "summary": "A box's picture: an input of the generator node the layout belongs to, sized and placed in the box's content box as CSS `object-fit` and `object-position` place a replaced element's content, and cut off at the content box.",
+              "refers_to": [
+                "ObjectFit",
+                "Animated",
+                "Vec2"
+              ]
+            },
+            {
+              "name": "ObjectFit",
+              "summary": "How a box's picture is sized in its content box, as CSS `object-fit`.",
+              "refers_to": []
             },
             {
               "name": "LayoutInset",

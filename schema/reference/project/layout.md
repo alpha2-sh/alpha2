@@ -9,7 +9,8 @@ Generated from `schema/project.v1.schema.json`; see [the set's README](../README
 One box of a layout tree.
 
 A box lays its children out by flexbox (the default) or grid. It is a container with
-children, a leaf with text or shape content, and empty otherwise (a spacer or decoration).
+children, a leaf with text, shape or image content, and empty otherwise (a spacer or
+decoration).
 Each box draws background, then border, then content. Boxes draw in document order;
 reversed directions and grid placement move them but do not change paint order.
 
@@ -47,6 +48,7 @@ reversed directions and grid placement move them but do not change paint order.
 | `grid_template_columns` | [`TrackList`](#tracklist)` \| null` | optional |  | A grid's explicit columns, as CSS writes them (`"1fr 2fr"`, `"repeat(3, minmax(100px, 1fr))"`). Default none. |
 | `grid_template_rows` | [`TrackList`](#tracklist)` \| null` | optional |  | A grid's explicit rows. Default none. |
 | `height` | [`Keyframed`](animation.md#keyframed)`<`[`LayoutLength`](#layoutlength)`> \| null` | optional |  | Border-box height. `None` is auto. |
+| `image` | [`LayoutImage`](#layoutimage)` \| null` | optional |  | A picture drawn in the box's content box, as CSS draws a replaced element such as an `<img>`. Not with `children`, `text` or `shape`, and no container field. |
 | `inset` | [`LayoutInset`](#layoutinset)` \| null` | optional |  | Where an `absolute` box lies in its parent's padding box. |
 | `justify_content` | [`JustifyContent`](#justifycontent)` \| null` | optional |  | Where children lie along the main (for a grid, inline) axis. Default `start`. |
 | `justify_items` | [`AlignItems`](#alignitems)` \| null` | optional |  | Where a grid's children lie in their grid areas' columns. Default `stretch`. |
@@ -215,6 +217,35 @@ y of its height, and a corner radius of its shorter side.
 |---|---|---|---|---|
 | `fill_rule` | [`FillRule`](generators.md#fillrule) | default `"nonzero"` |  | Which regions of the outline are inside it. |
 | `shape` | [`ShapeGeometry`](generators.md#shapegeometry) | required |  | The outline, as a shape mask's, keyed in picture time. |
+
+## LayoutImage
+
+A box's picture: an input of the generator node the layout belongs to, sized and placed in
+the box's content box as CSS `object-fit` and `object-position` place a replaced element's
+content, and cut off at the content box.
+
+The picture's natural size is its media source's displayed size in project pixels when the
+input is a `media` node of a video or image source whose fingerprint records it, and the
+canvas otherwise. A box with an auto width or height takes it from the natural size, through
+the natural aspect ratio when the other side is known.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `fit` | [`ObjectFit`](#objectfit)` \| null` | optional |  | How the picture is sized in the content box. Default `fill`. |
+| `input` | `string` | required |  | The name of the input of the generator node that is shown: a key of its `inputs`. |
+| `position` | [`Animated`](animation.md#animated)`<`[`Vec2`](animation.md#vec2)`> \| null` | optional |  | Where the sized picture lies in the content box, as CSS `object-position` in fractions: the point at this fraction of the picture lies on the point at this fraction of the content box. Keyed in picture time. Default `{ "x": 0.5, "y": 0.5 }`, centred. |
+
+## ObjectFit
+
+How a box's picture is sized in its content box, as CSS `object-fit`.
+
+| Value | Text |
+|---|---|
+| `"fill"` | Stretched to the content box. |
+| `"contain"` | As large as fits inside the content box, keeping its aspect ratio. |
+| `"cover"` | As small as covers the content box, keeping its aspect ratio; the rest is cut off. |
+| `"none"` | At its natural size. |
+| `"scale_down"` | As `none` or `contain`, whichever is smaller. |
 
 ## LayoutInset
 

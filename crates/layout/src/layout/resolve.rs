@@ -21,6 +21,7 @@ use taffy::{
 enum NodeContext {
     /// The text node with this index among the shaped texts.
     Text(usize),
+    Image(Size<f32>),
     /// A shape node, an empty node, or an empty text: no size of its own.
     Other,
 }
@@ -95,6 +96,12 @@ pub fn resolve(
                         },
                     )
                 }
+                Some(NodeContext::Image(natural)) => taffy::compute_leaf_layout(
+                    inputs,
+                    style,
+                    |_, _| 0.0,
+                    |known, _| replaced_size(known, *natural),
+                ),
                 _ => taffy::compute_leaf_layout(
                     inputs,
                     style,
@@ -151,6 +158,13 @@ fn build(
             *texts += 1;
             tree.new_leaf_with_context(style, NodeContext::Text(index))
         }
+        NodeContent::Image(image) => tree.new_leaf_with_context(
+            style,
+            NodeContext::Image(Size {
+                width: image.size.x * unit,
+                height: image.size.y * unit,
+            }),
+        ),
         NodeContent::Empty | NodeContent::Shape(_) => {
             tree.new_leaf_with_context(style, NodeContext::Other)
         }
@@ -158,6 +172,22 @@ fn build(
     .expect("taffy adds nodes without failing");
     ids[slot] = id;
     id
+}
+
+fn replaced_size(known: Size<Option<f32>>, natural: Size<f32>) -> Size<f32> {
+    let ratio = |along: f32, across: f32| if along > 0.0 { across / along } else { 0.0 };
+    match (known.width, known.height) {
+        (Some(width), Some(height)) => Size { width, height },
+        (Some(width), None) => Size {
+            width,
+            height: width * ratio(natural.width, natural.height),
+        },
+        (None, Some(height)) => Size {
+            width: height * ratio(natural.height, natural.width),
+            height,
+        },
+        (None, None) => natural,
+    }
 }
 
 fn length(value: f32, unit: f32) -> LengthPercentage {
@@ -539,7 +569,7 @@ fn collect(
                 }
             }
         }
-        NodeContent::Empty | NodeContent::Shape(_) => {}
+        NodeContent::Empty | NodeContent::Shape(_) | NodeContent::Image(_) => {}
     }
     out[slot].overflow = overflow;
 }

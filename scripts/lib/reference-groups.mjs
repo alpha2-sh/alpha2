@@ -203,6 +203,8 @@ export const PROJECT_REFERENCE = {
         "Overflow",
         "LayoutBorder",
         "LayoutClipPath",
+        "LayoutImage",
+        "ObjectFit",
         "LayoutInset",
         "LayoutFontSizeFit",
         "LayoutLength",

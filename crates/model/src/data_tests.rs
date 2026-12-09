@@ -1016,6 +1016,7 @@ mod schema {
         ("LayoutNode.opacity", "picture"),
         ("LayoutNode.scale", "picture"),
         ("LayoutNode.rotation_degrees", "picture"),
+        ("LayoutImage.position", "picture"),
     ];
 
     const ACCEPTING: &[&str] = &[

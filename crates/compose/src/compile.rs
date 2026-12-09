@@ -2120,6 +2120,7 @@ impl<'a> Context<'a> {
                         color: Rgba::new(1.0, 1.0, 1.0, 1.0),
                     },
                 },
+                inputs: BTreeMap::new(),
             });
             graph.add(NodeOp::ShapeMask {
                 input: Some(frame),

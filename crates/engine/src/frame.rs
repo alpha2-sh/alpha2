@@ -1636,7 +1636,7 @@ fn clip_picture<'a>(
             .layout
             .as_ref()
             .ok_or(RenderError::MissingText)?
-            .add_to(graph),
+            .add_to(graph, &[]),
         (Some(Generator::Shapes { .. }), _) => {
             let plan = clip
                 .plan
@@ -1671,7 +1671,9 @@ fn shifted_clip_picture<'a>(
     }
     match (clip.generator, frame) {
         (Some(Generator::Text { .. }), Some(StepFrame::Text(text))) => text.add_to(graph),
-        (Some(Generator::Layout { .. }), Some(StepFrame::Layout(layout))) => layout.add_to(graph),
+        (Some(Generator::Layout { .. }), Some(StepFrame::Layout(layout))) => {
+            layout.add_to(graph, &[])
+        }
         (Some(Generator::Text { .. } | Generator::Layout { .. }), _) => {
             Err(RenderError::MissingText)
         }
@@ -1808,9 +1810,16 @@ fn plan_node<'a>(
             },
             StepOp::Generator {
                 generator: Generator::Layout { .. },
+                inputs,
                 ..
             } => match media.get(index).and_then(Option::as_ref) {
-                Some(StepFrame::Layout(layout)) => layout.add_to(graph)?,
+                Some(StepFrame::Layout(layout)) => {
+                    let inputs = inputs
+                        .iter()
+                        .map(|(name, step)| Ok((name.clone(), step_input(&built, *step)?)))
+                        .collect::<Result<Vec<_>, RenderError>>()?;
+                    layout.add_to(graph, &inputs)?
+                }
                 _ => return Err(RenderError::MissingText),
             },
             StepOp::Transform {

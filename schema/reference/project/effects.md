@@ -162,6 +162,7 @@ A picture the engine draws.
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
 | `generator` | [`Generator`](generators.md#generator) | required |  | What is drawn. |
+| `inputs` | `Record<string, `[`NodeId`](#nodeid)` \| null>` | optional | entries <= 8 | The images a layout generator's image boxes show, by the names the boxes give; at most `MAX_GENERATOR_INPUTS` (8). Only the names an image box shows are drawn, so the others may be left unconnected. |
 
 ### type: "effect"
 
