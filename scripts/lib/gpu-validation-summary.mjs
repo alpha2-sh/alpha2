@@ -107,6 +107,36 @@ export function backendEnvironment(backend, options) {
 }
 
 /**
+ * `i/n` with `1 <= i <= n`, or `undefined`.
+ *
+ * @param {string} value
+ * @returns {{ index: number, count: number } | undefined}
+ */
+export function parseShard(value) {
+  const match = /^(\d+)\/(\d+)$/.exec(value);
+  if (match === null) return undefined;
+  const index = Number(match[1]);
+  const count = Number(match[2]);
+  return index >= 1 && index <= count ? { index, count } : undefined;
+}
+
+/**
+ * Every `count`-th item sorted by `key`, starting at the `index`-th, so the shards of one count
+ * cover every item once.
+ *
+ * @template T
+ * @param {T[]} items
+ * @param {{ index: number, count: number }} shard
+ * @param {(item: T) => string} key
+ * @returns {T[]}
+ */
+export function shardOf(items, shard, key) {
+  return [...items]
+    .sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))
+    .filter((_, position) => position % shard.count === shard.index - 1);
+}
+
+/**
  * `<backend>-<ICD manifest or adapter>`, so two drivers of one backend keep their logs apart.
  *
  * @param {string} root
