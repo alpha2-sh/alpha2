@@ -147,6 +147,16 @@ export const LAYER_ENABLED = "CURRENT-VALIDATION-ENABLED";
 export const TEST_KNOWN = new Map([
   [NAGA_LAYOUT, NAGA_LAYOUT_KNOWN],
   [LAYER_ENABLED, { source: "the layer, at instance creation" }],
+  [
+    "WARNING-cache-file-error",
+    {
+      source: "the layer, before its shader validation cache file exists",
+      check: (body) =>
+        body.includes("for reading (it may not exist yet)")
+          ? null
+          : "the layer cannot use its shader validation cache file",
+    },
+  ],
 ]);
 
 /**

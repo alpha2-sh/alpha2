@@ -372,7 +372,7 @@ jobs:
         if: runner.os == 'Windows'
         run: echo "ALPHA2_GPU_ADAPTER=Microsoft Basic Render" >> "$GITHUB_ENV"
       - name: Adapters
-        run: cargo run -q -p alpha2-gpu --example adapters
+        run: cargo run -q --release -p alpha2-gpu --example adapters
       - name: Build the plugins the host tests pack
         if: contains(matrix.crates, 'alpha2-host')
         run: scripts/pack-plugins.sh --fixtures "$RUNNER_TEMP/plugins"
@@ -384,10 +384,10 @@ jobs:
           CRATES: ${{ matrix.crates }}
         run: |
           status=0
-          node scripts/test-gpu-validation.mjs --backend "$BACKEND" $CRATES 2>&1 |
+          node scripts/test-gpu-validation.mjs --release --backend "$BACKEND" $CRATES 2>&1 |
             tee target/test-logs/validation.log || status=1
-          for log in target/gpu-validation/*.log; do
-            [ -f "$log" ] && cp "$log" "target/test-logs/validation.$(basename "$log")"
+          for log in target/gpu-validation/*/*.log; do
+            [ -f "$log" ] && cp "$log" "target/test-logs/validation.$(basename "$(dirname "$log")").$(basename "$log")"
           done
           exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

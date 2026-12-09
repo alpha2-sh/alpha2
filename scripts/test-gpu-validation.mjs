@@ -4,7 +4,8 @@
 // problem, or a binary that ran on another adapter or backend.
 //
 //   node scripts/test-gpu-validation.mjs [--backend vulkan|metal|dx12|gl] [--shader-validation]
-//     [--gpu-based-validation] [-p <crate>]... [-- <test binary args>]
+//     [--gpu-based-validation] [--release] [--shard <i>/<n>] [-p <crate>]...
+//     [-- <test binary args>]
 //
 // Test binaries get `--test-threads=1 --show-output` unless arguments follow `--`, so every
 // test's device line is logged. ALPHA2_VALIDATION_LOG defaults to report.
@@ -36,6 +37,8 @@ import {
   judgeDevices,
   logDirectory,
   metalAssertions,
+  parseShard,
+  shardOf,
   summaryLine,
 } from "./lib/gpu-validation-summary.mjs";
 import {
@@ -46,7 +49,8 @@ import {
 
 const USAGE =
   "usage: test-gpu-validation.mjs [--backend vulkan|metal|dx12|gl] [--shader-validation] " +
-  "[--gpu-based-validation] [-p <crate>]... [-- <test binary args>]\n";
+  "[--gpu-based-validation] [--release] [--shard <i>/<n>] [-p <crate>]... " +
+  "[-- <test binary args>]\n";
 
 const root = resolve(import.meta.dirname, "..");
 const args = process.argv.slice(2);
@@ -60,6 +64,8 @@ const crates = [];
 let backend = defaultBackend(process.platform);
 let shaderValidation = false;
 let gpuBasedValidation = false;
+let release = false;
+let shard = { index: 1, count: 1 };
 for (let index = 0; index < own.length; index += 1) {
   const arg = own[index];
   if (arg === "-p" && index + 1 < own.length) crates.push(own[++index]);
@@ -70,7 +76,15 @@ for (let index = 0; index < own.length; index += 1) {
       );
   else if (arg === "--shader-validation") shaderValidation = true;
   else if (arg === "--gpu-based-validation") gpuBasedValidation = true;
-  else {
+  else if (arg === "--release") release = true;
+  else if (arg === "--shard" && index + 1 < own.length) {
+    const parsed = parseShard(own[++index]);
+    if (parsed === undefined) {
+      process.stdout.write(USAGE);
+      process.exit(2);
+    }
+    shard = parsed;
+  } else {
     process.stdout.write(USAGE);
     process.exit(2);
   }
@@ -111,6 +125,7 @@ const build = spawnSync(
   [
     "test",
     ...crates.flatMap((name) => ["-p", name]),
+    ...(release ? ["--release"] : []),
     "--no-run",
     "--message-format=json-render-diagnostics",
   ],
@@ -139,7 +154,7 @@ const withLibrary = new Set(
     .filter((message) => message.target.kind.includes("lib"))
     .map((message) => message.manifest_path),
 );
-const binaries = artifacts.map((message) => ({
+const allBinaries = artifacts.map((message) => ({
   executable: message.executable,
   directory: dirname(message.manifest_path),
   opensDevice:
@@ -147,6 +162,9 @@ const binaries = artifacts.map((message) => ({
     (message.target.kind.includes("bin") &&
       !withLibrary.has(message.manifest_path)),
 }));
+const binaries = shardOf(allBinaries, shard, ({ executable }) =>
+  basename(executable),
+);
 
 const logs = logDirectory(
   process.env.ALPHA2_VALIDATION_LOGS ?? join(root, "target/gpu-validation"),
@@ -160,24 +178,34 @@ let failures = 0;
 let loaded = 0;
 for (const { executable, directory, opensDevice } of binaries) {
   const name = basename(executable);
+  const started = performance.now();
   const log = join(logs, `${name}.log`);
   const report = join(logs, `${name}.validation.jsonl`);
+  const cacheDir = join(
+    root,
+    "target/gpu-validation-cache",
+    basename(logs),
+    name,
+  );
   rmSync(report, { force: true });
+  if (backend === "vulkan") mkdirSync(cacheDir, { recursive: true });
   const fd = openSync(log, "w");
   const result = spawnSync(executable, testArgs, {
     cwd: directory,
     env: backendEnvironment(backend, {
-      base: process.env,
+      base: release ? { ALPHA2_GPU_STRICT: "1", ...process.env } : process.env,
       platform: process.platform,
       report,
       shaderValidation,
       gpuBasedValidation,
+      cacheDir,
     }),
     stdio: ["ignore", fd, fd],
     timeout: TIMEOUT_MS,
     killSignal: "SIGKILL",
   });
   closeSync(fd);
+  const seconds = (performance.now() - started) / 1000;
   const output = readFileSync(log, "utf8");
   const problems = [];
   const counted = [];
@@ -217,14 +245,18 @@ for (const { executable, directory, opensDevice } of binaries) {
   } else counted.push("collector: nothing");
   if (problems.length !== 0) failures += 1;
   process.stdout.write(
-    `${summaryLine(name, devices.devices, problems, counted.join("; "))}${
+    `${summaryLine(name, devices.devices, problems, counted.join("; "))} (${seconds.toFixed(2)}s)${
       problems.length === 0 ? "" : ` (log ${log})`
     }\n`,
   );
 }
-if (binaries.length === 0) {
+if (allBinaries.length === 0) {
   process.stdout.write(`FAIL no test binaries for ${crates.join(", ")}\n`);
   failures += 1;
+} else if (binaries.length === 0) {
+  process.stdout.write(
+    `ok shard ${shard.index}/${shard.count} has none of the ${allBinaries.length} test binaries\n`,
+  );
 } else if (backend === "vulkan" && loaded === 0) {
   process.stdout.write(
     `FAIL the layer reported no instance in any binary: it did not load (VK_LAYER_PATH=${process.env.VK_LAYER_PATH})\n`,
