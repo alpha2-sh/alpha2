@@ -5,11 +5,12 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import test from "node:test";
 
 import { Alpha2NodeClient } from "../../dist/index.js";
 import { executable } from "../../../../../scripts/lib/cargo-target.mjs";
+import { prepackedPlugin } from "../../../../../scripts/lib/prepacked-plugins.mjs";
 
 const root = resolve(import.meta.dirname, "..", "..", "..", "..", "..");
 const hostPath =
@@ -374,10 +375,20 @@ function hostTriple() {
   return /^host: (.+)$/m.exec(output)[1];
 }
 
-/** Writes fixture `name` as a plugin directory; returns the manifest's path and hash. */
-async function pluginDir(name, { wasm = true, native = false } = {}) {
-  const plugins = join(root, "plugins");
-  const triple = hostTriple();
+function fixtureFiles(name, triple) {
+  const library = `alpha2_plugin_fixture_${name}`;
+  const prepacked = prepackedPlugin(`fixtures/${name}`);
+  const prepackedFiles = [
+    prepacked?.artifact("wasm"),
+    prepacked?.artifact("cdylib", triple),
+  ];
+  if (prepackedFiles.every((file) => file !== undefined)) return prepackedFiles;
+  const targetDir = join(root, "plugins", "target", "e2e-fixtures");
+  const env = {
+    ...process.env,
+    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: `-Ctarget-feature=+simd128,-relaxed-simd --cfg getrandom_backend="unsupported"`,
+  };
+  delete env.CARGO_TARGET_DIR;
   for (const target of ["wasm32-unknown-unknown", triple]) {
     const built = spawnSync(
       "cargo",
@@ -387,23 +398,32 @@ async function pluginDir(name, { wasm = true, native = false } = {}) {
         "--target",
         target,
         "--manifest-path",
-        join(plugins, "Cargo.toml"),
+        join(root, "plugins", "Cargo.toml"),
         "--target-dir",
-        join(plugins, "target"),
+        targetDir,
         "-p",
         `alpha2-plugin-fixture-${name}`,
       ],
-      {
-        stdio: "inherit",
-        env: {
-          ...process.env,
-          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS:
-            "-Ctarget-feature=-relaxed-simd",
-        },
-      },
+      { stdio: "inherit", env },
     );
     assert.equal(built.status, 0, `fixture ${name} builds for ${target}`);
   }
+  const file = triple.includes("windows")
+    ? `${library}.dll`
+    : triple.includes("apple")
+      ? `lib${library}.dylib`
+      : `lib${library}.so`;
+  return [
+    join(targetDir, "wasm32-unknown-unknown", "release", `${library}.wasm`),
+    join(targetDir, triple, "release", file),
+  ];
+}
+
+/** Writes fixture `name` as a plugin directory; returns the manifest's path and hash. */
+async function pluginDir(name, { wasm = true, native = false } = {}) {
+  const plugins = join(root, "plugins");
+  const triple = hostTriple();
+  const [wasmFile, nativeFile] = fixtureFiles(name, triple);
   const dir = await mkdtemp(join(tmpdir(), `alpha2-plugin-${name}-`));
   const library = `alpha2_plugin_fixture_${name}`;
   const artifacts = [];
@@ -414,27 +434,14 @@ async function pluginDir(name, { wasm = true, native = false } = {}) {
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     artifacts.push({ target, type, url, sha256, bytes: bytes.length });
   };
-  const release = (target) => join(plugins, "target", target, "release");
-  if (wasm)
+  if (wasm) await place(wasmFile, `${library}.wasm`, "wasm32", "wasm");
+  if (native)
     await place(
-      join(release("wasm32-unknown-unknown"), `${library}.wasm`),
-      `${library}.wasm`,
-      "wasm32",
-      "wasm",
-    );
-  if (native) {
-    const file = triple.includes("windows")
-      ? `${library}.dll`
-      : triple.includes("apple")
-        ? `lib${library}.dylib`
-        : `lib${library}.so`;
-    await place(
-      join(release(triple), file),
-      `${triple}/${file}`,
+      nativeFile,
+      `${triple}/${basename(nativeFile)}`,
       triple,
       "cdylib",
     );
-  }
   const descriptor = JSON.parse(
     await readFile(join(plugins, "fixtures", name, "descriptor.json"), "utf8"),
   );

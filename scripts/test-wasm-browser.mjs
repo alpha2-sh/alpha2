@@ -28,6 +28,7 @@ import {
   videoImportCases,
 } from "./lib/wasm-browser/cases.mjs";
 import { IMPORTS, page } from "./lib/wasm-browser/page.mjs";
+import { prepackedPlugin } from "./lib/prepacked-plugins.mjs";
 import { harnessTiming } from "./lib/test-report.mjs";
 import { runCases } from "./lib/wasm-browser/run-cases.mjs";
 
@@ -71,6 +72,8 @@ if (!existsSync(join(root, "packages/js/alpha2/wasm/alpha2_wasm_bg.wasm"))) {
 
 // Plugin cases load every plugin crate packed for the browser, wasm only, at the path it has
 // under plugins/.
+const BROWSER_FIXTURES = "/plugins/target/browser-fixtures/";
+let prepackedRoot = null;
 if (names.some((name) => name.startsWith("plugin-"))) {
   const metadata = spawnSync(
     "cargo",
@@ -104,7 +107,15 @@ if (names.some((name) => name.startsWith("plugin-"))) {
       )
       .map((name) => join(group, name)),
   );
-  for (const plugin of browserPlugins) {
+  if (
+    browserPlugins.every(
+      (plugin) => prepackedPlugin(plugin, { native: false }) !== undefined,
+    )
+  )
+    prepackedRoot = resolve(
+      /** @type {string} */ (process.env.ALPHA2_PLUGINS_DIR),
+    );
+  for (const plugin of prepackedRoot === null ? browserPlugins : []) {
     const packed = spawnSync(
       "cargo",
       [
@@ -156,10 +167,18 @@ const server = createServer(async (request, response) => {
   }
   const WORKER_MODULES = "/worker-modules";
   const workerModule = url.pathname.startsWith(`${WORKER_MODULES}/`);
-  const path = servedFile(
-    root,
-    workerModule ? url.pathname.slice(WORKER_MODULES.length) : url.pathname,
-  );
+  const path =
+    prepackedRoot !== null && url.pathname.startsWith(BROWSER_FIXTURES)
+      ? servedFile(
+          prepackedRoot,
+          url.pathname.slice(BROWSER_FIXTURES.length - 1),
+        )
+      : servedFile(
+          root,
+          workerModule
+            ? url.pathname.slice(WORKER_MODULES.length)
+            : url.pathname,
+        );
   if (path === null) {
     response.writeHead(403).end();
     return;

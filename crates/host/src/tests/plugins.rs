@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use super::requests::{SERVE_CHILD, ServeChild};
 use super::*;
 use alpha2_host_core::plugins::{TARGET, sha256_hex};
+use alpha2_test_support::plugins::Prepacked;
 
 const VIDEO: &str = "h264-bt709-copy.mp4";
 
@@ -62,10 +63,31 @@ fn native_file(name: &str) -> String {
     }
 }
 
+fn fixture_files(name: &str) -> (PathBuf, PathBuf) {
+    Prepacked::with_native(&format!("fixtures/{name}"))
+        .and_then(|pack| {
+            Some((
+                pack.artifact("wasm", None)?,
+                pack.artifact("cdylib", Some(TARGET))?,
+            ))
+        })
+        .unwrap_or_else(|| {
+            let target_dir = built();
+            let library = format!("alpha2_plugin_fixture_{name}");
+            (
+                target_dir.join(format!("wasm32-unknown-unknown/release/{library}.wasm")),
+                target_dir
+                    .join(TARGET)
+                    .join("release")
+                    .join(native_file(&library)),
+            )
+        })
+}
+
 /// Writes fixture `name` (`digest`, `scripted` or `supplied`) into `dir` as a plugin directory with
 /// relative URLs, offering wasm, native or both, and returns the manifest's path and SHA-256.
 fn plugin_dir(dir: &Path, name: &str, wasm: bool, native: bool) -> (PathBuf, String) {
-    let target_dir = built();
+    let (wasm_path, native_path) = fixture_files(name);
     let library = format!("alpha2_plugin_fixture_{name}");
     let mut artifacts = Vec::new();
     let mut place = |from: PathBuf, url: String, target: &str, kind: &str| {
@@ -78,17 +100,15 @@ fn plugin_dir(dir: &Path, name: &str, wasm: bool, native: bool) -> (PathBuf, Str
                                "sha256": sha256_hex(&bytes), "bytes": bytes.len() }));
     };
     if wasm {
-        place(
-            target_dir.join(format!("wasm32-unknown-unknown/release/{library}.wasm")),
-            format!("{library}.wasm"),
-            "wasm32",
-            "wasm",
-        );
+        place(wasm_path, format!("{library}.wasm"), "wasm32", "wasm");
     }
     if native {
-        let file = native_file(&library);
+        let file = native_path
+            .file_name()
+            .expect("file name")
+            .to_string_lossy();
         place(
-            target_dir.join(TARGET).join("release").join(&file),
+            native_path.clone(),
             format!("{TARGET}/{file}"),
             TARGET,
             "cdylib",

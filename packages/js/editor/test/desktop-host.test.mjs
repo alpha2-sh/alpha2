@@ -9,6 +9,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createDocument, createEditor } from "../dist/index.js";
 import { executable } from "../../../../scripts/lib/cargo-target.mjs";
+import { prepackedPlugin } from "../../../../scripts/lib/prepacked-plugins.mjs";
 import {
   dataHash,
   digestValues,
@@ -49,6 +50,9 @@ test.after(async () => {
 
 /** Packs the plugin crate at `path` (from the repository root): manifest path and SHA-256. */
 function pack(path) {
+  const prepacked = prepackedPlugin(path);
+  if (prepacked !== undefined)
+    return { manifest: prepacked.manifest, sha256: prepacked.sha256 };
   const plugins = join(root, "plugins");
   const out = join(scratch, path);
   const env = { ...process.env };

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
 import textwrap
 import threading
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn, Protocol
 
@@ -74,6 +76,45 @@ def require_or_skip(capability: str, reason: str, *, module: bool = False) -> No
 
 def corpus(name: str) -> Any:
     return json.loads((ROOT / "tests" / "cases" / name).read_text(encoding="utf-8"))
+
+
+@dataclass(frozen=True)
+class Prepacked:
+    """A plugin pack ``scripts/pack-plugins.sh`` made in the directory ``ALPHA2_PLUGINS_DIR``
+    names, as ``<group>/<name>/manifest.json``."""
+
+    dir: Path
+    manifest: Path
+    sha256: str
+    artifacts: list[dict[str, Any]]
+
+    def artifact(self, kind: str, target: str | None = None) -> Path | None:
+        """The existing file of the artifact of ``kind`` (``wasm`` or ``cdylib``), for ``target``
+        when given."""
+        for entry in self.artifacts:
+            if entry.get("type") == kind and target in (None, entry.get("target")):
+                file = self.dir / entry["url"]
+                return file if file.is_file() else None
+        return None
+
+
+def prepacked_plugin(path: str) -> Prepacked | None:
+    """The pack of the plugin crate ``path`` (``plugins/<group>/<name>`` or ``<group>/<name>``)
+    in ``ALPHA2_PLUGINS_DIR``, when it holds one with a native artifact, as a pack made without
+    ``--no-native`` does."""
+    root = os.environ.get("ALPHA2_PLUGINS_DIR")
+    if not root:
+        return None
+    directory = Path(root) / path.removeprefix("plugins/")
+    try:
+        data = (directory / "manifest.json").read_bytes()
+        artifacts = json.loads(data).get("artifacts", [])
+    except (OSError, ValueError):
+        return None
+    pack = Prepacked(
+        directory, directory / "manifest.json", hashlib.sha256(data).hexdigest(), artifacts
+    )
+    return pack if pack.artifact("cdylib") is not None else None
 
 
 HOST_PRELUDE = (

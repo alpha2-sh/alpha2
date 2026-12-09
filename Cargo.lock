@@ -389,6 +389,7 @@ dependencies = [
  "alpha2-media",
  "alpha2-model",
  "alpha2-render",
+ "alpha2-test-support",
  "alpha2-time",
  "serde_json",
 ]

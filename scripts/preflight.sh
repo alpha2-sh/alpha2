@@ -5,19 +5,24 @@ set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
-QUICK=(
+LINT=(
   fmt fuzz-fmt plugins-fmt metadata
   clippy clippy-native fuzz-clippy plugins-clippy plugins-clippy-wasm wasm-clippy
   clippy-windows clippy-macos clippy-android check-no-default-features
   schema extension-features native-features deny
-  js-format js-lint js-typecheck npm-package python-lint
+  js-format js-lint
 )
+QUICK=("${LINT[@]}" js-typecheck npm-package python-lint)
 FULL=(
-  "${QUICK[@]}"
+  "${LINT[@]}" js-build js-typecheck npm-package python-lint
   rust-tests-all-features rust-tests-no-default-features plugins-test determinism
-  js-build js-tests pytest browser-chrome browser-firefox
+  mobile-plugin-runs js-tests pytest browser-chrome browser-firefox
 )
+NATIVE_PLUGIN_CHECKS=" rust-tests-all-features rust-tests-no-default-features js-tests pytest "
 SKIPPED=77
+PLUGINS_DIR="$root/target/preflight-plugins"
+RUN=$$
+passed=()
 MOBILE_PACKAGES=(
   -p alpha2-os -p alpha2-native-gpu -p alpha2-extensions -p alpha2-text -p alpha2-host-core
   -p alpha2-container -p alpha2-backend-conformance -p alpha2-android-media -p alpha2-apple-media
@@ -49,7 +54,35 @@ gpu_env() {
 }
 
 plugin_fixtures() {
-  scripts/pack-plugins.sh --fixtures "$root/target/preflight-plugins" "$@"
+  if [ ! -f "$PLUGINS_DIR/.packed-$RUN" ]; then
+    rm -rf "$PLUGINS_DIR"
+    if [ "$PACK_WASM_ONLY" = true ]; then
+      scripts/pack-plugins.sh --fast --fixtures "$PLUGINS_DIR" --no-native
+    else
+      scripts/pack-plugins.sh --fast --fixtures "$PLUGINS_DIR"
+    fi
+    touch "$PLUGINS_DIR/.packed-$RUN"
+  fi
+  export ALPHA2_PLUGINS_DIR="$PLUGINS_DIR"
+}
+
+passed_here() {
+  local check
+  for check in ${passed[@]+"${passed[@]}"}; do
+    [ "$check" = "$1" ] && return 0
+  done
+  return 1
+}
+
+workspace_crates() {
+  cargo metadata --locked --no-deps --format-version 1 | node -e '
+    const metadata = JSON.parse(require("fs").readFileSync(0, "utf8"));
+    const members = new Set(metadata.workspace_members);
+    const featured = process.argv[1] === "with";
+    for (const crate of metadata.packages)
+      if (members.has(crate.id) && (Object.keys(crate.features).length > 0) === featured)
+        console.log(crate.name);
+  ' "$1"
 }
 
 target_installed() {
@@ -150,30 +183,53 @@ check_rust_tests_all_features() {
 }
 check_rust_tests_no_default_features() {
   ffmpeg_env && gpu_env && plugin_fixtures
-  cargo test --workspace --no-default-features --no-fail-fast
+  local packages=() crate
+  for crate in $(workspace_crates with); do
+    packages+=(-p "$crate")
+  done
+  cargo test "${packages[@]}" --no-default-features --no-fail-fast
 }
 check_plugins_test() { (cd plugins && cargo test --locked); }
+determinism_packages() {
+  local featureless crate
+  featureless=" $(workspace_crates without | tr '\n' ' ') "
+  for crate in "$@"; do
+    if passed_here rust-tests-all-features && [[ $featureless == *" $crate "* ]]; then
+      echo "$crate passed in rust-tests-all-features" >&2
+    else
+      printf -- '-p\n%s\n' "$crate"
+    fi
+  done
+}
 check_determinism() {
-  cargo test -p alpha2-audio -p alpha2-audio-determinism -p alpha2-eval -p alpha2-text --no-fail-fast
+  local packages
+  packages=$(determinism_packages alpha2-audio alpha2-audio-determinism alpha2-eval alpha2-text)
+  [ -z "$packages" ] || cargo test $packages --no-fail-fast
   cargo test -p alpha2-render --lib cpu_determinism --no-fail-fast
-  cargo test -p alpha2-render-determinism -p alpha2-extension-raster-pins --no-fail-fast
+  packages=$(determinism_packages alpha2-render-determinism alpha2-extension-raster-pins)
+  [ -z "$packages" ] || cargo test $packages --no-fail-fast
+}
+check_mobile_plugin_runs() {
+  ffmpeg_env && plugin_fixtures
+  cargo test --release --locked -p alpha2-mobile --features plugins --lib plugin_runs_tests \
+    -- --ignored
 }
 check_js_build() { npm run build; }
-check_js_tests() { packages_built && npm run test:js; }
+check_js_tests() { packages_built && plugin_fixtures && npm run test:js; }
 check_pytest() {
   python_env
-  ffmpeg_env
+  ffmpeg_env && plugin_fixtures
   cd packages/python/alpha2
   .venv/bin/pytest
 }
 check_browser_chrome() {
   packages_built
-  gpu_env && plugin_fixtures --no-native
+  gpu_env && plugin_fixtures
   ALPHA2_CHROME_GPU="${ALPHA2_CHROME_GPU:-swiftshader}" node scripts/test-wasm-browser.mjs
 }
 check_browser_firefox() {
   packages_built
-  gpu_env && plugin_fixtures --no-native
+  gpu_env && plugin_fixtures
   node scripts/test-wasm-browser.mjs --browser firefox
 }
 
@@ -188,7 +244,7 @@ case $1 in
   full) checks=("${FULL[@]}") ;;
   list)
     echo "quick: ${QUICK[*]}"
-    echo "full adds: ${FULL[*]:${#QUICK[@]}}"
+    echo "full: ${FULL[*]}"
     exit 0
     ;;
   *) checks=("$@") ;;
@@ -200,6 +256,10 @@ for check in "${checks[@]}"; do
   }
 done
 
+PACK_WASM_ONLY=true
+for check in "${checks[@]}"; do
+  [[ $NATIVE_PLUGIN_CHECKS == *" $check "* ]] && PACK_WASM_ONLY=false
+done
 failed=()
 skipped=()
 report=()
@@ -211,7 +271,7 @@ for check in "${checks[@]}"; do
   [ -z "${GITHUB_ACTIONS:-}" ] || echo "::endgroup::"
   took=$((SECONDS - started))
   case $status in
-    0) report+=("ok    $check (${took}s)") ;;
+    0) passed+=("$check") && report+=("ok    $check (${took}s)") ;;
     "$SKIPPED")
       if [ -n "${GITHUB_ACTIONS:-}" ]; then
         failed+=("$check") && report+=("FAIL  $check (skipped in CI)")
