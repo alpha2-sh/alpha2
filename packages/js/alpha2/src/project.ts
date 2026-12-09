@@ -4088,9 +4088,16 @@ function keyedEntries(list: unknown, fields: readonly string[]): boolean {
   );
 }
 
+/** Mirrors `TextBoxBleed::any`. */
+function boxBleeds(background: Record<string, unknown>): boolean {
+  const bleed = background.bleed;
+  return isRecord(bleed) && Object.values(bleed).some((edge) => edge === true);
+}
+
 /** Mirrors `TextBackground::is_valid`. */
 function validTextBackground(background: unknown): boolean {
   if (!isRecord(background) || !validTextFill(background.color)) return false;
+  if (boxBleeds(background) && background.extent === "revealed") return false;
   const offset = (axis: unknown) =>
     finiteNumber(axis) && Math.abs(axis) <= MAX_TEXT_BOX_OFFSET;
   const minSize = background.min_size ?? { x: 0, y: 0 };
@@ -4300,6 +4307,7 @@ function validRunStyle(style: unknown): boolean {
       (style.background_color === undefined &&
         isRecord(style.background) &&
         (style.background.extent ?? "line") === "line" &&
+        !boxBleeds(style.background) &&
         validTextBackground(style.background))) &&
     (style.shadows === undefined || validTextShadows(style.shadows))
   );

@@ -84,7 +84,7 @@ pub(crate) fn valid_spans(request: &TextRasterRequest) -> bool {
                 && span
                     .background
                     .as_ref()
-                    .is_none_or(super::TextBackground::is_valid)
+                    .is_none_or(|background| background.is_valid() && !background.bleeds())
                 && span.caster <= super::MAX_TEXT_CASTER
         })
 }

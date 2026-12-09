@@ -8278,6 +8278,10 @@
       "additionalProperties": false,
       "description": "A box behind each line of text, as CSS draws an inline box's background with\n`box-decoration-break: clone`: each line's box has its own padding, radius and border.\n\nIts color, padding, radius and border values are bare or keyframed ([`Styled`]).",
       "properties": {
+        "bleed": {
+          "$ref": "#/$defs/TextBoxBleed",
+          "description": "Edges of every box that run on to the edge of the text's frame: the canvas for a caption,\nthe generator's picture for a text generator. With a gradient paint this is a shade behind\nthe text. Only with `extent` `line` or `block`. Default none."
+        },
         "border": {
           "anyOf": [
             {
@@ -8325,6 +8329,33 @@
       "required": [
         "color"
       ],
+      "type": "object"
+    },
+    "TextBoxBleed": {
+      "additionalProperties": false,
+      "description": "Which edges of a text box run on to the edge of the text's frame ([`TextBackground::bleed`]).\nA bleeding edge takes no radius and no border: they lie past the frame.",
+      "properties": {
+        "bottom": {
+          "default": false,
+          "description": "The bottom edge.",
+          "type": "boolean"
+        },
+        "left": {
+          "default": false,
+          "description": "The left edge.",
+          "type": "boolean"
+        },
+        "right": {
+          "default": false,
+          "description": "The right edge.",
+          "type": "boolean"
+        },
+        "top": {
+          "default": false,
+          "description": "The top edge.",
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "TextBoxBorder": {
@@ -8600,7 +8631,7 @@
               "type": "null"
             }
           ],
-          "description": "A box behind the run on each line over its advances and em box, padded, moved, rounded,\nbordered and painted as a text style's `background`, lengths in fractions of the run's\nsize, as CSS paints an inline box's background, padding and border. Its `extent` is\n`line`; not with `background_color`. It moves nothing: padding paints over neighbours."
+          "description": "A box behind the run on each line over its advances and em box, padded, moved, rounded,\nbordered and painted as a text style's `background`, lengths in fractions of the run's\nsize, as CSS paints an inline box's background, padding and border. Its `extent` is\n`line` and it does not bleed; not with `background_color`. It moves nothing: padding\npaints over neighbours."
         },
         "background_color": {
           "anyOf": [

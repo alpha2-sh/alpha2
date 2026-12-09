@@ -355,6 +355,18 @@ struct BackgroundWire {
     offset: [f32; 2],
     #[serde(default)]
     min_size: [f32; 2],
+    #[serde(default)]
+    bleed: BleedWire,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+#[expect(clippy::struct_excessive_bools, reason = "one flag per box edge")]
+struct BleedWire {
+    left: bool,
+    right: bool,
+    top: bool,
+    bottom: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -420,6 +432,12 @@ impl BackgroundWire {
             },
             offset: self.offset,
             min_size: self.min_size,
+            bleed: [
+                self.bleed.top,
+                self.bleed.right,
+                self.bleed.bottom,
+                self.bleed.left,
+            ],
             ..box_look(self.color, self.padding, self.radius, self.border)
         }
     }
@@ -683,7 +701,7 @@ mod web {
     use alpha2_layout::json::{MeasureError, measure_layout_json, measure_text_json};
     use alpha2_text::TextRasterizer;
     use wasm_bindgen::prelude::*;
-    use web_sys::js_sys::Uint8Array;
+    use web_sys::js_sys::{Float32Array, Uint8Array};
 
     use crate::web::{invalid_input, typed_error};
 
@@ -754,6 +772,19 @@ mod web {
                     || Uint8Array::new_with_length(0),
                     |plane| Uint8Array::from(plane.as_slice()),
                 )
+        }
+
+        /// When the background bleeds, its boxes as `[left, top, right, bottom]` in pixels of the
+        /// texture, four numbers a box ([`TextRasterResult::bleed`]): left out of the pixels for
+        /// the page to draw beneath them, each bleeding edge run on to its frame. Empty
+        /// otherwise, and after `takePixels`.
+        #[wasm_bindgen(getter)]
+        pub fn bleed(&self) -> Float32Array {
+            let boxes = self
+                .raster
+                .as_ref()
+                .map_or(&[][..], |raster| raster.bleed.as_slice());
+            Float32Array::from(boxes.as_flattened())
         }
 
         /// Copies out the pixels as tightly packed premultiplied RGBA8 rows and releases them and

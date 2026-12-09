@@ -35,7 +35,7 @@ line breaks; fill, strokes, background and decorations only paint.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `background` | [`TextBackground`](#textbackground)` \| null` | optional |  | A box behind the run on each line over its advances and em box, padded, moved, rounded, bordered and painted as a text style's `background`, lengths in fractions of the run's size, as CSS paints an inline box's background, padding and border. Its `extent` is `line`; not with `background_color`. It moves nothing: padding paints over neighbours. |
+| `background` | [`TextBackground`](#textbackground)` \| null` | optional |  | A box behind the run on each line over its advances and em box, padded, moved, rounded, bordered and painted as a text style's `background`, lengths in fractions of the run's size, as CSS paints an inline box's background, padding and border. Its `extent` is `line` and it does not bleed; not with `background_color`. It moves nothing: padding paints over neighbours. |
 | `background_color` | [`Rgba`](animation.md#rgba)` \| null` | optional |  | A box behind the run on each line, its advances wide and its em box tall, as CSS `background-color` paints an inline box. |
 | `fill` | [`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`> \| null` | optional |  | What paints the run's glyphs; gradient positions are in the text's layout box, as the text's fill. Bare or keyframed, as the text's fill. |
 | `font_family` | `string \| null` | optional |  | The family, as a text style's `font_family`; `null` draws from the fallback order alone. |
@@ -224,6 +224,7 @@ Its color, padding, radius and border values are bare or keyframed (`Styled`).
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
+| `bleed` | [`TextBoxBleed`](#textboxbleed) | optional |  | Edges of every box that run on to the edge of the text's frame: the canvas for a caption, the generator's picture for a text generator. With a gradient paint this is a shade behind the text. Only with `extent` `line` or `block`. Default none. |
 | `border` | [`TextBoxBorder`](#textboxborder)` \| null` | optional |  | A line inside the box's edge, as a CSS border. `None` draws none. |
 | `color` | [`Rgba`](animation.md#rgba)` \| `[`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`>` | required |  | Box paint: a color, or a gradient whose positions are in each box's unit square, as a layout box's background. A solid paint is written as its color. |
 | `extent` | [`TextBoxExtent`](#textboxextent) | optional |  | Which part of each line the box spans. |
@@ -231,6 +232,18 @@ Its color, padding, radius and border values are bare or keyframed (`Styled`).
 | `offset` | [`Styled`](animation.md#styled)`<`[`Vec2`](animation.md#vec2)`>` | optional |  | How far every box is moved from its text, as fractions of the font size, each axis in `[-2, 2]`; the glyphs stay. Default none. |
 | `padding` | [`Styled`](animation.md#styled)`<`[`TextInsets`](#textinsets)`>` | default `0` |  | Space between the text and the box edge, as fractions of the font size, each side in `[0, 2]`. Keyframes interpolate each side. |
 | `radius` | [`Styled`](animation.md#styled)`<number>` | optional |  | Every corner's radius, as a fraction of the font size, in `[0, 2]`; each box's radius is capped at half its shorter side, as CSS `border-radius`. Default 0. |
+
+## TextBoxBleed
+
+Which edges of a text box run on to the edge of the text's frame (`TextBackground::bleed`).
+A bleeding edge takes no radius and no border: they lie past the frame.
+
+| Field | Type | Required | Limits | Text |
+|---|---|---|---|---|
+| `bottom` | `boolean` | default `false` |  | The bottom edge. |
+| `left` | `boolean` | default `false` |  | The left edge. |
+| `right` | `boolean` | default `false` |  | The right edge. |
+| `top` | `boolean` | default `false` |  | The top edge. |
 
 ## TextBoxBorder
 

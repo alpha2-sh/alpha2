@@ -150,6 +150,8 @@ fn run_shadows_and_run_boxes_read_and_write_back_and_are_bounded() {
         run(json!({ "background_color": "#000000",
                      "background": { "color": "#000000", "padding": 0.1 } })),
         run(json!({ "background": { "color": "#000000", "padding": 0.1, "extent": "block" } })),
+        run(json!({ "background": { "color": "#000000", "padding": 0.1,
+                                     "bleed": { "bottom": true } } })),
         run(json!({ "background": { "color": "#000000", "padding": 3 } })),
         run(json!({ "shadows": [shadow(2.0)] })),
     ] {
@@ -180,4 +182,42 @@ fn run_shadows_and_run_boxes_read_and_write_back_and_are_bounded() {
         Some(4),
         "a list at another scale counts again"
     );
+}
+
+#[test]
+fn a_box_bleeds_by_edge_written_only_when_set() {
+    let read = |extra: serde_json::Value| {
+        let mut value = json!({ "color": "#000000", "padding": 0.1 });
+        value
+            .as_object_mut()
+            .expect("an object")
+            .extend(extra.as_object().expect("fields").clone());
+        background(value)
+    };
+    let set = read(json!({ "extent": "block", "bleed": { "left": true, "bottom": true } }))
+        .expect("a box");
+    assert!(set.is_valid());
+    assert_eq!(
+        set.bleed,
+        crate::TextBoxBleed {
+            left: true,
+            bottom: true,
+            ..crate::TextBoxBleed::default()
+        }
+    );
+    assert_eq!(
+        serde_json::to_value(&set).expect("writes")["bleed"],
+        json!({ "left": true, "right": false, "top": false, "bottom": true })
+    );
+    for unset in [json!({}), json!({ "bleed": {} })] {
+        let written = serde_json::to_value(read(unset).expect("a box")).expect("writes");
+        assert!(written.get("bleed").is_none());
+    }
+    assert!(
+        !read(json!({ "extent": "revealed", "bleed": { "top": true } }))
+            .expect("a box")
+            .is_valid(),
+        "a revealed box does not bleed"
+    );
+    assert!(read(json!({ "bleed": { "middle": true } })).is_err());
 }

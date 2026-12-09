@@ -3699,6 +3699,11 @@ class TextBackground(TypedDict):
     Its color, padding, radius and border values are bare or keyframed (`Styled`).
     """
 
+    bleed: NotRequired[TextBoxBleed]
+    """Edges of every box that run on to the edge of the text's frame: the canvas for a caption,
+    the generator's picture for a text generator. With a gradient paint this is a shade behind
+    the text. Only with `extent` `line` or `block`. Default none.
+    """
     border: NotRequired[TextBoxBorder | None]
     """A line inside the box's edge, as a CSS border. `None` draws none."""
     color: Rgba | Styled[Paint]
@@ -3725,6 +3730,33 @@ class TextBackground(TypedDict):
     radius: NotRequired[Styled[float]]
     """Every corner's radius, as a fraction of the font size, in `[0, 2]`; each box's radius is
     capped at half its shorter side, as CSS `border-radius`. Default 0.
+    """
+
+
+class TextBoxBleed(TypedDict):
+    """Which edges of a text box run on to the edge of the text's frame (`TextBackground::bleed`).
+    A bleeding edge takes no radius and no border: they lie past the frame.
+    """
+
+    bottom: NotRequired[bool]
+    """The bottom edge.
+
+    Default: `false`.
+    """
+    left: NotRequired[bool]
+    """The left edge.
+
+    Default: `false`.
+    """
+    right: NotRequired[bool]
+    """The right edge.
+
+    Default: `false`.
+    """
+    top: NotRequired[bool]
+    """The top edge.
+
+    Default: `false`.
     """
 
 
@@ -3856,7 +3888,8 @@ class TextRunStyle(TypedDict):
     """A box behind the run on each line over its advances and em box, padded, moved, rounded,
     bordered and painted as a text style's `background`, lengths in fractions of the run's
     size, as CSS paints an inline box's background, padding and border. Its `extent` is
-    `line`; not with `background_color`. It moves nothing: padding paints over neighbours.
+    `line` and it does not bleed; not with `background_color`. It moves nothing: padding
+    paints over neighbours.
     """
     background_color: NotRequired[Rgba | None]
     """A box behind the run on each line, its advances wide and its em box tall, as CSS

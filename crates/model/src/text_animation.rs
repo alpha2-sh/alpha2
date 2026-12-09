@@ -257,7 +257,8 @@ pub struct TextRunStyle {
     /// A box behind the run on each line over its advances and em box, padded, moved, rounded,
     /// bordered and painted as a text style's `background`, lengths in fractions of the run's
     /// size, as CSS paints an inline box's background, padding and border. Its `extent` is
-    /// `line`; not with `background_color`. It moves nothing: padding paints over neighbours.
+    /// `line` and it does not bleed; not with `background_color`. It moves nothing: padding
+    /// paints over neighbours.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<crate::TextBackground>,
     /// Shadows of the run's glyphs in place of the text's, as CSS `text-shadow` set on an
@@ -341,6 +342,7 @@ impl TextRunStyle {
             && self.background.as_ref().is_none_or(|background| {
                 self.background_color.is_none()
                     && background.extent == crate::TextBoxExtent::Line
+                    && !background.bleed.any()
                     && background.is_valid()
             })
             && self

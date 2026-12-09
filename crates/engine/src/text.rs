@@ -112,6 +112,9 @@ pub struct TextTexture<'a> {
     /// When runs cast their own shadows, each caster plane with its shadows, the first casting
     /// `shadows` in place of the glyphs; none otherwise.
     pub casters: TextCasters<'a>,
+    /// When the text's boxes bleed, those boxes, left out of every texture and drawn beneath
+    /// them out to the picture's edges.
+    pub bleed: Option<&'a crate::TextBleed>,
 }
 
 /// The caster planes of a prepared text ([`TextTexture::casters`]).
@@ -213,6 +216,7 @@ struct TextEntry {
     /// Caster planes, the first casting `shadows`; empty when the glyphs cast them.
     casters: Vec<Arc<TextPixels>>,
     run_shadows: Vec<Vec<ShadowPixels>>,
+    bleed: Option<Arc<crate::TextBleed>>,
     /// Pixel identity: the static key, mixed with the animator state hash when animated, so
     /// identical animation moments share pixels and cache entries.
     content: u64,
@@ -417,6 +421,7 @@ impl TextTextures {
                         shadows: draw.shadows.clone(),
                         casters: held.casters.clone(),
                         run_shadows: draw.run_shadows.clone(),
+                        bleed: held.bleed.clone(),
                         content,
                         width: held.width,
                         height: held.height,
@@ -479,6 +484,7 @@ impl TextTextures {
             background.map(Arc::new),
             casters.into_iter().map(Arc::new).collect(),
         );
+        let bleed = crate::TextBleed::of(request, &raster);
         self.entries.insert(
             key,
             TextEntry {
@@ -487,6 +493,7 @@ impl TextTextures {
                 shadows: draw.shadows.clone(),
                 casters,
                 run_shadows: draw.run_shadows.clone(),
+                bleed,
                 content,
                 width: texture_size.width,
                 height: texture_size.height,
@@ -689,6 +696,7 @@ impl TextTextures {
                 run_shadows: &entry.run_shadows,
                 key: (TEXT_CACHE_DOMAIN ^ self.font_set, entry.content),
             },
+            bleed: entry.bleed.as_deref(),
         })
     }
 

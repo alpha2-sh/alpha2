@@ -480,6 +480,36 @@ pub struct TextBackground {
     /// Default none.
     #[serde(default, skip_serializing_if = "is_default")]
     pub min_size: Vec2,
+    /// Edges of every box that run on to the edge of the text's frame: the canvas for a caption,
+    /// the generator's picture for a text generator. With a gradient paint this is a shade behind
+    /// the text. Only with `extent` `line` or `block`. Default none.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub bleed: TextBoxBleed,
+}
+
+/// Which edges of a text box run on to the edge of the text's frame ([`TextBackground::bleed`]).
+/// A bleeding edge takes no radius and no border: they lie past the frame.
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+#[expect(clippy::struct_excessive_bools, reason = "one flag per box edge")]
+pub struct TextBoxBleed {
+    /// The left edge.
+    pub left: bool,
+    /// The right edge.
+    pub right: bool,
+    /// The top edge.
+    pub top: bool,
+    /// The bottom edge.
+    pub bottom: bool,
+}
+
+impl TextBoxBleed {
+    /// Whether any edge bleeds.
+    #[must_use]
+    pub const fn any(&self) -> bool {
+        self.left || self.right || self.top || self.bottom
+    }
 }
 
 /// Which part of each line a text's background box spans, where tracking and pushing place its
@@ -580,6 +610,12 @@ impl TextBackground {
             extent: TextBoxExtent::Line,
             offset: Styled::new(Vec2::new(0.0, 0.0)),
             min_size: Vec2::new(0.0, 0.0),
+            bleed: TextBoxBleed {
+                left: false,
+                right: false,
+                top: false,
+                bottom: false,
+            },
         }
     }
 
@@ -597,6 +633,7 @@ impl TextBackground {
                 .radius
                 .valid(|radius| (0.0..=MAX_TEXT_PADDING).contains(radius))
             && self.border.as_ref().is_none_or(TextBoxBorder::is_valid)
+            && !(self.bleed.any() && self.extent == TextBoxExtent::Revealed)
     }
 
     /// Whether a value of the box or its border has keyframes.

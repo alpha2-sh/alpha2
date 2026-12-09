@@ -586,3 +586,51 @@ fn a_run_casts_its_own_shadow_beneath_every_glyph() {
         .count();
     assert!(shadow_over_box > 10, "the shadow lies over the run box");
 }
+
+#[test]
+fn a_bleeding_box_runs_on_to_the_frame_edges_at_every_size() {
+    let _lock = gpu_test_lock();
+    let tracks = r##", { "id": "subs", "name": "Subtitles", "kind": "caption", "captions": {
+        "style": { "font_size": 0.1, "position": { "x": 0.5, "y": 0.5 },
+                   "anchor": { "x": 0.5, "y": 0.5 }, "fill": "#ffffff",
+                   "background": { "color": { "type": "linear_gradient",
+                       "start": { "x": 0, "y": 0 }, "end": { "x": 0, "y": 1 },
+                       "stops": [ { "offset": 0, "color": "#0000ff" }, { "offset": 1, "color": "#ff0000" } ] },
+                     "padding": 0.1, "radius": 0.3, "extent": "block",
+                     "bleed": { "left": true, "right": true, "bottom": true } } },
+        "cues": [ { "timeline_range": { "start": 0, "end": 240000 }, "text": "HH" } ] } }"##;
+    let project = text_project("", "", tracks);
+    for size in [size(), RenderSize::new(320, 180).expect("size")] {
+        let (width, height) = (size.width as usize, size.height as usize);
+        let cpu = cpu_pixels(&alpha2_render::CpuRenderer::new(2), &project, size);
+        let gpu = gpu_pixels(&look_renderer(), &project, size);
+        for pixels in [&cpu, &gpu] {
+            let grey = at(pixels, width, 0, 0);
+            assert!(
+                grey[0].abs_diff(77) <= 2 && grey[2].abs_diff(77) <= 2,
+                "{grey:?}"
+            );
+            for x in [0, width - 1] {
+                let bottom = at(pixels, width, x, height - 1);
+                assert!(bottom[0] > 200 && bottom[2] < 60, "{width}: {bottom:?}");
+            }
+            let top = (0..height)
+                .find(|&y| at(pixels, width, 0, y) != grey)
+                .expect("the box reaches the left edge");
+            assert!(top > height / 4 && top < height / 2, "{width}: top {top}");
+            for x in [0, width / 2 - width / 4, width - 1] {
+                let near = at(pixels, width, x, top + 1);
+                assert!(near[2] > near[0] && near[2] > 150, "{width}: {x} {near:?}");
+                let below = at(pixels, width, x, height - 2);
+                assert!(below[0] > below[2], "{width}: {x} {below:?}");
+            }
+        }
+        let largest = cpu
+            .iter()
+            .zip(&gpu)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(largest <= 8, "CPU and GPU differ by {largest}");
+    }
+}

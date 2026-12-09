@@ -3483,6 +3483,7 @@ export const PROJECT_SHAPE: unknown = {
     TextBackground: {
       additionalProperties: false,
       properties: {
+        bleed: { $ref: "#/$defs/TextBoxBleed" },
         border: {
           anyOf: [{ $ref: "#/$defs/TextBoxBorder" }, { type: "null" }],
         },
@@ -3496,6 +3497,16 @@ export const PROJECT_SHAPE: unknown = {
         radius: { $ref: "#/$defs/Styled_float" },
       },
       required: ["color"],
+      type: "object",
+    },
+    TextBoxBleed: {
+      additionalProperties: false,
+      properties: {
+        bottom: { default: false, type: "boolean" },
+        left: { default: false, type: "boolean" },
+        right: { default: false, type: "boolean" },
+        top: { default: false, type: "boolean" },
+      },
       type: "object",
     },
     TextBoxBorder: {

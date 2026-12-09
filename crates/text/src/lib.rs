@@ -373,6 +373,10 @@ pub struct TextBackground {
     /// The smallest box in pixels, width then height, each in `[0, 16384]`, as CSS `min-width`
     /// and `min-height`: a smaller padded box grows evenly about its centre.
     pub min_size: [f32; 2],
+    /// Edges that run on to the edge of the caller's frame, top first, clockwise. When any
+    /// does, the boxes are left out of the raster and returned in
+    /// [`TextRasterResult::bleed`] for the caller to draw; not with [`BoxExtent::Revealed`].
+    pub bleed: [bool; 4],
 }
 
 /// Which part of each line a text's background box spans.
@@ -442,7 +446,14 @@ impl TextBackground {
             gradient: None,
             offset: [0.0; 2],
             min_size: [0.0; 2],
+            bleed: [false; 4],
         }
+    }
+
+    /// Whether an edge bleeds ([`Self::bleed`]).
+    #[must_use]
+    pub fn bleeds(&self) -> bool {
+        self.bleed.contains(&true)
     }
 
     pub(crate) fn is_valid(&self) -> bool {
@@ -475,6 +486,7 @@ impl TextBackground {
                 .min_size
                 .iter()
                 .all(|side| length(*side) && *side <= MAX_TEXT_BOX_PIXELS)
+            && !(self.bleeds() && self.extent == BoxExtent::Revealed)
     }
 
     /// Whether the boxes are plain rectangles of one color.
@@ -505,6 +517,11 @@ pub struct TextRasterResult {
     /// each the size of `pixels` and holding the glyph layers of its text alone (no boxes), so a
     /// caller can cast each plane's own shadows. Empty otherwise.
     pub casters: Vec<Vec<u8>>,
+    /// When the background bleeds ([`TextBackground::bleed`]), its boxes in raster pixels,
+    /// `[left, top, right, bottom]`, padded and moved; boxes that overlap once their bleeding
+    /// edges run on are merged into the one box over both. The caller runs each bleeding edge on
+    /// to its frame and draws them under the raster, which leaves them out. Empty otherwise.
+    pub bleed: Vec<[f32; 4]>,
 }
 
 /// Text geometry from [`TextRasterizer::measure`]. Rectangles are `[left, top, right, bottom]`
@@ -1631,6 +1648,7 @@ impl TextRasterizer {
             pixels: HostTexturePixels { texture, rgba8 },
             background,
             casters,
+            bleed: bleed_boxes(request, [margin_x, margin_y], &line_boxes),
         })
     }
 
@@ -3179,6 +3197,7 @@ fn validate_request(request: &TextRasterRequest) -> Result<(), TextRasterError> 
         && (1.0..=MAX_CLUSTER_SCALE).contains(&request.advance_headroom)
         && request.highlight.as_ref().is_none_or(|highlight| {
             highlight.look.is_valid()
+                && !highlight.look.bleeds()
                 && highlight.steps.len() <= MAX_HIGHLIGHT_STEPS
                 && highlight.steps.iter().all(|(bytes, progress)| {
                     bytes.start <= bytes.end
@@ -3429,6 +3448,40 @@ type BoxLayer<'a> = (
     Vec<gradient::PreparedGradient<'a>>,
 );
 
+/// The boxes of a bleeding background ([`TextRasterResult::bleed`]): padded and moved by
+/// `margin` into raster pixels, then merged.
+#[expect(clippy::cast_precision_loss, reason = "margins are far below 2^24")]
+fn bleed_boxes(
+    request: &TextRasterRequest,
+    margin: [u32; 2],
+    line_boxes: &[(f32, f32, f32, f32)],
+) -> Vec<[f32; 4]> {
+    let Some(background) = request
+        .background
+        .as_ref()
+        .filter(|background| background.bleeds())
+    else {
+        return Vec::new();
+    };
+    let [margin_x, margin_y] = margin.map(|margin| margin as f32);
+    let padded = line_boxes
+        .iter()
+        .map(|&(left, width, top, height)| {
+            let shape = boxes::LineBox::padded(
+                background,
+                [
+                    margin_x + left,
+                    margin_x + left + width,
+                    margin_y + top,
+                    margin_y + top + height,
+                ],
+            );
+            [shape.left, shape.top, shape.right, shape.bottom]
+        })
+        .collect();
+    boxes::merged(padded, background.bleed)
+}
+
 /// The background boxes and the highlight boxes of `request`, padded and moved by `margin` into
 /// raster pixels, each with its look.
 #[expect(clippy::cast_precision_loss, reason = "margins are far below 2^24")]
@@ -3439,7 +3492,11 @@ fn box_layers<'a>(
     highlight: &[[f32; 4]],
 ) -> (Option<BoxLayer<'a>>, Option<BoxLayer<'a>>) {
     let [margin_x, margin_y] = margin.map(|margin| margin as f32);
-    let background = request.background.as_ref().map(|background| {
+    let background = request
+        .background
+        .as_ref()
+        .filter(|background| !background.bleeds());
+    let background = background.map(|background| {
         let boxes = line_boxes
             .iter()
             .map(|&(left, width, top, height)| {

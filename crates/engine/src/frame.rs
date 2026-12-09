@@ -862,8 +862,8 @@ fn keyed_source<'t>(
 
 /// A prepared text placed on the graph's picture by `visual`, as one layer.
 ///
-/// Without shadows the layer is the keyed texture itself. With shadows it is a new picture:
-/// background boxes, then shadows (last listed lowest), then glyphs. Shadows are cast by the
+/// Without shadows or bleeding boxes the layer is the keyed texture itself. Otherwise it is a
+/// new picture: bleeding boxes, background boxes, then shadows (last listed lowest), then glyphs. Shadows are cast by the
 /// placed glyphs, so offset and blur are in picture pixels; with caster planes each plane casts
 /// its own list, the first plane's lowest.
 pub(crate) fn text_layer<'t>(
@@ -877,12 +877,23 @@ pub(crate) fn text_layer<'t>(
         .iter()
         .filter(|caster| !caster.shadows.is_empty())
         .collect::<Vec<_>>();
+    let bleed = texture.bleed.map(|bleed| {
+        let scene = bleed.scene(visual, [texture.width, texture.height], graph.size());
+        identity_layer(graph.add_vector(Arc::new(scene)))
+    });
     if texture.shadows.is_empty() && casters.is_empty() {
-        return Ok(GraphLayer {
+        let layer = GraphLayer {
             source: glyphs,
             visual,
             blend_mode: BlendMode::Normal,
-        });
+        };
+        let Some(bleed) = bleed else {
+            return Ok(layer);
+        };
+        let look = graph
+            .add_composite(vec![bleed, layer])
+            .map_err(GraphError::into_render_error)?;
+        return Ok(identity_layer(look));
     }
     let placed = graph
         .add_composite(vec![GraphLayer {
@@ -891,7 +902,8 @@ pub(crate) fn text_layer<'t>(
             blend_mode: BlendMode::Normal,
         }])
         .map_err(GraphError::into_render_error)?;
-    let mut layers = Vec::with_capacity(texture.shadows.len() + 2);
+    let mut layers = Vec::with_capacity(texture.shadows.len() + 3);
+    layers.extend(bleed);
     if let Some((background, key)) = texture.background {
         layers.push(GraphLayer {
             source: keyed_source(graph, background, key),

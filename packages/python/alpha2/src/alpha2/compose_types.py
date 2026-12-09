@@ -132,6 +132,7 @@ from .types import (
     TextAnimator,
     TextAnimatorProperties,
     TextBackground,
+    TextBoxBleed,
     TextBoxBorder,
     TextBoxExtent,
     TextContent,

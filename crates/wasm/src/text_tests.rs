@@ -248,3 +248,26 @@ fn a_wire_run_takes_a_box_and_a_caster() {
     let result = rasterizer.rasterize(&request).expect("raster");
     assert_eq!(result.casters.len(), 2);
 }
+
+#[test]
+fn a_wire_box_bleeds_out_of_the_raster() {
+    let bytes = std::fs::read("../../tests/fonts/Alpha2Fixture.ttf").expect("fixture font");
+    let mut rasterizer = TextRasterizer::empty();
+    rasterizer
+        .add_font(font("Alpha2 Fixture".into(), bytes, 0))
+        .expect("valid font");
+    let wire: TextRequestWire = serde_json::from_str(
+        r#"{"text":"Shade","fontSize":24,"fill":[255,255,255,255],
+            "background":{"color":[0,0,0,255],"padding":4,"extent":"block",
+            "bleed":{"left":true,"right":true,"bottom":true}}}"#,
+    )
+    .expect("request JSON");
+    let request = wire.into_request(15).expect("a request");
+    assert_eq!(
+        request.background.as_ref().map(|look| look.bleed),
+        Some([false, true, true, true])
+    );
+    let result = rasterizer.rasterize(&request).expect("raster");
+    assert_eq!(result.bleed.len(), 1);
+    assert!(result.background.is_none());
+}

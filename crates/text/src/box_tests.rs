@@ -595,3 +595,82 @@ fn a_gradient_box_runs_across_each_box() {
         assert!(end[2] > 200 && end[2] > end[0], "{end:?}");
     }
 }
+
+#[test]
+fn bleeding_boxes_leave_the_raster_and_merge_where_they_meet() {
+    let mut rasterizer = fixture();
+    let bleeding = |bleed: [bool; 4], padding: f32| TextRasterRequest {
+        fill: TextFill::Solid([255; 4]),
+        ..boxed(
+            "II\nIIII",
+            TextBackground {
+                bleed,
+                ..TextBackground::padded(BOX, padding)
+            },
+        )
+    };
+    let sides = [false, true, false, true];
+    let request = bleeding(sides, 0.0);
+    let drawn = rasterizer.rasterize(&request).expect("draws");
+    let clear = rasterizer
+        .rasterize(&TextRasterRequest {
+            content_version: 2,
+            background: Some(TextBackground::padded([0; 4], 0.0)),
+            ..request.clone()
+        })
+        .expect("draws");
+    assert_eq!(drawn.pixels.rgba8, clear.pixels.rgba8, "only the glyphs");
+    let y = drawn.descriptor.layout_y;
+    assert_eq!(
+        drawn
+            .bleed
+            .iter()
+            .map(|shape| [shape[1] - y, shape[3] - y])
+            .collect::<Vec<_>>(),
+        [[0.0, 40.0], [40.0, 80.0]],
+        "line boxes that only touch stay apart"
+    );
+    let tall = rasterizer
+        .rasterize(&TextRasterRequest {
+            content_version: 3,
+            ..bleeding(sides, 10.0)
+        })
+        .expect("draws");
+    let y = tall.descriptor.layout_y;
+    assert_eq!(
+        tall.bleed
+            .iter()
+            .map(|shape| [shape[1] - y, shape[3] - y])
+            .collect::<Vec<_>>(),
+        [[-10.0, 90.0]],
+        "overlapping bands merge"
+    );
+    assert_eq!(
+        tall.bleed[0][2] - tall.bleed[0][0],
+        drawn.bleed[1][2] - drawn.bleed[1][0] + 20.0,
+        "over both"
+    );
+    let down = rasterizer
+        .rasterize(&TextRasterRequest {
+            content_version: 4,
+            ..bleeding([false, false, true, false], 0.0)
+        })
+        .expect("draws");
+    assert_eq!(down.bleed.len(), 1, "both run on downward over each other");
+    assert_eq!(rasterizer.rasterize(&request).map(|_| ()), Ok(()));
+    assert!(
+        rasterizer
+            .rasterize(&TextRasterRequest {
+                content_version: 5,
+                ..boxed(
+                    "II",
+                    TextBackground {
+                        bleed: [true; 4],
+                        ..extent(BoxExtent::Revealed)
+                    }
+                )
+            })
+            .is_err(),
+        "a revealed box does not bleed"
+    );
+}

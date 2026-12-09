@@ -1195,6 +1195,7 @@ impl TextRasterizer {
             pixels: HostTexturePixels { texture, rgba8 },
             background,
             casters,
+            bleed: super::bleed_boxes(request, margins, &line_boxes),
         })
     }
 }

@@ -160,6 +160,7 @@ export const PROJECT_REFERENCE = {
         "TextDash",
         "TextShadow",
         "TextBackground",
+        "TextBoxBleed",
         "TextBoxBorder",
         "TextBoxExtent",
         "TextInsets",

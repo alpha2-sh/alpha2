@@ -4816,6 +4816,12 @@ export interface TextAnimatorProperties {
  */
 export interface TextBackground {
   /**
+   * Edges of every box that run on to the edge of the text's frame: the canvas for a caption,
+   * the generator's picture for a text generator. With a gradient paint this is a shade behind
+   * the text. Only with `extent` `line` or `block`. Default none.
+   */
+  readonly bleed?: TextBoxBleed;
+  /**
    * A line inside the box's edge, as a CSS border. `None` draws none.
    */
   readonly border?: TextBoxBorder | null;
@@ -4851,6 +4857,37 @@ export interface TextBackground {
    * capped at half its shorter side, as CSS `border-radius`. Default 0.
    */
   readonly radius?: Styled<number>;
+}
+
+/**
+ * Which edges of a text box run on to the edge of the text's frame (`TextBackground::bleed`).
+ * A bleeding edge takes no radius and no border: they lie past the frame.
+ */
+export interface TextBoxBleed {
+  /**
+   * The bottom edge.
+   *
+   * @defaultValue `false`
+   */
+  readonly bottom?: boolean;
+  /**
+   * The left edge.
+   *
+   * @defaultValue `false`
+   */
+  readonly left?: boolean;
+  /**
+   * The right edge.
+   *
+   * @defaultValue `false`
+   */
+  readonly right?: boolean;
+  /**
+   * The top edge.
+   *
+   * @defaultValue `false`
+   */
+  readonly top?: boolean;
 }
 
 /**
@@ -5029,7 +5066,8 @@ export interface TextRunStyle {
    * A box behind the run on each line over its advances and em box, padded, moved, rounded,
    * bordered and painted as a text style's `background`, lengths in fractions of the run's
    * size, as CSS paints an inline box's background, padding and border. Its `extent` is
-   * `line`; not with `background_color`. It moves nothing: padding paints over neighbours.
+   * `line` and it does not bleed; not with `background_color`. It moves nothing: padding
+   * paints over neighbours.
    */
   readonly background?: TextBackground | null;
   /**

@@ -32,6 +32,13 @@ export interface BrowserTextTexture {
    * are caster 0), no boxes, so a page can cast each plane's own shadows under `rgba8`.
    */
   readonly casters?: readonly Uint8ClampedArray[];
+  /**
+   * When the background bleeds, its boxes as `[left, top, right, bottom]` in texture pixels,
+   * boxes that overlap once their bleeding edges run on merged into one. They are left out of
+   * `rgba8` and `background`; the page draws them beneath, each bleeding edge run on to its
+   * frame, with the background's look.
+   */
+  readonly bleed?: readonly (readonly [number, number, number, number])[];
 }
 
 /** Browser-owned text layout and raster style. */
@@ -97,6 +104,7 @@ export interface WasmTextRasterizerHandle {
   ): {
     readonly descriptor: string;
     readonly casterCount?: number;
+    readonly bleed?: Float32Array;
     takeBackground?(): Uint8Array;
     takeCaster?(index: number): Uint8Array;
     takePixels(): Uint8Array;
@@ -158,12 +166,20 @@ export interface WasmTextRequest {
    * hidden where another line's box covers it. `extent` (default `line`) is `revealed` for a box
    * from the first to the last revealed cluster of each line, or `block` for one box over the
    * layout box. `offset` (each axis within 256) moves every box and not the glyphs; a padded box
-   * smaller than `minSize` (width, height) grows evenly about its centre.
+   * smaller than `minSize` (width, height) grows evenly about its centre. Edges named in `bleed`
+   * run on to the page's frame: the boxes are then left out of the raster and returned in
+   * {@link BrowserTextTexture.bleed} (not with `extent` `revealed`).
    */
   readonly background?: WasmTextBox & {
     readonly extent?: "line" | "revealed" | "block";
     readonly offset?: readonly [number, number];
     readonly minSize?: readonly [number, number];
+    readonly bleed?: {
+      readonly left?: boolean;
+      readonly right?: boolean;
+      readonly top?: boolean;
+      readonly bottom?: boolean;
+    };
   };
   /**
    * A box over the run being said, drawn over the background and under the glyphs: it starts as
@@ -384,8 +400,13 @@ export class WasmTextRasterizer {
     let pixels: Uint8Array;
     let background: Uint8Array | undefined;
     const casters: Uint8ClampedArray[] = [];
+    const bleed: [number, number, number, number][] = [];
     try {
       descriptor = JSON.parse(raster.descriptor) as WasmTextDescriptor;
+      const boxes = raster.bleed ?? new Float32Array(0);
+      for (let at = 0; at + 4 <= boxes.length; at += 4) {
+        bleed.push([boxes[at], boxes[at + 1], boxes[at + 2], boxes[at + 3]]);
+      }
       background = raster.takeBackground?.();
       for (let index = 0; index < (raster.casterCount ?? 0); index += 1) {
         const plane = raster.takeCaster?.(index);
@@ -434,6 +455,7 @@ export class WasmTextRasterizer {
           }
         : {}),
       ...(casters.length > 0 ? { casters } : {}),
+      ...(bleed.length > 0 ? { bleed } : {}),
     };
   }
 

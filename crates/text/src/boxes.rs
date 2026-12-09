@@ -255,3 +255,31 @@ pub(crate) fn paint(
     }
     pixel
 }
+
+/// `boxes` (`[left, top, right, bottom]`) with every two that overlap once their `bleed` edges
+/// (top first, clockwise) run on replaced by the one box over both, until none overlap.
+pub(crate) fn merged(mut boxes: Vec<[f32; 4]>, bleed: [bool; 4]) -> Vec<[f32; 4]> {
+    let [top, right, bottom, left] = bleed;
+    let (across, down) = (left || right, top || bottom);
+    let overlap = |a: [f32; 4], b: [f32; 4]| {
+        (across || (a[0] < b[2] && b[0] < a[2])) && (down || (a[1] < b[3] && b[1] < a[3]))
+    };
+    let mut at = 0;
+    while at < boxes.len() {
+        match (at + 1..boxes.len()).find(|&other| overlap(boxes[at], boxes[other])) {
+            Some(other) => {
+                let [left, top, right, bottom] = boxes.remove(other);
+                let held = &mut boxes[at];
+                *held = [
+                    held[0].min(left),
+                    held[1].min(top),
+                    held[2].max(right),
+                    held[3].max(bottom),
+                ];
+                at = 0;
+            }
+            None => at += 1,
+        }
+    }
+    boxes
+}

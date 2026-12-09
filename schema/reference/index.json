@@ -826,6 +826,7 @@
               "name": "TextBackground",
               "summary": "A box behind each line of text, as CSS draws an inline box's background with `box-decoration-break: clone`: each line's box has its own padding, radius and border.",
               "refers_to": [
+                "TextBoxBleed",
                 "TextBoxBorder",
                 "Rgba",
                 "Styled",
@@ -834,6 +835,11 @@
                 "Vec2",
                 "TextInsets"
               ]
+            },
+            {
+              "name": "TextBoxBleed",
+              "summary": "Which edges of a text box run on to the edge of the text's frame (`TextBackground::bleed`).",
+              "refers_to": []
             },
             {
               "name": "TextBoxBorder",

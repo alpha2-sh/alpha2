@@ -130,6 +130,7 @@ Text content, its style, its boxes and the animators that move it by unit.
 - [`TextDash`](project/text.md#textdash): Dashes along a box border, as SVG `stroke-dasharray` and `stroke-dashoffset`: they start at the end of the top-left corner and run clockwise.
 - [`TextShadow`](project/text.md#textshadow): A shadow of a text's glyphs and strokes, behind them.
 - [`TextBackground`](project/text.md#textbackground): A box behind each line of text, as CSS draws an inline box's background with `box-decoration-break: clone`: each line's box has its own padding, radius and border.
+- [`TextBoxBleed`](project/text.md#textboxbleed): Which edges of a text box run on to the edge of the text's frame (`TextBackground::bleed`).
 - [`TextBoxBorder`](project/text.md#textboxborder): The border of a text box, drawn inside the box's edge.
 - [`TextBoxExtent`](project/text.md#textboxextent): Which part of each line a text's background box spans, where tracking and pushing place its characters.
 - [`TextInsets`](project/text.md#textinsets): A length on each side of a text box, as fractions of the font size: one number for every side, the CSS shorthand of one to four numbers ("0.1 0.3": top first, clockwise), or the sides object, missing sides 0.

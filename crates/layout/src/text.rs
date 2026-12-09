@@ -553,6 +553,16 @@ fn feed_box_shape(feed: &mut impl FnMut(&[u8]), background: &alpha2_text::TextBa
             feed(&axis.to_bits().to_le_bytes());
         }
     }
+    if background.bleeds() {
+        let mask = background
+            .bleed
+            .iter()
+            .enumerate()
+            .fold(0_u8, |mask, (edge, bleeds)| {
+                mask | (u8::from(*bleeds) << edge)
+            });
+        feed(&[0xe1, mask]);
+    }
     if background.min_size.iter().any(|side| *side != 0.0) {
         feed(&[0xe2]);
         for side in background.min_size {
@@ -1082,6 +1092,10 @@ pub fn text_background(
             alpha2_model::TextBoxExtent::Line => alpha2_text::BoxExtent::Line,
             alpha2_model::TextBoxExtent::Revealed => alpha2_text::BoxExtent::Revealed,
             alpha2_model::TextBoxExtent::Block => alpha2_text::BoxExtent::Block,
+        },
+        bleed: {
+            let bleed = background.bleed;
+            [bleed.top, bleed.right, bleed.bottom, bleed.left]
         },
     }
 }
