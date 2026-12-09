@@ -12,6 +12,7 @@ fn uniform_members_receive_stable_sixteen_byte_slots() {
             step: Some(0.01),
             unit: ParamUnit::Normalized,
             enum_values: Vec::new(),
+            description: None,
         },
         ParamSpec {
             name: "tint".into(),
@@ -22,6 +23,7 @@ fn uniform_members_receive_stable_sixteen_byte_slots() {
             step: None,
             unit: ParamUnit::Color,
             enum_values: Vec::new(),
+            description: None,
         },
     ];
     assert_eq!(
@@ -55,6 +57,7 @@ fn a_color_parameter_must_be_a_color() {
         step: None,
         unit,
         enum_values: Vec::new(),
+        description: None,
     };
     assert!(validate_param(&color(ParamUnit::Color)).is_ok());
     // Colors interpolate premultiplied, which is wrong for four non-color numbers.
@@ -317,6 +320,7 @@ fn float_param(name: &str) -> ParamSpec {
         step: Some(0.01),
         unit: ParamUnit::Normalized,
         enum_values: Vec::new(),
+        description: None,
     }
 }
 
@@ -338,6 +342,7 @@ fn definition(params: Vec<ParamSpec>, resources: Vec<ResourceSpec>) -> EffectDef
         wgsl_body: "fn effect(uv: vec2f, src: vec4f) -> vec4f { return src; }".into(),
         tier_min: CapabilityTier::TierB,
         license: None,
+        description: None,
     }
 }
 

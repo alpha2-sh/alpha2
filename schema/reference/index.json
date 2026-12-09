@@ -2313,7 +2313,7 @@
               "also": [
                 "invert"
               ],
-              "summary": "Invert (Color).",
+              "summary": "Invert (Color): Turns the picture into its negative: each sRGB-encoded channel becomes one minus itself.",
               "refers_to": []
             },
             {
@@ -2481,7 +2481,7 @@
               "also": [
                 "gaussian-blur"
               ],
-              "summary": "Gaussian Blur (Blur & Sharpen).",
+              "summary": "Gaussian Blur (Blur & Sharpen): Blurs the picture with a Gaussian of the same width in every direction.",
               "refers_to": []
             },
             {

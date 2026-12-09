@@ -21,6 +21,7 @@ fn generator(name: &str, body: &str, params: Vec<ParamSpec>) -> EffectDef {
         wgsl_body: format!("{EFFECT_HELPERS}\n{GENERATOR_HELPERS}\n{body}"),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 

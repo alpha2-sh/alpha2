@@ -651,6 +651,7 @@ function parameterRow(param) {
     param.unit,
     param.animatable ? "yes" : "no",
     choices,
+    param.description ?? "",
   ];
   return `| ${cells.map((text) => text.replaceAll("|", "\\|")).join(" | ")} |`;
 }
@@ -666,6 +667,7 @@ function catalogSection(item, kind) {
     `${item.label}, in the group ${item.group}, version ${item.version}. Compose name: \`${short}\`.`,
     "",
   ];
+  if (item.description) lines.push(item.description, "");
   if (item.inputs.length > 0) {
     lines.push(
       `Image inputs: ${item.inputs.map((input) => `\`${input.name}\``).join(", ")}.`,
@@ -682,8 +684,8 @@ function catalogSection(item, kind) {
     lines.push("No parameters.", "");
   } else {
     lines.push(
-      "| Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices |",
-      "|---|---|---|---|---|---|---|---|---|",
+      "| Parameter | Label | Type | Range | Step | Default | Unit | Animatable | Choices | Description |",
+      "|---|---|---|---|---|---|---|---|---|---|",
       ...item.params.map(parameterRow),
       "",
     );
@@ -737,7 +739,9 @@ export function renderEffectsTopic(catalog, files, placements) {
             name: item.id,
             also: [short],
             text,
-            summary: `${item.label} (${item.group}).`,
+            summary: item.description
+              ? `${item.label} (${item.group}): ${firstSentence(item.description)}`
+              : `${item.label} (${item.group}).`,
             refersTo: [],
           };
         }),
@@ -826,8 +830,8 @@ it is split into files may change in any release. The lookup rule below does not
 - \`compose/<group>.md\`: the compose spec, one file per group; \`compose/engine.md\` holds the
   engine-level nodes, which take project types as they are.
 - \`effects/<file>.md\`: the built-in effects, transitions and generators with their parameters,
-  by catalog group; each entry is headed by its full id, and the index also lists it under the
-  short name a compose spec writes.
+  by catalog group; each entry is headed by its full id, says what it draws and what each
+  parameter does, and the index also lists it under the short name a compose spec writes.
 - \`diagnostics/codes.md\`: every diagnostic code, headed by its name, with its severity, level
   and meaning.
 

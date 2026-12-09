@@ -216,6 +216,7 @@ pub fn chroma_key_definition() -> EffectDef {
         wgsl_body: effect_body(CHROMA_KEY_BODY),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -230,11 +231,17 @@ pub fn gaussian_blur_definition() -> EffectDef {
         version: 1,
         kind: EffectKind::Effect,
         inputs: Vec::new(),
-        params: vec![float_step("radius", 0.012, 0.0, 1.0, 0.001)],
+        params: vec![float_step("radius", 0.012, 0.0, 1.0, 0.001).describe(
+            "Twice the standard deviation of the blur, as a fraction of the picture's shorter \
+             side; 0 leaves the picture as it is.",
+        )],
         resources: Vec::new(),
         wgsl_body: effect_body(EXPANDED_EFFECT),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: Some(
+            "Blurs the picture with a Gaussian of the same width in every direction.".into(),
+        ),
     }
 }
 
@@ -258,6 +265,7 @@ pub(crate) fn gaussian_blur_pass_definition() -> EffectDef {
         wgsl_body: effect_body(GAUSSIAN_BLUR),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -281,6 +289,7 @@ pub fn glow_definition() -> EffectDef {
         wgsl_body: effect_body(EXPANDED_EFFECT),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -307,6 +316,7 @@ fn glow_combine_definition() -> EffectDef {
         wgsl_body: effect_body(GLOW_COMBINE),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -324,6 +334,7 @@ fn unsharp_combine_definition() -> EffectDef {
         wgsl_body: effect_body(UNSHARP_COMBINE),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -350,6 +361,7 @@ fn focus_combine_definition() -> EffectDef {
         wgsl_body: effect_body(FOCUS_COMBINE),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -379,6 +391,7 @@ fn shadow_combine_definition() -> EffectDef {
         wgsl_body: effect_body(SHADOW_COMBINE),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -398,6 +411,7 @@ pub fn lut_3d_definition() -> EffectDef {
         wgsl_body: effect_body(LUT_3D_BODY),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -489,6 +503,20 @@ impl Renderer {
     }
 }
 
+impl EffectDef {
+    pub(crate) fn describe(mut self, text: &str) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+}
+
+impl ParamSpec {
+    pub(crate) fn describe(mut self, text: &str) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+}
+
 pub(crate) fn effect_body(body: &str) -> String {
     format!("{EFFECT_HELPERS}\n{body}")
 }
@@ -505,6 +533,7 @@ pub(crate) fn simple_effect(name: &str, body: &str, params: Vec<ParamSpec>) -> E
         wgsl_body: effect_body(body),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -528,6 +557,7 @@ pub(crate) fn transition(
         license: Some(format!(
             "MIT; Author: {author}; Source: {GL_TRANSITIONS_BASE}{source}"
         )),
+        description: None,
     }
 }
 
@@ -544,6 +574,7 @@ pub(crate) fn original_transition(name: &str, body: &str, params: Vec<ParamSpec>
         wgsl_body: format!("{TRANSITION_HELPERS}\n{body}"),
         tier_min: CapabilityTier::TierB,
         license: Some(ALPHA2_EFFECT_LICENSE.into()),
+        description: None,
     }
 }
 
@@ -569,6 +600,7 @@ pub(crate) fn float_step(name: &str, default: f32, min: f32, max: f32, step: f32
         step: Some(step),
         unit: ParamUnit::Normalized,
         enum_values: Vec::new(),
+        description: None,
     }
 }
 
@@ -590,6 +622,7 @@ pub(crate) fn vec2(name: &str, default: [f32; 2]) -> ParamSpec {
         step: None,
         unit: ParamUnit::Normalized,
         enum_values: Vec::new(),
+        description: None,
     }
 }
 
@@ -618,6 +651,7 @@ pub(crate) fn color(name: &str, default: [f32; 4]) -> ParamSpec {
         step: None,
         unit: ParamUnit::Color,
         enum_values: Vec::new(),
+        description: None,
     }
 }
 
@@ -632,6 +666,7 @@ pub(crate) fn thresholds(name: &str, default: [f32; 4]) -> ParamSpec {
         step: Some(0.01),
         unit: ParamUnit::Normalized,
         enum_values: Vec::new(),
+        description: None,
     }
 }
 
@@ -645,6 +680,7 @@ pub(crate) fn choice(name: &str, default: u32, values: &[&str]) -> ParamSpec {
         step: None,
         unit: ParamUnit::Enum,
         enum_values: values.iter().map(|value| (*value).into()).collect(),
+        description: None,
     }
 }
 
@@ -658,5 +694,6 @@ pub(crate) fn boolean(name: &str, default: bool) -> ParamSpec {
         step: None,
         unit: ParamUnit::Bool,
         enum_values: Vec::new(),
+        description: None,
     }
 }

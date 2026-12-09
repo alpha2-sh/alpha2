@@ -366,12 +366,14 @@ const catalog = {
       inputs: [],
       kind: "effect",
       label: "Blur",
+      description: "Softens the picture. Larger radii blur more.",
       params: [
         param("radius", {
           min: 0,
           max: 0.10000000149011612,
           step: 0.0010000000474974513,
           default: 0.019999999552965164,
+          description: "How far each pixel spreads.",
         }),
       ],
       resources: [],
@@ -422,16 +424,17 @@ test("an effect entry lists each parameter with its range and unit", () => {
   const { text } = renderCatalog(effectFiles);
   const blur = sectionOf(text, "alpha2.effect.blur") ?? "";
   assert.match(blur, /^Blur, in the group Blur, version 2\./m);
+  assert.match(blur, /^Softens the picture\. Larger radii blur more\.$/m);
   assert.match(
     blur,
-    /^\| `radius` \| RADIUS \| `float` \| 0 to 0\.1 \| 0\.001 \| `0\.02` \| normalized \| yes \| {2}\|$/m,
+    /^\| `radius` \| RADIUS \| `float` \| 0 to 0\.1 \| 0\.001 \| `0\.02` \| normalized \| yes \| {2}\| How far each pixel spreads\. \|$/m,
   );
   const levels = sectionOf(text, "alpha2.effect.levels") ?? "";
   assert.match(levels, /^Image inputs: `matte`\.$/m);
   assert.match(levels, /^Resources: `lut` \(lut3d\)\.$/m);
   assert.match(
     levels,
-    /\| `channel` \| CHANNEL \| `enum` \| {2}\| {2}\| `0` \| enum \| no \| `all` \(0\), `red` \(1\) \|$/m,
+    /\| `channel` \| CHANNEL \| `enum` \| {2}\| {2}\| `0` \| enum \| no \| `all` \(0\), `red` \(1\) \| {2}\|$/m,
   );
   assert.throws(
     () =>
@@ -459,5 +462,9 @@ test("an effect is listed under its compose name and its full id", () => {
       ["alpha2.effect.blur", ["blur"]],
       ["alpha2.effect.levels", ["levels"]],
     ],
+  );
+  assert.deepEqual(
+    effects.definitions.map((definition) => definition.summary),
+    ["Blur (Blur): Softens the picture.", "Levels (Color)."],
   );
 });

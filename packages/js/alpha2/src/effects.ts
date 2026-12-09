@@ -37,9 +37,12 @@ export interface BuiltinEffectCatalogEntry {
   readonly kind: EffectKind;
   readonly inputs: readonly EffectInputSpec[];
   readonly label: string;
+  /** What it draws, in a sentence or two; for a direction, angle or centre, which way is which. */
+  readonly description: string;
   readonly group: string;
   readonly params: readonly (EffectParameter & {
     readonly label: string;
+    readonly description: string;
     readonly step?: number;
     /** Whether keyframes interpolate; enum and bool keyframes only hold. */
     readonly animatable: boolean;

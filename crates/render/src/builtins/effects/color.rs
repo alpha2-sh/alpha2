@@ -27,7 +27,18 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
             ],
         ),
         lut_3d_definition(),
-        simple_effect("invert", INVERT, vec![float("amount", 1.0, 0.0, 1.0)]),
+        simple_effect(
+            "invert",
+            INVERT,
+            vec![float("amount", 1.0, 0.0, 1.0).describe(
+                "How far each channel moves toward its inverse: 0 leaves the picture, 1 is the \
+                 full negative.",
+            )],
+        )
+        .describe(
+            "Turns the picture into its negative: each sRGB-encoded channel becomes one minus \
+             itself. Alpha is kept.",
+        ),
         // The weights apply in linear light; the defaults are the BT.709 luminance.
         simple_effect(
             "black-and-white",

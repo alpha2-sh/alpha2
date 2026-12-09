@@ -381,7 +381,7 @@ The built-in effects of the groups Color, Keying, Blur & Sharpen, Stylize, Disto
 
 - [`alpha2.effect.color-controls`](effects/effects.md#alpha2effectcolor-controls) (also `color-controls`): Color Controls (Color).
 - [`alpha2.effect.lut-3d`](effects/effects.md#alpha2effectlut-3d) (also `lut-3d`): 3D LUT (Color).
-- [`alpha2.effect.invert`](effects/effects.md#alpha2effectinvert) (also `invert`): Invert (Color).
+- [`alpha2.effect.invert`](effects/effects.md#alpha2effectinvert) (also `invert`): Invert (Color): Turns the picture into its negative: each sRGB-encoded channel becomes one minus itself.
 - [`alpha2.effect.black-and-white`](effects/effects.md#alpha2effectblack-and-white) (also `black-and-white`): Black & White (Color).
 - [`alpha2.effect.sepia`](effects/effects.md#alpha2effectsepia) (also `sepia`): Sepia (Color).
 - [`alpha2.effect.duotone`](effects/effects.md#alpha2effectduotone) (also `duotone`): Duotone (Color).
@@ -402,7 +402,7 @@ The built-in effects of the groups Color, Keying, Blur & Sharpen, Stylize, Disto
 - [`alpha2.effect.alpha-adjust`](effects/effects.md#alpha2effectalpha-adjust) (also `alpha-adjust`): Alpha Adjust (Keying).
 - [`alpha2.effect.matte-choker`](effects/effects.md#alpha2effectmatte-choker) (also `matte-choker`): Matte Choker (Keying).
 - [`alpha2.effect.set-matte`](effects/effects.md#alpha2effectset-matte) (also `set-matte`): Set Matte (Keying).
-- [`alpha2.effect.gaussian-blur`](effects/effects.md#alpha2effectgaussian-blur) (also `gaussian-blur`): Gaussian Blur (Blur & Sharpen).
+- [`alpha2.effect.gaussian-blur`](effects/effects.md#alpha2effectgaussian-blur) (also `gaussian-blur`): Gaussian Blur (Blur & Sharpen): Blurs the picture with a Gaussian of the same width in every direction.
 - [`alpha2.effect.sharpen`](effects/effects.md#alpha2effectsharpen) (also `sharpen`): Sharpen (Blur & Sharpen).
 - [`alpha2.effect.directional-blur`](effects/effects.md#alpha2effectdirectional-blur) (also `directional-blur`): Directional Blur (Blur & Sharpen).
 - [`alpha2.effect.radial-blur`](effects/effects.md#alpha2effectradial-blur) (also `radial-blur`): Radial Blur (Blur & Sharpen).
