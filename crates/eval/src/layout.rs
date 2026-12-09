@@ -492,6 +492,32 @@ fn text_style(node: &LayoutNode, time: MediaTime, inherited: &LayoutTextStyle) -
     }
 }
 
+fn sample_run_styles(
+    mut content: alpha2_model::TextContent,
+    time: MediaTime,
+) -> alpha2_model::TextContent {
+    if let alpha2_model::TextContent::Runs(runs) = &mut content {
+        for style in runs.iter_mut().filter_map(|run| run.style.as_mut()) {
+            if !style.has_keyed_values() {
+                continue;
+            }
+            if let Some(fill) = &mut style.fill {
+                *fill = alpha2_model::Styled::new(crate::sample_styled_paint(fill, time));
+            }
+            if let Some(strokes) = &mut style.strokes {
+                *strokes = crate::sample_strokes(strokes, time);
+            }
+            if let Some(shadows) = &mut style.shadows {
+                *shadows = crate::sample_shadows(shadows, time);
+            }
+            if let Some(background) = &mut style.background {
+                *background = crate::sample_background(background, time);
+            }
+        }
+    }
+    content
+}
+
 type ImageSizes = std::collections::BTreeMap<String, (Vec2, Vec2)>;
 
 fn evaluate_node<'a>(
@@ -540,7 +566,7 @@ fn evaluate_node<'a>(
     });
     let content = if let Some(text) = &node.text {
         NodeContent::Text(Box::new(EvaluatedText {
-            content: sample_hold(text, time),
+            content: sample_run_styles(sample_hold(text, time), time),
             font_family: style.font_family,
             font_size: style.font_size,
             fill: style.fill.clone(),
@@ -706,6 +732,67 @@ fn hash_run_styles(hash: &mut StableHash, runs: &[alpha2_model::TextRun]) {
         }
         for flag in [style.underline, style.line_through] {
             hash.u32(flag.map_or(0, |flag| u32::from(flag) + 1));
+        }
+        if let Some(shadows) = &style.shadows {
+            hash.u32(0x5ad0);
+            hash_shadows(hash, shadows);
+        }
+        if let Some(background) = &style.background {
+            hash.u32(0xb0c5);
+            hash_box(hash, background);
+        }
+    }
+}
+
+fn hash_shadows(hash: &mut StableHash, shadows: &[TextShadow]) {
+    hash.u64(shadows.len() as u64);
+    for shadow in shadows {
+        hash_color(hash, *shadow.color.get());
+        hash.f32(shadow.offset.get().x);
+        hash.f32(shadow.offset.get().y);
+        hash.f32(*shadow.blur.get());
+    }
+}
+
+fn hash_box(hash: &mut StableHash, background: &alpha2_model::TextBackground) {
+    hash_paint(hash, Some(background.color.get()));
+    let padding = background.padding.get();
+    let offset = background.offset.get();
+    for value in [
+        padding.top,
+        padding.right,
+        padding.bottom,
+        padding.left,
+        *background.radius.get(),
+        offset.x,
+        offset.y,
+        background.min_size.x,
+        background.min_size.y,
+    ] {
+        hash.f32(value);
+    }
+    hash.u32(background.extent as u32);
+    hash.u32(background.follow as u32);
+    let bleed = background.bleed;
+    for edge in [bleed.left, bleed.right, bleed.top, bleed.bottom] {
+        hash.u32(u32::from(edge));
+    }
+    match &background.border {
+        None => hash.u32(0),
+        Some(border) => {
+            hash.u32(1);
+            hash.f32(*border.width.get());
+            hash_color(hash, *border.color.get());
+            match &border.dash {
+                None => hash.u32(0),
+                Some(dash) => {
+                    hash.u64(dash.pattern.len() as u64 + 1);
+                    for value in &dash.pattern {
+                        hash.f32(*value);
+                    }
+                    hash.f32(dash.offset);
+                }
+            }
         }
     }
 }
@@ -934,13 +1021,7 @@ fn hash_node_in(
                 hash_color(hash, *stroke.color.get());
                 hash.f32(*stroke.width.get());
             }
-            hash.u64(text.shadows.len() as u64);
-            for shadow in &text.shadows {
-                hash_color(hash, *shadow.color.get());
-                hash.f32(shadow.offset.get().x);
-                hash.f32(shadow.offset.get().y);
-                hash.f32(*shadow.blur.get());
-            }
+            hash_shadows(hash, &text.shadows);
             // Nothing for a text without animators, so a static layout keeps its key.
             if !text.animators.is_empty() {
                 crate::hash_sampled_animators(hash, &text.animators);

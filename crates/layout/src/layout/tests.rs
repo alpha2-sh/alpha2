@@ -904,6 +904,34 @@ fn a_layout_text_run_breaks_inside_the_span() {
 }
 
 #[test]
+fn a_layout_run_box_draws_apart_from_the_glyphs_that_cast_shadows() {
+    let rasterizer = fixture();
+    let picture = size(400, 200);
+    let split = |shadows: serde_json::Value, style: serde_json::Value| {
+        let root = node(json!({
+            "shadows": shadows,
+            "children": [{
+                "text": constant(json!([{ "text": "boxed", "style": style }, { "text": " plain" }])),
+                "font_size": constant(json!(0.1)),
+            }],
+        }));
+        let evaluated = LayoutPlan::new(&root, (400, 200)).evaluate(MediaTime::ZERO);
+        let resolved = resolved(&rasterizer, &root, picture);
+        let (_, requests) = layout_texts(&evaluated, &resolved, picture);
+        requests[0].1.request.split_background
+    };
+    let shadow = json!([{ "color": "#000000", "offset": { "x": 0.05, "y": 0.05 } }]);
+    let run_box = json!({ "background": { "color": "#ffffff", "padding": 0.1 } });
+    assert!(split(shadow.clone(), run_box.clone()));
+    assert!(split(
+        json!([]),
+        json!({ "background": { "color": "#ffffff" }, "shadows": shadow.clone() })
+    ));
+    assert!(!split(json!([]), run_box));
+    assert!(!split(shadow, json!({ "background_color": "#ffffff" })));
+}
+
+#[test]
 fn a_layout_text_measures_its_width_with_headroom() {
     let rasterizer = fixture();
     let picture = size(1000, 1000);

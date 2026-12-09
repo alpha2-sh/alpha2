@@ -3267,7 +3267,11 @@ fn a_layout_without_inputs_compiles_to_a_generated_source_as_before() {
         "root": {"children": [{"width": {"mode": "constant", "value": 0.5}}]}}}));
     let project = &compiled["project"];
     assert_eq!(project["sources"][0]["kind"], "generated");
-    assert!(project.get("compositions").is_none_or(|all| all == &json!([])));
+    assert!(
+        project
+            .get("compositions")
+            .is_none_or(|all| all == &json!([]))
+    );
 }
 
 #[test]

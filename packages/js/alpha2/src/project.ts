@@ -4138,31 +4138,6 @@ function textInsetsSides(value: unknown): number[] | undefined {
   return sides.every(finiteNumber) ? sides : undefined;
 }
 
-/** Mirrors `TextRunStyle::has_keyed_values`. */
-function keyedRunStyle(style: Record<string, unknown>): boolean {
-  const box = style.background;
-  return (
-    keyframedStyleValue(style.fill) ||
-    keyedEntries(style.strokes, ["color", "width"]) ||
-    keyedEntries(style.shadows, ["color", "offset", "blur"]) ||
-    (isRecord(box) &&
-      (keyedEntries([box], ["color", "offset", "padding", "radius"]) ||
-        keyedEntries([box.border], ["color", "width"])))
-  );
-}
-
-/** Whether a field of an entry of `list` has keyframes. */
-function keyedEntries(list: unknown, fields: readonly string[]): boolean {
-  return (
-    Array.isArray(list) &&
-    list.some(
-      (entry: unknown) =>
-        isRecord(entry) &&
-        fields.some((field) => keyframedStyleValue(entry[field])),
-    )
-  );
-}
-
 /** Mirrors `TextBoxBleed::any`. */
 function boxBleeds(background: Record<string, unknown>): boolean {
   const bleed = background.bleed;
@@ -4404,14 +4379,15 @@ function validClassName(name: unknown): boolean {
   );
 }
 
-/** Mirrors `valid_animators`; `rangeOnly` allows only Range selectors (layout nodes). */
-function validTextAnimators(animators: unknown, rangeOnly: boolean): boolean {
+/** Mirrors `valid_animators`; `runsStatic` refuses Timing and Class selectors (layout nodes). */
+function validTextAnimators(animators: unknown, runsStatic: boolean): boolean {
   if (!Array.isArray(animators) || animators.length > MAX_TEXT_ANIMATORS)
     return false;
   return animators.every((animator: unknown) => {
     if (!isRecord(animator) || !isRecord(animator.selector)) return false;
     const selector = animator.selector;
-    if (rangeOnly && selector.type !== "range") return false;
+    if (runsStatic && (selector.type === "timing" || selector.type === "class"))
+      return false;
     let selected: boolean;
     switch (selector.type) {
       case "range": {
@@ -4556,13 +4532,6 @@ function validStyled(
 
 function keyedStyleValue(value: unknown): boolean {
   return isRecord(value) && "mode" in value;
-}
-
-function keyframedStyleValue(value: unknown): boolean {
-  return (
-    keyedStyleValue(value) &&
-    (value as Record<string, unknown>).mode !== "constant"
-  );
 }
 
 function validTextFill(fill: unknown): boolean {
@@ -5586,9 +5555,8 @@ function layoutTextIssue(
         ((Array.isArray(run.class) && run.class.length > 0) ||
           run.time != null ||
           (isRecord(run.style) &&
-            ((isRecord(run.style.font_scale) &&
-              run.style.font_scale.mode !== "constant") ||
-              keyedRunStyle(run.style)))),
+            isRecord(run.style.font_scale) &&
+            run.style.font_scale.mode !== "constant")),
     );
   if (values.some(notStatic)) {
     return { at, problem: LAYOUT_PROBLEM.textRunNotStatic };

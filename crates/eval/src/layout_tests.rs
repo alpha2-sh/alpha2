@@ -373,3 +373,63 @@ fn a_layout_is_planned_for_its_source_its_generator_node_and_a_media_node() {
         .collect::<Vec<_>>();
     assert_eq!(starts, [0, 600]);
 }
+
+#[test]
+fn keyed_run_paint_is_sampled_at_the_picture_time_and_keys_the_layout() {
+    let plan = plan(
+        r##"{"children":[{"text":{"mode":"constant","value":[
+            {"text":"warm ","style":{"fill":{"mode":"keyframes","keyframes":[
+                {"time":0,"value":"#ff0000","interpolation":{"type":"linear"}},
+                {"time":1000,"value":"#0000ff","interpolation":{"type":"linear"}}]},
+              "shadows":[{"color":"#000000","blur":{"mode":"keyframes","keyframes":[
+                {"time":0,"value":0,"interpolation":{"type":"linear"}},
+                {"time":1000,"value":0.2,"interpolation":{"type":"linear"}}]}}]}},
+            {"text":"still"}]}}]}"##,
+    );
+    assert!(plan.is_animated());
+    let run = |ticks| {
+        let layout = plan.evaluate(MediaTime(ticks));
+        let style = text(child(&layout, 0)).content.runs()[0]
+            .style
+            .clone()
+            .expect("a run style");
+        (layout.key, style)
+    };
+    let (start, at_start) = run(0);
+    let (middle, at_middle) = run(500);
+    assert_ne!(start, middle);
+    assert!(!at_middle.has_keyed_values());
+    let fill = |style: &alpha2_model::TextRunStyle| match style
+        .fill
+        .as_ref()
+        .map(alpha2_model::Styled::get)
+    {
+        Some(alpha2_model::Paint::Solid { color }) => *color,
+        other => panic!("a solid fill, not {other:?}"),
+    };
+    assert_eq!(fill(&at_start), Rgba::new(1.0, 0.0, 0.0, 1.0));
+    let blue = fill(&at_middle).blue;
+    assert!(blue > 0.2 && blue < 0.8, "{blue}");
+    let shadow_blur = *at_middle.shadows.as_ref().expect("shadows")[0].blur.get();
+    assert!((shadow_blur - 0.1).abs() < 1e-6, "{shadow_blur}");
+}
+
+#[test]
+fn run_shadows_and_boxes_key_a_layout_held_between_text_keyframes() {
+    let plan = plan(
+        r##"{"children":[{"text":{"mode":"keyframes","keyframes":[
+            {"time":0,"value":[{"text":"a","style":{"shadows":[{"color":"#000000","blur":0.1}]}}],
+             "interpolation":{"type":"hold"}},
+            {"time":100,"value":[{"text":"a","style":{"shadows":[{"color":"#000000","blur":0.2}]}}],
+             "interpolation":{"type":"hold"}},
+            {"time":200,"value":[{"text":"a","style":{"background":{"color":"#ffffff"}}}],
+             "interpolation":{"type":"hold"}},
+            {"time":300,"value":[{"text":"a","style":{"background":{"color":"#ffffff",
+                "padding":0.2}}}],
+             "interpolation":{"type":"hold"}}]}}]}"##,
+    );
+    let keys = [0, 100, 200, 300].map(|ticks| plan.evaluate(MediaTime(ticks)).key);
+    for (index, key) in keys.iter().enumerate() {
+        assert!(!keys[..index].contains(key), "{keys:?}");
+    }
+}

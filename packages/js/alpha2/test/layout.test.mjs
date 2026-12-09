@@ -240,6 +240,40 @@ test("a built grid with inherited style is a valid project document", () => {
   assert.deepEqual(validateProject(huge), []);
 });
 
+test("a keyframed fill is written as keyframes and a text takes every layout selector", () => {
+  const keyed = {
+    mode: "keyframes",
+    keyframes: [
+      { time: 0, value: "#ff0000", interpolation: { type: "linear" } },
+      { time: 60000, value: "#0000ff", interpolation: { type: "linear" } },
+    ],
+  };
+  const node = text("Wave", {
+    fill: keyed,
+    text_animators: [
+      {
+        selector: { type: "wave", wavelength: 3 },
+        properties: { offset: constant({ x: 0, y: 0.2 }) },
+      },
+      {
+        selector: { type: "wiggly", wiggles_per_second: 2 },
+        properties: { rotation_degrees: constant(8) },
+      },
+    ],
+  });
+  assert.deepEqual(node.fill, keyed);
+  assert.equal(text("Bare", { fill: "#ff0000" }).fill, "#ff0000");
+  const project = projectOf(layout(box({}, node)));
+  assert.deepEqual(validateProject(project), []);
+  project.sources[0].generator.root.children[0].text_animators[0].selector = {
+    type: "class",
+    class: "key",
+  };
+  assert.deepEqual(validateProject(project), [
+    "source g has an invalid layout: root.children[0].text_animators has a value out of range",
+  ]);
+});
+
 test("measureLayout sends a layout generator and its canvas and reads the engine's bounds", () => {
   const calls = [];
   const answer = {

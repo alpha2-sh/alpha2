@@ -297,10 +297,11 @@ pub struct LayoutNode {
     /// box's height. The box's automatic height ends at the clamp point. Not inherited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_clamp: Option<crate::LineClamp>,
-    /// Per-character motion of the box's own text, Range selectors only (layout text has no
-    /// runs). At most [`crate::MAX_TEXT_ANIMATORS`], keyed in picture time. Not inherited. They
-    /// never change layout, except that one whose advance follows its scale makes the text wrap,
-    /// and measure as wide, with room for its largest scale.
+    /// Per-character motion of the box's own text, with any selector but `timing` and `class`
+    /// (a layout text's runs have no times or classes). At most [`crate::MAX_TEXT_ANIMATORS`],
+    /// keyed in picture time. Not inherited. They never change layout, except that one whose
+    /// advance follows its scale makes the text wrap, and measure as wide, with room for its
+    /// largest scale.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[serde(deserialize_with = "crate::bounded::seq::<_, _, { crate::MAX_TEXT_ANIMATORS }>")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::MAX_TEXT_ANIMATORS)))]
@@ -647,7 +648,7 @@ pub enum LayoutProblem {
     PaintKeyframesDiffer,
     /// A text keyframe whose interpolation is not `hold`.
     TextKeyframesInterpolate,
-    /// A text run with a class, a time or a keyframed font scale, fill, stroke, shadow or box.
+    /// A text run with a class, a time or a keyframed font scale.
     TextRunNotStatic,
     /// A node with an image and children, text, or shape.
     ImageWithOtherContent,
@@ -1284,10 +1285,7 @@ fn validate_text(
         content.runs().iter().any(|run| {
             !run.class.is_empty()
                 || run.time.is_some()
-                || run
-                    .style
-                    .as_ref()
-                    .is_some_and(|style| !style.is_static() || style.has_keyed_values())
+                || run.style.as_ref().is_some_and(|style| !style.is_static())
         })
     };
     let runs_static = match content {
@@ -1504,6 +1502,21 @@ impl LayoutNode {
         let field = |name: &str| format!("{at}.{name}");
         if let Some(text) = &self.text {
             visit_keyed(&field("text"), text, visit);
+            match text {
+                Animated::Constant { value } => {
+                    crate::text::for_each_keyed_run_style(value, &field("text.value"), visit);
+                }
+                Animated::Keyframes { keyframes, .. } => {
+                    for (index, key) in keyframes.iter().enumerate() {
+                        crate::text::for_each_keyed_run_style(
+                            &key.value,
+                            &field(&format!("text.keyframes[{index}].value")),
+                            visit,
+                        );
+                    }
+                }
+                Animated::Data(_) | Animated::Split { .. } => {}
+            }
         }
         if let Some(shape) = &self.shape {
             crate::shapes::for_each_keyed_item(&shape.items, &field("shape.items"), visit);
@@ -1576,9 +1589,17 @@ impl LayoutNode {
     }
 
     fn has_keyed_text_style(&self) -> bool {
+        let keyed_runs = match &self.text {
+            Some(Animated::Constant { value }) => value.has_keyed_run_values(),
+            Some(Animated::Keyframes { keyframes, .. }) => {
+                keyframes.iter().any(|key| key.value.has_keyed_run_values())
+            }
+            Some(Animated::Data(_) | Animated::Split { .. }) | None => false,
+        };
         self.fill.as_ref().is_some_and(crate::Styled::varies)
             || self.strokes.iter().flatten().any(crate::TextStroke::varies)
             || self.shadows.iter().flatten().any(crate::TextShadow::varies)
+            || keyed_runs
     }
 
     /// The tree with every pixel length converted to a fraction of a picture `shorter_side`

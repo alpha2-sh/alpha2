@@ -1125,7 +1125,9 @@ impl<'a> Context<'a> {
         let mut shown = BTreeMap::new();
         for input in inputs {
             let at = input.prim.head().path.clone();
-            let node = if let Some((file, (picture_width, picture_height))) = &input.still_image_and_size {
+            let node = if let Some((file, (picture_width, picture_height))) =
+                &input.still_image_and_size
+            {
                 let source = self.media_source(file, ModelKind::Image, false);
                 if let Some(record) = self.sources.iter_mut().find(|known| known.id == source) {
                     record.fingerprint.get_or_insert_default().streams =

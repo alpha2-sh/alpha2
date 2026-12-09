@@ -517,6 +517,88 @@ fn a_layout_animates_when_any_value_or_shape_in_it_is_keyed() {
 }
 
 #[test]
+fn a_layout_text_takes_every_selector_but_timing_and_class() {
+    let text = constant(r#""Every unit""#);
+    let animated = |selector: &str| {
+        problem(&format!(
+            r#"{{"children":[{{"text":{text},"text_animators":[{{"selector":{selector},
+                "properties":{{"opacity":{}}}}}]}}]}}"#,
+            constant("0.5")
+        ))
+    };
+    for selector in [
+        r#"{"type":"range"}"#,
+        r#"{"type":"nth","step":2,"offset":1}"#,
+        r#"{"type":"wave","based_on":"words","wavelength":3}"#,
+        r#"{"type":"wiggly","wiggles_per_second":4,"seed":7}"#,
+    ] {
+        assert_eq!(animated(selector), Ok(()), "{selector}");
+    }
+    for selector in [
+        r#"{"type":"timing","state":"active"}"#,
+        r#"{"type":"class","class":"key"}"#,
+    ] {
+        assert_eq!(
+            animated(selector),
+            refused(LayoutProblem::OutOfRange, "root.children[0].text_animators"),
+            "{selector}"
+        );
+    }
+}
+
+#[test]
+fn keyed_run_paint_and_a_moving_wiggly_animate_a_layout_and_lint_their_keys() {
+    let root = |json: &str| match layout(json) {
+        Generator::Layout { root } => root,
+        _ => unreachable!(),
+    };
+    let late = r##"{"mode":"keyframes","keyframes":[
+        {"time":0,"value":"#ff0000","interpolation":{"type":"linear"}},
+        {"time":480000,"value":"#0000ff","interpolation":{"type":"linear"}},
+        {"time":720000,"value":"#00ff00","interpolation":{"type":"linear"}}]}"##;
+    let runs = format!(
+        r#"[{{"text":"red ","style":{{"fill":{late},
+            "strokes":[{{"color":{late},"width":0.02}}],
+            "shadows":[{{"color":{late},"blur":0.1}}],
+            "background":{{"color":{late}}}}}}},{{"text":"plain"}}]"#
+    );
+    let keyed = format!(r#"{{"text":{}}}"#, constant(&runs));
+    assert_eq!(problem(&keyed), Ok(()));
+    assert!(root(&keyed).is_animated());
+    let still_runs = r##"[{"text":"red ","style":{"fill":"#ff0000"}},{"text":"plain"}]"##;
+    assert!(!root(&format!(r#"{{"text":{}}}"#, constant(still_runs))).is_animated());
+    let wiggly = |rate: &str| {
+        root(&format!(
+            r#"{{"text":{},"text_animators":[{{"selector":{{"type":"wiggly","wiggles_per_second":{rate}}},
+                "properties":{{"opacity":{}}}}}]}}"#,
+            constant(r#""a""#),
+            constant("0.5")
+        ))
+    };
+    assert!(wiggly("3").is_animated());
+    assert!(!wiggly("0").is_animated());
+
+    let issues = with_source(layout(&keyed)).lint();
+    let mut unreached: Vec<_> = issues
+        .iter()
+        .filter_map(|issue| match issue {
+            crate::LintIssue::UnreachedKeyframe { property, .. } => Some(property.as_str()),
+            _ => None,
+        })
+        .collect();
+    unreached.sort_unstable();
+    assert_eq!(
+        unreached,
+        [
+            "root.text.value[0].style.background.color",
+            "root.text.value[0].style.fill",
+            "root.text.value[0].style.shadows[0].color",
+            "root.text.value[0].style.strokes[0].color",
+        ]
+    );
+}
+
+#[test]
 fn lint_reports_a_layout_shape_nodes_empty_subpaths() {
     let path = constant(r#"{"subpaths":[{"vertices":[]}]}"#);
     let generated = layout(&format!(
