@@ -13,6 +13,7 @@ import { browserForRun, PAGE_BROWSERS } from "./browser-page.mjs";
 import {
   firefoxCandidates,
   firefoxExecutable,
+  openWebDriverSession,
   runWebDriverPage,
   webDriverBrowser,
 } from "./webdriver.mjs";
@@ -232,8 +233,14 @@ createServer((request, response) => {
       if (mode === "stall") return process.stdout.write("launching the browser\\n");
       return reply(response, 200, { sessionId: "s1", capabilities: {} });
     }
+    if (request.url.endsWith("/url")) {
+      title = "";
+      return reply(response, 200, null);
+    }
     if (request.url.endsWith("/execute/sync")) {
-      if (mode === "report") title = encodeURIComponent(JSON.stringify({ ok: true, url: parsed.args[0] }));
+      if (parsed.args.length === 0) return reply(response, 200, true);
+      if (mode === "report" && !String(parsed.args[0]).includes("hang"))
+        title = encodeURIComponent(JSON.stringify({ ok: true, url: parsed.args[0] }));
       else title = "pending";
       return reply(response, 200, true);
     }
@@ -407,6 +414,103 @@ test("a driver that dies fails the page with what it said", async () => {
     /the WebDriver driver exited \(3\): could not bind the port/,
   );
   assert.ok(outcome.seconds < 10, `${outcome.seconds} s`);
+});
+
+test("openWebDriverSession reuses one session across pages and restarts after failure or recycle", async () => {
+  const reused = await withFakeDriver("report", async (browser) => {
+    const session = await openWebDriverSession(browser, { recycleEvery: 2 });
+    try {
+      assert.equal(session.maxConcurrency, 1);
+      const first = JSON.parse(
+        decodeURIComponent(
+          await session.runPage("http://127.0.0.1:8123/a", {
+            timeoutMs: 5_000,
+          }),
+        ),
+      );
+      const second = JSON.parse(
+        decodeURIComponent(
+          await session.runPage("http://127.0.0.1:8123/b", {
+            timeoutMs: 5_000,
+          }),
+        ),
+      );
+      const third = JSON.parse(
+        decodeURIComponent(
+          await session.runPage("http://127.0.0.1:8123/c", {
+            timeoutMs: 5_000,
+          }),
+        ),
+      );
+      return { first, second, third };
+    } finally {
+      await session.close();
+    }
+  });
+  assert.equal(reused.error, undefined);
+  assert.equal(reused.value.first.url, "http://localhost:8123/a");
+  assert.equal(reused.value.second.url, "http://localhost:8123/b");
+  assert.equal(reused.value.third.url, "http://localhost:8123/c");
+  const sessionCreates = reused.requests.filter(
+    ({ method, path }) => method === "POST" && path === "/session",
+  );
+  const blankResets = reused.requests.filter(
+    ({ method, path, body }) =>
+      method === "POST" && path.endsWith("/url") && body?.url === "about:blank",
+  );
+  assert.equal(sessionCreates.length, 2);
+  assert.equal(blankResets.length, 1);
+  assert.equal(reused.driverRunning, false);
+
+  const recovered = await withFakeDriver("report", async (browser) => {
+    const session = await openWebDriverSession(browser);
+    try {
+      await assert.rejects(
+        session.runPage("http://127.0.0.1:8123/hang", { timeoutMs: 300 }),
+        /browser page timed out at pending/,
+      );
+      assert.equal(session.tainted, true);
+      const after = JSON.parse(
+        decodeURIComponent(
+          await session.runPage("http://127.0.0.1:8123/recovered", {
+            timeoutMs: 5_000,
+          }),
+        ),
+      );
+      assert.equal(session.tainted, false);
+      return after;
+    } finally {
+      await session.close();
+    }
+  });
+  assert.equal(recovered.error, undefined);
+  assert.equal(recovered.value.url, "http://localhost:8123/recovered");
+  assert.equal(
+    recovered.requests.filter(
+      ({ method, path }) => method === "POST" && path === "/session",
+    ).length,
+    2,
+  );
+  assert.equal(recovered.driverRunning, false);
+});
+
+test("openWebDriverSession keeps Safari concurrency at 1", async () => {
+  const outcome = await withFakeDriver("report", async (browser) => {
+    const session = await openWebDriverSession(
+      { ...browser, name: "safari" },
+      { platform: "linux" },
+    );
+    try {
+      assert.equal(session.maxConcurrency, 1);
+      return await session.runPage("http://127.0.0.1:8123/safari", {
+        timeoutMs: 5_000,
+      });
+    } finally {
+      await session.close();
+    }
+  });
+  assert.equal(outcome.error, undefined);
+  assert.equal(outcome.driverRunning, false);
 });
 
 /** @type {ReturnType<typeof webDriverBrowser> | null} */

@@ -3,9 +3,11 @@
 import {
   browserForCheck,
   edgeExecutable,
+  openChromeSession,
   runChromePage,
 } from "./chrome-cdp.mjs";
 import {
+  openWebDriverSession,
   runWebDriverPage,
   webDriverBrowser,
   WEBDRIVER_BROWSERS,
@@ -86,22 +88,122 @@ function requestedBrowser(argv, env) {
   return name;
 }
 
-/** @typedef {NonNullable<Parameters<typeof runChromePage>[2]>} ChromePageOptions */
+/** @typedef {import("./chrome-cdp.mjs").ChromePageOptions} ChromePageOptions */
+
+/**
+ * @typedef {{
+ *   timeoutMs?: number,
+ *   onBrowser?: (version: object) => void,
+ *   onPage?: ChromePageOptions["onPage"],
+ *   onGpuProcess?: ChromePageOptions["onGpuProcess"],
+ *   viewport?: ChromePageOptions["viewport"],
+ *   initScript?: ChromePageOptions["initScript"],
+ * }} BrowserPageOptions
+ *
+ * @typedef {{
+ *   kind: PageBrowser["kind"],
+ *   name: string,
+ *   maxConcurrency: number,
+ *   readonly tainted: boolean,
+ *   runPage: (url: string, options?: BrowserPageOptions) => Promise<string>,
+ *   close: () => Promise<void>,
+ * }} BrowserSession
+ */
+
+/**
+ * Starts one reusable browser session behind a unified `runPage` / `close` interface. Chrome and
+ * Edge isolate each page in its own DevTools `BrowserContext`; WebDriver browsers reuse one driver
+ * sequentially (`maxConcurrency === 1`). Callers must call `close()`.
+ *
+ * @param {PageBrowser} browser
+ * @param {{ domainBlocking3d?: boolean, sessionTimeoutMs?: number, platform?: string,
+ *   readIoreg?: () => string, recycleEvery?: number }} [options]
+ * @returns {Promise<BrowserSession>}
+ */
+export async function openBrowserSession(
+  browser,
+  {
+    domainBlocking3d,
+    sessionTimeoutMs,
+    platform,
+    readIoreg,
+    recycleEvery,
+  } = {},
+) {
+  if (browser.kind === "chrome") {
+    const session = await openChromeSession(browser.command, {
+      domainBlocking3d,
+    });
+    return {
+      kind: "chrome",
+      name: browser.name,
+      maxConcurrency: Infinity,
+      get tainted() {
+        return session.tainted;
+      },
+      runPage(
+        url,
+        {
+          timeoutMs,
+          onBrowser,
+          onPage,
+          onGpuProcess,
+          viewport,
+          initScript,
+        } = {},
+      ) {
+        return session.runPage(url, {
+          timeoutMs,
+          onBrowser,
+          onPage,
+          onGpuProcess,
+          viewport,
+          initScript,
+        });
+      },
+      close: () => session.close(),
+    };
+  }
+  const session = await openWebDriverSession(browser.webdriver, {
+    sessionTimeoutMs,
+    platform,
+    readIoreg,
+    recycleEvery,
+  });
+  return {
+    kind: "webdriver",
+    name: browser.name,
+    maxConcurrency: session.maxConcurrency,
+    get tainted() {
+      return session.tainted;
+    },
+    runPage(url, { timeoutMs, onBrowser } = {}) {
+      return session.runPage(url, { timeoutMs, onBrowser });
+    },
+    close: () => session.close(),
+  };
+}
 
 /**
  * Resolves to the page's title. `onPage` and `onGpuProcess` apply to Chrome only.
  *
  * @param {PageBrowser} browser
  * @param {string} url
- * @param {{ timeoutMs?: number, onBrowser?: (version: object) => void,
- *   onPage?: ChromePageOptions["onPage"], onGpuProcess?: ChromePageOptions["onGpuProcess"],
- *   domainBlocking3d?: boolean }} [options]
+ * @param {BrowserPageOptions & { domainBlocking3d?: boolean }} [options]
  * @returns {Promise<string>}
  */
 export function runBrowserPage(
   browser,
   url,
-  { timeoutMs, onBrowser, onPage, onGpuProcess, domainBlocking3d } = {},
+  {
+    timeoutMs,
+    onBrowser,
+    onPage,
+    onGpuProcess,
+    viewport,
+    initScript,
+    domainBlocking3d,
+  } = {},
 ) {
   return browser.kind === "chrome"
     ? runChromePage(browser.command, url, {
@@ -109,6 +211,8 @@ export function runBrowserPage(
         onBrowser,
         onPage,
         onGpuProcess,
+        viewport,
+        initScript,
         domainBlocking3d,
       })
     : runWebDriverPage(browser.webdriver, url, { timeoutMs, onBrowser });
