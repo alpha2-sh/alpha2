@@ -10,6 +10,7 @@ import test from "node:test";
 
 import { Alpha2NodeClient } from "../../dist/index.js";
 import { executable } from "../../../../../scripts/lib/cargo-target.mjs";
+import { prepackedPlugin } from "../../../../../scripts/lib/prepacked-plugins.mjs";
 import {
   dataHash,
   digestValues,
@@ -38,6 +39,12 @@ function withoutTargetDirectory() {
 /** Packs the plugin crate at `path` (from the repository root) once: manifest path and SHA-256. */
 const packed = new Map();
 async function plugin(path) {
+  const prepacked = prepackedPlugin(path);
+  if (prepacked !== undefined && !packed.has(path))
+    packed.set(path, {
+      manifest: prepacked.manifest,
+      sha256: prepacked.sha256,
+    });
   if (!packed.has(path)) {
     const out = join(scratch, path);
     const plugins = join(root, "plugins");

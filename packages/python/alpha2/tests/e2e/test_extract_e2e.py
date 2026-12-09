@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import ROOT, require_or_skip
+from conftest import ROOT, prepacked_plugin, require_or_skip
 
 from alpha2 import Alpha2AbortError, Alpha2HostError, HostClient
 from alpha2.client import ExtractPlugin
@@ -322,21 +322,46 @@ def host_triple() -> str:
     return next(line[6:] for line in output.splitlines() if line.startswith("host: "))
 
 
-def plugin_dir(tmp: Path, name: str, *, wasm: bool = True, native: bool = False) -> tuple[str, str]:
-    """Builds fixture ``name`` and writes it as a plugin directory: the manifest's path and hash."""
-    plugins = ROOT / "plugins"
-    triple = host_triple()
+def fixture_files(name: str, triple: str) -> tuple[Path, Path]:
+    prepacked = prepacked_plugin(f"fixtures/{name}")
+    if prepacked is not None:
+        wasm, native = prepacked.artifact("wasm"), prepacked.artifact("cdylib", triple)
+        if wasm is not None and native is not None:
+            return wasm, native
+    target_dir = ROOT / "plugins" / "target" / "e2e-fixtures"
+    env = {key: value for key, value in os.environ.items() if key != "CARGO_TARGET_DIR"}
+    env["CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS"] = (
+        '-Ctarget-feature=+simd128,-relaxed-simd --cfg getrandom_backend="unsupported"'
+    )
     for target in ("wasm32-unknown-unknown", triple):
         subprocess.run(
             [
                 "cargo", "build", "--release", "--target", target,
-                "--manifest-path", str(plugins / "Cargo.toml"),
-                "--target-dir", str(plugins / "target"),
+                "--manifest-path", str(ROOT / "plugins" / "Cargo.toml"),
+                "--target-dir", str(target_dir),
                 "-p", f"alpha2-plugin-fixture-{name}",
             ],
             check=True,
-            env={**os.environ, "CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS": "-Ctarget-feature=-relaxed-simd"},
+            env=env,
         )  # fmt: skip
+    library = f"alpha2_plugin_fixture_{name}"
+    if "windows" in triple:
+        file = f"{library}.dll"
+    elif "apple" in triple:
+        file = f"lib{library}.dylib"
+    else:
+        file = f"lib{library}.so"
+    return (
+        target_dir / "wasm32-unknown-unknown" / "release" / f"{library}.wasm",
+        target_dir / triple / "release" / file,
+    )
+
+
+def plugin_dir(tmp: Path, name: str, *, wasm: bool = True, native: bool = False) -> tuple[str, str]:
+    """Builds fixture ``name`` and writes it as a plugin directory: the manifest's path and hash."""
+    plugins = ROOT / "plugins"
+    triple = host_triple()
+    wasm_file, native_file = fixture_files(name, triple)
     library = f"alpha2_plugin_fixture_{name}"
     artifacts = []
 
@@ -349,22 +374,10 @@ def plugin_dir(tmp: Path, name: str, *, wasm: bool = True, native: bool = False)
             {"target": target, "type": kind, "url": url, "sha256": digest, "bytes": len(data)}
         )
 
-    release = plugins / "target"
     if wasm:
-        place(
-            release / "wasm32-unknown-unknown/release" / f"{library}.wasm",
-            f"{library}.wasm",
-            "wasm32",
-            "wasm",
-        )
+        place(wasm_file, f"{library}.wasm", "wasm32", "wasm")
     if native:
-        if "windows" in triple:
-            file = f"{library}.dll"
-        elif "apple" in triple:
-            file = f"lib{library}.dylib"
-        else:
-            file = f"lib{library}.so"
-        place(release / triple / "release" / file, f"{triple}/{file}", triple, "cdylib")
+        place(native_file, f"{triple}/{native_file.name}", triple, "cdylib")
     descriptor = json.loads((plugins / "fixtures" / name / "descriptor.json").read_text())
     manifest: dict[str, Any] = {
         "id": descriptor["id"], "version": "0.1.0", "abi": "alpha2-plugin/1", "kind": "extractor",
