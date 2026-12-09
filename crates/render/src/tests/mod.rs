@@ -24,6 +24,7 @@ mod blend_reference;
 mod golden;
 
 mod antialiasing;
+mod bounded;
 mod builtin_effect;
 mod canaries;
 mod catalog_and_timing;

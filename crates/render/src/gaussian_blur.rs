@@ -44,6 +44,45 @@ pub fn blur_sigma_pixels(radius: f32, size: crate::RenderSize) -> f32 {
     radius * 0.5 * size.width.min(size.height) as f32
 }
 
+fn cascade(sigma_pixels: f32) -> impl Iterator<Item = (f32, f32)> {
+    let mut blurred = 0.0_f32;
+    let mut spacing = 1.0_f32;
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let remaining = (sigma_pixels * sigma_pixels - blurred * blurred)
+            .max(0.0)
+            .sqrt();
+        let pass = remaining.min(MAX_PASS_SIGMA_TAPS * spacing);
+        let step = (pass, spacing);
+        blurred = libm::hypotf(blurred, pass);
+        if pass < MAX_PASS_SIGMA_TAPS * spacing {
+            done = true;
+        } else {
+            spacing = blurred;
+        }
+        Some(step)
+    })
+    .take(MAX_PASSES_PER_AXIS)
+}
+
+/// The farthest a Gaussian of `sigma_pixels` (as [`RenderGraph::add_gaussian_pixels`] and
+/// [`RenderGraph::add_shadow`] draw it) moves color along one axis, in pixels.
+#[must_use]
+pub fn gaussian_reach_pixels(sigma_pixels: f32) -> f32 {
+    if sigma_pixels.is_nan() || sigma_pixels <= 0.0 {
+        return 0.0;
+    }
+    if !sigma_pixels.is_finite() {
+        return f32::INFINITY;
+    }
+    cascade(sigma_pixels)
+        .map(|(pass, spacing)| ((pass / spacing) * 3.0).ceil().min(PASS_REACH) * spacing + 1.0)
+        .sum()
+}
+
 /// Internal effects an expanded built-in draws with; `None` for other effects.
 pub(crate) fn expanded_passes(effect: &str) -> Option<&'static [&'static str]> {
     match effect {
@@ -378,13 +417,7 @@ impl<'a> RenderGraph<'a> {
     ) -> Result<RenderNodeId, GraphError> {
         let extent = [self.size.width as f32, self.size.height as f32];
         let mut node = source;
-        let mut blurred = 0.0_f32;
-        let mut spacing = 1.0_f32;
-        for _ in 0..MAX_PASSES_PER_AXIS {
-            let remaining = (sigma_pixels * sigma_pixels - blurred * blurred)
-                .max(0.0)
-                .sqrt();
-            let pass = remaining.min(MAX_PASS_SIGMA_TAPS * spacing);
+        for (pass, spacing) in cascade(sigma_pixels) {
             let step = [
                 direction[0] * spacing / extent[0],
                 direction[1] * spacing / extent[1],
@@ -397,11 +430,6 @@ impl<'a> RenderGraph<'a> {
                     .with("sigma", ParamValue::Float(pass / spacing)),
                 runtime,
             )?;
-            blurred = libm::hypotf(blurred, pass);
-            if pass < MAX_PASS_SIGMA_TAPS * spacing {
-                break;
-            }
-            spacing = blurred;
         }
         Ok(node)
     }

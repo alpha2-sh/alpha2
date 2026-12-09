@@ -680,3 +680,45 @@ fn a_layout_its_host_did_not_prepare_is_missing_text() {
         Some(RenderError::MissingText)
     );
 }
+
+fn faded_boxes(count: usize) -> String {
+    let boxes = (0..count)
+        .map(|index| {
+            let (column, row) = (index % 8, index / 8);
+            format!(
+                r#"{{ "position": "absolute", "inset": {{ "left": {left}, "top": {top} }},
+                     "width": {side}, "height": {side}, "background": {paint}, "opacity": {fade} }}"#,
+                left = c(&format!("{}", 0.02 + 0.21 * f64::from(u32::try_from(column).expect("small")))),
+                top = c(&format!("{}", 0.02 + 0.12 * f64::from(u32::try_from(row).expect("small")))),
+                side = len(0.1),
+                paint = solid(0.9, 0.3, 0.1, 1.0),
+                fade = c("0.8"),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    layout(&format!(r#"{{ "children": [ {boxes} ] }}"#))
+}
+
+#[test]
+fn isolated_boxes_hold_their_bounds_not_the_canvas() {
+    let _lock = gpu_test_lock();
+    let renderer = renderer();
+    let mut texts = texts();
+    let project = project(&faded_boxes(alpha2_model::MAX_LAYOUT_ISOLATED), "", "");
+    let size = RenderSize::new(1280, 720).expect("size");
+    let frame = project.evaluate(MediaTime(0)).expect("evaluates");
+    texts.prepare(&renderer, &frame, size).expect("prepared");
+    let output = renderer
+        .render_frame(size, &frame, &FramesWithText::new(&MissingFrames, &texts))
+        .expect("frame renders");
+    assert!(output.texture.is_some());
+    drop(output);
+    let texel = match renderer.intermediate_format() {
+        wgpu::TextureFormat::Rgba16Float => 8,
+        _ => 4,
+    };
+    let canvas = u64::from(size.width) * u64::from(size.height) * texel;
+    let held = renderer.texture_pool_stats().high_water_bytes;
+    assert!(held <= 5 * canvas, "{held} bytes, {canvas} a canvas");
+}
