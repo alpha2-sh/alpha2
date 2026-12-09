@@ -135,6 +135,7 @@ from .types import (
     TextBoxBleed,
     TextBoxBorder,
     TextBoxExtent,
+    TextBoxFollow,
     TextContent,
     TextDash,
     TextHighlight,

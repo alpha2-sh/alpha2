@@ -168,7 +168,9 @@ export interface WasmTextRequest {
    * layout box. `offset` (each axis within 256) moves every box and not the glyphs; a padded box
    * smaller than `minSize` (width, height) grows evenly about its centre. Edges named in `bleed`
    * run on to the page's frame: the boxes are then left out of the raster and returned in
-   * {@link BrowserTextTexture.bleed} (not with `extent` `revealed`).
+   * {@link BrowserTextTexture.bleed} (not with `extent` `revealed`). `follow` `units` cuts each
+   * line's box where its clusters' drawn motion changes and moves, fades and reveals each piece
+   * with them (`extent` `line`, or `block` with `animatorGrouping` `all`; no `bleed`).
    */
   readonly background?: WasmTextBox & {
     readonly extent?: "line" | "revealed" | "block";
@@ -180,6 +182,7 @@ export interface WasmTextRequest {
       readonly top?: boolean;
       readonly bottom?: boolean;
     };
+    readonly follow?: "layout" | "units";
   };
   /**
    * A box over the run being said, drawn over the background and under the glyphs: it starts as

@@ -357,6 +357,16 @@ struct BackgroundWire {
     min_size: [f32; 2],
     #[serde(default)]
     bleed: BleedWire,
+    #[serde(default)]
+    follow: FollowWire,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum FollowWire {
+    #[default]
+    Layout,
+    Units,
 }
 
 #[derive(Default, Deserialize)]
@@ -438,6 +448,10 @@ impl BackgroundWire {
                 self.bleed.bottom,
                 self.bleed.left,
             ],
+            follow: match self.follow {
+                FollowWire::Layout => alpha2_text::BoxFollow::Layout,
+                FollowWire::Units => alpha2_text::BoxFollow::Units,
+            },
             ..box_look(self.color, self.padding, self.radius, self.border)
         }
     }

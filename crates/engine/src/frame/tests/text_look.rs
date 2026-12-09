@@ -634,3 +634,62 @@ fn a_bleeding_box_runs_on_to_the_frame_edges_at_every_size() {
         assert!(largest <= 8, "CPU and GPU differ by {largest}");
     }
 }
+
+/// A caption boxed in blue whose last two characters drop by half a font size, its box following
+/// the layout or its units.
+fn dropping_project(follow: &str) -> crate::EngineProject {
+    let tracks = format!(
+        r##", {{ "id": "subs", "name": "Subtitles", "kind": "caption", "captions": {{
+            "style": {{ "font_size": 0.15, "position": {{ "x": 0.5, "y": 0.35 }},
+                        "anchor": {{ "x": 0.5, "y": 0.5 }}, "fill": "#ffffff",
+                        "background": {{ "color": "#0000ffff", "padding": 0.05, "follow": "{follow}" }},
+                        "animators": [ {{ "selector": {{ "type": "range",
+                            "start": {{ "mode": "constant", "value": 50 }} }},
+                          "properties": {{ "offset": {{ "mode": "constant", "value": {{ "x": 0, "y": 1.5 }} }} }} }} ] }},
+            "cues": [ {{ "timeline_range": {{ "start": 0, "end": 240000 }}, "text": "HHHH" }} ] }} }}"##
+    );
+    text_project("", "", &tracks)
+}
+
+fn blue_rows(pixels: &[u8], width: usize) -> Vec<usize> {
+    let mut rows = pixels
+        .chunks(4)
+        .enumerate()
+        .filter(|(_, pixel)| pixel[2] > 200 && pixel[0] < 60 && pixel[1] < 60)
+        .map(|(index, _)| index / width)
+        .collect::<Vec<_>>();
+    rows.dedup();
+    rows
+}
+
+#[test]
+fn a_box_that_follows_units_drops_with_them() {
+    let _lock = gpu_test_lock();
+    let stays = cpu_pixels(
+        &alpha2_render::CpuRenderer::new(2),
+        &dropping_project("layout"),
+        size(),
+    );
+    let units = dropping_project("units");
+    let cpu = cpu_pixels(&alpha2_render::CpuRenderer::new(2), &units, size());
+    let gpu = gpu_pixels(&look_renderer(), &units, size());
+    let bottom = *blue_rows(&stays, 160).last().expect("a box");
+    for pixels in [&cpu, &gpu] {
+        let rows = blue_rows(pixels, 160);
+        assert!(
+            rows.iter().any(|row| *row > bottom + 10),
+            "the dropped units' box lies below the line: {rows:?} under {bottom}"
+        );
+        assert!(
+            rows.first() == blue_rows(&stays, 160).first(),
+            "the rest stays"
+        );
+    }
+    let largest = cpu
+        .iter()
+        .zip(&gpu)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max()
+        .unwrap_or(0);
+    assert!(largest <= 8, "CPU and GPU differ by {largest}");
+}

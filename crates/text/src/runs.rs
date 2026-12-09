@@ -81,10 +81,11 @@ pub(crate) fn valid_spans(request: &TextRasterRequest) -> bool {
                 && (1..=1000).contains(&span.font_weight)
                 && span.fill.is_valid()
                 && super::valid_strokes(&span.strokes)
-                && span
-                    .background
-                    .as_ref()
-                    .is_none_or(|background| background.is_valid() && !background.bleeds())
+                && span.background.as_ref().is_none_or(|background| {
+                    background.is_valid()
+                        && !background.bleeds()
+                        && background.follow == super::BoxFollow::Layout
+                })
                 && span.caster <= super::MAX_TEXT_CASTER
         })
 }

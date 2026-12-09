@@ -563,6 +563,9 @@ fn feed_box_shape(feed: &mut impl FnMut(&[u8]), background: &alpha2_text::TextBa
             });
         feed(&[0xe1, mask]);
     }
+    if background.follow == alpha2_text::BoxFollow::Units {
+        feed(&[0xe0]);
+    }
     if background.min_size.iter().any(|side| *side != 0.0) {
         feed(&[0xe2]);
         for side in background.min_size {
@@ -1096,6 +1099,10 @@ pub fn text_background(
         bleed: {
             let bleed = background.bleed;
             [bleed.top, bleed.right, bleed.bottom, bleed.left]
+        },
+        follow: match background.follow {
+            alpha2_model::TextBoxFollow::Layout => alpha2_text::BoxFollow::Layout,
+            alpha2_model::TextBoxFollow::Units => alpha2_text::BoxFollow::Units,
         },
     }
 }

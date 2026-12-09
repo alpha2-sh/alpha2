@@ -133,6 +133,7 @@ Text content, its style, its boxes and the animators that move it by unit.
 - [`TextBoxBleed`](project/text.md#textboxbleed): Which edges of a text box run on to the edge of the text's frame (`TextBackground::bleed`).
 - [`TextBoxBorder`](project/text.md#textboxborder): The border of a text box, drawn inside the box's edge.
 - [`TextBoxExtent`](project/text.md#textboxextent): Which part of each line a text's background box spans, where tracking and pushing place its characters.
+- [`TextBoxFollow`](project/text.md#textboxfollow): What a text's boxes move with (`TextBackground::follow`).
 - [`TextInsets`](project/text.md#textinsets): A length on each side of a text box, as fractions of the font size: one number for every side, the CSS shorthand of one to four numbers ("0.1 0.3": top first, clockwise), or the sides object, missing sides 0.
 - [`TextHighlight`](project/text.md#texthighlight): A box over the timed run being said, sliding from run to run, drawn over the background boxes and under the glyphs.
 - [`HighlightGap`](project/text.md#highlightgap): What a highlight does after its run ends, before the next starts.

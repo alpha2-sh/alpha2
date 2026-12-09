@@ -4017,7 +4017,14 @@ function validTextStyle(style: unknown, maxFontSize: number): boolean {
       validTextAnimators(style.animators, false)) &&
     (style.animator_pivot === undefined ||
       validAnimatorPivot(style.animator_pivot)) &&
-    (background == null || validTextBackground(background)) &&
+    (background == null ||
+      (validTextBackground(background) &&
+        !(
+          isRecord(background) &&
+          background.follow === "units" &&
+          background.extent === "block" &&
+          style.animator_grouping !== "all"
+        ))) &&
     (style.highlight == null || validTextHighlight(style.highlight))
   );
 }
@@ -4098,6 +4105,11 @@ function boxBleeds(background: Record<string, unknown>): boolean {
 function validTextBackground(background: unknown): boolean {
   if (!isRecord(background) || !validTextFill(background.color)) return false;
   if (boxBleeds(background) && background.extent === "revealed") return false;
+  if (
+    background.follow === "units" &&
+    (boxBleeds(background) || background.extent === "revealed")
+  )
+    return false;
   const offset = (axis: unknown) =>
     finiteNumber(axis) && Math.abs(axis) <= MAX_TEXT_BOX_OFFSET;
   const minSize = background.min_size ?? { x: 0, y: 0 };
@@ -4308,6 +4320,7 @@ function validRunStyle(style: unknown): boolean {
         isRecord(style.background) &&
         (style.background.extent ?? "line") === "line" &&
         !boxBleeds(style.background) &&
+        (style.background.follow ?? "layout") === "layout" &&
         validTextBackground(style.background))) &&
     (style.shadows === undefined || validTextShadows(style.shadows))
   );

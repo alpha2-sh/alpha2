@@ -485,6 +485,26 @@ pub struct TextBackground {
     /// the text. Only with `extent` `line` or `block`. Default none.
     #[serde(default, skip_serializing_if = "is_default")]
     pub bleed: TextBoxBleed,
+    /// What the boxes move with. Default `layout`.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub follow: TextBoxFollow,
+}
+
+/// What a text's boxes move with ([`TextBackground::follow`]).
+#[derive(Copy, Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TextBoxFollow {
+    /// The layout: animators move the glyphs and not the boxes.
+    #[default]
+    Layout,
+    /// The animated units, as CSS moves an inline box's background with its box: a line's box is
+    /// cut where the drawn motion of its characters changes, and each piece takes the move,
+    /// opacity and reveal of its characters. A cut edge has no padding, radius or border, so
+    /// pieces that move alike draw the box as `layout` does. With `extent` `line`, or `block`
+    /// under `animator_grouping` `all` (the box then moves with the text's first character);
+    /// not with `bleed`.
+    Units,
 }
 
 /// Which edges of a text box run on to the edge of the text's frame ([`TextBackground::bleed`]).
@@ -616,6 +636,7 @@ impl TextBackground {
                 top: false,
                 bottom: false,
             },
+            follow: TextBoxFollow::Layout,
         }
     }
 
@@ -634,6 +655,8 @@ impl TextBackground {
                 .valid(|radius| (0.0..=MAX_TEXT_PADDING).contains(radius))
             && self.border.as_ref().is_none_or(TextBoxBorder::is_valid)
             && !(self.bleed.any() && self.extent == TextBoxExtent::Revealed)
+            && (self.follow == TextBoxFollow::Layout
+                || (!self.bleed.any() && self.extent != TextBoxExtent::Revealed))
     }
 
     /// Whether a value of the box or its border has keyframes.
@@ -950,10 +973,12 @@ impl TextStyle {
             && valid_shadows(&self.shadows)
             && crate::text_animation::valid_animators(&self.animators, false)
             && valid_animator_pivot(self.animator_pivot)
-            && self
-                .background
-                .as_ref()
-                .is_none_or(TextBackground::is_valid)
+            && self.background.as_ref().is_none_or(|background| {
+                background.is_valid()
+                    && !(background.follow == TextBoxFollow::Units
+                        && background.extent == TextBoxExtent::Block
+                        && self.animator_grouping != crate::AnimatorGrouping::All)
+            })
             && self.highlight.as_ref().is_none_or(TextHighlight::is_valid)
     }
 

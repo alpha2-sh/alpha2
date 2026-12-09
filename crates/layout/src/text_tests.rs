@@ -388,12 +388,13 @@ fn the_request_hash_covers_the_background_box_and_the_emoji_policy() {
         request(r##", "background": { "color": "#ff0000", "padding": 0.6 }"##),
         request(r##", "background": { "color": "#ff0000", "padding": 0.6, "bleed": { "left": true } }"##),
         request(r##", "background": { "color": "#ff0000", "padding": 0.6, "bleed": { "top": true } }"##),
+        request(r##", "background": { "color": "#ff0000", "padding": 0.6, "follow": "units" }"##),
         request(""),
     ]
     .iter()
     .map(|request| layout_text_key(request, &[], &[]))
     .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(keys.len(), 6);
+    assert_eq!(keys.len(), 7);
     let plain = request("");
     let monochrome = TextRasterRequest {
         emoji_policy: alpha2_media::EmojiPolicy::Monochrome,

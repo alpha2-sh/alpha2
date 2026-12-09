@@ -163,6 +163,7 @@ export const PROJECT_REFERENCE = {
         "TextBoxBleed",
         "TextBoxBorder",
         "TextBoxExtent",
+        "TextBoxFollow",
         "TextInsets",
         "TextHighlight",
         "HighlightGap",

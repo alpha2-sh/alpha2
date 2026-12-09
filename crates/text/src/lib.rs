@@ -377,6 +377,21 @@ pub struct TextBackground {
     /// does, the boxes are left out of the raster and returned in
     /// [`TextRasterResult::bleed`] for the caller to draw; not with [`BoxExtent::Revealed`].
     pub bleed: [bool; 4],
+    /// What the boxes move with in an animated raster.
+    pub follow: BoxFollow,
+}
+
+/// What a text's background boxes move with in an animated raster.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub enum BoxFollow {
+    /// The layout: the boxes stay where the clusters are laid out and pushed.
+    #[default]
+    Layout,
+    /// The clusters: each line's box is cut where the drawn motion (map, opacity and reveal) of
+    /// its clusters changes, and each piece is drawn with that motion. A cut edge has no padding,
+    /// radius or border. With [`BoxExtent::Line`], or [`BoxExtent::Block`] under
+    /// [`ClusterGrouping::All`] (moved as the first drawn cluster); not with a bleed.
+    Units,
 }
 
 /// Which part of each line a text's background box spans.
@@ -447,6 +462,7 @@ impl TextBackground {
             offset: [0.0; 2],
             min_size: [0.0; 2],
             bleed: [false; 4],
+            follow: BoxFollow::Layout,
         }
     }
 
@@ -487,6 +503,8 @@ impl TextBackground {
                 .iter()
                 .all(|side| length(*side) && *side <= MAX_TEXT_BOX_PIXELS)
             && !(self.bleeds() && self.extent == BoxExtent::Revealed)
+            && (self.follow == BoxFollow::Layout
+                || (!self.bleeds() && self.extent != BoxExtent::Revealed))
     }
 
     /// Whether the boxes are plain rectangles of one color.
@@ -1621,7 +1639,7 @@ impl TextRasterizer {
             width,
             [margin_x, margin_y],
             &line_boxes,
-            (&[], &[]),
+            (&[], &[], &[]),
             &highlight,
             &bands,
             &RequestLook::of(request, [layout.width, layout.height]),
@@ -3182,10 +3200,12 @@ fn validate_request(request: &TextRasterRequest) -> Result<(), TextRasterError> 
         && request.content_version > 0
         && request.fill.is_valid()
         && valid_strokes(&request.strokes)
-        && request
-            .background
-            .as_ref()
-            .is_none_or(TextBackground::is_valid)
+        && request.background.as_ref().is_none_or(|background| {
+            background.is_valid()
+                && !(background.follow == BoxFollow::Units
+                    && background.extent == BoxExtent::Block
+                    && request.animator_grouping != ClusterGrouping::All)
+        })
         && request.clamp.as_ref().is_none_or(|clamp| {
             clamp.max_lines != Some(0)
                 && clamp.max_height.is_finite()
@@ -3198,6 +3218,7 @@ fn validate_request(request: &TextRasterRequest) -> Result<(), TextRasterError> 
         && request.highlight.as_ref().is_none_or(|highlight| {
             highlight.look.is_valid()
                 && !highlight.look.bleeds()
+                && highlight.look.follow == BoxFollow::Layout
                 && highlight.steps.len() <= MAX_HIGHLIGHT_STEPS
                 && highlight.steps.iter().all(|(bytes, progress)| {
                     bytes.start <= bytes.end
@@ -3606,7 +3627,7 @@ fn compose(
     width: u32,
     margin: [u32; 2],
     line_boxes: &[(f32, f32, f32, f32)],
-    (run_boxes, run_layers): (&[paint::RunBox], &[BoxLayer<'_>]),
+    (run_boxes, run_layers, pieces): (&[paint::RunBox], &[BoxLayer<'_>], &[animated::BoxPiece]),
     highlight: &[[f32; 4]],
     bands: &[Vec<u8>],
     look: &impl PixelLook,
@@ -3622,6 +3643,8 @@ fn compose(
     let mut windows = vec![(0, 0); run_layers.len()];
     let [margin_x, margin_y] = margin.map(|margin| margin as f32);
     let mut row_runs = Vec::<&paint::RunBox>::new();
+    let mut row_pieces = Vec::<&animated::BoxPiece>::new();
+    let mut samples = Vec::new();
     let mut rgba8 = vec![0_u8; coverage.len() * 4];
     // Boxes are in line order, so the window `first..last` only moves down.
     let (mut first, mut last) = (0, 0);
@@ -3637,7 +3660,28 @@ fn compose(
                     .filter(|run| margin_y + run.top < y + 1.0 && margin_y + run.bottom > y),
             );
         }
-        if let Some((background, boxes, gradients)) = &background {
+        if let Some((background, boxes, gradients)) =
+            background.as_ref().filter(|_| !pieces.is_empty())
+        {
+            if index % width as usize == 0 {
+                row_pieces.clear();
+                row_pieces.extend(pieces.iter().filter(|piece| {
+                    margin_y + piece.reach[1] < y + 1.0 && margin_y + piece.reach[3] > y
+                }));
+            }
+            samples.clear();
+            samples.extend(
+                row_pieces
+                    .iter()
+                    .filter(|piece| {
+                        margin_x + piece.reach[0] < x + 1.0 && margin_x + piece.reach[2] > x
+                    })
+                    .filter_map(|piece| piece.sample([x, y], [margin_x, margin_y])),
+            );
+            if !samples.is_empty() {
+                pixel = boxes::paint_pieces(background, boxes, gradients, &samples);
+            }
+        } else if let Some((background, boxes, gradients)) = &background {
             if index % width as usize == 0 {
                 while first < boxes.len() && boxes[first].bottom <= y {
                     first += 1;

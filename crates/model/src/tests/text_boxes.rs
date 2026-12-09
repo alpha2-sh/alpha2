@@ -152,6 +152,7 @@ fn run_shadows_and_run_boxes_read_and_write_back_and_are_bounded() {
         run(json!({ "background": { "color": "#000000", "padding": 0.1, "extent": "block" } })),
         run(json!({ "background": { "color": "#000000", "padding": 0.1,
                                      "bleed": { "bottom": true } } })),
+        run(json!({ "background": { "color": "#000000", "padding": 0.1, "follow": "units" } })),
         run(json!({ "background": { "color": "#000000", "padding": 3 } })),
         run(json!({ "shadows": [shadow(2.0)] })),
     ] {
@@ -220,4 +221,40 @@ fn a_box_bleeds_by_edge_written_only_when_set() {
         "a revealed box does not bleed"
     );
     assert!(read(json!({ "bleed": { "middle": true } })).is_err());
+}
+
+#[test]
+fn a_box_follows_units_only_where_its_pieces_are_defined() {
+    let style = |extra: serde_json::Value| {
+        let mut value =
+            json!({ "font_size": 0.1, "background": { "color": "#000000", "follow": "units" } });
+        for (key, field) in extra.as_object().expect("fields") {
+            match key.as_str() {
+                "animator_grouping" => value["animator_grouping"] = field.clone(),
+                _ => value["background"][key] = field.clone(),
+            }
+        }
+        serde_json::from_value::<crate::TextStyle>(value).expect("a style")
+    };
+    let line = style(json!({}));
+    assert!(line.is_valid(1.0));
+    assert_eq!(
+        serde_json::to_value(&line).expect("writes")["background"]["follow"],
+        json!("units")
+    );
+    let layout = background(json!({ "color": "#000000" })).expect("a box");
+    assert!(
+        serde_json::to_value(layout)
+            .expect("writes")
+            .get("follow")
+            .is_none()
+    );
+    assert!(style(json!({ "extent": "block", "animator_grouping": "all" })).is_valid(1.0));
+    for refused in [
+        json!({ "extent": "block" }),
+        json!({ "extent": "revealed" }),
+        json!({ "bleed": { "bottom": true } }),
+    ] {
+        assert!(!style(refused.clone()).is_valid(1.0), "{refused}");
+    }
 }

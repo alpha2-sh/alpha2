@@ -8308,6 +8308,10 @@
           "$ref": "#/$defs/TextBoxExtent",
           "description": "Which part of each line the box spans."
         },
+        "follow": {
+          "$ref": "#/$defs/TextBoxFollow",
+          "description": "What the boxes move with. Default `layout`."
+        },
         "min_size": {
           "$ref": "#/$defs/Vec2",
           "description": "The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as\nCSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.\nDefault none."
@@ -8404,6 +8408,21 @@
         {
           "const": "block",
           "description": "One box over the whole layout box, `max_width` wide and as tall as the lines.",
+          "type": "string"
+        }
+      ]
+    },
+    "TextBoxFollow": {
+      "description": "What a text's boxes move with ([`TextBackground::follow`]).",
+      "oneOf": [
+        {
+          "const": "layout",
+          "description": "The layout: animators move the glyphs and not the boxes.",
+          "type": "string"
+        },
+        {
+          "const": "units",
+          "description": "The animated units, as CSS moves an inline box's background with its box: a line's box is\ncut where the drawn motion of its characters changes, and each piece takes the move,\nopacity and reveal of its characters. A cut edge has no padding, radius or border, so\npieces that move alike draw the box as `layout` does. With `extent` `line`, or `block`\nunder `animator_grouping` `all` (the box then moves with the text's first character);\nnot with `bleed`.",
           "type": "string"
         }
       ]
@@ -8631,7 +8650,7 @@
               "type": "null"
             }
           ],
-          "description": "A box behind the run on each line over its advances and em box, padded, moved, rounded,\nbordered and painted as a text style's `background`, lengths in fractions of the run's\nsize, as CSS paints an inline box's background, padding and border. Its `extent` is\n`line` and it does not bleed; not with `background_color`. It moves nothing: padding\npaints over neighbours."
+          "description": "A box behind the run on each line over its advances and em box, padded, moved, rounded,\nbordered and painted as a text style's `background`, lengths in fractions of the run's\nsize, as CSS paints an inline box's background, padding and border. Its `extent` is\n`line`, it does not bleed and it follows the layout; not with `background_color`. It\nmoves nothing: padding paints over neighbours."
         },
         "background_color": {
           "anyOf": [

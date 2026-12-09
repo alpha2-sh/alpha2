@@ -746,6 +746,12 @@ export const TEXT_BOX_EXTENT_VALUES: readonly TextBoxExtent[] = [
   "block",
 ];
 
+/** Every {@link TextBoxFollow}, in the model's order. */
+export const TEXT_BOX_FOLLOW_VALUES: readonly TextBoxFollow[] = [
+  "layout",
+  "units",
+];
+
 /** Every {@link TextUnit}, in the model's order. */
 export const TEXT_UNIT_VALUES: readonly TextUnit[] = [
   "characters",
@@ -4835,6 +4841,10 @@ export interface TextBackground {
    */
   readonly extent?: TextBoxExtent;
   /**
+   * What the boxes move with. Default `layout`.
+   */
+  readonly follow?: TextBoxFollow;
+  /**
    * The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as
    * CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.
    * Default none.
@@ -4913,6 +4923,11 @@ export interface TextBoxBorder {
  * characters.
  */
 export type TextBoxExtent = "line" | "revealed" | "block";
+
+/**
+ * What a text's boxes move with (`TextBackground::follow`).
+ */
+export type TextBoxFollow = "layout" | "units";
 
 /**
  * A text: one string, or runs whose texts joined are the text.
@@ -5066,8 +5081,8 @@ export interface TextRunStyle {
    * A box behind the run on each line over its advances and em box, padded, moved, rounded,
    * bordered and painted as a text style's `background`, lengths in fractions of the run's
    * size, as CSS paints an inline box's background, padding and border. Its `extent` is
-   * `line` and it does not bleed; not with `background_color`. It moves nothing: padding
-   * paints over neighbours.
+   * `line`, it does not bleed and it follows the layout; not with `background_color`. It
+   * moves nothing: padding paints over neighbours.
    */
   readonly background?: TextBackground | null;
   /**

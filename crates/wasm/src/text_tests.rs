@@ -263,6 +263,19 @@ fn a_wire_box_bleeds_out_of_the_raster() {
     )
     .expect("request JSON");
     let request = wire.into_request(15).expect("a request");
+    let follows: TextRequestWire = serde_json::from_str(
+        r#"{"text":"Shade","fontSize":24,"fill":[255,255,255,255],
+            "background":{"color":[0,0,0,255],"padding":4,"follow":"units"}}"#,
+    )
+    .expect("request JSON");
+    assert_eq!(
+        follows
+            .into_request(16)
+            .expect("a request")
+            .background
+            .map(|look| look.follow),
+        Some(alpha2_text::BoxFollow::Units)
+    );
     assert_eq!(
         request.background.as_ref().map(|look| look.bleed),
         Some([false, true, true, true])

@@ -889,6 +889,25 @@ impl TextRasterizer {
                 .map(line_box)
                 .collect(),
         };
+        let pieces = match request.background.as_ref() {
+            Some(background) if background.follow == super::BoxFollow::Units => {
+                let units = pushed
+                    .units
+                    .iter()
+                    .map(|unit| outset_box(*unit, outset))
+                    .collect::<Vec<_>>();
+                box_pieces(
+                    background,
+                    &layout,
+                    &line_boxes,
+                    states,
+                    &affines,
+                    &drawn_extents,
+                    &units,
+                )
+            }
+            _ => Vec::new(),
+        };
         let highlight = request
             .highlight
             .as_ref()
@@ -938,6 +957,7 @@ impl TextRasterizer {
                     .flat_map(|(_, shapes, _)| shapes)
                     .map(|shape| [shape.left, shape.top, shape.right, shape.bottom]),
             )
+            .chain(pieces.iter().map(|piece| piece.reach))
         {
             boxes_x = boxes_x
                 .max((-left).ceil() as i64)
@@ -1168,7 +1188,7 @@ impl TextRasterizer {
             width,
             margins,
             &line_boxes,
-            (&run_boxes, &run_layers),
+            (&run_boxes, &run_layers, &pieces),
             &highlight,
             &bands,
             &look,
@@ -1292,6 +1312,151 @@ fn revealed_boxes(
     boxes
 }
 
+/// A piece of a background box that follows its clusters ([`super::BoxFollow::Units`]): the
+/// part of box `line` over `strip` (layout pixels, unbounded at a line's ends), drawn where its
+/// first cluster's map, opacity and reveal put it.
+pub(crate) struct BoxPiece {
+    line: usize,
+    strip: [f32; 2],
+    /// Drawn layout pixels to the unmoved box's.
+    inverse: Affine,
+    opacity: f32,
+    keep: Keep,
+    /// What it may cover, `[left, top, right, bottom]` in drawn layout pixels.
+    pub(crate) reach: [f32; 4],
+}
+
+impl BoxPiece {
+    /// The box, the point in it (top-left corner, raster pixels) and the weight of raster pixel
+    /// `[x, y]`, moved into layout pixels by `margin`; `None` off the piece's strip.
+    pub(crate) fn sample(
+        &self,
+        [x, y]: [f32; 2],
+        margin: [f32; 2],
+    ) -> Option<(usize, [f32; 2], f32)> {
+        let drawn = [x + 0.5 - margin[0], y + 0.5 - margin[1]];
+        let [local_x, local_y] = apply(self.inverse, drawn);
+        let strip =
+            (self.strip[1].min(local_x + 0.5) - self.strip[0].max(local_x - 0.5)).clamp(0.0, 1.0);
+        let weight = strip * self.opacity * self.keep.share(drawn);
+        (weight > 0.0).then_some((
+            self.line,
+            [local_x - 0.5 + margin[0], local_y - 0.5 + margin[1]],
+            weight,
+        ))
+    }
+}
+
+/// Whether two clusters are drawn with one motion: map, opacity and reveal.
+fn same_motion(
+    states: &[ClusterState],
+    affines: &[Affine],
+    units: &[[f32; 4]],
+    a: usize,
+    b: usize,
+) -> bool {
+    let (first, second) = (&states[a], &states[b]);
+    affines[a].map(f32::to_bits) == affines[b].map(f32::to_bits)
+        && first.opacity.to_bits() == second.opacity.to_bits()
+        && first.reveals() == second.reveals()
+        && (!first.reveals()
+            || (first.reveals == second.reveals
+                && units[a].map(f32::to_bits) == units[b].map(f32::to_bits)))
+}
+
+/// The pieces of `background`'s boxes (`boxes`, `(left, width, top, height)` in layout pixels)
+/// when they follow their clusters: per line box, a piece for each run of clusters in visual
+/// order drawn with one motion; for a block box, one piece moved as the first drawn cluster.
+/// Empty when every piece stays put, so the boxes draw as they do following the layout.
+fn box_pieces(
+    background: &super::TextBackground,
+    layout: &Layout,
+    boxes: &[(f32, f32, f32, f32)],
+    states: &[ClusterState],
+    affines: &[Affine],
+    drawn: &[Option<(f32, f32)>],
+    units: &[[f32; 4]],
+) -> Vec<BoxPiece> {
+    let piece = |line: usize, strip: [f32; 2], owner: usize| -> Option<BoxPiece> {
+        let keep = Keep::of(&states[owner], affines[owner], units[owner]);
+        if matches!(keep, Keep::Nothing) || states[owner].opacity <= 0.0 {
+            return None;
+        }
+        let inverse = invert(affines[owner])?;
+        let &(left, width, top, height) = boxes.get(line)?;
+        let shape =
+            super::boxes::LineBox::padded(background, [left, left + width, top, top + height]);
+        let (from, to) = (strip[0].max(shape.left), strip[1].min(shape.right));
+        let corners = [
+            [from, shape.top],
+            [to, shape.top],
+            [to, shape.bottom],
+            [from, shape.bottom],
+        ]
+        .map(|corner| apply(affines[owner], corner));
+        let reach =
+            corners
+                .iter()
+                .fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |held, [x, y]| {
+                    [
+                        held[0].min(*x),
+                        held[1].min(*y),
+                        held[2].max(*x),
+                        held[3].max(*y),
+                    ]
+                });
+        Some(BoxPiece {
+            line,
+            strip,
+            inverse,
+            opacity: states[owner].opacity,
+            keep,
+            reach,
+        })
+    };
+    let mut pieces = Vec::new();
+    let mut still = true;
+    let mut add = |piece: Option<BoxPiece>, owner: usize| {
+        still &= affines[owner] == IDENTITY_AFFINE
+            && states[owner].opacity >= 1.0
+            && !states[owner].reveals();
+        pieces.extend(piece);
+    };
+    if background.extent == BoxExtent::Block {
+        if let Some(owner) = (0..drawn.len()).find(|&cluster| drawn[cluster].is_some()) {
+            add(piece(0, [f32::NEG_INFINITY, f32::INFINITY], owner), owner);
+        }
+    } else {
+        let lines = (0..layout.lines.len()).filter(|&index| layout.lines[index].width > 0.0);
+        for (line, index) in lines.enumerate() {
+            let mut clusters = layout.lines[index]
+                .glyphs
+                .iter()
+                .map(|glyph| glyph.cluster)
+                .filter_map(|cluster| Some((drawn[cluster]?.0, cluster)))
+                .collect::<Vec<_>>();
+            clusters.sort_by(|a, b| a.0.total_cmp(&b.0));
+            clusters.dedup_by_key(|(_, cluster)| *cluster);
+            let mut start = 0;
+            while start < clusters.len() {
+                let owner = clusters[start].1;
+                let end = (start..clusters.len())
+                    .find(|&at| !same_motion(states, affines, units, owner, clusters[at].1))
+                    .unwrap_or(clusters.len());
+                let from = if start == 0 {
+                    f32::NEG_INFINITY
+                } else {
+                    clusters[start].0
+                };
+                let to = clusters.get(end).map_or(f32::INFINITY, |next| next.0);
+                add(piece(line, [from, to], owner), owner);
+                start = end;
+            }
+        }
+    }
+    if still { Vec::new() } else { pieces }
+}
+
 /// How much of a cluster's tiles its reveal edges keep.
 enum Keep {
     /// All of them: no edge cuts its unit.
@@ -1327,6 +1492,25 @@ impl Keep {
             inverse,
             unit,
             edges: state.reveals,
+        }
+    }
+
+    /// The share the drawn point `point` keeps.
+    fn share(&self, point: [f32; 2]) -> f32 {
+        match self {
+            Self::Whole => 1.0,
+            Self::Nothing => 0.0,
+            Self::Part {
+                inverse,
+                unit,
+                edges,
+            } => {
+                let point = apply(*inverse, point);
+                edges
+                    .iter()
+                    .flatten()
+                    .fold(1.0_f32, |share, edge| share * edge.keep(*unit, point))
+            }
         }
     }
 

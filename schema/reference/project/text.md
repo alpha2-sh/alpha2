@@ -35,7 +35,7 @@ line breaks; fill, strokes, background and decorations only paint.
 
 | Field | Type | Required | Limits | Text |
 |---|---|---|---|---|
-| `background` | [`TextBackground`](#textbackground)` \| null` | optional |  | A box behind the run on each line over its advances and em box, padded, moved, rounded, bordered and painted as a text style's `background`, lengths in fractions of the run's size, as CSS paints an inline box's background, padding and border. Its `extent` is `line` and it does not bleed; not with `background_color`. It moves nothing: padding paints over neighbours. |
+| `background` | [`TextBackground`](#textbackground)` \| null` | optional |  | A box behind the run on each line over its advances and em box, padded, moved, rounded, bordered and painted as a text style's `background`, lengths in fractions of the run's size, as CSS paints an inline box's background, padding and border. Its `extent` is `line`, it does not bleed and it follows the layout; not with `background_color`. It moves nothing: padding paints over neighbours. |
 | `background_color` | [`Rgba`](animation.md#rgba)` \| null` | optional |  | A box behind the run on each line, its advances wide and its em box tall, as CSS `background-color` paints an inline box. |
 | `fill` | [`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`> \| null` | optional |  | What paints the run's glyphs; gradient positions are in the text's layout box, as the text's fill. Bare or keyframed, as the text's fill. |
 | `font_family` | `string \| null` | optional |  | The family, as a text style's `font_family`; `null` draws from the fallback order alone. |
@@ -228,6 +228,7 @@ Its color, padding, radius and border values are bare or keyframed (`Styled`).
 | `border` | [`TextBoxBorder`](#textboxborder)` \| null` | optional |  | A line inside the box's edge, as a CSS border. `None` draws none. |
 | `color` | [`Rgba`](animation.md#rgba)` \| `[`Styled`](animation.md#styled)`<`[`Paint`](generators.md#paint)`>` | required |  | Box paint: a color, or a gradient whose positions are in each box's unit square, as a layout box's background. A solid paint is written as its color. |
 | `extent` | [`TextBoxExtent`](#textboxextent) | optional |  | Which part of each line the box spans. |
+| `follow` | [`TextBoxFollow`](#textboxfollow) | optional |  | What the boxes move with. Default `layout`. |
 | `min_size` | [`Vec2`](animation.md#vec2) | optional |  | The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre. Default none. |
 | `offset` | [`Styled`](animation.md#styled)`<`[`Vec2`](animation.md#vec2)`>` | optional |  | How far every box is moved from its text, as fractions of the font size, each axis in `[-2, 2]`; the glyphs stay. Default none. |
 | `padding` | [`Styled`](animation.md#styled)`<`[`TextInsets`](#textinsets)`>` | default `0` |  | Space between the text and the box edge, as fractions of the font size, each side in `[0, 2]`. Keyframes interpolate each side. |
@@ -265,6 +266,15 @@ characters.
 | `"line"` | From the line's first character to its last that is not a hanging space. |
 | `"revealed"` | From the first to the last revealed character that is not white space: shown, not scaled to nothing, and not hidden by a reveal. A line with none has no box; a text without animators draws as `line`. |
 | `"block"` | One box over the whole layout box, `max_width` wide and as tall as the lines. |
+
+## TextBoxFollow
+
+What a text's boxes move with (`TextBackground::follow`).
+
+| Value | Text |
+|---|---|
+| `"layout"` | The layout: animators move the glyphs and not the boxes. |
+| `"units"` | The animated units, as CSS moves an inline box's background with its box: a line's box is cut where the drawn motion of its characters changes, and each piece takes the move, opacity and reveal of its characters. A cut edge has no padding, radius or border, so pieces that move alike draw the box as `layout` does. With `extent` `line`, or `block` under `animator_grouping` `all` (the box then moves with the text's first character); not with `bleed`. |
 
 ## TextInsets
 

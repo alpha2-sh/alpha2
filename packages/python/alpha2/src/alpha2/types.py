@@ -593,6 +593,9 @@ TEXT_ALIGN_VALUES: tuple[TextAlign, ...] = ("start", "center", "end")
 TEXT_BOX_EXTENT_VALUES: tuple[TextBoxExtent, ...] = ("line", "revealed", "block")
 """Every `TextBoxExtent`, in the model's order."""
 
+TEXT_BOX_FOLLOW_VALUES: tuple[TextBoxFollow, ...] = ("layout", "units")
+"""Every `TextBoxFollow`, in the model's order."""
+
 TEXT_UNIT_VALUES: tuple[TextUnit, ...] = ("characters", "characters_excluding_spaces", "words", "lines")
 """Every `TextUnit`, in the model's order."""
 
@@ -3712,6 +3715,8 @@ class TextBackground(TypedDict):
     """
     extent: NotRequired[TextBoxExtent]
     """Which part of each line the box spans."""
+    follow: NotRequired[TextBoxFollow]
+    """What the boxes move with. Default `layout`."""
     min_size: NotRequired[Vec2]
     """The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as
     CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.
@@ -3775,6 +3780,10 @@ TextBoxExtent: TypeAlias = Literal["line", "revealed", "block"]
 """Which part of each line a text's background box spans, where tracking and pushing place its
 characters.
 """
+
+
+TextBoxFollow: TypeAlias = Literal["layout", "units"]
+"""What a text's boxes move with (`TextBackground::follow`)."""
 
 
 TextContent: TypeAlias = "str | list[TextRun]"
@@ -3888,8 +3897,8 @@ class TextRunStyle(TypedDict):
     """A box behind the run on each line over its advances and em box, padded, moved, rounded,
     bordered and painted as a text style's `background`, lengths in fractions of the run's
     size, as CSS paints an inline box's background, padding and border. Its `extent` is
-    `line` and it does not bleed; not with `background_color`. It moves nothing: padding
-    paints over neighbours.
+    `line`, it does not bleed and it follows the layout; not with `background_color`. It
+    moves nothing: padding paints over neighbours.
     """
     background_color: NotRequired[Rgba | None]
     """A box behind the run on each line, its advances wide and its em box tall, as CSS

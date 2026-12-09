@@ -1950,7 +1950,7 @@ fn the_background_is_every_line_box_byte_for_byte() {
                 width,
                 [margin, margin],
                 &line_boxes,
-                (&[], &[]),
+                (&[], &[], &[]),
                 &[],
                 &[],
                 &RequestLook::of(&request, [90.0, advance * 5.0]),

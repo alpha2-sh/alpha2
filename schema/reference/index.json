@@ -832,6 +832,7 @@
                 "Styled",
                 "Paint",
                 "TextBoxExtent",
+                "TextBoxFollow",
                 "Vec2",
                 "TextInsets"
               ]
@@ -853,6 +854,11 @@
             {
               "name": "TextBoxExtent",
               "summary": "Which part of each line a text's background box spans, where tracking and pushing place its characters.",
+              "refers_to": []
+            },
+            {
+              "name": "TextBoxFollow",
+              "summary": "What a text's boxes move with (`TextBackground::follow`).",
               "refers_to": []
             },
             {

@@ -3491,6 +3491,7 @@ export const PROJECT_SHAPE: unknown = {
           anyOf: [{ $ref: "#/$defs/Rgba" }, { $ref: "#/$defs/Styled_Paint" }],
         },
         extent: { $ref: "#/$defs/TextBoxExtent" },
+        follow: { $ref: "#/$defs/TextBoxFollow" },
         min_size: { $ref: "#/$defs/Vec2" },
         offset: { $ref: "#/$defs/Styled_Vec2" },
         padding: { $ref: "#/$defs/Styled_TextInsets", default: 0 },
@@ -3524,6 +3525,12 @@ export const PROJECT_SHAPE: unknown = {
         { const: "line", type: "string" },
         { const: "revealed", type: "string" },
         { const: "block", type: "string" },
+      ],
+    },
+    TextBoxFollow: {
+      oneOf: [
+        { const: "layout", type: "string" },
+        { const: "units", type: "string" },
       ],
     },
     TextContent: {

@@ -168,7 +168,7 @@ pub use text::{
     MAX_TEXT_GENERATOR_FONT_SIZE, MAX_TEXT_PADDING, MAX_TEXT_POSITION, MAX_TEXT_RUN_SHADOW_LISTS,
     MAX_TEXT_SHADOW_BLUR, MAX_TEXT_SHADOW_OFFSET, MAX_TEXT_SHADOWS, MAX_TEXT_STROKE_EXTENT,
     MAX_TEXT_STROKES, TextAlign, TextBackground, TextBoxBleed, TextBoxBorder, TextBoxExtent,
-    TextDash, TextHighlight, TextInsets, TextShadow, TextStroke, TextStyle,
+    TextBoxFollow, TextDash, TextHighlight, TextInsets, TextShadow, TextStroke, TextStyle,
 };
 pub use text_animation::{
     ANIMATOR_SCALE_RANGE, AnimatorGrouping, MAX_ANIMATOR_OFFSET, MAX_CLASS_NAME_BYTES,
