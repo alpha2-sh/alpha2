@@ -336,6 +336,7 @@
               "refers_to": [
                 "ExtrapolationWithoutOffset",
                 "HoldExtrapolation",
+                "Extrapolation",
                 "Keyframe",
                 "Insets",
                 "LayoutLength",
@@ -344,7 +345,9 @@
                 "Paint",
                 "Path",
                 "Rgba",
-                "TextContent"
+                "TextContent",
+                "TextInsets",
+                "Vec2"
               ]
             },
             {
@@ -363,6 +366,18 @@
                 "Path",
                 "Rgba",
                 "TextContent",
+                "TextInsets",
+                "Vec2"
+              ]
+            },
+            {
+              "name": "Styled",
+              "summary": "A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes.",
+              "refers_to": [
+                "Keyframed",
+                "Paint",
+                "Rgba",
+                "TextInsets",
                 "Vec2"
               ]
             },
@@ -711,6 +726,7 @@
               "summary": "A run's changes to its holder's text style, as an inline box's own CSS properties.",
               "refers_to": [
                 "Rgba",
+                "Styled",
                 "Paint",
                 "Animated",
                 "FontStyle",
@@ -726,6 +742,7 @@
                 "AnimatorGrouping",
                 "TextAnimator",
                 "TextBackground",
+                "Styled",
                 "Paint",
                 "FontSizeFit",
                 "FontStyle",
@@ -744,6 +761,7 @@
                 "AnimatorGrouping",
                 "TextAnimator",
                 "TextBackground",
+                "Styled",
                 "Paint",
                 "FontSizeFit",
                 "FontStyle",
@@ -784,6 +802,7 @@
               "name": "TextStroke",
               "summary": "A band around the glyphs and the strokes listed before it, drawn behind them.",
               "refers_to": [
+                "Styled",
                 "Rgba"
               ]
             },
@@ -796,6 +815,7 @@
               "name": "TextShadow",
               "summary": "A shadow of a text's glyphs and strokes, behind them.",
               "refers_to": [
+                "Styled",
                 "Rgba",
                 "Vec2"
               ]
@@ -806,7 +826,10 @@
               "refers_to": [
                 "TextBoxBorder",
                 "Rgba",
+                "Styled",
+                "Paint",
                 "TextBoxExtent",
+                "Vec2",
                 "TextInsets"
               ]
             },
@@ -814,6 +837,7 @@
               "name": "TextBoxBorder",
               "summary": "The border of a text box, drawn inside the box's edge.",
               "refers_to": [
+                "Styled",
                 "Rgba",
                 "TextDash"
               ]
@@ -834,6 +858,7 @@
               "refers_to": [
                 "TextBoxBorder",
                 "Rgba",
+                "Paint",
                 "Easing",
                 "HighlightGap",
                 "TextInsets",
@@ -931,9 +956,12 @@
                 "AlignItems",
                 "Keyframed",
                 "Paint",
+                "ClipBlendMode",
                 "LayoutBorder",
                 "LayoutSize",
+                "LayoutClipPath",
                 "Display",
+                "Styled",
                 "LayoutLength",
                 "FlexDirection",
                 "Animated",
@@ -1028,6 +1056,14 @@
                 "Keyframed",
                 "Paint",
                 "LayoutSize"
+              ]
+            },
+            {
+              "name": "LayoutClipPath",
+              "summary": "A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width, y of its height, and a corner radius of its shorter side.",
+              "refers_to": [
+                "FillRule",
+                "ShapeGeometry"
               ]
             },
             {
@@ -2429,6 +2465,14 @@
               "refers_to": []
             },
             {
+              "name": "alpha2.effect.shadows-highlights",
+              "also": [
+                "shadows-highlights"
+              ],
+              "summary": "Shadows/Highlights (Color): Brightens or darkens the dark and bright tones separately, like the Shadows and Highlights controls of photo editors.",
+              "refers_to": []
+            },
+            {
               "name": "alpha2.effect.chroma-key",
               "also": [
                 "chroma-key"
@@ -2545,7 +2589,7 @@
               "also": [
                 "vignette"
               ],
-              "summary": "Vignette (Stylize): Darkens the picture toward its edges and corners by scaling its sRGB-encoded color down.",
+              "summary": "Vignette (Stylize): Darkens the picture toward its edges and corners by scaling its sRGB-encoded color down, or fades it toward `color`.",
               "refers_to": []
             },
             {
@@ -2553,7 +2597,7 @@
               "also": [
                 "glow"
               ],
-              "summary": "Glow (Stylize): Adds a soft glow around the bright parts: what each sRGB-encoded channel has above `threshold` is blurred and added back.",
+              "summary": "Glow (Stylize): Adds a soft glow around the bright parts: what each sRGB-encoded channel has above `threshold` is blurred, tinted by `color` and added back.",
               "refers_to": []
             },
             {
@@ -2561,7 +2605,7 @@
               "also": [
                 "film-grain"
               ],
-              "summary": "Film Grain (Stylize): Adds monochrome random grain over the picture, with a new pattern at every point in time.",
+              "summary": "Film Grain (Stylize): Adds random grain over the picture, monochrome unless `colored` is set, with a new pattern at every point in time.",
               "refers_to": []
             },
             {
@@ -2601,7 +2645,7 @@
               "also": [
                 "halftone"
               ],
-              "summary": "Halftone (Stylize): Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre.",
+              "summary": "Halftone (Stylize): Redraws the picture as a printed grid of round dots, each sized by the color at its cell's centre; `mono` mode prints `ink` on `paper`.",
               "refers_to": []
             },
             {
@@ -2658,6 +2702,14 @@
                 "oil-paint"
               ],
               "summary": "Oil Paint (Stylize): Repaints the picture in flat, painterly patches while keeping edges sharp, using a Kuwahara filter.",
+              "refers_to": []
+            },
+            {
+              "name": "alpha2.effect.glint",
+              "also": [
+                "glint"
+              ],
+              "summary": "Glint (Stylize): Adds star-shaped streaks of light across the bright parts, like a star filter on a lens: what each sRGB-encoded channel has above `threshold` is blurred along each arm's line, tinted by `color` and added back.",
               "refers_to": []
             },
             {
@@ -2721,7 +2773,7 @@
               "also": [
                 "wave-warp"
               ],
-              "summary": "Wave Warp (Distort): Bends the picture with a sine wave travelling in one direction, shifting pixels across it.",
+              "summary": "Wave Warp (Distort): Bends the picture with a wave travelling in one direction, shifting pixels across it; the wave is a sine unless `wave` names another shape.",
               "refers_to": []
             },
             {

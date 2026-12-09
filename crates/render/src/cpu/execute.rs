@@ -159,6 +159,16 @@ impl CpuRenderer {
                         },
                     )?)
                 }
+                RenderNode::Bounded { source, bounds } => shared_output(&outputs, *source)
+                    .kept_within(
+                        PixelBox {
+                            x: bounds.x,
+                            y: bounds.y,
+                            width: bounds.width,
+                            height: bounds.height,
+                        },
+                        &self.frame_pool,
+                    ),
                 RenderNode::Sum { source, placements } => Arc::new(super::sum::sum(
                     &self.workers,
                     &self.frame_pool,
@@ -173,7 +183,7 @@ impl CpuRenderer {
                 )?),
             };
             let stage = match &graph.nodes[node.index] {
-                RenderNode::Source(_) => None,
+                RenderNode::Source(_) | RenderNode::Bounded { .. } => None,
                 RenderNode::Effect { .. }
                 | RenderNode::Transition { .. }
                 | RenderNode::Generator { .. } => Some(&self.stats.kernel_micros),
@@ -431,8 +441,12 @@ struct CachedResults {
 }
 
 fn output(outputs: &[Option<Arc<CpuImage>>], node: RenderNodeId) -> &CpuImage {
+    shared_output(outputs, node)
+}
+
+fn shared_output(outputs: &[Option<Arc<CpuImage>>], node: RenderNodeId) -> &Arc<CpuImage> {
     outputs[node.index]
-        .as_deref()
+        .as_ref()
         .expect("compiled dependency has an output")
 }
 

@@ -7,7 +7,7 @@ use alpha2_shaders::{
 
 use crate::EffectDef;
 use crate::builtins::{
-    DROP_SHADOW_ID, boolean, choice, color, degrees, float, float_step, glow_definition,
+    DROP_SHADOW_ID, GLINT_ID, boolean, choice, color, degrees, float, float_step, glow_definition,
     simple_effect, vec2_range,
 };
 
@@ -30,12 +30,25 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                     "Half the width of the fade from untouched to fully darkened, in the same \
                      unit as `radius`: small values give a hard edge.",
                 ),
+                vec2_range("center", [0.5, 0.5], -0.5, 1.5, 0.01).describe(
+                    "The vignette's centre in picture fractions, (0, 0) top-left and (1, 1) \
+                     bottom-right; distances are measured from it.",
+                ),
+                float("roundness", 0.0, 0.0, 1.0).describe(
+                    "Shape of the vignette: 0 follows the picture's aspect (oval on a wide \
+                     picture), 1 is a circle; between blends the two.",
+                ),
+                color("color", [0.0, 0.0, 0.0, 1.0]).describe(
+                    "Colour the outside fades toward, its alpha a strength; black darkens as \
+                     without it.",
+                ),
             ],
         )
         .describe(
             "Darkens the picture toward its edges and corners by scaling its sRGB-encoded color \
-             down. The shape follows the picture's aspect, so it is oval on a wide picture. \
-             Alpha is kept.",
+             down, or fades it toward `color`. By default the shape follows the picture's \
+             aspect, so it is oval on a wide picture; `roundness` makes it a circle and \
+             `center` moves it. Alpha is kept.",
         ),
         glow_definition(),
         simple_effect(
@@ -50,11 +63,19 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                     "Width of one grain in project pixels, so a half-scale preview shows the \
                      same grain at half the pixel count.",
                 ),
+                float("colored", 0.0, 0.0, 1.0).describe(
+                    "How far each channel takes its own grain: 0 is monochrome grain, 1 \
+                     independent grain per channel.",
+                ),
+                float("response", 0.0, 0.0, 1.0).describe(
+                    "How far the grain follows the tones: 0 is uniform, 1 strongest in the \
+                     mid-tones and none in pure black and white.",
+                ),
             ],
         )
         .describe(
-            "Adds monochrome random grain over the picture, with a new pattern at every point \
-             in time. Works on straight sRGB-encoded color; alpha is kept and fully \
+            "Adds random grain over the picture, monochrome unless `colored` is set, with a new \
+             pattern at every point in time. Works on straight sRGB-encoded color; alpha is kept and fully \
              transparent pixels stay clear.",
         ),
         simple_effect(
@@ -126,11 +147,18 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
                     "Rotation of the dot grid in degrees, counter-clockwise on screen: 0 lines \
                      the dots up in rows and columns, 45 on diagonals.",
                 ),
+                color("ink", [0.0, 0.0, 0.0, 1.0]).describe(
+                    "Colour of the dots in `mono` mode; its alpha is the dots' opacity.",
+                ),
+                color("paper", [1.0, 1.0, 1.0, 1.0]).describe(
+                    "Colour between the dots in `mono` mode; alpha 0 leaves only the dots.",
+                ),
             ],
         )
         .describe(
             "Redraws the picture as a printed grid of round dots, each sized by the color at its \
-             cell's centre. The source's alpha is kept.",
+             cell's centre; `mono` mode prints `ink` on `paper`. The source's alpha is kept, \
+             scaled by the ink and paper alphas.",
         ),
         simple_effect(
             "emboss",
@@ -248,6 +276,7 @@ pub(in crate::builtins) fn definitions() -> Vec<EffectDef> {
             "Repaints the picture in flat, painterly patches while keeping edges sharp, using a \
              Kuwahara filter. Alpha is filtered with the color.",
         ),
+        glint_definition(),
         lens_flare_definition(),
         light_sweep_definition(),
     ]
@@ -452,4 +481,50 @@ fn letterbox_definition() -> EffectDef {
          transparent areas included. It is applied before the clip's transform, so the bars \
          scale with the clip.",
     )
+}
+
+pub(crate) fn glint_definition() -> EffectDef {
+    EffectDef {
+        id: GLINT_ID.into(),
+        ..simple_effect(
+            "glint",
+            EXPANDED_EFFECT,
+            vec![
+                float("threshold", 0.7, 0.0, 1.0).describe(
+                    "Channel value, from 0 to 1 on sRGB-encoded values, above which a channel \
+                     throws streaks; 0 makes the whole picture streak, 1 none of it.",
+                ),
+                float("knee", 0.1, 0.0, 1.0).describe(
+                    "Width of brightness over which the streaks fade in around `threshold`, \
+                     starting half of it below; 0 is a hard threshold.",
+                ),
+                choice("arms", 1, &["two", "four", "six", "eight"]).describe(
+                    "Number of streaks from each bright point, in opposite pairs spaced evenly \
+                     around the circle.",
+                ),
+                float_step("length", 0.15, 0.0, 0.5, 0.001).describe(
+                    "Twice the standard deviation of each streak's falloff, as a fraction of \
+                     the picture's shorter side; 0 adds the bright parts without streaks.",
+                ),
+                degrees("angle", 0.0, -360.0, 360.0).describe(
+                    "Direction of the first pair of streaks in degrees, counter-clockwise on \
+                     screen from horizontal: 0 is horizontal, 45 a diagonal.",
+                ),
+                float("intensity", 2.0, 0.0, 10.0).describe(
+                    "Strength of the streaks added back: 0 adds nothing, higher values brighten \
+                     them, clipped at white.",
+                ),
+                color("color", [1.0, 1.0, 1.0, 1.0]).describe(
+                    "Tint of the streaks, its alpha a strength; white keeps the picture's own \
+                     colours.",
+                ),
+            ],
+        )
+        .describe(
+            "Adds star-shaped streaks of light across the bright parts, like a star filter on a \
+             lens: what each sRGB-encoded channel has above `threshold` is blurred along each \
+             arm's line, tinted by `color` and added back. Alpha is kept, so the streaks do not \
+             spread into transparent areas.",
+        )
+    }
 }

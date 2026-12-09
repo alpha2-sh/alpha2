@@ -39,6 +39,7 @@ mod schema;
 mod shapes;
 mod shutter;
 mod source;
+mod styled;
 #[cfg(test)]
 pub(crate) mod tests;
 mod text;
@@ -116,10 +117,10 @@ pub use ids::{
 };
 pub use layout::{
     ASPECT_RATIO_RANGE, AlignContent, AlignItems, Display, FlexDirection, FlexWrap, GeneratorIssue,
-    GridAutoFlow, JustifyContent, LAYOUT_TEXT_DEFAULTS, LayoutBorder, LayoutFontSizeFit,
-    LayoutInset, LayoutIssue, LayoutNode, LayoutProblem, LayoutShape, LayoutTextStyle,
-    MAX_FLEX_FACTOR, MAX_GRID_TRACKS, MAX_LAYOUT_DEPTH, MAX_LAYOUT_FONT_SIZE, MAX_LAYOUT_ISOLATED,
-    MAX_LAYOUT_NODES, MAX_LAYOUT_TEXTS, Overflow, Position,
+    GridAutoFlow, JustifyContent, LAYOUT_TEXT_DEFAULTS, LayoutBorder, LayoutClipPath,
+    LayoutFontSizeFit, LayoutInset, LayoutIssue, LayoutNode, LayoutProblem, LayoutShape,
+    LayoutTextStyle, MAX_FLEX_FACTOR, MAX_GRID_TRACKS, MAX_LAYOUT_DEPTH, MAX_LAYOUT_FONT_SIZE,
+    MAX_LAYOUT_ISOLATED, MAX_LAYOUT_NODES, MAX_LAYOUT_TEXTS, Overflow, Position,
 };
 pub use layout_values::{
     GridEdge, GridPlacement, Insets, LayoutLength, LayoutOffset, LayoutSize, MAX_LAYOUT_FRACTION,
@@ -157,15 +158,17 @@ pub use shutter::{
     Shutter, ShutterProblem,
 };
 pub use source::{MediaKind, MediaSource};
+pub use styled::Styled;
 pub use text::{
     BlockEllipsis, FONT_SCALE_RANGE, FONT_SIZE_FIT_STEPS, FONT_WEIGHT_RANGE, FontSizeFit,
     FontStyle, HighlightGap, LETTER_SPACING_RANGE, LINE_HEIGHT_RANGE, LineClamp,
     MAX_BLOCK_ELLIPSIS_BYTES, MAX_FONT_FAMILY_BYTES, MAX_HIGHLIGHT_TRANSITION,
-    MAX_TEXT_BORDER_WIDTH, MAX_TEXT_CONTENT_BYTES, MAX_TEXT_DASH_ENTRY, MAX_TEXT_DASH_OFFSET,
-    MAX_TEXT_FONT_SELECTIONS, MAX_TEXT_GENERATOR_FONT_SIZE, MAX_TEXT_PADDING, MAX_TEXT_POSITION,
-    MAX_TEXT_SHADOW_BLUR, MAX_TEXT_SHADOW_OFFSET, MAX_TEXT_SHADOWS, MAX_TEXT_STROKE_EXTENT,
-    MAX_TEXT_STROKES, TextAlign, TextBackground, TextBoxBorder, TextBoxExtent, TextDash,
-    TextHighlight, TextInsets, TextShadow, TextStroke, TextStyle,
+    MAX_TEXT_BORDER_WIDTH, MAX_TEXT_BOX_MIN_SIZE, MAX_TEXT_BOX_OFFSET, MAX_TEXT_CONTENT_BYTES,
+    MAX_TEXT_DASH_ENTRY, MAX_TEXT_DASH_OFFSET, MAX_TEXT_FONT_SELECTIONS,
+    MAX_TEXT_GENERATOR_FONT_SIZE, MAX_TEXT_PADDING, MAX_TEXT_POSITION, MAX_TEXT_SHADOW_BLUR,
+    MAX_TEXT_SHADOW_OFFSET, MAX_TEXT_SHADOWS, MAX_TEXT_STROKE_EXTENT, MAX_TEXT_STROKES, TextAlign,
+    TextBackground, TextBoxBorder, TextBoxExtent, TextDash, TextHighlight, TextInsets, TextShadow,
+    TextStroke, TextStyle,
 };
 pub use text_animation::{
     ANIMATOR_SCALE_RANGE, AnimatorGrouping, MAX_ANIMATOR_OFFSET, MAX_CLASS_NAME_BYTES,

@@ -490,6 +490,59 @@
         }
       ],
       "output": "effect"
+    },
+    {
+      "id": "glint-max-look",
+      "nodes": [
+        {
+          "id": "clip",
+          "op": {
+            "type": "clip"
+          }
+        },
+        {
+          "id": "effect",
+          "op": {
+            "type": "effect",
+            "input": "clip",
+            "effect": {
+              "id": "alpha2.effect.glint",
+              "version": 1,
+              "params": {
+                "threshold": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.0
+                  }
+                },
+                "arms": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "enum",
+                    "value": 3
+                  }
+                },
+                "length": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 0.5
+                  }
+                },
+                "intensity": {
+                  "mode": "constant",
+                  "value": {
+                    "type": "float",
+                    "value": 10.0
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "output": "effect"
     }
   ],
   "timeline": {
@@ -770,6 +823,21 @@
             "source_range": {
               "start": 0,
               "end": 35000
+            }
+          },
+          {
+            "id": "effect-glint-max",
+            "source_id": "video",
+            "timeline_range": {
+              "start": 315000,
+              "end": 325000
+            },
+            "source_range": {
+              "start": 0,
+              "end": 10000
+            },
+            "composition": {
+              "id": "glint-max-look"
             }
           }
         ],

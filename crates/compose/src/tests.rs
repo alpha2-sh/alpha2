@@ -2853,12 +2853,15 @@ fn box_with_leaves_after_a_picture(leaves: usize) -> Value {
 
 #[test]
 fn a_box_with_a_picture_names_how_many_leaves_it_can_hide() {
-    compile(&box_with_leaves_after_a_picture(15));
-    let error = compile_error(&box_with_leaves_after_a_picture(16));
+    let most = alpha2_model::MAX_LAYOUT_ISOLATED - 1;
+    compile(&box_with_leaves_after_a_picture(most));
+    let error = compile_error(&box_with_leaves_after_a_picture(most + 1));
     assert_eq!(
         error,
-        "spec.body: a box with a picture hides the leaves on the other side of it, and holds at \
-         most 15 of them"
+        format!(
+            "spec.body: a box with a picture hides the leaves on the other side of it, and holds \
+             at most {most} of them"
+        )
     );
 }
 

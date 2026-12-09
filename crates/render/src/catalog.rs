@@ -130,6 +130,7 @@ const LABELS: &[(&str, &str)] = &[
     ("hsv-fade", "HSV Fade"),
     ("tv-static", "TV Static"),
     ("old-tv-lost-signal", "Old TV Lost Signal"),
+    ("shadows-highlights", "Shadows/Highlights"),
 ];
 
 fn label(id: &str) -> String {

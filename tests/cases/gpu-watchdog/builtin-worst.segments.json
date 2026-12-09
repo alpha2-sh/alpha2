@@ -134,6 +134,13 @@
       "id": "alpha2.transition.power-kaleido",
       "start": 280000,
       "end": 295000
+    },
+    {
+      "name": "glint-max",
+      "kind": "effect",
+      "id": "alpha2.effect.glint",
+      "start": 315000,
+      "end": 325000
     }
   ]
 }

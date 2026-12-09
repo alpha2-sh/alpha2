@@ -1370,7 +1370,7 @@ fn a_speaker_style_applies_to_each_of_their_cues() {
         styles: [(
             "Ann".to_owned(),
             TextStylePatch {
-                fill: Some(red.clone()),
+                fill: Some(red.clone().into()),
                 ..TextStylePatch::default()
             },
         )]
@@ -1389,10 +1389,11 @@ fn a_speaker_style_applies_to_each_of_their_cues() {
             .captions[0]
             .style
             .fill
+            .get()
             .clone()
     };
     assert_eq!(fill(5), red);
-    assert_eq!(fill(15), alpha2_model::TextStyle::default().fill);
+    assert_eq!(fill(15), *alpha2_model::TextStyle::default().fill.get());
     assert_eq!(fill(25), red);
 }
 
@@ -1595,8 +1596,8 @@ const CORPUS_PROJECTS: [(&str, u64, u64); 17] = [
     ),
     (
         "host-parity-effects-project.json",
-        995,
-        0x61a2_7406_cdfb_51f3,
+        1009,
+        0xf297_6014_24a1_181e,
     ),
     (
         "host-parity-extensions-project.json",

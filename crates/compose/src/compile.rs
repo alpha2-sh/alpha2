@@ -2589,7 +2589,7 @@ impl<'a> Context<'a> {
                     }),
                     max_height: (text.fit.is_some() || text.ellipsis.is_some())
                         .then(|| (rect.height / height).clamp(0.001, 1.0)),
-                    fill: Paint::Solid { color: text.color },
+                    fill: Paint::Solid { color: text.color }.into(),
                     align: match x {
                         x if x < 0.25 => TextAlign::Start,
                         x if x > 0.75 => TextAlign::End,
@@ -3617,7 +3617,10 @@ fn still_source(source: &MediaSource) -> bool {
                 .is_some_and(|generator| match generator {
                     Generator::Fill { .. } => true,
                     Generator::Text { text, style } => {
-                        style.animators.is_empty() && style.highlight.is_none() && !text.varies()
+                        style.animators.is_empty()
+                            && style.highlight.is_none()
+                            && !style.has_keyed_values()
+                            && !text.varies()
                     }
                     Generator::Effect { effect }
                         if !effect.id.starts_with(alpha2_model::BUILTIN_EFFECT_PREFIX) =>

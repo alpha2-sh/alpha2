@@ -24,6 +24,7 @@ mod shutter;
 #[cfg(test)]
 mod tests;
 mod text_animation;
+mod text_style;
 mod time_curve;
 
 pub use animation::{
@@ -72,6 +73,7 @@ pub use text_animation::{
     SampledAnimator, SampledReveal, SampledSelector, advance_headroom, hash_sampled_animators,
     sample_text_animators,
 };
+pub use text_style::{sample_shadows, sample_strokes, sample_styled_paint, sample_text_style};
 pub use time_curve::{
     PieceMotion, SpeedPoint, TimeControlSegment, TimeCurve, TimeCurveError, TimeCurveSample,
     TimePiece, clip_stretches, insert_time_key, sample_time_curve, time_auto_tangents,

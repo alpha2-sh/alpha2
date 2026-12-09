@@ -320,3 +320,24 @@ fn fill_matches() {
         ],
     );
 }
+
+#[test]
+fn shadows_highlights_matches() {
+    let tones = |shadows, highlights, tonal_width| {
+        vec![
+            ("shadows", float(shadows)),
+            ("highlights", float(highlights)),
+            ("tonal_width", float(tonal_width)),
+        ]
+    };
+    check(
+        "shadows-highlights",
+        &[
+            (Vec::new(), Tolerance::Close),
+            (tones(1.0, -1.0, 0.5), Tolerance::Close),
+            (tones(-1.0, 1.0, 1.0), Tolerance::Close),
+            (tones(1.0, 1.0, 0.05), Tolerance::Close),
+            (tones(-0.4, -0.6, 0.3), Tolerance::Close),
+        ],
+    );
+}

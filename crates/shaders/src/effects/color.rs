@@ -36,3 +36,6 @@ pub const COLOR_ISOLATE: &str = include_str!("../../shaders/runtime/effects/colo
 pub const SOLARIZE: &str = include_str!("../../shaders/runtime/effects/solarize.wgsl");
 /// Built-in color fill body.
 pub const FILL: &str = include_str!("../../shaders/runtime/effects/fill.wgsl");
+/// Built-in shadows and highlights body.
+pub const SHADOWS_HIGHLIGHTS: &str =
+    include_str!("../../shaders/runtime/effects/shadows-highlights.wgsl");

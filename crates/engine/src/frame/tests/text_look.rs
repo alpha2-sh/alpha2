@@ -364,3 +364,152 @@ fn caption_speakers_golden() {
         .collect::<Vec<_>>();
     assert_golden("caption_speakers", (320, 90), &strip, 2);
 }
+
+fn tagged(value: &str) -> String {
+    format!(r#"{{ "mode": "constant", "value": {value} }}"#)
+}
+
+fn keyed_to(from: &str, to: &str, end: i64) -> String {
+    format!(
+        r#"{{ "mode": "keyframes", "keyframes": [
+            {{ "time": 0, "value": {from}, "interpolation": {{ "type": "linear" }} }},
+            {{ "time": {end}, "value": {to}, "interpolation": {{ "type": "linear" }} }} ] }}"#
+    )
+}
+
+#[test]
+fn a_look_written_with_tagged_constants_draws_the_same_pixels() {
+    let renderer = alpha2_render::CpuRenderer::new(2);
+    let tagged_look = LOOK
+        .replace(
+            r#""width": 0.06"#,
+            &format!(r#""width": {}"#, tagged("0.06")),
+        )
+        .replace(
+            r#""offset": { "x": 0, "y": 0.2 }"#,
+            &format!(r#""offset": {}"#, tagged(r#"{ "x": 0, "y": 0.2 }"#)),
+        )
+        .replace(r#""blur": 0.3"#, &format!(r#""blur": {}"#, tagged("0.3")))
+        .replace(
+            r#""padding": 0.1"#,
+            &format!(r#""padding": {}"#, tagged("0.1")),
+        )
+        .replace(
+            r##""color": "#2040a060""##,
+            &format!(r#""color": {}"#, tagged(r##""#2040a060""##)),
+        );
+    assert_eq!(tagged_look.matches(r#""mode": "constant""#).count(), 5);
+    let bare = cpu_pixels(
+        &renderer,
+        &text_project("", "", &caption_track(LOOK, "Look")),
+        size(),
+    );
+    let tagged = cpu_pixels(
+        &renderer,
+        &text_project("", "", &caption_track(&tagged_look, "Look")),
+        size(),
+    );
+    assert!(bare == tagged, "a tagged constant draws other pixels");
+}
+
+#[test]
+fn a_keyframed_look_draws_its_value_at_the_keyframe_time() {
+    let renderer = alpha2_render::CpuRenderer::new(2);
+    let keyed_look = LOOK
+        .replace(
+            r#""width": 0.06"#,
+            &format!(r#""width": {}"#, keyed_to("0.01", "0.06", 120_000)),
+        )
+        .replace(
+            r#""offset": { "x": 0, "y": 0.2 }"#,
+            &format!(
+                r#""offset": {}"#,
+                keyed_to(
+                    r#"{ "x": 0.3, "y": 0 }"#,
+                    r#"{ "x": 0, "y": 0.2 }"#,
+                    120_000
+                )
+            ),
+        )
+        .replace(
+            r#""padding": 0.1"#,
+            &format!(r#""padding": {}"#, keyed_to("0.4", "0.1", 120_000)),
+        );
+    assert_eq!(keyed_look.matches(r#""mode": "keyframes""#).count(), 3);
+    let keyed = text_project("", "", &caption_track(&keyed_look, "Look"));
+    let expected = cpu_pixels(
+        &renderer,
+        &text_project("", "", &caption_track(LOOK, "Look")),
+        size(),
+    );
+    assert!(
+        cpu_pixels(&renderer, &keyed, size()) == expected,
+        "the last keyframe's look differs from the bare one"
+    );
+}
+
+struct CountedUploads {
+    renderer: alpha2_render::CpuRenderer,
+    count: std::cell::Cell<usize>,
+}
+
+impl crate::TextUpload for CountedUploads {
+    fn upload_text(
+        &self,
+        size: RenderSize,
+        rgba8: &[u8],
+    ) -> Result<crate::TextPixels, alpha2_render::RenderError> {
+        self.count.set(self.count.get() + 1);
+        self.renderer.upload_text(size, rgba8)
+    }
+}
+
+#[test]
+fn a_text_whose_only_keyframed_values_are_shadows_rasterizes_once() {
+    let style = format!(
+        r##"{{ "font_size": 0.25, "position": {{ "x": 0.5, "y": 0.5 }}, "anchor": {{ "x": 0.5, "y": 0.5 }},
+            "shadows": [ {{ "color": "#000000c0", "offset": {offset}, "blur": {blur} }} ] }}"##,
+        offset = keyed_to(
+            r#"{ "x": 0, "y": 0 }"#,
+            r#"{ "x": 0.2, "y": 0.4 }"#,
+            240_000
+        ),
+        blur = keyed_to("0", "0.5", 240_000),
+    );
+    let project = text_project("", "", &caption_track(&style, "Look"));
+    let uploads = CountedUploads {
+        renderer: alpha2_render::CpuRenderer::new(2),
+        count: std::cell::Cell::new(0),
+    };
+    let mut texts = fixture_texts();
+    for ticks in [0, 60_000, 120_000, 180_000] {
+        texts
+            .prepare_at(&uploads, &project, MediaTime(ticks), size())
+            .expect("text");
+    }
+    assert_eq!(uploads.count.get(), 1);
+}
+
+#[test]
+fn a_caption_style_patch_keys_its_values_on_the_cue_clock() {
+    let renderer = alpha2_render::CpuRenderer::new(2);
+    let track = |width: &str| {
+        format!(
+            r##", {{ "id": "subs", "name": "Subtitles", "kind": "caption", "captions": {{
+            "style": {LOOK},
+            "styles": {{ "Ann": {{ "strokes": [ {{ "color": "#000000", "width": {width} }} ] }} }},
+            "cues": [ {{ "timeline_range": {{ "start": 60000, "end": 240000 }}, "text": "Look",
+                        "speaker": "Ann" }} ] }} }}"##
+        )
+    };
+    let keyed = r#"{ "mode": "keyframes", "keyframes": [
+        { "time": 60000, "value": 0.12, "interpolation": { "type": "linear" } },
+        { "time": 120000, "value": 0.02, "interpolation": { "type": "linear" } } ] }"#;
+    let pixels = |width: &str| cpu_pixels(&renderer, &text_project("", "", &track(width)), size());
+    let at_cue_time = pixels("0.12");
+    assert!(
+        pixels(keyed) == at_cue_time,
+        "the patch's keyframes are not on the cue clock"
+    );
+    assert_ne!(pixels("0.02"), at_cue_time);
+}

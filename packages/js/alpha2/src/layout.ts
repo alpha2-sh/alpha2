@@ -24,6 +24,7 @@ import type {
   AlignContent,
   AlignItems,
   Animated,
+  ClipBlendMode,
   Keyframed,
   Display,
   FlexDirection,
@@ -31,6 +32,7 @@ import type {
   Generator,
   GridAutoFlow,
   JustifyContent,
+  LayoutClipPath,
   LayoutNode,
   Overflow,
   Paint,
@@ -245,6 +247,8 @@ export interface BoxProps extends TextStyleProps {
     | number
     | readonly [number, number];
   readonly rotation_degrees?: Value<number>;
+  readonly blend_mode?: ClipBlendMode;
+  readonly clip_path?: LayoutClipPath;
 }
 
 /** A layout generator whose root covers the whole picture. */
@@ -347,6 +351,12 @@ function fillValue(value: Fill): unknown {
   return typeof value === "string" ? checked(value, parseHex(value)) : value;
 }
 
+function styledFill(value: Fill | { readonly mode: string }): unknown {
+  return typeof value === "object" && "mode" in value
+    ? value
+    : fillValue(value);
+}
+
 function offsetValue(value: Offset): unknown {
   if (typeof value === "string") return checked(value, parseOffset(value));
   if (Array.isArray(value)) {
@@ -446,13 +456,13 @@ function boxFields(props: BoxProps): LayoutNode {
       case "strokes":
         fields[name] = (value as readonly TextStroke[]).map((stroke) => ({
           ...stroke,
-          color: fillValue(stroke.color),
+          color: styledFill(stroke.color),
         }));
         break;
       case "shadows":
         fields[name] = (value as readonly TextShadow[]).map((shadow) => ({
           ...shadow,
-          color: fillValue(shadow.color),
+          color: styledFill(shadow.color),
         }));
         break;
       case "translate":

@@ -225,7 +225,7 @@ export const MAX_LAYOUT_FONT_SIZE = 1;
 export const MAX_LAYOUT_FRACTION = 1024;
 
 /** Mirrors `alpha2_model::MAX_LAYOUT_ISOLATED`. */
-export const MAX_LAYOUT_ISOLATED = 16;
+export const MAX_LAYOUT_ISOLATED = 64;
 
 /** Mirrors `alpha2_model::MAX_LAYOUT_NODES`. */
 export const MAX_LAYOUT_NODES = 256;
@@ -237,7 +237,7 @@ export const MAX_LAYOUT_PERCENT = 100000;
 export const MAX_LAYOUT_PX = 16777216;
 
 /** Mirrors `alpha2_model::MAX_LAYOUT_TEXTS`. */
-export const MAX_LAYOUT_TEXTS = 64;
+export const MAX_LAYOUT_TEXTS = 256;
 
 /** Mirrors `alpha2_model::MAX_LETTER_SPACING`. */
 export const MAX_LETTER_SPACING = 1;
@@ -337,6 +337,12 @@ export const MAX_TEXT_ANIMATORS = 8;
 
 /** Mirrors `alpha2_model::MAX_TEXT_BORDER_WIDTH`. */
 export const MAX_TEXT_BORDER_WIDTH = 0.5;
+
+/** Mirrors `alpha2_model::MAX_TEXT_BOX_MIN_SIZE`. */
+export const MAX_TEXT_BOX_MIN_SIZE = 32;
+
+/** Mirrors `alpha2_model::MAX_TEXT_BOX_OFFSET`. */
+export const MAX_TEXT_BOX_OFFSET = 2;
 
 /** Mirrors `alpha2_model::MAX_TEXT_CONTENT_BYTES`. */
 export const MAX_TEXT_CONTENT_BYTES = 4096;
@@ -2858,6 +2864,23 @@ export interface LayoutBorder {
 }
 
 /**
+ * A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width,
+ * y of its height, and a corner radius of its shorter side.
+ */
+export interface LayoutClipPath {
+  /**
+   * Which regions of the outline are inside it.
+   *
+   * @defaultValue `"nonzero"`
+   */
+  readonly fill_rule?: FillRule;
+  /**
+   * The outline, as a shape mask's, keyed in picture time.
+   */
+  readonly shape: ShapeGeometry;
+}
+
+/**
  * The font sizes a layout text is fitted between, as a text style's
  * `FontSizeFit`, in layout sizes. A `min` above `max` wins.
  */
@@ -2933,6 +2956,11 @@ export interface LayoutNode {
    */
   readonly background?: Keyframed<Paint> | null;
   /**
+   * How the box and everything in it blend with what is drawn before it inside its nearest
+   * box drawn as one group (the whole picture at the root), as CSS `mix-blend-mode`.
+   */
+  readonly blend_mode?: ClipBlendMode | null;
+  /**
    * A border inside the border box.
    */
   readonly border?: LayoutBorder | null;
@@ -2946,6 +2974,11 @@ export interface LayoutNode {
    */
   readonly children?: readonly LayoutNode[];
   /**
+   * The outline outside which the box and everything in it are not drawn, as CSS
+   * `clip-path: <shape> padding-box`; it moves with the box's translate, scale and rotation.
+   */
+  readonly clip_path?: LayoutClipPath | null;
+  /**
    * Space between columns, in place of `gap`. At least 0.
    */
   readonly column_gap?: Keyframed<LayoutSize> | null;
@@ -2955,9 +2988,10 @@ export interface LayoutNode {
    */
   readonly display?: Display | null;
   /**
-   * What paints the text's glyphs, as a text style's `fill`. Inherited; the root's is white.
+   * What paints the text's glyphs, as a text style's `fill`, bare or keyframed. Inherited; the
+   * root's is white.
    */
-  readonly fill?: Paint | null;
+  readonly fill?: Styled<Paint> | null;
   /**
    * The main size before growing and shrinking. `None` is auto.
    */
@@ -4662,6 +4696,11 @@ export interface StreamTopology {
 }
 
 /**
+ * A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare.
+ */
+export type Styled<T> = T | Keyframed<T>;
+
+/**
  * A run of vertices joined by cubic Bezier segments.
  */
 export interface Subpath {
@@ -4769,6 +4808,8 @@ export interface TextAnimatorProperties {
 /**
  * A box behind each line of text, as CSS draws an inline box's background with
  * `box-decoration-break: clone`: each line's box has its own padding, radius and border.
+ *
+ * Its color, padding, radius and border values are bare or keyframed (`Styled`).
  */
 export interface TextBackground {
   /**
@@ -4776,25 +4817,37 @@ export interface TextBackground {
    */
   readonly border?: TextBoxBorder | null;
   /**
-   * Box color.
+   * Box paint: a color, or a gradient whose positions are in each box's unit square, as a
+   * layout box's background. A solid paint is written as its color.
    */
-  readonly color: Rgba;
+  readonly color: Rgba | Styled<Paint>;
   /**
    * Which part of each line the box spans.
    */
   readonly extent?: TextBoxExtent;
   /**
+   * The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as
+   * CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.
+   * Default none.
+   */
+  readonly min_size?: Vec2;
+  /**
+   * How far every box is moved from its text, as fractions of the font size, each axis in
+   * `[-2, 2]`; the glyphs stay. Default none.
+   */
+  readonly offset?: Styled<Vec2>;
+  /**
    * Space between the text and the box edge, as fractions of the font size, each side in
-   * `[0, 2]`.
+   * `[0, 2]`. Keyframes interpolate each side.
    *
    * @defaultValue `0`
    */
-  readonly padding?: TextInsets;
+  readonly padding?: Styled<TextInsets>;
   /**
    * Every corner's radius, as a fraction of the font size, in `[0, 2]`; each box's radius is
    * capped at half its shorter side, as CSS `border-radius`. Default 0.
    */
-  readonly radius?: number;
+  readonly radius?: Styled<number>;
 }
 
 /**
@@ -4802,17 +4855,17 @@ export interface TextBackground {
  */
 export interface TextBoxBorder {
   /**
-   * Line color.
+   * Line color, bare or keyframed.
    */
-  readonly color: Rgba;
+  readonly color: Styled<Rgba>;
   /**
    * Dashes along the border's centre line; `None` draws it solid.
    */
   readonly dash?: TextDash | null;
   /**
-   * Width as a fraction of the font size, in `(0, 0.5]`.
+   * Width as a fraction of the font size, in `(0, 0.5]`, bare or keyframed.
    */
-  readonly width: number;
+  readonly width: Styled<number>;
 }
 
 /**
@@ -4856,9 +4909,9 @@ export interface TextHighlight {
    */
   readonly border?: TextBoxBorder | null;
   /**
-   * Box color.
+   * Box paint, as a background's `color`. A solid paint is written as its color.
    */
-  readonly color: Rgba;
+  readonly color: Rgba | Paint;
   /**
    * The slide's timing curve.
    */
@@ -4976,9 +5029,9 @@ export interface TextRunStyle {
   readonly background_color?: Rgba | null;
   /**
    * What paints the run's glyphs; gradient positions are in the text's layout box, as the
-   * text's fill.
+   * text's fill. Bare or keyframed, as the text's fill.
    */
-  readonly fill?: Paint | null;
+  readonly fill?: Styled<Paint> | null;
   /**
    * The family, as a text style's `font_family`; `null` draws from the fallback order alone.
    */
@@ -5104,6 +5157,8 @@ export type TextSelector =
 
 /**
  * A shadow of a text's glyphs and strokes, behind them.
+ *
+ * Each value is bare or keyframed (`Styled`).
  */
 export interface TextShadow {
   /**
@@ -5112,33 +5167,35 @@ export interface TextShadow {
    *
    * @defaultValue `0`
    */
-  readonly blur?: number;
+  readonly blur?: Styled<number>;
   /**
    * Shadow color.
    */
-  readonly color: Rgba;
+  readonly color: Styled<Rgba>;
   /**
    * Offset in font sizes, +x right, +y down; each component in `[-1, 1]`
    * (`MAX_TEXT_SHADOW_OFFSET`).
    *
    * @defaultValue `{"x":0,"y":0}`
    */
-  readonly offset?: Vec2;
+  readonly offset?: Styled<Vec2>;
 }
 
 /**
  * A band around the glyphs and the strokes listed before it, drawn behind them.
+ *
+ * Each value is bare or keyframed (`Styled`).
  */
 export interface TextStroke {
   /**
    * Band color.
    */
-  readonly color: Rgba;
+  readonly color: Styled<Rgba>;
   /**
    * Band width as a fraction of the font size, positive; a text's strokes sum to at most
-   * `MAX_TEXT_STROKE_EXTENT`.
+   * `MAX_TEXT_STROKE_EXTENT`, each keyed width counted at its largest.
    */
-  readonly width: number;
+  readonly width: Styled<number>;
 }
 
 /**
@@ -5193,11 +5250,12 @@ export interface TextStyle {
   /**
    * What paints the glyphs; a color reads as a solid paint. Gradient positions are in the
    * text's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a
-   * fraction of the box's shorter side. Default solid white.
+   * fraction of the box's shorter side. Default solid white. Keyframes interpolate as an
+   * animated paint does.
    *
    * @defaultValue `{"color":{"alpha":1,"blue":1,"green":1,"red":1},"type":"solid"}`
    */
-  readonly fill?: Paint;
+  readonly fill?: Styled<Paint>;
   /**
    * The family, as the font's name table gives it (typographic family, else family), matched
    * ASCII case-insensitively. Missing glyphs and unknown families fall back to the other fonts
@@ -5327,7 +5385,7 @@ export interface TextStylePatch {
   /**
    * See `TextStyle::fill`.
    */
-  readonly fill?: Paint | null;
+  readonly fill?: Styled<Paint> | null;
   /**
    * The family; `null` draws from the fallback order alone.
    */

@@ -96,6 +96,33 @@ fn bulge_matches() {
 }
 
 #[test]
+fn wave_warp_shapes_match_at_several_times() {
+    let wave = |shape, amplitude, wavelength, angle, speed, phase| {
+        vec![
+            ("wave", choice(shape)),
+            ("amplitude", float(amplitude)),
+            ("wavelength", float(wavelength)),
+            ("angle", float(angle)),
+            ("speed", float(speed)),
+            ("phase", float(phase)),
+        ]
+    };
+    for ticks in TIMES {
+        check_card_at(
+            "wave-warp",
+            &[
+                (wave(1, 0.05, 0.3, 30.0, 1.0, 45.0), Tolerance::Edges),
+                (wave(2, 0.2, 2.0, -120.0, -7.5, -200.0), Tolerance::Edges),
+                (wave(3, 0.02, 0.05, 90.0, 0.35, 0.0), Tolerance::Edges),
+                (wave(4, 0.05, 0.25, 0.0, 2.0, 90.0), Tolerance::Edges),
+                (wave(4, 0.2, 0.01, 45.0, 0.0, 0.0), Tolerance::Edges),
+            ],
+            ticks,
+        );
+    }
+}
+
+#[test]
 fn wave_warp_matches_at_several_times() {
     let wave = |amplitude, wavelength, angle, speed, phase, edge| {
         vec![

@@ -54,6 +54,16 @@
     "alpha2.effect.film-grain": {
       "unrecorded": true
     },
+    "alpha2.effect.film-grain colored response": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
     "alpha2.effect.fracture": {
       "adapter": "NVIDIA GeForce RTX 4090",
       "backend": "Vulkan",
@@ -67,11 +77,31 @@
     "alpha2.effect.gaussian-blur": {
       "unrecorded": true
     },
+    "alpha2.effect.glint": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
     "alpha2.effect.glitch": {
       "unrecorded": true
     },
     "alpha2.effect.glow": {
       "unrecorded": true
+    },
+    "alpha2.effect.glow knee color": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
     },
     "alpha2.effect.gradient-map": {
       "unrecorded": true
@@ -85,6 +115,16 @@
       "renderer": "gpu",
       "shaderCompiler": "",
       "stale": false
+    },
+    "alpha2.effect.halftone ink paper": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
     },
     "alpha2.effect.hue-saturation": {
       "unrecorded": true
@@ -175,6 +215,16 @@
     "alpha2.effect.set-matte": {
       "unrecorded": true
     },
+    "alpha2.effect.shadows-highlights": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
     "alpha2.effect.shake": {
       "unrecorded": true
     },
@@ -217,8 +267,58 @@
     "alpha2.effect.vignette": {
       "unrecorded": true
     },
+    "alpha2.effect.vignette center roundness color": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
     "alpha2.effect.wave-warp": {
       "unrecorded": true
+    },
+    "alpha2.effect.wave-warp noise": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
+    "alpha2.effect.wave-warp sawtooth": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
+    "alpha2.effect.wave-warp square": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
+    },
+    "alpha2.effect.wave-warp triangle": {
+      "adapter": "",
+      "backend": "",
+      "driver": "",
+      "intermediate": "",
+      "profile": "",
+      "renderer": "",
+      "shaderCompiler": "",
+      "stale": true
     }
   }
 }

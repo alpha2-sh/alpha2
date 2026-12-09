@@ -232,7 +232,7 @@ MAX_LAYOUT_FONT_SIZE = 1
 MAX_LAYOUT_FRACTION = 1024
 """Mirrors `alpha2_model::MAX_LAYOUT_FRACTION`."""
 
-MAX_LAYOUT_ISOLATED = 16
+MAX_LAYOUT_ISOLATED = 64
 """Mirrors `alpha2_model::MAX_LAYOUT_ISOLATED`."""
 
 MAX_LAYOUT_NODES = 256
@@ -244,7 +244,7 @@ MAX_LAYOUT_PERCENT = 100000
 MAX_LAYOUT_PX = 16777216
 """Mirrors `alpha2_model::MAX_LAYOUT_PX`."""
 
-MAX_LAYOUT_TEXTS = 64
+MAX_LAYOUT_TEXTS = 256
 """Mirrors `alpha2_model::MAX_LAYOUT_TEXTS`."""
 
 MAX_LETTER_SPACING = 1
@@ -345,6 +345,12 @@ MAX_TEXT_ANIMATORS = 8
 
 MAX_TEXT_BORDER_WIDTH = 0.5
 """Mirrors `alpha2_model::MAX_TEXT_BORDER_WIDTH`."""
+
+MAX_TEXT_BOX_MIN_SIZE = 32
+"""Mirrors `alpha2_model::MAX_TEXT_BOX_MIN_SIZE`."""
+
+MAX_TEXT_BOX_OFFSET = 2
+"""Mirrors `alpha2_model::MAX_TEXT_BOX_OFFSET`."""
 
 MAX_TEXT_CONTENT_BYTES = 4096
 """Mirrors `alpha2_model::MAX_TEXT_CONTENT_BYTES`."""
@@ -2175,6 +2181,20 @@ class LayoutBorder(TypedDict):
     """Width. At least 0."""
 
 
+class LayoutClipPath(TypedDict):
+    """A box's clip path: a mask outline in the box's padding box, so x is a fraction of its width,
+    y of its height, and a corner radius of its shorter side.
+    """
+
+    fill_rule: NotRequired[FillRule]
+    """Which regions of the outline are inside it.
+
+    Default: `"nonzero"`.
+    """
+    shape: ShapeGeometry
+    """The outline, as a shape mask's, keyed in picture time."""
+
+
 class LayoutFontSizeFit(TypedDict):
     """The font sizes a layout text is fitted between, as a text style's
     `FontSizeFit`, in layout sizes. A `min` above `max` wins.
@@ -2230,6 +2250,10 @@ class LayoutNode(TypedDict):
     """What covers the border box, rounded by `border_radius`. Positions are normalized to the
     border box.
     """
+    blend_mode: NotRequired[ClipBlendMode | None]
+    """How the box and everything in it blend with what is drawn before it inside its nearest
+    box drawn as one group (the whole picture at the root), as CSS `mix-blend-mode`.
+    """
     border: NotRequired[LayoutBorder | None]
     """A border inside the border box."""
     border_radius: NotRequired[Keyframed[LayoutSize] | None]
@@ -2238,14 +2262,20 @@ class LayoutNode(TypedDict):
     """
     children: NotRequired[list[LayoutNode]]
     """Boxes laid out in this one, in document (and paint) order. Not with `text` or `shape`."""
+    clip_path: NotRequired[LayoutClipPath | None]
+    """The outline outside which the box and everything in it are not drawn, as CSS
+    `clip-path: <shape> padding-box`; it moves with the box's translate, scale and rotation.
+    """
     column_gap: NotRequired[Keyframed[LayoutSize] | None]
     """Space between columns, in place of `gap`. At least 0."""
     display: NotRequired[Display | None]
     """How the box lays its children out. Default `flex`. Like every container field, not on a
     box with text or shape content.
     """
-    fill: NotRequired[Paint | None]
-    """What paints the text's glyphs, as a text style's `fill`. Inherited; the root's is white."""
+    fill: NotRequired[Styled[Paint] | None]
+    """What paints the text's glyphs, as a text style's `fill`, bare or keyframed. Inherited; the
+    root's is white.
+    """
     flex_basis: NotRequired[Keyframed[LayoutLength] | None]
     """The main size before growing and shrinking. `None` is auto."""
     flex_direction: NotRequired[FlexDirection | None]
@@ -3579,6 +3609,10 @@ class StreamTopology(TypedDict):
     """The primary video stream, if there is one."""
 
 
+Styled: TypeAlias = "T | Keyframed[T]"
+"""A text style value: the bare value, or an object with `mode` that is constant or controlled by sorted keyframes. A constant is written bare."""
+
+
 class Subpath(TypedDict):
     """A run of vertices joined by cubic Bezier segments."""
 
@@ -3658,21 +3692,34 @@ class TextAnimatorProperties(TypedDict):
 class TextBackground(TypedDict):
     """A box behind each line of text, as CSS draws an inline box's background with
     `box-decoration-break: clone`: each line's box has its own padding, radius and border.
+
+    Its color, padding, radius and border values are bare or keyframed (`Styled`).
     """
 
     border: NotRequired[TextBoxBorder | None]
     """A line inside the box's edge, as a CSS border. `None` draws none."""
-    color: Rgba
-    """Box color."""
+    color: Rgba | Styled[Paint]
+    """Box paint: a color, or a gradient whose positions are in each box's unit square, as a
+    layout box's background. A solid paint is written as its color.
+    """
     extent: NotRequired[TextBoxExtent]
     """Which part of each line the box spans."""
-    padding: NotRequired[TextInsets]
+    min_size: NotRequired[Vec2]
+    """The smallest box, as fractions of the font size, width and height each in `[0, 32]`, as
+    CSS `min-width` and `min-height`: a smaller padded box grows evenly about its centre.
+    Default none.
+    """
+    offset: NotRequired[Styled[Vec2]]
+    """How far every box is moved from its text, as fractions of the font size, each axis in
+    `[-2, 2]`; the glyphs stay. Default none.
+    """
+    padding: NotRequired[Styled[TextInsets]]
     """Space between the text and the box edge, as fractions of the font size, each side in
-    `[0, 2]`.
+    `[0, 2]`. Keyframes interpolate each side.
 
     Default: `0`.
     """
-    radius: NotRequired[float]
+    radius: NotRequired[Styled[float]]
     """Every corner's radius, as a fraction of the font size, in `[0, 2]`; each box's radius is
     capped at half its shorter side, as CSS `border-radius`. Default 0.
     """
@@ -3681,12 +3728,12 @@ class TextBackground(TypedDict):
 class TextBoxBorder(TypedDict):
     """The border of a text box, drawn inside the box's edge."""
 
-    color: Rgba
-    """Line color."""
+    color: Styled[Rgba]
+    """Line color, bare or keyframed."""
     dash: NotRequired[TextDash | None]
     """Dashes along the border's centre line; `None` draws it solid."""
-    width: float
-    """Width as a fraction of the font size, in `(0, 0.5]`."""
+    width: Styled[float]
+    """Width as a fraction of the font size, in `(0, 0.5]`, bare or keyframed."""
 
 
 TextBoxExtent: TypeAlias = Literal["line", "revealed", "block"]
@@ -3724,8 +3771,8 @@ class TextHighlight(TypedDict):
 
     border: NotRequired[TextBoxBorder | None]
     """A line inside the box's edge, as a background's `border`."""
-    color: Rgba
-    """Box color."""
+    color: Rgba | Paint
+    """Box paint, as a background's `color`. A solid paint is written as its color."""
     easing: NotRequired[Easing]
     """The slide's timing curve."""
     gap: NotRequired[HighlightGap]
@@ -3806,9 +3853,9 @@ class TextRunStyle(TypedDict):
     """A box behind the run on each line, its advances wide and its em box tall, as CSS
     `background-color` paints an inline box.
     """
-    fill: NotRequired[Paint | None]
+    fill: NotRequired[Styled[Paint] | None]
     """What paints the run's glyphs; gradient positions are in the text's layout box, as the
-    text's fill.
+    text's fill. Bare or keyframed, as the text's fill.
     """
     font_family: NotRequired[str | None]
     """The family, as a text style's `font_family`; `null` draws from the fallback order alone."""
@@ -3907,17 +3954,20 @@ TextSelector: TypeAlias = "TextSelectorRange | TextSelectorTiming | TextSelector
 
 
 class TextShadow(TypedDict):
-    """A shadow of a text's glyphs and strokes, behind them."""
+    """A shadow of a text's glyphs and strokes, behind them.
 
-    blur: NotRequired[float]
+    Each value is bare or keyframed (`Styled`).
+    """
+
+    blur: NotRequired[Styled[float]]
     """Blur radius in font sizes, as CSS `text-shadow` takes it (the Gaussian's standard
     deviation is half of it). In `[0, 1]` (`MAX_TEXT_SHADOW_BLUR`).
 
     Default: `0`.
     """
-    color: Rgba
+    color: Styled[Rgba]
     """Shadow color."""
-    offset: NotRequired[Vec2]
+    offset: NotRequired[Styled[Vec2]]
     """Offset in font sizes, +x right, +y down; each component in `[-1, 1]`
     (`MAX_TEXT_SHADOW_OFFSET`).
 
@@ -3926,13 +3976,16 @@ class TextShadow(TypedDict):
 
 
 class TextStroke(TypedDict):
-    """A band around the glyphs and the strokes listed before it, drawn behind them."""
+    """A band around the glyphs and the strokes listed before it, drawn behind them.
 
-    color: Rgba
+    Each value is bare or keyframed (`Styled`).
+    """
+
+    color: Styled[Rgba]
     """Band color."""
-    width: float
+    width: Styled[float]
     """Band width as a fraction of the font size, positive; a text's strokes sum to at most
-    `MAX_TEXT_STROKE_EXTENT`.
+    `MAX_TEXT_STROKE_EXTENT`, each keyed width counted at its largest.
     """
 
 
@@ -3978,10 +4031,11 @@ class TextStyle(TypedDict):
 
     Default: `null`.
     """
-    fill: NotRequired[Paint]
+    fill: NotRequired[Styled[Paint]]
     """What paints the glyphs; a color reads as a solid paint. Gradient positions are in the
     text's layout box, `(0, 0)` top-left to `(1, 1)` bottom-right, and a radial radius is a
-    fraction of the box's shorter side. Default solid white.
+    fraction of the box's shorter side. Default solid white. Keyframes interpolate as an
+    animated paint does.
 
     Default: `{"color":{"alpha":1,"blue":1,"green":1,"red":1},"type":"solid"}`.
     """
@@ -4080,7 +4134,7 @@ class TextStylePatch(TypedDict):
     """See `TextStyle::animators`."""
     background: NotRequired[TextBackground | None]
     """The box behind each line; `null` removes the base's."""
-    fill: NotRequired[Paint | None]
+    fill: NotRequired[Styled[Paint] | None]
     """See `TextStyle::fill`."""
     font_family: NotRequired[str | None]
     """The family; `null` draws from the fallback order alone."""

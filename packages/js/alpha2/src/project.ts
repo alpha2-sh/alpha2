@@ -125,6 +125,8 @@ import {
   MAX_REVEAL_FEATHER,
   MAX_HIGHLIGHT_TRANSITION,
   MAX_TEXT_BORDER_WIDTH,
+  MAX_TEXT_BOX_MIN_SIZE,
+  MAX_TEXT_BOX_OFFSET,
   MAX_TEXT_DASH_ENTRY,
   MAX_TEXT_DASH_OFFSET,
   MAX_ANIMATOR_SCALE,
@@ -4024,6 +4026,9 @@ function validTextHighlight(highlight: unknown): boolean {
   if (!isRecord(highlight)) return false;
   const transition = highlight.transition ?? 0;
   return (
+    ![highlight.color, highlight.padding, highlight.radius].some(
+      keyedStyleValue,
+    ) &&
     validTextBackground({
       color: highlight.color,
       padding: highlight.padding,
@@ -4059,21 +4064,48 @@ function textInsetsSides(value: unknown): number[] | undefined {
 
 /** Mirrors `TextBackground::is_valid`. */
 function validTextBackground(background: unknown): boolean {
-  if (!isRecord(background) || !validRgba(background.color)) return false;
+  if (!isRecord(background) || !validTextFill(background.color)) return false;
+  const offset = (axis: unknown) =>
+    finiteNumber(axis) && Math.abs(axis) <= MAX_TEXT_BOX_OFFSET;
+  const minSize = background.min_size ?? { x: 0, y: 0 };
+  if (
+    !validStyled(
+      background.offset ?? { x: 0, y: 0 },
+      (value) => isRecord(value) && offset(value.x) && offset(value.y),
+    ) ||
+    !(
+      isRecord(minSize) &&
+      [minSize.x, minSize.y].every(
+        (side) =>
+          finiteNumber(side) && side >= 0 && side <= MAX_TEXT_BOX_MIN_SIZE,
+      )
+    )
+  )
+    return false;
   const within = (value: unknown, low: number, high: number) =>
     finiteNumber(value) && value >= low && value <= high;
-  const sides = textInsetsSides(background.padding);
   const border = background.border;
   return (
-    sides !== undefined &&
-    sides.every((side) => within(side, 0, MAX_TEXT_PADDING)) &&
-    within(background.radius ?? 0, 0, MAX_TEXT_PADDING) &&
+    validStyled(background.padding, (padding) => {
+      const sides = textInsetsSides(padding);
+      return (
+        sides !== undefined &&
+        sides.every((side) => within(side, 0, MAX_TEXT_PADDING))
+      );
+    }) &&
+    validStyled(background.radius ?? 0, (radius) =>
+      within(radius, 0, MAX_TEXT_PADDING),
+    ) &&
     (border == null ||
       (isRecord(border) &&
-        finiteNumber(border.width) &&
-        Math.fround(border.width) > 0 &&
-        Math.fround(border.width) <= Math.fround(MAX_TEXT_BORDER_WIDTH) &&
-        validRgba(border.color) &&
+        validStyled(
+          border.width,
+          (width) =>
+            finiteNumber(width) &&
+            Math.fround(width) > 0 &&
+            Math.fround(width) <= Math.fround(MAX_TEXT_BORDER_WIDTH),
+        ) &&
+        validStyled(border.color, validRgba) &&
         (border.dash == null || validTextDash(border.dash))))
   );
 }
@@ -4316,25 +4348,60 @@ function validAnimatorPivot(pivot: unknown): boolean {
   return isRecord(pivot) && fraction(pivot.x) && fraction(pivot.y);
 }
 
-function validTextFill(fill: unknown): boolean {
-  return isRecord(fill) && "type" in fill ? validPaint(fill) : validRgba(fill);
+function styledValues(value: unknown): readonly unknown[] | undefined {
+  if (!isRecord(value) || !("mode" in value)) return [value];
+  if (value.mode !== "constant" && value.mode !== "keyframes") return undefined;
+  return animationValues<unknown>(value);
 }
 
-/** Mirrors `valid_strokes`; widths are summed in `f32` as the model does. */
+function validStyled(
+  value: unknown,
+  check: (value: unknown) => boolean,
+): boolean {
+  const values = styledValues(value);
+  return values !== undefined && values.every(check);
+}
+
+function keyedStyleValue(value: unknown): boolean {
+  return isRecord(value) && "mode" in value;
+}
+
+function keyframedStyleValue(value: unknown): boolean {
+  return (
+    keyedStyleValue(value) &&
+    (value as Record<string, unknown>).mode !== "constant"
+  );
+}
+
+function validTextFill(fill: unknown): boolean {
+  return validStyled(fill, (paint) =>
+    isRecord(paint) && "type" in paint ? validPaint(paint) : validRgba(paint),
+  );
+}
+
+/**
+ * Mirrors `valid_strokes`; widths are summed in `f32` as the model does, each keyframed width at
+ * its largest.
+ */
 function validTextStrokes(strokes: unknown): boolean {
   if (!Array.isArray(strokes) || strokes.length > MAX_TEXT_STROKES)
     return false;
   let extent = 0;
   for (const stroke of strokes) {
+    if (!isRecord(stroke) || !validStyled(stroke.color, validRgba)) {
+      return false;
+    }
+    const widths = styledValues(stroke.width);
     if (
-      !isRecord(stroke) ||
-      !validRgba(stroke.color) ||
-      !finiteNumber(stroke.width) ||
-      Math.fround(stroke.width) <= 0
+      widths === undefined ||
+      !widths.every((width) => finiteNumber(width) && Math.fround(width) > 0)
     ) {
       return false;
     }
-    extent = Math.fround(extent + Math.fround(stroke.width));
+    const widest = Math.max(
+      ...widths.map((width) => Math.fround(width as number)),
+    );
+    extent = Math.fround(extent + widest);
   }
   return extent <= Math.fround(MAX_TEXT_STROKE_EXTENT);
 }
@@ -4347,16 +4414,18 @@ function validTextShadows(shadows: unknown): boolean {
     finiteNumber(value) && Math.abs(value) <= MAX_TEXT_SHADOW_OFFSET;
   return shadows.every((shadow: unknown) => {
     if (!isRecord(shadow)) return false;
-    const blur = shadow.blur ?? 0;
     return (
-      validRgba(shadow.color) &&
+      validStyled(shadow.color, validRgba) &&
       (shadow.offset === undefined ||
-        (isRecord(shadow.offset) &&
-          offset(shadow.offset.x) &&
-          offset(shadow.offset.y))) &&
-      finiteNumber(blur) &&
-      blur >= 0 &&
-      blur <= MAX_TEXT_SHADOW_BLUR
+        validStyled(
+          shadow.offset,
+          (value) => isRecord(value) && offset(value.x) && offset(value.y),
+        )) &&
+      validStyled(
+        shadow.blur ?? 0,
+        (blur) =>
+          finiteNumber(blur) && blur >= 0 && blur <= MAX_TEXT_SHADOW_BLUR,
+      )
     );
   });
 }
@@ -4778,6 +4847,8 @@ function layoutNodeIssue(
   }
   if (
     LAYOUT_VISUAL_FIELDS.some((field) => present(node[field])) ||
+    present(node.blend_mode) ||
+    present(node.clip_path) ||
     node.overflow === "hidden"
   ) {
     counts.isolated += 1;
@@ -4811,6 +4882,11 @@ function layoutNodeIssue(
       counts.shapes,
     );
     if (shapeIssue) return { ...shapeIssue, shape: true };
+  }
+  if (isRecord(node.clip_path)) {
+    const outline = isRecord(node.clip_path.shape) ? node.clip_path.shape : {};
+    const clipIssue = shapeGeometryIssue(outline, `${at}.clip_path.shape`);
+    if (clipIssue) return { ...clipIssue, shape: true };
   }
   for (const [index, child] of children.entries()) {
     const childIssue = layoutNodeIssue(
@@ -5257,8 +5333,16 @@ function layoutTextIssue(
         ((Array.isArray(run.class) && run.class.length > 0) ||
           run.time != null ||
           (isRecord(run.style) &&
-            isRecord(run.style.font_scale) &&
-            run.style.font_scale.mode !== "constant")),
+            ((isRecord(run.style.font_scale) &&
+              run.style.font_scale.mode !== "constant") ||
+              keyframedStyleValue(run.style.fill) ||
+              (Array.isArray(run.style.strokes) &&
+                run.style.strokes.some(
+                  (stroke: unknown) =>
+                    isRecord(stroke) &&
+                    (keyframedStyleValue(stroke.color) ||
+                      keyframedStyleValue(stroke.width)),
+                ))))),
     );
   if (values.some(notStatic)) {
     return { at, problem: LAYOUT_PROBLEM.textRunNotStatic };

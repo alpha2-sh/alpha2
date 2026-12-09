@@ -49,6 +49,19 @@ pub fn project_shape() -> Option<&'static Schema> {
         .as_ref()
 }
 
+const GENERIC_FAMILIES: [&str; 4] = ["Animated", "Keyframed", "Keyframe", "Styled"];
+
+fn generic_family(diagnostic: &mut Diagnostic, _: &advise::Context<'_>) {
+    let Some(reference) = diagnostic.reference.as_mut() else {
+        return;
+    };
+    if let Some((family, _)) = reference.definition.split_once('_')
+        && GENERIC_FAMILIES.contains(&family)
+    {
+        reference.definition = family.to_owned();
+    }
+}
+
 /// The project document kind for [`run::diagnose`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProjectPack;
@@ -63,7 +76,11 @@ impl Pack for ProjectPack {
     }
 
     fn advisors(&self) -> Vec<&dyn Advisor> {
-        vec![&times::ticks_for_seconds, &rules::MISPLACEMENTS]
+        vec![
+            &generic_family,
+            &times::ticks_for_seconds,
+            &rules::MISPLACEMENTS,
+        ]
     }
 
     fn refuse(&self, text: &str) -> Option<Diagnostic> {

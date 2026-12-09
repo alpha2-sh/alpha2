@@ -1,5 +1,6 @@
 //! Text background boxes: padded line boxes with a radius and a solid or dashed border.
 
+use super::gradient::PreparedGradient;
 use super::{TextBackground, TextBoxDash, over, premultiplied};
 
 /// One box in raster pixels, right and bottom exclusive, its radius capped at half its shorter
@@ -14,6 +15,16 @@ pub(crate) struct LineBox {
 }
 
 impl LineBox {
+    pub(crate) fn gradient<'a>(
+        &self,
+        background: &'a TextBackground,
+    ) -> Option<PreparedGradient<'a>> {
+        background
+            .gradient
+            .as_ref()
+            .map(|gradient| gradient.prepared([self.right - self.left, self.bottom - self.top]))
+    }
+
     /// The box over `[left, right]` by `[top, bottom]` grown by `background`'s padding.
     pub(crate) fn padded(
         background: &TextBackground,
@@ -22,6 +33,20 @@ impl LineBox {
         let [pad_top, pad_right, pad_bottom, pad_left] = background.padding;
         let (left, right) = (left - pad_left, right + pad_right);
         let (top, bottom) = (top - pad_top, bottom + pad_bottom);
+        let grow = |least: f32, size: f32| {
+            if least > size {
+                (least - size) * 0.5
+            } else {
+                0.0
+            }
+        };
+        let [grow_x, grow_y] = [
+            grow(background.min_size[0], right - left),
+            grow(background.min_size[1], bottom - top),
+        ];
+        let [shift_x, shift_y] = background.offset;
+        let (left, right) = (left - grow_x + shift_x, right + grow_x + shift_x);
+        let (top, bottom) = (top - grow_y + shift_y, bottom + grow_y + shift_y);
         let half = ((right - left).min(bottom - top) * 0.5).max(0.0);
         Self {
             left,
@@ -174,7 +199,12 @@ impl TextBoxDash {
     clippy::cast_sign_loss,
     reason = "coverage in [0, 1] scales to a byte"
 )]
-pub(crate) fn paint(background: &TextBackground, boxes: &[LineBox], point: [f32; 2]) -> [u32; 4] {
+pub(crate) fn paint(
+    background: &TextBackground,
+    boxes: &[LineBox],
+    gradients: &[PreparedGradient<'_>],
+    point: [f32; 2],
+) -> [u32; 4] {
     if background.is_plain() {
         let [x, y] = point;
         let covered = boxes
@@ -192,7 +222,18 @@ pub(crate) fn paint(background: &TextBackground, boxes: &[LineBox], point: [f32;
         .map(|line| line.cover(point, 0.0))
         .collect::<Vec<_>>();
     let fill = fills.iter().copied().fold(0.0_f32, f32::max);
-    let mut pixel = premultiplied(background.color, (fill * 255.0).round() as u8);
+    let painting = fills
+        .iter()
+        .zip(boxes.iter().zip(gradients))
+        .filter(|(cover, _)| **cover > 0.0)
+        .max_by(|(a, _), (b, _)| a.total_cmp(b));
+    let color = match painting {
+        Some((_, (shape, gradient))) => {
+            gradient.rgba8_at([point[0] + 0.5 - shape.left, point[1] + 0.5 - shape.top])
+        }
+        None => background.color,
+    };
+    let mut pixel = premultiplied(color, (fill * 255.0).round() as u8);
     if let Some(border) = &background.border {
         let mut line = 0.0_f32;
         for (index, shape) in boxes.iter().enumerate() {

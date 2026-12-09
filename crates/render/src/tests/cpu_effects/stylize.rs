@@ -237,6 +237,44 @@ fn halftone_matches() {
 }
 
 #[test]
+fn halftone_ink_and_paper_match() {
+    let parity = Parity::new();
+    let card = parity.picture(size(), &test_card(size(), false));
+    let halftone = |mode, ink: [f32; 4], paper: [f32; 4]| {
+        vec![
+            ("mode", ParamValue::Enum(mode)),
+            ("cells", float(23.0)),
+            ("angle", float(15.0)),
+            ("ink", ParamValue::Color(ink)),
+            ("paper", ParamValue::Color(paper)),
+        ]
+    };
+    check_on_canvas(
+        &parity,
+        &card,
+        &effect("halftone"),
+        &[
+            (
+                halftone(0, [0.8, 0.1, 0.1, 1.0], [1.0, 0.95, 0.8, 1.0]),
+                Tolerance::Unstable,
+            ),
+            (
+                halftone(0, [0.0, 0.2, 0.6, 1.0], [0.0, 0.0, 0.0, 0.0]),
+                Tolerance::Unstable,
+            ),
+            (
+                halftone(0, [1.0, 1.0, 1.0, 0.5], [0.1, 0.1, 0.1, 1.0]),
+                Tolerance::Unstable,
+            ),
+            (
+                halftone(1, [0.8, 0.1, 0.1, 1.0], [0.0, 0.0, 0.0, 0.0]),
+                Tolerance::Unstable,
+            ),
+        ],
+    );
+}
+
+#[test]
 fn emboss_matches() {
     let parity = Parity::new();
     let card = parity.picture(size(), &test_card(size(), false));

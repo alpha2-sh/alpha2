@@ -2,12 +2,12 @@
 //! ordering allows, texts are textures placed 1:1 at whole pixels, isolated nodes are groups.
 
 use super::unit_of;
-use alpha2_eval::{EvaluatedLayout, EvaluatedNode, NodeContent};
+use alpha2_eval::{EvaluatedLayout, EvaluatedNode, NodeContent, ShapesPlan};
 use alpha2_geometry::kurbo::{Affine, BezPath, Point, Vec2};
 use alpha2_geometry::{CanvasSize, IRect, VectorOp, VectorScene, build_scene_in, scene_paint};
 use alpha2_layout::{NodeRects, ResolvedLayout};
 use alpha2_model::{FillRule, Paint, Rgba};
-use alpha2_render::RenderSize;
+use alpha2_render::{BlendMode, RenderSize};
 use std::sync::Arc;
 
 /// Pixel placement of an item: `anchor` lands on `position`, scaled per axis about it, then
@@ -68,11 +68,13 @@ pub(crate) enum PaintItem {
     },
     /// The text with this index, its texture origin at `place`.
     Text { index: usize, place: Placement },
-    /// An isolated node: `items` composited, clipped to `clip`, placed by `place`.
+    /// An isolated node: `items` composited, clipped to `clip`, placed by `place`, blended by
+    /// `blend_mode`.
     Group {
         items: Vec<PaintItem>,
         clip: Option<Arc<VectorScene>>,
         place: Placement,
+        blend_mode: BlendMode,
     },
 }
 
@@ -98,6 +100,7 @@ enum Building {
         items: Vec<Building>,
         clip: Option<Vec<VectorOp>>,
         place: Placement,
+        blend_mode: BlendMode,
     },
 }
 
@@ -163,12 +166,14 @@ impl Builder<'_> {
                 rotates: true,
             }
         });
+        let blend_mode = node.blend_mode.map(crate::frame::blend_mode);
+        let clip_path = node
+            .clip_path
+            .as_ref()
+            .map(|plan| self.clip_path(plan, rects.padding));
+        let grouped = placed.is_some() || blend_mode.is_some() || clip_path.is_some();
         let mut own = Vec::new();
-        let target = if placed.is_some() {
-            &mut own
-        } else {
-            &mut *out
-        };
+        let target = if grouped { &mut own } else { &mut *out };
         if let Some(paint) = &node.paint.background {
             let path = rounded(border, radius);
             self.fill(target, path, FillRule::Nonzero, paint, border);
@@ -204,13 +209,15 @@ impl Builder<'_> {
                 items: content,
                 clip: Some(clip),
                 place: Placement::IDENTITY,
+                blend_mode: BlendMode::Normal,
             });
         }
-        if let Some(place) = placed {
+        if grouped {
             out.push(Building::Group {
                 items: own,
-                clip: None,
-                place,
+                clip: clip_path,
+                place: placed.unwrap_or(Placement::IDENTITY),
+                blend_mode: blend_mode.unwrap_or_default(),
             });
         }
     }
@@ -271,6 +278,23 @@ impl Builder<'_> {
                 add_vector(out, ops, bounds);
             }
         }
+    }
+
+    fn clip_path(&self, plan: &ShapesPlan, padding: [f32; 4]) -> Vec<VectorOp> {
+        let [left, top, right, bottom] = padding;
+        let (width, height) = (right - left, bottom - top);
+        if width < 1.0 || height < 1.0 {
+            return Vec::new();
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let space = CanvasSize::new(width as u32, height as u32);
+        let items = plan.evaluate(self.time, f64::from(width) / f64::from(height));
+        build_scene_in(
+            &items,
+            space,
+            Vec2::new(f64::from(left), f64::from(top)),
+            self.canvas,
+        )
     }
 
     fn fill(
@@ -353,8 +377,8 @@ fn add_vector(out: &mut Vec<Building>, ops: Vec<VectorOp>, bounds: IRect) {
     out.push(Building::Vector { ops, bounds });
 }
 
-/// Finalizes an item: vector batches become scenes, and an unclipped group of one non-rotating
-/// item collapses into it.
+/// Finalizes an item: vector batches become scenes, and an unclipped, normally blended group of
+/// one non-rotating item collapses into it.
 fn finish(item: Building, canvas: CanvasSize) -> Option<PaintItem> {
     let scene = |ops| Arc::new(VectorScene::new(ops, canvas.width, canvas.height));
     Some(match item {
@@ -369,7 +393,12 @@ fn finish(item: Building, canvas: CanvasSize) -> Option<PaintItem> {
                 ..Placement::IDENTITY
             },
         },
-        Building::Group { items, clip, place } => {
+        Building::Group {
+            items,
+            clip,
+            place,
+            blend_mode,
+        } => {
             let mut items = items
                 .into_iter()
                 .filter_map(|item| finish(item, canvas))
@@ -377,7 +406,7 @@ fn finish(item: Building, canvas: CanvasSize) -> Option<PaintItem> {
             if items.is_empty() {
                 return None;
             }
-            if clip.is_none() && items.len() == 1 {
+            if clip.is_none() && blend_mode == BlendMode::Normal && items.len() == 1 {
                 match items.pop() {
                     Some(PaintItem::Vector {
                         scene,
@@ -405,6 +434,7 @@ fn finish(item: Building, canvas: CanvasSize) -> Option<PaintItem> {
                 items,
                 clip: clip.map(scene),
                 place,
+                blend_mode,
             }
         }
     })
