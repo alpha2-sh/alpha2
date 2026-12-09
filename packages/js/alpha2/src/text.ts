@@ -149,10 +149,13 @@ export interface WasmTextRequest {
    * `border` lies inside it, dashed by `dash` from the end of the top-left corner clockwise, and is
    * hidden where another line's box covers it. `extent` (default `line`) is `revealed` for a box
    * from the first to the last revealed cluster of each line, or `block` for one box over the
-   * layout box.
+   * layout box. `offset` (each axis within 256) moves every box and not the glyphs; a padded box
+   * smaller than `minSize` (width, height) grows evenly about its centre.
    */
   readonly background?: WasmTextBox & {
     readonly extent?: "line" | "revealed" | "block";
+    readonly offset?: readonly [number, number];
+    readonly minSize?: readonly [number, number];
   };
   /**
    * A box over the run being said, drawn over the background and under the glyphs: it starts as
@@ -251,9 +254,12 @@ export interface WasmClusterState {
   }[];
 }
 
-/** A text box's look; lengths in pixels. */
+/**
+ * A text box's look; lengths in pixels. A gradient `color` paints each box with its positions in
+ * that box's unit square; where boxes overlap, the one covering most of a pixel paints it.
+ */
 export interface WasmTextBox {
-  readonly color: WasmTextColor;
+  readonly color: WasmTextColor | WasmTextGradient;
   readonly padding: number | readonly [number, number, number, number];
   readonly radius?: number;
   readonly border?: {

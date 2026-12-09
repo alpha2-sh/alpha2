@@ -185,3 +185,40 @@ fn wire_runs_become_spans_over_the_request() {
         );
     }
 }
+
+#[test]
+fn a_wire_box_takes_a_gradient_an_offset_and_a_min_size() {
+    let bytes = std::fs::read("../../tests/fonts/Alpha2Fixture.ttf").expect("fixture font");
+    let mut rasterizer = TextRasterizer::empty();
+    rasterizer
+        .add_font(font("Alpha2 Fixture".into(), bytes, 0))
+        .expect("valid font");
+    let gradient = r#"{"type":"linear","start":[0,0],"end":[0,1],
+        "stops":[{"offset":0,"color":[1,0,0,1]},{"offset":1,"color":[0,0,1,1]}]}"#;
+    let wire: TextRequestWire = serde_json::from_str(&format!(
+        r#"{{"runs":[{{"text":"Box "}},{{"text":"me"}}],"fontSize":24,"fill":[255,255,255,255],
+            "background":{{"color":{gradient},"padding":4,"offset":[3,-2],"minSize":[200,0]}},
+            "highlight":{{"color":{gradient},"padding":2,"steps":[{{"run":1,"progress":1}}]}}}}"#
+    ))
+    .expect("request JSON");
+    let request = wire.into_request(12).expect("a request");
+    let background = request.background.as_ref().expect("a box");
+    assert!(background.gradient.is_some());
+    assert_eq!(background.color, [0; 4]);
+    assert_eq!(background.offset, [3.0, -2.0]);
+    assert_eq!(background.min_size, [200.0, 0.0]);
+    let highlight = request.highlight.as_ref().expect("a highlight");
+    assert!(highlight.look.gradient.is_some());
+    let result = rasterizer.rasterize(&request).expect("raster");
+    assert!(result.descriptor.texture.width >= 200);
+    let plain: TextRequestWire = serde_json::from_str(
+        r#"{"text":"x","fontSize":20,"fill":[0,0,0,255],
+            "background":{"color":[0,0,0,128],"padding":4}}"#,
+    )
+    .expect("request JSON");
+    let plain = plain.into_request(13).expect("a request");
+    assert_eq!(
+        plain.background,
+        Some(alpha2_text::TextBackground::padded([0, 0, 0, 128], 4.0))
+    );
+}

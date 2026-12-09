@@ -335,9 +335,9 @@ impl FillWire {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BackgroundWire {
-    color: [u8; 4],
+    color: FillWire,
     padding: PaddingWire,
     #[serde(default)]
     radius: f32,
@@ -345,6 +345,10 @@ struct BackgroundWire {
     border: Option<BorderWire>,
     #[serde(default)]
     extent: ExtentWire,
+    #[serde(default)]
+    offset: [f32; 2],
+    #[serde(default)]
+    min_size: [f32; 2],
 }
 
 #[derive(Default, Deserialize)]
@@ -360,7 +364,7 @@ enum ExtentWire {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HighlightWire {
-    color: [u8; 4],
+    color: FillWire,
     padding: PaddingWire,
     #[serde(default)]
     radius: f32,
@@ -408,20 +412,27 @@ impl BackgroundWire {
                 ExtentWire::Revealed => alpha2_text::BoxExtent::Revealed,
                 ExtentWire::Block => alpha2_text::BoxExtent::Block,
             },
+            offset: self.offset,
+            min_size: self.min_size,
             ..box_look(self.color, self.padding, self.radius, self.border)
         }
     }
 }
 
-/// A box of `color`, `padding`, `radius` and `border` over each line.
+/// A box of `paint`, `padding`, `radius` and `border` over each line.
 fn box_look(
-    color: [u8; 4],
+    paint: FillWire,
     padding: PaddingWire,
     radius: f32,
     border: Option<BorderWire>,
 ) -> alpha2_text::TextBackground {
+    let (color, gradient) = match paint.into_fill() {
+        TextFill::Solid(color) => (color, None),
+        TextFill::Gradient(gradient) => ([0; 4], Some(gradient)),
+    };
     alpha2_text::TextBackground {
         color,
+        gradient,
         padding: match padding {
             PaddingWire::All(padding) => [padding; 4],
             PaddingWire::Sides(sides) => sides,
