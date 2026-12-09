@@ -216,14 +216,17 @@ jobs:
             jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable' |
             xargs -I{} cp {} target/mobile-tests/
           ls -la target/mobile-tests
-      - name: Install Gradle 8.11 and cargo-ndk for the library's instrumentation tests
+      - name: Install Gradle 8.11 for the library's instrumentation tests
         if: matrix.instrumentation
         run: |
           curl -sSfL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.11-bin.zip
           echo "57dafb5c2622c6cc08b993c85b7c06956a2f53536432a30ead46166dbca0f1e9  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/gradle-8.11/bin" >> "$GITHUB_PATH"
-          cargo install cargo-ndk --version 4.1.2 --locked
+      - if: matrix.instrumentation
+        uses: taiki-e/cache-cargo-install-action@9ee83daaa7b96a6fab930949ecf1122bba04a389 # v3.0.8
+        with:
+          tool: cargo-ndk@4.1.2
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: matrix.instrumentation
         with:
