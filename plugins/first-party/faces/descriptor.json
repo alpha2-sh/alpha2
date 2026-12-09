@@ -1,0 +1,74 @@
+{
+  "id": "alpha2.faces",
+  "version": 1,
+  "input": {
+    "media": "video",
+    "from": ["source", "timeline"],
+    "format": "rgba8",
+    "max_size": 960
+  },
+  "params_schema": {
+    "type": "object",
+    "properties": {
+      "min_score": {
+        "type": "number",
+        "minimum": 0.3,
+        "maximum": 0.95,
+        "title": "Confidence",
+        "description": "How sure the detector must be that a box is a face.",
+        "default": 0.7,
+        "x-alpha2-display": "percent",
+        "x-alpha2-step": 0.05,
+        "x-alpha2-order": 1
+      },
+      "max_faces": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8,
+        "title": "Most faces",
+        "description": "The most faces followed at once; the least certain are left out.",
+        "default": 8,
+        "x-alpha2-order": 2
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputs": [
+    {
+      "name": "faces",
+      "kind": "points",
+      "channels": [
+        "face0.center", "face0.size", "face0.right_eye", "face0.left_eye", "face0.nose", "face0.mouth_right", "face0.mouth_left",
+        "face1.center", "face1.size", "face1.right_eye", "face1.left_eye", "face1.nose", "face1.mouth_right", "face1.mouth_left",
+        "face2.center", "face2.size", "face2.right_eye", "face2.left_eye", "face2.nose", "face2.mouth_right", "face2.mouth_left",
+        "face3.center", "face3.size", "face3.right_eye", "face3.left_eye", "face3.nose", "face3.mouth_right", "face3.mouth_left",
+        "face4.center", "face4.size", "face4.right_eye", "face4.left_eye", "face4.nose", "face4.mouth_right", "face4.mouth_left",
+        "face5.center", "face5.size", "face5.right_eye", "face5.left_eye", "face5.nose", "face5.mouth_right", "face5.mouth_left",
+        "face6.center", "face6.size", "face6.right_eye", "face6.left_eye", "face6.nose", "face6.mouth_right", "face6.mouth_left",
+        "face7.center", "face7.size", "face7.right_eye", "face7.left_eye", "face7.nose", "face7.mouth_right", "face7.mouth_left"
+      ],
+      "interpolation": "linear",
+      "suggest": "bind",
+      "label": "Faces",
+      "description": "Eight slots, a frame's faces best first: their box centre and size, eyes, nose tip and mouth corners, as fractions of the frame's width and height. An empty slot has size 0."
+    },
+    {
+      "name": "presence",
+      "kind": "scalars",
+      "channels": [
+        "face0.present", "face0.score", "face0.roll_degrees",
+        "face1.present", "face1.score", "face1.roll_degrees",
+        "face2.present", "face2.score", "face2.roll_degrees",
+        "face3.present", "face3.score", "face3.roll_degrees",
+        "face4.present", "face4.score", "face4.roll_degrees",
+        "face5.present", "face5.score", "face5.roll_degrees",
+        "face6.present", "face6.score", "face6.roll_degrees",
+        "face7.present", "face7.score", "face7.roll_degrees"
+      ],
+      "interpolation": "hold",
+      "suggest": "bind",
+      "label": "Face presence",
+      "description": "Per slot: 1 while it holds a face and 0 otherwise, the detector's score, and the face's roll from its eye line in degrees, clockwise."
+    }
+  ]
+}
